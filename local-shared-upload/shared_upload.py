@@ -10,6 +10,8 @@ calls S3, and the secret is never printed.
 A link is an S3 presigned POST (Signature Version 4): a policy naming the bucket, keys under the prefix, a size range
 and an expiry, signed with the profile's secret. The form's key is `<prefix>${filename}`, which S3 replaces with the
 uploaded file's name, so one link takes many files under its prefix.
+Each link signs for its own folder under the prefix given, `<prefix>/<UTC stamp>-<8 hex>/` (sd:11052), so a holder of
+one link cannot replace a file sent through another.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ import hmac
 import json
 import os
 import re
+import secrets
 import shlex
 import subprocess
 import sys
@@ -126,13 +129,16 @@ def link(args: list[str], out, err) -> int:
             rest.append(word)
     if len(rest) != 1 or not rest[0].strip("/"):
         raise ValueError("link takes one key prefix, such as example-repo/reports")
-    prefix = rest[0].strip("/") + "/"
+    if re.search(r"[\x00-\x1f\x7f]", rest[0]):
+        raise ValueError("the key prefix holds a control character, such as a newline")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    # Its own folder per link: two links for one prefix never share a key (sd:11052).
+    prefix = f"{rest[0].strip('/')}/{now.strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(4)}/"
     lifetime, max_bytes = seconds(options["--expires"]), megabytes(options["--max-mb"]) * 1024 * 1024
     bucket, region, profile = (os.environ[name] for name in
                                ("SHARED_UPLOAD_BUCKET", "SHARED_UPLOAD_REGION", "SHARED_UPLOAD_PROFILE"))
     keys = credentials(profile)
-    url, fields, expiry = presigned_post(bucket, region, prefix, keys, lifetime, max_bytes,
-                                         datetime.datetime.now(datetime.timezone.utc))
+    url, fields, expiry = presigned_post(bucket, region, prefix, keys, lifetime, max_bytes, now)
     curl = curl_line(url, fields)
     print(f"url: {url}", file=out)
     for name, value in fields.items():

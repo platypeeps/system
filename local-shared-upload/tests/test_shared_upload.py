@@ -14,6 +14,7 @@ import datetime
 import hashlib
 import hmac
 import json
+import re
 import shlex
 import subprocess
 import sys
@@ -79,17 +80,17 @@ class SharedUpload(unittest.TestCase):
         self.assertEqual(done.stderr, "")
         self.assertEqual(self.aws_calls(), ["configure export-credentials --profile example-uploader --format process"])
         self.assertIn("url: https://example-bucket.s3.us-east-1.amazonaws.com/\n", done.stdout)
-        self.assertIn("public: https://example-bucket.s3.us-east-1.amazonaws.com/example-repo/reports/<file name>\n",
-                      done.stdout)
         fields = self.fields(done.stdout)
+        folder = fields["key"].removesuffix("${filename}")
+        self.assertRegex(folder, rf"^example-repo/reports/{fields['x-amz-date']}-[0-9a-f]{{8}}/$")
+        self.assertIn(f"public: https://example-bucket.s3.us-east-1.amazonaws.com/{folder}<file name>\n", done.stdout)
         self.assertEqual(list(fields), ["key", "x-amz-algorithm", "x-amz-credential", "x-amz-date", "policy",
                                         "x-amz-signature"])
-        self.assertEqual(fields["key"], "example-repo/reports/${filename}")
         day = fields["x-amz-date"][:8]
         self.assertEqual(fields["x-amz-credential"], f"AKIDEXAMPLE/{day}/us-east-1/s3/aws4_request")
         policy = json.loads(base64.b64decode(fields["policy"]))
         self.assertIn({"bucket": "example-bucket"}, policy["conditions"])
-        self.assertIn(["starts-with", "$key", "example-repo/reports/"], policy["conditions"])
+        self.assertIn(["starts-with", "$key", folder], policy["conditions"])
         self.assertIn(["content-length-range", 1, 500 * 1024 * 1024], policy["conditions"])
         expiry = datetime.datetime.strptime(policy["expiration"], "%Y-%m-%dT%H:%M:%SZ").replace(
             tzinfo=datetime.timezone.utc)
@@ -106,12 +107,32 @@ class SharedUpload(unittest.TestCase):
         self.assertEqual(dict(word.split("=", 1) for word in words[2:-3:2]), fields)
         self.assertEqual(set(words[1:-3:2]), {"--form-string"})
 
+    def test_each_link_signs_for_its_own_folder_under_the_prefix(self):
+        """sd:11052: two links for one prefix never write the same key."""
+        folders = []
+        for _ in range(2):
+            done = self.run_tool("link", "example-repo/reports")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            fields = self.fields(done.stdout)
+            folder = re.fullmatch(r"example-repo/reports/([0-9]{8}T[0-9]{6}Z-[0-9a-f]{8})/\$\{filename\}",
+                                  fields["key"])
+            self.assertTrue(folder, fields["key"])
+            prefix = f"example-repo/reports/{folder[1]}/"
+            policy = json.loads(base64.b64decode(fields["policy"]))
+            self.assertIn(["starts-with", "$key", prefix], policy["conditions"])
+            self.assertIn(f"public: {shared_upload.endpoint('example-bucket', 'us-east-1')}{prefix}<file name>\n",
+                          done.stdout)
+            self.assertEqual(folder[1][:16], fields["x-amz-date"])
+            folders.append(folder[1])
+        self.assertNotEqual(folders[0], folders[1])
+
     def test_options_and_the_config_set_lifetime_and_size(self):
         done = self.run_tool("link", "example-repo", "--expires", "30m", "--max-mb", "20")
         self.assertEqual(done.returncode, 0, done.stderr)
         policy = json.loads(base64.b64decode(self.fields(done.stdout)["policy"]))
         self.assertIn(["content-length-range", 1, 20 * 1024 * 1024], policy["conditions"])
-        self.assertEqual(self.fields(done.stdout)["key"], "example-repo/${filename}")
+        self.assertRegex(self.fields(done.stdout)["key"],
+                         r"^example-repo/[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}/\$\{filename\}$")
         stamp = datetime.datetime.strptime(self.fields(done.stdout)["x-amz-date"], "%Y%m%dT%H%M%SZ")
         expiry = datetime.datetime.strptime(policy["expiration"], "%Y-%m-%dT%H:%M:%SZ")
         self.assertEqual(expiry - stamp, datetime.timedelta(minutes=30))
@@ -126,7 +147,8 @@ class SharedUpload(unittest.TestCase):
                            (("link", "example-repo", "--size", "1"), "not '--size'"),
                            (("link", "/"), "one key prefix"),
                            (("link",), "one key prefix"),
-                           (("link", "a", "b"), "one key prefix")):
+                           (("link", "a", "b"), "one key prefix"),
+                           (("link", "a\nb"), "control character")):
             with self.subTest(args=args):
                 done = self.run_tool(*args)
                 self.assertEqual((done.returncode, done.stdout), (1, ""), done.stderr)

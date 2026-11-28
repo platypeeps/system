@@ -1,7 +1,7 @@
 #!/bin/sh
 # Links into the shared public-read S3 bucket (sd:5346): a presigned POST that
-# lets someone outside AWS upload files under one key prefix, and the public
-# URL of an uploaded key. Signing reads the uploader profile's keys through
+# lets someone outside AWS upload files into a folder of its own under one
+# key prefix, and the public URL of an uploaded key. Signing reads the uploader profile's keys through
 # `aws configure export-credentials`; nothing here writes to AWS.
 # Usage: shared-upload.sh link <key-prefix> [--expires 168h] [--max-mb N]|url <key>|test|help
 set -e
@@ -22,9 +22,11 @@ usage() {
   cat <<'HELPEOF'
 usage: shared-upload.sh link <key-prefix> [--expires 168h] [--max-mb N] | url <key> | test | help
 
-  link   print a presigned POST for uploads under <key-prefix>/: the form's
-         url and fields, a ready curl line, and the public URL each file
-         gets. One link takes many files; S3 names each after its file.
+  link   print a presigned POST for uploads under a new folder of its own,
+         <key-prefix>/<UTC stamp>-<8 hex>/: the form's url and fields, a
+         ready curl line, and the public URL each file gets. One link takes
+         many files; S3 names each after its file, and no other link can
+         replace them.
          --expires is a count and a unit (m, h or d), 168h at most, the
          Signature Version 4 limit; --max-mb caps each file's size.
          Keys signed by temporary credentials (SSO, a role) stop the link
