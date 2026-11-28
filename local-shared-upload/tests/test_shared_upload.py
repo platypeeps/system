@@ -126,6 +126,22 @@ class SharedUpload(unittest.TestCase):
             folders.append(folder[1])
         self.assertNotEqual(folders[0], folders[1])
 
+    def test_every_folder_claim_names_the_links_signed_before_it(self):
+        """sd:11052 review: a link signed before the per-link folder holds the
+        whole prefix until it expires, so each isolation claim says so."""
+        caveat = "signed before sd:11052"
+        texts = {"help": self.run_tool("help").stdout, "README.md": (TOOL / "README.md").read_text(),
+                 "docstring": shared_upload.__doc__}
+        for name, text in texts.items():
+            with self.subTest(text=name):
+                self.assertIn(caveat, " ".join(text.split()))
+                self.assertIn("deactivate", " ".join(text.split()))
+        readme = " ".join(texts["README.md"].split())
+        self.assertNotIn("so no link can replace another's files", readme)
+        self.assertNotIn("into its folder until it expires", readme)
+        source = (TOOL / "shared_upload.py").read_text()
+        self.assertNotIn("two links for one prefix never share a key", source)
+
     def test_options_and_the_config_set_lifetime_and_size(self):
         done = self.run_tool("link", "example-repo", "--expires", "30m", "--max-mb", "20")
         self.assertEqual(done.returncode, 0, done.stderr)

@@ -11,7 +11,8 @@ A link is an S3 presigned POST (Signature Version 4): a policy naming the bucket
 and an expiry, signed with the profile's secret. The form's key is `<prefix>${filename}`, which S3 replaces with the
 uploaded file's name, so one link takes many files under its prefix.
 Each link signs for its own folder under the prefix given, `<prefix>/<UTC stamp>-<8 hex>/` (sd:11052), so a holder of
-one link cannot replace a file sent through another.
+one such link cannot replace a file sent through another. A link signed before sd:11052 holds the whole prefix until it
+expires, 168 h at most; deactivate the uploader's access key to end it sooner.
 """
 
 from __future__ import annotations
@@ -132,7 +133,8 @@ def link(args: list[str], out, err) -> int:
     if re.search(r"[\x00-\x1f\x7f]", rest[0]):
         raise ValueError("the key prefix holds a control character, such as a newline")
     now = datetime.datetime.now(datetime.timezone.utc)
-    # Its own folder per link: two links for one prefix never share a key (sd:11052).
+    # Its own folder per link: two links signed here never share a key (sd:11052);
+    # one signed before holds the whole prefix until it expires.
     prefix = f"{rest[0].strip('/')}/{now.strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(4)}/"
     lifetime, max_bytes = seconds(options["--expires"]), megabytes(options["--max-mb"]) * 1024 * 1024
     bucket, region, profile = (os.environ[name] for name in
