@@ -23,12 +23,11 @@ usage() {
 usage: shared-upload.sh link <key-prefix> [--expires 168h] [--max-mb N] | url <key> | test | help
 
   link   print a presigned POST for uploads under a new folder of its own,
-         <key-prefix>/<UTC stamp>-<8 hex>/: the form's url and fields, a
+         <UTC stamp>-<8 hex>/<key-prefix>/: the form's url and fields, a
          ready curl line, and the public URL each file gets. One link takes
-         many files; S3 names each after its file, and no other link
-         signed this way can replace them. A link signed before sd:11052
-         holds the whole <key-prefix>/ until it expires; deactivate the
-         uploader's access key to end it sooner.
+         many files; S3 names each after its file. The folder comes first,
+         so no other link reaches it, one signed before sd:11052 for
+         <key-prefix>/ neither.
          --expires is a count and a unit (m, h or d), 168h at most, the
          Signature Version 4 limit; --max-mb caps each file's size.
          Keys signed by temporary credentials (SSO, a role) stop the link

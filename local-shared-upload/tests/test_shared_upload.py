@@ -82,7 +82,7 @@ class SharedUpload(unittest.TestCase):
         self.assertIn("url: https://example-bucket.s3.us-east-1.amazonaws.com/\n", done.stdout)
         fields = self.fields(done.stdout)
         folder = fields["key"].removesuffix("${filename}")
-        self.assertRegex(folder, rf"^example-repo/reports/{fields['x-amz-date']}-[0-9a-f]{{8}}/$")
+        self.assertRegex(folder, rf"^{fields['x-amz-date']}-[0-9a-f]{{8}}/example-repo/reports/$")
         self.assertIn(f"public: https://example-bucket.s3.us-east-1.amazonaws.com/{folder}<file name>\n", done.stdout)
         self.assertEqual(list(fields), ["key", "x-amz-algorithm", "x-amz-credential", "x-amz-date", "policy",
                                         "x-amz-signature"])
@@ -107,17 +107,17 @@ class SharedUpload(unittest.TestCase):
         self.assertEqual(dict(word.split("=", 1) for word in words[2:-3:2]), fields)
         self.assertEqual(set(words[1:-3:2]), {"--form-string"})
 
-    def test_each_link_signs_for_its_own_folder_under_the_prefix(self):
+    def test_each_link_signs_for_its_own_folder(self):
         """sd:11052: two links for one prefix never write the same key."""
         folders = []
         for _ in range(2):
             done = self.run_tool("link", "example-repo/reports")
             self.assertEqual(done.returncode, 0, done.stderr)
             fields = self.fields(done.stdout)
-            folder = re.fullmatch(r"example-repo/reports/([0-9]{8}T[0-9]{6}Z-[0-9a-f]{8})/\$\{filename\}",
+            folder = re.fullmatch(r"([0-9]{8}T[0-9]{6}Z-[0-9a-f]{8})/example-repo/reports/\$\{filename\}",
                                   fields["key"])
             self.assertTrue(folder, fields["key"])
-            prefix = f"example-repo/reports/{folder[1]}/"
+            prefix = f"{folder[1]}/example-repo/reports/"
             policy = json.loads(base64.b64decode(fields["policy"]))
             self.assertIn(["starts-with", "$key", prefix], policy["conditions"])
             self.assertIn(f"public: {shared_upload.endpoint('example-bucket', 'us-east-1')}{prefix}<file name>\n",
@@ -126,21 +126,39 @@ class SharedUpload(unittest.TestCase):
             folders.append(folder[1])
         self.assertNotEqual(folders[0], folders[1])
 
-    def test_every_folder_claim_names_the_links_signed_before_it(self):
-        """sd:11052 review: a link signed before the per-link folder holds the
-        whole prefix until it expires, so each isolation claim says so."""
-        caveat = "signed before sd:11052"
+    def test_no_policy_signed_earlier_reaches_a_new_link_s_folder(self):
+        """sd:11052 review: S3 takes a key when it starts with the policy's
+        prefix, so a new key starts with none a link held before it."""
+        first = self.fields(self.run_tool("link", "example-repo/reports").stdout)["key"]
+        theirs = first.removesuffix("${filename}")
+        self.assertRegex(theirs, r"^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}/example-repo/reports/$")
+        # Links signed before sd:11052 held the typed prefix or a parent of it;
+        # the first build of sd:11052 put the folder under the prefix.
+        for held in ("example-repo/", "example-repo/reports/"):
+            with self.subTest(held=held):
+                self.assertFalse(first.startswith(held), first)
+        # A later link, even one typed to name that folder, signs for its own.
+        for typed in ("example-repo/reports", theirs, theirs.split("/")[0]):
+            with self.subTest(typed=typed):
+                done = self.run_tool("link", typed)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                fields = self.fields(done.stdout)
+                [held] = [rule[2] for rule in json.loads(base64.b64decode(fields["policy"]))["conditions"]
+                          if isinstance(rule, list) and rule[0] == "starts-with"]
+                self.assertEqual(held + "${filename}", fields["key"])
+                self.assertFalse(first.startswith(held), held)
+                self.assertFalse(theirs.startswith(held), held)
+
+    def test_every_text_shows_the_folder_ahead_of_the_prefix(self):
+        """sd:11052 review: no text keeps the folder under the prefix, the
+        shape a link signed earlier reaches."""
         texts = {"help": self.run_tool("help").stdout, "README.md": (TOOL / "README.md").read_text(),
-                 "docstring": shared_upload.__doc__}
+                 "source": (TOOL / "shared_upload.py").read_text()}
         for name, text in texts.items():
             with self.subTest(text=name):
-                self.assertIn(caveat, " ".join(text.split()))
-                self.assertIn("deactivate", " ".join(text.split()))
-        readme = " ".join(texts["README.md"].split())
-        self.assertNotIn("so no link can replace another's files", readme)
-        self.assertNotIn("into its folder until it expires", readme)
-        source = (TOOL / "shared_upload.py").read_text()
-        self.assertNotIn("two links for one prefix never share a key", source)
+                self.assertRegex(text, r"<UTC stamp>-<8 hex>/<(key-)?prefix>/")
+                self.assertNotRegex(text, r"prefix>/<UTC stamp>")
+                self.assertIn("signed before sd:11052", " ".join(text.split()))
 
     def test_options_and_the_config_set_lifetime_and_size(self):
         done = self.run_tool("link", "example-repo", "--expires", "30m", "--max-mb", "20")
@@ -148,7 +166,7 @@ class SharedUpload(unittest.TestCase):
         policy = json.loads(base64.b64decode(self.fields(done.stdout)["policy"]))
         self.assertIn(["content-length-range", 1, 20 * 1024 * 1024], policy["conditions"])
         self.assertRegex(self.fields(done.stdout)["key"],
-                         r"^example-repo/[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}/\$\{filename\}$")
+                         r"^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}/example-repo/\$\{filename\}$")
         stamp = datetime.datetime.strptime(self.fields(done.stdout)["x-amz-date"], "%Y%m%dT%H%M%SZ")
         expiry = datetime.datetime.strptime(policy["expiration"], "%Y-%m-%dT%H:%M:%SZ")
         self.assertEqual(expiry - stamp, datetime.timedelta(minutes=30))
