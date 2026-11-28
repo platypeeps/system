@@ -991,7 +991,6 @@ class ExtraPolicyCase(unittest.TestCase):
             ("ssm:SendCommand", prefix + "instance/probe", resource),
             ("ssm:SendCommand", "arn:aws:ssm:eu-west-1::document/AWS-RunShellScript", {}),
             ("ssm:StartSession", prefix + "instance/probe", {**resource, "ssm:SessionDocumentAccessCheck": "true"}),
-            ("ssm:StartSession", "arn:aws:ssm:eu-west-1::document/AWS-StartPortForwardingSession", {}),
             ("iam:PassRole", role, {"iam:PassedToService": "ec2.amazonaws.com"}),
             ("ec2:DeleteSecurityGroup", prefix + "security-group/probe", resource),
             # The deployment's hourly cost estimate reads the Pricing API: read-only, no spend (sd:5356).
@@ -1047,6 +1046,19 @@ class ExtraPolicyCase(unittest.TestCase):
                     self.assertEqual(decision(self, policy, action, arn, {}), "implicitDeny")
         self.assertEqual(decision(self, policy, "ssm:StartSession", prefix + "instance/probe",
                                   {**resource, "ssm:SessionDocumentAccessCheck": "false"}), "implicitDeny")
+        # No tunnel: IAM cannot pin the forwarded port, so a tunnel reaches
+        # SSH and runs commands no output log records (sd:10317). The deny
+        # outranks any grant attached beside this policy later.
+        for document in ("AWS-StartPortForwardingSession", "AWS-StartPortForwardingSessionToRemoteHost",
+                         "AWS-StartSSHSession"):
+            for region, owner in (("eu-west-1", ""), ("us-east-1", ""), ("eu-west-1", ACCOUNT_ID)):
+                arn = f"arn:aws:ssm:{region}:{owner}:document/{document}"
+                with self.subTest(document=arn):
+                    self.assertEqual(decision(self, policy, "ssm:StartSession", arn, {}, broad=True),
+                                     "explicitDeny")
+        # Commands still run: deploy needs only SendCommand.
+        self.assertEqual(decision(self, policy, "ssm:SendCommand",
+                                  "arn:aws:ssm:eu-west-1::document/AWS-RunShellScript", {}), "allowed")
 
     def test_instance_role_example_reads_only_its_own_staged_archive(self):
         # The host fetches its archive by key with its own credentials, so
