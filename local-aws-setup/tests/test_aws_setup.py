@@ -1140,7 +1140,6 @@ class ExtraPolicyCase(unittest.TestCase):
                 self.assertEqual(box.calls(), [])
         for statement in (
             {"Action": "ssm:StartSession", "Resource": instance, "Condition": checked},
-            {"Action": "ssm:StartSession", "Resource": "arn:aws:ssm:us-east-1::document/AWS-StartPortForwardingSession"},
             {"Action": "ssm:SendCommand", "Resource": [instance, "arn:aws:ssm:us-east-1::document/AWS-RunShellScript"]},
             {"Action": "*", "Resource": "arn:aws:s3:::example-bucket/*"},
         ):
@@ -1149,6 +1148,38 @@ class ExtraPolicyCase(unittest.TestCase):
                 self.extra(box, document={"Version": "2012-10-17", "Statement": [{"Effect": "Allow", **statement}]})
                 done = box.run("render", "x", "provision")
                 self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_tunnel_grant_never_calls_aws(self):
+        # A deployer's copy of the old template keeps ForwardApprovedPorts;
+        # apply must refuse it, not keep the tunnel open (sd:10317).
+        instance = f"arn:aws:ec2:us-east-1:{ACCOUNT_ID}:instance/*"
+        checked = {"BoolIfExists": {"ssm:SessionDocumentAccessCheck": "true"}}
+        for statement in (
+            {"Sid": "ForwardApprovedPorts", "Action": "ssm:StartSession",
+             "Resource": "arn:aws:ssm:us-east-1::document/AWS-StartPortForwardingSession"},
+            {"Action": "ssm:startsession", "Resource": f"arn:aws:ssm:us-east-1:{ACCOUNT_ID}:document/AWS-StartPortForwardingSession"},
+            {"Action": "ssm:StartSession", "Resource": "arn:aws:ssm:*::document/AWS-StartPortForwardingSessionToRemoteHost"},
+            {"Action": "ssm:StartSession", "Resource": "arn:aws:ssm:us-east-1::document/AWS-StartSSHSession"},
+            {"Action": "ssm:Start*", "Resource": "arn:aws:ssm:us-east-1::document/AWS-StartPort*"},
+            {"Action": "ssm:StartSession", "Resource": [instance, "arn:aws:ssm:us-east-1::document/*"], "Condition": checked},
+            {"Action": "ssm:StartSession", "Resource": "arn:aws:ssm:us-east-1::document/${aws:PrincipalTag/Doc}"},
+        ):
+            with self.subTest(statement=statement):
+                box = self.ready(EXTRA_POLICIES="provision")
+                self.extra(box, document={"Version": "2012-10-17", "Statement": [{"Effect": "Allow", **statement}]})
+                done = box.run("apply", "x")
+                self.assertNotEqual(done.returncode, 0)
+                # A wildcard that also opens the shell fails on that rule first.
+                self.assertRegex(done.stderr, "SSM tunnel|interactive SSM shell")
+                self.assertEqual(box.calls(), [])
+        # A deny of the same documents is what the template carries.
+        box = self.ready(EXTRA_POLICIES="provision")
+        self.extra(box, document={"Version": "2012-10-17", "Statement": [
+            {"Effect": "Allow", "Action": "ssm:StartSession", "Resource": instance, "Condition": checked},
+            {"Effect": "Deny", "Action": "ssm:StartSession",
+             "Resource": "arn:aws:ssm:*:*:document/AWS-StartPortForwardingSession*"}]})
+        done = box.run("render", "x", "provision")
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_all_ownership_checks_precede_every_write(self):
         box = self.ready(EXTRA_POLICIES="provision")

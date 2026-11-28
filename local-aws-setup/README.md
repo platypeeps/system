@@ -111,15 +111,26 @@ EBS block reads, snapshot or image sharing, console screenshots and Instance Con
 The deployer launches from a public Canonical image and needs none of them.
 A launch source must be owned by `amazon` or Canonical, so an untagged private backup is denied too.
 
-The template allows `AWS-RunShellScript` for commands and denies tunnels (sd:10317).
-IAM cannot pin the port a tunnel forwards, so a tunnel reaches SSH and runs commands no output log records.
-Its deny covers `AWS-StartPortForwardingSession*` and `AWS-StartSSHSession` in every region, and outranks a grant attached later.
-The agent's `agent-ssm-deny` already denies every session, so no principal of a deployment can open a tunnel.
-The simulator's `deploy` stages its archive through S3 and needs no tunnel; its `ssh` and `tunnel` commands fail at `StartSession`.
-Before applying this to a live deployer, deploy once to a disposable deployment with the deny attached, and record that receipt.
+The template allows `AWS-RunShellScript` for commands.
 Its instance statement sets `ssm:SessionDocumentAccessCheck`, so a session without a document cannot fall back to a shell.
 `validate-policies.py` refuses a supplemental policy that grants the interactive `SSM-SessionManagerRunShell` document.
 It catches a grant by name, by wildcard, and as the default document of an unchecked instance session.
+
+#### Tunnels
+
+The template denies tunnels (sd:10317).
+IAM cannot pin the port a tunnel forwards, so a tunnel reaches SSH and runs commands no output log records.
+Its deny covers `AWS-StartPortForwardingSession*` and `AWS-StartSSHSession` in every region, and outranks a grant attached later.
+The agent's `agent-ssm-deny` already denies every session.
+`validate-policies.py` refuses a supplemental policy that allows `ssm:StartSession` on a tunnel document, by name or by wildcard.
+So `render`, `simulate` and `apply` refuse a copy of the old template, whose `ForwardApprovedPorts` statement allowed one, before any AWS call.
+The simulator's `deploy` stages its archive through S3 and needs no tunnel; its `ssh` and `tunnel` commands fail at `StartSession`.
+
+An existing deployer moves in this order:
+
+1. Attach the new template to a disposable deployer, deploy once, and record that receipt.
+2. Replace the deployer's copy with the new template: delete `ForwardApprovedPorts` and add `DenyTunnelSessions`.
+3. Run `apply`, then `check`, for the live deployer.
 
 Replace every `{{...}}` placeholder in the template before rendering or applying it:
 
