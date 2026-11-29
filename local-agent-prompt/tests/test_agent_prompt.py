@@ -401,6 +401,10 @@ class SharedPolicy(unittest.TestCase):
         self.assertIn("--kind decision", rule)
         self.assertIn("repro or test", rule)
         self.assertIn("fix or reject a lane blocker", rule)
+        # sd:11111: chained after "after round 3 ... then", the lane-blocker clause
+        # read as round 3 only and set "file" beside "never file"; keep it apart.
+        self.assertIn(". At any round, fix or reject a lane blocker; never retry or file it", rule)
+        self.assertNotIn("; then fix or reject a lane blocker", rule)
 
     def test_a_blocker_needs_a_reachable_trigger_or_a_trust_boundary(self):
         # sd:10322: pack sd:10288 made a repro on input no caller or data carries
