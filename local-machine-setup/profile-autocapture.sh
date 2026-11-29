@@ -51,6 +51,20 @@ if [ ! -d "$PROFILE_DIR" ]; then
   exit 1
 fi
 
+# Fast-forward the checkout that holds the profiles first: capture --apply
+# refuses one behind its upstream, and on 2026-11-28 one commit pushed from
+# another machine failed the night that way (sd:11058). Only a fast-forward:
+# a diverged checkout, or a local edit the new commits touch, is left as it
+# is, and capture's own refusal then names the fix. The fetch is bounded.
+repo=$(git -C "$PROFILE_DIR" rev-parse --show-toplevel 2>/dev/null || :)
+if [ -n "$repo" ] && git -C "$repo" rev-parse --verify --quiet '@{u}' >/dev/null 2>&1; then
+  . "$DIR/../lib/bounded.sh"
+  if ! { st_step 120 env GIT_SSH_COMMAND="ssh -o ConnectTimeout=5" git -C "$repo" fetch --quiet \
+         && git -C "$repo" merge --ff-only --quiet '@{u}'; }; then
+    echo "profile-autocapture: could not fast-forward $repo to its upstream; capture decides." >&2
+  fi
+fi
+
 # The held set last alerted on, in machine-setup.sh's state folder.
 STATE_DIR="${MACHINE_SETUP_STATE:-$HOME/.config/machine-setup}"
 HELD_RECORD="$STATE_DIR/autocapture-held"
