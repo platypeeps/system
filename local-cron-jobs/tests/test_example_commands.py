@@ -766,7 +766,8 @@ class NightlyBackupGradeTest(unittest.TestCase):
             # step_rc, or runs the command when step_rc is 0.
             (fx.tmp / "lib/bounded.sh").write_text(
                 f'st_step() {{ echo "$1" >> "{self.steps}"; shift\n'
-                f'  [ {step_rc} -eq 0 ] || return {step_rc}; "$@"; }}\n')
+                f'  [ {step_rc} -eq 0 ] || return {step_rc}; "$@"; }}\n'
+                'st_bounded() { shift; "$@"; }\n')
         sd_db = fx.home / "repos/platypeeps/sd-workflow/bin/sd-db"
         sd_db.parent.mkdir(parents=True)
         sd_db.write_text('#!/bin/sh\nexit "$SNAPSHOT_RC"\n')
@@ -871,11 +872,13 @@ class NightlyBackupGradeTest(unittest.TestCase):
                          f"|{snap}|{nas}/sd-backups/.incoming/2026-01-01.1|runner-journal/*.lock\n"
                          f"|{backups}|{nas}/sd-backups|runner-journal/*.lock\n")
 
-    def publish(self, mirror_body):
+    def publish(self, mirror_body, hang=None):
         """Run the job with a real st_step and a mirror-sync stub.
 
         The NAS already holds last night's complete snapshot, 2026-01-01;
-        tonight's, 2026-01-02, holds two files.
+        tonight's, 2026-01-02, holds two files. `hang` names a program
+        that hangs on the NAS folder, as a stale smbfs mount does
+        (sd:8549), with the probe bound shrunk to 2 s.
         """
         fx = Fixture()
         self.addCleanup(fx.destroy)
@@ -884,7 +887,9 @@ class NightlyBackupGradeTest(unittest.TestCase):
         mirror.write_text(
             '#!/bin/sh\n'
             'src=${MIRROR_SYNC_PAIRS%%|*}; rest=${MIRROR_SYNC_PAIRS#*|}; dst=${rest%%|*}\n'
-            'mkdir -p "$dst"\n' + mirror_body)
+            # The real mirror-sync probes the share first; the stub's
+            # own writes stand clear of a hanging program.
+            'PATH=/bin:/usr/bin; mkdir -p "$dst"\n' + mirror_body)
         sd_db = fx.home / "repos/platypeeps/sd-workflow/bin/sd-db"
         sd_db.parent.mkdir(parents=True)
         sd_db.write_text("#!/bin/sh\nexit 0\n")
@@ -898,10 +903,18 @@ class NightlyBackupGradeTest(unittest.TestCase):
         (self.nas / "2026-01-01").mkdir(parents=True)
         for name in ("backup-manifest.json", "sd.db"):
             (self.nas / "2026-01-01" / name).write_text((backups / "2026-01-01" / name).read_text())
+        env = {"SD_DB_PYTHON": "true", "SD_DB_BACKUP_DESTINATION": str(backups),
+               "SD_DB_BACKUP_NAS_FOLDER": str(fx.tmp / "nas")}
+        if hang:
+            stub = fx.tmp / "hang-bin" / hang
+            stub.parent.mkdir()
+            real = shutil.which(hang)
+            stub.write_text(f'#!/bin/sh\ncase "$*" in *"{self.nas}"*) sleep 30 ;; esac\nexec {real} "$@"\n')
+            stub.chmod(0o755)
+            env.update(PATH=f"{stub.parent}:{fx.path()}", MIRROR_SYNC_PROBE_TIMEOUT="2")
         fx.write_job(self.JOB.stem, self.JOB.read_text())
-        result = fx.exec_job(self.JOB.stem, {
-            "SD_DB_PYTHON": "true", "SD_DB_BACKUP_DESTINATION": str(backups),
-            "SD_DB_BACKUP_NAS_FOLDER": str(fx.tmp / "nas")}, timeout=40)
+        self.started = time.monotonic()
+        result = fx.exec_job(self.JOB.stem, env, timeout=40)
         log = (fx.folder / "logs" / f"{self.JOB.stem}.log").read_text()
         return result, log
 
@@ -941,6 +954,25 @@ class NightlyBackupGradeTest(unittest.TestCase):
         self.assertEqual(self.dated(), ["2026-01-01", "2026-01-02"], log)
         self.assertEqual((self.nas / "2026-01-02" / "sd.db").read_text(), "2026-01-02\n")
         self.assertFalse((self.nas / ".incoming" / "2026-01-02").exists(), log)
+
+    def test_a_share_that_hangs_before_the_copy_skips_it_with_a_warning(self):
+        """REGRESSION (sd:11066): the staging folder is made on the share
+        before mirror-sync's probe runs. On a stale mount it hung to the
+        5400 s bound, where mirror-sync's probe skips with a warning."""
+        result, log = self.publish('cp -R "$src/." "$dst/"\n', hang="mkdir")
+        self.assertLess(time.monotonic() - self.started, 20, log)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr + log)
+        self.assertIn(SKIPPED, log)
+        self.assertEqual(self.dated(), ["2026-01-01"], log)
+
+    def test_a_share_that_hangs_at_the_rename_skips_it_with_a_warning(self):
+        """REGRESSION (sd:11066): the rename into the dated name hung the
+        same way, unbounded."""
+        result, log = self.publish('cp -R "$src/." "$dst/"\n', hang="mv")
+        self.assertLess(time.monotonic() - self.started, 20, log)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr + log)
+        self.assertIn(SKIPPED, log)
+        self.assertEqual(self.dated(), ["2026-01-01"], log)
 
     def test_the_example_bulk_pair_leaves_the_snapshot_folder_out(self):
         """sd:9070: the job copies sd-backups itself, so the example's one
