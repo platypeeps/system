@@ -872,13 +872,15 @@ class NightlyBackupGradeTest(unittest.TestCase):
                          f"|{snap}|{nas}/sd-backups/.incoming/2026-01-01.1|runner-journal/*.lock\n"
                          f"|{backups}|{nas}/sd-backups|runner-journal/*.lock\n")
 
-    def publish(self, mirror_body, hang=None):
+    def publish(self, mirror_body, hang=None, incoming=None):
         """Run the job with a real st_step and a mirror-sync stub.
 
         The NAS already holds last night's complete snapshot, 2026-01-01;
         tonight's, 2026-01-02, holds two files. `hang` names a program
         that hangs on the NAS folder, as a stale smbfs mount does
-        (sd:8549), with the probe bound shrunk to 2 s.
+        (sd:8549), with the probe bound shrunk to 2 s. `incoming` gets
+        the NAS's .incoming folder and the snapshot root, to stage what
+        an earlier night left there.
         """
         fx = Fixture()
         self.addCleanup(fx.destroy)
@@ -903,6 +905,11 @@ class NightlyBackupGradeTest(unittest.TestCase):
         (self.nas / "2026-01-01").mkdir(parents=True)
         for name in ("backup-manifest.json", "sd.db"):
             (self.nas / "2026-01-01" / name).write_text((backups / "2026-01-01" / name).read_text())
+        self.outside = fx.tmp / "outside"
+        (self.outside / "keep").mkdir(parents=True)
+        if incoming:
+            (self.nas / ".incoming").mkdir()
+            incoming(self.nas / ".incoming", str(backups))
         env = {"SD_DB_PYTHON": "true", "SD_DB_BACKUP_DESTINATION": str(backups),
                "SD_DB_BACKUP_NAS_FOLDER": str(fx.tmp / "nas")}
         if hang:
@@ -954,6 +961,7 @@ class NightlyBackupGradeTest(unittest.TestCase):
         self.assertEqual(self.dated(), ["2026-01-01", "2026-01-02"], log)
         self.assertEqual((self.nas / "2026-01-02" / "sd.db").read_text(), "2026-01-02\n")
         self.assertFalse((self.nas / ".incoming" / "2026-01-02").exists(), log)
+        self.assertFalse((self.nas / ".incoming" / "2026-01-02.owner").exists(), log)
 
     def test_a_share_that_hangs_before_the_copy_skips_it_with_a_warning(self):
         """REGRESSION (sd:11066): the staging folder is made on the share
@@ -973,6 +981,48 @@ class NightlyBackupGradeTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr + log)
         self.assertIn(SKIPPED, log)
         self.assertEqual(self.dated(), ["2026-01-01"], log)
+
+    def test_a_part_this_job_staged_is_deleted_a_later_night(self):
+        """REGRESSION (sd:11067): a copy a bound stopped left its part in
+        .incoming, and a later night, staging another name, never
+        deleted it: up to a whole snapshot each time."""
+        def stage(inc, root):
+            (inc / "2025-12-31").mkdir()
+            (inc / "2025-12-31" / "sd.db").write_text("part\n")
+            (inc / "2025-12-31.owner").write_text(root)
+        result, log = self.publish('cp -R "$src/." "$dst/"\n', incoming=stage)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr + log)
+        self.assertEqual(sorted(p.name for p in (self.nas / ".incoming").iterdir()), [], log)
+
+    def test_a_stopped_copy_leaves_an_owner_file_naming_the_root(self):
+        result, log = self.publish('[ -f "$src/backup-manifest.json" ] || exit 9\n'
+                                   'cp "$src/backup-manifest.json" "$dst/"; exit 124\n')
+        self.assertIn("stopped at its", log)
+        owner = self.nas / ".incoming" / "2026-01-02.owner"
+        self.assertEqual(owner.read_text(), str(self.nas.parent.parent / "backups"), log)
+        self.assertTrue((self.nas / ".incoming" / "2026-01-02").is_dir(), log)
+
+    def test_the_job_deletes_nothing_in_incoming_it_cannot_prove_it_staged(self):
+        """sd:11061 review: no blind rm. A part with no owner file, an
+        owner file naming another root, a name that is not a dated
+        folder, and a link out of .incoming all stay."""
+        def stage(inc, root):
+            for name in ("2025-12-29", "2025-12-30", "notes"):
+                (inc / name).mkdir()
+                (inc / name / "f").write_text("x\n")
+            (inc / "2025-12-30.owner").write_text("/elsewhere/sd-backups")
+            (inc / "notes.owner").write_text(root)
+            (inc / "...owner").write_text(root)
+            (inc / "..owner").write_text(root)
+            (inc / "2025-12-28").symlink_to(self.outside)
+            (inc / "2025-12-28.owner").write_text(root)
+        result, log = self.publish('cp -R "$src/." "$dst/"\n', incoming=stage)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr + log)
+        left = sorted(p.name for p in (self.nas / ".incoming").iterdir())
+        self.assertEqual(left, ["...owner", "..owner", "2025-12-29", "2025-12-30",
+                                "2025-12-30.owner", "notes", "notes.owner"], log)
+        self.assertTrue((self.outside / "keep").is_dir(), log)
+        self.assertEqual(self.dated(), ["2026-01-01", "2026-01-02"], log)
 
     def test_the_example_bulk_pair_leaves_the_snapshot_folder_out(self):
         """sd:9070: the job copies sd-backups itself, so the example's one
