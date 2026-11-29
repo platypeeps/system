@@ -68,14 +68,16 @@ SD_DB_BACKUP_NAS_FOLDER="${SD_DB_BACKUP_NAS_FOLDER-}"
 # the rename. At the end it deletes each dated part whose owner file
 # names this root, then the owner file. Anything else in .incoming
 # stays. That cleanup runs under its own 600 s bound; past it the run
-# warns and the next night goes on.
+# warns and the next night goes on. Each step stops at the first failure
+# (sd:11067 review): no copy starts without its owner file, an owner
+# file goes only with its part, and a failed delete fails the run.
 # $1 snapshot root, $2 NAS copy, $3 mirror-sync.sh, $4 lib/bounded.sh.
 SD_DB_BACKUP_PUBLISH='set -e; export MIRROR_SYNC_ADDITIVE=1; . "$4"
 share() { rc=0; st_bounded "${MIRROR_SYNC_PROBE_TIMEOUT:-60}" "$@" || rc=$?
   [ $rc -ne 124 ] || { echo "!!! NAS folder does not answer: $*" >&2; exit 75; }; return $rc; }
 n=$(ls -1 "$1" | grep -E "^[0-9]{4}-[0-9]{2}-[0-9]{2}([.][0-9]+)?\$" | sort -t. -k1,1 -k2,2n | tail -n 1) || n=
 if [ -n "$n" ]; then
-  s=0; share sh -c "[ ! -e \"\$1/\$2\" ] || exit 3; mkdir -p \"\$1/.incoming\"
+  s=0; share sh -c "set -e; [ ! -e \"\$1/\$2\" ] || exit 3; mkdir -p \"\$1/.incoming\"
     printf %s \"\$3\" > \"\$1/.incoming/\$2.owner\"; mkdir -p \"\$1/.incoming/\$2\"" sh "$2" "$n" "$1" || s=$?
   if [ $s -eq 0 ]; then
     MIRROR_SYNC_PAIRS="$1/$n|$2/.incoming/$n|runner-journal/*.lock" sh "$3" sync
@@ -84,10 +86,10 @@ if [ -n "$n" ]; then
   elif [ $s -ne 3 ]; then exit $s; fi
 fi
 MIRROR_SYNC_PAIRS="$1|$2|runner-journal/*.lock" sh "$3" sync
-c=0; st_bounded 600 sh -c "for f in \"\$1\"/.incoming/*.owner; do [ -f \"\$f\" ] || continue
+c=0; st_bounded 600 sh -c "r=0; for f in \"\$1\"/.incoming/*.owner; do [ -f \"\$f\" ] || continue
   x=\${f##*/}; x=\${x%.owner}; case \$x in \"\"|[!0-9]*|*[!0-9.-]*) continue ;; esac
   [ \"\$(cat \"\$f\")\" = \"\$2\" ] || continue
-  rm -rf \"\$1/.incoming/\$x\"; rm -f \"\$f\"; done" sh "$2" "$1" || c=$?
+  rm -rf \"\$1/.incoming/\$x\" && rm -f \"\$f\" || r=1; done; exit \$r" sh "$2" "$1" || c=$?
 [ $c -ne 124 ] || { echo "warning: .incoming cleanup stopped at its 600 s bound; it goes on tomorrow"; c=0; }
 exit $c'
 SD_DB_BACKUP_NAS="\"\${SD_DB_PYTHON:-python3}\" \"$ROOT/../local-mirror-sync/offsite-verify.py\" --preflight-only --destination \"$SD_DB_BACKUP_NAS_FOLDER\" && . \"$ROOT/../lib/bounded.sh\" && st_step 5400 sh -c '$SD_DB_BACKUP_PUBLISH' sh \"${SD_DB_BACKUP_DESTINATION:-/Volumes/local/Backup/sd-backups}\" \"$SD_DB_BACKUP_NAS_FOLDER/sd-backups\" \"$ROOT/../local-mirror-sync/mirror-sync.sh\" \"$ROOT/../lib/bounded.sh\""

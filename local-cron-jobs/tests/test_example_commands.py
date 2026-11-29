@@ -1002,6 +1002,58 @@ class NightlyBackupGradeTest(unittest.TestCase):
         self.assertEqual(owner.read_text(), str(self.nas.parent.parent / "backups"), log)
         self.assertTrue((self.nas / ".incoming" / "2026-01-02").is_dir(), log)
 
+    def test_a_failed_owner_write_stages_no_copy(self):
+        """REGRESSION (sd:11067 review): the staging chain went on past a
+        failed owner write and copied a part no later night could prove
+        it staged, so it stayed for good."""
+        def stage(inc, root):
+            (inc / "2026-01-02.owner").mkdir()  # the write into it fails
+        result, log = self.publish('cp -R "$src/." "$dst/"\n', incoming=stage)
+        self.assertNotEqual(result.returncode, 0, log)
+        self.assertIn(self.SAFE, log)
+        self.assertFalse((self.nas / ".incoming" / "2026-01-02").exists(), log)
+        self.assertEqual(self.dated(), ["2026-01-01"], log)
+
+    def test_a_failed_incoming_folder_fails_the_run(self):
+        def stage(inc, root):
+            inc.rmdir()
+            inc.write_text("not a folder\n")
+        result, log = self.publish('cp -R "$src/." "$dst/"\n', incoming=stage)
+        self.assertNotEqual(result.returncode, 0, log)
+        self.assertIn(self.SAFE, log)
+        self.assertEqual(self.dated(), ["2026-01-01"], log)
+
+    def locked_part(self, inc, root, name):
+        """An owned part a delete cannot remove: its folder is read-only."""
+        (inc / name).mkdir()
+        (inc / name / "sd.db").write_text("part\n")
+        (inc / f"{name}.owner").write_text(root)
+        (inc / name).chmod(0o555)
+        self.addCleanup((inc / name).chmod, 0o755)
+
+    def test_a_failed_delete_keeps_the_owner_file(self):
+        """REGRESSION (sd:11067 review): the owner file went even when the
+        part's delete failed, and the rest of the part lost its proof."""
+        result, log = self.publish('cp -R "$src/." "$dst/"\n',
+                                   incoming=lambda inc, root: self.locked_part(inc, root, "2025-12-31"))
+        self.assertTrue((self.nas / ".incoming" / "2025-12-31.owner").is_file(), log)
+        self.assertNotEqual(result.returncode, 0, log)
+        self.assertIn(self.SAFE, log)
+
+    def test_a_failed_delete_before_the_last_part_fails_the_run(self):
+        """sd:11067 review class: the loop's exit was the last part's, so
+        an earlier part's failed delete read as success."""
+        def stage(inc, root):
+            self.locked_part(inc, root, "2025-12-30")
+            (inc / "2025-12-31").mkdir()
+            (inc / "2025-12-31.owner").write_text(root)
+        result, log = self.publish('cp -R "$src/." "$dst/"\n', incoming=stage)
+        self.assertNotEqual(result.returncode, 0, log)
+        self.assertIn(self.SAFE, log)
+        self.assertFalse((self.nas / ".incoming" / "2025-12-31").exists(), log)
+        self.assertTrue((self.nas / ".incoming" / "2025-12-30.owner").is_file(), log)
+        self.assertEqual(self.dated(), ["2026-01-01", "2026-01-02"], log)
+
     def test_the_job_deletes_nothing_in_incoming_it_cannot_prove_it_staged(self):
         """sd:11061 review: no blind rm. A part with no owner file, an
         owner file naming another root, a name that is not a dated
