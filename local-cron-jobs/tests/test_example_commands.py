@@ -854,8 +854,8 @@ class NightlyBackupGradeTest(unittest.TestCase):
         sd_db.write_text("#!/bin/sh\nexit 0\n")
         sd_db.chmod(0o755)
         backups = fx.tmp / "backups"
-        (backups / "2026-01-01T021000").mkdir(parents=True)
-        (backups / "2026-01-01T021000" / "db.sqlite").write_text("db\n")
+        (backups / "2026-01-01.1").mkdir(parents=True)
+        (backups / "2026-01-01.1" / "db.sqlite").write_text("db\n")
         nas = fx.tmp / "nas"
         nas.mkdir()
         fx.write_job(self.JOB.stem, self.JOB.read_text())
@@ -864,10 +864,83 @@ class NightlyBackupGradeTest(unittest.TestCase):
             "SD_DB_BACKUP_NAS_FOLDER": str(nas), "CRON_JOBS_JOB_TIMEOUT": "10s"}, timeout=40)
         log = (fx.folder / "logs" / f"{self.JOB.stem}.log").read_text()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr + log)
-        self.assertTrue((nas / "sd-backups/2026-01-01T021000/db.sqlite").is_file(), log)
+        self.assertTrue((nas / "sd-backups/2026-01-01.1/db.sqlite").is_file(), log)
         self.assertNotIn(SKIPPED, log)
+        snap = backups / "2026-01-01.1"
         self.assertEqual(calls.read_text(),
+                         f"|{snap}|{nas}/sd-backups/.incoming/2026-01-01.1|runner-journal/*.lock\n"
                          f"|{backups}|{nas}/sd-backups|runner-journal/*.lock\n")
+
+    def publish(self, mirror_body):
+        """Run the job with a real st_step and a mirror-sync stub.
+
+        The NAS already holds last night's complete snapshot, 2026-01-01;
+        tonight's, 2026-01-02, holds two files.
+        """
+        fx = Fixture()
+        self.addCleanup(fx.destroy)
+        mirror = fx.tmp / "local-mirror-sync/mirror-sync.sh"
+        mirror.parent.mkdir(parents=True)
+        mirror.write_text(
+            '#!/bin/sh\n'
+            'src=${MIRROR_SYNC_PAIRS%%|*}; rest=${MIRROR_SYNC_PAIRS#*|}; dst=${rest%%|*}\n'
+            'mkdir -p "$dst"\n' + mirror_body)
+        sd_db = fx.home / "repos/platypeeps/sd-workflow/bin/sd-db"
+        sd_db.parent.mkdir(parents=True)
+        sd_db.write_text("#!/bin/sh\nexit 0\n")
+        sd_db.chmod(0o755)
+        backups = fx.tmp / "backups"
+        for name in ("2026-01-01", "2026-01-02"):
+            (backups / name).mkdir(parents=True)
+            (backups / name / "backup-manifest.json").write_text("{}\n")
+            (backups / name / "sd.db").write_text(name + "\n")
+        self.nas = fx.tmp / "nas" / "sd-backups"
+        (self.nas / "2026-01-01").mkdir(parents=True)
+        for name in ("backup-manifest.json", "sd.db"):
+            (self.nas / "2026-01-01" / name).write_text((backups / "2026-01-01" / name).read_text())
+        fx.write_job(self.JOB.stem, self.JOB.read_text())
+        result = fx.exec_job(self.JOB.stem, {
+            "SD_DB_PYTHON": "true", "SD_DB_BACKUP_DESTINATION": str(backups),
+            "SD_DB_BACKUP_NAS_FOLDER": str(fx.tmp / "nas")}, timeout=40)
+        log = (fx.folder / "logs" / f"{self.JOB.stem}.log").read_text()
+        return result, log
+
+    def dated(self):
+        return sorted(p.name for p in self.nas.iterdir() if p.name[0].isdigit())
+
+    def test_a_copy_stopped_partway_publishes_no_partial_snapshot(self):
+        """REGRESSION (sd:11057 review): a copy stopped at the bound left
+        tonight's folder half written under its dated name, and
+        offsite-verify, which restores the newest one, failed the morning
+        with last night's complete snapshot on the share."""
+        # Like rsync stopped partway: each folder it reaches gets its
+        # manifest, and the database never arrives.
+        result, log = self.publish(
+            'if [ -f "$src/backup-manifest.json" ]; then cp "$src/backup-manifest.json" "$dst/"\n'
+            'else for d in "$src"/*/; do n=$(basename "$d"); [ -e "$dst/$n" ] && continue\n'
+            '  mkdir "$dst/$n" && cp "$d/backup-manifest.json" "$dst/$n/"; done; fi\n'
+            'exit 124\n')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr + log)
+        self.assertIn("stopped at its", log)
+        self.assertEqual(self.dated(), ["2026-01-01"], log)
+
+    def test_a_root_copy_stopped_after_the_publish_keeps_tonight_newest(self):
+        """sd:11057 review: the root copy after the publish brings only
+        older folders, so stopping it leaves tonight's snapshot whole."""
+        result, log = self.publish(
+            '[ -f "$src/backup-manifest.json" ] || exit 124\n'
+            'cp -R "$src/." "$dst/"\n')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr + log)
+        self.assertIn("stopped at its", log)
+        self.assertEqual(self.dated(), ["2026-01-01", "2026-01-02"], log)
+        self.assertEqual((self.nas / "2026-01-02" / "sd.db").read_text(), "2026-01-02\n")
+
+    def test_a_complete_copy_publishes_the_snapshot_whole(self):
+        result, log = self.publish('cp -R "$src/." "$dst/"\n')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr + log)
+        self.assertEqual(self.dated(), ["2026-01-01", "2026-01-02"], log)
+        self.assertEqual((self.nas / "2026-01-02" / "sd.db").read_text(), "2026-01-02\n")
+        self.assertFalse((self.nas / ".incoming" / "2026-01-02").exists(), log)
 
     def test_the_example_bulk_pair_leaves_the_snapshot_folder_out(self):
         """sd:9070: the job copies sd-backups itself, so the example's one
