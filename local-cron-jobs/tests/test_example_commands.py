@@ -409,7 +409,8 @@ class SecretScanWeeklyTest(unittest.TestCase):
 # mirror-sync.sh: each records its call and exits with its own code.
 RECORD = '#!/bin/sh\nprintf "%s %s\\n" "{name}" "$*" >> "$CHAIN_MARKER"\nexit "${{{rc}:-0}}"\n'
 # MIRROR_SLEEP holds the copy the way the share did under nas-full-copy (sd:4912).
-MIRROR_RECORD = ('#!/bin/sh\nprintf "mirror %s %s %s\\n" "$MIRROR_SYNC_CONF" "$MIRROR_SYNC_ADDITIVE" "$*"'
+# A staged copy names its pair in MIRROR_SYNC_PAIRS, and the record shows it.
+MIRROR_RECORD = ('#!/bin/sh\nprintf "mirror %s %s %s\\n" "${MIRROR_SYNC_PAIRS:-$MIRROR_SYNC_CONF}" "$MIRROR_SYNC_ADDITIVE" "$*"'
                  ' >> "$CHAIN_MARKER"\n[ -z "$MIRROR_SLEEP" ] || sleep "$MIRROR_SLEEP"\nexit "${MIRROR_RC:-0}"\n')
 
 
@@ -441,7 +442,13 @@ class HourlyBackupJobTest(unittest.TestCase):
             path.write_text(text)
             path.chmod(0o755)
         marker = fx.tmp / "chain-calls"
-        env = {"CHAIN_MARKER": str(marker), "SD_DB_PYTHON": str(fx.tmp / "python"), **codes}
+        # A local root with one snapshot and a NAS folder, both in the
+        # fixture: the staged copy writes beside the NAS folder (sd:11061).
+        self.backups, self.nas = fx.tmp / "backups", fx.tmp / "nas"
+        (self.backups / "2026-01-01.1").mkdir(parents=True)
+        env = {"CHAIN_MARKER": str(marker), "SD_DB_PYTHON": str(fx.tmp / "python"),
+               "SD_DB_BACKUP_HOURLY_DESTINATION": str(self.backups),
+               "SD_DB_BACKUP_HOURLY_NAS_FOLDER": str(self.nas), **codes}
         fx.write_job(self.JOB.stem, job_text or self.JOB.read_text())
         result = fx.exec_job(self.JOB.stem, extra_env=env)
         return result, marker.read_text().splitlines() if marker.exists() else []
@@ -457,7 +464,7 @@ class HourlyBackupJobTest(unittest.TestCase):
         result, calls = self.run_job(text.replace("st_step 300 ", "st_step 2 "), PRUNE_SLEEP="20")
         self.assertLess(time.monotonic() - started, 15, result.stdout + result.stderr)
         self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
-        self.assertEqual([call.split()[0] for call in calls], ["sd-db", "python", "mirror", "sd-db"])
+        self.assertEqual([call.split()[0] for call in calls], ["sd-db", "python", "mirror", "mirror", "sd-db"])
         log = result.stdout + result.stderr + "".join(p.read_text() for p in (self.fx.folder / "logs").glob("*.log"))
         self.assertIn("timed out after 2s: ", log)
 
@@ -467,14 +474,14 @@ class HourlyBackupJobTest(unittest.TestCase):
         runs under st_step with a 2700 s bound; the run shrinks it to 2 s.
         Nothing is pruned after a copy that did not finish."""
         text = self.JOB.read_text()
-        self.assertIn("st_step 2700 env MIRROR_SYNC_CONF=mirrors-nas-hourly.conf MIRROR_SYNC_ADDITIVE=1 sh ", text)
+        self.assertIn("st_step 2700 sh -c '$SD_DB_BACKUP_HOURLY_PUBLISH' sh ", text)
         started = time.monotonic()
         result, calls = self.run_job(text.replace("st_step 2700 ", "st_step 2 "), MIRROR_SLEEP="20")
         self.assertLess(time.monotonic() - started, 15, result.stdout + result.stderr)
         self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
         self.assertEqual([call.split()[0] for call in calls], ["sd-db", "python", "mirror"])
         log = result.stdout + result.stderr + "".join(p.read_text() for p in (self.fx.folder / "logs").glob("*.log"))
-        self.assertIn("timed out after 2s: env MIRROR_SYNC_CONF=mirrors-nas-hourly.conf", log)
+        self.assertIn("timed out after 2s: sh -c set -e;", log)
 
     def test_the_bounded_steps_end_inside_the_job_limit(self):
         """sd:4912: each bounded step ends before JOB_TIMEOUT, with five
@@ -492,18 +499,26 @@ class HourlyBackupJobTest(unittest.TestCase):
     def test_the_snapshot_then_the_preflight_then_the_additive_copy_then_the_prune(self):
         result, calls = self.run_job()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(len(calls), 4, calls)
-        self.assertTrue(calls[0].startswith("sd-db backup --destination /Volumes/local/Backup Local/sd-backups"
-                                            " --require-mount /Volumes/local --keep 24 --no-row-prune"), calls)
+        self.assertEqual(len(calls), 5, calls)
+        self.assertEqual(calls[0], f"sd-db backup --destination {self.backups} --keep 24 --no-row-prune")
         self.assertTrue(calls[1].startswith("python "), calls)
-        self.assertTrue(calls[1].endswith(f"offsite-verify.py --preflight-only --destination {self.NAS}"), calls)
-        self.assertEqual(calls[2], "mirror mirrors-nas-hourly.conf 1 sync")
-        self.assertEqual(calls[3], f"sd-db backup --prune-only --destination {self.NAS} --keep-days 7 --prune-unmanifested")
+        self.assertTrue(calls[1].endswith(f"offsite-verify.py --preflight-only --destination {self.nas}"), calls)
+        # The newest snapshot is staged first, then the pair list runs (sd:11061).
+        self.assertEqual(calls[2], f"mirror {self.backups}/2026-01-01.1|{self.nas}/.incoming/2026-01-01.1 1 sync")
+        self.assertEqual(calls[3], "mirror mirrors-nas-hourly.conf 1 sync")
+        self.assertEqual(calls[4], f"sd-db backup --prune-only --destination {self.nas} --keep-days 7 --prune-unmanifested")
+        self.assertTrue((self.nas / "2026-01-01.1").is_dir(), calls)
+
+    def test_the_job_names_the_default_root_and_nas_placeholder(self):
+        text = self.JOB.read_text()
+        self.assertIn('${SD_DB_BACKUP_HOURLY_DESTINATION:-/Volumes/local/Backup Local/sd-backups}', text)
+        self.assertIn(f'SD_DB_BACKUP_HOURLY_NAS_FOLDER-{self.NAS}}}', text)
 
     def test_a_failed_copy_prunes_nothing(self):
         result, calls = self.run_job(MIRROR_RC="1")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual([call.split()[0] for call in calls], ["sd-db", "python", "mirror"])
+        self.assertFalse((self.nas / "2026-01-01.1").exists(), calls)
 
     def test_the_pair_list_example_copies_to_the_same_placeholder(self):
         conf = EXAMPLES.parent.parent / "local-mirror-sync/mirrors-nas-hourly.conf.example"
@@ -527,13 +542,15 @@ class HourlyBackupJobTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(calls[0], "sd-db backup --destination /tmp/somewhere --keep 24 --no-row-prune")
         self.assertEqual(calls[2:], ["mirror mirrors-nas-hourly.conf 1 sync",
-                                     f"sd-db backup --prune-only --destination {self.NAS} --keep-days 7 --prune-unmanifested"])
+                                     f"sd-db backup --prune-only --destination {self.nas} --keep-days 7 --prune-unmanifested"])
 
     def test_an_empty_nas_folder_takes_the_snapshot_only(self):
         # A one-off or a test switches the copy off by name, not by moving the root.
-        result, calls = self.run_job(SD_DB_BACKUP_HOURLY_NAS_FOLDER="")
+        # With no destination named, the default root and its mount check.
+        result, calls = self.run_job(SD_DB_BACKUP_HOURLY_NAS_FOLDER="", SD_DB_BACKUP_HOURLY_DESTINATION="")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual([call.split()[0] for call in calls], ["sd-db"])
+        self.assertEqual(calls, ["sd-db backup --destination /Volumes/local/Backup Local/sd-backups"
+                                 " --require-mount /Volumes/local --keep 24 --no-row-prune"])
 
 
 class NightlyReviewJobTest(unittest.TestCase):
@@ -738,6 +755,88 @@ class HourlyBackupGradeTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(SKIPPED, log)
         self.assertNotIn(self.SAFE, log)
+
+    def publish(self, mirror_body, stale=False):
+        """Run the job with a real st_step and a mirror-sync stub.
+
+        The NAS already holds the last hour's complete snapshot,
+        2026-01-01.1; this hour's, 2026-01-01.2, holds two files. The
+        stub copies the pair MIRROR_SYNC_PAIRS names, or the pair list's
+        one pair, which HOURLY_SRC and HOURLY_DST stand in for.
+        """
+        fx = Fixture()
+        self.addCleanup(fx.destroy)
+        mirror = fx.tmp / "local-mirror-sync/mirror-sync.sh"
+        mirror.parent.mkdir(parents=True)
+        mirror.write_text(
+            '#!/bin/sh\n'
+            'if [ -n "$MIRROR_SYNC_PAIRS" ]; then src=${MIRROR_SYNC_PAIRS%%|*}\n'
+            '  rest=${MIRROR_SYNC_PAIRS#*|}; dst=${rest%%|*}\n'
+            'else [ "$MIRROR_SYNC_CONF" = mirrors-nas-hourly.conf ] || exit 9\n'
+            '  src=$HOURLY_SRC; dst=$HOURLY_DST; fi\n'
+            '[ "$MIRROR_SYNC_ADDITIVE" = 1 ] || exit 8\n'
+            'mkdir -p "$dst"\n' + mirror_body)
+        sd_db = fx.home / "repos/platypeeps/sd-workflow/bin/sd-db"
+        sd_db.parent.mkdir(parents=True)
+        sd_db.write_text("#!/bin/sh\nexit 0\n")
+        sd_db.chmod(0o755)
+        backups = fx.tmp / "backups"
+        for name in ("2026-01-01.1", "2026-01-01.2"):
+            (backups / name).mkdir(parents=True)
+            (backups / name / "backup-manifest.json").write_text("{}\n")
+            (backups / name / "sd.db").write_text(name + "\n")
+        self.nas = fx.tmp / "nas"
+        (self.nas / "2026-01-01.1").mkdir(parents=True)
+        for name in ("backup-manifest.json", "sd.db"):
+            (self.nas / "2026-01-01.1" / name).write_text((backups / "2026-01-01.1" / name).read_text())
+        if stale:
+            # A copy an earlier hour's bound stopped, of a snapshot since
+            # published by the root copy.
+            (self.nas / ".incoming/2026-01-01.0").mkdir(parents=True)
+            (self.nas / ".incoming/2026-01-01.0/backup-manifest.json").write_text("{}\n")
+        fx.write_job(self.JOB.stem, self.JOB.read_text())
+        result = fx.exec_job(self.JOB.stem, {
+            "SD_DB_PYTHON": "true", "SD_DB_BACKUP_HOURLY_DESTINATION": str(backups),
+            "SD_DB_BACKUP_HOURLY_NAS_FOLDER": str(self.nas),
+            "HOURLY_SRC": str(backups), "HOURLY_DST": str(self.nas)}, timeout=40)
+        log = (fx.folder / "logs" / f"{self.JOB.stem}.log").read_text()
+        return result, log
+
+    def dated(self):
+        return sorted(p.name for p in self.nas.iterdir() if p.name[0].isdigit())
+
+    def test_a_copy_stopped_partway_publishes_no_partial_snapshot(self):
+        """REGRESSION (sd:11061): a copy stopped at its 2700 s bound left
+        this hour's folder half written under its dated name, and
+        offsite-verify, which restores the newest one, failed with the
+        last hour's complete snapshot on the share."""
+        # Like rsync stopped partway: each folder it reaches gets its
+        # manifest, and the database never arrives.
+        result, log = self.publish(
+            'if [ -f "$src/backup-manifest.json" ]; then cp "$src/backup-manifest.json" "$dst/"\n'
+            'else for d in "$src"/*/; do n=$(basename "$d"); [ -e "$dst/$n" ] && continue\n'
+            '  mkdir "$dst/$n" && cp "$d/backup-manifest.json" "$dst/$n/"; done; fi\n'
+            'exit 124\n')
+        self.assertEqual(result.returncode, 124, result.stdout + result.stderr + log)
+        self.assertEqual(self.dated(), ["2026-01-01.1"], log)
+
+    def test_a_root_copy_stopped_after_the_publish_keeps_this_hour_newest(self):
+        """sd:11061: the pair-list copy after the publish brings only older
+        folders, so stopping it leaves this hour's snapshot whole."""
+        result, log = self.publish(
+            '[ -f "$src/backup-manifest.json" ] || exit 124\n'
+            'cp -R "$src/." "$dst/"\n')
+        self.assertEqual(result.returncode, 124, result.stdout + result.stderr + log)
+        self.assertEqual(self.dated(), ["2026-01-01.1", "2026-01-01.2"], log)
+        self.assertEqual((self.nas / "2026-01-01.2" / "sd.db").read_text(), "2026-01-01.2\n")
+
+    def test_a_complete_copy_publishes_the_snapshot_whole(self):
+        result, log = self.publish('cp -R "$src/." "$dst/"\n', stale=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr + log)
+        self.assertEqual(self.dated(), ["2026-01-01.1", "2026-01-01.2"], log)
+        self.assertEqual((self.nas / "2026-01-01.2" / "sd.db").read_text(), "2026-01-01.2\n")
+        # A staged copy an earlier bound stopped does not pile up on the share.
+        self.assertEqual(list((self.nas / ".incoming").iterdir()), [], log)
 
 
 #: The warning line a backup job prints when the share does not answer.
