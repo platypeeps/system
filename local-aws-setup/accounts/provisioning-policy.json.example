@@ -158,10 +158,13 @@
       "Resource": "arn:aws:ssm:{{REGION}}::document/AWS-RunShellScript"
     },
     {
-      "Sid": "ForwardApprovedPorts",
-      "Effect": "Allow",
+      "Sid": "DenyTunnelSessions",
+      "Effect": "Deny",
       "Action": "ssm:StartSession",
-      "Resource": "arn:aws:ssm:{{REGION}}::document/AWS-StartPortForwardingSession"
+      "Resource": [
+        "arn:aws:ssm:*:*:document/AWS-StartPortForwardingSession*",
+        "arn:aws:ssm:*:*:document/AWS-StartSSHSession"
+      ]
     },
     {
       "Sid": "ReadSsmExecutionState",
