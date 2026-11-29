@@ -78,6 +78,8 @@ class Fixture(unittest.TestCase):
         stub = tool_dir / "machine-setup.sh"
         stub.write_text(STUB_MACHINE_SETUP)
         stub.chmod(0o755)
+        (tool_dir.parent / "lib").mkdir()
+        shutil.copy(FOLDER.parent / "lib" / "bounded.sh", tool_dir.parent / "lib" / "bounded.sh")
 
     def run_job(self, *args, env=None):
         return subprocess.run(
@@ -215,6 +217,64 @@ class NoGitHistory(Fixture):
         self.assertEqual(git(bare, "rev-parse", "main").strip(), head)
         self.assertEqual(git(self.config, "diff", "--cached", "--name-only"), "")
         self.assertIn(ROSTER, git(self.config, "status", "--porcelain"))
+
+
+class FastForward(Fixture):
+    """The job fast-forwards the config checkout before it captures.
+
+    capture --apply refuses a checkout behind its upstream; on 2026-11-28
+    one commit from another machine failed the night that way (sd:11058).
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.bare = os.path.join(self.tmp, "origin.git")
+        env = fixture_config.git_env()
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.bare], check=True, env=env)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(self.config)], check=True, env=env)
+        git(self.config, "add", "-A")
+        git(self.config, "commit", "-qm", "seed")
+        git(self.config, "remote", "add", "origin", self.bare)
+        git(self.config, "push", "-q", "-u", "origin", "main")
+        # Another machine pushes one commit the checkout lacks.
+        other = os.path.join(self.tmp, "other")
+        subprocess.run(["git", "clone", "-q", self.bare, other], check=True, env=env,
+                       capture_output=True)
+        pathlib.Path(other, "shared.env").write_text("SYSTEM_TOOLS_LABEL_PREFIX=example\n")
+        git(other, "add", "-A")
+        git(other, "commit", "-qm", "from another machine")
+        git(other, "push", "-q")
+        self.upstream = git(self.bare, "rev-parse", "main").strip()
+
+    def run_isolated(self):
+        return self.run_job(env=fixture_config.GIT_ISOLATION)
+
+    def test_a_checkout_behind_its_upstream_is_fast_forwarded_first(self):
+        """REGRESSION (sd:11058): the job ran capture on the stale checkout."""
+        result = self.run_isolated()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(git(self.config, "rev-parse", "HEAD").strip(), self.upstream,
+                         result.stdout + result.stderr)
+        self.assertIn("captured-entry", self.roster())
+        self.assertEqual(git(self.bare, "rev-parse", "main").strip(), self.upstream)
+
+    def test_a_diverged_checkout_is_left_alone_and_named(self):
+        """PIN: only a fast-forward; capture's own refusal handles the rest."""
+        (self.config / "local-only").write_text("x\n")
+        git(self.config, "add", "-A")
+        git(self.config, "commit", "-qm", "local")
+        head = git(self.config, "rev-parse", "HEAD").strip()
+        result = self.run_isolated()
+        self.assertEqual(git(self.config, "rev-parse", "HEAD").strip(), head)
+        self.assertIn("could not fast-forward", result.stderr)
+        self.assertTrue((self.config / "stub-args").exists(), "capture did not run")
+
+    def test_a_local_edit_the_upstream_touches_is_kept(self):
+        """PIN: an uncommitted edit is never overwritten by the update."""
+        (self.config / "shared.env").write_text("local edit\n")
+        result = self.run_isolated()
+        self.assertEqual((self.config / "shared.env").read_text(), "local edit\n")
+        self.assertIn("could not fast-forward", result.stderr)
 
 
 if __name__ == "__main__":
