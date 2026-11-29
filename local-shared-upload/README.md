@@ -11,8 +11,11 @@ Someone outside AWS uploads with a plain `curl` through a signed link; anyone re
 
 `link` prints the form's `url` and `field` lines, the expiry, a ready `curl` line and the public URL each file gets.
 Hand out the `curl` line; the uploader replaces `/path/to/file`.
-One link takes many files: S3 names each `<prefix>/<file name>`, and a second upload of the same name replaces the first.
-Give each repository or person its own prefix, such as `<repo>/...`, so uses of the bucket do not overwrite each other.
+Each link signs for a new folder of its own, `<UTC stamp>-<8 hex>/<prefix>/`.
+The folder comes first: S3 takes a key only when it starts with the link's prefix, so no other link reaches it.
+A link signed before sd:11052 holds `<prefix>/` until it expires, 168 h at most; no new link puts a file there.
+One link takes many files: S3 names each `<folder>/<file name>`, and a second upload of the same name through it replaces the first.
+The prefix names the use, such as `<repo>/...`; the bucket lists links by the time each was signed.
 
 The dashboard's Management > Deploys shows one link under `inbox/` with Regenerate, and the bucket's console page (sd:5405).
 It keeps that link in the workflow database; links signed before keep working until they expire.
@@ -33,7 +36,7 @@ Keys from SSO or a role also sign, but the link stops when they expire; `link` s
 Every object in the bucket is readable by anyone, and so is the list of every object's name.
 The bucket policy grants everyone `s3:GetObject` and `s3:ListBucket`, so the bucket URL lists every file under every prefix.
 Put nothing private in the bucket.
-A link lets its holder upload any number of files under its prefix until it expires, each up to the size cap.
+A link lets its holder upload any number of files into its folder until it expires, each up to the size cap.
 It cannot read, list or delete, and S3 refuses any form field its policy does not name.
 
 ## Revoking
