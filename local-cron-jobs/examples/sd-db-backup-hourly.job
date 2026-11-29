@@ -67,7 +67,33 @@ SD_DB_BACKUP_HOURLY_MOUNT=""
 [ -n "${SD_DB_BACKUP_HOURLY_DESTINATION:-}" ] || SD_DB_BACKUP_HOURLY_MOUNT=" --require-mount /Volumes/local"
 SD_DB_BACKUP_HOURLY_SNAPSHOT="\"$HOME/repos/platypeeps/sd-workflow/bin/sd-db\" backup --destination \"${SD_DB_BACKUP_HOURLY_DESTINATION:-/Volumes/local/Backup Local/sd-backups}\"$SD_DB_BACKUP_HOURLY_MOUNT --keep 24 --no-row-prune"
 SD_DB_BACKUP_HOURLY_NAS_FOLDER="${SD_DB_BACKUP_HOURLY_NAS_FOLDER-/Volumes/change-me-nas-share/Backup/sd-backups-hourly}"
-SD_DB_BACKUP_HOURLY_NAS="\"\${SD_DB_PYTHON:-python3}\" \"$ROOT/../local-mirror-sync/offsite-verify.py\" --preflight-only --destination \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" && . \"$ROOT/../lib/bounded.sh\" && st_step 2700 env MIRROR_SYNC_CONF=mirrors-nas-hourly.conf MIRROR_SYNC_ADDITIVE=1 sh \"$ROOT/../local-mirror-sync/mirror-sync.sh\" sync && st_step 300 \"$HOME/repos/platypeeps/sd-workflow/bin/sd-db\" backup --prune-only --destination \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" --keep-days 7 --prune-unmanifested"
+# The copy publishes this hour's snapshot whole or not at all (sd:11061),
+# as the nightly job does (sd:11057): offsite-verify restores the newest
+# dated folder in sd-backups-hourly, so a copy stopped at the bound must
+# not leave a partial one under that name. The newest local snapshot goes
+# to <NAS folder>/.incoming/<name>, which no dated-folder match reads, and
+# moves to its name when complete; then the pair list brings any older
+# folder. A stopped copy leaves the last complete snapshot newest; the
+# pair list brings that snapshot under its name in a later hour. The job
+# deletes nothing in .incoming: it cannot tell a stopped copy of its own
+# from other data, so a stopped part stays there for the operator.
+# The share steps outside mirror-sync (make, rename) run under its probe
+# bound, MIRROR_SYNC_PROBE_TIMEOUT: past it the share does not answer,
+# and they exit 75, the skip mirror-sync's own probe reports (sd:8549).
+# $1 local root, $2 NAS folder, $3 mirror-sync.sh, $4 lib/bounded.sh.
+SD_DB_BACKUP_HOURLY_PUBLISH='set -e; export MIRROR_SYNC_ADDITIVE=1; . "$4"
+share() { rc=0; st_bounded "${MIRROR_SYNC_PROBE_TIMEOUT:-60}" "$@" || rc=$?
+  [ $rc -ne 124 ] || { echo "!!! NAS folder does not answer: $*" >&2; exit 75; }; return $rc; }
+n=$(ls -1 "$1" | grep -E "^[0-9]{4}-[0-9]{2}-[0-9]{2}([.][0-9]+)?\$" | sort -t. -k1,1 -k2,2n | tail -n 1) || n=
+if [ -n "$n" ]; then
+  s=0; share sh -c "[ ! -e \"\$1/\$2\" ] || exit 3; mkdir -p \"\$1/.incoming/\$2\"" sh "$2" "$n" || s=$?
+  if [ $s -eq 0 ]; then
+    MIRROR_SYNC_PAIRS="$1/$n|$2/.incoming/$n" sh "$3" sync
+    share mv "$2/.incoming/$n" "$2/$n"
+  elif [ $s -ne 3 ]; then exit $s; fi
+fi
+MIRROR_SYNC_CONF=mirrors-nas-hourly.conf sh "$3" sync'
+SD_DB_BACKUP_HOURLY_NAS="\"\${SD_DB_PYTHON:-python3}\" \"$ROOT/../local-mirror-sync/offsite-verify.py\" --preflight-only --destination \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" && . \"$ROOT/../lib/bounded.sh\" && st_step 2700 sh -c '$SD_DB_BACKUP_HOURLY_PUBLISH' sh \"${SD_DB_BACKUP_HOURLY_DESTINATION:-/Volumes/local/Backup Local/sd-backups}\" \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" \"$ROOT/../local-mirror-sync/mirror-sync.sh\" \"$ROOT/../lib/bounded.sh\" && st_step 300 \"$HOME/repos/platypeeps/sd-workflow/bin/sd-db\" backup --prune-only --destination \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" --keep-days 7 --prune-unmanifested"
 # A failed NAS step after a verified snapshot grades the run: the data is safe
 # on the local disk, so the line keeps the phone push for a run at risk
 # (sd:5997, ruling on sd:6030). The run still fails, and Today shows it.
@@ -76,4 +102,5 @@ SD_DB_BACKUP_HOURLY_NAS="\"\${SD_DB_PYTHON:-python3}\" \"$ROOT/../local-mirror-s
 # fails once the newest NAS copy is more than 3 hours old.
 JOB_COMMAND="$SD_DB_BACKUP_HOURLY_SNAPSHOT && { $SD_DB_BACKUP_HOURLY_NAS || { rc=\$?; [ \$rc -ne 75 ] || { echo 'warning: NAS copy skipped: the share did not answer'; exit 0; }; echo 'SD_REPORT_ATTENTION: data safe, one step failed: NAS copy'; exit \$rc; }; }"
 [ -n "$SD_DB_BACKUP_HOURLY_NAS_FOLDER" ] || JOB_COMMAND="$SD_DB_BACKUP_HOURLY_SNAPSHOT"
-unset SD_DB_BACKUP_HOURLY_MOUNT SD_DB_BACKUP_HOURLY_SNAPSHOT SD_DB_BACKUP_HOURLY_NAS SD_DB_BACKUP_HOURLY_NAS_FOLDER
+unset SD_DB_BACKUP_HOURLY_MOUNT SD_DB_BACKUP_HOURLY_SNAPSHOT SD_DB_BACKUP_HOURLY_NAS SD_DB_BACKUP_HOURLY_NAS_FOLDER \
+  SD_DB_BACKUP_HOURLY_PUBLISH

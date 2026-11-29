@@ -559,6 +559,21 @@ class AuditCase(Case):
             "put-bucket-policy", "create-trail", "start-logging"}
         self.assertEqual(writes, set())
 
+    def test_a_missing_bucket_reads_missing_under_the_cli_error_prefix(self):
+        # A newer AWS CLI prints "aws: [ERROR]: " before the botocore text.
+        box = self.box()
+        box.rule("head-bucket", exit=254, stderr=(
+            "\naws: [ERROR]: An error occurred (404) when calling the "
+            "HeadBucket operation: Not Found"))
+        box.rule("get-trail", exit=254, stderr=(
+            "aws: [ERROR]: An error occurred (TrailNotFoundException) when "
+            "calling the GetTrail operation"))
+        done = box.run("audit", "x")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        names = [r[1] for r in self.rests(box) if len(r) > 1]
+        self.assertIn("create-bucket", names)
+        self.assertIn("create-trail", names)
+
     def test_a_bucket_read_refused_naming_404_is_not_a_missing_bucket(self):
         box = self.box()
         box.rule("head-bucket", exit=254, stderr=(
