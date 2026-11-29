@@ -756,13 +756,15 @@ class HourlyBackupGradeTest(unittest.TestCase):
         self.assertIn(SKIPPED, log)
         self.assertNotIn(self.SAFE, log)
 
-    def publish(self, mirror_body, stale=False):
+    def publish(self, mirror_body, stale=False, hang=None):
         """Run the job with a real st_step and a mirror-sync stub.
 
         The NAS already holds the last hour's complete snapshot,
         2026-01-01.1; this hour's, 2026-01-01.2, holds two files. The
         stub copies the pair MIRROR_SYNC_PAIRS names, or the pair list's
-        one pair, which HOURLY_SRC and HOURLY_DST stand in for.
+        one pair, which HOURLY_SRC and HOURLY_DST stand in for. `hang`
+        names a program that hangs on the NAS folder, as a stale smbfs
+        mount does (sd:8549), with the probe bound shrunk to 2 s.
         """
         fx = Fixture()
         self.addCleanup(fx.destroy)
@@ -775,7 +777,9 @@ class HourlyBackupGradeTest(unittest.TestCase):
             'else [ "$MIRROR_SYNC_CONF" = mirrors-nas-hourly.conf ] || exit 9\n'
             '  src=$HOURLY_SRC; dst=$HOURLY_DST; fi\n'
             '[ "$MIRROR_SYNC_ADDITIVE" = 1 ] || exit 8\n'
-            'mkdir -p "$dst"\n' + mirror_body)
+            # The real mirror-sync probes the share first; the stub's
+            # own writes stand clear of a hanging program.
+            'PATH=/bin:/usr/bin; mkdir -p "$dst"\n' + mirror_body)
         sd_db = fx.home / "repos/platypeeps/sd-workflow/bin/sd-db"
         sd_db.parent.mkdir(parents=True)
         sd_db.write_text("#!/bin/sh\nexit 0\n")
@@ -794,11 +798,19 @@ class HourlyBackupGradeTest(unittest.TestCase):
             # published by the root copy.
             (self.nas / ".incoming/2026-01-01.0").mkdir(parents=True)
             (self.nas / ".incoming/2026-01-01.0/backup-manifest.json").write_text("{}\n")
+        env = {"SD_DB_PYTHON": "true", "SD_DB_BACKUP_HOURLY_DESTINATION": str(backups),
+               "SD_DB_BACKUP_HOURLY_NAS_FOLDER": str(self.nas),
+               "HOURLY_SRC": str(backups), "HOURLY_DST": str(self.nas)}
+        if hang:
+            stub = fx.tmp / "hang-bin" / hang
+            stub.parent.mkdir()
+            real = shutil.which(hang)
+            stub.write_text(f'#!/bin/sh\ncase "$*" in *"{self.nas}"*) sleep 30 ;; esac\nexec {real} "$@"\n')
+            stub.chmod(0o755)
+            env.update(PATH=f"{stub.parent}:{fx.path()}", MIRROR_SYNC_PROBE_TIMEOUT="2")
         fx.write_job(self.JOB.stem, self.JOB.read_text())
-        result = fx.exec_job(self.JOB.stem, {
-            "SD_DB_PYTHON": "true", "SD_DB_BACKUP_HOURLY_DESTINATION": str(backups),
-            "SD_DB_BACKUP_HOURLY_NAS_FOLDER": str(self.nas),
-            "HOURLY_SRC": str(backups), "HOURLY_DST": str(self.nas)}, timeout=40)
+        self.started = time.monotonic()
+        result = fx.exec_job(self.JOB.stem, env, timeout=40)
         log = (fx.folder / "logs" / f"{self.JOB.stem}.log").read_text()
         return result, log
 
@@ -831,12 +843,35 @@ class HourlyBackupGradeTest(unittest.TestCase):
         self.assertEqual((self.nas / "2026-01-01.2" / "sd.db").read_text(), "2026-01-01.2\n")
 
     def test_a_complete_copy_publishes_the_snapshot_whole(self):
-        result, log = self.publish('cp -R "$src/." "$dst/"\n', stale=True)
+        result, log = self.publish('cp -R "$src/." "$dst/"\n')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr + log)
         self.assertEqual(self.dated(), ["2026-01-01.1", "2026-01-01.2"], log)
         self.assertEqual((self.nas / "2026-01-01.2" / "sd.db").read_text(), "2026-01-01.2\n")
-        # A staged copy an earlier bound stopped does not pile up on the share.
         self.assertEqual(list((self.nas / ".incoming").iterdir()), [], log)
+
+    def test_the_job_deletes_nothing_under_incoming_it_did_not_stage_this_run(self):
+        """sd:11061 review: the job cannot tell a stopped copy of its own
+        from anything else in .incoming, so it deletes neither."""
+        result, log = self.publish('cp -R "$src/." "$dst/"\n', stale=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr + log)
+        self.assertTrue((self.nas / ".incoming/2026-01-01.0/backup-manifest.json").is_file(), log)
+
+    def test_a_share_that_hangs_before_the_copy_skips_it_with_a_warning(self):
+        """sd:11061 review: the staging folder is made on the share before
+        mirror-sync's probe runs. On a stale mount it hung to the 2700 s
+        bound and failed the run, where mirror-sync's probe skips it
+        with a warning (sd:8549)."""
+        result, log = self.publish('cp -R "$src/." "$dst/"\n', hang="mkdir")
+        self.assertLess(time.monotonic() - self.started, 20, log)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr + log)
+        self.assertIn(SKIPPED, log)
+        self.assertEqual(self.dated(), ["2026-01-01.1"], log)
+
+    def test_a_share_that_hangs_at_the_rename_skips_it_with_a_warning(self):
+        result, log = self.publish('cp -R "$src/." "$dst/"\n', hang="mv")
+        self.assertLess(time.monotonic() - self.started, 20, log)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr + log)
+        self.assertIn(SKIPPED, log)
 
 
 #: The warning line a backup job prints when the share does not answer.

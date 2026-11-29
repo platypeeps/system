@@ -66,8 +66,11 @@ snapshot that succeeded and offsite-verify's preflight, it copies that root to
 the NAS folder `Backup/sd-backups-hourly`, additive, through
 `mirrors-nas-hourly.conf` (sd:4009). The newest snapshot goes first to
 `.incoming/<name>` on the NAS and moves to its name when complete, so a copy
-stopped at its bound never leaves a partial newest folder (sd:11061). That
-copy is the 1-hour recovery point a failover restores from; the nightly copy below is the 24-hour one. After the
+stopped at its bound never leaves a partial newest folder (sd:11061). The
+job deletes nothing in `.incoming`, and its share steps outside mirror-sync
+run under `MIRROR_SYNC_PROBE_TIMEOUT`, exiting 75 when the share hangs. That
+copy is the 1-hour recovery point a failover restores from; the nightly copy
+below is the 24-hour one. After the
 copy, the same job runs `sd-db backup --prune-only` over the NAS folder: it
 deletes copies whose checkpoint is more than 7 days old and that still match
 their manifests (sd:4011). With `--prune-unmanifested` it also deletes a dated
