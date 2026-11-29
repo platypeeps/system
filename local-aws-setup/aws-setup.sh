@@ -727,6 +727,8 @@ admin_mutate() {
 # message quotes the code (a trail named after it, say) does not match.
 aws_error_is() {
   trimmed=${3#"${3%%[![:space:]]*}"}
+  # A newer CLI puts "aws: [ERROR]: " before that line.
+  trimmed=${trimmed#"aws: [ERROR]: "}
   case "$trimmed" in
     "An error occurred ($1) when calling the $2 operation"*) return 0 ;;
   esac
