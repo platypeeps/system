@@ -31,20 +31,28 @@
 # second in a row does.
 #
 # The job copies the snapshot folder alone, to <NAS folder>/sd-backups,
-# from a pair it names itself (MIRROR_SYNC_PAIRS), with no wall bound,
+# from a pair it names itself (MIRROR_SYNC_PAIRS), with no pair bound,
 # whatever the installed list holds (sd:9070). The rest of Backup goes to
 # the NAS in its own job, mirror-sync-nas (sd:10899): run here, in this
 # process group, a slow share held the bulk copy to the 2 h job limit
 # on 2026-11-16 and 2026-11-26, and the timeout failed a run whose
 # snapshot was verified and already on the NAS.
+#
+# The snapshot copy itself runs under lib/bounded.sh's st_step at 5400 s,
+# inside the 2 h job limit (sd:11057). On 2026-11-28 the run took
+# from 02:10 to 03:25 while nas-full-copy wrote to the same share; a
+# slower night ran into the limit, which kills the run with no grade
+# and reads as a failed backup. At the bound the step exits 124, the
+# run warns and passes like a share that does not answer, and the next
+# night's additive copy goes on; offsite-verify catches a second miss.
 JOB_SCHEDULE="10 2 * * *"
 SD_DB_BACKUP_MOUNT=""
 [ -n "${SD_DB_BACKUP_DESTINATION:-}" ] || SD_DB_BACKUP_MOUNT=" --require-mount /Volumes/local"
 SD_DB_BACKUP_SNAPSHOT="\"$HOME/repos/platypeeps/sd-workflow/bin/sd-db\" backup --destination \"${SD_DB_BACKUP_DESTINATION:-/Volumes/local/Backup/sd-backups}\"$SD_DB_BACKUP_MOUNT --keep 14"
 SD_DB_BACKUP_NAS_FOLDER="${SD_DB_BACKUP_NAS_FOLDER-}"
-SD_DB_BACKUP_MIRROR="env MIRROR_SYNC_ADDITIVE=1 sh \"$ROOT/../local-mirror-sync/mirror-sync.sh\" sync"
-SD_DB_BACKUP_NAS="\"\${SD_DB_PYTHON:-python3}\" \"$ROOT/../local-mirror-sync/offsite-verify.py\" --preflight-only --destination \"$SD_DB_BACKUP_NAS_FOLDER\" && MIRROR_SYNC_PAIRS=\"${SD_DB_BACKUP_DESTINATION:-/Volumes/local/Backup/sd-backups}|$SD_DB_BACKUP_NAS_FOLDER/sd-backups|runner-journal/*.lock\" $SD_DB_BACKUP_MIRROR"
-JOB_COMMAND="$SD_DB_BACKUP_SNAPSHOT && { $SD_DB_BACKUP_NAS || { rc=\$?; [ \$rc -ne 75 ] || { echo 'warning: NAS copy skipped: the share did not answer'; exit 0; }; echo 'SD_REPORT_ATTENTION: data safe, one step failed: NAS copy'; exit \$rc; }; }"
+SD_DB_BACKUP_MIRROR="MIRROR_SYNC_ADDITIVE=1 sh \"$ROOT/../local-mirror-sync/mirror-sync.sh\" sync"
+SD_DB_BACKUP_NAS="\"\${SD_DB_PYTHON:-python3}\" \"$ROOT/../local-mirror-sync/offsite-verify.py\" --preflight-only --destination \"$SD_DB_BACKUP_NAS_FOLDER\" && . \"$ROOT/../lib/bounded.sh\" && st_step 5400 env MIRROR_SYNC_PAIRS=\"${SD_DB_BACKUP_DESTINATION:-/Volumes/local/Backup/sd-backups}|$SD_DB_BACKUP_NAS_FOLDER/sd-backups|runner-journal/*.lock\" $SD_DB_BACKUP_MIRROR"
+JOB_COMMAND="$SD_DB_BACKUP_SNAPSHOT && { $SD_DB_BACKUP_NAS || { rc=\$?; [ \$rc -ne 75 ] || { echo 'warning: NAS copy skipped: the share did not answer'; exit 0; }; [ \$rc -ne 124 ] || { echo 'warning: NAS copy stopped at its 5400 s bound; it goes on tomorrow'; exit 0; }; echo 'SD_REPORT_ATTENTION: data safe, one step failed: NAS copy'; exit \$rc; }; }"
 [ -n "$SD_DB_BACKUP_NAS_FOLDER" ] || JOB_COMMAND="$SD_DB_BACKUP_SNAPSHOT"
 unset SD_DB_BACKUP_MOUNT SD_DB_BACKUP_SNAPSHOT SD_DB_BACKUP_NAS SD_DB_BACKUP_NAS_FOLDER \
   SD_DB_BACKUP_MIRROR

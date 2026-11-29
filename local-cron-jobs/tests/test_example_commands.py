@@ -755,10 +755,18 @@ class NightlyBackupGradeTest(unittest.TestCase):
     JOB = EXAMPLES / "sd-db-backup.job"
     SAFE = "SD_REPORT_ATTENTION: data safe, one step failed: NAS copy"
 
-    def run_job(self, snapshot_rc, preflight_rc, nas=True, env_sh=False, mirror_rc=None):
+    def run_job(self, snapshot_rc, preflight_rc, nas=True, env_sh=False, mirror_rc=None,
+                step_rc=None):
         fx = Fixture()
         self.addCleanup(fx.destroy)
         add_mirror(fx, mirror_rc)
+        self.steps = fx.tmp / "steps"
+        if step_rc is not None:
+            # A recording st_step: it logs its bound, then fails with
+            # step_rc, or runs the command when step_rc is 0.
+            (fx.tmp / "lib/bounded.sh").write_text(
+                f'st_step() {{ echo "$1" >> "{self.steps}"; shift\n'
+                f'  [ {step_rc} -eq 0 ] || return {step_rc}; "$@"; }}\n')
         sd_db = fx.home / "repos/platypeeps/sd-workflow/bin/sd-db"
         sd_db.parent.mkdir(parents=True)
         sd_db.write_text('#!/bin/sh\nexit "$SNAPSHOT_RC"\n')
@@ -793,6 +801,23 @@ class NightlyBackupGradeTest(unittest.TestCase):
         result, log = self.run_job(0, 0, mirror_rc=75)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(SKIPPED, log)
+        self.assertNotIn(self.SAFE, log)
+
+    def test_the_snapshot_copy_runs_under_a_bound_inside_the_job_limit(self):
+        """REGRESSION (sd:11057): the copy had no bound, so a slow share
+        ran the job into its 2 h limit, which fails it ungraded."""
+        result, log = self.run_job(0, 0, mirror_rc=0, step_rc=0)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(self.steps.is_file(), log)
+        bound = int(self.steps.read_text().split()[0])
+        self.assertLess(bound, 2 * 3600 - 15 * 60, "leave the snapshot its time")
+
+    def test_a_copy_stopped_at_its_bound_warns_and_passes(self):
+        """sd:11057: the snapshot is verified and local; the next night's
+        additive copy goes on, and offsite-verify catches a second miss."""
+        result, log = self.run_job(0, 0, mirror_rc=0, step_rc=124)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr + "\n".join(log))
+        self.assertTrue(any(line.startswith("warning: NAS copy stopped at its") for line in log), log)
         self.assertNotIn(self.SAFE, log)
 
     def test_a_failed_copy_still_fails_the_run(self):
