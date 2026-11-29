@@ -63,6 +63,20 @@ def grants_shell(item):
     return any(session_target(resource) for resource in ([resources] if isinstance(resources, str) else resources))
 
 
+TUNNEL_DOCUMENTS = ("AWS-StartPortForwardingSession", "AWS-StartPortForwardingSessionToRemoteHost",
+                    "AWS-StartPortForwardingSessionToSocket", "AWS-StartSSHSession")
+
+
+def grants_tunnel(item):
+    """An Allow that opens an SSM tunnel (sd:10317).
+
+    IAM cannot pin the forwarded port, so a tunnel reaches SSH and runs
+    commands that no SendCommand output log records.
+    """
+    return item["Effect"] == "Allow" and covers(item, "Action", "ssm:StartSession") and any(
+        covers(item, "Resource", "arn:aws:ssm:region:account:document/" + name) for name in TUNNEL_DOCUMENTS)
+
+
 def session_target(resource):
     """Whether a Resource pattern may name an EC2 instance or an SSM managed instance.
 
@@ -106,6 +120,9 @@ def validate(path):
         if grants_shell(item):
             raise ValueError(f"{path}: grants the interactive SSM shell ({SHELL_DOCUMENT}); allow named "
                              "documents only, with ssm:SessionDocumentAccessCheck true on instance sessions")
+        if grants_tunnel(item):
+            raise ValueError(f"{path}: allows an SSM tunnel ({', '.join(TUNNEL_DOCUMENTS)}); remove that "
+                             "grant, as in accounts/provisioning-policy.json.example (README: tunnels)")
     return document
 
 
