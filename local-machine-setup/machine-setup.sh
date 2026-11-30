@@ -3413,6 +3413,51 @@ claude_token_block() {
   unset ctb_env ctb_email ctb_old ctb_any ctb_real ctb_link
 }
 
+# herdr's agent hooks, which cswap and local-herdr read agent state through
+# (sd:11173). `herdr integration status` prints one line per integration:
+# `<name>[ (experimental)]: current (vN) (<path>)`, `not installed (<path>)`
+# or `outdated (vN < vM) (<path>)` (herdr 0.9.5). claude and codex are
+# installed where their CLI is; any other one is reinstalled only when it
+# is installed and not current, so an upgrade refreshes every hook in use.
+herdr_integrations() {
+  command -v herdr >/dev/null 2>&1 || return 0
+  hi_rc=0
+  hi_out=$(bound_step 60 herdr integration status 2>/dev/null) || hi_rc=$?
+  if [ "$hi_rc" -ne 0 ] || ! printf '%s\n' "$hi_out" | grep -q ': '; then
+    echo "  MISSING herdr integration status (read failed, exit $hi_rc; nothing installed)"
+    return 0
+  fi
+  printf '%s\n' "$hi_out" | while IFS= read -r hi_line; do
+    hi_name=${hi_line%%: *}
+    hi_name=${hi_name% (experimental)}
+    hi_state=${hi_line#*: }
+    # A name goes to `herdr integration install` only in herdr's own shape.
+    printf '%s\n' "$hi_name" | grep -qxE '[a-z][a-z0-9-]*' || continue
+    case "$hi_state" in
+      "current ("*)
+        hi_ver=${hi_state#current (}
+        echo "  ok      herdr integration $hi_name (${hi_ver%%)*})"
+        ;;
+      "not installed"*)
+        case "$hi_name" in claude|codex) ;; *) continue ;; esac
+        command -v "$hi_name" >/dev/null 2>&1 || continue
+        echo "  MISSING herdr integration $hi_name"
+        run bound_step 60 herdr integration install "$hi_name"
+        ;;
+      *)
+        # `outdated (v9 < v11) (<path>)` gives `v9 < v11`; a state herdr
+        # adds later is printed as it reads, less its path.
+        case "$hi_state" in
+          "outdated ("*) hi_why=${hi_state#outdated (}; hi_why=${hi_why%%)*} ;;
+          *) hi_why=${hi_state% (/*} ;;
+        esac
+        echo "  DIFFERS herdr integration $hi_name ($hi_why); the new hook loads only in sessions started after the update"
+        run bound_step 60 herdr integration install "$hi_name"
+        ;;
+    esac
+  done
+}
+
 stage_tooling() {
   echo "== tooling"
   sd_settings
@@ -3515,6 +3560,7 @@ stage_tooling() {
   else
     echo "  SKIP    rtk not installed"
   fi
+  herdr_integrations
   # The Claude Code HUD, on every profile: the claude-hud plugin, a
   # statusLine that runs local-statusline, which wraps the plugin, and the
   # plugin's display options in ~/.claude/plugins/claude-hud/config.json.

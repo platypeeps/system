@@ -339,6 +339,15 @@ else:
     # the live box and what is drawn below it.
     prompts = [i for i in below if (not rules or i > rules[0])
                and lines[i].strip().startswith("❯")]
+    # `typed` (sd:11172): with /rc in the box, Claude lists matching
+    # slash commands below it and marks the selected row with its own ❯.
+    # One such row below the bottom rule is that menu, not a prompt; a
+    # second, or any other ❯ line, still waits.
+    if sys.argv[1] == "typed" and len(rules) == 2:
+        menu = [i for i in prompts if i > rules[1]
+                and re.match(r"\s*❯\s+/[^\s/]", lines[i])]
+        if len(menu) == 1:
+            prompts.remove(menu[0])
     one_box = len(rules) == 2 and len(prompts) == 1 and rules[0] + 1 == prompts[0] == rules[1] - 1
     # The box is the last thing on screen (sd:9427 review round 5): an
     # old empty box with a permission dialog drawn below it waits. Below

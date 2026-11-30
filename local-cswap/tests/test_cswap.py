@@ -806,11 +806,26 @@ class RemoteControlReconnects(Machine):
         # dialog there is.
         menu = DROPPED.replace("\u276f\u00a0\n", "\u276f\u00a0/rc\n") + \
             "\n  /remote-control (rc)   Continue this session from another device"
+        # sd:11172: the menu as Claude draws it (read 2026-11-30): the
+        # /rc in the box in colour, and the selected row marked with a
+        # \u276f of its own. That row is no second prompt; any other
+        # \u276f line below the box, or a menu row inside it, still waits.
+        lilac = "\x1b[0m\x1b[38;2;177;185;249m"
+        grey = "\x1b[0m\x1b[38;2;153;153;153m"
+        live = (f"{DROP_LINE}\n{RULE}\n\u276f\u00a0{lilac}/rc\x1b[0m\n{RULE}\n"
+                f"  {lilac}\u276f /remote-control (\x1b[0m\x1b[1m\x1b[38;2;177;185;249mrc"
+                f"{lilac})      Disconnect Remote Control\x1b[0m\n"
+                f"  {grey}  /sd-resea\x1b[0m\x1b[1mrc{grey}h      Use when the user asks\x1b[0m")
         rows = [(DROPPED.replace("\u276f\u00a0\n", "\u276f\u00a0half a draft/rc\n"), False),
                 (DROPPED, False),
                 (DROPPED.replace("\u276f\u00a0\n", "\u276f\u00a0/rc\n") + "\n Do you want to proceed?\n 1. Yes",
                  False),
-                (menu, True)]
+                (menu, True),
+                (live, True),
+                (live.replace("\u276f /remote-control", "\u276f remote-control"), False),
+                (live + "\n  \u276f /rc-two      a second selected row", False),
+                (live.replace(f"\u276f\u00a0{lilac}/rc\x1b[0m\n",
+                              f"\u276f\u00a0{lilac}/rc\x1b[0m\n\u276f /remote-control\n"), False)]
         for typed, entered in rows:
             with self.subTest(typed=typed[-60:]):
                 self.publish(ONE if self.active() == 3 else THREE)
