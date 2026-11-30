@@ -406,12 +406,13 @@ def read_one(provider, accounts, accounts_error, now, cap=None, fixed=None):
     return usage_sources.read_provider(provider, env, usage_sources.fetch_json, now, cap, fixed)
 
 
-def live(a, list_key, starting, parse, read, row_key) -> None:
+def live(a, list_key, starting, parse, read, row_key, retired=(), moved_to=None) -> None:
     """Read one Settings list, read each entry, write one `heartbeat` row each.
 
     The list is the setting row `list_key`. A database that never held it
-    gets `starting`, written once, so Settings shows what the job reads;
-    a cleared row is "not configured" and nothing is read. A refused line is
+    gets `starting`, written once, so Settings shows what the job reads; a
+    row equal to a `retired` default was never edited and moves to
+    `moved_to` (sd:9722 review); a cleared row is "not configured" and nothing is read. A refused line is
     an SD_REPORT_ATTENTION line and the rest still run. The rows land in one
     transaction: all of a run's readings, or none and the old ones stand.
     A store that does not open, read or take the rows exits 1.
@@ -443,6 +444,13 @@ def live(a, list_key, starting, parse, read, row_key) -> None:
                 held = {list_key: starting}
                 print("agent-meter %s: %s started with %d lines"
                       % (a.command, list_key, len(starting.splitlines())))
+            except writes.SettingStale:
+                held = writes.read_settings(connection, [list_key])
+        elif held[list_key] in retired:
+            try:
+                writes.set_setting(connection, list_key, moved_to, before=held[list_key])
+                held = {list_key: moved_to}
+                print("agent-meter %s: %s moved to the new default" % (a.command, list_key))
             except writes.SettingStale:
                 held = writes.read_settings(connection, [list_key])
         text = held.get(list_key)
@@ -765,7 +773,8 @@ def main() -> None:
              usage_sources.parse_providers, read_usage, USAGE_KEY)
     elif a.command == "services":
         live(a, SERVICES_LIST, service_status.STARTING,
-             service_status.parse_services, read_service, SERVICES_KEY)
+             service_status.parse_services, read_service, SERVICES_KEY,
+             service_status.RETIRED, service_status.PRIOR)
     else:
         collect(a)
 

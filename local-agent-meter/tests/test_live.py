@@ -1289,7 +1289,6 @@ class ServiceFilters(unittest.TestCase):
         # sd:11269: an operator's own services go in their Settings list.
         services, _ = service_status.parse_services(service_status.STARTING)
         self.assertEqual([s[0] for s in services], ["claude", "openai", "google-cloud", "github"])
-        self.assertFalse(hasattr(service_status, "RETIRED"))
 
     def test_a_group_filter_keeps_its_components_and_ungrouped_ones(self):
         got = self.read({"groups": ["north-america"]})
@@ -2103,6 +2102,34 @@ class Live(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         held = writes.read_settings(self.connection(), ["dashboard.status_services"])
         self.assertEqual(held["dashboard.status_services"], edited)
+
+    def test_an_unedited_old_default_moves_to_the_prior_one(self):
+        # Review of sd:11269: dropping the migration left a store holding
+        # the first default reading Cloudflare without its regional filter.
+        # It moves to PRIOR, not the smaller STARTING, so no service drops.
+        self.env.update({name: "http://127.0.0.1:%d" % closed_port() for name in PROXIES},
+                        NO_PROXY="", no_proxy="")
+        for old in service_status.RETIRED:
+            with self.subTest(lines=len(old.splitlines())):
+                self.setting("dashboard.status_services", old)
+                done = self.run_live("services")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                held = writes.read_settings(self.connection(), ["dashboard.status_services"])
+                self.assertEqual(held["dashboard.status_services"], service_status.PRIOR)
+                self.assertIn("moved to the new default", done.stdout)
+        services, _ = service_status.parse_services(service_status.PRIOR)
+        self.assertEqual({s[0]: s[4] for s in services}["cloudflare"],
+                         {"groups": ["north-america", "cloudflare-sites-and-services"],
+                          "stale": 3})
+
+    def test_a_held_prior_default_stays(self):
+        self.env.update({name: "http://127.0.0.1:%d" % closed_port() for name in PROXIES},
+                        NO_PROXY="", no_proxy="")
+        self.setting("dashboard.status_services", service_status.PRIOR)
+        done = self.run_live("services")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        held = writes.read_settings(self.connection(), ["dashboard.status_services"])
+        self.assertEqual(held["dashboard.status_services"], service_status.PRIOR)
 
     def test_an_entry_dropped_from_its_list_is_retired_once(self):
         # sd:9256 round 5: a dropped entry's last row stood as its newest

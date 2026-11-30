@@ -101,7 +101,9 @@ answer and the retention job keeps one per key. A database that never held the r
 gets the starting list written once, so Settings shows what the job reads; a cleared
 row reads nothing. The starting lists assume no one's accounts (sd:11269): `usage`
 starts with `claude` and `codex`, and `services` with Claude, OpenAI, Google Cloud
-and GitHub; add each other provider's line to the Settings row. A key the list no longer names, or every key of a cleared row, gets
+and GitHub; add each other provider's line to the Settings row. A `services` row
+that still holds an unedited older default moves to the last full default, so an
+upgrade keeps every service it read and Cloudflare's regional filter. A key the list no longer names, or every key of a cleared row, gets
 one row with status `removed`, once; a reader skips a removed key. A refused line is
 an `SD_REPORT_ATTENTION` line and the rest still run; a store that does not open exits 1. Neither writes the ledger.
 
