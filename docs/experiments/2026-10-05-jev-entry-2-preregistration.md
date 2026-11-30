@@ -13,7 +13,7 @@ Some predictions are drafted by the planner from the operator's answers (note #1
 The operator fills every line that starts `PREDICTION (operator` and ends in a blank, confirms or rewrites every drafted line, then commits.
 To confirm a drafted line, replace `UNCONFIRMED` with `confirmed <date>`.
 **That commit is the registration.** Its SHA goes on sd:2764 and into the run manifest.
-The faithfulness check (step 1 of `implement.md`) may run before that; it reads Jev's answers only, never an outcome.
+The faithfulness check (Slices step 1 of the design) may run before that; it reads Jev's answers only, never an outcome.
 The full replay refuses to start while any such line is still blank, or any `PREDICTION` line still carries `UNCONFIRMED`.
 
 A change after the registration commit is an amendment.
@@ -302,7 +302,7 @@ PREDICTION (operator, 2026-10-05): H8 holds: Haiku 4.5's labelled accuracy is no
 
 O1 as registered, tested on E and reported as exploratory under the contamination ruling.
 
-- **Which 28**: step 0 of `implement.md` decides between extraction A's 28 and extraction B's 8.
+- **Which 28**: Slices step 0 of the design decides between extraction A's 28 and extraction B's 8.
 - **Metric**: wrong = blocking@head holds, or the hand label is a reviewing tier; exact 95% interval.
 - **Threshold**: upper end below 10% holds; lower end at or above 10% fails; otherwise not decidable.
 - **Power**: with 0 wrong, 28 readings bound the rate at 12.3% and 8 at 36.9%, so X1 cannot hold on its own readings.
