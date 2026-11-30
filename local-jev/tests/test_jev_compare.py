@@ -59,7 +59,9 @@ class Arm(BaseHTTPRequestHandler):
     """One stub for every HTTP arm: Kev's System One, Anthropic's Messages,
     and the OpenAI-compatible chat completions OpenRouter and Baseten speak."""
 
-    delay = 0.0
+    # An event the arm waits on before it answers, when set: a test
+    # releases it, never a fixed delay.
+    hold = None
     status = 200
     seen = []
     # What a prompt-adapted model answers, as the JSON text it would write.
@@ -79,8 +81,8 @@ class Arm(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(length).decode("utf-8"))
         Arm.seen.append({"path": self.path, "body": body,
                          "headers": {k.lower(): v for k, v in self.headers.items()}})
-        if Arm.delay:
-            time.sleep(Arm.delay)
+        if Arm.hold is not None:
+            Arm.hold.wait(CHILD_CEILING)
         if Arm.status != 200:
             self.send_response(Arm.status)
             self.send_header("Content-Length", "0")
@@ -157,7 +159,7 @@ class CompareCase(MeteringCase):
         patcher.start()
         self.addCleanup(self.join_children)
         self.addCleanup(patcher.stop)
-        Arm.delay = 0.0
+        Arm.hold = None
         Arm.status = 200
         Arm.seen = []
         Arm.reply = None
@@ -165,6 +167,8 @@ class CompareCase(MeteringCase):
         Arm.kev_answer = None
         Arm.no_message = False
         self.bin = Path(tempfile.mkdtemp())
+        # Runs first: a held arm answers before the children are joined.
+        self.addCleanup(lambda: Arm.hold is not None and Arm.hold.set())
 
     def env(self, **extra):
         settings = {
@@ -315,8 +319,8 @@ class TheKevArm(CompareCase):
                          ("unavailable", "HTTPError", "503"))
 
     def test_a_slow_kev_past_its_timeout_records_timeout(self):
-        Arm.delay = 3.0
-        self.run_main(["noul", "is it?"], JEV_COMPARE_TIMEOUT="1")
+        Arm.hold = threading.Event()
+        self.run_main(["noul", "is it?"], JEV_COMPARE_TIMEOUT="0.2")
         kev = self.by_arm(self.wait_rows(2))["kev"]
         self.assertEqual((kev["outcome"], kev["cause"]), ("timeout", "timeout"))
 
@@ -330,25 +334,25 @@ class TheKevArm(CompareCase):
         code, out = self.run_main(
             ["choice", "which tier?", "--criteria", "light,standard,deep",
              "--fallback", "standard", "--stage", "JEV_SD_REVIEW_TRIAGE"],
-            JEV_SHADOW="1", JEV_COMPARE_TIMEOUT="1",
+            JEV_SHADOW="1", JEV_COMPARE_TIMEOUT="0.2",
             JEV_COMPARE_KEV_URL="http://127.0.0.1:%d/v1/systemone" % hung.getsockname()[1])
         self.assertEqual((code, out), (0, "standard\n"))
         rows = self.by_arm(self.wait_rows(3))
         kev = rows["kev"]
         self.assertEqual((kev["outcome"], kev["cause"]), ("timeout", "timeout"))
         self.assertEqual(kev["pair"], rows["jev"]["pair"])
-        self.assertGreaterEqual(kev["duration_ms"], 1000)
+        self.assertGreaterEqual(kev["duration_ms"], 200)
 
     def test_no_arm_runs_when_the_meter_is_off(self):
         self.run_main(["noul", "is it?"], JEV_METER="0")
-        time.sleep(0.5)
+        self.join_children()
         self.assertEqual(Arm.seen, [])
 
     def test_no_arm_calls_out_when_there_is_no_ledger_to_record_in(self):
         missing = Path(tempfile.mkdtemp()) / "absent.db"
         self.run_main(["noul", "is it?"], JEV_METER_DB=str(missing),
                       JEV_COMPARE_HAIKU_VIA="anthropic", JEV_COMPARE_ANTHROPIC_KEY="k")
-        time.sleep(1.0)
+        self.join_children()
         self.assertEqual(Arm.seen, [])
 
     def test_no_arm_calls_out_when_the_ledger_predates_the_arms(self):
@@ -359,7 +363,7 @@ class TheKevArm(CompareCase):
         connection.close()
         self.run_main(["noul", "is it?"], JEV_METER_DB=str(old),
                       JEV_COMPARE_HAIKU_VIA="anthropic", JEV_COMPARE_ANTHROPIC_KEY="k")
-        time.sleep(1.0)
+        self.join_children()
         self.assertEqual(Arm.seen, [])
 
     def test_no_arm_calls_out_when_the_library_predates_the_arms(self):
@@ -380,12 +384,12 @@ class TheKevArm(CompareCase):
             "    raise ValueError('arm must be one of jev, baseline')\n")
         self.run_main(["noul", "is it?"], PYTHONPATH=str(lib),
                       JEV_COMPARE_HAIKU_VIA="anthropic", JEV_COMPARE_ANTHROPIC_KEY="k")
-        time.sleep(1.0)
+        self.join_children()
         self.assertEqual(Arm.seen, [])
 
     def test_no_arm_runs_when_jev_is_not_called(self):
         self.run_main(["noul", "is it?", "--fallback", "0.5"], TYPESAFE_API_KEY="")
-        time.sleep(0.5)
+        self.join_children()
         self.assertEqual(Arm.seen, [])
 
     def test_a_refused_key_starts_no_arm(self):
@@ -394,14 +398,14 @@ class TheKevArm(CompareCase):
         self.addCleanup(os.unlink, fh.name)
         self.run_main(["noul", "is it?", "--state", fh.name, "--state-format", "json",
                        "--fallback", "0.5"])
-        time.sleep(0.5)
+        self.join_children()
         self.assertEqual(Arm.seen, [])
 
     def test_retries_start_the_arms_once(self):
         Stub.throttle_first = 2
         self.run_main(["noul", "is it?"])
         self.wait_rows(2)
-        time.sleep(0.3)
+        self.join_children()
         self.assertEqual(len(Arm.seen), 1)
 
     def test_nothing_submitted_reaches_the_ledger_from_any_arm(self):
@@ -559,7 +563,7 @@ class TheHaikuArm(CompareCase):
     def test_a_ledger_held_for_a_moment_still_takes_every_row(self):
         """A loaded gate holds the ledger past the meter's own bound; the
         case's rows wait for it and none drops (sd:6276)."""
-        Arm.delay = 0.5     # the ledger locks before the arm can write
+        Arm.hold = threading.Event()    # the arm answers once the ledger is locked
 
         def hold():
             # The lock starts once the arm has asked, after Jev's own row,
@@ -571,7 +575,8 @@ class TheHaikuArm(CompareCase):
             holder = connect(self.store)
             try:
                 holder.execute("BEGIN IMMEDIATE")
-                time.sleep(3.0)
+                Arm.hold.set()
+                time.sleep(0.2)
                 holder.execute("ROLLBACK")
             finally:
                 holder.close()
@@ -674,21 +679,18 @@ class TheCallerDoesNotWait(CompareCase):
     """The reason the arms run in a detached child, through the real entrypoint."""
 
     def test_a_hung_arm_does_not_delay_a_piped_caller(self):
-        Arm.delay = 4.0
+        # The arm answers only after the caller has returned: a caller
+        # that waited for it hangs until the run's timeout fails the case.
+        Arm.hold = threading.Event()
         env = dict(os.environ)
         env.update(self.env(PYTHON=sys.executable))
-        started = time.monotonic()
         result = subprocess.run(["sh", str(ENTRYPOINT), "noul", "is it?"],
                                 input="a sentence", capture_output=True, text=True,
                                 env=env, timeout=30)
-        elapsed = time.monotonic() - started
+        Arm.hold.set()
         self.assertEqual((result.returncode, result.stdout), (0, "0.97\n"), result.stderr)
-        # A caller that waited for the arm took at least its delay; below
-        # that is the caller's own start-up, which a loaded machine slows
-        # (sd:6469).
-        self.assertLess(elapsed, Arm.delay, "the caller waited for the arm")
         kev = self.by_arm(self.wait_rows(2))["kev"]
-        self.assertGreaterEqual(kev["duration_ms"], 4000)
+        self.assertEqual(kev["outcome"], "ok")
 
 
 class TheConfigFile(CompareCase):

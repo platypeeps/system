@@ -407,7 +407,7 @@ class UnmountedShare(Fixture):
         stubs = self.work / "stubs"
         real = shutil.which("mktemp")
         self.write(stubs / "mktemp", "#!/bin/sh\n"
-                   f'case "$*" in *mirror-sync-probe*) sleep 30 ;; esac\nexec {real} "$@"\n').chmod(0o755)
+                   f'case "$*" in *mirror-sync-probe*) exec tail -f /dev/null ;; esac\nexec {real} "$@"\n').chmod(0o755)
         conf = self.write(self.work / "pairs.conf", f"{source}|{volume}/mirror\n")
 
         started = time.monotonic()
@@ -428,7 +428,7 @@ class UnmountedShare(Fixture):
         stubs = self.work / "stubs"
         real = shutil.which("mktemp")
         self.write(stubs / "mktemp", "#!/bin/sh\n"
-                   f'case "$*" in *mirror-sync-probe*) sleep 30 ;; esac\nexec {real} "$@"\n').chmod(0o755)
+                   f'case "$*" in *mirror-sync-probe*) exec tail -f /dev/null ;; esac\nexec {real} "$@"\n').chmod(0o755)
         conf = self.write(self.work / "pairs.conf",
                           f"{source}|{volume}/mirror\n{self.work}/gone|{self.work}/other\n")
 
@@ -608,8 +608,9 @@ with open(os.path.join(state, "rsync.log"), "a") as log:
 changed = lines("changed")
 if "--dry-run" in args and lines("dryblock"):
     # A dry run stuck on a share that does not answer (sd:8814).
-    import time
-    time.sleep(30)
+    import signal
+    while True:
+        signal.pause()
 if "--dry-run" in args:
     print("Transfer starting: %d files" % len(changed))
     for name in changed:
@@ -639,7 +640,7 @@ for line in lines("stderr"):
 if lines("block"):
     # Stuck in write(2) on a hung share: rsync's own --timeout never runs,
     # and TERM does nothing; only KILL ends it (sd:8629).
-    import signal, time
+    import signal
     with open(os.path.join(state, "rsync.pid"), "w") as f:
         f.write(str(os.getpid()))
     sys.stderr.flush()
@@ -652,7 +653,7 @@ if lines("block"):
         sys.stderr.flush()
     signal.signal(signal.SIGTERM, answer)
     while True:
-        time.sleep(60)
+        signal.pause()
 rc = int((lines("rc") or ["0"])[0])
 if lines("once"):
     # The fault was this run's alone: the next run is clean.
@@ -699,8 +700,9 @@ stuck_file = os.path.join(state, "stuck")
 stuck = open(stuck_file).read().splitlines() if os.path.exists(stuck_file) else []
 if os.path.exists(os.path.join(state, "brctlblock")):
     # brctl stuck on a permission check under launchd (sd:8814).
-    import time
-    time.sleep(30)
+    import signal
+    while True:
+        signal.pause()
 if path not in stuck:
     name = os.path.join(state, "dataless")
     kept = [l for l in open(name).read().splitlines() if l != path]
@@ -775,7 +777,7 @@ class EvictedDestination(FakeTools):
         self.state_file("dataless", [f"{self.mirror}/vault/.gitignore"])
         self.state_file("dryblock", ["1"])
 
-        result = self.sync(MIRROR_SYNC_IO_TIMEOUT="2", ST_BOUNDED_GRACE="1")
+        result = self.sync(MIRROR_SYNC_IO_TIMEOUT="1", ST_BOUNDED_GRACE="0.2")
 
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn(f"evicted-file dry run ended 124: {self.mirror}", result.stderr)
@@ -789,7 +791,7 @@ class EvictedDestination(FakeTools):
         self.state_file("stuck", [evicted])
         self.state_file("brctlblock", ["1"])
 
-        result = self.sync(ST_BOUNDED_GRACE="1")
+        result = self.sync(ST_BOUNDED_GRACE="0.2")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f"brctl download failed: {evicted}", result.stderr)
@@ -808,7 +810,7 @@ class EvictedDestination(FakeTools):
         self.state_file("stuck", evicted)
         self.state_file("brctlblock", ["1"])
 
-        result = self.sync(ST_BOUNDED_GRACE="1")
+        result = self.sync(ST_BOUNDED_GRACE="0.2")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(len((self.state / "brctl.log").read_text().splitlines()), 1)
@@ -1191,7 +1193,7 @@ class PairBound(FakeTools):
         environment.update(
             MIRROR_SYNC_CONF=str(self.conf),
             MS_FAKE=str(self.state),
-            ST_BOUNDED_GRACE="1",
+            ST_BOUNDED_GRACE="0.2",
             PATH=f"{self.work / 'fake-bin'}:{os.environ['PATH']}",
             **extra,
         )
@@ -4296,7 +4298,10 @@ class NasFullCopy(unittest.TestCase):
         while not self.attempts() and time.monotonic() < deadline:
             time.sleep(0.1)
         self.assertEqual(self.attempts(), 1, "rsync never ran")
-        time.sleep(1)  # into the wait
+        # Into the wait: the run names the retry just before it sleeps.
+        for line in process.stdout:
+            if "retry 1 of" in line:
+                break
         os.killpg(process.pid, signal.SIGTERM)
         started = time.monotonic()
         out, err = process.communicate(timeout=30)
