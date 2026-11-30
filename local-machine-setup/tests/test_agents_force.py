@@ -141,7 +141,7 @@ exit 0
 
 
 class BootoutWaitTest(AgentCase):
-    """sd:6454: STALE sd-serve, kev and cswap-auto each failed `launchctl
+    """sd:6454: STALE sd-serve and kev each failed `launchctl
     bootstrap` with exit 5 straight after their bootout; a bootstrap seconds
     later exited 0."""
 

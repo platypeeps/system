@@ -60,7 +60,7 @@ The `sys` plugin must be registered on every machine: machine-setup's `repos` st
 sd config get sys.cswap_account   # the account the hub published
 ```
 
-`status` exits `0` on the hub's account, `1` on another account, with the hub unreadable, or with the retired agent still installed, and `3` with nothing to check (no `cswap`, or nothing published yet).
+`status` exits `0` on the hub's account, `1` on another account or with the hub unreadable, and `3` with nothing to check (no `cswap`, or nothing published yet).
 It also prints a `WARN` line for each account with no headless key.
 
 ## Headless keys
@@ -75,10 +75,3 @@ No key reaches an argument list, a file or the output.
 `cswap-auto.conf` holds the path to `cswap` and the flags for the hub's `cswap auto` tick, such as `--threshold 85`.
 Sync adds `--strategy consume-first` after them.
 The `:=` form means precedence is **environment > `cswap-auto.conf` > built-in default**.
-
-## The retired agent
-
-Until sd:7323, `cswap.sh start` installed an always-on `cswap auto` LaunchAgent, `<prefix>.cswap-auto`.
-Sync boots out a loaded one and deletes its plist from `~/Library/LaunchAgents`, so it cannot rotate the machine on its own again.
-The machine-setup agents stage never installs a profile's `*.cswap-auto` line; it reports it `DIFFERS` until the line and its config plist are gone.
-`logs/` holds that agent's old logs; nothing writes there now.
