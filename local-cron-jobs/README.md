@@ -96,10 +96,9 @@ The plist does not change, so `verify` stays `ok`. On the other machines,
 
 ## Retiring a job
 
-Add its name to `retired-jobs.txt`, with its sd item and date. The
-`local-machine-setup` cron stage then uninstalls the job on every machine where
-`local-cron-jobs` installed it, and never installs it again. It also tells you
-when a profile or a host jobs folder still names the job; remove it there.
+Delete its job file and drop it from every profile and host jobs folder.
+The `local-machine-setup` cron stage then uninstalls it on every machine
+where `local-cron-jobs` installed it (sd:7335).
 
 ## Examples
 

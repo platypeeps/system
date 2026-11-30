@@ -2585,13 +2585,6 @@ cron_jobs() { # install|uninstall, job
     echo "  FAILED  $2 — cron-jobs.sh $1 $2 did not finish; the next update retries it"
 }
 
-# The jobs local-cron-jobs/retired-jobs.txt lists, one per line. The cron
-# stage and doctor leave them out of what a machine should run.
-retired_cron_jobs() {
-  rcj_list="$ROOT/local-cron-jobs/retired-jobs.txt"
-  [ ! -f "$rcj_list" ] || sed 's/#.*//' "$rcj_list" | awk 'NF {print $1}'
-}
-
 # The jobs the repository itself says every machine runs: the entries of
 # examples/profiles/common.cron. Every other file under examples/ is a sample
 # to copy, and this one still reads as one; it is also read live, because
@@ -2626,7 +2619,7 @@ stage_cron() {
   # wanted list is incomplete, so the sweep is skipped rather than guessed.
   sweep=1
   if ! host_jobs=$(host_cron_jobs); then
-    echo "  MISSING host job list — could not read this host's cron-jobs folder; only retired jobs are uninstalled this run"
+    echo "  MISSING host job list — could not read this host's cron-jobs folder; no job is uninstalled this run"
     host_jobs=
     sweep=0
   fi
@@ -2637,7 +2630,7 @@ stage_cron() {
   # over a machine's own job file would take its schedule with it.
   seed_dir=""
   if ! defined_jobs=$(defined_cron_jobs); then
-    echo "  MISSING job file list — could not read a cron-jobs folder; only retired jobs are uninstalled this run"
+    echo "  MISSING job file list — could not read a cron-jobs folder; no job is uninstalled this run"
     sweep=0
   else
     # Both ask `cron-jobs.sh dirs`, so one that cannot answer stops
@@ -2648,7 +2641,7 @@ stage_cron() {
   # Read apart from the list below: a failed read must not reach the sweep as
   # "no fleet job" (sd:8616), and a command substitution drops the status.
   if ! repo_jobs=$(repo_cron_jobs); then
-    echo "  MISSING repo fleet job list — could not read examples/profiles/common.cron; only retired jobs are uninstalled this run"
+    echo "  MISSING repo fleet job list — could not read examples/profiles/common.cron; no job is uninstalled this run"
     repo_jobs=
     sweep=0
   fi
@@ -2656,35 +2649,13 @@ stage_cron() {
   # Without the fence's answer the sweep cannot tell a role job from a
   # dropped one; the next run sweeps once it reads (review).
   if [ "${HUB_FENCE:-}" = unread ]; then
-    echo "  MISSING hub fence — sd-db fence could not be read; only retired jobs are uninstalled this run"
+    echo "  MISSING hub fence — sd-db fence could not be read; no job is uninstalled this run"
     sweep=0
   fi
   # A hub profile wants the role jobs that run from their example as well:
   # no profile line named them, so the hub ran no needs sweep (sd:10411).
   # A `!name` line drops one, as it drops a fleet job.
   jobs=$( { manifest cron; printf '%s\n' "$repo_jobs"; printf '%s\n' "$host_jobs"; role_cron_jobs; } | awk 'NF && !seen[$0]++')
-  # A retired job stays out of every machine's wanted list, even where a
-  # profile or a host folder written before the retirement still names it:
-  # the sweep below left those running, and verify read them ok (sd:3155).
-  # This runs with the sweep off too. The config folder is not edited.
-  retired=$(retired_cron_jobs)
-  for r in $retired; do
-    if printf '%s\n' "$jobs" | grep -qxF "$r"; then
-      echo "  note    $r is retired, yet this profile, this host's jobs folder or the repo's examples/profiles/common.cron names it; remove it there"
-    fi
-    rp="$HOME/Library/LaunchAgents/$LABEL_PREFIX.cron.$r.plist"
-    [ -f "$rp" ] || continue
-    owner=0
-    cron_plist_ours "$rp" "$r" 2>/dev/null || owner=$?
-    case "$owner" in
-      0) echo "  EXTRA   $r — retired in local-cron-jobs/retired-jobs.txt, still installed"
-         cron_jobs uninstall "$r" ;;
-      1) echo "  FOREIGN $r — retired, but not installed by local-cron-jobs; left in place" ;;
-      *) echo "  UNKNOWN $r — retired, but cannot tell who installed it; left in place" ;;
-    esac
-  done
-  # grep exits 1 when every wanted job is retired; the check below reports that.
-  jobs=$(printf '%s\n' "$jobs" | grep -vxF "$retired" || :)
   # No return here: the sweep below still reports what is installed
   # (sd:10427).
   [ -n "$jobs" ] || echo "  no jobs in this profile"
@@ -2785,8 +2756,7 @@ stage_cron() {
     [ -e "$xp" ] || continue
     xj=$(basename "$xp" .plist)
     xj=${xj#"$LABEL_PREFIX.cron."}
-    # A retired name was handled above; a second pass would count it twice.
-    if ! printf '%s\n%s\n' "$jobs" "$retired" | grep -qx "$xj"; then
+    if ! printf '%s\n' "$jobs" | grep -qxF "$xj"; then
       owner=0
       cron_plist_ours "$xp" "$xj" || owner=$?
       case "$owner" in
@@ -7832,15 +7802,15 @@ cmd_doctor() {
     load_profile
     uid=$(id -u)
     labels=$(manifest agent)
-    # The cron stage's list: the profile's jobs and this host's, less the
-    # retired ones. Doctor read the profile alone (sd:3548).
+    # The cron stage's list: the profile's jobs and this host's. Doctor
+    # read the profile alone (sd:3548).
     if ! dr_host=$(host_cron_jobs); then
       echo "  WARN    cannot list this host's cron jobs (cron-jobs/jobs/<host>/); only the profile's are checked"
       dr_host=
     fi
     hub_ask
     jobs=$( { manifest cron; repo_cron_jobs; printf '%s\n' "$dr_host"; role_cron_jobs; } | awk 'NF && !seen[$0]++' \
-      | { grep -vxF "$(retired_cron_jobs)" || :; } | awk -v p="$LABEL_PREFIX.cron." '{ print p $0 }')
+      | awk -v p="$LABEL_PREFIX.cron." '{ print p $0 }')
     for label in $labels $jobs; do
       # The cron and agents stages' guard: a satellite never loads these, so
       # not loaded is the wanted state, not a warning (sd:4797).

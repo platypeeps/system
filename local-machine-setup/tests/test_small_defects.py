@@ -45,9 +45,6 @@ class Case(unittest.TestCase):
         shutil.copytree(FOLDER, self.folder, ignore=shutil.ignore_patterns("tests", "__pycache__"))
         shutil.copytree(LIB, repo / "lib", ignore=shutil.ignore_patterns("tests", "__pycache__"))
         fixture_config.copy_cron_jobs(repo)
-        self.retired = repo / "local-cron-jobs/retired-jobs.txt"
-        self.retired.parent.mkdir(parents=True, exist_ok=True)
-        self.retired.write_text("# job  why\nold-job  replaced\n")
         self.config = fixture_config.copy_capture_config(self.base)
         self.profiles = self.config / "machine-setup/profiles"
         self.jobs = self.config / "cron-jobs/jobs"
@@ -270,11 +267,11 @@ class CaptureApps(Case):
 
 class DoctorCron(Case):
     def test_doctor_checks_the_cron_stages_list(self):
-        (self.profiles / "personal.cron").write_text("shared-job\nold-job\n")
+        (self.profiles / "personal.cron").write_text("shared-job\n")
         (self.jobs / HOST / "host-job.job").write_text('JOB_SCHEDULE="0 23 * * *"\n')
         # The cron stage's list since sd:8607: this profile, the repository's
-        # own examples/profiles/common.cron and this host's folder, less the
-        # retired old-job. The repository roster is written here rather than
+        # own examples/profiles/common.cron and this host's folder. The
+        # repository roster is written here rather than
         # read live, so a job the fleet gains does not change this case.
         (self.folder / "examples/profiles/common.cron").write_text("fleet-job\n")
         self.run_script("doctor")
