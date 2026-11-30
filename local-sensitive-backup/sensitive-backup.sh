@@ -1,5 +1,5 @@
 #!/bin/sh
-# Monthly backup of sensitive files to the 1Password vault Backups.
+# Monthly backup of sensitive files to a 1Password vault.
 set -e
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -18,13 +18,13 @@ case "${1:-}" in
 usage: sensitive-backup.sh run|plan|test
 
   plan   list the files a run would store; needs no 1Password sign-in
-  run    store them as one document in the vault Backups, titled
+  run    store them as one document in SENSITIVE_BACKUP_VAULT, titled
          "<host> sensitive files <YYYY-MM>", and keep the newest 12 months
   test   run this folder's tests (extra args go to unittest)
 
 The files come from $SYSTEM_TOOLS_CONFIG/sensitive-backup/targets (see
 targets.example). run needs OP_SERVICE_ACCOUNT_TOKEN, a service account
-that can write only to Backups; it never prints a file or a token.
+that can write only to that vault; it never prints a file or a token.
 HELPEOF
     exit 0
     ;;

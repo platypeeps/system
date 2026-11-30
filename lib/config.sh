@@ -51,15 +51,6 @@ st_label_prefix() {
     unset _st_prefix
 }
 
-# st_obsidian_vault: the Obsidian vault path of every tool that reads one:
-# OBSIDIAN_VAULT, else ~/Documents/Obsidian Vault. machine-setup keeps
-# st_shared, since an unset vault skips its stage.
-st_obsidian_vault() {
-    _st_vault=$(st_shared OBSIDIAN_VAULT)
-    printf '%s\n' "${_st_vault:-$HOME/Documents/Obsidian Vault}"
-    unset _st_vault
-}
-
 # st_shell_env: what a headless claude needs from ~/.config/shell/env.sh,
 # loaded in the shell that execs it. The file is sourced quietly when it
 # exists. It exports the setup token as CUSTOM_CLAUDE_CODE_OAUTH_TOKEN, so a

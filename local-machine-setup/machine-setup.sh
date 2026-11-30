@@ -157,9 +157,10 @@ FORCE=0
 
 # Dotfiles safe to copy into the repo. ~/.bash_profile is deliberately absent:
 # it holds ~40 live API keys, and capturing it would commit them.
-# .local/bin/sdm-login signs StrongDM's sdm back in (sd:5919); only a profile
-# with a copy gets it, and examples/dotfiles/work/ holds one.
-DOTFILES=".zshrc .zshenv .zprofile .bash_aliases .gitconfig .gitignore_global .ssh/config .config/gh/config.yml .prism/.env .gito/.env .aws/config .vale.ini .local/bin/sdm-login"
+# A command under .local/bin/ is a per-profile extra, not an entry here:
+# dotfile_list adds each one the profile's or common's folder carries
+# (sd:11269); examples/dotfiles/work/.local/bin/sdm-login is one.
+DOTFILES=".zshrc .zshenv .zprofile .bash_aliases .gitconfig .gitignore_global .ssh/config .config/gh/config.yml .prism/.env .gito/.env .aws/config .vale.ini"
 # Dotfiles installed 0600 rather than with cp's default mode. Not because
 # they hold secrets — capture refuses those — but because they sit where a
 # secret would go, and a world-readable ~/.gito/.env is how the last one
@@ -188,6 +189,22 @@ PLACEHOLDER_EXPECTED="${MACHINE_SETUP_PLACEHOLDER_EXPECTED:-}"
 # The directory used to be flat, which made capture a cross-machine hazard —
 # capturing this machine's 158-line .zshrc would have overwritten the other
 # machine's 31-line one in the repo, with nothing in the output saying so.
+# DOTFILES, then each command common's or this profile's folder carries
+# under .local/bin/, once each. A name with other than letters, digits,
+# `.`, `_` or `-`, or a leading dot, is skipped: the list is split on
+# whitespace.
+dotfile_list() {
+  printf '%s\n' $DOTFILES
+  for dl_dir in "$DOTFILE_DIR/common" "$DOTFILE_DIR/$PROFILE"; do
+    for dl_path in "$dl_dir"/.local/bin/*; do
+      [ -f "$dl_path" ] || continue
+      dl_name=${dl_path##*/}
+      case "$dl_name" in .*|*[!A-Za-z0-9._-]*) continue ;; esac
+      printf '.local/bin/%s\n' "$dl_name"
+    done
+  done | awk '!seen[$0]++'
+}
+
 dotfile_src() {
   if [ -f "$DOTFILE_DIR/$PROFILE/$1" ]; then
     echo "$DOTFILE_DIR/$PROFILE/$1"
@@ -1865,7 +1882,7 @@ stage_dotfiles() {
   # Scratch for dotfile_view; the record is a hash of what the stage judges,
   # so a session line written after install does not read as a local edit.
   view=$(mktemp)
-  for f in $DOTFILES; do
+  for f in $(dotfile_list); do
     src=$(dotfile_src "$f")
     dst="$HOME/$f"
     if [ -z "$src" ]; then
@@ -6026,7 +6043,7 @@ common_manifest() {
 capture_dotfiles() {
   tmp="$1"
   echo "  dotfiles:"
-  for f in $DOTFILES; do
+  for f in $(dotfile_list); do
     src="$HOME/$f"
     if [ ! -f "$src" ]; then
       echo "    --      $f absent on this machine"

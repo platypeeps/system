@@ -98,9 +98,7 @@ class SharedValues(unittest.TestCase):
         self.assertEqual(stc.label_prefix(self.envv), "org.example")
         want = f"{self.home}/My Vault"
         self.assertEqual(shell("st_shared OBSIDIAN_VAULT", self.envv).stdout.strip(), want)
-        self.assertEqual(shell("st_obsidian_vault", self.envv).stdout.strip(), want)
         self.assertEqual(stc.shared("OBSIDIAN_VAULT", self.envv), want)
-        self.assertEqual(stc.obsidian_vault(self.envv), Path(want))
 
     def test_an_exported_value_wins_over_the_file_an_empty_one_too(self):
         env = dict(self.envv, SYSTEM_TOOLS_LABEL_PREFIX="other.example", OBSIDIAN_VAULT="")
@@ -119,9 +117,12 @@ class SharedValues(unittest.TestCase):
         self.shared.unlink()
         self.assertEqual(shell("st_label_prefix", self.envv).stdout.strip(), "local.system-tools")
         self.assertEqual(stc.label_prefix(self.envv), "local.system-tools")
-        self.assertEqual(shell("st_obsidian_vault", self.envv).stdout.strip(),
-                         f"{self.home}/Documents/Obsidian Vault")
-        self.assertEqual(stc.obsidian_vault(self.envv), self.home / "Documents/Obsidian Vault")
+        # sd:11269: no vault is assumed; an unset one reads empty, and its
+        # reader skips.
+        self.assertEqual(shell("st_shared OBSIDIAN_VAULT", self.envv).stdout, "")
+        self.assertEqual(stc.shared("OBSIDIAN_VAULT", self.envv), "")
+        self.assertNotEqual(shell("command -v st_obsidian_vault", self.envv).returncode, 0)
+        self.assertFalse(hasattr(stc, "obsidian_vault"))
 
     def test_a_file_that_does_not_source_is_named_not_taken_for_empty(self):
         self.shared.write_text('OBSIDIAN_VAULT="unterminated\n')

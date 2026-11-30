@@ -230,7 +230,7 @@ Run in order. Pass one as the second argument to run it alone.
 | `release` | the `.release` tools: an entry is `ok` when each bin is in `~/.local/bin` (`MACHINE_SETUP_RELEASE_BIN`) and its tag, owner/repo and asset are recorded under the state folder's `release/`, `MISSING` when not, `DIFFERS` when the recorded tag is not the pinned one or the line names another owner/repo or asset; a record that holds the tag alone reinstalls once. `--apply` downloads the archive, checks its `.sha256` when the release publishes one, takes exactly one executable file per bin, moves every bin into place, then writes the record; a failed step installs nothing new and records nothing. Runs right after `brew`, so later stages find what it installs | `curl`, `tar`, `unzip` |
 | `appstore` | Mac App Store apps. An app that `mas list` shows under another id with the same name, such as a beta under id 0, counts as installed, and `capture` keeps its profile entry. A failed `mas install` prints `FAILED` and the run goes on | `mas` |
 | `bin` | symlink CLI tools onto PATH | `local-bin-links` |
-| `dotfiles` | install `.zshrc`, `.bash_aliases`, `.gitconfig`, `.gitignore_global`, `.ssh/config`, `.config/gh/config.yml`, `.prism/.env`, `.gito/.env`, `.aws/config`, `.vale.ini`, `.local/bin/sdm-login` from `dotfiles/<profile>/`, falling back to `dotfiles/common/` | — |
+| `dotfiles` | install `.zshrc`, `.bash_aliases`, `.gitconfig`, `.gitignore_global`, `.ssh/config`, `.config/gh/config.yml`, `.prism/.env`, `.gito/.env`, `.aws/config`, `.vale.ini` and each `.local/bin/` command from `dotfiles/<profile>/`, falling back to `dotfiles/common/` | — |
 | `envs` | install the `.env` of each folder listed in `ENVS` into `$SYSTEM_TOOLS_CONFIG/<tool>/.env` from `envs/<profile>/<folder>.env`, falling back to `envs/common/` and then to the repository's own `<folder>/.env.example`, always 0600. Templates hold non-secret defaults only. The repository example installs only when it holds no placeholder value, by the pattern doctor reports placeholders with: a placeholder in a live `.env` is a value the tool acts on, so a folder whose example still needs filling in, such as `local-notify`, keeps reading `no template for <profile>` until a template names it, and that line names the values that refused the example (sd:8607, sd:8609). Only an assignment counts, never a commented line: a documented optional `#KEY=change-me` is no value the tool acts on, and `env_template_diff` reads a commented key as absent too. That line is no drift word, so doctor's `folders without a filled .env` listing is what says the machine has none | — |
 | `prompts` | shared agent system prompt into each tool's global instructions | `local-agent-prompt` |
 | `repos` | clone a missing checkout or fix an origin `repo-sync check` reports (`repo-sync-nightly` pulls the fleet); write the shared `CLAUDE.local.md` keys (`SHARED_LOCAL_KEYS` in `claude_settings.py`) into each auto repo's `SD-AI-COMMAND-PACK:LOCAL` block, keeping the repo's own keys (a file git does not ignore is reported, not written); install `local-leak-guard`'s pre-push hook in each public managed repo checked out here (a hook another tool wrote is reported, not replaced); register the main checkout as the `sys` sd plugin (another root under `sys` is reported, not replaced); join the config folder to `MACHINE_SETUP_CONFIG_REMOTE` and report uncommitted or unpushed config (see "The config folder as a clone") | `local-repo-sync`, the pack's `bin/sd-db` and `bin/sd`, `local-leak-guard` |
@@ -378,12 +378,12 @@ DIFFERS and `--force` signed the machine out of every profile.
 `~/.aws/credentials` is never tracked; a new machine signs in with
 `aws login` and gets agent-profile keys by hand.
 
-`~/.local/bin/sdm-login` signs StrongDM's `sdm` in when `sdm status` exits 9
-(signed out), then prints `sdm status`; any other failure signs nothing in.
-Only a profile with a copy gets it: start one from
-`examples/dotfiles/work/.local/bin/sdm-login`. It reads the email from
-`SDM_EMAIL`, exported or in `machine-setup.env` (`change-me` in the
-example). A file under `.local/bin/` installs 0755 whatever mode its copy kept.
+A command is a per-profile extra: every file in `dotfiles/<profile>/.local/bin/`
+or `dotfiles/common/.local/bin/` installs to `~/.local/bin/`, 0755 whatever
+mode its copy kept; a profile without one gets none. One example is
+`examples/dotfiles/work/.local/bin/sdm-login`: it signs StrongDM's `sdm` in
+when `sdm status` exits 9 (signed out), then prints `sdm status`. It reads
+the email from `SDM_EMAIL`, exported or in `machine-setup.env`.
 
 A file whose content matches but whose mode is not the one it installs
 with (0600 or 0755) reads `DIFFERS … mode is not <mode>`, and `--apply`
@@ -448,7 +448,7 @@ A satellite holds it while it has no `hub.json`, has a local `sd.db`, and the pa
 While it holds the role, the `sd`, `cron` and `agents` stages add the hub's agents and jobs (`SD_HUB_ONLY_AGENTS`, less the iCloud mirror and the NAS bulk copy `mirror-sync-nas`, which copy the hub's own folders, plus `build-dispatch`) on top of its own profile.
 A plist comes from the config folder's `launchagents/`, else from `examples/launchagents/`; job files come from the satellite's own `cron-jobs/jobs/`.
 The role is the sd services and backups, the `google-workspace-mcp` agent and its watch job, and the builder jobs `night-build` and `build-dispatch` (sd:5986).
-The hub's other host jobs, such as mail intake, briefs, home prep and HOA, do not move: they pause until the hub returns.
+The hub's other host jobs, such as mail intake, briefs and home prep, do not move: they pause until the hub returns.
 
 Get the standby ready, once:
 
