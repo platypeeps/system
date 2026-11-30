@@ -51,14 +51,6 @@ wrong target is retargeted, and a **real file** in the way is skipped with a
 message rather than overwritten. `remove` only deletes links that resolve into
 this repo, so anything you hand-wrote survives.
 
-Dropping a row from the table cannot clean up the link it used to make — a row
-that is gone names nothing. So retired links are listed separately and swept by
-`install` and `remove`, and reported by `status`. A listed name is touched
-only while its link points into this repo; a link of that name pointing
-anywhere else is somebody else's and is left alone. A row leaves once every
-machine has run `install` past the change. The list is empty today: its one
-row, `research-kit`, left in sd:1156.
-
 ## Setting up a new machine
 
 1. **Clone the repo.** The tools resolve their own location, so any path works;

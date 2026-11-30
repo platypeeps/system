@@ -8,7 +8,7 @@ under a fake pack root:
 - `cswap` keeps its accounts in a JSON file and logs each call;
 - `sd-db fence` prints the role the case names;
 - `sd config get|set sys.cswap_account` keeps the row in a file;
-- `launchctl` reports the retired cswap-auto agent loaded or not.
+- `launchctl` logs each call, so a case can see that none came.
 
 So no case asks the real launchd, cswap or workflow database anything.
 """
@@ -132,14 +132,8 @@ case "$2" in
 esac
 """
 
-# launchd holds the retired agent when FAKE_LOADED is set; FAKE_BOOTOUT_RC
-# fails its bootout.
 LAUNCHCTL = r"""#!/bin/sh
 echo "launchctl $*" >> "$FAKE_CALLS"
-case "$1" in
-  print) [ -n "${FAKE_LOADED:-}" ] || exit 113; echo "$2 = {" ;;
-  bootout) exit "${FAKE_BOOTOUT_RC:-0}" ;;
-esac
 exit 0
 """
 
@@ -442,7 +436,6 @@ class Machine(unittest.TestCase):
         self.calls.touch()
         self.state = self.tmp / "cswap.json"
         self.row = self.tmp / "row"
-        self.agent = self.home / "Library/LaunchAgents/local.system-tools.cswap-auto.plist"
         self.env = {"PATH": f"{stubs}:/usr/bin:/bin", "HOME": str(self.home),
                     "SYSTEM_TOOLS_CONFIG": str(self.tmp / "config"),
                     "SD_PACK_ROOT": str(self.tmp / "pack"), "FAKE_CALLS": str(self.calls),
@@ -2422,36 +2415,6 @@ class RemoteControlReconnects(Machine):
         self.assertEqual(result.stdout.count("reconnect:"), 1)
 
 
-class TheRetiredAgent(Machine):
-    def test_sync_boots_out_a_loaded_cswap_auto_agent_and_removes_its_plist(self):
-        # Older state: the always-on `cswap auto` loop would rotate on its own.
-        self.agent.parent.mkdir(parents=True)
-        self.agent.write_text("<plist/>\n")
-        self.publish(TWO)
-        self.sync("elsewhere", FAKE_LOADED="1")
-        uid = os.getuid()
-        self.assertEqual(self.called("launchctl bootout"),
-                         [f"launchctl bootout gui/{uid}/local.system-tools.cswap-auto"])
-        self.assertFalse(self.agent.exists())
-        self.assertEqual(self.active(), 2)
-
-    def test_sync_removes_a_plist_launchd_no_longer_holds(self):
-        # Steps: a run stopped after the bootout left the plist, which
-        # launchd would load again at the next login.
-        self.agent.parent.mkdir(parents=True)
-        self.agent.write_text("<plist/>\n")
-        self.publish(ONE)
-        self.sync("elsewhere")
-        self.assertFalse(self.agent.exists())
-        self.assertEqual(self.called("launchctl bootout"), [])
-
-    def test_a_failed_bootout_fails_before_any_switch(self):
-        self.publish(TWO)
-        self.sync("elsewhere", code=1, FAKE_LOADED="1", FAKE_BOOTOUT_RC="5")
-        self.assertEqual(self.called("cswap"), [])
-        self.assertEqual(self.active(), 1)
-
-
 class Status(Machine):
     def status(self, fence, **extra):
         return self.run_verb("status", FAKE_FENCE=fence, **extra)
@@ -2499,13 +2462,6 @@ class Status(Machine):
         result = self.status("elsewhere")
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
 
-    def test_a_loaded_cswap_auto_agent_is_broken(self):
-        self.publish(ONE)
-        result = self.status("elsewhere", FAKE_LOADED="1")
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("retired", result.stdout)
-        self.assertEqual(self.called("launchctl bootout"), [])
-
 
 class Verbs(Machine):
     def test_help_declares_the_codes_to_the_health_check(self):
@@ -2527,7 +2483,12 @@ class Verbs(Machine):
             result = self.run_verb(verb)
             self.assertEqual(result.returncode, 1, verb)
             self.assertIn("usage:", result.stderr)
-        self.assertFalse((FOLDER / "cswap-auto.plist.template").exists())
+
+    def test_sync_and_status_ask_launchd_nothing(self):
+        self.publish(ONE)
+        self.sync("elsewhere")
+        self.run_verb("status", FAKE_FENCE="elsewhere")
+        self.assertEqual(self.called("launchctl"), [])
 
 
 class HeadlessKeys(Machine):

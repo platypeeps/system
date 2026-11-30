@@ -3911,6 +3911,20 @@ class RunReportTest(unittest.TestCase):
         self.exec_job(FAKE_SD_FAIL_RUN=second)
         self.assertTrue(pending.read_bytes().startswith(before), pending.read_text())
 
+    def test_a_legacy_offset_s_log_range_is_reported(self):
+        # Lane review of the clean break: a bare offset a machine still
+        # held was dropped as malformed, and the log after it went
+        # unreported. The run's report starts at the carried offset.
+        logs = self.fx.folder / "logs"
+        logs.mkdir(exist_ok=True)
+        (logs / "demo.log").write_text("unreported run output\n")
+        (logs / ".demo.unreported").write_text("0\n")
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        self.assertEqual(self.exec_job().returncode, 0)
+        offsets = [int(re.search(r"--offset (\d+) ", line).group(1)) for line in self.reports()]
+        self.assertEqual(offsets, [0], offsets)
+        self.assertFalse((logs / ".demo.unreported").exists())
+
     def test_a_legacy_offset_stays_on_disk_until_the_run_reports(self):
         # REGRESSION (sd:8807 lane review, round 3). The bare offset went
         # before the workload ran, so a kill mid-run lost the carried report.

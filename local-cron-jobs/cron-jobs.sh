@@ -2519,9 +2519,9 @@ cmd_watchdog() {
 }
 
 # Has machine-setup recorded a profile here? Its cron stage then owns the set
-# of jobs this machine runs: <profile>.cron, common.cron and the host folder,
-# minus retired-jobs.txt. --all reads every shared job instead, so a satellite
-# loaded every hub job (sd:3186). The state folder is machine-setup's
+# of jobs this machine runs: <profile>.cron, common.cron and the host folder.
+# --all reads every shared job instead, so a satellite loaded every hub job
+# (sd:3186). The state folder is machine-setup's
 # STATE_DIR. One this run cannot search may hold a profile, so it counts as one.
 profile_recorded() {
   local state="${MACHINE_SETUP_STATE:-$HOME/.config/machine-setup}"

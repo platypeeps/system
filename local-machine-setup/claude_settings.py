@@ -4,8 +4,7 @@
 file lacks; `claude_settings.py merge SETTINGS` adds those entries in place.
 `opencode-missing` and `opencode-merge` do the same for opencode.json.
 Only missing entries are added: an entry the operator set, to any value, is
-left alone. The removals are what the baseline itself retired (RETIRED_DENY,
-RETIRED_ENV at the value it wrote), reported as STALE. The stage backs the file up first.
+left alone. The stage backs the file up first.
 
 `local-missing FILE` and `local-merge FILE` do the same for the shared keys of
 a repo's CLAUDE.local.md block (the repos stage, sd:3030). Here the source
@@ -72,8 +71,6 @@ TOOL_DENY = [
     "mcp__plugin_claude-mem_mcp-search__work_state_write",
     "mcp__plugin_claude-mem_mcp-search__work_state_read",
 ]
-#: Rules an older baseline added and this one takes back out.
-RETIRED_DENY = ["mcp__github__issue_write"]
 SESSION_START = "sd today 2>/dev/null | head -40"
 #: Agents do not write in the system and pack checkouts (sd:6001). The test keeps a
 #: moved or deleted checkout from blocking every call: python3 on a missing file exits 2,
@@ -96,10 +93,6 @@ RTK_GUARD = '[ -n "$SD_BUILD_RUN" ] || '
 #: settings.json expands no `~`; maintenance.sh's UV_PRUNE_SESSION_CACHE names the same.
 ENV = {"DISABLE_AUTOUPDATER": "1",
        "UV_CACHE_DIR": os.path.join(os.path.expanduser("~"), ".cache", "uv-claude")}
-#: Env values an older baseline wrote and this one takes back out, where unchanged. The
-#: tool shell was Apple's bash for its file grant (sd:6427), but macOS charges the process
-#: launchd or the terminal started, not the shell (sd:6466); it cost bash 5.
-RETIRED_ENV = {"CLAUDE_CODE_SHELL": "/bin/bash"}
 #: The hub's sessions export metrics and logs to genai-traces (sd:6944); the stage passes
 #: `--otel ENDPOINT PROTOCOL HOST` on the hub only. The source wins here: a key with another
 #: value is rewritten, so the endpoint follows genai-traces and prompts stay out of the logs.
@@ -155,13 +148,10 @@ def hook_commands(settings, event):
 def missing(settings, otel=None):
     deny = settings.get("permissions", {}).get("deny", [])
     gaps = [f"permissions.deny {rule}" for rule in SECRET_READ_DENY + TOOL_DENY if rule not in deny]
-    gaps += [f"STALE permissions.deny {rule} (retired)" for rule in RETIRED_DENY if rule in deny]
     gaps += [f"attribution.{key}" for key in ("commit", "pr") if key not in settings.get("attribution", {})]
     if "includeCoAuthoredBy" not in settings:
         gaps.append("includeCoAuthoredBy")
     gaps += [f"env.{key}" for key in ENV if key not in settings.get("env", {})]
-    gaps += [f"STALE env.{key} (retired)" for key, value in RETIRED_ENV.items()
-             if settings.get("env", {}).get(key) == value]
     gaps += [("env." if key not in settings.get("env", {}) else "STALE env.") + f"{key}={value}"
              for key, value in (otel or {}).items() if settings.get("env", {}).get(key) != value]
     if SESSION_START not in hook_commands(settings, "SessionStart"):
@@ -176,7 +166,6 @@ def missing(settings, otel=None):
 
 def merge(settings, otel=None):
     deny = settings.setdefault("permissions", {}).setdefault("deny", [])
-    deny[:] = [rule for rule in deny if rule not in RETIRED_DENY]
     deny += [rule for rule in SECRET_READ_DENY + TOOL_DENY if rule not in deny]
     attribution = settings.setdefault("attribution", {})
     attribution.setdefault("commit", "")
@@ -185,9 +174,6 @@ def merge(settings, otel=None):
     env = settings.setdefault("env", {})
     for key, value in ENV.items():
         env.setdefault(key, value)
-    for key, value in RETIRED_ENV.items():
-        if env.get(key) == value:
-            del env[key]
     env.update(otel or {})
     if SESSION_START not in hook_commands(settings, "SessionStart"):
         hook = {"hooks": [{"type": "command", "command": SESSION_START}]}

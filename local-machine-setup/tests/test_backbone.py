@@ -501,18 +501,6 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn(f"FAIL    no interpreter at {missing}, which SD_DASHBOARD_PYTHON names", out)
 
-    def test_an_sd_serve_plist_that_picks_a_library_fails(self):
-        # An older or hand-edited plist can set SD_DB_LIBRARY, which the pack's
-        # sd-db ignores (the 2026-10-10 incident, sd:3281).
-        self.fixture.make_database()
-        agents = self.fixture.home / "Library/LaunchAgents"
-        agents.mkdir(parents=True)
-        (agents / "local.system-tools.sd-serve.plist").write_bytes(plistlib.dumps(
-            {"Label": "local.system-tools.sd-serve", "EnvironmentVariables": {"SD_DB_LIBRARY": "installed"}}))
-        code, out = self.doctor()
-        self.assertEqual(code, 1, out)
-        self.assertIn("FAIL    local.system-tools.sd-serve sets SD_DB_LIBRARY=installed", out)
-
     def test_a_pack_without_lib_fails_and_names_the_move(self):
         self.fixture.make_database()
         code, out = self.doctor(SD_PACK_ROOT=self.fixture.home / "no-pack")
@@ -564,93 +552,6 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("SKIP    sd pieces not checked", out)
         self.assertNotIn("FAIL", out)
-        # A machine with no sd agent, a satellite among them, still passes the
-        # retired-folder check when no config names it.
-        self.assertIn("ok      no config names the deleted local-sd-db", out)
-        self.assertIn("ok      no config names the deleted local-project-dashboard", out)
-
-    # sd:3281: a missed machine shows up here, not as a job that runs a missing script.
-
-    def config_copy(self):
-        return fixture_config.copy_config(self.fixture.home / "copy")
-
-    def test_an_installed_plist_naming_the_retired_folder_fails(self):
-        self.fixture.make_database()
-        agents = self.fixture.home / "Library/LaunchAgents"
-        agents.mkdir(parents=True)
-        plist = agents / "local.system-tools.sd-serve.plist"
-        plist.write_bytes(plistlib.dumps({"Label": "local.system-tools.sd-serve", "ProgramArguments": [
-            "/home/someone/repos/system/local-sd-db/sd-db", "serve"]}))
-        code, out = self.doctor()
-        self.assertEqual(code, 1, out)
-        self.assertIn(f"FAIL    {plist} names the deleted local-sd-db", out)
-        self.assertIn("bin/sd-db", out)
-
-    def test_a_cron_job_file_naming_the_retired_folder_fails(self):
-        self.fixture.make_database()
-        config = self.config_copy()
-        job = config / "cron-jobs/jobs/sd-db-backup.job"
-        job.parent.mkdir(parents=True)
-        job.write_text('JOB_COMMAND="\\"$ROOT/../local-sd-db/sd-db\\" backup"\n')
-        code, out = self.doctor(SYSTEM_TOOLS_CONFIG=config)
-        self.assertEqual(code, 1, out)
-        self.assertIn(f"FAIL    {job} names the deleted local-sd-db", out)
-
-    def test_an_installed_cron_plist_naming_the_retired_folder_fails(self):
-        self.fixture.make_database()
-        agents = self.fixture.home / "Library/LaunchAgents"
-        agents.mkdir(parents=True)
-        plist = agents / "local.system-tools.cron.credentials-nightly.plist"
-        plist.write_bytes(plistlib.dumps({"Label": "local.system-tools.cron.credentials-nightly", "ProgramArguments": [
-            "/bin/sh", "-c", "/home/someone/repos/system/local-sd-db/sd-db.sh credentials"]}))
-        code, out = self.doctor()
-        self.assertEqual(code, 1, out)
-        self.assertIn(f"FAIL    {plist} names the deleted local-sd-db", out)
-
-    def test_a_per_host_cron_job_file_naming_the_retired_folder_fails(self):
-        self.fixture.make_database()
-        config = self.config_copy()
-        job = config / "cron-jobs/jobs/host-a/credentials-nightly.job"
-        job.parent.mkdir(parents=True)
-        job.write_text('JOB_COMMAND="\\"$ROOT/../local-sd-db/sd-db.sh\\" credentials"\n')
-        code, out = self.doctor(SYSTEM_TOOLS_CONFIG=config)
-        self.assertEqual(code, 1, out)
-        self.assertIn(f"FAIL    {job} names the deleted local-sd-db", out)
-
-    def test_a_plist_template_naming_the_retired_folder_fails(self):
-        self.fixture.make_database()
-        config = self.config_copy()
-        template = config / "machine-setup/launchagents/local.system-tools.sd-serve.plist"
-        template.write_text(template.read_text().replace(
-            "@HOME@/repos/platypeeps/sd-workflow/bin/sd-db", "@ROOT@/local-sd-db/sd-db"))
-        code, out = self.doctor(SYSTEM_TOOLS_CONFIG=config)
-        self.assertEqual(code, 1, out)
-        self.assertIn(f"FAIL    {template} names the deleted local-sd-db", out)
-
-    # pack sd:5987: the dashboard moved to the pack the same way.
-    def test_a_plist_template_naming_the_old_dashboard_folder_fails(self):
-        self.fixture.make_database()
-        config = self.config_copy()
-        template = config / "machine-setup/launchagents/local.system-tools.sd-dashboard.plist"
-        template.write_text(template.read_text().replace(
-            "@PACK@/dashboard/dashboard.sh", "@ROOT@/local-project-dashboard/dashboard.sh"))
-        code, out = self.doctor(SYSTEM_TOOLS_CONFIG=config)
-        self.assertEqual(code, 1, out)
-        self.assertIn(f"FAIL    {template} names the deleted local-project-dashboard"
-                      f" — repoint it to {self.fixture.pack}/dashboard/dashboard.sh", out)
-
-    def test_a_job_folder_that_cannot_be_searched_is_not_a_pass(self):
-        self.fixture.make_database()
-        config = self.config_copy()
-        jobs = config / "cron-jobs/jobs"
-        jobs.mkdir(parents=True)
-        (jobs / "a.job").write_text("JOB_COMMAND=true\n")
-        jobs.chmod(0)
-        self.addCleanup(jobs.chmod, 0o755)
-        code, out = self.doctor(SYSTEM_TOOLS_CONFIG=config)
-        self.assertEqual(code, 1, out)
-        self.assertIn(f"FAIL    cannot search {jobs} for config that names the deleted local-sd-db", out)
-        self.assertNotIn("ok      no config names", out)
 
 
 if __name__ == "__main__":

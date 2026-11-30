@@ -4017,6 +4017,18 @@ class NasFullCopy(unittest.TestCase):
         self.assertIn("complete:", resumed.stdout)
         self.assertEqual((self.state_dir / "state").read_text().strip(), "synced")
 
+    def test_a_cursor_with_no_target_starts_a_new_pass(self) -> None:
+        """A cursor no target file vouches for belongs to no known source
+        and destination, so the run starts the pass over."""
+        self.tree("a", "b", "c", "d")
+        closed = self.run_copy(STUB_RCS="0 124", NAS_COPY_CHUNK="2")
+        self.assertEqual(closed.returncode, 0, closed.stdout + closed.stderr)
+        (self.state_dir / "target").unlink()
+        self.forget_calls()
+        resumed = self.run_copy(NAS_COPY_CHUNK="2")
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assertEqual(self.lists()[0], ["a", "b"], "the pass starts at the top")
+
     def test_a_completed_pass_starts_the_next_at_the_top(self) -> None:
         self.tree("a", "b", "c")
         first = self.run_copy(NAS_COPY_CHUNK="2")
@@ -4155,10 +4167,11 @@ class NasFullCopy(unittest.TestCase):
         self.assertIn("complete:", resumed.stdout)
 
     def test_a_cursor_past_the_last_name_completes_the_pass(self) -> None:
-        """Older state: the tree shrank below the saved cursor."""
+        """The tree shrank below the saved cursor."""
         self.tree("a")
-        self.state_dir.mkdir(parents=True)
+        self.assertEqual(self.run_copy().returncode, 0)
         (self.state_dir / "cursor").write_text("zz\n")
+        self.forget_calls()
         result = self.run_copy()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.attempts(), 0)

@@ -123,29 +123,6 @@ class ClaudeSettingsBaseline(SyntheticHome):
 
         self.assertNotIn("mcp__github__issue_write", json.loads(self.settings.read_text())["permissions"]["deny"])
 
-    def test_apply_drops_the_retired_issue_write_deny_and_keeps_the_operators(self):
-        """A machine set up before sd:4810 carries the old rule; the baseline takes it back out."""
-        old = {**OPERATOR, "permissions": {"deny": [*OPERATOR["permissions"]["deny"], "mcp__github__issue_write"]}}
-        self.settings.write_text(json.dumps(old) + "\n")
-
-        out = self.run_tooling()
-
-        self.assertIn("STALE   settings.json permissions.deny mcp__github__issue_write (retired)", out)
-        self.assertEqual(json.loads(self.settings.read_text()), old)
-
-        self.run_tooling("--apply")
-
-        deny = json.loads(self.settings.read_text())["permissions"]["deny"]
-        self.assertNotIn("mcp__github__issue_write", deny)
-        self.assertEqual(deny[:2], OPERATOR["permissions"]["deny"])
-        self.assertIn("mcp__github__sub_issue_write", deny)
-        [backup] = self.backups()
-        self.assertEqual(json.loads(backup.read_text()), old)
-
-        out = self.run_tooling("--apply")
-
-        self.assertIn("ok      settings.json baseline", out)
-
     def test_a_fresh_baseline_runs_the_checkout_guard_before_writes(self):
         """sd:6001: agents do not write in the system and pack checkouts."""
         guard = self.folder / "checkout_guard.py"
@@ -244,19 +221,6 @@ class ClaudeSettingsBaseline(SyntheticHome):
         self.run_tooling("--apply")
 
         self.assertEqual(json.loads(self.settings.read_text())["env"].get("DISABLE_AUTOUPDATER"), "1")
-
-    def test_the_retired_tool_shell_goes_and_an_operators_own_stays(self):
-        """sd:6466: macOS charges the process launchd or the terminal
-        started, not the tool shell, so Apple's bash bought nothing."""
-        self.settings.write_text(json.dumps({"env": {"CLAUDE_CODE_SHELL": "/bin/bash"}}) + "\n")
-        out = self.run_tooling()
-        self.assertIn("STALE   settings.json env.CLAUDE_CODE_SHELL (retired)", out)
-        self.run_tooling("--apply")
-        self.assertNotIn("CLAUDE_CODE_SHELL", json.loads(self.settings.read_text())["env"])
-
-        self.settings.write_text(json.dumps({"env": {"CLAUDE_CODE_SHELL": "/bin/zsh"}}) + "\n")
-        self.run_tooling("--apply")
-        self.assertEqual(json.loads(self.settings.read_text())["env"]["CLAUDE_CODE_SHELL"], "/bin/zsh")
 
     def test_a_fresh_baseline_gives_sessions_their_own_uv_cache(self):
         """sd:9848: a session's uvx MCP proxy holds uv's cache lock for the

@@ -2513,7 +2513,7 @@ host_cron_jobs() {
 
 # Every job a job file defines, in any folder cron-jobs.sh reads: the extra
 # dirs, this host's folder and the shared one. capture adopts only these
-# (sd:3106): a retired or deleted job leaves its plist installed, and a profile
+# (sd:3106): a deleted job leaves its plist installed, and a profile
 # naming it reads STALE in the cron stage every night, since verify cannot
 # render a job with no file. Exits non-zero when a folder cannot be read.
 defined_cron_jobs() {
@@ -2585,13 +2585,6 @@ cron_jobs() { # install|uninstall, job
     echo "  FAILED  $2 — cron-jobs.sh $1 $2 did not finish; the next update retries it"
 }
 
-# The jobs local-cron-jobs/retired-jobs.txt lists, one per line. The cron
-# stage and doctor leave them out of what a machine should run.
-retired_cron_jobs() {
-  rcj_list="$ROOT/local-cron-jobs/retired-jobs.txt"
-  [ ! -f "$rcj_list" ] || sed 's/#.*//' "$rcj_list" | awk 'NF {print $1}'
-}
-
 # The jobs the repository itself says every machine runs: the entries of
 # examples/profiles/common.cron. Every other file under examples/ is a sample
 # to copy, and this one still reads as one; it is also read live, because
@@ -2626,7 +2619,7 @@ stage_cron() {
   # wanted list is incomplete, so the sweep is skipped rather than guessed.
   sweep=1
   if ! host_jobs=$(host_cron_jobs); then
-    echo "  MISSING host job list — could not read this host's cron-jobs folder; only retired jobs are uninstalled this run"
+    echo "  MISSING host job list — could not read this host's cron-jobs folder; no job is uninstalled this run"
     host_jobs=
     sweep=0
   fi
@@ -2637,7 +2630,7 @@ stage_cron() {
   # over a machine's own job file would take its schedule with it.
   seed_dir=""
   if ! defined_jobs=$(defined_cron_jobs); then
-    echo "  MISSING job file list — could not read a cron-jobs folder; only retired jobs are uninstalled this run"
+    echo "  MISSING job file list — could not read a cron-jobs folder; no job is uninstalled this run"
     sweep=0
   else
     # Both ask `cron-jobs.sh dirs`, so one that cannot answer stops
@@ -2648,7 +2641,7 @@ stage_cron() {
   # Read apart from the list below: a failed read must not reach the sweep as
   # "no fleet job" (sd:8616), and a command substitution drops the status.
   if ! repo_jobs=$(repo_cron_jobs); then
-    echo "  MISSING repo fleet job list — could not read examples/profiles/common.cron; only retired jobs are uninstalled this run"
+    echo "  MISSING repo fleet job list — could not read examples/profiles/common.cron; no job is uninstalled this run"
     repo_jobs=
     sweep=0
   fi
@@ -2656,35 +2649,13 @@ stage_cron() {
   # Without the fence's answer the sweep cannot tell a role job from a
   # dropped one; the next run sweeps once it reads (review).
   if [ "${HUB_FENCE:-}" = unread ]; then
-    echo "  MISSING hub fence — sd-db fence could not be read; only retired jobs are uninstalled this run"
+    echo "  MISSING hub fence — sd-db fence could not be read; no job is uninstalled this run"
     sweep=0
   fi
   # A hub profile wants the role jobs that run from their example as well:
   # no profile line named them, so the hub ran no needs sweep (sd:10411).
   # A `!name` line drops one, as it drops a fleet job.
   jobs=$( { manifest cron; printf '%s\n' "$repo_jobs"; printf '%s\n' "$host_jobs"; role_cron_jobs; } | awk 'NF && !seen[$0]++')
-  # A retired job stays out of every machine's wanted list, even where a
-  # profile or a host folder written before the retirement still names it:
-  # the sweep below left those running, and verify read them ok (sd:3155).
-  # This runs with the sweep off too. The config folder is not edited.
-  retired=$(retired_cron_jobs)
-  for r in $retired; do
-    if printf '%s\n' "$jobs" | grep -qxF "$r"; then
-      echo "  note    $r is retired, yet this profile, this host's jobs folder or the repo's examples/profiles/common.cron names it; remove it there"
-    fi
-    rp="$HOME/Library/LaunchAgents/$LABEL_PREFIX.cron.$r.plist"
-    [ -f "$rp" ] || continue
-    owner=0
-    cron_plist_ours "$rp" "$r" 2>/dev/null || owner=$?
-    case "$owner" in
-      0) echo "  EXTRA   $r — retired in local-cron-jobs/retired-jobs.txt, still installed"
-         cron_jobs uninstall "$r" ;;
-      1) echo "  FOREIGN $r — retired, but not installed by local-cron-jobs; left in place" ;;
-      *) echo "  UNKNOWN $r — retired, but cannot tell who installed it; left in place" ;;
-    esac
-  done
-  # grep exits 1 when every wanted job is retired; the check below reports that.
-  jobs=$(printf '%s\n' "$jobs" | grep -vxF "$retired" || :)
   # No return here: the sweep below still reports what is installed
   # (sd:10427).
   [ -n "$jobs" ] || echo "  no jobs in this profile"
@@ -2785,8 +2756,7 @@ stage_cron() {
     [ -e "$xp" ] || continue
     xj=$(basename "$xp" .plist)
     xj=${xj#"$LABEL_PREFIX.cron."}
-    # A retired name was handled above; a second pass would count it twice.
-    if ! printf '%s\n%s\n' "$jobs" "$retired" | grep -qx "$xj"; then
+    if ! printf '%s\n' "$jobs" | grep -qxF "$xj"; then
       owner=0
       cron_plist_ours "$xp" "$xj" || owner=$?
       case "$owner" in
@@ -2905,21 +2875,6 @@ stage_agents() {
   fi
   rendered=$(mktemp -d)
   echo "$agents" | while read -r label; do
-    # A profile from before sd:6466 may still name a herdr agent, and its
-    # template may sit in the config folder. Never install or start it: it
-    # would contend with a terminal's server for the socket. Unloading it
-    # ends every session, so that is the operator's step.
-    # The cswap-auto agent rotated each machine's account on its own; the
-    # cswap-sync job replaced it, and its `cswap.sh sync` boots out one it
-    # finds. Installing it again would only fight that (sd:7323).
-    case $label in
-      *.herdr)
-        echo "  DIFFERS $label — retired (sd:6466); drop it from the profile, delete $HOME/Library/LaunchAgents/$label.plist, and let logout unload it (unloading now ends every herdr session)"
-        continue ;;
-      *.cswap-auto)
-        echo "  DIFFERS $label — retired (sd:7323); drop it from the profile and delete $AGENT_DIR/$label.plist; the cswap-sync job replaces it and boots out a loaded one"
-        continue ;;
-    esac
     # A guard: no satellite profile lists a hub-only agent today, and one
     # that adds it later must not start a second dashboard.
     # Skipped, not removed: the satellite stage reports one already here.
@@ -3613,8 +3568,7 @@ open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")' "$hud_config"
     # and DISABLE_AUTOUPDATER (the
     # weekly `brew upgrade --cask --greedy` moves the claude-code@latest
     # cask). It adds missing entries after a
-    # backup and never touches the operator's own; a STALE line is a rule an
-    # older baseline added, which merge takes back out (RETIRED_DENY).
+    # backup and never touches the operator's own.
     # On the hub the baseline adds the OTel export to genai-traces (sd:6944);
     # telemetry_endpoint reads the one endpoint codex gets too.
     telemetry_endpoint
@@ -7230,9 +7184,6 @@ doctor_sd_versions() {
   if [ -n "$db_schema" ] && [ "$db_schema" != "$lib_schema" ]; then
     doctor_fail "database schema $db_schema DIFFERS from the pack's lib/ $lib_schema — after a backup, with sd-dashboard and sd-serve stopped: $SD_PACK_ROOT/bin/sd-db migrate"
   fi
-  # An older sd-serve plist may still set SD_DB_LIBRARY, which no sd-db reads now.
-  selector=$(plist_env_value "$HOME/Library/LaunchAgents/$LABEL_PREFIX.sd-serve.plist" SD_DB_LIBRARY)
-  [ -z "$selector" ] || doctor_fail "$LABEL_PREFIX.sd-serve sets SD_DB_LIBRARY=$selector, which the pack's sd-db ignores — remove the key from its plist, then kickstart it"
   # The pack's own interpreter may be absent; one the operator named must exist.
   seen=" "
   plist_py=$(plist_env_value "$HOME/Library/LaunchAgents/$LABEL_PREFIX.sd-dashboard.plist" SD_DASHBOARD_PYTHON)
@@ -7258,51 +7209,6 @@ doctor_sd_versions() {
   done
 }
 
-# Config that still names a deleted folder: local-sd-db (sd:3281, sd:3371)
-# and local-project-dashboard (pack sd:5987), both the pack's now. It looks in
-# installed LaunchAgents, the plist templates and the cron job files. Each
-# fails when it runs, since the folder is gone. A machine whose config names
-# none passes; a folder that cannot be searched fails, because an unread
-# folder says nothing.
-doctor_retired_sd_db() {
-  doctor_retired local-sd-db "$SD_PACK_ROOT/bin/sd-db"
-  doctor_retired local-project-dashboard "$SD_PACK_ROOT/dashboard/dashboard.sh"
-}
-doctor_retired() { # the deleted folder, where its callers point now
-  retired=""
-  unknown=0
-  for place in "$AGENT_DIR" "$SYSTEM_TOOLS_CONFIG/cron-jobs/jobs"; do
-    [ -d "$place" ] || continue
-    if hits=$(grep -rlF -D skip "$1" "$place" 2>/dev/null); then
-      retired="$retired
-$hits"
-    elif [ $? -ne 1 ]; then
-      doctor_fail "cannot search $place for config that names the deleted $1"
-      unknown=1
-    fi
-  done
-  for plist in "$HOME/Library/LaunchAgents/$LABEL_PREFIX".*.plist; do
-    [ -f "$plist" ] || continue
-    if grep -qF "$1" "$plist" 2>/dev/null; then
-      retired="$retired
-$plist"
-    elif [ $? -ne 1 ]; then
-      doctor_fail "cannot read $plist to check that it no longer names $1"
-      unknown=1
-    fi
-  done
-  if [ -z "$retired" ]; then
-    [ "$unknown" -eq 0 ] && echo "  ok      no config names the deleted $1"
-    return 0
-  fi
-  while IFS= read -r named; do
-    [ -n "$named" ] || continue
-    doctor_fail "$named names the deleted $1 — repoint it to $2, then reinstall it ($(basename "$SELF") update agents --apply for a plist, cron-jobs.sh install <job> for a job)"
-  done <<EOF
-$retired
-EOF
-}
-
 # `doctor sd`: the checks above alone, for the test suite and for a quick
 # read after touching one of the pieces. Same exit code rule as doctor.
 cmd_doctor_sd() {
@@ -7310,7 +7216,6 @@ cmd_doctor_sd() {
   echo "== doctor sd"
   doctor_profile
   doctor_sd
-  doctor_retired_sd_db
   echo
   if [ "$fails" -gt 0 ]; then
     echo "  $fails hard failure(s)"
@@ -7881,15 +7786,15 @@ cmd_doctor() {
     load_profile
     uid=$(id -u)
     labels=$(manifest agent)
-    # The cron stage's list: the profile's jobs and this host's, less the
-    # retired ones. Doctor read the profile alone (sd:3548).
+    # The cron stage's list: the profile's jobs and this host's. Doctor
+    # read the profile alone (sd:3548).
     if ! dr_host=$(host_cron_jobs); then
       echo "  WARN    cannot list this host's cron jobs (cron-jobs/jobs/<host>/); only the profile's are checked"
       dr_host=
     fi
     hub_ask
     jobs=$( { manifest cron; repo_cron_jobs; printf '%s\n' "$dr_host"; role_cron_jobs; } | awk 'NF && !seen[$0]++' \
-      | { grep -vxF "$(retired_cron_jobs)" || :; } | awk -v p="$LABEL_PREFIX.cron." '{ print p $0 }')
+      | awk -v p="$LABEL_PREFIX.cron." '{ print p $0 }')
     for label in $labels $jobs; do
       # The cron and agents stages' guard: a satellite never loads these, so
       # not loaded is the wanted state, not a warning (sd:4797).
@@ -7911,7 +7816,6 @@ cmd_doctor() {
   # installed library versions. Loaded-or-not for the agents is above;
   # this is whether what they run against is sound.
   doctor_sd
-  doctor_retired_sd_db
 
   echo
   echo "  folders without a filled .env (.env.example present, .env absent):"
@@ -8455,9 +8359,9 @@ grant_paths() {
 }
 
 # The AI-app inventory, captured after the upgrades and before the grants
-# probe, in both paths: the ai-apps-nightly job is retired and this run takes
-# its place (sd:3062). Writes $tmp/inventory, the mail's section, and returns
-# capture's code; the caller reports a failure and goes on to the probe.
+# probe, in both paths: this run holds the only capture (sd:3062). Writes
+# $tmp/inventory, the mail's section, and returns capture's code; the
+# caller reports a failure and goes on to the probe.
 inventory_capture() {
   i_rc=0
   run_step 600 sh "$ROOT/local-ai-apps/ai-apps.sh" capture > "$tmp/inventory.out" 2>&1 || i_rc=$?

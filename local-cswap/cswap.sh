@@ -26,12 +26,6 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../lib/bounded.sh
 . "$ROOT/../lib/bounded.sh"
 
-# The always-on `cswap auto` LaunchAgent this script used to install. Sync
-# replaces it: a machine that still runs it rotates on its own.
-RETIRED_LABEL="$(st_label_prefix).cswap-auto"
-RETIRED_SERVICE="gui/$(id -u)/$RETIRED_LABEL"
-RETIRED_PLIST="$HOME/Library/LaunchAgents/$RETIRED_LABEL.plist"
-
 PACK="${SD_PACK_ROOT:-$HOME/repos/platypeeps/sd-workflow}"
 SETTING="sys.cswap_account"
 UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
@@ -174,21 +168,6 @@ published() {
     return 1
   fi
   printf '%s\n' "$value"
-}
-
-# Boot out the retired agent and delete its plist. launchd loads a plist
-# left behind again at the next login, so the file goes even when launchd
-# no longer holds the label.
-retire_agent() {
-  if launchctl print "$RETIRED_SERVICE" >/dev/null 2>&1; then
-    launchctl bootout "$RETIRED_SERVICE" ||
-      fail retire "could not boot out the retired $RETIRED_LABEL agent; run: launchctl bootout $RETIRED_SERVICE"
-    echo "retired: booted out $RETIRED_LABEL"
-  fi
-  if [[ -e "$RETIRED_PLIST" ]]; then
-    rm -f "$RETIRED_PLIST" || fail retire "could not delete $RETIRED_PLIST"
-    echo "retired: deleted $RETIRED_PLIST"
-  fi
 }
 
 # st_step for one herdr call: at most $1 seconds and at most what is left
@@ -1125,7 +1104,6 @@ follow() {
 }
 
 cmd_sync() {
-  retire_agent
   [[ -x "$CSWAP_BIN" ]] || fail list "cswap not executable at $CSWAP_BIN"
   # The account first, then one reconnect pass for every owed pane, this
   # run's and an earlier run's: slow panes never delay a switch (sd:9282
@@ -1264,10 +1242,6 @@ warn_keys() { # cswap list --json
 
 cmd_status() {
   local json active want number uuid err
-  if launchctl print "$RETIRED_SERVICE" >/dev/null 2>&1 || [[ -e "$RETIRED_PLIST" ]]; then
-    echo "retired $RETIRED_LABEL agent still installed; the next cswap.sh sync removes it"
-    exit 1
-  fi
   if [[ ! -x "$CSWAP_BIN" ]]; then
     echo "cswap not installed at $CSWAP_BIN: nothing to check"
     exit 3
@@ -1322,17 +1296,16 @@ usage: cswap.sh sync|status|keys
            unreadable hub or an id no single account here has switches
            nothing and exits 1. A hub that refuses this machine's
            sd_db build skips the run (exit 0) until repo-sync.sh follow
-           catches up, and fails from the 30th such run in a row. It
-           also boots out the retired cswap-auto LaunchAgent. After a
-           switch it sends /rc through herdr to each idle claude pane
-           whose Remote Control dropped, and retries a busy one on the
-           next sync; no herdr is one skip line.
+           catches up, and fails from the 30th such run in a row.
+           After a switch it sends /rc through herdr to each idle claude
+           pane whose Remote Control dropped, and retries a busy one on
+           the next sync; no herdr is one skip line.
            local-cron-jobs runs it every minute.
   status   whether this machine uses the hub's account; exits 0 same
-           account / 1 another account, hub unreadable or the retired
-           agent still installed / 3 nothing to check (no cswap, nothing
-           published) — local-health-check reads these codes. It also
-           prints a WARN line per account with no headless claude key.
+           account / 1 another account or hub unreadable / 3 nothing
+           to check (no cswap, nothing published)
+           — local-health-check reads these codes. It also prints a
+           WARN line per account with no headless claude key.
   keys     in a terminal: for each cswap account, read its
            `claude setup-token` key hidden, keep the first copy of a
            repeated paste, and store it as Keychain item
