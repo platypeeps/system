@@ -288,13 +288,25 @@ class OptionalLinksTest(unittest.TestCase):
         self.assertFalse((self.bin / "jev").is_symlink())
 
     def test_an_old_jev_link_goes_and_status_calls_it_extra(self):
+        """machine-setup passes the profile's list, empty when it names nothing."""
         self.run_script("install", optional="jev")
-        self.assertIn("EXTRA", next(line for line in self.run_script("status").splitlines()
+        self.assertIn("EXTRA", next(line for line in self.run_script("status", optional="").splitlines()
                                     if line.startswith("jev ")))
 
-        self.run_script("install")
+        self.run_script("install", optional="")
 
         self.assertFalse((self.bin / "jev").is_symlink())
+
+    def test_a_standalone_install_keeps_an_opted_in_jev_link(self):
+        """sd:11296 review: a bare `install` knows no profile, so it neither adds nor removes jev."""
+        self.run_script("install", optional="jev")
+
+        out = self.run_script("install")
+        status = self.run_script("status")
+
+        self.assertTrue((self.bin / "jev").is_symlink())
+        self.assertNotIn("removed", next(line for line in out.splitlines() if line.startswith("jev ")))
+        self.assertNotIn("EXTRA", next(line for line in status.splitlines() if line.startswith("jev ")))
 
     def test_a_foreign_jev_is_left_alone(self):
         self.bin.mkdir(parents=True)

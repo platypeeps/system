@@ -26,7 +26,8 @@ SD_PACK_ROOT="${SD_PACK_ROOT:-$HOME/repos/platypeeps/sd-workflow}"
 # that lives in another checkout. An `optional` row is linked only when its
 # name is a word of BIN_LINKS_OPTIONAL (machine-setup passes the profile's
 # `.optional` list): jev calls a hosted service, so no machine gets it
-# unasked (sd:11296).
+# unasked (sd:11296). An unset BIN_LINKS_OPTIONAL knows no profile, as a
+# standalone run: it adds no optional link and removes none.
 LINKS="
 repo-sync  local-repo-sync/repo-sync.sh
 gito       local-gito/gito.sh
@@ -78,8 +79,12 @@ install_links() {
     link="$BIN_DIR/$name"
 
     if ! wanted "$name" "$flag"; then
-      # Only a link into this repo is ours to take back.
-      if [ -L "$link" ] && [ "$(real_path "$link")" = "$(real_path "$target")" ]; then
+      # Only a link into this repo is ours to take back, and only when the
+      # caller named the profile's list.
+      if [ -L "$link" ] && [ "$(real_path "$link")" = "$(real_path "$target")" ] \
+          && [ -z "${BIN_LINKS_OPTIONAL+set}" ]; then
+        printf '%-16s ok      optional, kept: BIN_LINKS_OPTIONAL unset\n' "$name"
+      elif [ -L "$link" ] && [ "$(real_path "$link")" = "$(real_path "$target")" ]; then
         rm -f "$link"
         printf '%-16s removed optional, not in BIN_LINKS_OPTIONAL\n' "$name"
       else
@@ -132,7 +137,10 @@ status() {
     link="$BIN_DIR/$name"
 
     if ! wanted "$name" "$flag"; then
-      if [ -L "$link" ] && [ "$(real_path "$link")" = "$(real_path "$target")" ]; then
+      if [ -L "$link" ] && [ "$(real_path "$link")" = "$(real_path "$target")" ] \
+          && [ -z "${BIN_LINKS_OPTIONAL+set}" ]; then
+        printf '%-16s %-22s %s\n' "$name" "linked (optional)" "$rel"
+      elif [ -L "$link" ] && [ "$(real_path "$link")" = "$(real_path "$target")" ]; then
         printf '%-16s %-22s %s\n' "$name" "EXTRA (not opted in)" "$rel"
       else
         printf '%-16s %-22s %s\n' "$name" "off (optional)" "$rel"
@@ -292,7 +300,9 @@ kept.
 environment:
   BIN_LINKS_DIR   directory to link into (default ~/bin/common)
   BIN_LINKS_OPTIONAL  space-separated optional rows to link (jev);
-                  machine-setup sets it from the profile's .optional
+                  machine-setup sets it from the profile's .optional.
+                  Set (even empty), an optional link it does not name
+                  goes; unset, an existing one stays and none is added
   SD_PACK_ROOT    sd-workflow checkout whose old links are swept
                   (default ~/repos/platypeeps/sd-workflow)
 HELPEOF
