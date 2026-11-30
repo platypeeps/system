@@ -102,6 +102,9 @@ A value never goes to an argument list: slice 2 passes it to `op` on stdin.
 
 - A tool started from a terminal with the 1Password app locked waits for
   the unlock prompt. Accepted: the operator is there.
+- `op read` has no timeout of its own, so a hung read holds a tool's start;
+  an unattended job ends at its cron `JOB_TIMEOUT`. Revisit with a bound
+  if one hangs.
 - `doctor` reads every secret on each health check. Accepted at one second
   a name; revisit if the registry passes 30 names.
 - The import's name heuristic (`*TOKEN`, `*_KEY`, `*SECRET`, ...) misses a
