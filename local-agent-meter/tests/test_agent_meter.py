@@ -180,7 +180,7 @@ class MeterRun(unittest.TestCase):
         if pythonpath is not None:
             env["PYTHONPATH"] = pythonpath
         return subprocess.run(
-            [sys.executable, *(["-I"] if isolated else []), str(SCRIPT),
+            [sys.executable, *(["-I"] if isolated else []), str(SCRIPT), "record",
              "--out", str(self.out), "--timeout", "10", *args],
             capture_output=True, text=True, env=env, timeout=60,
         )
@@ -432,7 +432,7 @@ class MeterRun(unittest.TestCase):
                    PATH=os.pathsep.join([str(self.bin), os.environ.get("PATH", "/usr/bin:/bin")]),
                    CODEX_HOME=str(self.codex_home), CSWAP_BIN=str(self.cswap),
                    CSWAP_FIXTURE=str(self.cswap_fixture))
-        done = subprocess.run([sys.executable, str(SCRIPT), "--no-db", "--timeout", "10"],
+        done = subprocess.run([sys.executable, str(SCRIPT), "record", "--no-db", "--timeout", "10"],
                               capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.lines(), [])
@@ -454,7 +454,7 @@ class MeterRun(unittest.TestCase):
                            CODEX_HOME=str(self.codex_home), CSWAP_BIN=str(self.cswap),
                            CSWAP_FIXTURE=str(self.cswap_fixture))
                 env.pop("AGENT_METER_FILE", None)
-                done = subprocess.run([sys.executable, str(SCRIPT), "--no-db", "--timeout", "10"],
+                done = subprocess.run([sys.executable, str(SCRIPT), "record", "--no-db", "--timeout", "10"],
                                       capture_output=True, text=True, env=env, timeout=60)
                 self.assertNotEqual(done.returncode, 0, done.stdout)
                 self.assertIn(".env:1: AGENT_METER_FILE: ", done.stderr)
@@ -806,6 +806,17 @@ class MeterRun(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn(str(self.out), done.stderr)
         self.assertNotIn("Traceback", done.stderr)
+
+    def test_a_bare_call_prints_usage_to_stderr_and_exits_1(self):
+        """Convention 1 (sd:11294): a reading is `record`; a bare call acts on nothing."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "meter.jsonl"
+            done = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True, timeout=60,
+                                  env={**os.environ, "AGENT_METER_FILE": str(out)})
+            self.assertFalse(out.exists())
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("usage:", done.stderr)
+        self.assertIn("record", done.stderr)
 
     def test_help_names_the_subcommands(self):
         done = subprocess.run([sys.executable, str(SCRIPT), "--help"],

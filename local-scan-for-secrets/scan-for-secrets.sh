@@ -1,6 +1,6 @@
 #!/bin/sh
-# scan-for-secrets.sh — scan the CURRENT directory (recursively) for leaked
-# tokens/keys. Two passes:
+# scan-for-secrets.sh scan — scan the CURRENT directory (recursively) for
+# leaked tokens/keys. Two passes:
 #   1. pattern pass: well-known credential formats (OpenAI, GitHub, AWS, ...).
 #      Findings whose matched text is one of YOUR keys (a value exported in
 #      ~/.config/shell/env.sh or ~/.bash_profile) are highlighted with the
@@ -15,16 +15,17 @@ set -eu
 
 usage() {
   cat <<EOF
-usage: $(basename "$0") [critical|mask|prune|refresh] [-a|--all] [--apply]
+usage: $(basename "$0") scan|critical|mask|prune|refresh [-a|--all] [--apply]
        [--no-prune]
        [--here] [-h|--help]
 
-Scan for leaked tokens/keys. Default: the current directory, recursively.
+Scan for leaked tokens/keys. A bare call prints this and exits 1.
 Findings that are YOUR keys (values exported in ~/.config/shell/env.sh,
 or ~/.bash_profile on a machine not split yet) are
 highlighted with the owning variable name; known prefixes are labeled
 with the provider they identify.
 
+  scan         the current directory, recursively
   critical     scan only: dotfiles at the top level of \$HOME, ~/bin and
                ~/repos recursively, and AI-assistant session logs
                (~/.claude/projects, ~/.codex, OpenCode, ~/.gemini,
@@ -123,12 +124,13 @@ EOF
 }
 
 SCAN_SECRETS_FILES=0
-MODE=cwd
+MODE=
 APPLY=0
 HERE=0
 NO_PRUNE=0
 for arg in "$@"; do
   case "$arg" in
+    scan) MODE=cwd ;;
     critical) MODE=critical ;;
     mask) MODE=mask ;;
     prune) MODE=prune ;;
@@ -142,6 +144,9 @@ for arg in "$@"; do
     *) usage >&2; exit 1 ;;
   esac
 done
+# Convention 1: a bare call (flags alone too) names no mode, so it scans
+# nothing; `scan` is the cwd scan (sd:11294).
+[ -n "$MODE" ] || { usage >&2; exit 1; }
 # Resolve the script dir BEFORE the cd below: critical/mask/prune move to
 # $HOME, after which a relative $0 no longer resolves (GH_STATE and ../lib
 # live next to us). Walk a symlink (e.g. from ~/bin) to the real script

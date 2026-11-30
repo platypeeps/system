@@ -107,7 +107,7 @@ class UrlCredentials(unittest.TestCase):
                        JEV_SECRET_SCAN="0")
             env.pop("S4S_CONF", None)
             isolate_jev(env)
-            return subprocess.run(["sh", str(SCRIPT)], cwd=root / "tree", env=env,
+            return subprocess.run(["sh", str(SCRIPT), "scan"], cwd=root / "tree", env=env,
                                   capture_output=True, text=True, timeout=120)
 
     #: The scan uses ripgrep when PATH has it and `grep -E` otherwise; the
@@ -154,7 +154,7 @@ class IdentifierExports(unittest.TestCase):
                        JEV_SECRET_SCAN="0")
             env.pop("S4S_CONF", None)
             isolate_jev(env)
-            return subprocess.run(["sh", str(SCRIPT)], cwd=root / "tree", env=env,
+            return subprocess.run(["sh", str(SCRIPT), "scan"], cwd=root / "tree", env=env,
                                   capture_output=True, text=True, timeout=120)
 
     SEARCHERS = UrlCredentials.SEARCHERS
@@ -383,7 +383,7 @@ class FixtureFingerprints(unittest.TestCase):
                        JEV_SECRET_SCAN="0")
             env.pop("S4S_CONF", None)
             isolate_jev(env)
-            return subprocess.run(["sh", str(SCRIPT)], cwd=root / "tree", env=env,
+            return subprocess.run(["sh", str(SCRIPT), "scan"], cwd=root / "tree", env=env,
                                   capture_output=True, text=True, timeout=120)
 
     @staticmethod
@@ -817,7 +817,7 @@ class TheLocalJudgment(unittest.TestCase):
         self._tmp.cleanup()
 
     def scan(self, **extra):
-        return subprocess.run(["sh", str(SCRIPT)], cwd=self.root / "tree", env=dict(self.env, **extra),
+        return subprocess.run(["sh", str(SCRIPT), "scan"], cwd=self.root / "tree", env=dict(self.env, **extra),
                               capture_output=True, text=True, timeout=120)
 
     def seen(self, result):
