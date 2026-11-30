@@ -19,17 +19,16 @@ WORK_ROOT="${AI_APPS_WORK_ROOT:-${SYSTEM_TOOLS_WORK_ROOT:-}}"
 
 APPS="claude-code claude-desktop codex copilot opencode antigravity"
 
-# machine-setup records what this machine is; that answer beats guessing, and
-# this is the last tool here still guessing. The old chain was: explicit
-# override, else a work checkout root, else fall through to "personal" — so any
-# third machine silently claimed to be the personal one. On terra that meant a
-# capture rewrote profiles/personal.inv with terra's contents: 244 entries down
-# to 1, header restamped to this host. Unlike the same bug in repo-sync,
-# maintenance and cron-jobs, this tool WRITES, so it did not merely misreport.
+# machine-setup records what this machine is; that answer beats guessing. A
+# default profile once made a third machine claim to be another, and a capture
+# rewrote that profile's .inv with its own contents: 244 entries down to 1.
+# This tool WRITES, so it did not merely misreport.
 #
-# The heuristic stays as the fallback for a machine provisioned before the
-# state file existed. An unrecognised profile is an error rather than a default,
-# because defaulting is exactly what caused the clobber.
+# The work-root heuristic stays for a machine provisioned before the state
+# file existed. No answer, or a profile the config does not declare
+# (st_profiles, sd:11270), is an error rather than a default. The error
+# waits for a verb that writes by profile (need_profile): help, test and
+# status still answer on a machine with no profile.
 MACHINE_SETUP_PROFILE_FILE="${MACHINE_SETUP_STATE:-$HOME/.config/machine-setup}/profile"
 if [ -n "${AI_APPS_PROFILE:-}" ]; then
   PROFILE="$AI_APPS_PROFILE"
@@ -38,16 +37,18 @@ elif [ -r "$MACHINE_SETUP_PROFILE_FILE" ]; then
 elif [ -n "$WORK_ROOT" ] && [ -d "$WORK_ROOT" ]; then
   PROFILE="work"
 else
-  PROFILE="personal"
+  PROFILE=
 fi
-
-case "$PROFILE" in
-  work|personal|terra) ;;
-  *)
-    echo "ai-apps.sh: unknown profile '$PROFILE' (want: work, personal, terra)" >&2
+need_profile() {
+  if [ -z "$PROFILE" ]; then
+    echo "ai-apps.sh: no profile recorded: run machine-setup.sh setup <profile>, or set AI_APPS_PROFILE" >&2
     exit 1
-    ;;
-esac
+  fi
+  if ! st_profiles | grep -qxF -- "$PROFILE"; then
+    echo "ai-apps.sh: unknown profile '$PROFILE' (want: $(st_profiles | tr '\n' ' ' | sed 's/ $//'))" >&2
+    exit 1
+  fi
+}
 
 usage() {
   echo "usage: $(basename "$0") status|capture [profile]|compare [p1 p2]|setup [profile] [--apply]|adopt <kind> <name> <from> <to> [--apply]|test" >&2
@@ -323,7 +324,7 @@ app_present() {
 
 cmd_status() {
   INV=$(inventory)
-  echo "profile: $PROFILE"
+  echo "profile: ${PROFILE:-none recorded}"
   echo
   printf '%-15s %-10s %6s %6s %6s %7s\n' app installed mcp skill agent plugin
   for app in $APPS; do
@@ -338,6 +339,7 @@ cmd_status() {
 }
 
 cmd_capture() {
+  [ -n "${1:-}" ] || need_profile
   prof="${1:-$PROFILE}"
   target="$PROFILES/$prof.inv"
   mkdir -p "$PROFILES"
@@ -481,6 +483,7 @@ cmd_setup() {
   for a in "$@"; do
     case "$a" in --apply) apply=1 ;; *) prof="$a" ;; esac
   done
+  [ "$prof" != "$PROFILE" ] || need_profile
   manifest="$PROFILES/$prof.inv"
   [ -f "$manifest" ] || { echo "missing $manifest — run capture first" >&2; exit 1; }
   tl=$(mktemp); tm=$(mktemp)
@@ -733,7 +736,8 @@ names another folder. profiles/example.inv in this folder shows the format.
 profile detection: the profile machine-setup recorded in
 ~/.config/machine-setup/profile; failing that, work if AI_APPS_WORK_ROOT
 (else SYSTEM_TOOLS_WORK_ROOT, which local-repo-sync reads too) names an
-existing directory, else personal. Override with AI_APPS_PROFILE. An unrecognised profile
+existing directory; else refused. Override with AI_APPS_PROFILE. A profile is a
+name in <config>/machine-setup/profiles. An unrecognised profile
 is refused rather than defaulted — capture writes the profile's .inv, so a
 wrong answer overwrites another machine's inventory.
 HELPEOF

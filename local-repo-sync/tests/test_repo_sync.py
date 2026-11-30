@@ -163,8 +163,9 @@ class Fixture:
     (the fixture aims that at the copy's own folder) and its notifier
     as `$DIR/../local-notify/notify.sh`, both relative to wherever the script
     itself sits, so the copy has to be laid out the way the repo is. The
-    profile has to be one of the three the script allows -- `terra` is the one
-    that reads a single conf instead of layering on `repos.common.conf`.
+    profile has to be one the fixture's profiles folder declares -- `terra`
+    there carries the repos-alone flag, so it reads a single conf instead of
+    layering on `repos.common.conf`.
     """
 
     # True only inside a `start`: `run` then returns the running process.
@@ -184,6 +185,12 @@ class Fixture:
         # Written for every profile so a fixture switched to `personal` needs
         # nothing else.
         (self.folder / "repos.common.conf").write_text("")
+        # The profiles are the config's (sd:11270): terra's list stands
+        # alone, so it carries the flag file.
+        self.profiles = self.tmp / "profiles"
+        self.profiles.mkdir()
+        for name in ("personal.brew", "work.brew", "terra.brew", "terra.repos-alone"):
+            (self.profiles / name).write_text("")
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
         (self.bin / "git").write_text(GIT_WRAPPER)
@@ -278,6 +285,7 @@ class Fixture:
             env.pop(leak, None)
         env.update(
             REPO_SYNC_PROFILE=self.profile,
+            MACHINE_SETUP_PROFILE_DIR=str(self.profiles),
             GIT_LOG=str(self.git_log),
             REAL_GIT=shutil.which("git"),
             PATH=f"{self.bin}{os.pathsep}{env['PATH']}",
@@ -1291,6 +1299,46 @@ class ConfigDirTest(unittest.TestCase):
         self.assertIn(f"copy local-repo-sync/repos.terra.conf.example to {want}",
                       result.stderr)
 
+    def test_the_profiles_are_the_config_files(self):
+        """REGRESSION (sd:11270): any profile the config names syncs; none
+        is built in."""
+        f = self.fixture(profile="alpha")
+        for name in f.profiles.iterdir():
+            name.unlink()
+        (f.profiles / "alpha.brew").write_text("")
+        (f.profiles / "beta.cron").write_text("")
+        (f.folder / "repos.common.conf").write_text("shared owner/shared\n")
+        (f.folder / "repos.alpha.conf").write_text("a owner/alpha-one\n")
+        (f.folder / "repos.beta.conf").write_text("b owner/beta-one\n")
+        alpha = f.run("list")
+        self.assertIn("owner/alpha-one", alpha.stdout)
+        self.assertIn("owner/shared", alpha.stdout)
+        beta = f.run("list", extra_env={"REPO_SYNC_PROFILE": "beta"})
+        self.assertIn("owner/beta-one", beta.stdout)
+        refused = f.run("list", expect=1, extra_env={"REPO_SYNC_PROFILE": "terra"})
+        self.assertIn("unknown profile 'terra' (want: alpha beta)", refused.stderr)
+
+    def test_a_flagged_profile_reads_its_conf_alone(self):
+        """REGRESSION (sd:11270): reading one conf alone was the terra
+        profile's, by name; it is a flag file in the profiles folder."""
+        f = self.fixture(profile="alpha")
+        (f.profiles / "alpha.repos-alone").write_text("")
+        (f.folder / "repos.common.conf").write_text("shared owner/shared\n")
+        (f.folder / "repos.alpha.conf").write_text("a owner/alpha-one\n")
+        listed = f.run("list", extra_env={"CLONES_RC": "1"})
+        self.assertIn("owner/alpha-one", listed.stdout)
+        self.assertNotIn("owner/shared", listed.stdout)
+
+    def test_no_recorded_profile_is_refused_not_guessed(self):
+        """REGRESSION (sd:11270): with no recorded profile and no work root
+        the run called the machine personal."""
+        f = self.fixture()
+        env = {"REPO_SYNC_PROFILE": None, "REPO_SYNC_WORK_ROOT": None,
+               "SYSTEM_TOOLS_WORK_ROOT": None}
+        refused = f.run("list", expect=1, extra_env=env)
+        self.assertIn("no profile recorded", refused.stderr)
+        self.assertIn("REPO_SYNC_PROFILE", refused.stderr)
+
     def test_the_shared_work_root_selects_the_work_profile(self):
         """PIN. SYSTEM_TOOLS_WORK_ROOT stands in for REPO_SYNC_WORK_ROOT, the
         same meaning local-ai-apps reads from AI_APPS_WORK_ROOT."""
@@ -1369,16 +1417,17 @@ class ShippedConfTest(unittest.TestCase):
 
     def test_no_profile_reads_an_entry_twice(self):
         """PIN. Across the pair a profile actually reads. Every profile is
-        common + profile, except terra, which reads its own conf alone because
-        a terra machine carries only this toolbox."""
+        common + profile, except one the config flags repos-alone, which
+        reads its own conf alone; the shipped examples flag none."""
+        alone = system_tools_config.config_dir("machine-setup") / "profiles"
         for conf in self.confs():
             profile = conf.name.split(".")[1]
             if profile == "common":
                 continue
             with self.subTest(profile=profile):
+                suffix = self.EXAMPLE if conf.name.endswith(self.EXAMPLE) else ""
                 files = [conf]
-                if profile != "terra":
-                    suffix = self.EXAMPLE if conf.name.endswith(self.EXAMPLE) else ""
+                if suffix or not (alone / f"{profile}.repos-alone").exists():
                     files.insert(0, conf.parent / (self.COMMON + suffix))
                 entries = [e for f in files for e in self.entries(f)]
                 twice = self.repeated(entries)

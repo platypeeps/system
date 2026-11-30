@@ -93,6 +93,8 @@ class Fixture(unittest.TestCase):
         env = dict(os.environ)
         env.update(
             AI_APPS_PROFILE="personal",
+            # The profiles are the config's (sd:11270), never the operator's.
+            MACHINE_SETUP_PROFILES="personal work",
             # The manifests sit in the copy's own folder, as in a private
             # fork that tracks them.
             AI_APPS_PROFILES_DIR=str(self.folder / "profiles"),
@@ -173,6 +175,36 @@ class ConfigDirTest(Fixture):
         result = self.run_tool("capture", extra_env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.folder / "profiles" / "work.inv").is_file())
+
+    def test_the_profiles_are_the_config_files(self):
+        """REGRESSION (sd:11270): the list was personal, work and terra,
+        fixed in the script; a machine's profile is a name its config
+        declares in machine-setup's profiles folder."""
+        profiles = self.tmp / "machine-setup-profiles"
+        profiles.mkdir()
+        for name in ("alpha.brew", "beta.agent", "common.brew"):
+            (profiles / name).write_text("")
+        env = {"MACHINE_SETUP_PROFILES": None,
+               "MACHINE_SETUP_PROFILE_DIR": str(profiles)}
+        for profile in ("alpha", "beta"):
+            with self.subTest(profile=profile):
+                result = self.run_tool(
+                    "capture", extra_env={**env, "AI_APPS_PROFILE": profile})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue((self.folder / "profiles" / f"{profile}.inv").is_file())
+        refused = self.run_tool("capture", extra_env={**env, "AI_APPS_PROFILE": "terra"})
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("unknown profile 'terra' (want: alpha beta)", refused.stderr)
+
+    def test_no_recorded_profile_is_refused_not_guessed(self):
+        """REGRESSION (sd:11270): with no recorded profile and no work root
+        the tool called the machine personal and wrote personal.inv."""
+        env = {"AI_APPS_PROFILE": None, "AI_APPS_WORK_ROOT": None,
+               "SYSTEM_TOOLS_WORK_ROOT": None}
+        result = self.run_tool("capture", extra_env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no profile recorded", result.stderr)
+        self.assertFalse((self.folder / "profiles" / "personal.inv").exists())
 
 
 class ConfigReadingTest(Fixture):

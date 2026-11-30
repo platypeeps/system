@@ -51,6 +51,24 @@ st_label_prefix() {
     unset _st_prefix
 }
 
+# st_profiles: the machine profile names, one per line, sorted, each once:
+# MACHINE_SETUP_PROFILES when it names them (space-separated), else every
+# <name>.<kind> file in <config>/machine-setup/profiles (or
+# MACHINE_SETUP_PROFILE_DIR) but common. A name with other than letters,
+# digits, `_` or `-` is no profile. No folder lists none (sd:11270).
+st_profiles() {
+    if [ -n "${MACHINE_SETUP_PROFILES:-}" ]; then
+        # shellcheck disable=SC2086 # a space-separated list, split on purpose
+        printf '%s\n' $MACHINE_SETUP_PROFILES
+        return 0
+    fi
+    for _st_p in "${MACHINE_SETUP_PROFILE_DIR:-$SYSTEM_TOOLS_CONFIG/machine-setup/profiles}"/*.*; do
+        [ -f "$_st_p" ] || continue
+        _st_p=${_st_p##*/}
+        printf '%s\n' "${_st_p%%.*}"
+    done | grep -E '^[A-Za-z0-9_-]+$' | grep -vx common | sort -u || :
+}
+
 # st_shell_env: what a headless claude needs from ~/.config/shell/env.sh,
 # loaded in the shell that execs it. The file is sourced quietly when it
 # exists. It exports the setup token as CUSTOM_CLAUDE_CODE_OAUTH_TOKEN, so a

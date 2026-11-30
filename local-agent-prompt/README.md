@@ -74,7 +74,7 @@ honors it.
 ## Tools that are not installed
 
 A target whose tool is absent is reported `SKIP` and never written — otherwise
-a terra machine ends up with config directories for tools it does not have.
+a machine ends up with config directories for tools it does not have.
 
 Presence is decided three ways, because no single one is enough:
 

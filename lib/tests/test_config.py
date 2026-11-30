@@ -140,6 +140,39 @@ class SharedValues(unittest.TestCase):
         self.assertEqual(done.stdout, "unset")
 
 
+class Profiles(unittest.TestCase):
+    """st_profiles: the machine profiles are the config's, not a list here (sd:11270)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.conf = Path(self.tmp.name) / "c"
+        self.dir = self.conf / "machine-setup/profiles"
+        self.dir.mkdir(parents=True)
+        for name in ("common.brew", "alpha.brew", "alpha.cron", "beta.repos-alone",
+                     "bad name.brew", "noext"):
+            (self.dir / name).write_text("")
+        self.env = {"PATH": os.environ["PATH"], "HOME": self.tmp.name,
+                    "SYSTEM_TOOLS_CONFIG": str(self.conf)}
+
+    def test_the_names_are_the_profile_files_but_common(self):
+        self.assertEqual(shell("st_profiles", self.env).stdout, "alpha\nbeta\n")
+
+    def test_the_profile_dir_and_the_named_list_override(self):
+        other = Path(self.tmp.name) / "other"
+        other.mkdir()
+        (other / "gamma.brew").write_text("")
+        env = dict(self.env, MACHINE_SETUP_PROFILE_DIR=str(other))
+        self.assertEqual(shell("st_profiles", env).stdout, "gamma\n")
+        env = dict(self.env, MACHINE_SETUP_PROFILES="delta  epsilon")
+        self.assertEqual(shell("st_profiles", env).stdout, "delta\nepsilon\n")
+
+    def test_no_profile_folder_lists_none(self):
+        env = dict(self.env, SYSTEM_TOOLS_CONFIG=str(Path(self.tmp.name) / "missing"))
+        done = shell("st_profiles", env)
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
+
+
 class EnvFile(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

@@ -694,18 +694,11 @@ require_config() {
 
 # The profile names: every <name>.<kind> in the profile directory but common,
 # or MACHINE_SETUP_PROFILES when it lists them. Read from the directory so a
-# new machine's profile needs a file, not an edit here.
+# new machine's profile needs a file, not an edit here. lib/config.sh holds
+# the rule, so repo-sync and ai-apps read the same names (sd:11270); its
+# default folder is PROFILE_DIR's.
 known_profiles() {
-  if [ -n "${MACHINE_SETUP_PROFILES:-}" ]; then
-    # shellcheck disable=SC2086 # a space-separated list, split on purpose
-    printf '%s\n' $MACHINE_SETUP_PROFILES
-    return 0
-  fi
-  for kp in "$PROFILE_DIR"/*.*; do
-    [ -f "$kp" ] || continue
-    kp=$(basename "$kp")
-    printf '%s\n' "${kp%%.*}"
-  done | grep -vx common | sort -u || :
+  st_profiles
 }
 
 load_profile() {
