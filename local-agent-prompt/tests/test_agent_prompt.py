@@ -153,6 +153,67 @@ class PromptDistribution(unittest.TestCase):
         self.assertNotIn("private rule", result.stdout)
         self.assertNotIn(b"private rule", self.source.read_bytes())
 
+    MARK = b"<!-- local overlay: edit agent-prompt/local.md in the config folder -->"
+
+    def install_overlay(self):
+        self.overlay.parent.mkdir(parents=True)
+        self.overlay.write_bytes(b"# Operator\n\nprivate rule\n")
+        self.run_script("refresh", "--apply")
+        return self.targets["claude"]
+
+    def assert_capture_keeps_private_text_out(self):
+        before = self.source.read_bytes()
+        for args in (("capture",), ("capture", "--apply")):
+            with self.subTest(args=args):
+                result = self.run_script(*args, expected=None)
+                self.assertNotIn("private rule", result.stdout)
+                self.assertNotIn(b"private rule", self.source.read_bytes())
+        return before
+
+    def test_capture_refuses_a_block_whose_overlay_marker_is_gone(self):
+        """Review round 2: the marker sits in the editable target. With it
+        deleted or edited, capture read the overlay as shared text. The
+        state folder records that the block carried an overlay."""
+        for name, edit in (("deleted", lambda b: b.replace(self.MARK + b"\n", b"")),
+                           ("edited", lambda b: b.replace(self.MARK, b"<!-- my notes -->"))):
+            for keep_local in (True, False):
+                with self.subTest(marker=name, local=keep_local):
+                    self.setUp()
+                    claude = self.install_overlay()
+                    claude.write_bytes(edit(claude.read_bytes()))
+                    if not keep_local:
+                        self.overlay.unlink()
+                    before = self.assert_capture_keeps_private_text_out()
+                    self.assertEqual(before, self.source.read_bytes())
+                    self.assertIn("overlay", self.run_script("capture", expected=1).stderr)
+
+    def test_capture_keeps_the_overlay_out_of_a_crlf_target(self):
+        """Review round 2: an editor that saved the target with CRLF hid
+        the marker from the byte match."""
+        claude = self.install_overlay()
+        claude.write_bytes(claude.read_bytes().replace(b"\n", b"\r\n"))
+        self.assert_capture_keeps_private_text_out()
+
+    def test_capture_refuses_overlay_text_with_no_marker_and_no_record(self):
+        """Review round 2: state folder gone and marker gone, local.md still
+        there: its text inside the block is refused."""
+        claude = self.install_overlay()
+        claude.write_bytes(claude.read_bytes().replace(self.MARK + b"\n", b""))
+        for record in self.state.iterdir():
+            record.unlink()
+        before = self.assert_capture_keeps_private_text_out()
+        self.assertEqual(before, self.source.read_bytes())
+
+    def test_a_block_without_an_overlay_still_captures(self):
+        """PIN: the overlay record does not block an ordinary capture, nor
+        one after the overlay is dropped and the block refreshed."""
+        claude = self.install_overlay()
+        self.overlay.unlink()
+        self.run_script("refresh", "--apply")
+        claude.write_bytes(claude.read_bytes().replace(b"# Writing style", b"# Writing rules", 1))
+        self.run_script("capture", "--apply")
+        self.assertIn(b"# Writing rules", self.source.read_bytes())
+
     def test_refresh_preserves_outside_marker_bytes(self):
         self.run_script("refresh", "--apply")
         before_after = {}
