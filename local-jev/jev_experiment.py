@@ -2620,6 +2620,8 @@ def cmd_scanner(args, out, env) -> int:
 INJECTION_REPOS = ("platypeeps/system", "platypeeps/sd-workflow")
 #: A renamed repository's old slug, which rows from before the rename carry,
 #: and its current one, which the clones and tracked paths go by (sd:7643).
+#: Kept on purpose: the checkpoint rows are sealed history, and rewriting
+#: them would move the experiment population's inputs (ruling, sd:11284).
 RENAMED = {"platypeeps/sd-ai-command-pack": "platypeeps/sd-workflow"}
 INJECTION_BASES = 50
 INJECTION_FINDINGS = 20
