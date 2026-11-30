@@ -33,6 +33,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime
 
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPT = HERE.parent / "aws-setup.sh"
@@ -846,6 +847,10 @@ class LifecycleCase(unittest.TestCase):
                         matches &= any(value in expected for value in (actual or []))
                     elif operator == "BoolIfExists":
                         matches &= actual is None or actual in expected
+                    elif operator == "DateGreaterThan":
+                        # IAM: an absent key never matches; any listed floor may.
+                        when = lambda text: datetime.fromisoformat(text.replace("Z", "+00:00"))
+                        matches &= actual is not None and any(when(actual) > when(floor) for floor in expected)
                     else:
                         self.fail("unsupported condition " + operator)
             if matches:
@@ -1063,8 +1068,13 @@ class ExtraPolicyCase(unittest.TestCase):
     def test_instance_role_example_reads_only_its_own_staged_archive(self):
         # The host fetches its archive by key with its own credentials, so
         # no presigned URL sits in SSM command history (sd:10983).
+        # The staging read also takes only sessions issued after the metadata
+        # guard, and only this instance's: the conditions the MWS deploy
+        # checks for before it stages (sd:11166).
+        instance = "arn:aws:ec2:eu-west-1:111122223333:instance/i-0123456789abcdef0"
         values = {"STAGING_BUCKET": "example-staging", "DEPLOYMENT": "example-one",
-                  "AUDIT_BUCKET": "example-audit"}
+                  "AUDIT_BUCKET": "example-audit", "GUARD_TIME": "2026-01-02T03:04:05Z",
+                  "INSTANCE_ARN": instance}
         raw = (HERE.parent / "accounts" / "instance-role-policy.json.example").read_text()
         self.assertEqual(set(re.findall(r"{{([A-Z_]+)}}", raw)), set(values))
         for name, value in values.items():
@@ -1086,8 +1096,32 @@ class ExtraPolicyCase(unittest.TestCase):
             ("s3:GetObjectVersion", own + "a.tar.gz", "implicitDeny"),
             ("s3:ListBucket", "arn:aws:s3:::example-staging", "implicitDeny"),
         ]:
+            context = {"aws:TokenIssueTime": "2026-01-02T03:04:06Z", "ec2:SourceInstanceARN": instance}
             with self.subTest(action=action, arn=arn):
-                self.assertEqual(decision(self, policy, action, arn, {}), want)
+                self.assertEqual(decision(self, policy, action, arn, context), want)
+        archive = own + "a.tar.gz"
+        other = "arn:aws:ec2:eu-west-1:111122223333:instance/i-0fedcba9876543210"
+        for issued, source, want in [
+            ("2026-01-02T03:04:06Z", instance, "allowed"),
+            # A session from the guard's own second or before it: a Caddy
+            # from before the guard may hold one.
+            ("2026-01-02T03:04:05Z", instance, "implicitDeny"),
+            ("2026-01-02T03:04:04Z", instance, "implicitDeny"),
+            (None, instance, "implicitDeny"),
+            # Another instance sharing the profile, or no instance at all.
+            ("2026-01-02T03:04:06Z", other, "implicitDeny"),
+            ("2026-01-02T03:04:06Z", None, "implicitDeny"),
+        ]:
+            context = {key: value for key, value in
+                       {"aws:TokenIssueTime": issued, "ec2:SourceInstanceARN": source}.items() if value}
+            with self.subTest(issued=issued, source=source):
+                self.assertEqual(decision(self, policy, "s3:GetObject", archive, context), want)
+        # The shape the MWS deploy accepts: a DateGreaterThan floor, not
+        # DateGreaterThanEquals, and a StringEquals naming one instance.
+        read = [item for item in policy["Statement"] if item["Sid"] == "ReadOwnStagedDeployArchive"]
+        self.assertEqual(read[0]["Condition"], {
+            "DateGreaterThan": {"aws:TokenIssueTime": values["GUARD_TIME"]},
+            "StringEquals": {"ec2:SourceInstanceARN": instance}})
 
     def test_agent_ssm_deny_example_overrides_deployment_grants(self):
         # The agent user holds this beside anything else attached; the deployer never does (sd:2851).
