@@ -602,6 +602,12 @@ drop_negated() { # names, [exact]
     { k = key($0); if (!(k in drop) && (exact != "" || !(bare(k) in drop))) print }'
 }
 
+# Exit 0 when the profile's `.optional` list names $1 exactly: the opt-in
+# tools (jev, claude-mem) no machine gets unasked (sd:11296).
+optional_on() {
+  manifest optional | grep -qxF -- "$1"
+}
+
 # The node majors fnm keeps: common.node and <profile>.node, one per line,
 # without a line's `link` field, each once: common's `26` and a profile's
 # `26 link` are two manifest lines. With neither file, the three every
@@ -1846,14 +1852,17 @@ stage_appstore() {
 stage_bin() {
   echo "== bin"
   if [ -x "$ROOT/local-bin-links/bin-links.sh" ]; then
+    # The profile's opt-in rows (jev), one line of words (sd:11296).
+    bin_optional=$(manifest optional | tr '\n' ' ' | sed 's/ $//')
     if [ "$APPLY" -eq 1 ]; then
       # The pipe hides the tool's exit status; the braces keep it (sd:3543).
-      { "$ROOT/local-bin-links/bin-links.sh" install || note_failure "bin-links.sh install" "$?"; } | sed 's/^/  /'
+      { BIN_LINKS_OPTIONAL="$bin_optional" "$ROOT/local-bin-links/bin-links.sh" install \
+          || note_failure "bin-links.sh install" "$?"; } | sed 's/^/  /'
     else
       # Not tagged [dry-run]: `status` is already read-only and reports what
       # IS, so tagging it as a would-be action misread as "would link these"
       # and hid the MISSING/DIFFERS states from the drift count.
-      "$ROOT/local-bin-links/bin-links.sh" status | sed 's/^/  /'
+      BIN_LINKS_OPTIONAL="$bin_optional" "$ROOT/local-bin-links/bin-links.sh" status | sed 's/^/  /'
     fi
   else
     echo "  local-bin-links missing from the repo"
@@ -3597,8 +3606,12 @@ open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")' "$hud_config"
   # sd is the one work-state store, so claude-mem's own stays off
   # (sd:5995); its default is on. The plugin writes this file on its first
   # run, and a machine without it has no claude-mem to switch off.
+  # claude-mem is opt-in: only a profile whose `.optional` names it is
+  # touched (sd:11296).
   claude_mem="$HOME/.claude-mem/settings.json"
-  if [ -f "$claude_mem" ]; then
+  if ! optional_on claude-mem; then
+    :
+  elif [ -f "$claude_mem" ]; then
     self_update_json "$claude_mem" CLAUDE_MEM_WORK_STATE_ENABLED '"false"'
   else
     echo "  SKIP    no $claude_mem (claude-mem not set up)"
@@ -4031,8 +4044,10 @@ stage_sd() {
 # (source:local-jev/jev.py::shadow_on), so its sd-review ran on Jev's answer
 # (sd:2838). Only a missing file is drift: a written `off` is the operator's.
 # The comparison arms stay off: nothing here sets JEV_COMPARE_STAGES. Jev is
-# optional, so a machine without it skips this silently.
+# opt-in (the profile's `.optional`, sd:11296), so a machine without it
+# skips this silently.
 stage_satellite_jev_shadow() {
+  optional_on jev || return 0
   command -v jev >/dev/null 2>&1 || return 0
   # Where jev.py's shadow_file puts it: beside the kill switch.
   shadow="$(dirname "${JEV_FLAG_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/jev/enabled}")/shadow"

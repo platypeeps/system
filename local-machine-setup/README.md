@@ -201,6 +201,7 @@ under one is `extra` in `status`.
 | `.app` | standalone apps (informational — nothing installs these) |
 | `.service` | `local-*` folders whose docker service should be running; a line `<folder> install` instead names a tool that installs rather than runs a container (`local-trellis install`): the `services` stage reads its `status` and `--apply` runs its `install` |
 | `.cron` | `local-cron-jobs` job names to install; this host's own jobs need no entry |
+| `.optional` | opt-in tools, one name per line: `jev` (the `bin` stage links it, and a satellite gets its shadow file) and `claude-mem` (the `tooling` stage turns its work state off); a machine whose profile names neither installs and touches neither (sd:11296) |
 | `.spotlight` | Spotlight privacy exclusions: absolute paths, a leading `~` is the account's home |
 | `.satellite` | the sd hub this machine reaches, as `host` or `host:port` (default 8769); one line, on a satellite only. One machine runs each profile: `personal` is the hub, and a profile with this file (`work.satellite`, `terra.satellite`) is a satellite; the hub's own is refused |
 | `.node` | node majors the `tooling` stage installs with fnm and `doctor` checks; with no `.node` file at all, 18, 20 and 24. One line may add `link` (`26 link`): `~/.local/bin/node`, `npm` and `npx` then link to fnm's newest installed node of that major, where launchd and cron jobs find it. `link` is meant for those jobs: an interactive shell wants `fnm env` before `~/.local/bin` on PATH, or the link wins over `fnm use` |

@@ -391,7 +391,8 @@ class TheSatellite(Case):
         self.assertFalse(self.hub_json.exists())
 
     def stub_jev(self):
-        """`jev shadow on` as jev.py does it, each call logged."""
+        """`jev shadow on` as jev.py does it, each call logged; the profile opts in (sd:11296)."""
+        (self.profiles / "work.optional").write_text("jev\n")
         log = self.root / "jev.log"
         write_stub(self.fixture.stubs, "jev",
                    f'echo "$*" >> "{log}"\n'
@@ -427,6 +428,15 @@ class TheSatellite(Case):
         out = self.jev_satellite("--apply")
         self.assertEqual(markers(out), [])
         self.assertEqual(self.shadow.read_text(), "off\n")
+        self.assertFalse(log.exists())
+
+    def test_a_satellite_whose_profile_does_not_opt_in_skips_the_shadow(self):
+        log = self.stub_jev()
+        (self.profiles / "work.optional").unlink()
+        self.shadow.unlink()
+        out = self.jev_satellite("--apply")
+        self.assertNotIn("jev", out)
+        self.assertFalse(self.shadow.exists())
         self.assertFalse(log.exists())
 
     def test_a_satellite_without_jev_skips_the_shadow_silently(self):

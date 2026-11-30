@@ -21,9 +21,12 @@ BIN_DIR="${BIN_LINKS_DIR:-$HOME/bin/common}"
 # sweeps the links it made earlier: they shadow the installed commands.
 SD_PACK_ROOT="${SD_PACK_ROOT:-$HOME/repos/platypeeps/sd-workflow}"
 
-# "<link name> <target>", one per line. A bare target is relative to this repo's
-# root; one starting with `/` or `$` is used as-is, for a tool that lives in
-# another checkout.
+# "<link name> <target> [optional]", one per line. A bare target is relative
+# to this repo's root; one starting with `/` or `$` is used as-is, for a tool
+# that lives in another checkout. An `optional` row is linked only when its
+# name is a word of BIN_LINKS_OPTIONAL (machine-setup passes the profile's
+# `.optional` list): jev calls a hosted service, so no machine gets it
+# unasked (sd:11296).
 LINKS="
 repo-sync  local-repo-sync/repo-sync.sh
 gito       local-gito/gito.sh
@@ -34,11 +37,21 @@ agent-prompt  local-agent-prompt/agent-prompt.sh
 adversarial-gate  local-adversarial-gate/adversarial-gate.sh
 ha-mcp     local-ha-mcp/ha-mcp.sh
 llama-cpp  local-llama-cpp/llama-cpp.sh
-jev        local-jev/jev.sh
+jev        local-jev/jev.sh  optional
 "
 
 all_links() {
   echo "$LINKS"
+}
+
+# Exit 0 when the row is wanted here: not optional, or named exactly by a
+# word of BIN_LINKS_OPTIONAL.
+wanted() { # name, flag
+  [ "$2" = optional ] || return 0
+  case " $(printf '%s' "${BIN_LINKS_OPTIONAL:-}" | tr -s '[:space:]' ' ') " in
+    *" $1 "*) return 0 ;;
+  esac
+  return 1
 }
 
 # A target is either repo-relative or absolute. `$SD_PACK_ROOT` is the one
@@ -60,10 +73,20 @@ real_path() {
 
 install_links() {
   mkdir -p "$BIN_DIR"
-  all_links | grep -v '^$' | while read -r name rel; do
+  all_links | grep -v '^$' | while read -r name rel flag; do
     target="$(resolve_target "$rel")"
     link="$BIN_DIR/$name"
 
+    if ! wanted "$name" "$flag"; then
+      # Only a link into this repo is ours to take back.
+      if [ -L "$link" ] && [ "$(real_path "$link")" = "$(real_path "$target")" ]; then
+        rm -f "$link"
+        printf '%-16s removed optional, not in BIN_LINKS_OPTIONAL\n' "$name"
+      else
+        printf '%-16s off     optional, not in BIN_LINKS_OPTIONAL\n' "$name"
+      fi
+      continue
+    fi
     if [ ! -f "$target" ]; then
       # "not found" rather than "missing in repo": a row may name another
       # checkout now, and that checkout simply may not be cloned here.
@@ -104,10 +127,18 @@ status() {
   echo "repo    : $ROOT"
   echo "bin dir : $BIN_DIR"
   echo
-  all_links | grep -v '^$' | while read -r name rel; do
+  all_links | grep -v '^$' | while read -r name rel flag; do
     target="$(resolve_target "$rel")"
     link="$BIN_DIR/$name"
 
+    if ! wanted "$name" "$flag"; then
+      if [ -L "$link" ] && [ "$(real_path "$link")" = "$(real_path "$target")" ]; then
+        printf '%-16s %-22s %s\n' "$name" "EXTRA (not opted in)" "$rel"
+      else
+        printf '%-16s %-22s %s\n' "$name" "off (optional)" "$rel"
+      fi
+      continue
+    fi
     # The bad states are spelled in machine-setup's marker vocabulary
     # (MISSING / DIFFERS), because `status` counts this output towards the
     # drift number the nightly cron job reports on. A lowercase "missing" read
@@ -206,7 +237,7 @@ sweep_pack() {
 }
 
 remove_links() {
-  all_links | grep -v '^$' | while read -r name rel; do
+  all_links | grep -v '^$' | while read -r name rel _flag; do
     target="$(resolve_target "$rel")"
     link="$BIN_DIR/$name"
 
@@ -251,7 +282,8 @@ usage: bin-links.sh install|status|remove|test
   test      run the unittest suite in tests/
 
 Linked tools: repo-sync, gito, prism, mac-utils, notify, agent-prompt,
-adversarial-gate, ha-mcp, llama-cpp, jev. The sd-workflow's commands
+adversarial-gate, ha-mcp, llama-cpp; jev only when BIN_LINKS_OPTIONAL
+names it (opt-in: it calls a hosted service). The sd-workflow's commands
 (sd, sd-status, ...) are not linked: its installer links them into
 ~/.local/bin. An older link into the pack checkout is swept once that
 installed copy runs without it and ~/.local/bin is on PATH; until then it is
@@ -259,6 +291,8 @@ kept.
 
 environment:
   BIN_LINKS_DIR   directory to link into (default ~/bin/common)
+  BIN_LINKS_OPTIONAL  space-separated optional rows to link (jev);
+                  machine-setup sets it from the profile's .optional
   SD_PACK_ROOT    sd-workflow checkout whose old links are swept
                   (default ~/repos/platypeeps/sd-workflow)
 HELPEOF

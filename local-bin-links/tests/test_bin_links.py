@@ -49,12 +49,15 @@ class BinLinksTest(unittest.TestCase):
         path.chmod(0o755)
         return path
 
-    def run_script(self, verb, on_path=True):
+    def run_script(self, verb, on_path=True, optional=None):
         path = os.environ["PATH"]
         if on_path:
             path = f"{self.installed}:{path}"
         env = dict(os.environ, BIN_LINKS_DIR=str(self.bin), SD_PACK_ROOT=str(self.pack),
                    HOME=str(self.home), PATH=path)
+        env.pop("BIN_LINKS_OPTIONAL", None)
+        if optional is not None:
+            env["BIN_LINKS_OPTIONAL"] = optional
         result = subprocess.run([str(SCRIPT), verb], env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout
@@ -259,6 +262,47 @@ class BinLinksTest(unittest.TestCase):
         out = self.run_script("install")
         self.assertIn("repo-sync", out)
         self.assertTrue((self.bin / "repo-sync").is_symlink())
+
+
+class OptionalLinksTest(unittest.TestCase):
+    """sd:11296: jev is opt-in; only a machine that names it gets the link."""
+
+    setUp = BinLinksTest.setUp
+    command = BinLinksTest.command
+    run_script = BinLinksTest.run_script
+
+    def test_jev_is_not_linked_unless_named(self):
+        out = self.run_script("install")
+
+        self.assertFalse((self.bin / "jev").exists() or (self.bin / "jev").is_symlink())
+        self.assertIn("off", next(line for line in out.splitlines() if line.startswith("jev ")))
+
+    def test_jev_is_linked_when_named(self):
+        self.run_script("install", optional="other jev")
+
+        self.assertTrue((self.bin / "jev").is_symlink())
+
+    def test_a_name_that_only_contains_jev_does_not_opt_in(self):
+        self.run_script("install", optional="jevx xjev")
+
+        self.assertFalse((self.bin / "jev").is_symlink())
+
+    def test_an_old_jev_link_goes_and_status_calls_it_extra(self):
+        self.run_script("install", optional="jev")
+        self.assertIn("EXTRA", next(line for line in self.run_script("status").splitlines()
+                                    if line.startswith("jev ")))
+
+        self.run_script("install")
+
+        self.assertFalse((self.bin / "jev").is_symlink())
+
+    def test_a_foreign_jev_is_left_alone(self):
+        self.bin.mkdir(parents=True)
+        (self.bin / "jev").write_text("#!/bin/sh\n")
+
+        self.run_script("install")
+
+        self.assertEqual((self.bin / "jev").read_text(), "#!/bin/sh\n")
 
 
 if __name__ == "__main__":
