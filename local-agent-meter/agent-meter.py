@@ -65,7 +65,7 @@ its quota (Hugging Face ZeroGPU, sd:9586) gets its row from the caller:
 `usage --huggingface-error TEXT` writes that one row, and a live run
 leaves it standing until the next.
 
-  agent-meter.py record [--out PATH] [--db PATH | --no-db] [--providers claude,codex] [--timeout S]
+  agent-meter.py [record] [--out PATH] [--db PATH | --no-db] [--providers claude,codex] [--timeout S]
   agent-meter.py accounts [--out PATH]
   agent-meter.py usage|services [--db PATH]
   agent-meter.py usage --huggingface-error TEXT [--db PATH]
@@ -720,7 +720,7 @@ def main() -> None:
     p = argparse.ArgumentParser(prog="agent-meter.py", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", nargs="?", choices=["record", "accounts", "usage", "services", "help"],
-                   help="record: append one reading; accounts: per cswap "
+                   help="record (the default): append one reading; accounts: per cswap "
                         "account, the pct used at each past 7-day reset and "
                         "the current pace; usage: one row per 'usage "
                         "providers' line; services: one row per 'status "
@@ -745,10 +745,10 @@ def main() -> None:
                    help="usage: write the huggingface row from a ZeroGPU quota "
                         "error, '(60s requested vs. 0s left)', and read nothing else")
     a = p.parse_args()
-    # Convention 1 (sd:11294): a bare call names no command and acts on nothing.
+    # No command is `record`: installed job copies in the config folder call
+    # it that way, and the example cannot reach them (sd:11294 review).
     if a.command is None:
-        p.print_usage(sys.stderr)
-        sys.exit(1)
+        a.command = "record"
     if a.command == "help":
         p.print_help()
         return

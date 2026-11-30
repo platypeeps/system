@@ -158,7 +158,7 @@ class MeterRun(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
-    def run_meter(self, *args, pythonpath=None, home=None, pack="", isolated=False):
+    def run_meter(self, *args, pythonpath=None, home=None, pack="", isolated=False, verb="record"):
         """`pack` is SD_PACK_ROOT; "" leaves the caller's, None removes it.
         `isolated` runs `python -I`, which drops PYTHONPATH and the cwd, so
         only the pack's lib/ and the interpreter's own packages can answer."""
@@ -180,7 +180,7 @@ class MeterRun(unittest.TestCase):
         if pythonpath is not None:
             env["PYTHONPATH"] = pythonpath
         return subprocess.run(
-            [sys.executable, *(["-I"] if isolated else []), str(SCRIPT), "record",
+            [sys.executable, *(["-I"] if isolated else []), str(SCRIPT), *([verb] if verb else []),
              "--out", str(self.out), "--timeout", "10", *args],
             capture_output=True, text=True, env=env, timeout=60,
         )
@@ -807,16 +807,11 @@ class MeterRun(unittest.TestCase):
         self.assertIn(str(self.out), done.stderr)
         self.assertNotIn("Traceback", done.stderr)
 
-    def test_a_bare_call_prints_usage_to_stderr_and_exits_1(self):
-        """Convention 1 (sd:11294): a reading is `record`; a bare call acts on nothing."""
-        with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "meter.jsonl"
-            done = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True, timeout=60,
-                                  env={**os.environ, "AGENT_METER_FILE": str(out)})
-            self.assertFalse(out.exists())
-        self.assertEqual(done.returncode, 1, done.stderr)
-        self.assertIn("usage:", done.stderr)
-        self.assertIn("record", done.stderr)
+    def test_a_call_without_a_command_still_records_a_reading(self):
+        """sd:11294 review: installed job copies call it with no command; they keep recording."""
+        done = self.run_meter("--no-db", verb=None)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(self.lines()), 1)
 
     def test_help_names_the_subcommands(self):
         done = subprocess.run([sys.executable, str(SCRIPT), "--help"],
