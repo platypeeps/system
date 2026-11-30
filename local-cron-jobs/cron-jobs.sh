@@ -835,21 +835,25 @@ file_run_report() { # job, log offset, run identity, start, end, exit
   if printf '%s %s %s %s %s\n' "$2" "$3" "$4" "$5" "$6" > "$inflight.tmp" \
       && mv -f "$inflight.tmp" "$inflight"; then
     own=1
+    drop_carry "$1"
   else
     rm -f "$inflight.tmp"
   fi
   if record_run_report "$1" "$3" "$4" "$5" "$6" "$2" \
       || report_unrecorded "$1" "$2" "$3" "$4" "$5" "$6"; then
     [ -z "$own" ] || rm -f "$inflight"
+    drop_carry "$1"
   fi
 }
 
 # Files each pending run's report, oldest first, under the lock. The first
 # that fails stops the replay and keeps itself and every later line. A
 # slice runs to the log's end, so an older one also holds the newer runs'
-# lines; ponytail: no end offset, add one if ingest ever takes it.
+# lines; ponytail: no end offset, add one if ingest ever takes it. A bare
+# offset, from a runner before sd:8808, leaves the file in REPLAY_CARRY.
 replay_unrecorded() { # job
-  local pending="$LOG_DIR/.$1.unreported" offset run started ended code left="" used=""
+  local pending="$LOG_DIR/.$1.unreported" offset run started ended code left="" bare="" used=""
+  REPLAY_CARRY=""
   # A run killed while it filed its report left its line in its own
   # file. Run ids sort by time, so the glob's order is the runs'; the
   # first that cannot move stops the rest, which keeps that order.
@@ -872,6 +876,8 @@ replay_unrecorded() { # job
   [ -s "$pending" ] || { rm -f "$pending"; return 0; }
   while read -r offset run started ended code; do
     case "$offset" in ''|*[!0-9]*) used=1; continue ;; esac
+    [ -n "$run" ] || { REPLAY_CARRY="$offset"; bare="$bare$offset
+"; continue; }
     # A partial record, cut short by a runner before whole-queue writes,
     # is refused by ingest and would hold every later run behind it.
     if ! is_run_id "$run" || [ -z "$ended" ] || case "$code" in ''|*[!0-9]*) true ;; *) false ;; esac; then
@@ -893,23 +899,42 @@ replay_unrecorded() { # job
   # Rewrite only when a line was filed or skipped as malformed, through a
   # temp file renamed over the record: a failed write keeps the old record
   # whole, and its filed runs replay again, which ingest folds by run id.
+  # A bare offset stays until this run's report takes it (drop_carry).
   [ -n "$used" ] || return 0
-  if [ -z "$left" ]; then rm -f "$pending"; return 0; fi
-  { printf '%s' "$left" > "$pending.tmp" && mv -f "$pending.tmp" "$pending"; } || rm -f "$pending.tmp"
+  if [ -z "$bare$left" ]; then rm -f "$pending"; return 0; fi
+  { printf '%s' "$bare$left" > "$pending.tmp" && mv -f "$pending.tmp" "$pending"; } || rm -f "$pending.tmp"
+}
+
+# After this run's report is filed, or recorded as a full line that holds
+# the carried offset, the bare offset it carried is no longer needed.
+drop_carry() { # job
+  local pending="$LOG_DIR/.$1.unreported" keep
+  [ -n "$REPLAY_CARRY" ] && [ -f "$pending" ] || return 0
+  REPLAY_CARRY=""
+  # grep exits 1 for no full line; any other failure keeps the queue.
+  keep="$(whole_records "$pending")" || return 0
+  keep="$(printf '%s\n' "$keep" | grep ' ')" || [ $? -eq 1 ] || return 0
+  if [ -z "$keep" ]; then rm -f "$pending"; return 0; fi
+  { printf '%s\n' "$keep" > "$pending.tmp" && mv -f "$pending.tmp" "$pending"; } || rm -f "$pending.tmp"
 }
 
 # launchd KILLs the runner ExitTimeOut seconds after its TERM, a value the
 # plist fixed at install, while the grace is read from the job file at each
 # run: a grace raised since install is cut to fit, until a reinstall. Only
 # the shutdown wait (stop_workload) is cut: after JOB_TIMEOUT no launchd
-# KILL comes, so perl keeps the job's own grace. A hand run, with no
-# budget key, is not capped.
+# KILL comes, so perl keeps the job's own grace.
+# A plist from before ExitTimeOut has launchd's 20 s and no budget key;
+# launchd names the run by its label (XPC_SERVICE_NAME), and the grace
+# keeps the 10 s that plist was rendered for. A hand run is not capped.
+LEGACY_GRACE=10
 SHUTDOWN_GRACE=""
 keep_grace_in_plist() { # job
   local budget cap
   SHUTDOWN_GRACE="$JOB_GRACE"
   if budget="$(decimal "$INSTALLED_EXIT_TIMEOUT" 999999999)"; then
     cap=$((budget > EXIT_REPORT_ROOM ? budget - EXIT_REPORT_ROOM : 0))
+  elif [ "${XPC_SERVICE_NAME:-}" = "$(label_for "$1")" ]; then
+    budget=20 cap="$LEGACY_GRACE"
   else
     return 0
   fi
@@ -1556,7 +1581,9 @@ cmd_exec() { # invoked by launchd (and by `run`)
   local own_offset="$report_offset"
   # Reports earlier runs could not record go first, before this run writes
   # a line, so each slice ends where its run ended (report_unrecorded).
+  # A bare offset, from a runner before sd:8808, starts this run's report.
   replay_unrecorded "$job"
+  [ -z "$REPLAY_CARRY" ] || [ "$REPLAY_CARRY" -gt "$report_offset" ] || report_offset="$REPLAY_CARRY"
   report_started="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   report_run="$(date -u '+%Y%m%dT%H%M%SZ')-$$"
   start_tee "$LOG_DIR/$job.log"
@@ -1705,6 +1732,8 @@ if attrs:
   stop_tee
   local report_ended
   report_ended="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+  # A bare offset this run carried goes only once its report is filed or
+  # saved as a full line, which holds that offset (drop_carry).
   file_run_report "$job" "$report_offset" "$report_run" "$report_started" "$report_ended" "$rc"
   push_at_risk "$job" "$rc" "$own_offset" || true
   [ "$rc" -eq 0 ] || exit "$rc"
