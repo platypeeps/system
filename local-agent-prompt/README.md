@@ -25,6 +25,13 @@ Archify remains optional when unavailable, and simple relationships need no diag
 The GitHub rule prefers MCP for public and private repositories.
 Use `gh` for missing equivalents or an unavailable MCP connection.
 
+## Local overlay
+
+`shared.md` holds rules any operator can use; it names no person, account or machine.
+Put your own rules in `<config>/agent-prompt/local.md` (`<config>` is `SYSTEM_TOOLS_CONFIG`).
+When that file exists, the block holds `shared.md`, one blank line, then `local.md`.
+Edit the overlay there, not in a target: `capture` refuses a block whose overlay part changed.
+
 ## Verification
 
 Run these checks from the repository root:

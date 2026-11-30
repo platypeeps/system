@@ -22,6 +22,9 @@ class PromptDistribution(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.component = self.root / "component"
         shutil.copytree(FOLDER, self.component, ignore=shutil.ignore_patterns("tests"))
+        shutil.copytree(FOLDER.parent / "lib", self.root / "lib", ignore=shutil.ignore_patterns("tests"))
+        self.config = self.root / "config"
+        self.overlay = self.config / "agent-prompt/local.md"
         self.script = self.component / "agent-prompt.sh"
         self.source = self.component / "prompt/shared.md"
         self.fixture_home = self.root / "home"
@@ -31,6 +34,7 @@ class PromptDistribution(unittest.TestCase):
             "HOME": str(self.fixture_home),
             "COPILOT_HOME": str(self.fixture_home / ".copilot"),
             "AGENT_PROMPT_STATE": str(self.state),
+            "SYSTEM_TOOLS_CONFIG": str(self.config),
         }
         target_lines = self.run_script("targets").stdout.splitlines()
         self.targets = {
@@ -76,6 +80,44 @@ class PromptDistribution(unittest.TestCase):
                 self.assertEqual(1, content.count(END))
                 self.assertTrue((self.state / (label + ".sha")).is_file())
         self.assertNotIn("STALE", self.run_script("status").stdout)
+
+    def test_local_overlay_follows_the_shared_rules(self):
+        # sd:11267: shared.md stays neutral; an operator's own rules live in
+        # <config>/agent-prompt/local.md and reach every target after it.
+        self.overlay.parent.mkdir(parents=True)
+        self.overlay.write_bytes(b"# Operator\n\nUse the example.test voice.")
+        self.run_script("refresh", "--apply")
+        content = self.targets["claude"].read_bytes()
+        self.assertIn(self.source.read_bytes() + b"\n# Operator\n\nUse the example.test voice.\n" + END, content)
+        self.assertNotIn(b"STALE", self.run_script("status").stdout.encode())
+        # An overlay edit is a source move, not an in-place edit.
+        self.overlay.write_bytes(b"# Operator\n\nchanged\n")
+        self.assertIn("STALE", self.run_script("status").stdout)
+        self.run_script("refresh", "--apply")
+        self.assertIn(b"\n# Operator\n\nchanged\n" + END, self.targets["claude"].read_bytes())
+
+    def test_capture_keeps_the_overlay_out_of_shared_md(self):
+        self.overlay.parent.mkdir(parents=True)
+        self.overlay.write_bytes(b"# Operator\n\nprivate rule\n")
+        self.run_script("refresh", "--apply")
+        claude = self.targets["claude"]
+        claude.write_bytes(claude.read_bytes().replace(b"# Writing style", b"# Writing rules", 1))
+        self.run_script("capture", "--apply")
+        source = self.source.read_bytes()
+        self.assertIn(b"# Writing rules", source)
+        self.assertNotIn(b"private rule", source)
+        self.assertIn("ok", self.run_script("status").stdout)
+
+    def test_capture_refuses_an_edit_inside_the_overlay(self):
+        self.overlay.parent.mkdir(parents=True)
+        self.overlay.write_bytes(b"# Operator\n\nprivate rule\n")
+        self.run_script("refresh", "--apply")
+        claude = self.targets["claude"]
+        claude.write_bytes(claude.read_bytes().replace(b"private rule", b"edited rule"))
+        before = self.source.read_bytes()
+        result = self.run_script("capture", "--apply", expected=1)
+        self.assertIn("local.md", result.stderr)
+        self.assertEqual(before, self.source.read_bytes())
 
     def test_refresh_preserves_outside_marker_bytes(self):
         self.run_script("refresh", "--apply")
@@ -361,6 +403,15 @@ class PromptDistribution(unittest.TestCase):
 
 
 class SharedPolicy(unittest.TestCase):
+    def test_shared_rules_name_no_operator(self):
+        # sd:11267: the public prompt assumes no one operator; personal
+        # values and dated rulings go in <config>/agent-prompt/local.md.
+        source = (FOLDER / "prompt/shared.md").read_text()
+        for word in ("HeyGen", "dhable", "sre-memory", "LOG-", "vault Backups",
+                     "MDT", "NAS prune", "(operator 20", "operator 2026"):
+            self.assertNotIn(word, source)
+        self.assertNotRegex(source, r"[0-9a-f]{32}")
+
     def test_defaults_are_self_contained(self):
         source = (FOLDER / "prompt/shared.md").read_text()
         self.assertIn("STE-Concise", source)
