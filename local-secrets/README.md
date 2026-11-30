@@ -15,6 +15,19 @@ still wins, as for any `.env` value. A reference that does not resolve
 fails, naming the variable and both remedies: export it, or store the item
 and list it in the registry.
 
+A reference keeps the three rules a plain value has:
+
+- An exported value wins, an empty one too, in the shell and in Python;
+  its reference is then never read.
+- No value reaches a trace: `st_secret` turns `set -x` off for the read,
+  the service account token included, and puts it back.
+- `config-check.sh` reports a reference that does not resolve as
+  `secret did not resolve: <VAR>` and the tool as broken.
+
+References resolve in a tool's `<config>/<tool>/.env` only. `shared.env`
+and a file a tool reads by another path (`read_env_file`) keep the text
+as it is, so put no reference there.
+
 ## Where a secret lives
 
 1Password is the store by default; the macOS login Keychain is the other

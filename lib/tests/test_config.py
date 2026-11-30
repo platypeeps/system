@@ -935,6 +935,39 @@ class Secrets(unittest.TestCase):
         self.assertEqual(done.stdout, "mine")
         self.assertEqual(self.log.read_text(), "")
 
+    def test_python_lets_an_exported_value_win_before_any_read(self):
+        # Review: read_env resolved a saved ref before the export was
+        # looked at, so an export could not stand in for a missing item.
+        self.dotenv("TOKEN=@secret:example-token\nEMPTY=@secret:other-token\n")
+        env = {**self.envv, "TOKEN": "mine", "EMPTY": ""}
+        self.assertEqual(stc.read_env("tool", env), {"TOKEN": "mine", "EMPTY": ""})
+        self.assertEqual(self.log.read_text(), "")
+        saved = stc.read_env("tool", env)
+        self.assertEqual([stc.setting(n, saved, env) for n in ("TOKEN", "EMPTY")], ["mine", ""])
+
+    def test_no_value_or_service_token_reaches_a_callers_trace(self):
+        # Review: st_secret ran its reads with the caller's xtrace on, so
+        # `sh -x` printed the value and the service account token.
+        self.store_op("op://system-tools/example-token/credential", self.VALUE)
+        self.registry("kc-token keychain:system-tools/kc-token tool work -\n")
+        (self.kc / "system-tools_kc-token").write_text("kc-value-for-tests")
+        (self.kc / "system-tools_op-service-account").write_text("sa-from-keychain")
+        env = {k: v for k, v in self.envv.items() if k != "OP_SERVICE_ACCOUNT_TOKEN"}
+        script = (f'. "{LIB}/config.sh"; set -x; st_secret example-token >/dev/null; '
+                  'st_secret kc-token >/dev/null; st_secret gone-token >/dev/null; echo traced')
+        done = subprocess.run(["/bin/sh", "-c", script], env=env, capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL)
+        self.assertIn("echo traced", done.stderr)  # the caller's trace came back
+        for text in (self.VALUE, "kc-value-for-tests", "sa-from-keychain"):
+            self.assertNotIn(text, done.stderr)
+        self.assertIn("op read op://system-tools/example-token/credential sa=1", self.log.read_text())
+        entry = LIB.parent / "local-secrets/secrets.sh"
+        done = subprocess.run(["/bin/sh", "-x", str(entry), "get", "example-token"], env=env,
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(done.stdout, self.VALUE)
+        for text in (self.VALUE, "sa-from-keychain"):
+            self.assertNotIn(text, done.stderr)
+
     def test_a_name_that_is_no_name_is_refused(self):
         for name in ("../x", "a b", "", "a\nb", "ünï"):
             with self.subTest(name=name):

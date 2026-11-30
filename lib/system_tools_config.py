@@ -79,8 +79,11 @@ def read_env(tool: str, environ: dict[str, str] | None = None,
     env = os.environ if environ is None else environ
     values = read_env_file(config_dir(tool, environ) / ".env", env, sourced)
     for key, value in values.items():
-        if value.startswith(SECRET_REF):
-            values[key] = secret(value[len(SECRET_REF):], key, environ)
+        if not value.startswith(SECRET_REF):
+            continue
+        # An exported value wins, an empty one too, as in st_source_env:
+        # it is returned as it is, and its reference is never read.
+        values[key] = env[key] if key in env else secret(value[len(SECRET_REF):], key, environ)
     return values
 
 

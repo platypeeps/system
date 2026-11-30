@@ -213,8 +213,25 @@ _st_resolve_refs() {
 # from Keychain item `system-tools/op-service-account`: an unattended job
 # cannot answer the app's unlock prompt. Exit 2 for a name that is no name,
 # 1 for no value, with [var] (the variable it was for) and both remedies on
-# stderr. The value goes to stdout only.
+# stderr. The value goes to stdout only: xtrace is off for the read, so a
+# caller's `set -x` shows neither a value nor the service account token,
+# and comes back after.
 st_secret() {
+    case $- in *x*) _st_sx=1 ;; *) _st_sx= ;; esac
+    set +x
+    _st_src=0
+    _st_secret_read "$@" || _st_src=$?
+    if [ -n "$_st_sx" ]; then
+        unset _st_sx
+        set -x
+    else
+        unset _st_sx
+    fi
+    [ "$_st_src" = 0 ] || { set -- "$_st_src"; unset _st_src; return "$1"; }
+    unset _st_src
+}
+
+_st_secret_read() {
     case "$1" in
         '' | *[!A-Za-z0-9._-]* | .* )
             printf 'st_secret: %s is no secret name (letters, digits, . _ -)\n' "$1" >&2

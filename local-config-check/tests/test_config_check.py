@@ -97,6 +97,33 @@ class ConfigCheckTest(unittest.TestCase):
         self.assertNotIn("admin", proc.stdout)
         self.assertNoSecret(proc)
 
+    def test_a_reference_that_does_not_resolve_is_broken(self):
+        # Review: st_source_env returns 1 for a missing secret, so the tool
+        # does not start; check read the unset variable as optional and ok.
+        fake = self.bin / "op"
+        fake.write_text('#!/bin/sh\n[ "$3" = "op://system-tools/held/credential" ] && '
+                        f'printf %s {SENTINEL} && exit 0\nexit 1\n')
+        fake.chmod(0o755)
+        (self.bin / "security").write_text("#!/bin/sh\nexit 44\n")
+        (self.bin / "security").chmod(0o755)
+        extra = {"OP_SERVICE_ACCOUNT_TOKEN": "sa"}
+        self.folder("local-alpha", {".env.example": "ALPHA_USER=change-me\n# ALPHA_OPT=x\n"})
+        self.conf("alpha", ".env", "ALPHA_USER=admin\nALPHA_OPT=@secret:held\n")
+        proc = self.run_cc("check", sd=True, extra=extra)
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertNoSecret(proc)
+        self.conf("alpha", ".env", "ALPHA_USER=admin\nexport ALPHA_OPT='@secret:gone'\n"
+                                   "ALPHA_EXTRA=@secret:gone-too\n")
+        proc = self.run_cc("check", sd=True, extra=extra)
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertIn("alpha: broken", proc.stdout)
+        self.assertIn("  secret did not resolve: ALPHA_OPT", proc.stdout)
+        self.assertIn("  secret did not resolve: ALPHA_EXTRA", proc.stdout)
+        self.assertEqual(self.run_cc("status", sd=True, extra=extra).returncode, 1)
+        # An exported value still wins: the tool starts, so it is ok.
+        proc = self.run_cc("check", sd=True, extra={**extra, "ALPHA_OPT": "x", "ALPHA_EXTRA": ""})
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+
     def test_other_placeholders_count(self):
         self.folder("local-alpha", {".env.example": "A_URL=x\nB_HOST=x\n"})
         self.conf("alpha", ".env", "A_URL=/path/to/thing\nB_HOST=box.example.test\n")

@@ -35,6 +35,8 @@ Usage: config-check.sh <command>
                    <config>/<tool>/.env exists; required variables (the
                    uncommented ones in .env.example) that are unset or still
                    a placeholder (change-me, /path/to/..., example.test);
+                   any variable whose @secret:<name> reference does not
+                   resolve, which stops the tool;
                    *_DIR, *_REPO, *_FILE, *_SRC, *_SOURCE, *_DESTINATION
                    values whose path does not exist (not *_MARKER_DIR,
                    which may be absent); *_SD_KEY values that
@@ -101,16 +103,26 @@ example_vars() {
 
 # evaluate <tool> <required> <optional> <sd>: source the tool's .env with
 # st_source_env, as the tool does, so an exported value wins, in a subshell,
-# and print one finding per line: missing|placeholder|path|sdkey|sdskip
+# and print one finding per line: secret|missing|placeholder|path|sdkey|sdskip
 # NAME, then "done". A missing "done" means the file did not source.
 evaluate() {
     (
         cc_tool=$1; cc_req=$2; cc_opt=$3; cc_sd=$4
         unset cc_self cc_link cc_root DIR
         st_source_env "$cc_tool" >/dev/null 2>&1 </dev/null
+        # A `@secret:` reference that did not resolve: st_source_env unset
+        # the variable and returned 1, so the tool does not start, whether
+        # or not the example names it (sd:11312).
+        cc_refs=""
+        for cc_v in $(sed -n "s/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}\([A-Za-z_][A-Za-z0-9_]*\)=[\"']\{0,1\}@secret:.*/\2/p" \
+            "$(st_config_dir "$cc_tool")/.env" | sort -u); do
+            eval "cc_set=\${$cc_v+x}"
+            [ -n "$cc_set" ] || { echo "secret $cc_v"; cc_refs="$cc_refs $cc_v"; }
+        done
         for cc_v in $cc_req $cc_opt; do
             eval "cc_val=\${$cc_v-}"
             if [ -z "$cc_val" ]; then
+                case " $cc_refs " in *" $cc_v "*) continue ;; esac
                 case " $cc_req " in *" $cc_v "*) echo "missing $cc_v" ;; esac
                 continue
             fi
@@ -184,6 +196,7 @@ $cc_details"; cc_problems=1 ;;
             if [ -n "$cc_found" ]; then
                 cc_lines=$(printf '%s\n' "$cc_found" | awk '
                     $1 == "missing"     { print "  missing: " $2 }
+                    $1 == "secret"      { print "  secret did not resolve: " $2 }
                     $1 == "placeholder" { print "  placeholder: " $2 }
                     $1 == "path"        { print "  path missing: " $2 }
                     $1 == "sdkey"       { print "  sd key unreadable: " $2 }
