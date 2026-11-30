@@ -1,4 +1,4 @@
-# Weekly gate run on each machine that runs lane-run (system sd:5986):
+# Nightly gate run on each machine that runs lane-run (system sd:5986):
 # `machine-setup.sh doctor gate` runs `make check` in the system checkout,
 # then in the pack, each in the machine's gate queue (`sd gate run
 # --max-wait 3600`). A pass or a real failure is the verdict the hub-ready
@@ -6,9 +6,14 @@
 # killed before its verdict records none, and hub-ready notes it from this
 # job's stamp. Any exit but 0 files a failure report that Today shows.
 #
+# It is the full run (CHECK_FULL=1): the lane gate runs only the suites a
+# change needs (sd:11314), so this run catches what that scope misses.
+# Nightly since sd:11314; the file keeps its name, as hub-ready reads its
+# stamp, `.doctor-gate-weekly.stamp`.
+#
 # JOB_TIMEOUT is above both gate waits (60 min each) plus both checks, so
-# the limit never stops a check that would finish. Mondays at 11:20, when
-# the machines are awake.
-JOB_SCHEDULE="20 11 * * 1"
+# the limit never stops a check that would finish. Nightly at 03:20, when
+# the lanes are quiet.
+JOB_SCHEDULE="20 3 * * *"
 JOB_TIMEOUT="4h"
 JOB_COMMAND="sh \"$ROOT/../local-machine-setup/machine-setup.sh\" doctor gate"
