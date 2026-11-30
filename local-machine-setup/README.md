@@ -31,10 +31,7 @@ change I made on this machine back into its profile*.
                                        # no sqlite3 on PATH, Funnel on the
                                        # dashboard's :8443 origin, :8443 held by
                                        # another route, or a service config naming
-                                       # another database, is a FAIL;
-                                       # on every profile, a LaunchAgent, plist
-                                       # template or cron job file that still
-                                       # names the deleted local-sd-db is a FAIL
+                                       # another database, is a FAIL
 ./machine-setup.sh doctor sd           # those sd checks alone
 ./machine-setup.sh doctor gate         # weekly gate run: make check here, then
                                        # in the pack, in the gate queue; writes

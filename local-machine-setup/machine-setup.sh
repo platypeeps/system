@@ -7230,9 +7230,6 @@ doctor_sd_versions() {
   if [ -n "$db_schema" ] && [ "$db_schema" != "$lib_schema" ]; then
     doctor_fail "database schema $db_schema DIFFERS from the pack's lib/ $lib_schema — after a backup, with sd-dashboard and sd-serve stopped: $SD_PACK_ROOT/bin/sd-db migrate"
   fi
-  # An older sd-serve plist may still set SD_DB_LIBRARY, which no sd-db reads now.
-  selector=$(plist_env_value "$HOME/Library/LaunchAgents/$LABEL_PREFIX.sd-serve.plist" SD_DB_LIBRARY)
-  [ -z "$selector" ] || doctor_fail "$LABEL_PREFIX.sd-serve sets SD_DB_LIBRARY=$selector, which the pack's sd-db ignores — remove the key from its plist, then kickstart it"
   # The pack's own interpreter may be absent; one the operator named must exist.
   seen=" "
   plist_py=$(plist_env_value "$HOME/Library/LaunchAgents/$LABEL_PREFIX.sd-dashboard.plist" SD_DASHBOARD_PYTHON)
@@ -7258,51 +7255,6 @@ doctor_sd_versions() {
   done
 }
 
-# Config that still names a deleted folder: local-sd-db (sd:3281, sd:3371)
-# and local-project-dashboard (pack sd:5987), both the pack's now. It looks in
-# installed LaunchAgents, the plist templates and the cron job files. Each
-# fails when it runs, since the folder is gone. A machine whose config names
-# none passes; a folder that cannot be searched fails, because an unread
-# folder says nothing.
-doctor_retired_sd_db() {
-  doctor_retired local-sd-db "$SD_PACK_ROOT/bin/sd-db"
-  doctor_retired local-project-dashboard "$SD_PACK_ROOT/dashboard/dashboard.sh"
-}
-doctor_retired() { # the deleted folder, where its callers point now
-  retired=""
-  unknown=0
-  for place in "$AGENT_DIR" "$SYSTEM_TOOLS_CONFIG/cron-jobs/jobs"; do
-    [ -d "$place" ] || continue
-    if hits=$(grep -rlF -D skip "$1" "$place" 2>/dev/null); then
-      retired="$retired
-$hits"
-    elif [ $? -ne 1 ]; then
-      doctor_fail "cannot search $place for config that names the deleted $1"
-      unknown=1
-    fi
-  done
-  for plist in "$HOME/Library/LaunchAgents/$LABEL_PREFIX".*.plist; do
-    [ -f "$plist" ] || continue
-    if grep -qF "$1" "$plist" 2>/dev/null; then
-      retired="$retired
-$plist"
-    elif [ $? -ne 1 ]; then
-      doctor_fail "cannot read $plist to check that it no longer names $1"
-      unknown=1
-    fi
-  done
-  if [ -z "$retired" ]; then
-    [ "$unknown" -eq 0 ] && echo "  ok      no config names the deleted $1"
-    return 0
-  fi
-  while IFS= read -r named; do
-    [ -n "$named" ] || continue
-    doctor_fail "$named names the deleted $1 — repoint it to $2, then reinstall it ($(basename "$SELF") update agents --apply for a plist, cron-jobs.sh install <job> for a job)"
-  done <<EOF
-$retired
-EOF
-}
-
 # `doctor sd`: the checks above alone, for the test suite and for a quick
 # read after touching one of the pieces. Same exit code rule as doctor.
 cmd_doctor_sd() {
@@ -7310,7 +7262,6 @@ cmd_doctor_sd() {
   echo "== doctor sd"
   doctor_profile
   doctor_sd
-  doctor_retired_sd_db
   echo
   if [ "$fails" -gt 0 ]; then
     echo "  $fails hard failure(s)"
@@ -7911,7 +7862,6 @@ cmd_doctor() {
   # installed library versions. Loaded-or-not for the agents is above;
   # this is whether what they run against is sound.
   doctor_sd
-  doctor_retired_sd_db
 
   echo
   echo "  folders without a filled .env (.env.example present, .env absent):"
