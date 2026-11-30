@@ -89,7 +89,7 @@ class Bounded(unittest.TestCase):
         # sd:9427 review: perl's alarm took the integer part, so a bound
         # of 0.6 s armed alarm(0), which sets no timer: the command ran
         # unbounded. 1.5 s rounded down to 1 s as well.
-        for bound, at_most in (("0.001", 1.0), ("0.600", 1.5), ("1.500", 2.4)):
+        for bound, at_most in (("0.001", 1.0), ("0.300", 1.2), ("1.200", 2.1)):
             started = time.monotonic()
             result = shell(f"st_bounded {bound} sleep 30")
             took = time.monotonic() - started
@@ -103,13 +103,13 @@ class Bounded(unittest.TestCase):
         # (2700 s, 3000 s) and larger ones must not read as expired.
         for bound in ("1", "2700", "3000", "86400", "200000000", "2700.5"):
             started = time.monotonic()
-            result = shell(f"st_bounded {bound} sh -c 'sleep 0.3; exit 3'")
+            result = shell(f"st_bounded {bound} sh -c 'sleep 0.1; exit 3'")
             self.assertEqual((result.returncode, result.stderr), (3, ""), bound)
             self.assertLess(time.monotonic() - started, 5, bound)
 
     def test_a_command_that_ignores_term_is_killed_after_the_grace(self):
         started = time.monotonic()
-        result = shell("ST_BOUNDED_GRACE=1 st_bounded 1 sh -c 'trap \"\" TERM; sleep 30'")
+        result = shell("ST_BOUNDED_GRACE=0.2 st_bounded 0.2 sh -c 'trap \"\" TERM; sleep 30'")
 
         self.assertEqual(result.returncode, 124)
         self.assertLess(time.monotonic() - started, 10)
@@ -117,7 +117,7 @@ class Bounded(unittest.TestCase):
     def test_the_bound_ends_the_command_s_children_too(self):
         pidfile = self.dir / "child.pid"
         started = time.monotonic()
-        result = shell(f"st_bounded 1 sh -c 'sleep 30 & echo $! > \"{pidfile}\"; wait'")
+        result = shell(f"st_bounded 0.2 sh -c 'sleep 30 & echo $! > \"{pidfile}\"; wait'")
 
         self.assertEqual(result.returncode, 124)
         self.assertTrue(gone(int(pidfile.read_text())), "the child outlived the bound")
@@ -154,7 +154,7 @@ class Bounded(unittest.TestCase):
         for when in ("before", "after"):
             with self.subTest(when=when):
                 started = time.monotonic()
-                result = shell("st_bounded 1 true",
+                result = shell("st_bounded 0.2 true",
                                env={**os.environ, **PRE_EXEC_STALL,
                                     "PRE_EXEC_STALL": f"{when}:{self.dir / when}"})
                 self.assertEqual(result.returncode, 124, result.stderr)
@@ -165,7 +165,7 @@ class Bounded(unittest.TestCase):
         child. On Linux an unreaped zombie leader answers that probe, so
         a command that died at the TERM waited out the whole grace."""
         started = time.monotonic()
-        result = shell("st_bounded 1 sleep 30",
+        result = shell("st_bounded 0.2 sleep 30",
                        env={**os.environ, **ZOMBIE_GROUP, "ST_BOUNDED_GRACE": "5"})
         self.assertEqual(result.returncode, 124, result.stderr)
         self.assertLess(time.monotonic() - started, 3, "the bound waited out the grace")
@@ -176,9 +176,9 @@ class Bounded(unittest.TestCase):
         may hold by then. The group probe here answers yes past the reap,
         so the grace runs out and the KILL is sent."""
         log = self.dir / "kills"
-        result = shell("st_bounded 1 sleep 30",
+        result = shell("st_bounded 0.2 sleep 30",
                        env={**os.environ, **KILL_LOG, "KILL_LOG": str(log),
-                            "KILL_LOG_GROUP_ALIVE": "1", "ST_BOUNDED_GRACE": "1"})
+                            "KILL_LOG_GROUP_ALIVE": "1", "ST_BOUNDED_GRACE": "0.2"})
         self.assertEqual(result.returncode, 124, result.stderr)
         self.assertIn("KILL", log.read_text(), "the grace never ran out")
         self.assertEqual(bare_pid_signals(log), [])
@@ -216,7 +216,7 @@ class Bounded(unittest.TestCase):
         The KILL cannot reach a command in a group of its own, so the bound
         has to end it within its grace and exit, or the command outlives the
         job and overlaps the next run."""
-        self.term_a_command_that_ignores_it(grace="1", within=4)
+        self.term_a_command_that_ignores_it(grace="0.2", within=3)
 
     def test_the_default_grace_ends_the_command_well_inside_cron_jobs_grace(self):
         """With neither grace set, the whole stop -- TERM, grace, KILL, exit --
@@ -225,12 +225,12 @@ class Bounded(unittest.TestCase):
 
     def test_a_term_during_the_bound_s_own_stop_does_not_extend_it(self):
         """The timeout path: the bound expired and its stop is under way when
-        cron-jobs' TERM arrives. The stop finishes on its own clock, still
-        well inside cron-jobs' grace."""
-        self.term_a_command_that_ignores_it(grace=None, within=cron_jobs_grace() - 2,
-                                            bound=1, delay=1.5)
+        cron-jobs' TERM arrives. The stop finishes on its own clock: a
+        TERM that ended the bound here would leave the command running."""
+        self.term_a_command_that_ignores_it(grace="1", within=3, bound=0.2,
+                                            after_expiry=True)
 
-    def term_a_command_that_ignores_it(self, grace, within, bound=60, delay=0.0):
+    def term_a_command_that_ignores_it(self, grace, within, bound=60, after_expiry=False):
         pidfile = self.dir / "child.pid"
         env = {k: v for k, v in os.environ.items() if k != "ST_BOUNDED_GRACE"}
         if grace is not None:
@@ -247,7 +247,9 @@ class Bounded(unittest.TestCase):
             time.sleep(0.05)
         child, supervisor = (int(word) for word in pidfile.read_text().split())
         self.addCleanup(kill_group, child)
-        time.sleep(delay)
+        if after_expiry:
+            # The bound's own stop has begun once it names the command.
+            self.assertTrue(process.stderr.readline().startswith("timed out after"))
 
         os.killpg(process.pid, signal.SIGTERM)
         termed = time.monotonic()
@@ -282,14 +284,14 @@ class Step(unittest.TestCase):
     def test_fd3_takes_the_start_line_and_a_failure_goes_to_both(self):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "log"
-            result = shell(f'exec 3>"{log}"; ST_STEP_FD3=1; st_step 1 sleep 30')
+            result = shell(f'exec 3>"{log}"; ST_STEP_FD3=1; st_step 0.2 sleep 30')
             logged = log.read_text().splitlines()
 
         self.assertEqual(result.returncode, 124)
         self.assertEqual(len(logged), 2, logged)
-        self.assertRegex(logged[0], r"\] sleep 30 \(bound 1s\)$")
+        self.assertRegex(logged[0], r"\] sleep 30 \(bound 0.2s\)$")
         self.assertRegex(logged[1], r"\] sleep 30 exited 124$")
-        self.assertEqual(result.stderr.splitlines()[0], "timed out after 1s: sleep 30")
+        self.assertEqual(result.stderr.splitlines()[0], "timed out after 0.2s: sleep 30")
         self.assertRegex(result.stderr.splitlines()[1], r"\] sleep 30 exited 124$")
 
 

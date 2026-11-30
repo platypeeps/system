@@ -587,17 +587,22 @@ class TwoDrainsTest(unittest.TestCase):
         self.addCleanup(lambda: os.kill(pid, signal.SIGCONT) if a.is_alive() else None)
         runner.kill()
         runner.wait()
-        b_pid, b, b_result = self.start(f, "b", "15")
-        until(b_pid.exists, "B to start its drain")
-        time.sleep(1)  # B's first pass follows its registry read at once
+        b = f.start("refresh", extra_env={"REPO_SYNC_DRAIN_WAIT": "15"})
+        self.addCleanup(lambda: (b.poll() is None and b.kill(), b.wait(), b.stdout.close()))
+        # B's first pass is done once it says what it waits for.
+        b_lines = []
+        for line in b.stdout:
+            b_lines.append(line)
+            if line.startswith("waiting for "):
+                break
         os.kill(pid, signal.SIGCONT)
         a.join(60)
-        b.join(60)
+        b_lines += b.stdout.readlines()
+        b_code = b.wait(timeout=60)
 
-        results = a_result + b_result
-        self.assertEqual([0, 0], [result.returncode for result in results],
-                         "\n".join(result.stdout + result.stderr for result in results))
-        self.assertIn("waiting for another refresh or follow", b_result[0].stdout)
+        self.assertEqual([0, 0], [a_result[0].returncode, b_code],
+                         a_result[0].stdout + a_result[0].stderr + "".join(b_lines))
+        self.assertIn("waiting for another refresh or follow", "".join(b_lines))
         self.assertEqual(new, f.head(repo))
 
     def test_a_held_refresh_lock_past_the_bound_refuses_before_any_lane(self):
@@ -610,15 +615,17 @@ class TwoDrainsTest(unittest.TestCase):
         refresh = f.lanes / "refresh.lock"
         proc = f.hold(refresh, 30)
         self.addCleanup(lambda: (proc.kill(), proc.wait(), proc.stdout.close()))
-        seen = []
-        probe = threading.Thread(target=lambda: (time.sleep(1), seen.append(f.state(lane))))
-        probe.start()
+        run = f.start("refresh", extra_env={"REPO_SYNC_DRAIN_WAIT": "2"})
+        self.addCleanup(lambda: (run.poll() is None and run.kill(), run.wait(), run.stdout.close()))
+        # Probed while the refresh says it waits for the refresh lock.
+        first = run.stdout.readline()
+        seen = [f.state(lane)]
+        output = first + run.stdout.read()
 
-        result = f.run("refresh", expect=1, extra_env={"REPO_SYNC_DRAIN_WAIT": "2"})
-        probe.join()
-
-        self.assertIn(f"another refresh or follow (it holds {refresh})", result.stderr)
-        self.assertIn("nothing moved", result.stderr)
+        self.assertEqual(1, run.wait(timeout=60), output)
+        self.assertIn("waiting for another refresh or follow", first)
+        self.assertIn(f"another refresh or follow (it holds {refresh})", output)
+        self.assertIn("nothing moved", output)
         self.assertEqual(["free"], seen)
         self.assertEqual(before, f.head(repo))
 
