@@ -106,7 +106,7 @@ class ConfigCheckTest(unittest.TestCase):
         fake.chmod(0o755)
         (self.bin / "security").write_text("#!/bin/sh\nexit 44\n")
         (self.bin / "security").chmod(0o755)
-        extra = {"OP_SERVICE_ACCOUNT_TOKEN": "sa"}
+        extra = {"OP_SERVICE_ACCOUNT_TOKEN": "sa", "TMPDIR": str(self.tmp)}
         self.folder("local-alpha", {".env.example": "ALPHA_USER=change-me\n# ALPHA_OPT=x\n"})
         self.conf("alpha", ".env", "ALPHA_USER=admin\nALPHA_OPT=@secret:held\n")
         proc = self.run_cc("check", sd=True, extra=extra)
@@ -120,6 +120,14 @@ class ConfigCheckTest(unittest.TestCase):
         self.assertIn("  secret did not resolve: ALPHA_OPT", proc.stdout)
         self.assertIn("  secret did not resolve: ALPHA_EXTRA", proc.stdout)
         self.assertEqual(self.run_cc("status", sd=True, extra=extra).returncode, 1)
+        # Review round 4: a second assignment on one line, as the loader
+        # reads it; the names come from the loader, not a scan of lines.
+        self.conf("alpha", ".env", "ALPHA_USER=admin; ALPHA_OPT=@secret:gone\n")
+        proc = self.run_cc("check", sd=True, extra=extra)
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertIn("  secret did not resolve: ALPHA_OPT", proc.stdout)
+        self.assertEqual(self.run_cc("status", sd=True, extra=extra).returncode, 1)
+        self.assertEqual(list(self.tmp.glob("**/config-check.*")), [])
         # An exported value still wins: the tool starts, so it is ok.
         proc = self.run_cc("check", sd=True, extra={**extra, "ALPHA_OPT": "x", "ALPHA_EXTRA": ""})
         self.assertEqual(proc.returncode, 0, proc.stdout)

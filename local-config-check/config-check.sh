@@ -109,16 +109,23 @@ evaluate() {
     (
         cc_tool=$1; cc_req=$2; cc_opt=$3; cc_sd=$4
         unset cc_self cc_link cc_root DIR
-        st_source_env "$cc_tool" >/dev/null 2>&1 </dev/null
         # A `@secret:` reference that did not resolve: st_source_env unset
         # the variable and returned 1, so the tool does not start, whether
-        # or not the example names it (sd:11312).
+        # or not the example names it (sd:11312). The names are the
+        # loader's own, from its `VAR: secret <name> did not resolve` lines:
+        # a scan of the file's lines missed a second assignment on a line.
         cc_refs=""
-        for cc_v in $(sed -n "s/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}\([A-Za-z_][A-Za-z0-9_]*\)=[\"']\{0,1\}@secret:.*/\2/p" \
-            "$(st_config_dir "$cc_tool")/.env" | sort -u); do
-            eval "cc_set=\${$cc_v+x}"
-            [ -n "$cc_set" ] || { echo "secret $cc_v"; cc_refs="$cc_refs $cc_v"; }
-        done
+        cc_rc=0
+        cc_tmp=$(mktemp "${TMPDIR:-/tmp}/config-check.XXXXXX")
+        trap 'rm -f "$cc_tmp"' EXIT
+        st_source_env "$cc_tool" >/dev/null 2>"$cc_tmp" </dev/null || cc_rc=$?
+        if [ "$cc_rc" -ne 0 ]; then
+            cc_refs=$(sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\): secret .* did not resolve from .*/\1/p' "$cc_tmp" | sort -u)
+            # The loader failed and named no variable: still not healthy.
+            [ -n "$cc_refs" ] || cc_refs="?"
+            for cc_v in $cc_refs; do echo "secret $cc_v"; done
+        fi
+        rm -f "$cc_tmp"
         for cc_v in $cc_req $cc_opt; do
             eval "cc_val=\${$cc_v-}"
             if [ -z "$cc_val" ]; then
@@ -196,6 +203,7 @@ $cc_details"; cc_problems=1 ;;
             if [ -n "$cc_found" ]; then
                 cc_lines=$(printf '%s\n' "$cc_found" | awk '
                     $1 == "missing"     { print "  missing: " $2 }
+                    $1 == "secret" && $2 == "?" { print "  a secret reference did not resolve"; next }
                     $1 == "secret"      { print "  secret did not resolve: " $2 }
                     $1 == "placeholder" { print "  placeholder: " $2 }
                     $1 == "path"        { print "  path missing: " $2 }
