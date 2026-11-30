@@ -11,6 +11,16 @@
 #   any other root file, lib/ or tests/: the full run
 #   a tool folder: its suites, and the suites of every folder whose
 #     tracked files name it as a word: its callers and fixtures
+# Some suites read every tool folder by a pattern, not by its name, so
+# the word search above never finds them (sd:11314 class pass); a path
+# their pattern matches runs them:
+#   any tool folder: lib (lib/tests greps every script; cron_scripts)
+#   <folder>/*.example: local-config-check (test_list_over_the_real_tree)
+#   <folder>/*.plist.template: local-machine-setup
+#     (test_launchagent_launchers)
+#   a change that adds or drops a JEV_ word: local-machine-setup
+#     (test_shell_env_example: each switch still read by a tool)
+# A new suite that scans the tree by pattern adds its line here.
 # A path it cannot read as one of these (a quoted name, a deleted folder
 # no file names), or a base it cannot find, is the full run: a wrong
 # narrowing is a missed failure, a wrong widening is only time. The
@@ -34,7 +44,22 @@ gate_scope() (
     esac
     gs_top=${gs_path%%/*}
     case "$gs_top" in lib|tests|.*|*[!A-Za-z0-9._-]*) echo '*'; exit 0 ;; esac
+    gs_wide=lib
+    case "$gs_path" in
+      */*/*) ;;
+      *.example) gs_wide="$gs_wide local-config-check" ;;
+      *.plist.template) gs_wide="$gs_wide local-machine-setup" ;;
+    esac
+    for gs_user in $(printf '%s\n' "$gs_wide" | tr ' ' '\n'); do
+      case "$gs_folders" in *" $gs_user "*) ;; *) gs_folders="$gs_folders$gs_user " ;; esac
+    done
     case "$gs_folders" in *" $gs_top "*) continue ;; esac
+    gs_rc=0
+    gs_diff=$(git -C "$gs_root" diff "$gs_base" -- "$gs_top") || gs_rc=$?
+    [ "$gs_rc" -eq 0 ] || { echo '*'; exit 0; }
+    case "$gs_diff" in
+      *JEV_*) case "$gs_folders" in *" local-machine-setup "*) ;; *) gs_folders="${gs_folders}local-machine-setup " ;; esac ;;
+    esac
     # git grep exits 1 on no match; anything else is an error, not "none".
     gs_rc=0
     gs_hits=$(git -C "$gs_root" grep -lwF -e "$gs_top" -- ':!docs') || gs_rc=$?

@@ -639,6 +639,22 @@ class LegWithSuiteOnly(unittest.TestCase):
                 for path in [self.work / "entrypoints", *self.work.glob("repo-sync*.log")]:
                     path.unlink(missing_ok=True)
 
+    def test_the_lib_suites_run_when_lib_is_in_scope(self):
+        """sd:11314 class pass: lib's suites read every tool folder, so
+        the scope names lib for any tool change and its lines then run."""
+        for name in ("test_config.py", "test_bounded.py"):
+            (self.root / "lib/tests").mkdir(parents=True, exist_ok=True)
+            (self.root / "lib/tests" / name).write_text("print('Ran 1 test in 0.001s')\n")
+        for folders, ran in (("local-none", []), ("local-none lib", ["lib", "lib-bounded"])):
+            with self.subTest(folders=folders):
+                done = subprocess.run(["bash", str(self.root / "tests/ci-native.sh"), "leg", "tools"],
+                                      cwd=self.root, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                      timeout=60, env={**self.environment, "SUITE_FOLDERS": folders})
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(ran, sorted(log.stem for log in self.work.glob("lib*.log")))
+                for path in self.work.glob("lib*.log"):
+                    path.unlink()
+
     def test_a_leg_without_the_named_suite_runs_nothing(self):
         for leg in ("shared", "tools"):
             with self.subTest(leg=leg):
@@ -836,14 +852,38 @@ class GateScope(CheckFixture):
         (self.root / path).parent.mkdir(parents=True, exist_ok=True)
         (self.root / path).write_text(text)
 
-    def test_a_tool_folder_runs_its_suites_and_its_callers(self):
+    def test_a_tool_folder_runs_its_suites_its_callers_and_lib(self):
         self.change("local-a/file")
         commit(self.root, "a")
-        self.assertEqual("local-a local-b", self.scope())
+        self.assertEqual({"local-a", "local-b", "lib"}, set(self.scope().split()))
 
     def test_an_uncommitted_or_untracked_change_counts(self):
         self.change("local-c/new")
-        self.assertEqual("local-c", self.scope())
+        self.assertEqual({"local-c", "lib"}, set(self.scope().split()))
+
+    def test_a_path_a_pattern_scan_reads_runs_that_scan(self):
+        """sd:11314 class pass: suites that read every tool folder by a
+        pattern, not by name, run when a path they match changes."""
+        for path, text, scanner in (("local-c/.env.example", "X=change-me\n", "local-config-check"),
+                                    ("local-c/notify.conf.example", "x\n", "local-config-check"),
+                                    ("local-c/c.plist.template", "x\n", "local-machine-setup"),
+                                    ("local-c/file", "if jev enabled JEV_C_STAGE; then\n", "local-machine-setup")):
+            with self.subTest(path=path):
+                git("reset", "-q", "--hard", "origin/main", cwd=self.root)
+                git("clean", "-qfd", cwd=self.root)
+                self.change(path, text)
+                commit(self.root, path)
+                self.assertIn(scanner, self.scope().split())
+                git("reset", "-q", "--hard", "origin/main", cwd=self.root)
+        self.change("local-c/file", "plain\n")
+        self.assertEqual({"local-c", "lib"}, set(self.scope().split()))
+
+    def test_a_removed_jev_switch_reader_runs_machine_setup(self):
+        self.change("local-c/file", "JEV_C_STAGE\n")
+        commit(self.root, "reader")
+        git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.root)
+        self.change("local-c/file", "gone\n")
+        self.assertIn("local-machine-setup", self.scope().split())
 
     def test_docs_alone_run_no_tool_suite(self):
         self.change("docs/file")
@@ -880,9 +920,9 @@ class GateScope(CheckFixture):
         self.change("local-a/file")
         commit(self.root, "a")
         done = self.check()
-        self.assertIn("check.sh: scope: local-a local-b\n", done.stdout)
+        self.assertIn("check.sh: scope: lib local-a local-b\n", done.stdout)
         scopes = set((self.root / "scopes").read_text().splitlines())
-        self.assertIn("leg tools TZ=UTC SUITE_FOLDERS=local-a local-b", scopes)
+        self.assertIn("leg tools TZ=UTC SUITE_FOLDERS=lib local-a local-b", scopes)
         (self.root / "scopes").unlink()
         done = self.check(CHECK_FULL="1")
         self.assertIn("check.sh: scope: every suite\n", done.stdout)
