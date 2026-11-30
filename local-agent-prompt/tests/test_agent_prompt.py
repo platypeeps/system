@@ -53,7 +53,8 @@ class PromptDistribution(unittest.TestCase):
             # passed 30s in a loaded gate (sd:3005, 2026-10-08).
             timeout=180,
         )
-        self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
+        if expected is not None:
+            self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
         return result
 
     def snapshot(self):
@@ -88,7 +89,8 @@ class PromptDistribution(unittest.TestCase):
         self.overlay.write_bytes(b"# Operator\n\nUse the example.test voice.")
         self.run_script("refresh", "--apply")
         content = self.targets["claude"].read_bytes()
-        self.assertIn(self.source.read_bytes() + b"\n# Operator\n\nUse the example.test voice.\n" + END, content)
+        mark = b"<!-- local overlay: edit agent-prompt/local.md in the config folder -->"
+        self.assertIn(self.source.read_bytes() + b"\n" + mark + b"\n# Operator\n\nUse the example.test voice.\n" + END, content)
         self.assertNotIn(b"STALE", self.run_script("status").stdout.encode())
         # An overlay edit is a source move, not an in-place edit.
         self.overlay.write_bytes(b"# Operator\n\nchanged\n")
@@ -118,6 +120,38 @@ class PromptDistribution(unittest.TestCase):
         result = self.run_script("capture", "--apply", expected=1)
         self.assertIn("local.md", result.stderr)
         self.assertEqual(before, self.source.read_bytes())
+
+    def test_capture_after_the_overlay_is_removed_keeps_it_out(self):
+        """The installed block still holds the old overlay text; capture
+        must not copy it into the tracked shared.md (review blocker)."""
+        self.overlay.parent.mkdir(parents=True)
+        self.overlay.write_bytes(b"# Operator\n\nprivate rule\n")
+        self.run_script("refresh", "--apply")
+        self.overlay.unlink()
+        for args in (("capture",), ("capture", "--apply")):
+            with self.subTest(args=args):
+                result = self.run_script(*args)
+                self.assertNotIn("private rule", result.stdout)
+                self.assertNotIn(b"private rule", self.source.read_bytes())
+
+    def test_capture_after_the_overlay_is_emptied_keeps_it_out(self):
+        self.overlay.parent.mkdir(parents=True)
+        self.overlay.write_bytes(b"# Operator\n\nprivate rule\n")
+        self.run_script("refresh", "--apply")
+        self.overlay.write_bytes(b"\n")
+        self.run_script("capture", "--apply")
+        self.assertNotIn(b"private rule", self.source.read_bytes())
+
+    def test_capture_after_the_overlay_changed_keeps_it_out(self):
+        """local.md edited since the last refresh: capture refuses or drops
+        the old text; it never writes it to shared.md."""
+        self.overlay.parent.mkdir(parents=True)
+        self.overlay.write_bytes(b"# Operator\n\nprivate rule\n")
+        self.run_script("refresh", "--apply")
+        self.overlay.write_bytes(b"# Operator\n\nnew rule\n")
+        result = self.run_script("capture", "--apply", expected=None)
+        self.assertNotIn("private rule", result.stdout)
+        self.assertNotIn(b"private rule", self.source.read_bytes())
 
     def test_refresh_preserves_outside_marker_bytes(self):
         self.run_script("refresh", "--apply")

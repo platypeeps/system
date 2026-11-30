@@ -117,16 +117,25 @@ operation, filename, begin, end, source, notice, state_dir, label, overlay = sys
 begin, end = begin.encode(), end.encode()
 target = pathlib.Path(filename)
 
-def tail():
-    # The overlay follows shared.md after one blank line and ends in a
-    # newline, so the end marker keeps its own line.
+# The overlay sits below one marker line, so the installed block records
+# where the private part starts: capture strips it by the marker, not by the
+# current local.md, which may be gone or changed since the last refresh.
+MARK = b"<!-- local overlay: edit agent-prompt/local.md in the config folder -->"
+
+def overlay_text():
     path = pathlib.Path(overlay)
     if not path.is_file():
         return b""
     text = path.read_bytes()
     if not text.strip():
         return b""
-    return b"\n" + text + (b"" if text.endswith(b"\n") else b"\n")
+    return text + (b"" if text.endswith(b"\n") else b"\n")
+
+def tail():
+    # One blank line after shared.md, the marker, then the overlay, which
+    # ends in a newline so the end marker keeps its own line.
+    text = overlay_text()
+    return b"\n" + MARK + b"\n" + text if text else b""
 
 def desired():
     return begin + b"\n" + notice.encode() + b"\n" + pathlib.Path(source).read_bytes() + tail() + end
@@ -136,14 +145,16 @@ def run():
         sys.stdout.buffer.write(desired() + b"\n")
         return
     if operation == "strip":
-        # A captured body without the overlay; one whose overlay part was
-        # edited is refused, since that edit belongs in local.md.
+        # A captured body without the overlay. An installed overlay that
+        # differs from local.md is refused: an edit there belongs in
+        # local.md. With local.md gone or blank the old text just drops.
         body = target.read_bytes()
-        suffix = tail()
-        if suffix:
-            if not body.endswith(suffix):
-                raise ValueError(f"the block's overlay part differs from {overlay}; edit it there")
-            body = body[:-len(suffix)]
+        at = body.rfind(b"\n" + MARK + b"\n")
+        if at >= 0:
+            text = overlay_text()
+            if text and body[at + len(MARK) + 2:] != text:
+                raise ValueError(f"the block's overlay part differs from {overlay}; edit it there, then refresh")
+            body = body[:at]
         sys.stdout.buffer.write(body)
         return
     if operation == "state" and not target.exists():

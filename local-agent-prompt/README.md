@@ -29,8 +29,9 @@ Use `gh` for missing equivalents or an unavailable MCP connection.
 
 `shared.md` holds rules any operator can use; it names no person, account or machine.
 Put your own rules in `<config>/agent-prompt/local.md` (`<config>` is `SYSTEM_TOOLS_CONFIG`).
-When that file exists, the block holds `shared.md`, one blank line, then `local.md`.
+When that file exists, the block holds `shared.md`, one blank line, a marker line, then `local.md`.
 Edit the overlay there, not in a target: `capture` refuses a block whose overlay part changed.
+`capture` cuts the block at the marker, so text from a removed or emptied `local.md` never reaches `shared.md`.
 
 ## Verification
 
