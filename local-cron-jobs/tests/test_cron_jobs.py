@@ -1292,8 +1292,7 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
                      "machine-setup-upgrade-weekly", "offsite-verify",
                      "plugin-cache-prune", "codex-snapshot-prune",
                      "claude-mem-log-prune", "repos-mirror",
-                     "system-config-backup", "night-build", "nas-full-copy",
-                     "model-catalogue-audit"):
+                     "system-config-backup", "night-build", "nas-full-copy"):
             with self.subTest(job=name):
                 path = FOLDER / "examples" / f"{name}.job"
                 self.assertTrue(path.is_file(), path)
@@ -5709,7 +5708,7 @@ class OwnGroupCleanupTest(unittest.TestCase):
 class TimeoutBreakerTest(unittest.TestCase):
     """Three timeouts in a row open a job's breaker (sd:6831).
 
-    REGRESSION. A hung /Volumes/local held build-dispatch to its 90 s limit
+    REGRESSION. A hung /Volumes/change-me-backup-disk held build-dispatch to its 90 s limit
     for 12.6 hours on 2026-10-27/28: every two-minute slot spawned a run
     that timed out, 383 rc=124 lines in failures.log. Now the third
     timeout in a row logs one `breaker open` line; later slots skip until

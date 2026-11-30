@@ -483,7 +483,7 @@ class Promote(PromoteCase):
 
     def test_a_standby_needs_no_nas_bulk_copy_job(self):
         """Review (sd:10899): mirror-sync-nas copies the hub's own
-        /Volumes/local/Backup, which a standby lacks, as the iCloud
+        /Volumes/change-me-backup-disk/Backup, which a standby lacks, as the iCloud
         mirror does. It is no role job: a standby set up before it
         reads ready, and promote installs no copy of it."""
         out = self.run_promote().stdout

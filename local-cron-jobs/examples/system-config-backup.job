@@ -1,21 +1,20 @@
-# Nightly copy of this config folder (~/.config/system) to the USB
-# backup disk, as a dated tarball in "/Volumes/local/Backup Local/system-config".
+# Nightly copy of this config folder (~/.config/system) to a backup disk,
+# as a dated tarball in SYSTEM_CONFIG_BACKUP_DESTINATION. Set it in
+# ~/.config/shell/env.sh or here; the change-me placeholder refuses.
 #
 # The folder holds the private half of the system repo: job definitions, repo
 # lists, mirror targets and .env files. It has no git history, so this job is
-# its only backup. nas-full-copy carries all of /Volumes/local, these tarballs
-# included, to the NAS. "Backup Local" is not in mirrors.conf, so the .env
-# secrets stay out of iCloud (operator ruling 2026-10-08; /Volumes/local/Backup
-# is mirrored to iCloud).
+# its only backup. Keep the destination out of any cloud-synced folder: the
+# tarballs hold the .env secrets.
 #
-# The mount is checked first: with the disk detached, /Volumes/local is an
-# ordinary folder on the boot disk, and a tarball written there is not a
-# backup. The check compares device ids and fails the job when they match.
+# A destination under /Volumes/<disk> is checked first: with the disk
+# detached, /Volumes/<disk> is missing or an ordinary folder on the boot
+# disk, and a tarball written there is not a backup. The check compares
+# device ids and fails the job when the disk is not its own device.
 # The tarball is written to a temp name and renamed, so a reader never sees a
-# partial file. Tarballs older than 90 days are pruned on the USB disk; the NAS
-# copy is additive and keeps them.
+# partial file. Tarballs older than 90 days are pruned.
 #
-# The tarballs contain .env secrets. The USB disk is mounted noowners, so the
-# 0700 mode of this folder does not protect them there.
+# A disk mounted noowners does not keep the 0700 mode of this folder, so
+# the secrets in the tarballs are not protected there by mode.
 JOB_SCHEDULE="5 2 * * *"
-JOB_COMMAND='D="/Volumes/local/Backup Local/system-config"; if [ "$(stat -f %d /Volumes/local 2>/dev/null)" = "$(stat -f %d /)" ]; then echo "/Volumes/local is not mounted; refusing to write a backup to the boot disk" >&2; exit 1; fi; mkdir -p "$D" && T="$D/.partial-$$.tar.gz" && tar -czf "$T" -C "$HOME/.config" system && mv "$T" "$D/system-config-$(date +%Y-%m-%d).tar.gz" && find "$D" -name "system-config-*.tar.gz" -mtime +90 -delete && ls -l "$D/system-config-$(date +%Y-%m-%d).tar.gz"'
+JOB_COMMAND='D="${SYSTEM_CONFIG_BACKUP_DESTINATION:-/Volumes/change-me-backup-disk/Backup Local/system-config}"; case "$D" in *change-me*) echo "set SYSTEM_CONFIG_BACKUP_DESTINATION to the backup folder; refusing the change-me placeholder" >&2; exit 1 ;; /Volumes/*/*) V=$(printf "%s\n" "$D" | cut -d/ -f1-3); d=$(stat -f %d "$V" 2>/dev/null) || d=; if [ -z "$d" ] || [ "$d" = "$(stat -f %d /)" ]; then echo "$V is not mounted; refusing to write a backup to the boot disk" >&2; exit 1; fi ;; esac; mkdir -p "$D" && T="$D/.partial-$$.tar.gz" && tar -czf "$T" -C "$HOME/.config" system && mv "$T" "$D/system-config-$(date +%Y-%m-%d).tar.gz" && find "$D" -name "system-config-*.tar.gz" -mtime +90 -delete && ls -l "$D/system-config-$(date +%Y-%m-%d).tar.gz"'

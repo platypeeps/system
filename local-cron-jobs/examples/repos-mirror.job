@@ -1,6 +1,5 @@
-# Mirror of the repo fleet to /Volumes/local, the portable USB disk, every 12
-# hours. It replaced both repos-mirror-weekly and the NAS-bound offsite-mirror
-# on 2026-09-23. The NAS pass over SMB measured about 80 minutes for a no-op
+# Mirror of the repo fleet to a backup disk, every 12 hours. It replaced
+# both repos-mirror-weekly and the NAS-bound offsite-mirror on 2026-09-23. The NAS pass over SMB measured about 80 minutes for a no-op
 # over 1.1M files; the local disk is much faster, so the copy can be fresher.
 #
 # 04:30 was the weekly slot: it follows mirror-sync-nightly (03:30), which
@@ -32,8 +31,10 @@
 # cannot do delete-with-backup at all: it fails with "mk_backup_dir: File
 # exists". Additive avoids that path entirely rather than working around it.
 #
-# A detached drive fails loudly: "/Volumes/local/Backup Local" is then a
-# missing destination parent, which mirror-sync.sh refuses. It exits 1 and
-# raises the failure notification.
+# REPOS_MIRROR_DESTINATION names that "Backup Local" folder; set it in
+# ~/.config/shell/env.sh or here, and point mirrors-repos.conf at it. The
+# change-me placeholder is a missing parent, so the run fails until it is
+# set. A detached drive fails the same way: mirror-sync.sh refuses a
+# missing destination parent, exits 1 and raises the failure notification.
 JOB_SCHEDULE="30 4,16 * * *"
-JOB_COMMAND="MIRROR_SYNC_CONF=\"mirrors-repos.conf\" MIRROR_SYNC_BACKUP_ROOT=\"/Volumes/local/Backup Local/replaced\" MIRROR_SYNC_ADDITIVE=1 sh \"$ROOT/../local-mirror-sync/mirror-sync.sh\" sync"
+JOB_COMMAND="MIRROR_SYNC_CONF=\"mirrors-repos.conf\" MIRROR_SYNC_BACKUP_ROOT=\"\${REPOS_MIRROR_DESTINATION:-/Volumes/change-me-backup-disk/Backup Local}/replaced\" MIRROR_SYNC_ADDITIVE=1 sh \"$ROOT/../local-mirror-sync/mirror-sync.sh\" sync"

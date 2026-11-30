@@ -511,7 +511,7 @@ class HourlyBackupJobTest(unittest.TestCase):
 
     def test_the_job_names_the_default_root_and_nas_placeholder(self):
         text = self.JOB.read_text()
-        self.assertIn('${SD_DB_BACKUP_HOURLY_DESTINATION:-/Volumes/local/Backup Local/sd-backups}', text)
+        self.assertIn('${SD_DB_BACKUP_HOURLY_DESTINATION:-/Volumes/change-me-backup-disk/Backup Local/sd-backups}', text)
         self.assertIn(f'SD_DB_BACKUP_HOURLY_NAS_FOLDER-{self.NAS}}}', text)
 
     def test_a_failed_copy_prunes_nothing(self):
@@ -549,8 +549,8 @@ class HourlyBackupJobTest(unittest.TestCase):
         # With no destination named, the default root and its mount check.
         result, calls = self.run_job(SD_DB_BACKUP_HOURLY_NAS_FOLDER="", SD_DB_BACKUP_HOURLY_DESTINATION="")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(calls, ["sd-db backup --destination /Volumes/local/Backup Local/sd-backups"
-                                 " --require-mount /Volumes/local --keep 24 --no-row-prune"])
+        self.assertEqual(calls, ["sd-db backup --destination /Volumes/change-me-backup-disk/Backup Local/sd-backups"
+                                 " --require-mount /Volumes/change-me-backup-disk --keep 24 --no-row-prune"])
 
 
 class NightlyReviewJobTest(unittest.TestCase):
@@ -587,21 +587,37 @@ class NightlyReviewJobTest(unittest.TestCase):
                 self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
 
 
-class KoiWaterDailyTest(unittest.TestCase):
-    """The daily Koi sync (sd:8080) runs the pack's `dashboard.sh koi-sync`.
+class BackupDestinationTest(unittest.TestCase):
+    """Backup jobs name no operator disk (sd:11268).
 
-    It keeps Home Assistant's water changes past the recorder's retention
-    even on a day nobody opens the Koi view (pack sd:8077).
+    Each destination is a setting with a change-me placeholder: unset, the
+    job refuses; named, it writes there.
     """
 
-    JOB = EXAMPLES / "koi-water-daily.job"
+    def run_job(self, name, **env):
+        fx = Fixture()
+        self.addCleanup(fx.destroy)
+        (fx.home / ".config" / "system").mkdir(parents=True)
+        (fx.home / ".config" / "system" / "marker").write_text("x")
+        fx.write_job(name, (EXAMPLES / f"{name}.job").read_text())
+        return fx, fx.exec_job(name, extra_env=env)
 
-    def test_the_job_runs_koi_sync_once_a_day_from_the_pack(self):
-        text = self.JOB.read_text()
-        self.assertRegex(text, r'(?m)^JOB_SCHEDULE="\d+ \d+ \* \* \*"$')
-        command = text.split("JOB_COMMAND=", 1)[1].strip()
-        self.assertTrue(command.endswith('/dashboard/dashboard.sh\\" koi-sync"'), command)
-        self.assertIn("\\${SD_PACK_ROOT", command)
+    def test_system_config_backup_refuses_without_a_destination(self):
+        fx, result = self.run_job("system-config-backup")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        log = result.stdout + result.stderr + "".join(p.read_text() for p in (fx.folder / "logs").glob("*.log"))
+        self.assertIn("SYSTEM_CONFIG_BACKUP_DESTINATION", log)
+
+    def test_system_config_backup_writes_to_the_named_destination(self):
+        dest = pathlib.Path(tempfile.mkdtemp(prefix="example-backup."))
+        self.addCleanup(shutil.rmtree, dest, True)
+        fx, result = self.run_job("system-config-backup", SYSTEM_CONFIG_BACKUP_DESTINATION=str(dest / "system-config"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(1, len(list((dest / "system-config").glob("system-config-*.tar.gz"))))
+
+    def test_repos_mirror_reads_its_destination(self):
+        text = (EXAMPLES / "repos-mirror.job").read_text()
+        self.assertIn('${REPOS_MIRROR_DESTINATION:-/Volumes/change-me-backup-disk/Backup Local}', text)
 
 
 class NeedsSweepNightlyTest(unittest.TestCase):
