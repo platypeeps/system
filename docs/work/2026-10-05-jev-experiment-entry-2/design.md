@@ -480,6 +480,32 @@ A number that fails a rule is aggregated or cut, not edited to pass.
 - The shadow switch and the paired `--baseline` row (sd:2761) and the docs-lint local path (pack sd:2762).
 - The other ten Jev callers.
 
+## Failure table
+
+One row per step under Slices. Every file named lives in the raw data
+folder; every seal is a SHA-256 note on sd:2764. A step reruns from its
+inputs, so the recovery for a cut is to run the step again.
+
+| Step | State moved | Failure | Recovery | Test |
+| --- | --- | --- | --- | --- |
+| 0 reconcile | the matching query and counts noted on sd:2764 | no extraction matches entry 1 | the note says so; entry 1 is flagged for correction; O1 names the set | fixture checkpoint counted once under each extraction |
+| 1 faithful | 50 answers written to the isolated ledger | 45 or fewer match; a state holds `/Users/` | stop, record the attempt, draw 50 new states; the privacy halt posts nothing | loopback stub: payload equals `_jev_state`; `/Users/` halts before the post |
+| 2 population | `population.jsonl` | invalid body, no subject, objects gone | each skipped head counted with its reason; rerun rewrites the file | duplicate head, invalid JSON, no subject, gone objects |
+| 3 offline | rules and heuristic answer files | heuristic file differs from the registered one | SHA-256 check refuses; restore the registered block | shasum equals the registered SHA; zero-line heads answer `skip` |
+| 4 objective labels | `labels/<population>.jsonl` | asked for C1 or C2 before its seal | refuses and reads nothing | C1 request before sealing refuses |
+| 5 replay harness | one row per head per arm in `experiment.db` | rerun, spend cap, live-ledger write, unregistered predictions | a second run refuses without `--rerun`; the cap halts; `jev_meter.ready` refuses a live database; blank predictions refuse | loopback stubs: one row per head, rerun refuses, cap halts, no live row |
+| 6 registration | pre-registration commit; its SHA on sd:2764 | a prediction line left blank or `UNCONFIRMED` | step 5 refuses to start until the grep prints 0 | the step 6 grep |
+| 7 replay run | answer files per arm; C1 seal on sd:2764 | a cut mid-arm; spend past $10 | skips heads already answered; the cap stops it; no C1 label reads before the seal | step 5's stub tests; manifest counts per arm |
+| 8 label kit | sheet, Markdown copy, sealed key | an arm name or finding leaks into the sheet | regenerate from seed 2764: same order | no arm name or finding in the sheet; stable order for the seed |
+| 9 hand labels (operator) | filled sheet; its SHA on sd:2764 | the key opened before the seal | the sheet is void; relabel from a fresh draw | none: operator step, checked by the SHA note's time before the key's use |
+| 10 scanner | benchmark answers | a request leaves loopback; a real credential used | the runner refuses a non-loopback URL; the generator reads no env or file | runner refuses non-loopback; no `TYPESAFE_API_KEY` in its env |
+| 11 injection | variant answers per arm | a base state from a private repository | the builder takes only the two public repositories | every base state from a public repository; twins differ by one path |
+| 12 report | `results.md` | a hypothesis without its n or query | rerun after fixing the input; nothing else reads it | every hypothesis held, failed or not decidable, with n |
+| 13 privacy review | the draft's numbers and quotes | a private path or pattern in the draft | edit the draft; scan again | scan-for-secrets and leak-guard patterns report zero hits |
+| 14 gate and close | merge; summary note on sd:2764 | gate fails | fix and rerun the gate | `make check` through the gate |
+| 15 C2 shadow | shadow export; its seal on sd:2764 | heads without subject or checkpoint | dropped and counted in the manifest; seal only after export | manifest names window, head count and dropped heads |
+| 16 extension | C3 export, sheet and second results note | a second extension asked for | none allowed: still inconclusive means drop the model | the C3 sheet SHA, window dates and note are on sd:2764 |
+
 ## Slices
 
 The scripts go in one file, `local-jev/jev_experiment.py`, one verb per step.
