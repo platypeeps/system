@@ -3,14 +3,15 @@
 # failure notification, before other nightly jobs.
 #
 # THE SNAPSHOT goes to SD_DB_BACKUP_DESTINATION, a disk attached to this
-# Mac; set it, or replace the change-me disk below with yours. Left unset,
-# the placeholder disk is named and its `--require-mount` is asked before
-# anything is written: with the disk detached, /Volumes/<disk> is an ordinary
+# Mac; set it, or replace the change-me disk below with yours. For any
+# root under /Volumes/<disk>, named or the placeholder, `--require-mount
+# /Volumes/<disk>` is asked before anything is written: with the disk
+# detached, /Volumes/<disk> is an ordinary
 # directory on the boot disk, and a snapshot written there restores and
 # compares perfectly on the disk it was meant to leave. The refusal exits 1
-# and mails through sd-db. SD_DB_BACKUP_DESTINATION overrides the root, for
-# a machine whose disk is mounted elsewhere or a one-off run to a local path;
-# an operator who names the destination has answered the mount question.
+# and mails through sd-db. A root off /Volumes, such as a promoted
+# satellite's local folder or a one-off run to a local path, is not on a
+# detachable disk and is not checked.
 #
 # Retention is by count (sd:3637): `--keep 14` keeps the newest 14 verified
 # owned snapshots, two weeks of nights. Only directories the backup wrote and
@@ -47,9 +48,21 @@
 # run warns and passes like a share that does not answer, and the next
 # night's additive copy goes on; offsite-verify catches a second miss.
 JOB_SCHEDULE="10 2 * * *"
+SD_DB_BACKUP_ROOT="${SD_DB_BACKUP_DESTINATION:-/Volumes/change-me-backup-disk/Backup/sd-backups}"
+# A root under /Volumes is on a disk that can be detached, named or not:
+# sd-db asks that disk is mounted and serves the root before it writes.
+# /Volumes itself, or a dot name in the disk's place, names no disk.
 SD_DB_BACKUP_MOUNT=""
-[ -n "${SD_DB_BACKUP_DESTINATION:-}" ] || SD_DB_BACKUP_MOUNT=" --require-mount /Volumes/change-me-backup-disk"
-SD_DB_BACKUP_SNAPSHOT="\"$HOME/repos/platypeeps/sd-workflow/bin/sd-db\" backup --destination \"${SD_DB_BACKUP_DESTINATION:-/Volumes/change-me-backup-disk/Backup/sd-backups}\"$SD_DB_BACKUP_MOUNT --keep 14"
+SD_DB_BACKUP_REFUSE=""
+case "$SD_DB_BACKUP_ROOT" in
+  /Volumes|/Volumes/*)
+    SD_DB_BACKUP_DISK="${SD_DB_BACKUP_ROOT#/Volumes}"; SD_DB_BACKUP_DISK="${SD_DB_BACKUP_DISK#/}"; SD_DB_BACKUP_DISK="${SD_DB_BACKUP_DISK%%/*}"
+    case "$SD_DB_BACKUP_DISK" in
+      ""|.|..) SD_DB_BACKUP_REFUSE="echo 'refusing to write a backup: the destination names no disk under /Volumes' >&2; exit 1" ;;
+      *) SD_DB_BACKUP_MOUNT=" --require-mount \"/Volumes/$SD_DB_BACKUP_DISK\"" ;;
+    esac ;;
+esac
+SD_DB_BACKUP_SNAPSHOT="\"$HOME/repos/platypeeps/sd-workflow/bin/sd-db\" backup --destination \"$SD_DB_BACKUP_ROOT\"$SD_DB_BACKUP_MOUNT --keep 14"
 SD_DB_BACKUP_NAS_FOLDER="${SD_DB_BACKUP_NAS_FOLDER-}"
 # The copy publishes tonight's snapshot whole or not at all (sd:11057
 # review): offsite-verify restores the newest dated folder on the share,
@@ -93,8 +106,9 @@ c=0; st_bounded 600 sh -c "r=0; for f in \"\$1\"/.incoming/*.owner; do [ -f \"\$
   rm -rf \"\$1/.incoming/\$x\" && rm -f \"\$f\" || r=1; done; exit \$r" sh "$2" "$1" || c=$?
 [ $c -ne 124 ] || { echo "warning: .incoming cleanup stopped at its 600 s bound; it goes on tomorrow"; c=0; }
 exit $c'
-SD_DB_BACKUP_NAS="\"\${SD_DB_PYTHON:-python3}\" \"$ROOT/../local-mirror-sync/offsite-verify.py\" --preflight-only --destination \"$SD_DB_BACKUP_NAS_FOLDER\" && . \"$ROOT/../lib/bounded.sh\" && st_step 5400 sh -c '$SD_DB_BACKUP_PUBLISH' sh \"${SD_DB_BACKUP_DESTINATION:-/Volumes/change-me-backup-disk/Backup/sd-backups}\" \"$SD_DB_BACKUP_NAS_FOLDER/sd-backups\" \"$ROOT/../local-mirror-sync/mirror-sync.sh\" \"$ROOT/../lib/bounded.sh\""
+SD_DB_BACKUP_NAS="\"\${SD_DB_PYTHON:-python3}\" \"$ROOT/../local-mirror-sync/offsite-verify.py\" --preflight-only --destination \"$SD_DB_BACKUP_NAS_FOLDER\" && . \"$ROOT/../lib/bounded.sh\" && st_step 5400 sh -c '$SD_DB_BACKUP_PUBLISH' sh \"$SD_DB_BACKUP_ROOT\" \"$SD_DB_BACKUP_NAS_FOLDER/sd-backups\" \"$ROOT/../local-mirror-sync/mirror-sync.sh\" \"$ROOT/../lib/bounded.sh\""
 JOB_COMMAND="$SD_DB_BACKUP_SNAPSHOT && { $SD_DB_BACKUP_NAS || { rc=\$?; [ \$rc -ne 75 ] || { echo 'warning: NAS copy skipped: the share did not answer'; exit 0; }; [ \$rc -ne 124 ] || { echo 'warning: NAS copy stopped at its 5400 s bound; it goes on tomorrow'; exit 0; }; echo 'SD_REPORT_ATTENTION: data safe, one step failed: NAS copy'; exit \$rc; }; }"
 [ -n "$SD_DB_BACKUP_NAS_FOLDER" ] || JOB_COMMAND="$SD_DB_BACKUP_SNAPSHOT"
-unset SD_DB_BACKUP_MOUNT SD_DB_BACKUP_SNAPSHOT SD_DB_BACKUP_NAS SD_DB_BACKUP_NAS_FOLDER \
+[ -z "$SD_DB_BACKUP_REFUSE" ] || JOB_COMMAND="$SD_DB_BACKUP_REFUSE"
+unset SD_DB_BACKUP_ROOT SD_DB_BACKUP_DISK SD_DB_BACKUP_REFUSE SD_DB_BACKUP_MOUNT SD_DB_BACKUP_SNAPSHOT SD_DB_BACKUP_NAS SD_DB_BACKUP_NAS_FOLDER \
   SD_DB_BACKUP_PUBLISH

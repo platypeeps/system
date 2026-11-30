@@ -615,6 +615,51 @@ class BackupDestinationTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(1, len(list((dest / "system-config").glob("system-config-*.tar.gz"))))
 
+    def job_command(self, name, **env):
+        clean = {k: v for k, v in os.environ.items() if not k.endswith("_DESTINATION")}
+        result = subprocess.run(
+            ["/bin/bash", "-c", '. "$1"; printf "%s" "$JOB_COMMAND"', "job", str(EXAMPLES / f"{name}.job")],
+            env=dict(clean, ROOT=str(EXAMPLES.parent), **env), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    SD_DB_JOBS = (("sd-db-backup", "SD_DB_BACKUP_DESTINATION"),
+                  ("sd-db-backup-hourly", "SD_DB_BACKUP_HOURLY_DESTINATION"))
+
+    def test_a_named_disk_destination_keeps_its_mount_check(self):
+        """REGRESSION (sd:11268 review): the jobs say to set the destination
+        to a disk; naming it dropped --require-mount, so a detached disk
+        sent the snapshot to the boot disk's /Volumes folder."""
+        for name, var in self.SD_DB_JOBS:
+            with self.subTest(job=name):
+                command = self.job_command(name, **{var: "/Volumes/Example Disk/Backup/sd-backups"})
+                self.assertIn('--destination "/Volumes/Example Disk/Backup/sd-backups"'
+                              ' --require-mount "/Volumes/Example Disk"', command)
+                # A path off /Volumes is a local root (a promoted satellite).
+                self.assertNotIn("--require-mount", self.job_command(name, **{var: "/tmp/somewhere"}))
+
+    def test_a_destination_naming_no_disk_refuses(self):
+        """PIN: /Volumes itself, or a dot name, is no disk to check."""
+        for name, var in self.SD_DB_JOBS:
+            for dest in ("/Volumes", "/Volumes/", "/Volumes/../Users/operator", "/Volumes/./x"):
+                with self.subTest(job=name, dest=dest):
+                    command = self.job_command(name, **{var: dest})
+                    self.assertNotIn("sd-db", command)
+                    self.assertIn("exit 1", command)
+
+    def test_system_config_backup_refuses_a_volume_path_on_the_boot_disk(self):
+        """REGRESSION (sd:11268 review): the check matched /Volumes/*/*
+        only and judged the disk folder alone; a disk root, or a path
+        that leaves the disk by '..', wrote to the boot disk."""
+        for dest in ("/Volumes/example-detached-disk", "/Volumes", "/Volumes/../tmp/example-config"):
+            with self.subTest(dest=dest):
+                fx, result = self.run_job("system-config-backup", SYSTEM_CONFIG_BACKUP_DESTINATION=dest)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                log = result.stdout + result.stderr + "".join(
+                    p.read_text() for p in (fx.folder / "logs").glob("*.log"))
+                self.assertIn("refusing to write a backup to the boot disk", log)
+        self.assertFalse(pathlib.Path("/tmp/example-config").exists())
+
     def test_repos_mirror_reads_its_destination(self):
         text = (EXAMPLES / "repos-mirror.job").read_text()
         self.assertIn('${REPOS_MIRROR_DESTINATION:-/Volumes/change-me-backup-disk/Backup Local}', text)

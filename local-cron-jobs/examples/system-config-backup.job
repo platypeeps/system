@@ -7,14 +7,15 @@
 # its only backup. Keep the destination out of any cloud-synced folder: the
 # tarballs hold the .env secrets.
 #
-# A destination under /Volumes/<disk> is checked first: with the disk
-# detached, /Volumes/<disk> is missing or an ordinary folder on the boot
-# disk, and a tarball written there is not a backup. The check compares
-# device ids and fails the job when the disk is not its own device.
+# A destination under /Volumes is checked first: with the disk detached,
+# /Volumes/<disk> is missing or an ordinary folder on the boot disk, and a
+# tarball written there is not a backup. The check takes the nearest part
+# of the destination that exists, links and '..' resolved, and fails the
+# job when it is on the boot disk's device.
 # The tarball is written to a temp name and renamed, so a reader never sees a
 # partial file. Tarballs older than 90 days are pruned.
 #
 # A disk mounted noowners does not keep the 0700 mode of this folder, so
 # the secrets in the tarballs are not protected there by mode.
 JOB_SCHEDULE="5 2 * * *"
-JOB_COMMAND='D="${SYSTEM_CONFIG_BACKUP_DESTINATION:-/Volumes/change-me-backup-disk/Backup Local/system-config}"; case "$D" in *change-me*) echo "set SYSTEM_CONFIG_BACKUP_DESTINATION to the backup folder; refusing the change-me placeholder" >&2; exit 1 ;; /Volumes/*/*) V=$(printf "%s\n" "$D" | cut -d/ -f1-3); d=$(stat -f %d "$V" 2>/dev/null) || d=; if [ -z "$d" ] || [ "$d" = "$(stat -f %d /)" ]; then echo "$V is not mounted; refusing to write a backup to the boot disk" >&2; exit 1; fi ;; esac; mkdir -p "$D" && T="$D/.partial-$$.tar.gz" && tar -czf "$T" -C "$HOME/.config" system && mv "$T" "$D/system-config-$(date +%Y-%m-%d).tar.gz" && find "$D" -name "system-config-*.tar.gz" -mtime +90 -delete && ls -l "$D/system-config-$(date +%Y-%m-%d).tar.gz"'
+JOB_COMMAND='D="${SYSTEM_CONFIG_BACKUP_DESTINATION:-/Volumes/change-me-backup-disk/Backup Local/system-config}"; case "$D" in *change-me*) echo "set SYSTEM_CONFIG_BACKUP_DESTINATION to the backup folder; refusing the change-me placeholder" >&2; exit 1 ;; /Volumes|/Volumes/*) E="$D"; while [ ! -e "$E" ]; do E=$(dirname "$E"); done; d=$(stat -L -f %d "$E" 2>/dev/null) || d=; if [ -z "$d" ] || [ "$d" = "$(stat -L -f %d /)" ]; then echo "$D is not on a mounted disk; refusing to write a backup to the boot disk" >&2; exit 1; fi ;; esac; mkdir -p "$D" && T="$D/.partial-$$.tar.gz" && tar -czf "$T" -C "$HOME/.config" system && mv "$T" "$D/system-config-$(date +%Y-%m-%d).tar.gz" && find "$D" -name "system-config-*.tar.gz" -mtime +90 -delete && ls -l "$D/system-config-$(date +%Y-%m-%d).tar.gz"'
