@@ -49,6 +49,9 @@ Environment:
   CHECK_FULL         1 runs every suite; otherwise `run` runs the suites
                      the change since CHECK_BASE needs (tests/gate-scope.sh)
   CHECK_BASE         the base of that change (default origin/main)
+  XDG_STATE_HOME     where doctor gate's record of the nightly full run
+                     is; with no pass in 26 h, every suite runs
+                     (default: ~/.local/state)
   XDG_CACHE_HOME     where the gate venv is cached, under system-check/,
                      one per pack lib/ and python (default: ~/.cache)
 
@@ -172,8 +175,24 @@ work="$(mktemp -d /tmp/system-check.XXXXXX)"
 # shellcheck source=tests/gate-scope.sh
 . "$DIR/gate-scope.sh"
 SUITE_FOLDERS='*'
+# The scope leans on the nightly full run (`doctor gate`, which writes
+# this record): with no pass ended in the last 26 hours, a machine whose
+# job copy is still weekly, failed or never ran gates in full.
+nightly_record="${XDG_STATE_HOME:-$HOME/.local/state}/machine-setup/doctor-gate-last"
 if [ "$1" = run ] && [ "${CHECK_FULL:-}" != 1 ]; then
-  SUITE_FOLDERS="$(gate_scope "$ROOT")"
+  if "$python" -I -c 'import datetime, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as record:
+        fields = dict(line.rstrip("\n").partition("=")[::2] for line in record)
+    ended = datetime.datetime.fromisoformat(fields["ended"])
+    age = (datetime.datetime.now(datetime.timezone.utc) - ended).total_seconds()
+except (OSError, UnicodeDecodeError, KeyError, ValueError, TypeError):
+    sys.exit(1)
+sys.exit(0 if fields.get("verdict") == "pass" and -300 <= age <= 26 * 3600 else 1)' "$nightly_record"; then
+    SUITE_FOLDERS="$(gate_scope "$ROOT")"
+  else
+    echo "check.sh: no passing full run in 26 h in $nightly_record; every suite runs"
+  fi
 fi
 case "$SUITE_FOLDERS" in
   '*') echo "check.sh: scope: every suite" ;;

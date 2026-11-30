@@ -150,7 +150,8 @@ class CheckFixture(unittest.TestCase):
         environment = {key: value for key, value in os.environ.items() if key != "CHECK_LANES"}
         environment.update({"PATH": f"{self.bin}:{os.environ['PATH']}", "SD_PACK_ROOT": str(self.clone),
                             "CI_PACK_URL": str(self.base / "no-such-remote"),
-                            "XDG_CACHE_HOME": str(self.base / "cache"), **self.lanes, **extra})
+                            "XDG_CACHE_HOME": str(self.base / "cache"),
+                            "XDG_STATE_HOME": str(self.base / "state"), **self.lanes, **extra})
         done = subprocess.run(["sh", str(self.root / "tests/check.sh"), *(args or ("run",))], capture_output=True,
                               text=True, env=environment, stdin=subprocess.DEVNULL, timeout=120)
         self.assertEqual(done.returncode, expect, done.stdout + done.stderr)
@@ -842,6 +843,15 @@ class GateScope(CheckFixture):
         git("init", "-q", "-b", "main", cwd=self.root)
         commit(self.root, "base")
         git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.root)
+        self.nightly()
+
+    def nightly(self, verdict="pass", hours=1.0):
+        """The doctor gate record of the last full run, `hours` ago."""
+        record = self.base / "state/machine-setup/doctor-gate-last"
+        record.parent.mkdir(parents=True, exist_ok=True)
+        ended = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - hours * 3600))
+        record.write_text(f"verdict={verdict}\nended={ended}\nsystem=abc\nsystem_exit=0\n")
+        return record
 
     def scope(self, **extra):
         done = subprocess.run(["sh", "-c", '. tests/gate-scope.sh; gate_scope "$PWD"'], cwd=self.root,
@@ -927,6 +937,30 @@ class GateScope(CheckFixture):
         done = self.check(CHECK_FULL="1")
         self.assertIn("check.sh: scope: every suite\n", done.stdout)
         self.assertIn("leg tools TZ=UTC SUITE_FOLDERS=*", (self.root / "scopes").read_text())
+
+    def test_no_recent_passing_nightly_run_runs_every_suite(self):
+        """sd:11314: the scope leans on the nightly full run. A machine whose
+        job copy is still weekly, failed or never ran gates in full."""
+        self.change("local-a/file")
+        commit(self.root, "a")
+        record = self.base / "state/machine-setup/doctor-gate-last"
+        for case in ("stale", "fail", "future", "garbled", "missing"):
+            with self.subTest(case=case):
+                if case == "stale":
+                    self.nightly(hours=27)
+                elif case == "fail":
+                    self.nightly(verdict="fail")
+                elif case == "future":
+                    self.nightly(hours=-1)
+                elif case == "garbled":
+                    record.write_text("verdict=pass\nended=yesterday\n")
+                else:
+                    record.unlink()
+                done = self.check()
+                self.assertIn("check.sh: scope: every suite", done.stdout)
+                self.assertIn("no passing full run", done.stdout)
+        self.nightly(hours=25)
+        self.assertIn("check.sh: scope: lib local-a local-b\n", self.check().stdout)
 
     def test_a_suite_run_is_never_scoped(self):
         self.change("local-a/file")
