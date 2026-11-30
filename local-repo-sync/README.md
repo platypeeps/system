@@ -511,7 +511,8 @@ The profiles are the names in machine-setup's profiles folder
 `MACHINE_SETUP_PROFILES` overrides the list. A profile with a
 `<name>.repos-alone` file there does **not** layer on `repos.common.conf`:
 for a machine that carries only the toolbox. Every other pair is common +
-profile.
+profile. A profiles folder with no such flag at all predates it: there the
+`terra` profile still stands alone, as it did by name, until any flag exists.
 
 Profile selection follows the profile `machine-setup` recorded in
 `~/.config/machine-setup/profile`. Without that file it falls back to the old

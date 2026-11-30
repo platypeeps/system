@@ -1329,6 +1329,22 @@ class ConfigDirTest(unittest.TestCase):
         self.assertIn("owner/alpha-one", listed.stdout)
         self.assertNotIn("owner/shared", listed.stdout)
 
+    def test_an_unflagged_config_keeps_the_old_standalone_profile(self):
+        """REGRESSION (sd:11270 review): a config written before the flag
+        existed holds no repos-alone file, and the standalone profile then
+        read common's checkouts too. Until the folder holds any flag, that
+        profile still reads its conf alone; once one exists, flags rule."""
+        f = self.fixture()
+        (f.profiles / "terra.repos-alone").unlink()
+        (f.folder / "repos.common.conf").write_text("shared owner/shared\n")
+        (f.folder / "repos.terra.conf").write_text("t owner/terra-one\n")
+        listed = f.run("list", extra_env={"CLONES_RC": "1"})
+        self.assertIn("owner/terra-one", listed.stdout)
+        self.assertNotIn("owner/shared", listed.stdout)
+        (f.profiles / "work.repos-alone").write_text("")
+        listed = f.run("list", extra_env={"CLONES_RC": "1"})
+        self.assertIn("owner/shared", listed.stdout)
+
     def test_no_recorded_profile_is_refused_not_guessed(self):
         """REGRESSION (sd:11270): with no recorded profile and no work root
         the run called the machine personal."""

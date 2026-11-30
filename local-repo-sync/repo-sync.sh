@@ -125,9 +125,21 @@ PROFILE_CONF="$CONF_DIR/repos.$PROFILE.conf"
 # Every profile is common + profile, except one flagged to stand alone: a
 # <profile>.repos-alone file in machine-setup's profiles folder, for a
 # machine that carries only this repo and none of common's checkouts.
+# A folder with no flag at all predates the flag (sd:11270): there the
+# one profile that stood alone by name still does, so an upgrade changes
+# no machine's list. Any flag file switches that rule off.
+# ponytail: legacy name, delete once every config carries its flag.
 NL='
 '
-if [ -f "${MACHINE_SETUP_PROFILE_DIR:-$SYSTEM_TOOLS_CONFIG/machine-setup/profiles}/$PROFILE.repos-alone" ]; then
+RS_PROFILE_DIR="${MACHINE_SETUP_PROFILE_DIR:-$SYSTEM_TOOLS_CONFIG/machine-setup/profiles}"
+rs_alone() {
+  [ -f "$RS_PROFILE_DIR/$PROFILE.repos-alone" ] && return 0
+  for rs_flag in "$RS_PROFILE_DIR"/*.repos-alone; do
+    [ -f "$rs_flag" ] && return 1
+  done
+  [ "$PROFILE" = terra ]
+}
+if rs_alone; then
   CONF_FILES="$PROFILE_CONF"
 else
   CONF_FILES="$COMMON_CONF$NL$PROFILE_CONF"
