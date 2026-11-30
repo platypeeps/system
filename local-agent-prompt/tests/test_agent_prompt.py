@@ -123,24 +123,27 @@ class PromptDistribution(unittest.TestCase):
 
     def test_capture_after_the_overlay_is_removed_keeps_it_out(self):
         """The installed block still holds the old overlay text; capture
-        must not copy it into the tracked shared.md (review blocker)."""
-        self.overlay.parent.mkdir(parents=True)
-        self.overlay.write_bytes(b"# Operator\n\nprivate rule\n")
-        self.run_script("refresh", "--apply")
-        self.overlay.unlink()
-        for args in (("capture",), ("capture", "--apply")):
-            with self.subTest(args=args):
-                result = self.run_script(*args)
-                self.assertNotIn("private rule", result.stdout)
-                self.assertNotIn(b"private rule", self.source.read_bytes())
-
-    def test_capture_after_the_overlay_is_emptied_keeps_it_out(self):
-        self.overlay.parent.mkdir(parents=True)
-        self.overlay.write_bytes(b"# Operator\n\nprivate rule\n")
-        self.run_script("refresh", "--apply")
-        self.overlay.write_bytes(b"\n")
-        self.run_script("capture", "--apply")
-        self.assertNotIn(b"private rule", self.source.read_bytes())
+        must not copy it into the tracked shared.md (review blocker).
+        Unedited, the block is stale and refused; edited, it is cut at
+        the marker."""
+        for gone in (lambda: self.overlay.unlink(), lambda: self.overlay.write_bytes(b"\n")):
+            with self.subTest(gone=gone):
+                self.setUp()
+                self.overlay.parent.mkdir(parents=True)
+                self.overlay.write_bytes(b"# Operator\n\nprivate rule\n")
+                self.run_script("refresh", "--apply")
+                gone()
+                before = self.source.read_bytes()
+                refused = self.run_script("capture", "--apply", expected=1)
+                self.assertNotIn("private rule", refused.stdout)
+                self.assertEqual(before, self.source.read_bytes())
+                claude = self.targets["claude"]
+                claude.write_bytes(claude.read_bytes().replace(b"# Writing style", b"# Writing rules", 1))
+                for args in (("capture",), ("capture", "--apply")):
+                    result = self.run_script(*args)
+                    self.assertNotIn("private rule", result.stdout)
+                    self.assertNotIn(b"private rule", self.source.read_bytes())
+                self.assertIn(b"# Writing rules", self.source.read_bytes())
 
     def test_capture_after_the_overlay_changed_keeps_it_out(self):
         """local.md edited since the last refresh: capture refuses or drops
@@ -203,6 +206,41 @@ class PromptDistribution(unittest.TestCase):
             record.unlink()
         before = self.assert_capture_keeps_private_text_out()
         self.assertEqual(before, self.source.read_bytes())
+
+    def test_capture_refuses_a_block_the_source_moved_past(self):
+        """Review round 2: a block refresh wrote and nobody edited holds an
+        older shared.md, here one with a line since moved out. Nothing in
+        it is new, so capture refuses; it wrote the old line back."""
+        old = self.source.read_bytes()
+        self.source.write_bytes(old + b"\nUse the example.test voice 1234.\n")
+        self.run_script("refresh", "--apply")
+        self.source.write_bytes(old)
+        for args in (("capture",), ("capture", "--apply")):
+            with self.subTest(args=args):
+                result = self.run_script(*args, expected=1)
+                self.assertIn("refresh", result.stderr)
+                self.assertNotIn("example.test voice", result.stdout)
+                self.assertEqual(old, self.source.read_bytes())
+
+    def test_capture_refuses_a_line_local_md_holds(self):
+        """Review round 2: the same old block, edited before a refresh. Its
+        moved line now lives in local.md; capture adds no line that file
+        holds."""
+        old = self.source.read_bytes()
+        line = b"Use the example.test voice 1234.\n"
+        self.source.write_bytes(old + b"\n" + line)
+        self.run_script("refresh", "--apply")
+        self.source.write_bytes(old)
+        self.overlay.parent.mkdir(parents=True)
+        self.overlay.write_bytes(b"# Operator\n\n" + line)
+        claude = self.targets["claude"]
+        claude.write_bytes(claude.read_bytes().replace(b"# Writing style", b"# Writing rules", 1))
+        for args in (("capture",), ("capture", "--apply")):
+            with self.subTest(args=args):
+                result = self.run_script(*args, expected=1)
+                self.assertIn("local.md", result.stderr)
+                self.assertNotIn("example.test voice", result.stdout)
+                self.assertEqual(old, self.source.read_bytes())
 
     def test_a_block_without_an_overlay_still_captures(self):
         """PIN: the overlay record does not block an ordinary capture, nor

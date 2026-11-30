@@ -34,6 +34,7 @@ Edit the overlay there, not in a target: `capture` refuses a block whose overlay
 `capture` cuts the block at the marker, so text from a removed or emptied `local.md` never reaches `shared.md`.
 The state folder records that a block carries an overlay: `capture` refuses a block whose marker line is gone or edited, and one that holds `local.md`'s text with no marker.
 `refresh --apply --force` rewrites such a block; then edit again.
+`capture` also refuses a block nobody edited since `refresh` wrote it (it holds only an older `shared.md`), and any added line that `local.md` holds.
 
 ## Verification
 

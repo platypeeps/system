@@ -137,6 +137,17 @@ def tail():
     text = overlay_text()
     return b"\n" + MARK + b"\n" + text if text else b""
 
+def public(captured):
+    # capture adds no line local.md holds: a block from before a line moved
+    # there still carries it. The line itself is never printed.
+    mine = {line.strip() for line in overlay_text().splitlines()} - {b""}
+    have = {line.strip() for line in pathlib.Path(source).read_bytes().splitlines()}
+    for line in captured.replace(b"\r\n", b"\n").splitlines():
+        if line.strip() in mine and line.strip() not in have:
+            raise ValueError(f"the block holds a line of {overlay} outside the overlay part;"
+                             " nothing captured: run refresh --apply --force, then edit again")
+    return captured
+
 def desired():
     return begin + b"\n" + notice.encode() + b"\n" + pathlib.Path(source).read_bytes() + tail() + end
 
@@ -156,10 +167,7 @@ def run():
             if (pathlib.Path(state_dir) / (label + ".overlay")).exists():
                 raise ValueError("the block was installed with a local overlay and its marker line is gone;"
                                  " nothing captured: run refresh --apply --force, then edit again")
-            if text and text.strip() in body.replace(b"\r\n", b"\n"):
-                raise ValueError(f"the block holds the overlay text of {overlay} with no marker line;"
-                                 " nothing captured: run refresh --apply --force, then edit again")
-            sys.stdout.buffer.write(body)
+            sys.stdout.buffer.write(public(body))
             return
         start = body.rfind(b"\n", 0, at) + 1
         if start != at:
@@ -174,7 +182,7 @@ def run():
             if shared.endswith(blank + blank):
                 shared = shared[:-len(blank)]
                 break
-        sys.stdout.buffer.write(shared)
+        sys.stdout.buffer.write(public(shared))
         return
     if operation == "overlaid":
         # Exit status only: does the installed block carry the marker?
@@ -485,6 +493,10 @@ cmd_capture() {
   [ -n "$path" ] || die "unknown target '$label' (see: agent-prompt.sh targets)"
   [ -f "$path" ] || die "$path does not exist"
   grep -qF "$BEGIN" "$path" || die "$path has no managed block — nothing to capture"
+  # A block refresh wrote and nobody edited holds nothing new, only an
+  # older shared.md, with whatever has since moved out of it.
+  cap_state=$(state "$label" "$path") || return 1
+  [ "$cap_state" != stale ] || die "$path holds the block refresh wrote; shared.md or local.md moved since. Nothing to capture: run refresh --apply"
   cap=$(mktemp)
   have=$(mktemp)
   if ! extract "$path" > "$have"; then
