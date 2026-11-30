@@ -37,7 +37,7 @@ in 20 s, they are the `rate_limits` of the newest `token_count` event in
 the live failure in `live_error` (sd:9655). Only the limits are copied: the event's
 session text is not. The `meter` rows come from these windows. A window whose
 reset is past is dropped from the reading and counted in its `stale`, on every
-path. Lines from before sd:9256 hold `codexbar` instead; `accounts` reads neither.
+path.
 
 cswap gives no five-hour number, so no `claude` 300-minute row is written after
 sd:9256. A `meter` row has no `removed` status: the last codexbar-era row stays in
@@ -101,9 +101,7 @@ answer and the retention job keeps one per key. A database that never held the r
 gets the starting list written once, so Settings shows what the job reads; a cleared
 row reads nothing. The starting lists assume no one's accounts (sd:11269): `usage`
 starts with `claude` and `codex`, and `services` with Claude, OpenAI, Google Cloud
-and GitHub; add each other provider's line to the Settings row. A `services` row
-that still holds an unedited older default moves to the last full default, so an
-upgrade keeps every service it read and Cloudflare's regional filter. A key the list no longer names, or every key of a cleared row, gets
+and GitHub; add each other provider's line to the Settings row. A key the list no longer names, or every key of a cleared row, gets
 one row with status `removed`, once; a reader skips a removed key. A refused line is
 an `SD_REPORT_ATTENTION` line and the rest still run; a store that does not open exits 1. Neither writes the ledger.
 
@@ -120,8 +118,8 @@ an `SD_REPORT_ATTENTION` line and the rest still run; a store that does not open
   so free-plan use shows; null when one quantity is not a count) and
   `copilot` read `GH_TOKEN`, which
   needs the `user` scope. `copilot` holds the month's AI credits, in `credits`, and
-  their cost; a plan still on premium requests reads `requests` instead. Add
-  their lines to a list written before sd:9592. `anthropic-api` (the month's API
+  their cost; a plan still on premium requests reads `requests` instead.
+  `anthropic-api` (the month's API
   cost from the Admin API cost report) reads `ANTHROPIC_ADMIN_KEY` (sd:9594).
   `langsmith` (the month's billing units) reads `LANGSMITH_ADMIN_KEY`;
   `LANGSMITH_API_KEY` stays for tracing (sd:9872).

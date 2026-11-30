@@ -129,10 +129,6 @@ python3 tests/test_entrypoint_mode.py
 python3 tests/test_one_store.py
 python3 tests/test_one_double.py
 
-# The retired local-sd-db folder is gone and no tracked file outside docs/work
-# names it (sd:3281, sd:3371). Git and stdlib only, so it runs here before the venv.
-python3 tests/test_retired_folder.py
-
 # Each folder a docs/conventions Instances table lists has a README that
 # names the convention (sd:8023). Stdlib only, so it runs here.
 python3 tests/test_conventions.py

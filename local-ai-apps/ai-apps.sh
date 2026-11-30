@@ -394,30 +394,21 @@ cmd_capture() {
 # is undone first and a literal "%7C" (stored %257C) survives.
 decode() { sed 's/%7C/|/g; s/%25/%/g'; }
 
-# A manifest's rows, labels in the encoded form inventory() writes. Labels
-# were first encoded with the key (sd:1273), whose capture writes the format
-# line "app|kind|name[|key]". A manifest without that line holds literal
-# labels, so its % is encoded here, or decode would read a literal "100%25"
-# as "100%" (sd:1826). A literal label holds no |: it would split the row.
+# A manifest's rows, labels in the encoded form inventory() writes.
 manifest_rows() { # file
-  if grep '^# format:' "$1" | grep -qF 'name[|key]'; then
-    grep -v '^#' "$1" || :
-  else
-    grep -v '^#' "$1" | awk -F'|' -v OFS='|' 'NF >= 3 { gsub(/%/, "%25", $3) } { print }'
-  fi
+  grep -v '^#' "$1" || :
 }
 
-# Manifest rows as a report prints them: the label decoded, and a fourth
-# field that is not a digest withheld. A profile captured before the key was
-# a digest holds the raw spec there, which can carry a password or a token,
-# and the capture report is mailed. The row prefix, if any, sits in field 1.
+# Manifest rows as a report prints them: the label decoded, and the fourth
+# field only when it is a digest. Anything else there could be a spec with
+# a password or a token, and the capture report is mailed. The row prefix,
+# if any, sits in field 1.
 show_rows() {
   awk -F'|' '{
     if (NF < 3) { print; next }
     n = $3; gsub(/%7C/, "|", n); gsub(/%25/, "%", n)
     row = $1 "|" $2 "|" n
     if (NF == 4 && length($4) == 12 && $4 ~ /^[0-9a-f]+$/) row = row "|" $4
-    else if (NF >= 4) row = row "|(old key withheld)"
     print row
   }'
 }

@@ -91,7 +91,6 @@ install_links() {
     printf '%-16s linked  -> %s\n' "$name" "$rel"
   done
 
-  sweep_retired remove
   sweep_pack remove
 
   echo
@@ -125,7 +124,6 @@ status() {
     printf '%-16s %-22s %s\n' "$name" "$state" "$rel"
   done
 
-  sweep_retired report
   sweep_pack report
 
   echo
@@ -133,32 +131,6 @@ status() {
     *":$BIN_DIR:"*) echo "PATH         on PATH" ;;
     *)              echo "PATH         MISSING ($BIN_DIR is not on PATH)" ;;
   esac
-}
-
-# Links this repo used to create and no longer does. `install` cannot clean these
-# up by walking LINKS -- a row that is gone names nothing -- so they are listed
-# until every machine has run `install` once past the change that dropped them.
-# Only a symlink whose target is inside this repo is touched. Empty since
-# sd:1156: every machine ran `install` past the research-kit move.
-# One row per link: `<name>  <path relative to this repo>`.
-RETIRED="
-"
-
-sweep_retired() {
-  echo "$RETIRED" | grep -v '^$' | while read -r name rel; do
-    link="$BIN_DIR/$name"
-    [ -L "$link" ] || continue
-    case "$(readlink "$link")" in
-      "$ROOT/$rel") ;;
-      *) continue ;;
-    esac
-    if [ "$1" = "remove" ]; then
-      rm -f "$link"
-      printf '%-16s removed retired link -> %s\n' "$name" "$rel"
-    else
-      printf '%-16s RETIRED stale link -> %s\n' "$name" "$rel"
-    fi
-  done
 }
 
 # The pack's installer owns its commands (it links them into ~/.local/bin), so a
@@ -248,7 +220,6 @@ remove_links() {
     fi
   done
 
-  sweep_retired remove
   sweep_pack all
 }
 
@@ -273,11 +244,10 @@ usage: bin-links.sh install|status|remove|test
   install   symlink this repo's CLI tools into ~/bin/common, creating the
             directory if needed; existing correct links are left alone and a
             real file in the way is skipped rather than overwritten, and links
-            this repo has retired, or the pack now installs, are swept away
-  status    report each link's state, any retired or pack link still present,
+            the pack now installs are swept away
+  status    report each link's state, any pack link still present,
             and whether the bin dir is on PATH
-  remove    delete only the symlinks that point into this repo or the pack,
-            retired and pack ones included
+  remove    delete only the symlinks that point into this repo or the pack
   test      run the unittest suite in tests/
 
 Linked tools: repo-sync, gito, prism, mac-utils, notify, agent-prompt,

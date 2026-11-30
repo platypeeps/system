@@ -240,12 +240,13 @@ trap 'exit 143' INT TERM
 
 # The cursor and the state belong to one resolved source and destination: a
 # retargeted copy resumed from the old cursor and called the new share
-# complete (sd:8813). A change starts a new pass. State from before this
-# check has no target file and keeps its cursor.
+# complete (sd:8813). A change starts a new pass, and so does a missing
+# or unreadable target file: no cursor is kept that names no target.
 resolved() { (cd "$1" 2>/dev/null && pwd -P) || printf '%s\n' "$1"; }
 target=$(printf '%s\n%s' "$(resolved "$SRC")" "$(resolved "$DST")")
-if [ -f "$STATE_DIR/target" ] && [ "$(cat "$STATE_DIR/target")" != "$target" ]; then
-  say "source or destination changed since the last run; starting a new pass"
+if [ "$(cat "$STATE_DIR/target" 2>/dev/null)" != "$target" ]; then
+  [ ! -e "$STATE_DIR/cursor" ] && [ ! -e "$STATE_DIR/state" ] ||
+    say "source or destination changed since the last run; starting a new pass"
   rm -f "$STATE_DIR/cursor" "$STATE_DIR/state"
 fi
 printf '%s\n' "$target" > "$STATE_DIR/target"
