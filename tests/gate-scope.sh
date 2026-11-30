@@ -34,7 +34,11 @@ gate_scope() (
   gs_base=$(git -C "$gs_root" merge-base HEAD "${CHECK_BASE:-origin/main}" 2>/dev/null) || { echo '*'; exit 0; }
   gs_changed=$(git -C "$gs_root" diff --no-renames --name-only "$gs_base" --) || { echo '*'; exit 0; }
   gs_untracked=$(git -C "$gs_root" ls-files --others --exclude-standard) || { echo '*'; exit 0; }
+  # Two sets, never one: gs_folders is what runs, gs_done the changed
+  # folders already expanded. A folder in scope for another reason (a
+  # caller, a scanner, the JEV_ rule) that also changed is still expanded.
   gs_folders=" "
+  gs_done=" "
   for gs_path in $gs_changed $gs_untracked; do
     case "$gs_path" in
       docs/*|.claude/*|.vale/*|LICENSE|.vale.ini) continue ;;
@@ -53,7 +57,8 @@ gate_scope() (
     for gs_user in $(printf '%s\n' "$gs_wide" | tr ' ' '\n'); do
       case "$gs_folders" in *" $gs_user "*) ;; *) gs_folders="$gs_folders$gs_user " ;; esac
     done
-    case "$gs_folders" in *" $gs_top "*) continue ;; esac
+    case "$gs_done" in *" $gs_top "*) continue ;; esac
+    gs_done="$gs_done$gs_top "
     gs_rc=0
     gs_diff=$(git -C "$gs_root" diff "$gs_base" -- "$gs_top") || gs_rc=$?
     [ "$gs_rc" -eq 0 ] || { echo '*'; exit 0; }

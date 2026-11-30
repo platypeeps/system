@@ -888,6 +888,44 @@ class GateScope(CheckFixture):
         self.change("local-c/file", "plain\n")
         self.assertEqual({"local-c", "lib"}, set(self.scope().split()))
 
+    def test_a_changed_folder_already_in_scope_still_gets_its_own_callers(self):
+        """sd:11314 class pass: a folder in scope for another reason (a
+        caller of an earlier folder, a pattern scanner, the JEV_ rule)
+        that also changed keeps its own caller search and JEV_ check."""
+        for folder in ("local-config-check", "local-machine-setup"):
+            (self.root / folder).mkdir()
+            (self.root / folder / "file").write_text("x\n")
+        (self.root / "local-d").mkdir()
+        (self.root / "local-d/file").write_text("calls local-b, local-config-check and local-machine-setup\n")
+        commit(self.root, "callers")
+        git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.root)
+        cases = (
+            # local-b enters as local-a's caller, then changed itself.
+            (("local-a/file", "x\n"), ("local-b/file", "calls local-a/a.sh, changed\n")),
+            # local-config-check enters as the *.example scanner.
+            (("local-a/.env.example", "X=change-me\n"), ("local-config-check/file", "changed\n")),
+            # local-machine-setup enters as the *.plist.template scanner.
+            (("local-a/a.plist.template", "x\n"), ("local-machine-setup/file", "changed\n")),
+            # local-machine-setup enters through the JEV_ rule.
+            (("local-a/file", "JEV_A_STAGE\n"), ("local-machine-setup/file", "changed\n")),
+        )
+        for changes in cases:
+            with self.subTest(changes=changes):
+                git("reset", "-q", "--hard", "origin/main", cwd=self.root)
+                for path, text in changes:
+                    self.change(path, text)
+                # Committed: a new file then sorts with the tracked paths.
+                commit(self.root, "change")
+                self.assertIn("local-d", self.scope().split())
+        # local-b enters as local-a's caller; its own diff drops a JEV_ word.
+        git("reset", "-q", "--hard", "origin/main", cwd=self.root)
+        self.change("local-b/file", "calls local-a/a.sh JEV_B_STAGE\n")
+        commit(self.root, "reader")
+        git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.root)
+        self.change("local-a/file", "x\n")
+        self.change("local-b/file", "calls local-a/a.sh\n")
+        self.assertIn("local-machine-setup", self.scope().split())
+
     def test_a_removed_jev_switch_reader_runs_machine_setup(self):
         self.change("local-c/file", "JEV_C_STAGE\n")
         commit(self.root, "reader")
