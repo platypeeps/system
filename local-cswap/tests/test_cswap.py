@@ -112,6 +112,12 @@ if [ -n "${FAKE_SD_UNREACHABLE:-}" ]; then
   echo "sd: the workflow database did not open: $FAKE_SD_UNREACHABLE" >&2
   exit 1
 fi
+# FAKE_SD_SLOW: what st_bounded prints and returns when the 60 s bound ends
+# the read.
+if [ -n "${FAKE_SD_SLOW:-}" ]; then
+  echo "timed out after 60s: $0 $*" >&2
+  exit 124
+fi
 if [ -n "${FAKE_SD_MISMATCH:-}" ]; then
   if [ -z "${SD_FOLLOWED:-}" ]; then
     echo "follow" >> "$FAKE_CALLS"
@@ -606,6 +612,9 @@ class SatellitesFollow(Machine):
 # cannot name this node (two satellites, 2026-11-05).
 UNREACHABLE = ("HubUnreachable: the sd hub at hub.example.test:8769 is unreachable: "
                "timed out (named in /home/.config/sd/hub.json)")
+# The hub's admission check could not ask Tailscale who the peer is.
+WHOIS_FAILED = ("PeerRefused: refused the peer 192.0.2.7:4242: tailscale whois failed: "
+                "peer not found; this hub admits only operator's untagged nodes")
 TAILNET_DOWN = ("Fenced: refused: this machine is not the hub: Tailscale does not name "
                 "this node, so it cannot match hub.example.test: this node is not "
                 "connected to the Tailscale control plane, so its name may be stale")
@@ -720,6 +729,40 @@ class APinFollow(Machine):
                               result.stderr)
                 self.assertIn("this run: the hub is unreachable", result.stderr)
 
+    def test_a_slow_or_unadmitted_read_then_a_good_one_files_no_report(self):
+        # sd:11359: 145 reports in 30 days, each one read that hit its 60 s
+        # bound on a busy hub, or a hub whose `tailscale whois` failed; the
+        # next minute's read passed. One such read skips and counts.
+        for env in ({"FAKE_SD_SLOW": "1"}, {"FAKE_SD_UNREACHABLE": WHOIS_FAILED}):
+            with self.subTest(next(iter(env))):
+                self.publish(THREE)
+                self.seed("0\n")
+                result = self.sync("elsewhere", **env)
+                self.assertNotIn("SD_REPORT_ATTENTION", result.stdout)
+                self.assertIn("(run 1 of 30); nothing switched", result.stdout)
+                self.assertEqual(self.called("cswap switch"), [])
+                result = self.sync("elsewhere")
+                self.assertNotIn("SD_REPORT_ATTENTION", result.stdout)
+                self.assertIsNone(self.count())
+                self.assertEqual(self.active(), 3)
+                self.accounts([(1, ONE), (2, TWO), (3, THREE)], active=1)
+
+    def test_a_slow_read_that_lasts_fails(self):
+        self.publish(THREE)
+        self.seed("29\n")
+        result = self.sync("elsewhere", code=1, FAKE_SD_SLOW="1")
+        self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: cswap sync read",
+                      result.stdout)
+        self.assertIn("this run: the hub did not answer within 60 s", result.stderr)
+
+    def test_a_peer_refusal_for_another_reason_fails_at_once(self):
+        self.publish(THREE)
+        result = self.sync("elsewhere", code=1, FAKE_SD_UNREACHABLE=(
+            "PeerRefused: refused the peer 192.0.2.7:4242: a tagged node; "
+            "this hub admits only operator's untagged nodes"))
+        self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: cswap sync read",
+                      result.stdout)
+
     def test_a_mixed_run_of_causes_fails_naming_both(self):
         # Build refusals and unreachable runs share one count (sd:7722):
         # 29 refusals and one unreachable run are no 30 unreachable runs.
@@ -730,7 +773,8 @@ class APinFollow(Machine):
         result = self.sync("elsewhere", code=1, FAKE_SD_UNREACHABLE=UNREACHABLE)
         self.assertNotIn("unreachable for 30 runs", result.stderr)
         self.assertIn("30 runs in a row could not read the hub's account, each one "
-                      "a refused sd_db build or an unreachable hub; this run: the hub "
+                      "a refused sd_db build, an unreachable hub or a read past its bound; "
+                      "this run: the hub "
                       "is unreachable", result.stderr)
 
     def test_status_starts_no_follow_either(self):
