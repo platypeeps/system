@@ -18,7 +18,8 @@ case "${1:-}" in
 usage: sensitive-backup.sh run|plan|test
 
   plan   list the files a run would store; needs no 1Password sign-in
-  run    store them as one document in SENSITIVE_BACKUP_VAULT, titled
+  run    store them as one document in SENSITIVE_BACKUP_VAULT (unset:
+         Backups), titled
          "<host> sensitive files <YYYY-MM>", and keep the newest 12 months
   test   run this folder's tests (extra args go to unittest)
 

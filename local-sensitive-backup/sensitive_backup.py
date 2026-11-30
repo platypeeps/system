@@ -192,17 +192,23 @@ def op(args, timeout, parse=True):
         raise Failure(f"op {args[0]} {args[1]} printed no JSON") from None
 
 
+#: The vault when nothing sets one: what the job always wrote to, so an
+#: installed monthly job keeps running after an upgrade (sd:11269 review).
+DEFAULT_VAULT = "Backups"
+
+
 def vault_name(environ):
-    """SENSITIVE_BACKUP_VAULT: exported, an empty one too, else the .env."""
+    """SENSITIVE_BACKUP_VAULT: exported, an empty one too, else the .env,
+    else DEFAULT_VAULT. A set but blank or change-me value refuses."""
     if "SENSITIVE_BACKUP_VAULT" in environ:
         value = environ["SENSITIVE_BACKUP_VAULT"]
     else:
         try:
-            value = system_tools_config.read_env(TOOL, environ).get("SENSITIVE_BACKUP_VAULT", "")
+            value = system_tools_config.read_env(TOOL, environ).get("SENSITIVE_BACKUP_VAULT", DEFAULT_VAULT)
         except (OSError, UnicodeError, system_tools_config.EnvFileError) as error:
             raise Failure(f"cannot read {system_tools_config.config_dir(TOOL, environ) / '.env'}: {error}") from None
     if not value.strip() or "change-me" in value:
-        raise Failure("SENSITIVE_BACKUP_VAULT is not set: export it, or copy "
+        raise Failure("SENSITIVE_BACKUP_VAULT is blank or change-me: export a vault name, or copy "
                       "local-sensitive-backup/.env.example to "
                       f"{system_tools_config.config_dir(TOOL, environ) / '.env'} and name the vault")
     return value

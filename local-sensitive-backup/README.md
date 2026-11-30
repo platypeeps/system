@@ -3,8 +3,8 @@
 Monthly backup of sensitive files (keys, tokens, cloud configs) to the
 1Password vault you name, as one document per month.
 Name it in `SENSITIVE_BACKUP_VAULT`, exported or in
-`$SYSTEM_TOOLS_CONFIG/sensitive-backup/.env` (copy `.env.example`);
-`run` refuses without it.
+`$SYSTEM_TOOLS_CONFIG/sensitive-backup/.env` (copy `.env.example`).
+Unset means the vault `Backups`; a blank or `change-me` value refuses.
 
 ```sh
 ./sensitive-backup.sh plan   # the files a run would store
