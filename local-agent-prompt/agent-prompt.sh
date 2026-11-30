@@ -137,13 +137,22 @@ def tail():
     text = overlay_text()
     return b"\n" + MARK + b"\n" + text if text else b""
 
+def digest(line):
+    return hashlib.sha256(line.strip()).hexdigest()
+
 def public(captured):
     # capture adds no line local.md holds: a block from before a line moved
     # there still carries it. The line itself is never printed.
-    mine = {line.strip() for line in overlay_text().splitlines()} - {b""}
+    # local.md may be gone since the refresh: the record keeps a hash of
+    # each overlay line it installed (record_hash), never the line.
+    mine = {digest(line) for line in overlay_text().splitlines()}
+    record = pathlib.Path(state_dir) / (label + ".overlay")
+    if record.is_file():
+        mine |= set(record.read_text(encoding="ascii").split())
+    mine.discard(digest(b""))
     have = {line.strip() for line in pathlib.Path(source).read_bytes().splitlines()}
     for line in captured.replace(b"\r\n", b"\n").splitlines():
-        if line.strip() in mine and line.strip() not in have:
+        if digest(line) in mine and line.strip() not in have:
             raise ValueError(f"the block holds a line of {overlay} outside the overlay part;"
                              " nothing captured: run refresh --apply --force, then edit again")
     return captured
@@ -185,10 +194,16 @@ def run():
         sys.stdout.buffer.write(public(shared))
         return
     if operation == "overlaid":
-        # Exit status only: does the installed block carry the marker?
+        # Does the installed block carry the marker? If so, print a hash
+        # of each overlay line, for capture once local.md is gone.
         content = target.read_bytes()
         first, last = content.find(begin), content.find(end)
-        sys.exit(0 if 0 <= first < last and MARK in content[first:last] else 3)
+        if not (0 <= first < last and MARK in content[first:last]):
+            sys.exit(3)
+        body = content[content.find(MARK, first) + len(MARK):last]
+        for line in sorted({digest(line) for line in body.splitlines()} - {digest(b"")}):
+            print(line)
+        return
     if operation == "state" and not target.exists():
         print("missing")
         return
@@ -242,11 +257,13 @@ record_hash() { # label, path
   printf '%s\n' "$fingerprint" > "$(hash_file "$1")" || return 1
   # Beside the hash: whether this block carries the local overlay. capture
   # reads it, since the marker line in the target can be edited away.
-  if managed overlaid "$2"; then
-    : > "$STATE_DIR/$1.overlay"
-  else
-    rm -f "$STATE_DIR/$1.overlay"
-  fi
+  ov_rc=0
+  managed overlaid "$2" > "$STATE_DIR/$1.overlay.tmp" || ov_rc=$?
+  case $ov_rc in
+    0) mv "$STATE_DIR/$1.overlay.tmp" "$STATE_DIR/$1.overlay" || return 1 ;;
+    3) rm -f "$STATE_DIR/$1.overlay.tmp" "$STATE_DIR/$1.overlay" ;;
+    *) rm -f "$STATE_DIR/$1.overlay.tmp"; return 1 ;;
+  esac
 }
 
 # Replaces the block in place, or appends it when the file has no markers.

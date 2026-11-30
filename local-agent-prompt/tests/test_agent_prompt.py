@@ -190,6 +190,17 @@ class PromptDistribution(unittest.TestCase):
                     self.assertEqual(before, self.source.read_bytes())
                     self.assertIn("overlay", self.run_script("capture", expected=1).stderr)
 
+    def test_capture_refuses_an_overlay_line_moved_up_after_local_md_left(self):
+        """Review round 4: local.md removed, then an edit copied an overlay
+        line above the marker. The line check read only local.md, so the
+        line reached shared.md. The record keeps the overlay's line hashes."""
+        claude = self.install_overlay()
+        self.overlay.unlink()
+        claude.write_bytes(claude.read_bytes().replace(
+            b"# Writing style", b"private rule\n\n# Writing style", 1))
+        before = self.assert_capture_keeps_private_text_out()
+        self.assertEqual(before, self.source.read_bytes())
+
     def test_capture_keeps_the_overlay_out_of_a_crlf_target(self):
         """Review round 2: an editor that saved the target with CRLF hid
         the marker from the byte match."""
