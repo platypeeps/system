@@ -2513,7 +2513,7 @@ host_cron_jobs() {
 
 # Every job a job file defines, in any folder cron-jobs.sh reads: the extra
 # dirs, this host's folder and the shared one. capture adopts only these
-# (sd:3106): a retired or deleted job leaves its plist installed, and a profile
+# (sd:3106): a deleted job leaves its plist installed, and a profile
 # naming it reads STALE in the cron stage every night, since verify cannot
 # render a job with no file. Exits non-zero when a folder cannot be read.
 defined_cron_jobs() {
@@ -3568,8 +3568,7 @@ open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")' "$hud_config"
     # and DISABLE_AUTOUPDATER (the
     # weekly `brew upgrade --cask --greedy` moves the claude-code@latest
     # cask). It adds missing entries after a
-    # backup and never touches the operator's own; a STALE line is a rule an
-    # older baseline added, which merge takes back out (RETIRED_DENY).
+    # backup and never touches the operator's own.
     # On the hub the baseline adds the OTel export to genai-traces (sd:6944);
     # telemetry_endpoint reads the one endpoint codex gets too.
     telemetry_endpoint
@@ -8360,9 +8359,9 @@ grant_paths() {
 }
 
 # The AI-app inventory, captured after the upgrades and before the grants
-# probe, in both paths: the ai-apps-nightly job is retired and this run takes
-# its place (sd:3062). Writes $tmp/inventory, the mail's section, and returns
-# capture's code; the caller reports a failure and goes on to the probe.
+# probe, in both paths: this run holds the only capture (sd:3062). Writes
+# $tmp/inventory, the mail's section, and returns capture's code; the
+# caller reports a failure and goes on to the probe.
 inventory_capture() {
   i_rc=0
   run_step 600 sh "$ROOT/local-ai-apps/ai-apps.sh" capture > "$tmp/inventory.out" 2>&1 || i_rc=$?

@@ -2931,32 +2931,6 @@ class HostJobsTest(unittest.TestCase):
         self.assertIn("timed out after 1s", log)
         self.assertNotIn("sending KILL", log)
 
-    def test_a_plist_from_before_the_cap_keeps_the_old_grace(self):
-        """Build 1232 round 6. A plist installed before this change has
-        no CRON_JOBS_EXIT_TIMEOUT and launchd's 20 s ExitTimeOut; the
-        30 s default grace outran it. Under such a plist the grace
-        stays at the old 10 s until a reinstall."""
-        self.fx.write_job("demo", self.JOB.format("true"))
-        self.assertEqual(self.run_script("install", "demo").returncode, 0)
-        plist = self.fx.home / "Library" / "LaunchAgents" / f"{LABEL_PREFIX}.cron.demo.plist"
-        environment = plistlib.loads(plist.read_bytes())["EnvironmentVariables"]
-        environment.pop("CRON_JOBS_EXIT_TIMEOUT")
-        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\n'
-                                  "JOB_COMMAND='trap \"\" TERM; kill -TERM "
-                                  "$(ps -o ppid= -p $PPID); sleep 30'\n")
-        run = {**environment, "PATH": self.fx.path(), "SD_REPORT_BIN": "/usr/bin/true",
-               "XPC_SERVICE_NAME": f"{LABEL_PREFIX}.cron.demo"}
-        log_path = self.fx.folder / "logs" / "demo.log"
-        log_path.parent.mkdir(exist_ok=True)
-        with open(log_path, "a") as out:
-            subprocess.run(["sh", str(self.fx.folder / "cron-jobs.sh"), "exec", "demo"],
-                           env=run, stdout=out, stderr=out, timeout=60)
-        # The log names the grace the runner chose; elapsed time measured
-        # load, not that choice (sd:10299).
-        log = log_path.read_text()
-        self.assertIn("grace 30s cut to 10s", log)
-        self.assertIn("the job still runs 10s after TERM", log)
-
     def test_the_shutdown_wait_keeps_to_the_clock_under_load(self):
         """sd:10299. The wait counted polls of 0.1 s; under load each poll
         ran long, and a 10 s grace took 15 s. A slow `ps` stands in for
@@ -3597,21 +3571,6 @@ class RunReportTest(unittest.TestCase):
         self.assertNotIn("20260101T000000Z-1", [r for r, _, _ in self.ingests()])
         self.assertFalse(record.exists())
 
-    def test_drop_carry_refuses_a_torn_tail(self):
-        """Round 10, same class. drop_carry's grep printed an
-        unterminated last line with a newline and wrote it back whole."""
-        logs = self.fx.folder / "logs"
-        logs.mkdir(exist_ok=True)
-        pending = logs / ".demo.unreported"
-        pending.write_text("0\n0 20260101T000000Z-1 a b 7\n0 20260101T000000Z-2 a b 12")
-        script = self.fx.folder / "cron-jobs.sh"
-        subprocess.run(
-            ["sh", "-c", f'eval "$(sed -n -e "/^whole_records()/,/^}}/p" '
-                         f'-e "/^drop_carry()/,/^}}/p" {script})"; '
-                         f'LOG_DIR="{logs}"; REPLAY_CARRY=0; drop_carry demo'],
-            capture_output=True, text=True, check=True)
-        self.assertEqual(pending.read_text(), "0 20260101T000000Z-1 a b 7\n")
-
     def test_replay_leaves_a_dotted_job_s_files_alone(self):
         """Build 1232 round 8 (class: a state-file operation that does not
         touch exactly one whole record of its own job). Job names may hold
@@ -3690,18 +3649,6 @@ class RunReportTest(unittest.TestCase):
         self.assertEqual(lines[0], "0 20260101T000000Z-1 a b 7", lines)
         for line in lines:
             self.assertEqual(len(line.split()), 5, line)
-
-    def test_a_failed_grep_keeps_the_queue(self):
-        """Round 9, same class. drop_carry took grep's error (exit 2) for
-        "no full line left" and deleted the queue with its records."""
-        logs = self.fx.folder / "logs"
-        logs.mkdir(exist_ok=True)
-        pending = logs / ".demo.unreported"
-        pending.write_text("12\n0 20260101T000000Z-1 a b 7\n")
-        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="exit 3"\n')
-        self.exec_job(FAKE_SD_EXIT="3", PATH=self.shim("grep", "'   '"))
-        self.assertTrue(pending.exists(), "grep failed and the queue went")
-        self.assertIn("0 20260101T000000Z-1 a b 7", pending.read_text().splitlines())
 
     def test_a_partial_record_does_not_block_the_queue(self):
         """Round 8. A record with a run id and missing fields was filed,
@@ -3911,31 +3858,10 @@ class RunReportTest(unittest.TestCase):
         self.exec_job(FAKE_SD_FAIL_RUN=second)
         self.assertTrue(pending.read_bytes().startswith(before), pending.read_text())
 
-    def test_a_legacy_offset_stays_on_disk_until_the_run_reports(self):
-        # REGRESSION (sd:8807 lane review, round 3). The bare offset went
-        # before the workload ran, so a kill mid-run lost the carried report.
-        pending = self.fx.folder / "logs" / ".demo.unreported"
-        self.fx.write_job("demo", f'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="test -s {pending}"\n')
-        pending.write_text("0\n")
-        self.assertEqual(self.exec_job().returncode, 0)
-        self.assertFalse(pending.exists())
-
-    def test_a_legacy_offset_a_refused_report_saves_moves_to_its_line(self):
-        # PIN (round 3). The run's saved line holds the carried offset, so
-        # the bare one goes; nothing is lost and nothing doubles.
-        pending = self.fx.folder / "logs" / ".demo.unreported"
-        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
-        pending.write_text("0\n")
-        self.exec_job(FAKE_SD_EXIT="3")
-        lines = pending.read_text().splitlines()
-        self.assertEqual(len(lines), 1, lines)
-        self.assertEqual(lines[0].split()[0], "0", lines)
-        self.assertEqual(len(lines[0].split()), 5, lines)
-
-    def test_a_legacy_or_malformed_record_goes_once_a_run_reports(self):
-        # REGRESSION (sd:8807 lane review, round 2). A record holding only a
-        # bare offset or a malformed line was never removed, so each later
-        # run refiled the log from that offset and rotation deferred for good.
+    def test_a_malformed_record_goes_once_a_run_reports(self):
+        # REGRESSION (sd:8807 lane review, round 2). A malformed record, an
+        # offset alone among them, was never removed, so each later run
+        # refiled the log from that offset and rotation deferred for good.
         self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
         pending = self.fx.folder / "logs" / ".demo.unreported"
         for body in ("0\n", "x1 run s e 0\n", ""):

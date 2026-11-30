@@ -144,8 +144,7 @@ cp -R local-machine-setup/examples/. ~/.config/system/machine-setup/
 `machine-setup.env` in the config folder. An exported value wins over the
 file, an empty one too, as for every tool's `.env`. The obsidian stage reads
 `OBSIDIAN_VAULT`, and every tool `SYSTEM_TOOLS_LABEL_PREFIX`, from
-`<config>/shared.env`; a `machine-setup.env` that still sets either name
-overrides it for machine-setup.
+`<config>/shared.env`.
 
 The config folder can be a git checkout of its own. `capture` then refuses to
 write from a checkout behind its upstream. A file it changes that git does not
