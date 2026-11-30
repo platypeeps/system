@@ -62,6 +62,22 @@ class PackRootFromEnvShTest(unittest.TestCase):
 
 
 
+class MachineHealthWithoutPackTest(unittest.TestCase):
+    """sd:11271: every machine runs machine-health-hourly; one without the pack skips it."""
+
+    def test_a_machine_without_the_pack_skips_and_exits_0(self):
+        job = EXAMPLES / "machine-health-hourly.job"
+        fx = Fixture()
+        self.addCleanup(fx.destroy)
+        env_sh = fx.home / ".config" / "shell" / "env.sh"
+        env_sh.parent.mkdir(parents=True)
+        env_sh.write_text(f'export SD_PACK_ROOT="{fx.tmp / "no pack"}"\n')
+        fx.write_job(job.stem, job.read_text())
+        result = fx.exec_job(job.stem)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("no sd pack", result.stdout + result.stderr)
+
+
 class LaneRunJobTest(unittest.TestCase):
     """The lane job is one file for every machine: `sd-ship lane run --hosted` (sd:3003).
 
