@@ -40,7 +40,7 @@ Area rules load from `.claude/rules/` when you touch matching files (index at th
 ## Structure
 
 - The library `sd_db` and its entrypoint `bin/sd-db` live in the command pack, not here; callers run `$SD_PACK_ROOT/bin/sd-db` (default `~/repos/platypeeps/sd-workflow`).
-- One hub holds the workflow database; a satellite reaches it over the tailnet; setup and refusals: `local-machine-setup/README.md`.
+- One hub holds the workflow database; a satellite reaches it over the tailnet; setup and refusals: `local-machine-setup/REFERENCE.md`.
   - A satellite runs no hub-only agent: `SD_HUB_ONLY_AGENTS` in `local-machine-setup/machine-setup.sh` is the one list.
   - A verb that needs a lock or a directory beside the database refuses with `HubOnly` off the hub; do not add a remote path for it.
   - The hub's system and pack checkouts sit on a detached HEAD on purpose: pinned, moved only by the lane or `repo-sync.sh refresh` (sd:3097); never switch them to a branch or report it as a fault.

@@ -569,7 +569,7 @@ class Promote(PromoteCase):
         standby writes none of its own, so every remedy must name the shared
         copy: README step 2, and the override line when no shared file is
         there to fall back on."""
-        readme = (SCRIPT.parent / "README.md").read_text()
+        readme = (SCRIPT.parent / "REFERENCE.md").read_text()
         step2 = readme.split("\n2. On the standby", 1)[1].split("\n3. ", 1)[0]
         self.assertIn("local-cron-jobs/examples/shadow-sync-nightly.job", step2)
         shared = self.config / "cron-jobs/jobs"
