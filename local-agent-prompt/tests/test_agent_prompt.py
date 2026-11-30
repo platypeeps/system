@@ -253,6 +253,30 @@ class PromptDistribution(unittest.TestCase):
                 self.assertNotIn("example.test voice", result.stdout)
                 self.assertEqual(old, self.source.read_bytes())
 
+    def test_capture_refuses_a_block_written_from_another_shared_md(self):
+        """Review round 4: a block written from an older shared.md, then
+        edited, still holds lines since moved out, and no local.md names
+        them; so does a block from before the record existed. capture
+        takes a block only when shared.md is the one it was written from."""
+        old = self.source.read_bytes()
+        line = b"Use the example.test voice 1234.\n"
+        for name, after in (("source moved", lambda: self.source.write_bytes(old)),
+                            ("no record", lambda: [p.unlink() for p in self.state.iterdir()])):
+            with self.subTest(case=name):
+                self.setUp()
+                self.source.write_bytes(old + b"\n" + line)
+                self.run_script("refresh", "--apply")
+                after()
+                claude = self.targets["claude"]
+                claude.write_bytes(claude.read_bytes().replace(b"# Writing style", b"# Writing rules", 1))
+                before = self.source.read_bytes()
+                for args in (("capture",), ("capture", "--apply")):
+                    result = self.run_script(*args, expected=1)
+                    self.assertIn("refresh", result.stderr)
+                    if name == "source moved":
+                        self.assertNotIn("example.test voice", result.stdout)
+                    self.assertEqual(before, self.source.read_bytes())
+
     def test_a_block_without_an_overlay_still_captures(self):
         """PIN: the overlay record does not block an ordinary capture, nor
         one after the overlay is dropped and the block refreshed."""

@@ -157,6 +157,20 @@ def public(captured):
                              " nothing captured: run refresh --apply --force, then edit again")
     return captured
 
+def based(captured):
+    # capture takes a block only while shared.md is the file it was written
+    # from: an older block still holds lines since moved out of shared.md,
+    # and nothing else names them (record_hash writes the record).
+    captured = public(captured)
+    record = pathlib.Path(state_dir) / (label + ".src")
+    if not record.is_file():
+        raise ValueError("no record of the shared.md this block was written from;"
+                         " nothing captured: run refresh --apply --force, then edit again")
+    if record.read_text(encoding="ascii").strip() != hashlib.sha256(pathlib.Path(source).read_bytes()).hexdigest():
+        raise ValueError("shared.md moved since this block was written;"
+                         " nothing captured: run refresh --apply --force, then edit again")
+    return captured
+
 def desired():
     return begin + b"\n" + notice.encode() + b"\n" + pathlib.Path(source).read_bytes() + tail() + end
 
@@ -176,7 +190,7 @@ def run():
             if (pathlib.Path(state_dir) / (label + ".overlay")).exists():
                 raise ValueError("the block was installed with a local overlay and its marker line is gone;"
                                  " nothing captured: run refresh --apply --force, then edit again")
-            sys.stdout.buffer.write(public(body))
+            sys.stdout.buffer.write(based(body))
             return
         start = body.rfind(b"\n", 0, at) + 1
         if start != at:
@@ -191,7 +205,19 @@ def run():
             if shared.endswith(blank + blank):
                 shared = shared[:-len(blank)]
                 break
-        sys.stdout.buffer.write(public(shared))
+        sys.stdout.buffer.write(based(shared))
+        return
+    if operation == "base":
+        # The hash of the shared.md bytes the installed block was written
+        # from; exit 3 when the block is not one refresh wrote.
+        content = target.read_bytes()
+        first, last = content.find(begin), content.find(end)
+        head = begin + b"\n" + notice.encode() + b"\n"
+        if first < 0 or last < first or not content.startswith(head, first):
+            sys.exit(3)
+        body = content[first + len(head):last]
+        at = body.find(b"\n" + MARK + b"\n")
+        print(hashlib.sha256(body if at < 0 else body[:at]).hexdigest())
         return
     if operation == "overlaid":
         # Does the installed block carry the marker? If so, print a hash
@@ -257,6 +283,13 @@ record_hash() { # label, path
   printf '%s\n' "$fingerprint" > "$(hash_file "$1")" || return 1
   # Beside the hash: whether this block carries the local overlay. capture
   # reads it, since the marker line in the target can be edited away.
+  src_rc=0
+  managed base "$2" > "$STATE_DIR/$1.src.tmp" || src_rc=$?
+  case $src_rc in
+    0) mv "$STATE_DIR/$1.src.tmp" "$STATE_DIR/$1.src" || return 1 ;;
+    3) rm -f "$STATE_DIR/$1.src.tmp" "$STATE_DIR/$1.src" ;;
+    *) rm -f "$STATE_DIR/$1.src.tmp"; return 1 ;;
+  esac
   ov_rc=0
   managed overlaid "$2" > "$STATE_DIR/$1.overlay.tmp" || ov_rc=$?
   case $ov_rc in
