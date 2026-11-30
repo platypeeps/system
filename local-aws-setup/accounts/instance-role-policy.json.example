@@ -11,7 +11,15 @@
       "Sid": "ReadOwnStagedDeployArchive",
       "Effect": "Allow",
       "Action": "s3:GetObject",
-      "Resource": "arn:aws:s3:::{{STAGING_BUCKET}}/world-simulator-deploy/{{DEPLOYMENT}}/*"
+      "Resource": "arn:aws:s3:::{{STAGING_BUCKET}}/world-simulator-deploy/{{DEPLOYMENT}}/*",
+      "Condition": {
+        "DateGreaterThan": {
+          "aws:TokenIssueTime": "{{GUARD_TIME}}"
+        },
+        "StringEquals": {
+          "ec2:SourceInstanceARN": "{{INSTANCE_ARN}}"
+        }
+      }
     }
   ]
 }

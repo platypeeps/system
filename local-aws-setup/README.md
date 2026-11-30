@@ -233,10 +233,18 @@ Start from `accounts/instance-role-policy.json.example` and replace each `{{...}
 | `AUDIT_BUCKET` | The account file's `AUDIT_BUCKET` |
 | `STAGING_BUCKET` | The deployment's `DEPLOY_STAGING_S3_BUCKET` |
 | `DEPLOYMENT` | The deployment's name, the folder under `world-simulator-deploy/` |
+| `GUARD_TIME` | The guard time the deployment's `deploy` prints with its policy |
+| `INSTANCE_ARN` | The ARN of the host that fetches the archive |
 
 The host fetches its staged archive by key with its own role credentials.
 So no presigned URL, which anyone holding it may use, sits in SSM command history.
 The grant is `s3:GetObject` on that one deployment's folder: no write, delete, list or old version.
+It takes only a role session issued after `GUARD_TIME` (`DateGreaterThan` on `aws:TokenIssueTime`), and only from `INSTANCE_ARN` (`ec2:SourceInstanceARN`).
+A web server from before the host's metadata guard may hold an older session; the time condition refuses it.
+The deploy stages nothing until the role's grant carries both conditions.
+So run `deploy` first: it applies the guard and prints the time; then attach the grant and deploy again.
+Remove any staging grant without these conditions first: it takes the older sessions too.
+Two hosts that share one role each get their own statement, with their own time and ARN.
 Give each deployment its own role, so one host cannot read another's archive while it is staged.
 A shared role would need `*` for `DEPLOYMENT`, and every host could then read every staged archive.
 A bucket encrypted with a customer-managed KMS key also needs `kms:Decrypt` on that key.
