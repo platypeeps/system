@@ -27,17 +27,28 @@ with open(os.path.join(os.path.dirname(root), "op-argv.log"), "a") as log:
     log.write(" ".join(sys.argv[1:]) + "\\n")
 args = sys.argv[1:]
 if args[:1] == ["read"]:
+    if os.environ.get("FAKE_OP_READ_FAIL"):
+        sys.exit(1)
     args = [a for a in args[1:] if a != "--no-newline"]
     path = os.path.join(root, args[0][len("op://"):])
     if not os.path.isfile(path):
         sys.exit(1)
     sys.stdout.write(open(path).read())
     sys.exit(0)
-if args[:2] == ["item", "create"] and args[-1] == "-":
-    if os.environ.get("FAKE_OP_CREATE_FAIL"):
-        print("fake op: create refused", file=sys.stderr)
+if args[:2] == ["item", "list"]:
+    if os.environ.get("FAKE_OP_LIST_FAIL"):
         sys.exit(1)
-    item = json.load(sys.stdin)
+    vault = os.path.join(root, args[args.index("--vault") + 1])
+    titles = sorted(os.listdir(vault)) if os.path.isdir(vault) else []
+    titles += [t for t in [os.environ.get("FAKE_OP_LIST_EXTRA")] if t]
+    print(json.dumps([{{"title": t}} for t in titles]))
+    sys.exit(0)
+if args[:2] == ["item", "create"] and args[-1] == "-":
+    text = sys.stdin.read()
+    if os.environ.get("FAKE_OP_CREATE_FAIL"):
+        print("fake op: create refused: " + text, file=sys.stderr)
+        sys.exit(1)
+    item = json.loads(text)
     value = [f["value"] for f in item["fields"] if f["id"] == "credential"][0]
     if os.environ.get("FAKE_OP_CREATE_MANGLE"):
         value += "-mangled"
@@ -78,8 +89,8 @@ class Fixture(unittest.TestCase):
     def registry(self, text):
         (self.config / "secrets/secrets.list").write_text(text)
 
-    def store(self, name, value="v"):
-        path = self.op / "system-tools" / name / "credential"
+    def store(self, name, value="v", vault="system-tools"):
+        path = self.op / vault / name / "credential"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(value)
 
@@ -198,15 +209,15 @@ class ImportWrite(Fixture):
 
     def setUp(self):
         super().setUp()
-        self.dotenv("notify", f"# notify\nexport NTFY_TOKEN='{VALUE}'  # the token\n"
+        self.dotenv("alerts", f"# alerts\nexport NTFY_TOKEN='{VALUE}'  # the token\n"
                               "NTFY_TOPIC=alerts\n")
-        self.notify = self.config / "notify/.env"
-        self.notify.chmod(0o600)
-        self.before = self.notify.read_text()
+        self.alerts = self.config / "alerts/.env"
+        self.alerts.chmod(0o600)
+        self.before = self.alerts.read_text()
 
-    def write(self, **extra):
+    def write(self, *tools, **extra):
         self.env.update(extra)
-        done = self.run_verb("import", "--write")
+        done = self.run_verb("import", "--write", *(tools or ("alerts",)))
         self.assertNotIn(VALUE, done.stdout + done.stderr)
         self.assertNotIn(VALUE, self.argv_log())
         return done
@@ -221,35 +232,35 @@ class ImportWrite(Fixture):
     def test_write_stores_the_value_and_leaves_a_reference(self):
         done = self.write()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(self.notify.read_text(),
-                         "# notify\nexport NTFY_TOKEN=@secret:notify-ntfy-token  # the token\n"
+        self.assertEqual(self.alerts.read_text(),
+                         "# alerts\nexport NTFY_TOKEN=@secret:alerts-ntfy-token  # the token\n"
                          "NTFY_TOPIC=alerts\n")
-        self.assertEqual(self.notify.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(self.stored("notify-ntfy-token"), VALUE)
-        self.assertIn("notify-ntfy-token op://system-tools/notify-ntfy-token/credential"
-                      " notify personal -\n", self.registry_text())
+        self.assertEqual(self.alerts.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.stored("alerts-ntfy-token"), VALUE)
+        self.assertIn("alerts-ntfy-token op://system-tools/alerts-ntfy-token/credential"
+                      " alerts personal -\n", self.registry_text())
         self.assertEqual(self.run_verb("doctor").returncode, 0)
 
     def test_a_failed_store_changes_no_file(self):
         done = self.write(FAKE_OP_CREATE_FAIL="1")
         self.assertEqual(done.returncode, 1)
-        self.assertIn("notify-ntfy-token", done.stdout + done.stderr)
-        self.assertEqual(self.notify.read_text(), self.before)
-        self.assertNotIn("notify-ntfy-token", self.registry_text())
+        self.assertIn("alerts-ntfy-token", done.stdout + done.stderr)
+        self.assertEqual(self.alerts.read_text(), self.before)
+        self.assertNotIn("alerts-ntfy-token", self.registry_text())
 
     def test_a_read_back_mismatch_changes_no_file(self):
         done = self.write(FAKE_OP_CREATE_MANGLE="1")
         self.assertEqual(done.returncode, 1)
-        self.assertIn("MISMATCH notify-ntfy-token", done.stdout)
-        self.assertEqual(self.notify.read_text(), self.before)
-        self.assertNotIn("notify-ntfy-token", self.registry_text())
+        self.assertIn("MISMATCH alerts-ntfy-token", done.stdout)
+        self.assertEqual(self.alerts.read_text(), self.before)
+        self.assertNotIn("alerts-ntfy-token", self.registry_text())
 
     def test_an_item_holding_another_value_stops(self):
-        self.store("notify-ntfy-token", "another-value")
+        self.store("alerts-ntfy-token", "another-value")
         done = self.write()
         self.assertEqual(done.returncode, 1)
-        self.assertIn("EXISTS notify-ntfy-token", done.stdout)
-        self.assertEqual(self.notify.read_text(), self.before)
+        self.assertIn("EXISTS alerts-ntfy-token", done.stdout)
+        self.assertEqual(self.alerts.read_text(), self.before)
         self.assertEqual(self.creates(), 0)
 
     def test_a_kill_between_write_and_rename_keeps_the_old_file(self):
@@ -262,18 +273,18 @@ class ImportWrite(Fixture):
         with mock.patch.object(secrets_import.os, "replace", side_effect=SystemExit(9)), \
                 contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(SystemExit):
-                secrets_import.main(["--write"], dict(self.env))
-        self.assertEqual(self.notify.read_text(), self.before)
+                secrets_import.main(["--write", "alerts"], dict(self.env))
+        self.assertEqual(self.alerts.read_text(), self.before)
         # Killed after the registry line: doctor warns UNUSED, never fails.
-        self.assertIn("notify-ntfy-token", self.registry_text())
+        self.assertIn("alerts-ntfy-token", self.registry_text())
         self.assertEqual(self.run_verb("doctor").returncode, 0)
         # The rerun finds the item stored and finishes without a second one.
         done = self.write()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn("@secret:notify-ntfy-token", self.notify.read_text())
+        self.assertIn("@secret:alerts-ntfy-token", self.alerts.read_text())
         self.assertEqual(self.creates(), 1)
-        self.assertEqual(self.registry_text().count("notify-ntfy-token "), 1)
-        self.assertEqual(sorted(p.name for p in self.notify.parent.iterdir()), [".env"])
+        self.assertEqual(self.registry_text().count("alerts-ntfy-token "), 1)
+        self.assertEqual(sorted(p.name for p in self.alerts.parent.iterdir()), [".env"])
 
     def test_a_file_changed_after_the_plan_is_not_rewritten(self):
         import contextlib
@@ -285,38 +296,38 @@ class ImportWrite(Fixture):
         real = secrets_import.op_create
 
         def create_and_edit(*args, **kwargs):
-            with self.notify.open("a") as out:
+            with self.alerts.open("a") as out:
                 out.write("EDITED=1\n")
             return real(*args, **kwargs)
 
         out = io.StringIO()
         with mock.patch.object(secrets_import, "op_create", side_effect=create_and_edit), \
                 contextlib.redirect_stdout(out):
-            rc = secrets_import.main(["--write"], dict(self.env))
+            rc = secrets_import.main(["--write", "alerts"], dict(self.env))
         self.assertEqual(rc, 1)
         self.assertIn("CHANGED", out.getvalue())
-        self.assertEqual(self.notify.read_text(), self.before + "EDITED=1\n")
+        self.assertEqual(self.alerts.read_text(), self.before + "EDITED=1\n")
 
     def test_a_rerun_moves_nothing(self):
         self.assertEqual(self.write().returncode, 0)
-        after = self.notify.read_text()
+        after = self.alerts.read_text()
         registry = self.registry_text()
         done = self.write()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("0 plaintext value(s)", done.stdout)
-        self.assertEqual(self.notify.read_text(), after)
+        self.assertEqual(self.alerts.read_text(), after)
         self.assertEqual(self.registry_text(), registry)
         self.assertEqual(self.creates(), 1)
 
     def test_a_name_with_two_values_stops_before_any_write(self):
         self.dotenv("tool", "API_TOKEN=one-value\nAPI_TOKEN=two-value\n")
         tool = (self.config / "tool/.env").read_text()
-        done = self.write()
+        done = self.write("alerts", "tool")
         self.assertEqual(done.returncode, 1)
         self.assertIn("COLLISION tool-api-token", done.stdout)
         self.assertNotIn("one-value", done.stdout)
         self.assertEqual((self.config / "tool/.env").read_text(), tool)
-        self.assertEqual(self.notify.read_text(), self.before)
+        self.assertEqual(self.alerts.read_text(), self.before)
         self.assertEqual(self.argv_log(), "")
 
     def test_a_case_branch_takes_its_label(self):
@@ -325,7 +336,7 @@ class ImportWrite(Fixture):
                 '    dev)\n        SERVICE_KEY="dev-value"\n        ;;\n'
                 'esac\n')
         self.dotenv("mezmo-pipeline", text)
-        done = self.write()
+        done = self.write("mezmo-pipeline")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual((self.config / "mezmo-pipeline/.env").read_text(),
                          text.replace("SERVICE_KEY=prod-value",
@@ -338,12 +349,12 @@ class ImportWrite(Fixture):
 
     def test_equal_values_share_one_secret(self):
         self.dotenv("mail", f"API_KEY={VALUE}\n")
-        done = self.write()
+        done = self.write("alerts", "mail")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual((self.config / "mail/.env").read_text(), "API_KEY=@secret:mail-api-key\n")
-        self.assertIn("NTFY_TOKEN=@secret:mail-api-key", self.notify.read_text())
+        self.assertEqual((self.config / "mail/.env").read_text(), "API_KEY=@secret:alerts-ntfy-token\n")
+        self.assertIn("NTFY_TOKEN=@secret:alerts-ntfy-token", self.alerts.read_text())
         self.assertEqual(self.creates(), 1)
-        self.assertIn("mail-api-key op://system-tools/mail-api-key/credential mail,notify personal -",
+        self.assertIn("alerts-ntfy-token op://system-tools/alerts-ntfy-token/credential alerts,mail personal -",
                       self.registry_text())
 
     def test_files_outside_tool_env_files_stay_as_they_are(self):
@@ -352,13 +363,13 @@ class ImportWrite(Fixture):
         outside = {shell / "env.sh": f'export GH_TOKEN="{VALUE}-gh"\n',
                    shell / "env.sh.bak-1": f'export GH_TOKEN="{VALUE}-gh"\n',
                    self.config / "shared.env": f"SHARED_TOKEN={VALUE}-shared\n",
-                   self.config / "notify/other.env": f"OTHER_TOKEN={VALUE}-other\n",
+                   self.config / "alerts/other.env": f"OTHER_TOKEN={VALUE}-other\n",
                    self.tmp / "elsewhere.env": f"LINK_TOKEN={VALUE}-link\n"}
         for path, text in outside.items():
             path.write_text(text)
         (self.config / "linked").mkdir()
         (self.config / "linked/.env").symlink_to(self.tmp / "elsewhere.env")
-        done = self.write()
+        done = self.write("alerts", "linked")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         for path, text in outside.items():
             self.assertEqual(path.read_text(), text, path)
@@ -368,13 +379,81 @@ class ImportWrite(Fixture):
     def test_a_value_that_is_no_literal_stays(self):
         self.dotenv("tool", 'A_TOKEN="$OTHER"\nB_TOKEN="a\\"b"\nC_TOKEN=two words\n'
                             "D_TOKEN='quoted-literal'\n")
-        done = self.write()
+        done = self.write("tool")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual((self.config / "tool/.env").read_text(),
                          'A_TOKEN="$OTHER"\nB_TOKEN="a\\"b"\nC_TOKEN=two words\n'
                          "D_TOKEN=@secret:tool-d-token\n")
         self.assertIn("B_TOKEN skipped", done.stdout)
         self.assertIn("C_TOKEN skipped", done.stdout)
+
+    # The class of review round 1 (sd:11641): a step that trusts what it
+    # cannot see. Each test below is one instance.
+
+    def test_write_moves_only_the_tools_named(self):
+        self.dotenv("jev", f"JEV_COMPARE_ANTHROPIC_KEY={VALUE}-jev\n")
+        jev = (self.config / "jev/.env").read_text()
+        none = self.run_verb("import", "--write")
+        self.assertEqual(none.returncode, 2)
+        self.assertEqual(self.notify_text(), self.before)
+        self.assertEqual(self.argv_log(), "")
+        done = self.write("alerts")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((self.config / "jev/.env").read_text(), jev)
+        self.assertIn("@secret:", self.notify_text())
+
+    def test_a_tool_whose_reader_does_not_resolve_is_refused(self):
+        sys.path.insert(0, str(FOLDER))
+        self.addCleanup(sys.path.remove, str(FOLDER))
+        import secrets_import
+        self.assertIn("graphiti-mcp", secrets_import.RAW_READERS)
+        for tool in secrets_import.RAW_READERS:
+            with self.subTest(tool=tool):
+                self.dotenv(tool, "OPENAI_API_KEY=raw-reader-value\n")
+                done = self.write(tool)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn(f"KEPT {tool}", done.stdout)
+                self.assertEqual((self.config / tool / ".env").read_text(),
+                                 "OPENAI_API_KEY=raw-reader-value\n")
+                self.assertEqual(self.argv_log(), "")
+
+    def test_a_failed_item_lookup_creates_nothing(self):
+        done = self.write(FAKE_OP_LIST_FAIL="1")
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(self.creates(), 0)
+        self.assertEqual(self.notify_text(), self.before)
+
+    def test_a_stored_item_that_does_not_read_creates_no_second(self):
+        self.store("alerts-ntfy-token", VALUE)
+        done = self.write(FAKE_OP_READ_FAIL="1")
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(self.creates(), 0)
+        self.assertEqual(self.notify_text(), self.before)
+
+    def test_two_items_of_one_name_stop(self):
+        self.store("alerts-ntfy-token", VALUE)
+        done = self.write(FAKE_OP_LIST_EXTRA="alerts-ntfy-token")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("DUPLICATE alerts-ntfy-token", done.stdout)
+        self.assertEqual(self.notify_text(), self.before)
+
+    def test_a_registry_ref_to_another_item_stops(self):
+        self.registry("alerts-ntfy-token op://other/alerts-ntfy-token/credential alerts personal -\n")
+        self.store("alerts-ntfy-token", "another-value", vault="other")
+        done = self.write()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("RESOLVES alerts-ntfy-token", done.stdout)
+        self.assertEqual(self.notify_text(), self.before)
+
+    def test_a_failed_create_prints_no_diagnostic(self):
+        self.dotenv("alerts", "export NTFY_TOKEN='left\"right-secret-part'\n")
+        done = self.write(FAKE_OP_CREATE_FAIL="1")
+        self.assertEqual(done.returncode, 1)
+        self.assertNotIn("right-secret-part", done.stdout + done.stderr)
+        self.assertIn("FAILED alerts-ntfy-token", done.stdout)
+
+    def notify_text(self):
+        return self.alerts.read_text()
 
 
 if __name__ == "__main__":

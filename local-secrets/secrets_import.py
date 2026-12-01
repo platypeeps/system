@@ -33,6 +33,19 @@ CASE = re.compile(r"^\s*case\s.*\sin\s*$")
 LABEL = re.compile(r"^\s*\(?([^()\s]+)\)\s*$")
 ESAC = re.compile(r"^\s*esac\s*(;.*)?$")
 OP_TIMEOUT = 120
+# Tools whose .env a reader takes as text, so a reference would reach it
+# unresolved (review of sd:11641). `--write` refuses them by name; one moves
+# once its reader resolves through st_secret. Unknown readers elsewhere are
+# why `--write` moves only the tools the operator names.
+RAW_READERS = {
+    "graphiti-mcp": "docker compose reads it as env_file (local-graphiti-mcp)",
+    "kev": "jev.sh sources it raw for KEV_API_KEY (local-jev/jev.sh)",
+    "notify": "machine-setup reads it with read_env_file; the pack's read_env",
+    "ha-mcp": "the pack's dashboard read_env resolves no reference yet",
+    "shared-upload": "the pack's dashboard read_env resolves no reference yet",
+    "cron-jobs": "the pack's sd_db.config.read_env resolves no reference yet",
+    "sd-db": "the pack's sd_db.config.read_env resolves no reference yet",
+}
 
 
 class Entry:
@@ -142,9 +155,27 @@ def report(entries, collisions, out):
         note = f"  (same value as {first[e.value]})" if e.value in first else ""
         first.setdefault(e.value, e.place)
         only = "" if e.in_scope else "  (listed only: --write moves tool .env files alone)"
+        tool = e.path.parent.name
+        if e.in_scope and tool in RAW_READERS:
+            only = f"  (kept: {RAW_READERS[tool]})"
         print(f"{e.place} {e.var} -> {e.secret}{note}{only}", file=out)
     for name, where in collisions.items():
         print(f"COLLISION {name}: two values at {' '.join(where)}; --write stops", file=out)
+
+
+def op_titles(vault: str, env) -> list[str] | None:
+    """Every item title in `vault`, or None when op cannot say: a failed
+    lookup is no proof an item is absent, so it never leads to a create."""
+    try:
+        done = subprocess.run(["op", "item", "list", "--vault", vault, "--format", "json"],
+                              env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=OP_TIMEOUT, check=False)
+        items = json.loads(done.stdout) if done.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    if not isinstance(items, list):
+        return None
+    return [i.get("title", "") for i in items if isinstance(i, dict)]
 
 
 def op_read(ref: str, env) -> str | None:
@@ -158,7 +189,9 @@ def op_read(ref: str, env) -> str | None:
 
 def op_create(vault: str, name: str, value: str, env) -> str:
     """Store `value` as item `name`'s credential; "" on success, else why.
-    The value goes to `op` on stdin in a JSON template, never as an argument."""
+    The value goes to `op` on stdin in a JSON template, never as an argument.
+    op's stderr is never shown: it may quote the template, the value in it
+    escaped past any redaction."""
     item = {"title": name, "category": "API_CREDENTIAL",
             "fields": [{"id": "credential", "type": "CONCEALED", "label": "credential", "value": value}]}
     try:
@@ -169,10 +202,7 @@ def op_create(vault: str, name: str, value: str, env) -> str:
         return f"op timed out after {OP_TIMEOUT} s"
     except OSError as err:
         return f"op did not run: {err.strerror}"
-    if done.returncode == 0:
-        return ""
-    why = (done.stderr.strip().splitlines() or [""])[0].replace(value, "<value>")
-    return f"op exited {done.returncode}: {why}"
+    return "" if done.returncode == 0 else f"op exited {done.returncode}"
 
 
 def register(registry: Path, line: str) -> None:
@@ -212,13 +242,17 @@ def rewrite(path: Path, before: bytes, entries: list[Entry]) -> bool:
     return True
 
 
-def write(env, out) -> int:
+def write(env, out, tools: list[str]) -> int:
     entries, collisions, unreadable, texts = plan(env, out)
     report(entries, collisions, out)
-    if collisions or unreadable:
+    kept = [t for t in tools if t in RAW_READERS]
+    for tool in kept:
+        print(f"KEPT {tool}: {RAW_READERS[tool]}; a reference would reach it unresolved", file=out)
+    moving = [e for e in entries if e.in_scope and e.path.parent.name in tools]
+    collisions = {n: w for n, w in collisions.items() if any(e.own == n for e in moving)}
+    if kept or collisions or unreadable:
         print("import: stopped before any write; fix the lines above and rerun", file=out)
         return 1
-    moving = [e for e in entries if e.in_scope]
     vault = stc.shared("SECRETS_OP_VAULT", env) or "system-tools"
     registry = stc.root(env) / "secrets" / "secrets.list"
     registered = set()
@@ -228,12 +262,19 @@ def write(env, out) -> int:
     groups: dict[str, list[Entry]] = {}
     for e in moving:
         groups.setdefault(e.secret, []).append(e)
-    # Steps 2, 3 and 5 for every secret before step 4 touches a file.
+    titles = op_titles(vault, env) if groups else []
+    if titles is None:
+        print(f"LOOKUP {vault}: op item list failed; nothing created, no file changed", file=out)
+        return 1
+    # Steps 2 to 4 for every secret before step 5 touches a file.
     for name, group in groups.items():
         value = group[0].value
         ref = f"op://{vault}/{name}/credential"
-        held = op_read(ref, env)
-        if held is None:
+        count = titles.count(name)
+        if count > 1:
+            print(f"DUPLICATE {name}: {count} items in {vault}; keep one and rerun", file=out)
+            return 1
+        if count == 0:
             why = op_create(vault, name, value, env)
             if why:
                 print(f"FAILED {name}: {why}; no file changed", file=out)
@@ -242,17 +283,31 @@ def write(env, out) -> int:
                 print(f"MISMATCH {name}: {ref} does not read back equal; no file changed", file=out)
                 return 1
             print(f"stored  {name}", file=out)
-        elif held != value:
-            print(f"EXISTS {name}: {ref} holds another value; rename the item or the line", file=out)
-            return 1
         else:
+            held = op_read(ref, env)
+            if held is None:
+                print(f"UNREADABLE {name}: {ref} exists but does not read; nothing created", file=out)
+                return 1
+            if held != value:
+                print(f"EXISTS {name}: {ref} holds another value; rename the item or the line", file=out)
+                return 1
             print(f"exists  {name}: already stored", file=out)
         if name not in registered:
-            tools = sorted({e.path.parent.name for e in group})
-            scope = "work" if any(t.startswith("mezmo-") for t in tools) else "personal"
-            register(registry, f"{name} {ref} {','.join(tools)} {scope} -")
+            users = sorted({e.path.parent.name for e in group})
+            scope = "work" if any(t.startswith("mezmo-") for t in users) else "personal"
+            register(registry, f"{name} {ref} {','.join(users)} {scope} -")
             registered.add(name)
             print(f"registered {name}", file=out)
+        # The line will read through st_secret and the registry, which may
+        # name another item than the one checked above.
+        try:
+            resolved = stc.secret(name, "", env)
+        except stc.SecretError:
+            resolved = None
+        if resolved != value:
+            print(f"RESOLVES {name}: @secret:{name} does not read back as this value through"
+                  f" the registry ({registry}); no file changed", file=out)
+            return 1
     rc = 0
     by_file: dict[Path, list[Entry]] = {}
     for e in moving:
@@ -270,10 +325,10 @@ def write(env, out) -> int:
 def main(argv: list[str], env: dict[str, str] | None = None) -> int:
     env = dict(os.environ if env is None else env)
     out = sys.stdout
-    if argv == ["--write"]:
-        return write(env, out)
+    if argv[:1] == ["--write"] and len(argv) > 1 and all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", a) for a in argv[1:]):
+        return write(env, out, argv[1:])
     if argv:
-        print("usage: secrets.sh import [--write]", file=sys.stderr)
+        print("usage: secrets.sh import [--write <tool>...]", file=sys.stderr)
         return 2
     entries, collisions, _, _ = plan(env, out)
     report(entries, collisions, out)

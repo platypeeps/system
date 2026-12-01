@@ -1,7 +1,7 @@
 #!/bin/sh
 # The secret registry and its checks (sd:11312). Tools read a secret through
 # st_secret in lib/config.sh; this folder holds the operator's view of them.
-# Usage: secrets.sh get <name>|doctor|status|import [--write]|test|help
+# Usage: secrets.sh get <name>|doctor|status|import [--write <tool>...]|test|help
 #
 # No verb prints a value but `get`, and `get` prints it to stdout alone.
 set -e
@@ -41,11 +41,12 @@ Usage: secrets.sh <command>
               ~/.config/shell/env.sh*, by file, line and name, the secret
               name it would get, a value held in two places, and a name
               holding two values (COLLISION). Never a value; writes nothing.
-  import --write
-              Move the values of <config>/<tool>/.env files into 1Password
-              (vault SECRETS_OP_VAULT, default system-tools; on stdin), list
-              each in the registry, and rewrite each line as
-              VAR=@secret:<name>. Stops on a COLLISION before any write;
+  import --write <tool>...
+              Move the values of each named <config>/<tool>/.env into
+              1Password (vault SECRETS_OP_VAULT, default system-tools; on
+              stdin), list each in the registry, and rewrite each line as
+              VAR=@secret:<name>. Refuses a tool whose .env a reader takes
+              as text (KEPT), and stops on a COLLISION, before any write;
               equal values share one secret. Other files stay as they are.
   test        Run this folder's tests.
   help        This text.
