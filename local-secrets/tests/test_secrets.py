@@ -217,6 +217,8 @@ class ImportWrite(Fixture):
                               "NTFY_TOPIC=alerts\n")
         self.alerts = self.config / "alerts/.env"
         self.alerts.chmod(0o600)
+        # The Keychain service-account item exists, as setup leaves it.
+        self.env["FAKE_SECURITY_RC"] = "0"
         self.before = self.alerts.read_text()
 
     def write(self, *tools, **extra):
@@ -555,6 +557,16 @@ class ImportWrite(Fixture):
         del self.env["OP_SERVICE_ACCOUNT_TOKEN"]
         done = self.write("alerts", FAKE_SECURITY_RC="0")
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIsNone(self.stored("alerts-ntfy-token"))
+        self.assertEqual(self.alerts.read_text(), self.before)
+
+    def test_no_keychain_item_for_unattended_reads_writes_nothing(self):
+        # Round 10 (sd:11641): a terminal signs this run in, but a launchd
+        # job reads the moved key through the Keychain service account; with
+        # no item there it would lose the key. Refuse before any create.
+        done = self.write("alerts", FAKE_SECURITY_RC="44")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("system-tools/op-service-account", done.stdout)
         self.assertIsNone(self.stored("alerts-ntfy-token"))
         self.assertEqual(self.alerts.read_text(), self.before)
 

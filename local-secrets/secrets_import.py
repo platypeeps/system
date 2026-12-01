@@ -317,6 +317,15 @@ def reader_can_sign_in(env) -> bool:
     return bool(env.get("OP_SERVICE_ACCOUNT_TOKEN")) or sys.stdin.isatty()
 
 
+def unattended_can_read(env) -> bool:
+    """The Keychain item st_secret signs a job with no terminal in with
+    (lib/config.sh). Without it a moved key reads only from a terminal
+    (sd:11641 round 10). `security` without -w prints no token."""
+    return subprocess.run(["security", "find-generic-password", "-s",
+                           "system-tools/op-service-account"], env=env,
+                          stdin=subprocess.DEVNULL, capture_output=True).returncode == 0
+
+
 def write(env, out, tools: list[str]) -> int:
     entries, collisions, unreadable, texts = plan(env, out, tools)
     report(entries, collisions, out)
@@ -336,6 +345,11 @@ def write(env, out, tools: list[str]) -> int:
               " OP_SERVICE_ACCOUNT_TOKEN that can create items; the Keychain"
               " item system-tools/op-service-account only reads; nothing written",
               file=out)
+        return 1
+    if moving and not unattended_can_read(env):
+        print("import: no Keychain item system-tools/op-service-account, so a"
+              " job with no terminal could not read a moved key; store it"
+              " (local-secrets/README.md) and rerun; nothing written", file=out)
         return 1
     vault = stc.shared("SECRETS_OP_VAULT", env) or "system-tools"
     registry = stc.root(env) / "secrets" / "secrets.list"

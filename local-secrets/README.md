@@ -82,7 +82,8 @@ its `.env` resolves references (`st_source_env`, `read_env`):
    blank, a comment, a plain `case` line or a one-line assignment
    (`PLAIN`), and when another line expands a moving `$VAR`. Run it from
    a terminal or with an exported `OP_SERVICE_ACCOUNT_TOKEN` that can
-   create items; the Keychain service account only reads.
+   create items; the Keychain service account only reads, but it must
+   be stored: a job with no terminal reads the moved keys through it.
 2. It lists the vault's items once; a failed list stops it. It stores
    each new value in 1Password (`SECRETS_OP_VAULT`, default
    `system-tools`), on `op`'s stdin, never as an argument, and reads it
