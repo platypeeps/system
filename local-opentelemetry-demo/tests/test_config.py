@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 FOLDER = Path(__file__).resolve().parent.parent
@@ -31,25 +32,30 @@ exit 0
 """
 
 
+def group_runs(pgid):
+    """True while the process table shows a member of the group that is not a zombie."""
+    table = subprocess.run(["ps", "-A", "-o", "pgid=,stat="], capture_output=True, text=True,
+                           check=True).stdout
+    return any(fields[0] == str(pgid) and not fields[1].startswith("Z")
+               for fields in (line.split() for line in table.splitlines()) if len(fields) == 2)
+
+
 def signal_group(pgid, sig):
     """Send `sig` to the group; False when no member of it can still run.
 
-    macOS answers killpg on a group of only zombies with EPERM, not ESRCH
-    (sd:11421), so EPERM is read against the process table: a group whose
-    members are all zombies has ended, and any other EPERM is raised.
+    A group of only zombies has ended, but killpg answers it with EPERM on
+    macOS and with success on Linux (sd:11421), so the process table
+    decides either way. An EPERM while a member still runs is raised.
     """
     try:
         os.killpg(pgid, sig)
-        return True
     except ProcessLookupError:
         return False
     except PermissionError:
-        table = subprocess.run(["ps", "-A", "-o", "pgid=,stat="], capture_output=True, text=True,
-                               check=True).stdout
-        if any(fields[0] == str(pgid) and not fields[1].startswith("Z")
-               for fields in (line.split() for line in table.splitlines()) if len(fields) == 2):
+        if group_runs(pgid):
             raise
         return False
+    return group_runs(pgid)
 
 
 class DemoConfig(unittest.TestCase):
@@ -125,6 +131,20 @@ class DemoConfig(unittest.TestCase):
             time.sleep(0.01)
         self.groups.append(zombie.pid)
         self.end_verb_groups()
+
+    def test_a_zombie_only_group_has_ended_where_killpg_succeeds(self):
+        """Lead review of sd:11421: Linux answers killpg on a group of only
+        zombies with success, not EPERM, so a probe that trusts it never
+        sees the group end. The process table decides on both systems."""
+        zombie = subprocess.Popen(["/bin/sh", "-c", "exit 0"], start_new_session=True)
+        self.addCleanup(zombie.wait)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not os.waitid(
+                os.P_PID, zombie.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+            time.sleep(0.01)
+        with mock.patch("os.killpg", return_value=None):
+            self.assertFalse(signal_group(zombie.pid, 0), "a zombie-only group read as alive")
+            self.assertFalse(signal_group(zombie.pid, signal.SIGKILL), "a zombie-only group read as alive")
 
     def test_help_exits_zero(self):
         done = self.run_verb("help", expect=0)
