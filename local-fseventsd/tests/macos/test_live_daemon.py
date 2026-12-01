@@ -12,8 +12,9 @@ writing straight to a terminal cuts each line to the window, 41 characters at
 40 columns and 80 at 79, while the daemon's comm path is 134, so a basename
 match on that field finds nothing there. Writing to a pipe or a file it cuts
 nothing. These tests hold the reader to a form that asks for no comm field at
-all, the form docs/work/2026-11-04-ramdisk-tmp/design.md:134 already used on
-this daemon, and they cover both the terminal and the pipe.
+all, the form
+docs/work/archive/2026-11/2026-11-04-ramdisk-tmp/design.md:134 already
+used on this daemon, and they cover both the terminal and the pipe.
 """
 
 import fcntl
