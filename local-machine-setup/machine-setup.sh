@@ -1867,6 +1867,16 @@ stage_bin() {
   else
     echo "  local-bin-links missing from the repo"
   fi
+  # Jev calls leave the machine, so it stays off unless the profile opts in.
+  # A removed link is not enough: notify.sh runs this checkout's jev.sh.
+  # So switch it off at Jev's own switch, which every caller reads; `jev
+  # enabled` exits 3 with no key or the switch off, so this runs once
+  # (sd:11294). An opted-in machine keeps its switch: it is the operator's.
+  jev_sh="$ROOT/local-jev/jev.sh"
+  if ! optional_on jev && [ -x "$jev_sh" ] && "$jev_sh" enabled >/dev/null 2>&1; then
+    echo "  DIFFERS jev answers on this machine, and $PROFILE.optional does not name it"
+    run "$jev_sh" off
+  fi
 }
 
 stage_dotfiles() {

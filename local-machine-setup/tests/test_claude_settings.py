@@ -334,6 +334,49 @@ class OptionalJevLink(SyntheticHome):
         self.assertEqual(self.log.read_text().splitlines(), ["status|claude-mem jev"])
 
 
+class JevOffUnlessOptedIn(SyntheticHome):
+    """sd:11294: notify.sh runs the checkout's jev.sh with no link on PATH,
+    so a profile that does not opt in switches Jev off at its own switch."""
+
+    def setUp(self):
+        super().setUp()
+        write_exec(self.repo / "local-bin-links/bin-links.sh", "#!/bin/sh\nexit 0\n")
+        self.switch = self.home / ".config/jev/enabled"
+        self.log = pathlib.Path(self.cwd) / "jev.log"
+        # jev.py's switch: `enabled` exits 3 once the file reads off.
+        write_exec(self.repo / "local-jev/jev.sh",
+                   f'#!/bin/sh\necho "$*" >> "{self.log}"\n'
+                   f'f="{self.switch}"\n'
+                   'case "$1" in\n'
+                   '  enabled) [ "$(cat "$f" 2>/dev/null)" != off ] || exit 3 ;;\n'
+                   '  off) mkdir -p "$(dirname "$f")"; echo off > "$f" ;;\n'
+                   'esac\nexit 0\n')
+
+    def calls(self):
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def test_a_profile_without_jev_switches_a_live_jev_off(self):
+        out = self.run_tooling(stage="bin")
+        self.assertIn("  DIFFERS jev answers on this machine, and personal.optional does not name it", out)
+        self.assertFalse(self.switch.exists())
+
+        self.run_tooling("--apply", stage="bin")
+        self.assertEqual(self.switch.read_text(), "off\n")
+        # Idempotent: the switch now reads off, so nothing more is written.
+        out = self.run_tooling("--apply", stage="bin")
+        self.assertNotIn("DIFFERS", out)
+        self.assertEqual(self.calls(), ["enabled", "enabled", "off", "enabled"])
+
+    def test_a_profile_that_opts_in_keeps_its_switch(self):
+        (self.config_root / "machine-setup/profiles/personal.optional").write_text("jev\n")
+
+        out = self.run_tooling("--apply", stage="bin")
+
+        self.assertNotIn("DIFFERS", out)
+        self.assertFalse(self.switch.exists())
+        self.assertEqual(self.calls(), [])
+
+
 OPENCODE = """{
   // providers: see https://example.test/opencode
   "$schema": "https://opencode.ai/config.json",
