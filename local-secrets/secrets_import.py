@@ -347,8 +347,9 @@ if [ -r "$__st_c" ] && __st_t=$(security find-generic-password -s %(item)s -w 2>
     case "$__st_t" in "__st_ok=1"*) eval "$__st_t" ;; esac
 fi
 """ % {"item": secrets_cache.ITEM, "cipher": " ".join(secrets_cache.CIPHER)}
+SHELL_UNSET = re.compile(r"^for __st_v in ([A-Za-z0-9_ ]*); do eval .*\n", re.M)
 SHELL_FOOT = """\
-eval "unset __st_t __st_c __st_names ${__st_names:-}"
+eval "unset __st_v __st_t __st_c __st_names ${__st_names:-}"
 [ -z "$__st_x" ] || set -x
 unset __st_x
 """
@@ -360,15 +361,27 @@ def shell_text(before: bytes, entries: list[Entry]) -> bytes:
     cache lacks leaves the variable as it was, never empty: an empty
     export would win over a tool's .env."""
     lines = before.decode("utf-8", "surrogateescape").split("\n")
+    # Only the value word changes, so every line keeps its shell shape (a
+    # continued line, a case branch the switch's check does not run). A
+    # moved variable left empty, the cache missing or short, is unset in
+    # the cleanup: an empty export would win over a tool's .env.
+    moved = []
     for e in entries:
-        ws = e.prefix[:len(e.prefix) - len(e.prefix.lstrip())]
-        v = secrets_cache.var(e.secret)
-        lines[e.number - 1] = f'{ws}[ -z "${{{v}+x}}" ] || {e.prefix.lstrip()}{e.var}="${v}"{e.tail}'
+        lines[e.number - 1] = f'{e.prefix}{e.var}="${secrets_cache.var(e.secret)}"{e.tail}'
+        moved.append(e.var)
     head = [lines.pop(0)] if lines and lines[0].startswith("#!") else []
     # A rerun over a switched file: one load block and one cleanup, the
     # cleanup last, so a line appended after it still reads the cache.
-    body = "\n".join(lines).replace(SHELL_HEAD, "", 1).replace(SHELL_FOOT, "", 1)
-    text = "\n".join(head + [SHELL_HEAD + body]) + ("" if body.endswith("\n") else "\n") + SHELL_FOOT
+    body = "\n".join(lines).replace(SHELL_HEAD, "", 1)
+    found = SHELL_UNSET.search(body)
+    if found:
+        moved = found.group(1).split() + moved
+        body = body[:found.start()] + body[found.end():]
+    body = body.replace(SHELL_FOOT, "", 1)
+    unset = "for __st_v in %s; do eval \"[ -n \\\"\\${$__st_v-}\\\" ] || unset $__st_v\"; done\n" % (
+        " ".join(dict.fromkeys(moved)))
+    text = ("\n".join(head + [SHELL_HEAD + body]) + ("" if body.endswith("\n") else "\n")
+            + unset + SHELL_FOOT)
     return text.encode("utf-8", "surrogateescape")
 
 

@@ -776,6 +776,31 @@ class ShellCache(Fixture):
         self.assertIn("0 plaintext value(s)", again.stdout)
         self.assertEqual(self.shell.read_text(), text)
 
+    def test_a_continued_line_in_another_branch_keeps_its_meaning(self):
+        # Lead review of sd:11683: the switch's env -i check runs only the
+        # active branch, so a rewrite must keep every line's shell shape;
+        # a guard put before a continued word broke the work) branch.
+        self.shell.write_text(ENV_SH.replace(
+            "        export SERVICE_KEY=work-key-value\n",
+            "        export MODE=work \\\n            SERVICE_KEY=work-key-value\n"))
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                out = self.source(shell, "WORK_LABEL=work", "MODE SERVICE_KEY")
+                self.assertEqual(out.stdout, "MODE=work\nSERVICE_KEY=work-key-value\n", out.stderr)
+                self.assertEqual(out.stderr, "")
+
+    def test_a_missing_cache_leaves_moved_variables_unset(self):
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.cache.unlink()
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                out = self.source(shell, "WORK_LABEL=work", "GH_TOKEN GITHUB_TOKEN SERVICE_KEY PATH_HINT")
+                self.assertEqual(out.stdout, "GH_TOKEN unset\nGITHUB_TOKEN unset\nSERVICE_KEY unset\n"
+                                 "PATH_HINT=/usr/local/bin\n", out.stderr)
+
     # Row 1: store. A store that cannot go on leaves env.sh as it was.
     def test_a_fill_that_fails_after_the_store_leaves_env_sh_byte_equal(self):
         done = self.write(FAKE_OP_INJECT_SHORT="1")
@@ -906,12 +931,22 @@ done
     # Row 5, switch: a rewrite that exports otherwise stops with the file
     # unchanged, naming variables only. A joined line is the case here.
     def test_a_rewrite_that_exports_otherwise_stops(self):
-        text = f"export LEAD=one \\\n  API_TOKEN={VALUE}\n" + ENV_SH
+        # The rewrite keeps each line's shape, so force a wrong one: the
+        # check, not the rewriter, is under test here.
+        import contextlib
+        import io
+        from unittest import mock
+        imp = self.module("secrets_import")
+        text = f"export API_TOKEN={VALUE}\n" + ENV_SH
         self.shell.write_text(text)
-        done = self.write()
-        self.assertEqual(done.returncode, 1, done.stdout)
-        self.assertIn("SWITCH", done.stdout)
-        self.assertIn("differ: API_TOKEN", done.stdout)
+        out = io.StringIO()
+        with mock.patch.object(imp, "shell_text", return_value=ENV_SH.encode()), \
+                contextlib.redirect_stdout(out):
+            rc = imp.main(["--write", "shell"], dict(self.env))
+        self.assertEqual(rc, 1, out.getvalue())
+        self.assertIn("SWITCH", out.getvalue())
+        self.assertIn("differ: API_TOKEN", out.getvalue())
+        self.assertNotIn(VALUE, out.getvalue())
         self.assertEqual(self.shell.read_text(), text)
         self.assertEqual(sorted(p.name for p in self.shell.parent.iterdir()), ["env.sh"])
 
@@ -971,7 +1006,8 @@ done
         text = self.shell.read_text()
         self.assertNotIn(VALUE, text)
         self.assertEqual(text.count("# Secrets come from"), 1)
-        self.assertEqual(text.count('eval "unset __st_t'), 1)
+        self.assertEqual(text.count('eval "unset __st_v __st_t'), 1)
+        self.assertEqual(text.count("for __st_v in "), 1)
         out = self.source("sh", show="GH_TOKEN NEW_TOKEN")
         self.assertEqual(out.stdout, f"GH_TOKEN={VALUE}\nNEW_TOKEN={VALUE}-new\n", out.stderr)
 

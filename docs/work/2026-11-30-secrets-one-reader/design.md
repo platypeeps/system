@@ -131,11 +131,12 @@ the Keychain item holds; the ruling's gain, no plaintext at rest, stays.
    file stays.
 3. **Load.** `env.sh` opens with a block that turns xtrace off, pipes
    the key to `openssl -d`, and evals the result only when `openssl`
-   succeeds and it starts with the mark. Each secret line reads
-   `[ -z "${__st_s_<name>+x}" ] || export VAR="$__st_s_<name>"`: a name
-   the cache lacks leaves VAR as it was, never empty (an empty export
-   wins over a tool's `.env`). It ends by unsetting every `__st_` name
-   and restoring xtrace. A missing file, a locked Keychain or a wrong key
+   succeeds and it starts with the mark. Only a secret line's value word
+   changes, to `"$__st_s_<name>"`, so each line keeps its shell shape (a
+   continued line, a case branch the switch's check does not run). It
+   ends by unsetting each moved variable left empty, a name the cache
+   lacks (an empty export wins over a tool's `.env`), then every `__st_`
+   name, and restoring xtrace. A missing file, a locked Keychain or a wrong key
    prints nothing. Case branches keep their labels and pick their own
    names.
 4. **Refresh.** A daily `local-cron-jobs` example runs `cache`; the
