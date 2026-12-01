@@ -180,11 +180,13 @@ st_source_env() {
 # _st_resolve_refs <file>: each name <file> assigns whose value is now
 # `@secret:<name>` gets the secret's value (sd:11312). One that does not
 # resolve is unset and named with both remedies; returns 1 if any failed.
-# Xtrace stays off, so no value reaches a trace.
+# ST_SECRET_FAILED lists the names that failed, so a caller can tell which
+# path a failure blocks. Xtrace stays off, so no value reaches a trace.
 _st_resolve_refs() {
     case $- in *x*) _st_rx=1 ;; *) _st_rx= ;; esac
     set +x
     _st_rc=0
+    ST_SECRET_FAILED=
     for _st_name in $(grep -o -E '[A-Za-z_][A-Za-z0-9_]*:?=' "$1" | sed 's/:*=$//' | sort -u); do
         _st_val=$(printenv "$_st_name") || continue
         case "$_st_val" in @secret:*) ;; *) continue ;; esac
@@ -192,6 +194,7 @@ _st_resolve_refs() {
             eval "$_st_name=\$_st_val; export $_st_name"
         else
             unset "$_st_name"
+            ST_SECRET_FAILED="${ST_SECRET_FAILED:+$ST_SECRET_FAILED }$_st_name"
             _st_rc=1
         fi
     done

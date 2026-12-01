@@ -342,6 +342,19 @@ class DefaultBehaviourTest(NotifyTestCase):
         self.assertNotEqual(r.returncode, 0, r.stderr)
         self.assertIn("imessage not sent: IMESSAGE_TO", r.stderr)
 
+    def test_a_server_ref_second_on_its_line_still_keeps_ntfy_off_ntfy_sh(self):
+        """The loader names what failed; a line-start scan missed a second
+        assignment on one line (sd:11312 review round 7)."""
+        for name in ("op", "security"):
+            self.fx._write(self.fx.bin_dir / name, "#!/bin/sh\nexit 1\n")
+        (self.fx.config / "notify" / ".env").write_text(
+            "JEV_NOTIFY=0; NTFY_SERVER=@secret:private-ntfy-server\n")
+        r = subprocess.run(["sh", str(self.fx.script), "-c", "ntfy", "msg"],
+                           env=self.fx.environ({"JEV_NOTIFY": "0"}), stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=60)
+        self.assertFalse(self.ntfy_sent(), r.stderr)
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+
     def test_a_strict_run_fails_when_an_ntfy_secret_did_not_resolve(self):
         """Without -b a channel that tried and failed fails the run; an
         unresolved secret is that, not an unconfigured channel (sd:11312)."""
