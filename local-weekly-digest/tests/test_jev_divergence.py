@@ -16,7 +16,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPT = HERE.parent / "weekly-digest.sh"
@@ -59,8 +61,10 @@ class DivergenceCase(unittest.TestCase):
         }
 
     def check(self):
+        # The test's TZ, read at run time, as in test_report (sd:11428).
+        clock = {key: value for key, value in os.environ.items() if key == "TZ"}
         run = subprocess.run(["sh", str(SCRIPT), "check"], capture_output=True, text=True,
-                             env=self.env, timeout=120, check=False)
+                             env={**self.env, **clock}, timeout=120, check=False)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertFalse(self.asked.exists(),
                          self.asked.read_text() if self.asked.exists() else "")
@@ -177,6 +181,21 @@ class WithoutTheLedger(DivergenceCase):
         cutoff = (datetime.date.today() - datetime.timedelta(days=7)).isoformat()
         self.assertEqual(argv.read_text(), f"judgments compare --since {cutoff} --json\n")
         self.assertRegex(run.stderr, r"\[step [\d:]+\] \S+/bin/sd-db judgments compare .*\(bound 120s\)")
+
+    def test_the_window_starts_on_the_test_clocks_day_in_any_zone(self):
+        """sd:11428: as in test_report, the script's week must start on
+        the day the test computes; zones 26 h apart never share a date."""
+        pack = self.tmp / "pack"
+        argv = self.tmp / "sd-db-argv"
+        _stub(pack / "bin" / "sd-db", f'printf "%s\\n" "$*" > "{argv}"\necho \'{{"stages": []}}\'\n')
+        self.env["SD_PACK_ROOT"] = str(pack)
+        self.addCleanup(time.tzset)
+        for zone in ("Etc/GMT-14", "Etc/GMT+12"):
+            with self.subTest(zone=zone), mock.patch.dict(os.environ, {"TZ": zone}):
+                time.tzset()
+                self.check()
+                cutoff = (datetime.date.today() - datetime.timedelta(days=7)).isoformat()
+                self.assertEqual(argv.read_text(), f"judgments compare --since {cutoff} --json\n")
 
     def test_no_pack_leaves_the_block_out(self):
         """Like the drift line: a machine without the tool has nothing to read."""

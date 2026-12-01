@@ -7224,10 +7224,11 @@ cmd_doctor_sd() {
   echo "  no hard failures"
 }
 
-# `doctor gate`: the weekly gate run (sd:5986; design
+# `doctor gate`: the nightly full gate run (sd:5986; design
 # docs/work/2026-10-25-hub-failover-full-role, "Weekly gate run"). `make
 # check` for the system checkout, then for the pack, each in the machine's gate
-# queue. The record holds the newest decisive run only: a pass (both exit 0)
+# queue. CHECK_FULL=1: this is the full run the scoped lane gate leaves to the
+# nightly job (sd:11314). The record holds the newest decisive run only: a pass (both exit 0)
 # or a real failure (an exit from 1 to 124 but 75). A slot timeout (75), a
 # check that did not start (125, 127) or a signal (over 128) is no verdict
 # and leaves the record as it was, so a later try never hides an earlier
@@ -7256,7 +7257,7 @@ cmd_doctor_gate() {
     dg_snap="$tmp/$dg_name.snap"
     # shellcheck disable=SC2016 # the inner script expands its own arguments
     "$SD_PACK_ROOT/bin/sd" gate run --max-wait "$DOCTOR_GATE_WAIT" --label "doctor gate: $dg_name make check" -- \
-      sh -c 'h=$(git -C "$1" rev-parse HEAD) && echo "$h" > "$2" && git -C "$1" worktree add -q --detach "$3" "$h" && exec make -C "$3" check' \
+      sh -c 'h=$(git -C "$1" rev-parse HEAD) && echo "$h" > "$2" && git -C "$1" worktree add -q --detach "$3" "$h" && exec make -C "$3" check CHECK_FULL=1' \
       sh "$dg_dir" "$tmp/$dg_name" "$dg_snap" || dg_rc=$?
     [ ! -d "$dg_snap" ] || git -C "$dg_dir" worktree remove --force "$dg_snap" || :
     dg_head=$(cat "$tmp/$dg_name" 2>/dev/null) || dg_head=""
@@ -10547,7 +10548,7 @@ for a in "$@"; do
                    another database, or an env.sh that fails when sourced,
                    is a FAIL
   doctor sd        those sd checks alone, exit 1 on any FAIL
-  doctor gate      the weekly gate run: make check in a snapshot of this
+  doctor gate      the nightly gate run: make check in a snapshot of this
                    checkout's head, then of the pack's, each inside
                    `sd gate run --max-wait 3600`; a pass or a real failure
                    is written to ~/.local/state/machine-setup/doctor-gate-last,
@@ -10763,7 +10764,7 @@ case "$VERB" in
       "") cmd_doctor ;;
       sd) cmd_doctor_sd ;;
       gate) cmd_doctor_gate ;;
-      *)  die "doctor takes no argument, 'sd' for the database and dashboard checks alone, or 'gate' for the weekly gate run" ;;
+      *)  die "doctor takes no argument, 'sd' for the database and dashboard checks alone, or 'gate' for the nightly gate run" ;;
     esac
     ;;
   # Python, not sh, for the same reason local-repo-sync tests

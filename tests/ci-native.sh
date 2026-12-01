@@ -287,11 +287,17 @@ wanted() {
   return 1
 }
 
+# SUITE_FOLDERS, from tests/check.sh, names the folders whose suites the
+# change needs (sd:11314); suite_in_scope reads it.
+# shellcheck source=tests/gate-scope.sh
+. tests/gate-scope.sh
+
 run_suite() {
   mine || return 0
   wanted "$1" || return 0
   suite="$1"
   shift
+  suite_in_scope "$@" || return 0
   "$@" 2>&1 | tee "$CI_WORK_ROOT/$suite.log"
   if grep -Eq 'skipped=[1-9][0-9]*' "$CI_WORK_ROOT/$suite.log"; then
     echo "$suite: skipped tests are not permitted in native CI" >&2
@@ -425,7 +431,7 @@ case "$SUITE_LEG" in
     # unittest, so run_suite's summary check cannot read it. It
     # stubs curl and makes no network call; the gate is a nonzero
     # pass count and zero failures on its last line.
-    if mine && wanted mezmo-pipeline; then
+    if mine && wanted mezmo-pipeline && suite_in_scope mezmo-pipeline/; then
       sh mezmo-pipeline/pipeline.sh test 2>&1 | tee "$CI_WORK_ROOT/mezmo-pipeline.log"
       grep -Eq '^[1-9][0-9]* passed, 0 failed$' "$CI_WORK_ROOT/mezmo-pipeline.log"
     fi
