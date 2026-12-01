@@ -6,5 +6,45 @@
       "description": "The organizationUuid of the Claude account every machine uses (local-cswap, sd:7323). The hub's `cswap.sh sync` writes it after its `cswap auto` tick; every other machine's switches to its own account with that id. Unset until the hub's first sync.",
       "pattern": "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
     }
+  },
+  "kinds": {
+    "routine": {
+      "fields": [
+        "status",
+        "description",
+        "model",
+        "notes"
+      ],
+      "initial-status": "active",
+      "transitions": {
+        "active": [
+          "paused"
+        ],
+        "paused": [
+          "active"
+        ]
+      },
+      "sections": {
+        "order": [
+          "Instructions"
+        ],
+        "template": "local-cron-jobs/routine.md"
+      }
+    }
+  },
+  "store": {
+    "driver": "db",
+    "root": "$OBSIDIAN_VAULT",
+    "bases": {
+      "routine": "System/Databases/Routines"
+    }
+  },
+  "workflow": {
+    "routine": {
+      "status": {
+        "active": "done",
+        "paused": "done"
+      }
+    }
   }
 }

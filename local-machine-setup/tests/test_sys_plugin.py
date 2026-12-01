@@ -11,9 +11,13 @@ appends to it on `plugin add`; `bin/sd-db` fails, so the stage's other steps
 skip.
 """
 
+import json
 import os
 import pathlib
 import subprocess
+import sys
+import tempfile
+import unittest
 
 from tests import fixture_config
 from tests import test_claude_settings as base
@@ -175,3 +179,31 @@ class SysPlugin(base.SyntheticHome):
         self.assertIn("MISSING sys sd plugin", before)
         self.assertIn("ok      sys sd plugin", after)
         self.assertEqual(drift_before - drift_after, 1, before + after)
+
+
+PACK = pathlib.Path(os.environ.get("SD_PACK_ROOT") or pathlib.Path.home() / "repos/platypeeps/sd-workflow")
+
+
+class RoutineKind(unittest.TestCase):
+    """pack sd:11253 keeps routines as `sys.routine` rows (sd:11477).
+
+    Registers this checkout's manifest with the pack at SD_PACK_ROOT (the
+    gate's pin) in a scratch config, so every validator the pack runs at
+    `plugin add` reads the real file, template included.
+    """
+
+    def test_the_pack_registers_the_routine_kind(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = {"HOME": home, "XDG_CONFIG_HOME": home, "PATH": "/usr/bin:/bin",
+                   "LANG": "en_US.UTF-8", "OBSIDIAN_VAULT": home}
+            sd = [sys.executable, "-I", str(PACK / "bin/sd")]
+            for verb in (["add", str(MANIFEST.parent)], ["list", "--json"]):
+                result = subprocess.run([*sd, "plugin", *verb], env=env, capture_output=True,
+                                        text=True, stdin=subprocess.DEVNULL, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        sys_row = next(row for row in json.loads(result.stdout) if row["prefix"] == "sys")
+        self.assertEqual(sys_row.get("kinds"), ["routine"], result.stdout)
+        self.assertEqual(sys_row["rules"]["routine"]["sections"]["order"], ["Instructions"])
+        self.assertEqual(sys_row["store"]["bases"], {"routine": "System/Databases/Routines"})
+        self.assertEqual(sys_row["workflow"]["routine"]["status"],
+                         {"active": "done", "paused": "done"})
