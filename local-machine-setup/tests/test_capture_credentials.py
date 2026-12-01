@@ -8,7 +8,6 @@ allowlist, and the scan refuses a URL that carries a password, in a
 dotfile and in an agent plist alike. Every value is synthetic.
 """
 
-import os
 import pathlib
 import shutil
 import stat
