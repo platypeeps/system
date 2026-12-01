@@ -107,7 +107,7 @@ python3 tests/test_product_name.py
 # it runs here before the venv, and the guard below demands this line.
 python3 tests/test_ports.py
 
-# The repo CLAUDE.md stays at or under 150 lines and the shared agent
+# The repo AGENTS.md stays at or under 150 lines and the shared agent
 # block at or under 200 (sd:3005). Stdlib only, so it runs here before
 # the venv, and the guard below demands this line.
 python3 tests/test_instruction_caps.py
