@@ -84,10 +84,40 @@ def files(env: dict[str, str]) -> list[tuple[Path, str, bool]]:
     return sorted(found, key=lambda f: not f[2])
 
 
+def quote_after(line: str, quote: str | None) -> str | None:
+    """The shell quote still open after `line`, given the one open before it.
+
+    A line that starts inside a quote is part of a multiline value, not an
+    assignment: rewriting it would corrupt that value (sd:11641 round 4).
+    """
+    i = 0
+    while i < len(line):
+        c = line[i]
+        if quote == "'":
+            quote = None if c == "'" else quote
+        elif quote == '"':
+            if c == "\\":
+                i += 1
+            elif c == '"':
+                quote = None
+        elif c == "\\":
+            i += 1
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (i == 0 or line[i - 1].isspace()):
+            break
+        i += 1
+    return quote
+
+
 def parse(path: Path, tool: str, in_scope: bool, text: str, out) -> list[Entry]:
     entries = []
     depth, label = 0, None
+    quote = None
     for number, line in enumerate(text.split("\n"), 1):
+        inside, quote = quote, quote_after(line, quote)
+        if inside:
+            continue
         if CASE.match(line):
             depth += 1
             continue
