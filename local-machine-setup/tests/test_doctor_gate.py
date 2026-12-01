@@ -148,7 +148,8 @@ class DoctorGate(GateCase):
         snaps = [line.split()[-2] for line in added]
         self.assertEqual([f"git -C {ROOT} worktree add -q --detach {snaps[0]} {SYSTEM_HEAD}",
                           f"git -C {self.fixture.pack} worktree add -q --detach {snaps[1]} {PACK_HEAD}"], added)
-        self.assertEqual([f"make -C {snap} check" for snap in snaps], self.makes())
+        # CHECK_FULL=1: the nightly run is the full run, never scoped (sd:11314).
+        self.assertEqual([f"make -C {snap} check CHECK_FULL=1" for snap in snaps], self.makes())
         for folder, snap in zip((ROOT, self.fixture.pack), snaps):
             self.assertIn(f"git -C {folder} worktree remove --force {snap}", worktrees)
         self.assertFalse(self.gate_record.with_name("doctor-gate-last.new").exists())

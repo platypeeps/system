@@ -33,7 +33,7 @@ change I made on this machine back into its profile*.
                                        # another route, or a service config naming
                                        # another database, is a FAIL
 ./machine-setup.sh doctor sd           # those sd checks alone
-./machine-setup.sh doctor gate         # weekly gate run: make check here, then
+./machine-setup.sh doctor gate         # nightly gate run: make check here, then
                                        # in the pack, in the gate queue; writes
                                        # the verdict hub-ready reads
 ./machine-setup.sh test                # unittest suite in tests/ (CI runs it)
@@ -460,7 +460,9 @@ Get the standby ready, once:
    Put the `<prefix>.google-workspace-mcp` plist in the config folder's `launchagents/`, and clone the server it runs.
    Copy no login or secret from the hub: the logins wait for a promotion, and `hub-ready` does not test them.
 3. Set `OFFSITE_VERIFY_ROOT` in `<config>/mirror-sync/.env`: promote restores from its `sd-backups-hourly` and `sd-backups` folders.
-4. Copy `local-cron-jobs/examples/doctor-gate-weekly.job` into the job folder of each machine that runs `lane-run`.
+4. Copy `local-cron-jobs/examples/doctor-gate-weekly.job` into the job folder of each machine that runs `lane-run`; it runs nightly.
+   A copy made before sd:11314 runs weekly: copy it again.
+   Until its record holds a pass under 26 hours old, that machine's `make check` runs every suite, not the change's scope.
    It runs `machine-setup.sh doctor gate`, which keeps the newest pass or failure in `~/.local/state/machine-setup/doctor-gate-last`.
    A slot timeout or a killed run writes nothing there.
 5. Run `machine-setup.sh promote` (a dry run) or `status`, and read the `hub-ready` block.

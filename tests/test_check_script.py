@@ -30,6 +30,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -47,6 +48,7 @@ sleep 0.5
 rm "$running/$$"
 echo "$1 ${2:-} ${SUITE_SHARD:-} ${SUITE_ONLY:-}" >> "$CI_SYSTEM_ROOT/ran"
 echo "$1 ${2:-} $CI_VENV" >> "$CI_SYSTEM_ROOT/venvs"
+echo "$1 ${2:-} TZ=${TZ:-} SUITE_FOLDERS=${SUITE_FOLDERS-unset}" >> "$CI_SYSTEM_ROOT/scopes"
 # A failing suite may first wait, at most 20 seconds, for the slow ones to start.
 if [ -f "$CI_SYSTEM_ROOT/fail-${2:-}" ] && [ -f "$CI_SYSTEM_ROOT/fail-waits-for" ]; then
   n=0
@@ -114,8 +116,30 @@ exec /bin/sh "$(dirname "$0")/ci-native.sh" macos "$1"
 JOBS = 11 + (2 if platform.system() == "Darwin" else 0)
 
 
+def own_repo_env():
+    """The caller's env without GIT_*: a fixture repo is the one at cwd, never the caller's checkout."""
+    return {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+
+def setUpModule():
+    # check.sh, ci-native.sh and their git calls run in fixture roots too.
+    saved = {key: os.environ.pop(key) for key in list(os.environ) if key.startswith("GIT_")}
+    unittest.addModuleCleanup(os.environ.update, saved)
+
+
 def git(*args, cwd):
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
+    return subprocess.run(["git", *args], cwd=cwd, env=own_repo_env(), capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+class GitHelperIgnoresCallerRepo(unittest.TestCase):
+    def test_a_caller_git_dir_never_redirects_the_fixture(self):
+        with tempfile.TemporaryDirectory() as decoy, tempfile.TemporaryDirectory() as own:
+            subprocess.run(["git", "init", "-q", decoy], check=True)
+            subprocess.run(["git", "init", "-q", own], check=True)
+            with unittest.mock.patch.dict(os.environ, {"GIT_DIR": f"{decoy}/.git", "GIT_WORK_TREE": decoy}):
+                found = git("rev-parse", "--absolute-git-dir", cwd=own)
+            self.assertEqual(Path(found).resolve(), (Path(own) / ".git").resolve())
 
 
 class CheckFixture(unittest.TestCase):
@@ -126,6 +150,7 @@ class CheckFixture(unittest.TestCase):
         self.root = self.base / "root"
         (self.root / "tests").mkdir(parents=True)
         shutil.copy(ROOT / "tests/check.sh", self.root / "tests/check.sh")
+        shutil.copy(ROOT / "tests/gate-scope.sh", self.root / "tests/gate-scope.sh")
         (self.root / "tests/ci-native.sh").write_text(SUITE)
         (self.root / "tests/run-macos-only.sh").write_text(MACOS)
         # The pack: one commit in a clone of its own, pinned.
@@ -148,7 +173,8 @@ class CheckFixture(unittest.TestCase):
         environment = {key: value for key, value in os.environ.items() if key != "CHECK_LANES"}
         environment.update({"PATH": f"{self.bin}:{os.environ['PATH']}", "SD_PACK_ROOT": str(self.clone),
                             "CI_PACK_URL": str(self.base / "no-such-remote"),
-                            "XDG_CACHE_HOME": str(self.base / "cache"), **self.lanes, **extra})
+                            "XDG_CACHE_HOME": str(self.base / "cache"),
+                            "XDG_STATE_HOME": str(self.base / "state"), **self.lanes, **extra})
         done = subprocess.run(["sh", str(self.root / "tests/check.sh"), *(args or ("run",))], capture_output=True,
                               text=True, env=environment, stdin=subprocess.DEVNULL, timeout=120)
         self.assertEqual(done.returncode, expect, done.stdout + done.stderr)
@@ -547,6 +573,7 @@ class LegWithSuiteOnly(unittest.TestCase):
         for folder in (self.root / "tests", self.work / "venv/bin", pack / "bin", bin_dir):
             folder.mkdir(parents=True)
         shutil.copy(ROOT / "tests/ci-native.sh", self.root / "tests/ci-native.sh")
+        shutil.copy(ROOT / "tests/gate-scope.sh", self.root / "tests/gate-scope.sh")
         for name in ("sd-ship", "sd-docs-lint"):
             (pack / "bin" / name).write_text("")
         (self.work / "venv/bin/python").symlink_to(sys.executable)
@@ -620,6 +647,38 @@ class LegWithSuiteOnly(unittest.TestCase):
         self.assertTrue(all(any(fnmatch.fnmatch(module, pattern) for module in modules) for pattern in patterns),
                         "a pattern that matches no module runs no test")
 
+    def test_a_scoped_leg_runs_only_the_suites_of_its_folders(self):
+        """sd:11314: SUITE_FOLDERS names the folders whose suites run; a
+        suite of another folder is skipped, and unset or `*` runs all."""
+        self.entrypoint("local-repo-sync/repo-sync.sh")
+        for folders, ran in (("", []), ("local-jev", []), ("local-jev local-repo-sync", ["repo-sync-1", "repo-sync-2"]),
+                             ("*", ["repo-sync-1", "repo-sync-2"]), (None, ["repo-sync-1", "repo-sync-2"])):
+            with self.subTest(folders=folders):
+                scope = {} if folders is None else {"SUITE_FOLDERS": folders}
+                done = subprocess.run(["bash", str(self.root / "tests/ci-native.sh"), "leg", "repo-sync"],
+                                      cwd=self.root, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                      timeout=60, env={**self.environment, **scope})
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(ran, sorted(log.stem for log in self.work.glob("repo-sync*.log")))
+                for path in [self.work / "entrypoints", *self.work.glob("repo-sync*.log")]:
+                    path.unlink(missing_ok=True)
+
+    def test_the_lib_suites_run_when_lib_is_in_scope(self):
+        """sd:11314 class pass: lib's suites read every tool folder, so
+        the scope names lib for any tool change and its lines then run."""
+        for name in ("test_config.py", "test_bounded.py"):
+            (self.root / "lib/tests").mkdir(parents=True, exist_ok=True)
+            (self.root / "lib/tests" / name).write_text("print('Ran 1 test in 0.001s')\n")
+        for folders, ran in (("local-none", []), ("local-none lib", ["lib", "lib-bounded"])):
+            with self.subTest(folders=folders):
+                done = subprocess.run(["bash", str(self.root / "tests/ci-native.sh"), "leg", "tools"],
+                                      cwd=self.root, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                      timeout=60, env={**self.environment, "SUITE_FOLDERS": folders})
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(ran, sorted(log.stem for log in self.work.glob("lib*.log")))
+                for path in self.work.glob("lib*.log"):
+                    path.unlink()
+
     def test_a_leg_without_the_named_suite_runs_nothing(self):
         for leg in ("shared", "tools"):
             with self.subTest(leg=leg):
@@ -646,6 +705,7 @@ class VenvOnly(unittest.TestCase):
         for folder in (self.root / "tests", self.work / "venv/bin", pack / "bin", pack / "lib/sd_db", bin_dir):
             folder.mkdir(parents=True)
         shutil.copy(ROOT / "tests/ci-native.sh", self.root / "tests/ci-native.sh")
+        shutil.copy(ROOT / "tests/gate-scope.sh", self.root / "tests/gate-scope.sh")
         for name in ("sd-ship", "sd-docs-lint"):
             (pack / "bin" / name).write_text(RECORDER)
             (pack / "bin" / name).chmod(0o755)
@@ -785,6 +845,218 @@ class ThePostMergeTarget(unittest.TestCase):
         run = subprocess.run(["make", "-n", "post-merge"], cwd=ROOT, capture_output=True, text=True, check=False)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertRegex(run.stdout.splitlines()[2], r'dashboard\.sh" health --wait 30$')
+
+
+def commit(root, message):
+    git("add", "-A", cwd=root)
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", message, cwd=root)
+
+
+class GateScope(CheckFixture):
+    """sd:11314: `check.sh run` runs the suites the change since origin/main
+    needs. tests/gate-scope.sh maps the changed paths to tool folders."""
+
+    def setUp(self):
+        super().setUp()
+        for folder, text in (("local-a", "a\n"), ("local-b", "calls local-a/a.sh\n"), ("local-c", "c\n"),
+                             ("lib", "lib\n"), ("docs", "doc\n")):
+            (self.root / folder).mkdir()
+            (self.root / folder / "file").write_text(text)
+        (self.root / ".gitignore").write_text(".ci/\nran\ncounts\nvenvs\nscopes\nrunning/\npreflight-ran\nvenv-ran\npids\nholds-*\n")
+        git("init", "-q", "-b", "main", cwd=self.root)
+        commit(self.root, "base")
+        git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.root)
+        self.nightly()
+
+    def nightly(self, verdict="pass", hours=1.0):
+        """The doctor gate record of the last full run, `hours` ago."""
+        record = self.base / "state/machine-setup/doctor-gate-last"
+        record.parent.mkdir(parents=True, exist_ok=True)
+        ended = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - hours * 3600))
+        record.write_text(f"verdict={verdict}\nended={ended}\nsystem=abc\nsystem_exit=0\n")
+        return record
+
+    def scope(self, **extra):
+        done = subprocess.run(["sh", "-c", '. tests/gate-scope.sh; gate_scope "$PWD"'], cwd=self.root,
+                              capture_output=True, text=True, check=True, env={**os.environ, **extra})
+        return done.stdout.strip()
+
+    def change(self, path, text="changed\n"):
+        (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / path).write_text(text)
+
+    def test_a_tool_folder_runs_its_suites_its_callers_and_lib(self):
+        self.change("local-a/file")
+        commit(self.root, "a")
+        self.assertEqual({"local-a", "local-b", "lib"}, set(self.scope().split()))
+
+    def test_an_uncommitted_or_untracked_change_counts(self):
+        self.change("local-c/new")
+        self.assertEqual({"local-c", "lib"}, set(self.scope().split()))
+
+    def test_a_path_a_pattern_scan_reads_runs_that_scan(self):
+        """sd:11314 class pass: suites that read every tool folder by a
+        pattern, not by name, run when a path they match changes."""
+        for path, text, scanner in (("local-c/.env.example", "X=change-me\n", "local-config-check"),
+                                    ("local-c/notify.conf.example", "x\n", "local-config-check"),
+                                    ("local-c/c.plist.template", "x\n", "local-machine-setup"),
+                                    ("local-c/file", "if jev enabled JEV_C_STAGE; then\n", "local-machine-setup")):
+            with self.subTest(path=path):
+                git("reset", "-q", "--hard", "origin/main", cwd=self.root)
+                git("clean", "-qfd", cwd=self.root)
+                self.change(path, text)
+                commit(self.root, path)
+                self.assertIn(scanner, self.scope().split())
+                git("reset", "-q", "--hard", "origin/main", cwd=self.root)
+        self.change("local-c/file", "plain\n")
+        self.assertEqual({"local-c", "lib"}, set(self.scope().split()))
+
+    def test_a_launcher_beside_a_plist_template_runs_machine_setup(self):
+        """Lead review of sd:11314: test_launchagent_launchers reads the
+        script a template launches from its own folder (@DIR@), so a
+        change to that script alone runs local-machine-setup; a folder
+        with no template does not."""
+        self.change("local-c/c.plist.template", "<plist>@DIR@/c.sh</plist>\n")
+        self.change("local-c/c.sh", "run\n")
+        commit(self.root, "template")
+        git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.root)
+        self.change("local-c/c.sh", "exec uv cache prune\n")
+        commit(self.root, "launcher")
+        self.assertIn("local-machine-setup", self.scope().split())
+        git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.root)
+        self.change("local-a/file", "y\n")
+        self.assertNotIn("local-machine-setup", self.scope().split())
+
+    def test_a_changed_folder_already_in_scope_still_gets_its_own_callers(self):
+        """sd:11314 class pass: a folder in scope for another reason (a
+        caller of an earlier folder, a pattern scanner, the JEV_ rule)
+        that also changed keeps its own caller search and JEV_ check."""
+        for folder in ("local-config-check", "local-machine-setup"):
+            (self.root / folder).mkdir()
+            (self.root / folder / "file").write_text("x\n")
+        (self.root / "local-d").mkdir()
+        (self.root / "local-d/file").write_text("calls local-b, local-config-check and local-machine-setup\n")
+        commit(self.root, "callers")
+        git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.root)
+        cases = (
+            # local-b enters as local-a's caller, then changed itself.
+            (("local-a/file", "x\n"), ("local-b/file", "calls local-a/a.sh, changed\n")),
+            # local-config-check enters as the *.example scanner.
+            (("local-a/.env.example", "X=change-me\n"), ("local-config-check/file", "changed\n")),
+            # local-machine-setup enters as the *.plist.template scanner.
+            (("local-a/a.plist.template", "x\n"), ("local-machine-setup/file", "changed\n")),
+            # local-machine-setup enters through the JEV_ rule.
+            (("local-a/file", "JEV_A_STAGE\n"), ("local-machine-setup/file", "changed\n")),
+        )
+        for changes in cases:
+            with self.subTest(changes=changes):
+                git("reset", "-q", "--hard", "origin/main", cwd=self.root)
+                for path, text in changes:
+                    self.change(path, text)
+                # Committed: a new file then sorts with the tracked paths.
+                commit(self.root, "change")
+                self.assertIn("local-d", self.scope().split())
+        # local-b enters as local-a's caller; its own diff drops a JEV_ word.
+        git("reset", "-q", "--hard", "origin/main", cwd=self.root)
+        self.change("local-b/file", "calls local-a/a.sh JEV_B_STAGE\n")
+        commit(self.root, "reader")
+        git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.root)
+        self.change("local-a/file", "x\n")
+        self.change("local-b/file", "calls local-a/a.sh\n")
+        self.assertIn("local-machine-setup", self.scope().split())
+
+    def test_a_removed_jev_switch_reader_runs_machine_setup(self):
+        self.change("local-c/file", "JEV_C_STAGE\n")
+        commit(self.root, "reader")
+        git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.root)
+        self.change("local-c/file", "gone\n")
+        self.assertIn("local-machine-setup", self.scope().split())
+
+    def test_docs_alone_run_no_tool_suite(self):
+        self.change("docs/file")
+        self.change("README.md")
+        self.assertEqual("", self.scope())
+
+    def test_lib_tests_a_root_file_or_an_odd_path_run_everything(self):
+        # local-c: a folder deleted whole that no file names.
+        for path in ("lib/file", "tests/new", "Makefile", "local-a/caf\u00e9", "local-c"):
+            with self.subTest(path=path):
+                git("reset", "-q", "--hard", "origin/main", cwd=self.root)
+                git("clean", "-qfd", cwd=self.root)
+                if path == "local-c":
+                    shutil.rmtree(self.root / path)
+                else:
+                    self.change(path)
+                self.assertEqual("*", self.scope())
+
+    def test_no_base_runs_everything(self):
+        self.change("local-a/file")
+        self.assertEqual("*", self.scope(CHECK_BASE="no-such-ref"))
+
+    def test_suite_in_scope(self):
+        def in_scope(folders, *words):
+            return subprocess.run(["sh", "-c", '. tests/gate-scope.sh; suite_in_scope "$@"', "sh", *words],
+                                  cwd=self.root, env={**os.environ, "SUITE_FOLDERS": folders}).returncode == 0
+        self.assertTrue(in_scope("local-a", "sh", "local-a/a.sh", "test", "-v"))
+        self.assertFalse(in_scope("local-ab", "sh", "local-a/a.sh", "test"))
+        self.assertFalse(in_scope("", "$PYTHON", "lib/tests/test_config.py"))
+        self.assertTrue(in_scope("", "$PYTHON", "tests/test_design_docs.py", "-v"))
+        self.assertTrue(in_scope("*", "sh", "local-a/a.sh"))
+
+    def test_run_passes_the_scope_and_utc_to_every_job(self):
+        self.change("local-a/file")
+        commit(self.root, "a")
+        done = self.check()
+        self.assertIn("check.sh: scope: lib local-a local-b\n", done.stdout)
+        scopes = set((self.root / "scopes").read_text().splitlines())
+        self.assertIn("leg tools TZ=UTC SUITE_FOLDERS=lib local-a local-b", scopes)
+        (self.root / "scopes").unlink()
+        done = self.check(CHECK_FULL="1")
+        self.assertIn("check.sh: scope: every suite\n", done.stdout)
+        self.assertIn("leg tools TZ=UTC SUITE_FOLDERS=*", (self.root / "scopes").read_text())
+
+    def test_no_recent_passing_nightly_run_runs_every_suite(self):
+        """sd:11314: the scope leans on the nightly full run. A machine whose
+        job copy is still weekly, failed or never ran gates in full."""
+        self.change("local-a/file")
+        commit(self.root, "a")
+        record = self.base / "state/machine-setup/doctor-gate-last"
+        for case in ("stale", "fail", "future", "garbled", "missing"):
+            with self.subTest(case=case):
+                if case == "stale":
+                    self.nightly(hours=27)
+                elif case == "fail":
+                    self.nightly(verdict="fail")
+                elif case == "future":
+                    self.nightly(hours=-1)
+                elif case == "garbled":
+                    record.write_text("verdict=pass\nended=yesterday\n")
+                else:
+                    record.unlink()
+                done = self.check()
+                self.assertIn("check.sh: scope: every suite", done.stdout)
+                self.assertIn("no passing full run", done.stdout)
+        self.nightly(hours=25)
+        self.assertIn("check.sh: scope: lib local-a local-b\n", self.check().stdout)
+
+    def test_a_suite_run_is_never_scoped(self):
+        self.change("local-a/file")
+        commit(self.root, "a")
+        (self.root / "holds-shared-findings").write_text("")
+        self.check("suite", "findings")
+        self.assertIn("SUITE_FOLDERS=*", (self.root / "scopes").read_text())
+
+    def test_a_macos_suite_of_a_folder_out_of_scope_is_left_out(self):
+        (self.root / "tests/run-macos-only.sh").write_text(MACOS.replace("echo 'two sh two.sh'",
+                                                                         "echo 'two sh local-c/two.sh'"))
+        commit(self.root, "list")
+        git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.root)
+        self.change("local-a/file")
+        commit(self.root, "a")
+        done = self.check()
+        # Off a Mac no macOS job is listed at all.
+        self.assertEqual(platform.system() == "Darwin", "== macos-one " in done.stdout)
+        self.assertNotIn("== macos-two ", done.stdout)
 
 
 if __name__ == "__main__":
