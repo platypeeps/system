@@ -399,7 +399,7 @@ class CronJobFromRepoExample(Case):
         """sd:10427: the stage returned at "no jobs in this profile" before
         the sweep, so an installed job with no file stayed unreported."""
         (self.profiles / "personal.cron").write_text(
-            "".join(f"!{j}\n" for j in (FLEET_JOB, "machine-health-hourly",
+            "".join(f"!{j}\n" for j in (FLEET_JOB, "machine-health-hourly", "secrets-cache-daily",
                                         "needs-sweep-nightly", "mirror-sync-nas")))
         self.install_plist("gone-job")
         result = self.run_script("update", "cron", "--apply")
@@ -416,7 +416,7 @@ class CronJobFromRepoExample(Case):
         (self.profiles / "personal.agent").write_text("# a standby: no sd agent\n")
         (self.profiles / "personal.satellite").write_text("hub.example.test\n")
         (self.profiles / "personal.cron").write_text(
-            "".join(f"!{j}\n" for j in (FLEET_JOB, "machine-health-hourly",
+            "".join(f"!{j}\n" for j in (FLEET_JOB, "machine-health-hourly", "secrets-cache-daily",
                                         "needs-sweep-nightly")))
         pack = self.base / "pack"
         write_exec(pack / "bin/sd-db", "#!/bin/sh\nexit 1\n")

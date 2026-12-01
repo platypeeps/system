@@ -17,12 +17,16 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import system_tools_config as stc  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import secrets_cache  # noqa: E402
 
 SECRET_VAR = re.compile(r"(TOKEN|SECRET|PASSWORD|PASSWD|_KEY|_PAT|CREDENTIALS?)$")
 ASSIGN = re.compile(r"^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
@@ -65,6 +69,10 @@ def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9.-]+", "-", text.lower().replace("*", "default")).strip("-.")
 
 
+def shell_env(env) -> Path:
+    return Path(env.get("HOME") or os.path.expanduser("~")) / ".config/shell/env.sh"
+
+
 def files(env: dict[str, str]) -> list[tuple[Path, str, bool]]:
     """Each config file as (path, tool, in scope), tool .env files first.
     In scope: `<config>/<tool>/.env`, neither it nor its folder a symlink."""
@@ -78,7 +86,7 @@ def files(env: dict[str, str]) -> list[tuple[Path, str, bool]]:
         scope = (len(rel) == 2 and rel[1] == ".env" and not path.is_symlink()
                  and not path.parent.is_symlink())
         found.append((path, tool, scope))
-    shell = Path(env.get("HOME") or os.path.expanduser("~")) / ".config/shell"
+    shell = shell_env(env).parent
     for path in [shell / "env.sh", *sorted(shell.glob("env.sh.bak-*"))]:
         if path.is_file():
             found.append((path, "shell", False))
@@ -154,6 +162,11 @@ def parse(path: Path, tool: str, in_scope: bool, text: str, out) -> list[Entry]:
         value = next(g for g in literal.groups()[:3] if g is not None)
         if value in ("", "change-me") or value.startswith("@secret:"):
             continue
+        if var.startswith("OP_"):
+            # A 1Password credential (a service account token may write
+            # another vault) never goes into the runtime vault the read-only
+            # account reads (sd:11683 round 6).
+            continue
         try:
             value.encode("utf-8")
         except UnicodeEncodeError:
@@ -193,6 +206,10 @@ def plan(env, out, tools: list[str] | None = None):
         tool = e.path.parent.name
         e.moves = (e.in_scope and tool not in RAW_READERS and not e.kept
                    and (tools is None or tool in tools))
+        if tools == ["shell"]:
+            # env.sh alone, never its copies; the switch's env -i check,
+            # not a line parser, proves its rewrite (slice 4).
+            e.moves = e.path == shell_env(env)
         if e.moves:
             values.setdefault(e.own, set()).add(e.value)
             places.setdefault(e.own, []).append(e.place)
@@ -209,7 +226,7 @@ def report(entries, collisions, out):
     for e in sorted(entries, key=lambda e: not e.moves):
         note = f"  (same value as {first[e.value]})" if e.value in first else ""
         first.setdefault(e.value, e.place)
-        only = "" if e.in_scope else "  (listed only: --write moves tool .env files alone)"
+        only = "" if e.in_scope or e.moves else "  (listed only: --write shell moves env.sh)"
         tool = e.path.parent.name
         if e.in_scope and tool in RAW_READERS:
             only = f"  (kept: {RAW_READERS[tool]})"
@@ -276,15 +293,21 @@ def register(registry: Path, line: str) -> None:
 
 
 def rewrite(path: Path, before: bytes, entries: list[Entry]) -> bool:
-    """Rewrite the lines of `entries` as references: a temp file, then a
-    rename, so a kill leaves the old file or the new one. False when the
-    file changed since it was read."""
-    if path.read_bytes() != before:
-        return False
+    """Rewrite the lines of `entries` as references. False when the file
+    changed since it was read."""
     lines = before.decode("utf-8", "surrogateescape").split("\n")
     for e in entries:
         lines[e.number - 1] = f"{e.prefix}{e.var}=@secret:{e.secret}{e.tail}"
-    data = "\n".join(lines).encode("utf-8", "surrogateescape")
+    return replace(path, before, "\n".join(lines).encode("utf-8", "surrogateescape"))
+
+
+def replace(path: Path, before: bytes, data: bytes, verify=None) -> bool:
+    """Put `data` in place of `before`: a temp file, then a rename, so a
+    kill leaves the old file or the new one. False when the file changed
+    since it was read. `verify(tmp)` may veto the rename by raising
+    Refused; the file then stays."""
+    if path.read_bytes() != before:
+        return False
     # A fixed name: a rerun after a kill truncates and replaces the leftover.
     tmp = path.with_name(path.name + ".import-tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
@@ -294,6 +317,8 @@ def rewrite(path: Path, before: bytes, entries: list[Entry]) -> bool:
             out.flush()
             os.fsync(out.fileno())
         os.chmod(tmp, path.stat().st_mode & 0o7777)
+        if verify:
+            verify(tmp)
         # Again just before the rename: an edit saved while the temp file
         # was written wins. A save inside the last microseconds can still
         # race; no rename-based writer closes that without the editor's
@@ -306,6 +331,112 @@ def rewrite(path: Path, before: bytes, entries: list[Entry]) -> bool:
         tmp.unlink(missing_ok=True)
         raise
     return True
+
+
+class Refused(Exception):
+    """The switch's check found the new env.sh unequal; the message names
+    variables, never values."""
+
+
+#: What `import --write shell` puts around env.sh (slice 4): load the
+#: cache `secrets.sh cache` fills, with xtrace off so no value reaches a
+#: trace; an absent or unreadable cache loads nothing and prints nothing.
+SHELL_HEAD = """\
+# Secrets come from the cache `secrets.sh cache` fills (local-secrets,
+# sd:11683); a missing cache leaves them unset. Xtrace and verbose stay
+# off here: verbose would echo the eval's input, the whole cache.
+case $- in *v*) __st_vb=1 ;; *) __st_vb= ;; esac
+set +v
+case $- in *x*) __st_x=1 ;; *) __st_x= ;; esac
+set +x
+__st_c="$HOME/.local/state/system/secrets/shell-cache.enc"
+__st_miss=__st_missing_cached_secret
+if [ -r "$__st_c" ] && __st_t=$(security find-generic-password -s %(item)s -w 2>/dev/null |
+    openssl %(cipher)s -d -pass stdin -in "$__st_c" 2>/dev/null); then
+    case "$__st_t" in "__st_ok=1"*) eval "$__st_t" ;; esac
+fi
+""" % {"item": secrets_cache.ITEM, "cipher": " ".join(secrets_cache.CIPHER)}
+SHELL_FOOT = """\
+for __st_v in $(env | sed -n "s/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*$__st_miss.*/\\1/p"); do unset "$__st_v"; done
+eval "unset __st_v __st_miss __st_t __st_c __st_names ${__st_names:-}"
+[ -z "$__st_x" ] || set -x
+[ -z "$__st_vb" ] || set -v
+unset __st_x __st_vb
+"""
+SHELL_SKIP = {"_"}
+
+
+def shell_text(before: bytes, entries: list[Entry]) -> bytes:
+    """env.sh with each moving line reading its cached name. A name the
+    cache lacks leaves the variable as it was, never empty: an empty
+    export would win over a tool's .env."""
+    lines = before.decode("utf-8", "surrogateescape").split("\n")
+    # Only the value word changes, so every line keeps its shell shape (a
+    # continued line, a case branch the switch's check does not run). A
+    # name the cache lacks reads a mark, and the cleanup unsets every
+    # exported variable holding it, a copy too: an empty export would win
+    # over a tool's .env, and a branch empty on purpose stays empty.
+    for e in entries:
+        lines[e.number - 1] = f'{e.prefix}{e.var}="${{{secrets_cache.var(e.secret)}-$__st_miss}}"{e.tail}'
+    head = [lines.pop(0)] if lines and lines[0].startswith("#!") else []
+    # A rerun over a switched file: one load block and one cleanup, the
+    # cleanup last, so a line appended after it still reads the cache.
+    body = "\n".join(lines).replace(SHELL_HEAD, "", 1).replace(SHELL_FOOT, "", 1)
+    text = "\n".join(head + [SHELL_HEAD + body]) + ("" if body.endswith("\n") else "\n") + SHELL_FOOT
+    return text.encode("utf-8", "surrogateescape")
+
+
+def exported(shell: list[str], path: Path, env) -> dict[bytes, bytes] | None:
+    """The environment `path` exports, sourced in a clean shell."""
+    # What a shell start under launchd has; an XDG_* of the import's
+    # terminal would hide a path only that terminal sees.
+    clean = {k: env[k] for k in ("HOME", "PATH", "USER", "LOGNAME", "TMPDIR") if env.get(k)}
+    try:
+        done = subprocess.run([*shell, "-c", '. "$1" >/dev/null 2>&1 </dev/null; exec env -0', "sh", str(path)],
+                              env=clean, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if done.returncode != 0:
+        return None
+    return dict(item.partition(b"=")[::2] for item in done.stdout.split(b"\0") if item)
+
+
+def shells(env) -> list[list[str]]:
+    """sh, and zsh with no startup files (~/.zshenv sources env.sh itself)."""
+    zsh = shutil.which("zsh", path=env.get("PATH"))
+    return [["sh"]] + ([[zsh, "-f"]] if zsh else [])
+
+
+def same_exports(old: Path, env):
+    """The verify step of the switch: old and new export the same."""
+    def check(new: Path) -> None:
+        for shell in shells(env):
+            a, b = exported(shell, old, env), exported(shell, new, env)
+            if a is None or b is None:
+                raise Refused(f"{Path(shell[0]).name} could not source {old if a is None else 'the new file'}")
+            differ = sorted(k.decode("utf-8", "replace") for k in set(a) | set(b)
+                            if a.get(k) != b.get(k) and k.decode("utf-8", "replace") not in SHELL_SKIP)
+            if differ:
+                raise Refused(f"under {Path(shell[0]).name} these differ: {' '.join(differ)}")
+    return check
+
+
+def switch(path: Path, before: bytes, entries: list[Entry], env, out) -> int:
+    """Step 5: fill the cache, then put the new env.sh in place only when
+    it exports what the old one does."""
+    if secrets_cache.fill(env, out) != 0:
+        print(f"SWITCH {path}: the cache did not fill; not rewritten", file=out)
+        return 1
+    try:
+        done = replace(path, before, shell_text(before, entries), same_exports(path, env))
+    except Refused as why:
+        print(f"SWITCH {path}: {why}; not rewritten", file=out)
+        return 1
+    if not done:
+        print(f"CHANGED {path}: edited while import ran; not rewritten, rerun", file=out)
+        return 1
+    print(f"rewrote {path}: {len(entries)} line(s) read the cache", file=out)
+    return 0
 
 
 def reader_can_sign_in(env) -> bool:
@@ -348,6 +479,13 @@ def write(env, out, tools: list[str]) -> int:
         print(f"KEPT {path}: {reason}; --write rewrites only one statement per line", file=out)
         kept.append(path)
     moving = [e for e in entries if e.moves]
+    if tools == ["shell"] and moving:
+        path = moving[0].path
+        # A rename replaces the link, not the file it names: that file
+        # would keep its plaintext (review of sd:11683).
+        if path.is_symlink() or path.stat().st_nlink > 1:
+            print(f"KEPT {path}: a symlink or a hard link; import a plain file", file=out)
+            kept.append(path)
     if kept or collisions or unreadable:
         print("import: stopped before any write; fix the lines above and rerun", file=out)
         return 1
@@ -428,6 +566,12 @@ def write(env, out, tools: list[str]) -> int:
     by_file: dict[Path, list[Entry]] = {}
     for e in moving:
         by_file.setdefault(e.path, []).append(e)
+    if tools == ["shell"]:
+        for path, group in by_file.items():  # env.sh only, checked above
+            rc = switch(path, texts[path], group, env, out)
+        print(f"import: {len(moving) if rc == 0 else 0} plaintext value(s) moved;"
+              " run secrets.sh doctor", file=out)
+        return rc
     for path, group in by_file.items():
         if rewrite(path, texts[path], group):
             print(f"rewrote {path}: {len(group)} line(s)", file=out)
@@ -441,6 +585,9 @@ def write(env, out, tools: list[str]) -> int:
 def main(argv: list[str], env: dict[str, str] | None = None) -> int:
     env = dict(os.environ if env is None else env)
     out = sys.stdout
+    if argv[:1] == ["--write"] and "shell" in argv[1:] and len(argv) > 2:
+        print("usage: secrets.sh import --write shell, alone", file=sys.stderr)
+        return 2
     if argv[:1] == ["--write"] and len(argv) > 1 and all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", a) for a in argv[1:]):
         return write(env, out, argv[1:])
     if argv:

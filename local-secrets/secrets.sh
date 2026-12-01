@@ -1,7 +1,7 @@
 #!/bin/sh
 # The secret registry and its checks (sd:11312). Tools read a secret through
 # st_secret in lib/config.sh; this folder holds the operator's view of them.
-# Usage: secrets.sh get <name>|doctor|status|import [--write <tool>...]|test|help
+# Usage: secrets.sh get <name>|doctor|status|cache|import [--write <tool>...]|test|help
 #
 # No verb prints a value but `get`, and `get` prints it to stdout alone.
 set -e
@@ -33,10 +33,17 @@ Usage: secrets.sh <command>
               MISSING (does not resolve), OVERDUE (rotate-by passed),
               UNREGISTERED (a `@secret:<name>` in a config file with no
               line), UNUSED (a line no config file names; a warning).
+              CACHE (the shell cache is missing, unreadable, filled
+              over two days ago, or lacks a `used-by shell` name).
               Exits 1 on any but UNUSED.
   status      doctor's verdict in one line. Exits 0 when healthy, 3 when
               there is no registry, 1 when broken;
               local-health-check reads these codes.
+  cache       Read every `used-by shell` name in one `op inject` call and
+              write the lines env.sh loads, encrypted, to
+              ~/.local/state/system/secrets/shell-cache.enc; the key is
+              the Keychain item system-tools/shell-cache. A failed or short
+              read writes nothing and exits 1.
   import      Dry run: each plaintext secret in <config>'s .env files and
               ~/.config/shell/env.sh*, by file, line and name, the secret
               name it would get, a value held in two places, and a name
@@ -48,6 +55,10 @@ Usage: secrets.sh <command>
               VAR=@secret:<name>. Refuses a tool whose .env a reader takes
               as text (KEPT), and stops on a COLLISION, before any write;
               equal values share one secret. Other files stay as they are.
+  import --write shell
+              The same for ~/.config/shell/env.sh, then `cache`, then a
+              new env.sh whose lines read the cache, put in place only when
+              it exports what the old one does in clean sh and zsh shells.
   test        Run this folder's tests.
   help        This text.
 
@@ -92,9 +103,11 @@ doctor() {
         done
     fi
     seen=
-    for line in $(registry_lines | awk '{ print $2 "|" $6 }'); do
+    for line in $(registry_lines | awk '{ print $2 "|" $6 "|" $4 }'); do
         name=${line%%|*}
+        users=${line##*|}
         rotate=${line#*|}
+        rotate=${rotate%|*}
         case " $seen " in *" $name "*) continue ;; esac
         seen="$seen $name"
         problem=
@@ -114,14 +127,17 @@ doctor() {
                 fi ;;
             *) echo "BAD     $name: rotate-by $rotate is no YYYY-MM-DD"; problem=1 ;;
         esac
-        if ! printf '%s\n' "$refs" | grep -Fxq -- "$name"; then
-            echo "UNUSED  $name: no config file names @secret:$name"
-        fi
+        case ",$users," in
+            *,shell,*) ;; # env.sh reads it from the cache, not as @secret:
+            *) printf '%s\n' "$refs" | grep -Fxq -- "$name" ||
+                echo "UNUSED  $name: no config file names @secret:$name" ;;
+        esac
         if [ -n "$problem" ]; then bad=1; else echo "ok      $name"; fi
     done
     for name in $refs; do
         case " $seen " in *" $name "*) ;; *) echo "UNREGISTERED $name: add a line to $REGISTRY"; bad=1 ;; esac
     done
+    "${PYTHON:-python3}" "$DIR/secrets_cache.py" check || bad=1
     return "$bad"
 }
 
@@ -140,6 +156,10 @@ case "${1:-}" in
             *) echo "secrets: broken; run secrets.sh doctor"; rc=1 ;;
         esac
         exit "$rc"
+        ;;
+    cache)
+        [ "$#" -eq 1 ] || { usage >&2; exit 1; }
+        exec "${PYTHON:-python3}" "$DIR/secrets_cache.py" fill
         ;;
     import) shift; exec "${PYTHON:-python3}" "$DIR/secrets_import.py" "$@" ;;
     test)

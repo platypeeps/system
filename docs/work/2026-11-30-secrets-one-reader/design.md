@@ -62,7 +62,7 @@ reads without that.
 
 - Rewriting the Claude OAuth block in `env.sh`, the cswap Keychain reads or
   the sudo askpass. They move to `st_secret` one at a time, after slice 2.
-- A cache, and a dashboard Health row (pack work).
+- A dashboard Health row (pack work).
 - Deleting `env.sh.bak-*` copies: that waits for the operator's confirm.
 
 ## Failure table
@@ -98,6 +98,81 @@ No `op` diagnostic is printed: it may quote the template and the value.
    tests; then the callers above move to `st_secret`.
 3. Pack: `sd_db.config.read_env` resolves references through the same
    function.
+4. The shell reads a cache filled from 1Password (sd:11683), below.
+
+## Slice 4: the shell reads a Keychain-keyed cache (sd:11683)
+
+Operator ruling (2026-12-01, on sd:11683): `env.sh` takes its secrets
+from a Keychain cache that 1Password fills, not from plaintext.
+`~/.zshenv` and LaunchAgents source `env.sh` in every process, so a read
+must cost what a shell start costs today (50 ms): `op read` is about 1 s
+a name and `env.sh` exports 69 secrets; one `security` lookup is 9 ms.
+
+Builder finding (sd:11683 question): `security -i` drops a command line
+over about 3.9 KB (measured on a temp keychain), and `env.sh`'s 62 literal
+secrets need more. `-w` with no value prompts on the terminal, and an
+argument list is ruled out. So the lines go to a file encrypted with a key
+the Keychain item holds; the ruling's gain, no plaintext at rest, stays.
+
+1. **Store.** `import --write shell` stores `env.sh`'s literal secret
+   values and registers them (`used-by shell`), as slice 2 does for a
+   tool, then runs steps 2 and 5. Names are the dry run's
+   `shell-...` names, a case branch's label included.
+2. **Fill.** `secrets.sh cache` reads every `used-by shell` name in one
+   `op inject` call (a template of references, a random boundary line
+   before each) and writes one `__st_s_<name>='<value>'` line a name,
+   single-quote escaped, plus a mark and a stamp line, encrypted with
+   `openssl enc` (AES-256-CBC, PBKDF2) to the 0600 file
+   `~/.local/state/system/secrets/shell-cache.enc`, temp then rename;
+   never `XDG_STATE_HOME`, which a shell start may not see.
+   The key is the Keychain item `system-tools/shell-cache`, created once
+   through `security -i` on stdin and never changed; `openssl` takes it on
+   a pipe. A failed or partial read writes nothing and exits 1; the old
+   file stays.
+3. **Load.** `env.sh` opens with a block that turns xtrace off, pipes
+   the key to `openssl -d`, and evals the result only when `openssl`
+   succeeds and it starts with the mark. Only a secret line's value word
+   changes, to `"${__st_s_<name>-$__st_miss}"`, so each line keeps its
+   shell shape (a continued line, a case branch the switch's check does
+   not run). It ends by unsetting every exported variable holding the mark, a
+   name the cache lacks or a copy of one (an empty export wins over a
+   tool's `.env`; an empty export on purpose stays), then every `__st_`
+   name, and restoring xtrace and verbose, both off while it loads:
+   verbose would echo the eval's input, the whole cache. An `OP_*` variable never moves: a service account token may
+   write another vault, and the runtime account reads this one. A missing file, a locked Keychain or a wrong key
+   prints nothing. Case branches keep their labels and pick their own
+   names.
+4. **Refresh.** A daily `local-cron-jobs` example runs `cache`; the
+   repository's `common.cron` names it, so every machine installs it. `status`
+   and `doctor` report a missing or unreadable cache, one older than two
+   days or stamped in the future, or a `used-by shell` name it lacks.
+5. **Switch.** After a good fill, the import writes the new `env.sh`
+   (literal values replaced by cached names) to a temp file, then sources
+   the old and the new file in clean `env -i` shells (`sh`, and `zsh -f`
+   when present: `~/.zshenv` would source the old file in both) with the
+   cache present, and compares the exported environments: any
+   difference, in any variable, stops it with the file unchanged and
+   names the variables, never their values. Only an equal result renames
+   it into place; a file changed since the plan is refused. This check,
+   not a line parser, proves the rewrite: `env.sh` has case blocks, a
+   command substitution and a loop. `env.sh.bak-*` copies are deleted
+   only on the operator's confirm, after the switch.
+
+Kept as is: the Claude OAuth block, the Codex unset block, and
+non-secret exports. Accepted: any process running as the operator can read
+the Keychain item and so the cache; the gain is no plaintext at rest, in
+copies or backups.
+
+| Step | State moved | Failure | Recovery | Test |
+| --- | --- | --- | --- | --- |
+| 1 store | items and registry lines | as slice 2 steps 2 to 4 | as slice 2; `env.sh` never written | a fill that fails after the store leaves env.sh byte-equal |
+| 2 fill: read | nothing | op fails, times out, or returns fewer names | no write, exit 1, old file stays | fake op fails; one name short |
+| 2 fill: write | key item made once; cache file replaced | security fails; killed mid-write | no file write without a key read back; temp then rename | fake security add fails; old file kept |
+| 2 fill: value | nothing | a value holds a quote, newline or `$` | escaped so the eval sets it byte-equal | property test over quote, newline, `$`, backslash, empty, in sh and zsh |
+| 3 load | shell variables | file missing, Keychain locked, wrong key | silent; variables unset, not empty; status reports | no cache, locked, garbage file: VAR unset, no output; `set -x` prints no value |
+| 4 stale | nothing | a value rotated, cache not refreshed | daily job; status reports age over two days and missing names | stamp three days old reports; name missing reports |
+| 5 switch | env.sh rewritten | new file exports differ from old (a joined line, a case branch, a missed name) | stop, file unchanged, names the variables | a continued line stops; a case branch stays equal |
+| 5 switch | env.sh rewritten | killed mid-write; file edited since plan | temp then rename; edited file refused | kill before rename; changed file refused |
 
 ## Acceptance criteria
 
