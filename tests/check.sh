@@ -46,6 +46,12 @@ Environment:
   CI_PACK_URL        where to fetch the pinned command pack from otherwise
                      (default: https://github.com/platypeeps/sd-workflow.git)
   CHECK_LANES        how many jobs run at once (default 8)
+  CHECK_FULL         1 runs every suite; otherwise `run` runs the suites
+                     the change since CHECK_BASE needs (tests/gate-scope.sh)
+  CHECK_BASE         the base of that change (default origin/main)
+  XDG_STATE_HOME     where doctor gate's record of the nightly full run
+                     is; with no pass in 26 h, every suite runs
+                     (default: ~/.local/state)
   XDG_CACHE_HOME     where the gate venv is cached, under system-check/,
                      one per pack lib/ and python (default: ~/.cache)
 
@@ -164,6 +170,36 @@ find "$venv_cache" -mindepth 1 -maxdepth 1 -name 'venv-*' ! -name "venv-$venv_ke
 # goes past that, so local-mirror-sync's socket tests failed there.
 work="$(mktemp -d /tmp/system-check.XXXXXX)"
 
+# sd:11314: `run` runs the suites the change needs, the full run when it
+# cannot tell; `suite` and CHECK_FULL=1 (the nightly doctor gate) run all.
+# shellcheck source=tests/gate-scope.sh
+. "$DIR/gate-scope.sh"
+SUITE_FOLDERS='*'
+# The scope leans on the nightly full run (`doctor gate`, which writes
+# this record): with no pass ended in the last 26 hours, a machine whose
+# job copy is still weekly, failed or never ran gates in full.
+nightly_record="${XDG_STATE_HOME:-$HOME/.local/state}/machine-setup/doctor-gate-last"
+if [ "$1" = run ] && [ "${CHECK_FULL:-}" != 1 ]; then
+  if "$python" -I -c 'import datetime, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as record:
+        fields = dict(line.rstrip("\n").partition("=")[::2] for line in record)
+    ended = datetime.datetime.fromisoformat(fields["ended"])
+    age = (datetime.datetime.now(datetime.timezone.utc) - ended).total_seconds()
+except (OSError, UnicodeDecodeError, KeyError, ValueError, TypeError):
+    sys.exit(1)
+sys.exit(0 if fields.get("verdict") == "pass" and -300 <= age <= 26 * 3600 else 1)' "$nightly_record"; then
+    SUITE_FOLDERS="$(gate_scope "$ROOT")"
+  else
+    echo "check.sh: no passing full run in 26 h in $nightly_record; every suite runs"
+  fi
+fi
+case "$SUITE_FOLDERS" in
+  '*') echo "check.sh: scope: every suite" ;;
+  '') echo "check.sh: scope: no tool folder changed; the preflight and root suites" ;;
+  *) echo "check.sh: scope: $SUITE_FOLDERS" ;;
+esac
+
 # sd:3749: the first failed job stops the run. A lane runs each job through
 # own_group, whose leader takes a process group of its own, writes its id to
 # $work/<job>.pid, and then, when $work/stop exists, marks the job stopped and
@@ -232,6 +268,7 @@ isolated() {
     SD_ACCEPTANCE_PACK="$pack" SD_PACK_ROOT="$pack" \
     SD_PR_BODY="" \
     GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_OPTIONAL_LOCKS=0 \
+    SUITE_FOLDERS="$SUITE_FOLDERS" TZ=UTC \
     LANG=en_US.UTF-8 PYTHONDONTWRITEBYTECODE=1 NO_PROXY='*' no_proxy='*' \
     "$@" < /dev/null
 }
@@ -289,9 +326,14 @@ isolated /bin/bash --noprofile --norc "$DIR/ci-native.sh" preflight
 # (below) they start at once.
 jobs=""
 if [ "$(uname -s)" = Darwin ]; then
-  for suite in $(sh "$DIR/run-macos-only.sh" list | awk '{ print $1 }'); do
+  # shellcheck disable=SC2086 # a list line is literal words, split on purpose
+  while read -r suite command; do
+    [ -n "$suite" ] || continue
+    suite_in_scope $command || continue
     jobs="$jobs macos-$suite"
-  done
+  done <<EOF
+$(sh "$DIR/run-macos-only.sh" list)
+EOF
 fi
 for leg in $LEGS; do
   case "$leg" in
