@@ -3616,12 +3616,10 @@ open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")' "$hud_config"
   # sd is the one work-state store, so claude-mem's own stays off
   # (sd:5995); its default is on. The plugin writes this file on its first
   # run, and a machine without it has no claude-mem to switch off.
-  # claude-mem is opt-in: only a profile whose `.optional` names it is
-  # touched (sd:11296).
+  # Opt-in (sd:11296) governs installing claude-mem; this switch installs
+  # nothing, so it holds on every profile.
   claude_mem="$HOME/.claude-mem/settings.json"
-  if ! optional_on claude-mem; then
-    :
-  elif [ -f "$claude_mem" ]; then
+  if [ -f "$claude_mem" ]; then
     self_update_json "$claude_mem" CLAUDE_MEM_WORK_STATE_ENABLED '"false"'
   else
     echo "  SKIP    no $claude_mem (claude-mem not set up)"

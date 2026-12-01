@@ -273,14 +273,15 @@ class ClaudeMemWorkState(SyntheticHome):
         self.optional = self.config_root / "machine-setup/profiles/personal.optional"
         self.optional.write_text("# opt-in tools\nclaude-mem\n")
 
-    def test_a_profile_that_does_not_name_it_leaves_claude_mem_alone(self):
+    def test_a_profile_that_does_not_name_it_still_turns_work_state_off(self):
+        # Opt-in governs installing claude-mem; switching an installed
+        # one's work state off installs nothing (sd:5995, sd:11296).
         self.optional.unlink()
 
-        out = self.run_tooling("--apply")
+        self.run_tooling("--apply")
 
-        self.assertNotIn(str(self.mem.parent), out)
-        self.assertNotIn("CLAUDE_MEM", out)
-        self.assertEqual(json.loads(self.mem.read_text()), self.mine)
+        self.assertEqual(json.loads(self.mem.read_text()),
+                         {**self.mine, "CLAUDE_MEM_WORK_STATE_ENABLED": "false"})
 
     def test_a_dry_run_names_the_switch_and_writes_nothing(self):
         out = self.run_tooling()
