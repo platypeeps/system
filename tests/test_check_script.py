@@ -30,6 +30,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -115,8 +116,30 @@ exec /bin/sh "$(dirname "$0")/ci-native.sh" macos "$1"
 JOBS = 11 + (2 if platform.system() == "Darwin" else 0)
 
 
+def own_repo_env():
+    """The caller's env without GIT_*: a fixture repo is the one at cwd, never the caller's checkout."""
+    return {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+
+def setUpModule():
+    # check.sh, ci-native.sh and their git calls run in fixture roots too.
+    saved = {key: os.environ.pop(key) for key in list(os.environ) if key.startswith("GIT_")}
+    unittest.addModuleCleanup(os.environ.update, saved)
+
+
 def git(*args, cwd):
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
+    return subprocess.run(["git", *args], cwd=cwd, env=own_repo_env(), capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+class GitHelperIgnoresCallerRepo(unittest.TestCase):
+    def test_a_caller_git_dir_never_redirects_the_fixture(self):
+        with tempfile.TemporaryDirectory() as decoy, tempfile.TemporaryDirectory() as own:
+            subprocess.run(["git", "init", "-q", decoy], check=True)
+            subprocess.run(["git", "init", "-q", own], check=True)
+            with unittest.mock.patch.dict(os.environ, {"GIT_DIR": f"{decoy}/.git", "GIT_WORK_TREE": decoy}):
+                found = git("rev-parse", "--absolute-git-dir", cwd=own)
+            self.assertEqual(Path(found).resolve(), (Path(own) / ".git").resolve())
 
 
 class CheckFixture(unittest.TestCase):
