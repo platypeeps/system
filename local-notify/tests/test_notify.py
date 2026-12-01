@@ -355,6 +355,15 @@ class DefaultBehaviourTest(NotifyTestCase):
         self.assertFalse(self.ntfy_sent(), r.stderr)
         self.assertNotEqual(r.returncode, 0, r.stderr)
 
+    def test_a_traced_run_does_not_print_the_ntfy_token(self):
+        """sh -x prints each command's arguments; the bearer token is not
+        one of them (sd:11312 review)."""
+        r = subprocess.run(["sh", "-x", str(self.fx.script), "-c", "ntfy", "msg"],
+                           env=self.fx.environ({"JEV_NOTIFY": "0"}), stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=60)
+        self.assertTrue(self.ntfy_sent(), r.stderr)
+        self.assertNotIn(TOKEN, r.stderr)
+
     def test_a_strict_run_fails_when_an_ntfy_secret_did_not_resolve(self):
         """Without -b a channel that tried and failed fails the run; an
         unresolved secret is that, not an unconfigured channel (sd:11312)."""
