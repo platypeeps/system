@@ -888,6 +888,22 @@ class GateScope(CheckFixture):
         self.change("local-c/file", "plain\n")
         self.assertEqual({"local-c", "lib"}, set(self.scope().split()))
 
+    def test_a_launcher_beside_a_plist_template_runs_machine_setup(self):
+        """Lead review of sd:11314: test_launchagent_launchers reads the
+        script a template launches from its own folder (@DIR@), so a
+        change to that script alone runs local-machine-setup; a folder
+        with no template does not."""
+        self.change("local-c/c.plist.template", "<plist>@DIR@/c.sh</plist>\n")
+        self.change("local-c/c.sh", "run\n")
+        commit(self.root, "template")
+        git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.root)
+        self.change("local-c/c.sh", "exec uv cache prune\n")
+        commit(self.root, "launcher")
+        self.assertIn("local-machine-setup", self.scope().split())
+        git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.root)
+        self.change("local-a/file", "y\n")
+        self.assertNotIn("local-machine-setup", self.scope().split())
+
     def test_a_changed_folder_already_in_scope_still_gets_its_own_callers(self):
         """sd:11314 class pass: a folder in scope for another reason (a
         caller of an earlier folder, a pattern scanner, the JEV_ rule)

@@ -16,8 +16,9 @@
 # their pattern matches runs them:
 #   any tool folder: lib (lib/tests greps every script; cron_scripts)
 #   <folder>/*.example: local-config-check (test_list_over_the_real_tree)
-#   <folder>/*.plist.template: local-machine-setup
-#     (test_launchagent_launchers)
+#   <folder>/*.plist.template, or any change in a folder that tracks
+#     one: local-machine-setup (test_launchagent_launchers reads the
+#     script a template launches from @DIR@, its own folder)
 #   a change that adds or drops a JEV_ word: local-machine-setup
 #     (test_shell_env_example: each switch still read by a tool)
 # A new suite that scans the tree by pattern adds its line here.
@@ -62,9 +63,15 @@ gate_scope() (
     gs_rc=0
     gs_diff=$(git -C "$gs_root" diff "$gs_base" -- "$gs_top") || gs_rc=$?
     [ "$gs_rc" -eq 0 ] || { echo '*'; exit 0; }
-    case "$gs_diff" in
-      *JEV_*) case "$gs_folders" in *" local-machine-setup "*) ;; *) gs_folders="${gs_folders}local-machine-setup " ;; esac ;;
-    esac
+    # local-machine-setup reads a JEV_ word, and the script a template
+    # in this folder launches: either one runs it.
+    gs_rc=0
+    gs_setup=$(git -C "$gs_root" ls-files -- "$gs_top/*.plist.template") || gs_rc=$?
+    [ "$gs_rc" -eq 0 ] || { echo '*'; exit 0; }
+    case "$gs_diff" in *JEV_*) gs_setup=1 ;; esac
+    if [ -n "$gs_setup" ]; then
+      case "$gs_folders" in *" local-machine-setup "*) ;; *) gs_folders="${gs_folders}local-machine-setup " ;; esac
+    fi
     # git grep exits 1 on no match; anything else is an error, not "none".
     gs_rc=0
     gs_hits=$(git -C "$gs_root" grep -lwF -e "$gs_top" -- ':!docs') || gs_rc=$?
