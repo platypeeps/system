@@ -236,7 +236,12 @@ if ! mkdir "$lock" 2>/dev/null; then
 fi
 echo $$ > "$lock/pid"
 trap 'rm -rf "$lock"' EXIT
-trap 'exit 143' INT TERM
+# $! is the retry wait's sleep, the one background job: a group TERM that
+# lands while the shell forks it misses it, and it held the output for the
+# whole wait (sd:11420). KILL, as a TERM before its exec is swallowed by the
+# child's copy of this trap. `set +u`: $! is unset before the first wait,
+# and bash 3.2 reads `${!:-}` as an indirect expansion.
+trap 'set +u; [ -z "$!" ] || kill -KILL "$!" 2>/dev/null || :; exit 143' INT TERM
 
 # The cursor and the state belong to one resolved source and destination: a
 # retargeted copy resumed from the old cursor and called the new share

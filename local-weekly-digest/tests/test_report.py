@@ -7,11 +7,14 @@ test_failure_order.py.
 """
 
 import datetime
+import os
 import pathlib
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPT = HERE.parent / "weekly-digest.sh"
@@ -49,8 +52,11 @@ class ReportTest(unittest.TestCase):
                     "WEEKLY_DIGEST_CRON_LOGS": str(logs), "WEEKLY_DIGEST_MSETUP": str(msetup)}
 
     def digest(self, verb):
+        # The test's TZ, read at run time: the script's dates must be the
+        # day this process computes (sd:11428).
+        clock = {key: value for key, value in os.environ.items() if key == "TZ"}
         return subprocess.run(["sh", str(self.script), verb], capture_output=True, text=True,
-                              env=self.env, timeout=120)
+                              env={**self.env, **clock}, timeout=120)
 
     def test_update_counts_run_bounded_and_a_failed_one_is_unknown(self):
         """sd:3536: brew and mas run under st_step, which names each in the
@@ -72,6 +78,19 @@ class ReportTest(unittest.TestCase):
             [line for line in run.stdout.splitlines() if line.startswith("SD_REPORT_ATTENTION: ")],
             [f"SD_REPORT_ATTENTION: weekly digest: automation summary for fixturehost, {datetime.date.today()}"])
         self.assertFalse(self.sent.exists(), self.sent.read_text() if self.sent.exists() else "")
+
+    def test_the_attention_date_is_the_test_clocks_day_in_any_zone(self):
+        """sd:11428: the gate ran this suite under TZ=UTC and the script
+        in the machine's zone, so from 17:00 to 24:00 at UTC-7 (23:30
+        there is 06:30 UTC the next day) the two dates differed. Two
+        zones 26 h apart never share a date: whatever the machine's zone
+        and hour, the script must read the zone the test reads."""
+        self.addCleanup(time.tzset)
+        for zone in ("Etc/GMT-14", "Etc/GMT+12"):
+            with self.subTest(zone=zone), mock.patch.dict(os.environ, {"TZ": zone}):
+                time.tzset()
+                run = self.digest("run")
+                self.assertIn(f"automation summary for fixturehost, {datetime.date.today()}", run.stdout)
 
     def test_check_prints_no_attention_line(self):
         run = self.digest("check")
