@@ -18,9 +18,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
-import tempfile
 import unittest
-from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_follow import PROOF, FollowFixture  # noqa: E402
@@ -62,6 +60,13 @@ class RefreshFixture(FollowFixture):
 
     def __init__(self):
         super().__init__()
+        # Every case that builds this fixture runs on HOST, the tile cases
+        # too, which import HOST: the pin is the fixture's, not one class's,
+        # and goes on each child's PYTHONPATH, never into os.environ.
+        shim = self.tmp / "host-shim"
+        shim.mkdir()
+        (shim / "sitecustomize.py").write_text(HOST_SHIM)
+        self.pythonpath = os.pathsep.join(filter(None, [str(shim), os.environ.get("PYTHONPATH")]))
         shutil.copy(FOLDER / "satellite_refresh.py", self.folder / "satellite_refresh.py")
         shutil.copytree(source_pack() / "lib", self.sd_pack / "lib",
                         ignore=shutil.ignore_patterns("__pycache__", "*.egg-info", "build"))
@@ -84,7 +89,8 @@ class RefreshFixture(FollowFixture):
                   "values = json.loads(sys.argv[4])\n" + code)
         out = subprocess.run([sys.executable, "-c", script, str(self.sd_pack / "lib"), str(self.folder),
                               str(self.database), json.dumps(values)],
-                             capture_output=True, text=True, check=False)
+                             capture_output=True, text=True, check=False,
+                             env={**os.environ, "PYTHONPATH": self.pythonpath})
         if out.returncode:
             raise AssertionError(out.stderr)
         return out.stdout
@@ -107,20 +113,14 @@ class RefreshFixture(FollowFixture):
     def result(self):
         return self.setting(self.call("print(sr.host_key(sr.this_host()))").strip())
 
+    def run(self, *args, expect=0, extra_env=None):
+        return super().run(*args, expect=expect, extra_env={"PYTHONPATH": self.pythonpath, **(extra_env or {})})
+
     def full_updates(self):
         return [call for call in self.update_calls() if call == "update --apply"]
 
 
 class RefreshTest(unittest.TestCase):
-    def setUp(self):
-        shim = tempfile.TemporaryDirectory()
-        self.addCleanup(shim.cleanup)
-        pathlib.Path(shim.name, "sitecustomize.py").write_text(HOST_SHIM)
-        path = os.pathsep.join(filter(None, [shim.name, os.environ.get("PYTHONPATH")]))
-        patch = mock.patch.dict(os.environ, {"PYTHONPATH": path})
-        patch.start()
-        self.addCleanup(patch.stop)
-
     def fixture(self):
         f = RefreshFixture()
         self.addCleanup(f.destroy)
@@ -425,7 +425,8 @@ class RefreshTest(unittest.TestCase):
         """NEW (sd:6949). `request`, which the hub's refresh asks after a pin
         across local-machine-setup/, writes the row and prints its id."""
         f = self.fixture()
-        env = {**os.environ, "SD_PACK_ROOT": str(f.sd_pack), "REPO_SYNC_SD_DB": str(f.database)}
+        env = {**os.environ, "SD_PACK_ROOT": str(f.sd_pack), "REPO_SYNC_SD_DB": str(f.database),
+               "PYTHONPATH": f.pythonpath}
 
         out = subprocess.run([sys.executable, str(f.folder / "satellite_refresh.py"), "request"],
                              capture_output=True, text=True, env=env, check=False)
@@ -439,7 +440,8 @@ class RefreshTest(unittest.TestCase):
         the busy timeout. Held through the check, the lock fails nothing."""
         f = self.fixture()
         wanted = f.ask()
-        env = {**os.environ, "SD_PACK_ROOT": str(f.sd_pack), "REPO_SYNC_SD_DB": str(f.database)}
+        env = {**os.environ, "SD_PACK_ROOT": str(f.sd_pack), "REPO_SYNC_SD_DB": str(f.database),
+               "PYTHONPATH": f.pythonpath}
         # Another writer, through the pack's own open, holds the lock until its stdin closes.
         writer = subprocess.Popen(
             [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); from sd_db import connect; "
