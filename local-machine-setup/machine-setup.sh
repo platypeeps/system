@@ -10776,7 +10776,7 @@ case "$VERB" in
   # so the pack's lib/, the sd_db doctor reads, goes on PYTHONPATH (sd:3279).
   test)
     shift
-    [ -n "${SD_ACCEPTANCE_PACK:-}" ] || exec make -C "$DIR/.." test SUITE=machine-setup
+    [ -n "${SD_ACCEPTANCE_PACK:-}" ] || exec sh "$DIR/../lib/hand-run.sh" machine-setup "$@"
     PYTHONPATH="$SD_PACK_ROOT/lib${PYTHONPATH:+:$PYTHONPATH}" \
       exec "${PYTHON:-python3}" -m unittest discover -s "$DIR/tests" -t "$DIR" "$@"
     ;;

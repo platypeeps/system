@@ -89,7 +89,7 @@ case "${1:-}" in
         ;;
     test)
         shift
-        [ -n "${SD_ACCEPTANCE_PACK:-}" ] || exec make -C "$DIR/.." test SUITE=dependabot
+        [ -n "${SD_ACCEPTANCE_PACK:-}" ] || exec sh "$DIR/../lib/hand-run.sh" dependabot "$@"
         pick_python
         exec "$PYTHON" -m unittest discover -s "$DIR/tests" -t "$DIR" "$@"
         ;;

@@ -132,13 +132,21 @@ class HandRunsTakeThePin(unittest.TestCase):
                 self.assertRegex(suites, rf"(?m)^\s*run_suite {re.escape(suite)}(-[1-9])? ")
                 if entry.is_file() and TEST_ARM.search(entry.read_text(encoding="utf-8")):
                     self.assertEqual(self.hand_run(entry), ["-C", str(ROOT), "test", f"SUITE={suite}"])
+                    # make test runs the whole suite: an option it would
+                    # drop (a filter, -f) is refused, not silently lost.
+                    refused = self.hand_run(entry, "-k", "one case", rc=2)
+                    self.assertEqual(refused[0], [])
+                    self.assertIn("SD_ACCEPTANCE_PACK", refused[1])
+                    self.assertIn(f"make test SUITE={suite}", refused[1])
                 else:
                     for module in modules:
                         self.assertIn("make test SUITE=", ast.get_docstring(
                             ast.parse(module.read_text(encoding="utf-8"))) or "", module)
 
-    def hand_run(self, entry: pathlib.Path) -> list[str]:
-        """The arguments `make` got from `<entry> test -v`, the pack unset."""
+    def hand_run(self, entry: pathlib.Path, *args: str, rc: int = 0):
+        """The arguments `make` got from `<entry> test -v`, the pack unset;
+        with `args` instead of -v, those arguments (none if make never ran)
+        and stderr, the run having exited `rc`."""
         with tempfile.TemporaryDirectory() as tmp:
             stubs, log = pathlib.Path(tmp) / "bin", pathlib.Path(tmp) / "make.args"
             stubs.mkdir()
@@ -150,9 +158,11 @@ class HandRunsTakeThePin(unittest.TestCase):
                 (stubs / name).chmod(0o755)
             env = {"PATH": f"{stubs}:/usr/bin:/bin", "HOME": tmp, "PYTHON": str(stubs / "python3"),
                    "SYSTEM_TOOLS_CONFIG": str(pathlib.Path(tmp) / "config")}
-            run = subprocess.run(["sh", str(entry), "test", "-v"], env=env, cwd=tmp,
+            run = subprocess.run(["sh", str(entry), "test", *(args or ["-v"])], env=env, cwd=tmp,
                                  capture_output=True, text=True, timeout=60)
-            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(run.returncode, rc, run.stderr)
+            if args:
+                return (log.read_text(encoding="utf-8").splitlines() if log.is_file() else []), run.stderr
             if not log.is_file():
                 self.fail(f"{entry.name} test ran without make: {run.stderr.strip()}")
             words = log.read_text(encoding="utf-8").splitlines()

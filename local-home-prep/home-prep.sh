@@ -105,7 +105,7 @@ case "${1:-}" in
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/home-prep.XXXXXX")
     trap 'rm -rf "$tmp"' EXIT
     "$1" ;;
-  test) shift; [ -n "${SD_ACCEPTANCE_PACK:-}" ] || exec make -C "$DIR/.." test SUITE=home-prep
+  test) shift; [ -n "${SD_ACCEPTANCE_PACK:-}" ] || exec sh "$DIR/../lib/hand-run.sh" home-prep "$@"
         exec "${PYTHON:-python3}" -m unittest discover -s "$DIR/tests" -t "$DIR" "$@" ;;
   -h|--help|help) usage ;;
   *) usage >&2; exit 1 ;;
