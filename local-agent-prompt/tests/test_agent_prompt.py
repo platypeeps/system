@@ -277,6 +277,28 @@ class PromptDistribution(unittest.TestCase):
                         self.assertNotIn("example.test voice", result.stdout)
                     self.assertEqual(before, self.source.read_bytes())
 
+    def test_a_forced_refresh_keeps_a_legacy_edit_capture_refused(self):
+        """Lane review of sd:11267: an older version recorded only
+        <label>.sha. A block edited under it has no .src, so capture
+        refuses and names refresh --force, which replaced the edit with
+        nothing kept. The forced refresh now saves the block it replaces
+        in the state folder and names the file."""
+        self.run_script("refresh", "--apply")
+        for record in self.state.glob("*"):
+            if record.suffix != ".sha":
+                record.unlink()
+        claude = self.targets["claude"]
+        claude.write_bytes(claude.read_bytes().replace(b"# Writing style", b"# My own rule 42", 1))
+        refused = self.run_script("capture", "--apply", expected=1)
+        self.assertIn("refresh --apply --force", refused.stderr)
+        self.assertIn("saves the edited block", refused.stderr)
+        result = self.run_script("refresh", "--apply", "--force")
+        self.assertNotIn(b"My own rule 42", claude.read_bytes())
+        kept = list(self.state.glob("claude.replaced-*.md"))
+        self.assertEqual(len(kept), 1, sorted(p.name for p in self.state.iterdir()))
+        self.assertIn(b"# My own rule 42", kept[0].read_bytes())
+        self.assertIn(str(kept[0]), result.stdout)
+
     def test_a_block_without_an_overlay_still_captures(self):
         """PIN: the overlay record does not block an ordinary capture, nor
         one after the overlay is dropped and the block refreshed."""

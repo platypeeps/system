@@ -154,7 +154,7 @@ def public(captured):
     for line in captured.replace(b"\r\n", b"\n").splitlines():
         if digest(line) in mine and line.strip() not in have:
             raise ValueError(f"the block holds a line of {overlay} outside the overlay part;"
-                             " nothing captured: run refresh --apply --force, then edit again")
+                             " nothing captured: run refresh --apply --force (it saves the edited block in the state folder), then edit again")
     return captured
 
 def based(captured):
@@ -165,10 +165,10 @@ def based(captured):
     record = pathlib.Path(state_dir) / (label + ".src")
     if not record.is_file():
         raise ValueError("no record of the shared.md this block was written from;"
-                         " nothing captured: run refresh --apply --force, then edit again")
+                         " nothing captured: run refresh --apply --force (it saves the edited block in the state folder), then edit again")
     if record.read_text(encoding="ascii").strip() != hashlib.sha256(pathlib.Path(source).read_bytes()).hexdigest():
         raise ValueError("shared.md moved since this block was written;"
-                         " nothing captured: run refresh --apply --force, then edit again")
+                         " nothing captured: run refresh --apply --force (it saves the edited block in the state folder), then edit again")
     return captured
 
 def desired():
@@ -189,13 +189,13 @@ def run():
         if at < 0:
             if (pathlib.Path(state_dir) / (label + ".overlay")).exists():
                 raise ValueError("the block was installed with a local overlay and its marker line is gone;"
-                                 " nothing captured: run refresh --apply --force, then edit again")
+                                 " nothing captured: run refresh --apply --force (it saves the edited block in the state folder), then edit again")
             sys.stdout.buffer.write(based(body))
             return
         start = body.rfind(b"\n", 0, at) + 1
         if start != at:
             raise ValueError("the overlay marker line was edited; nothing captured:"
-                             " run refresh --apply --force, then edit again")
+                             " run refresh --apply --force (it saves the edited block in the state folder), then edit again")
         rest = body[at + len(MARK):].replace(b"\r\n", b"\n")
         if text and rest != b"\n" + text:
             raise ValueError(f"the block's overlay part differs from {overlay}; edit it there, then refresh")
@@ -499,6 +499,16 @@ cmd_refresh() {
         continue
       fi
       if [ "$APPLY" -eq 1 ]; then
+        # --force replaces an edit capture may refuse (a block from before
+        # the .src record): keep it in the state folder, never lose it.
+        if [ "$st" = edited ] || [ "$st" = unknown ]; then
+          saved="$STATE_DIR/$label.replaced-$(date +%Y%m%d%H%M%S).md"
+          if ! { mkdir -p "$STATE_DIR" && extract "$path" > "$saved.tmp" && mv "$saved.tmp" "$saved"; }; then
+            rm -f "$saved.tmp"
+            exit 1
+          fi
+          echo "  saved   $label's replaced block in $saved"
+        fi
         write_block "$path" || exit 1
         record_hash "$label" "$path" || exit 1
         echo "  wrote   $label $path ($st)"
