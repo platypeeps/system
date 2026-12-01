@@ -38,8 +38,10 @@ MARK = "__st_ok=1\n"
 
 
 def cache_file(env) -> Path:
-    state = env.get("XDG_STATE_HOME") or str(Path(env.get("HOME") or os.path.expanduser("~")) / ".local/state")
-    return Path(state) / "system/secrets/shell-cache.enc"
+    """Under HOME alone, never XDG_STATE_HOME: a shell start, the import's
+    terminal and the cron refill may each see another one, and env.sh
+    names this path (review of sd:11683)."""
+    return Path(env.get("HOME") or os.path.expanduser("~")) / ".local/state/system/secrets/shell-cache.enc"
 
 
 def var(name: str) -> str:

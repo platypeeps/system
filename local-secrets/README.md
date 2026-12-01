@@ -123,12 +123,14 @@ leaves `env.sh` as it was. `env.sh.bak-*` copies stay until you delete them.
 
 `cache` reads every `used-by shell` name in one `op inject` call and
 writes the lines `env.sh` loads, encrypted (`openssl enc`, AES-256), to
-`$XDG_STATE_HOME/system/secrets/shell-cache.enc`, mode 0600. The key is
+`~/.local/state/system/secrets/shell-cache.enc` (never `XDG_STATE_HOME`:
+a shell start may not see it), mode 0600. The key is
 the Keychain item `system-tools/shell-cache`, made once through
 `security -i` on stdin; `security -i` drops a line over about 4 KB, too
 short for the lines themselves. A failed or short read writes nothing.
-The example job `local-cron-jobs/examples/secrets-cache-daily.job` runs
-it daily; `doctor` reports a cache that is missing, unreadable, over two
+The job `local-cron-jobs/examples/secrets-cache-daily.job` runs it
+daily on every machine: `local-machine-setup/examples/profiles/common.cron`
+names it, so the cron stage installs it; `doctor` reports a cache that is missing, unreadable, over two
 days old, or lacks a `used-by shell` name.
 
 A missing cache or a locked Keychain loads nothing and prints nothing:

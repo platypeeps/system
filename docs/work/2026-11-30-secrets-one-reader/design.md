@@ -123,7 +123,8 @@ the Keychain item holds; the ruling's gain, no plaintext at rest, stays.
    before each) and writes one `__st_s_<name>='<value>'` line a name,
    single-quote escaped, plus a mark and a stamp line, encrypted with
    `openssl enc` (AES-256-CBC, PBKDF2) to the 0600 file
-   `$XDG_STATE_HOME/system/secrets/shell-cache.enc`, temp then rename.
+   `~/.local/state/system/secrets/shell-cache.enc`, temp then rename;
+   never `XDG_STATE_HOME`, which a shell start may not see.
    The key is the Keychain item `system-tools/shell-cache`, created once
    through `security -i` on stdin and never changed; `openssl` takes it on
    a pipe. A failed or partial read writes nothing and exits 1; the old
@@ -137,7 +138,8 @@ the Keychain item holds; the ruling's gain, no plaintext at rest, stays.
    and restoring xtrace. A missing file, a locked Keychain or a wrong key
    prints nothing. Case branches keep their labels and pick their own
    names.
-4. **Refresh.** A daily `local-cron-jobs` example runs `cache`. `status`
+4. **Refresh.** A daily `local-cron-jobs` example runs `cache`; the
+   repository's `common.cron` names it, so every machine installs it. `status`
    and `doctor` report a missing or unreadable cache, one older than two
    days or stamped in the future, or a `used-by shell` name it lacks.
 5. **Switch.** After a good fill, the import writes the new `env.sh`

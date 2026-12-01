@@ -41,7 +41,7 @@ Usage: secrets.sh <command>
               local-health-check reads these codes.
   cache       Read every `used-by shell` name in one `op inject` call and
               write the lines env.sh loads, encrypted, to
-              $XDG_STATE_HOME/system/secrets/shell-cache.enc; the key is
+              ~/.local/state/system/secrets/shell-cache.enc; the key is
               the Keychain item system-tools/shell-cache. A failed or short
               read writes nothing and exits 1.
   import      Dry run: each plaintext secret in <config>'s .env files and

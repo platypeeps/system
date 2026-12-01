@@ -951,6 +951,63 @@ done
         self.assertIn("CHANGED", out.getvalue())
         self.assertEqual(self.shell.read_text(), ENV_SH + "export EDITED=1\n")
 
+    # Review round 1 (sd:11683), class: a state the change documents or
+    # relies on that no path reaches. Each instance has its test below.
+
+    # Instance: the daily refill runs only once machine setup installs it.
+    def test_every_machine_installs_the_daily_refill(self):
+        roster = (FOLDER.parent / "local-machine-setup/examples/profiles/common.cron").read_text()
+        names = [ln.strip() for ln in roster.splitlines() if ln.strip() and not ln.startswith("#")]
+        self.assertIn("secrets-cache-daily", names)
+        self.assertTrue((FOLDER.parent / "local-cron-jobs/examples/secrets-cache-daily.job").is_file())
+
+    # Instance: a token appended to a switched env.sh moves on a rerun.
+    def test_a_token_added_after_the_switch_moves_on_a_rerun(self):
+        self.assertEqual(self.write().returncode, 0)
+        with self.shell.open("a") as f:
+            f.write(f"export NEW_TOKEN='{VALUE}-new'\n")
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout)
+        text = self.shell.read_text()
+        self.assertNotIn(VALUE, text)
+        self.assertEqual(text.count("# Secrets come from"), 1)
+        self.assertEqual(text.count('eval "unset __st_t'), 1)
+        out = self.source("sh", show="GH_TOKEN NEW_TOKEN")
+        self.assertEqual(out.stdout, f"GH_TOKEN={VALUE}\nNEW_TOKEN={VALUE}-new\n", out.stderr)
+
+    # Instance: a linked env.sh; a rename would leave the plaintext in the
+    # file the link or the other name points at.
+    def test_a_linked_env_sh_is_refused_before_any_write(self):
+        target = self.tmp / "dotfiles/env.sh"
+        target.parent.mkdir()
+        for link in (os.symlink, os.link):
+            with self.subTest(link=link.__name__):
+                target.write_text(ENV_SH)
+                self.shell.unlink()
+                link(target, self.shell)
+                done = self.write()
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn("KEPT", done.stdout)
+                self.assertEqual(target.read_text(), ENV_SH)
+                self.assertEqual(self.shell.is_symlink(), link is os.symlink)
+                self.assertNotIn("item create", self.argv_log())
+                self.assertFalse(self.cache.exists())
+
+    # Instance: the cache path. A shell start sees no XDG_STATE_HOME the
+    # import's terminal had, and the cron refill may see another.
+    def test_the_cache_path_takes_no_xdg_state_home(self):
+        done = self.write(XDG_STATE_HOME=str(self.tmp / "xdg-a"))
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertTrue(self.cache.is_file())
+        out = self.source("sh", show="GH_TOKEN")
+        self.assertEqual(out.stdout, f"GH_TOKEN={VALUE}\n", out.stderr)
+        old = self.cache.read_bytes()
+        self.env["XDG_STATE_HOME"] = str(self.tmp / "xdg-b")
+        self.assertEqual(self.run_verb("cache").returncode, 0)
+        self.assertNotEqual(self.cache.read_bytes(), old)
+        self.assertEqual(self.run_verb("status").returncode, 0)
+        self.assertFalse((self.tmp / "xdg-a").exists() or (self.tmp / "xdg-b").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

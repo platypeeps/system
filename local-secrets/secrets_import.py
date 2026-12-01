@@ -341,7 +341,7 @@ SHELL_HEAD = """\
 # sd:11683); a missing cache leaves them unset. Xtrace stays off here.
 case $- in *x*) __st_x=1 ;; *) __st_x= ;; esac
 set +x
-__st_c="${XDG_STATE_HOME:-$HOME/.local/state}/system/secrets/shell-cache.enc"
+__st_c="$HOME/.local/state/system/secrets/shell-cache.enc"
 if [ -r "$__st_c" ] && __st_t=$(security find-generic-password -s %(item)s -w 2>/dev/null |
     openssl %(cipher)s -d -pass stdin -in "$__st_c" 2>/dev/null); then
     case "$__st_t" in "__st_ok=1"*) eval "$__st_t" ;; esac
@@ -365,15 +365,18 @@ def shell_text(before: bytes, entries: list[Entry]) -> bytes:
         v = secrets_cache.var(e.secret)
         lines[e.number - 1] = f'{ws}[ -z "${{{v}+x}}" ] || {e.prefix.lstrip()}{e.var}="${v}"{e.tail}'
     head = [lines.pop(0)] if lines and lines[0].startswith("#!") else []
-    body = "\n".join(lines)
+    # A rerun over a switched file: one load block and one cleanup, the
+    # cleanup last, so a line appended after it still reads the cache.
+    body = "\n".join(lines).replace(SHELL_HEAD, "", 1).replace(SHELL_FOOT, "", 1)
     text = "\n".join(head + [SHELL_HEAD + body]) + ("" if body.endswith("\n") else "\n") + SHELL_FOOT
     return text.encode("utf-8", "surrogateescape")
 
 
 def exported(shell: list[str], path: Path, env) -> dict[bytes, bytes] | None:
     """The environment `path` exports, sourced in a clean shell."""
-    clean = {k: env[k] for k in ("HOME", "PATH", "USER", "LOGNAME", "TMPDIR",
-                                 "XDG_STATE_HOME", "XDG_CONFIG_HOME") if env.get(k)}
+    # What a shell start under launchd has; an XDG_* of the import's
+    # terminal would hide a path only that terminal sees.
+    clean = {k: env[k] for k in ("HOME", "PATH", "USER", "LOGNAME", "TMPDIR") if env.get(k)}
     try:
         done = subprocess.run([*shell, "-c", '. "$1" >/dev/null 2>&1 </dev/null; exec env -0', "sh", str(path)],
                               env=clean, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False)
@@ -462,6 +465,13 @@ def write(env, out, tools: list[str]) -> int:
         print(f"KEPT {path}: {reason}; --write rewrites only one statement per line", file=out)
         kept.append(path)
     moving = [e for e in entries if e.moves]
+    if tools == ["shell"] and moving:
+        path = moving[0].path
+        # A rename replaces the link, not the file it names: that file
+        # would keep its plaintext (review of sd:11683).
+        if path.is_symlink() or path.stat().st_nlink > 1:
+            print(f"KEPT {path}: a symlink or a hard link; import a plain file", file=out)
+            kept.append(path)
     if kept or collisions or unreadable:
         print("import: stopped before any write; fix the lines above and rerun", file=out)
         return 1
@@ -543,7 +553,7 @@ def write(env, out, tools: list[str]) -> int:
     for e in moving:
         by_file.setdefault(e.path, []).append(e)
     if tools == ["shell"]:
-        for path, group in by_file.items():
+        for path, group in by_file.items():  # env.sh only, checked above
             rc = switch(path, texts[path], group, env, out)
         print(f"import: {len(moving) if rc == 0 else 0} plaintext value(s) moved;"
               " run secrets.sh doctor", file=out)
