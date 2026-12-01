@@ -3,7 +3,8 @@
 The dashboard in the command pack renders `docs/design/*.md` and the table of
 `local-cron-jobs/examples/*.job`. Its tests ran this checkout's own files until
 pack sd:6044 gave them fixtures, so the checks on what this repository ships
-live here, run against the converter in the pinned pack (`SD_ACCEPTANCE_PACK` or `.ci/pack`).
+live here, run against the converter in the pinned pack (`SD_ACCEPTANCE_PACK` or `.ci/pack`);
+`make test SUITE=design-docs` fetches the pin.
 
 Each check is a function over a root that returns its problems. The real tree
 must return none; a planted fault in a temporary tree must return one, so a

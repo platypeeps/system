@@ -287,6 +287,7 @@ case "${1:-}" in
           jev_rank "$2" ;;
   lenses) ls "$LENS_DIR" | sed 's/\.md$//' ;;
   test)   shift
+          [ -n "${SD_ACCEPTANCE_PACK:-}" ] || exec make -C "$ROOT/.." test SUITE=adversarial-gate
           exec "${PYTHON:-python3}" -m unittest discover -s "$ROOT/tests" -t "$ROOT" "$@" ;;
   -h|--help|help) usage ;;
   "")

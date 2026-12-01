@@ -109,7 +109,8 @@ run() {
 
 case "${1:-}" in
   run) [ "$#" -eq 1 ] || { usage >&2; exit 1; }; run ;;
-  test) shift; exec "${PYTHON:-python3}" -m unittest discover -s "$DIR/tests" -t "$DIR" "$@" ;;
+  test) shift; [ -n "${SD_ACCEPTANCE_PACK:-}" ] || exec make -C "$DIR/.." test SUITE=night-triage
+        exec "${PYTHON:-python3}" -m unittest discover -s "$DIR/tests" -t "$DIR" "$@" ;;
   -h|--help|help) usage ;;
   *) usage >&2; exit 1 ;;
 esac

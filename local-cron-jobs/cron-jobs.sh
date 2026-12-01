@@ -2573,6 +2573,7 @@ case "${1:-}" in
   logs)      [ -n "${2:-}" ] || { echo "usage: cron-jobs.sh logs <job> [lines]" >&2; exit 1; }
              cmd_logs "$2" "${3:-}" ;;
   test)      shift
+             [ -n "${SD_ACCEPTANCE_PACK:-}" ] || exec make -C "$ROOT/.." test SUITE=cron-jobs
              exec "${PYTHON:-python3}" -m unittest discover -s "$ROOT/tests" -t "$ROOT" "$@" ;;
   -h|--help|help)
     echo "$USAGE"

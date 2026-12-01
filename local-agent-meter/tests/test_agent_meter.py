@@ -12,6 +12,9 @@ one that fails, because `find_bin` falls back to
 the Homebrew prefix when PATH has none and the real binary's answer is not a
 fixture. What matters about `rtk` here is only that its failure is an
 `errors.rtk` entry beside the rows, not instead of them.
+
+The collector imports the pinned pack's sd_db (`SD_ACCEPTANCE_PACK`, else
+`.ci/pack`): run this with `make test SUITE=agent-meter`, which fetches it.
 """
 
 import json

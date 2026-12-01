@@ -26,6 +26,7 @@ case "${1:-}" in
   check) REPORT=0 ;;
   test)
     shift
+    [ -n "${SD_ACCEPTANCE_PACK:-}" ] || exec make -C "$DIR/.." test SUITE=health-check
     exec "${PYTHON:-python3}" -m unittest discover -s "$DIR/tests" -t "$DIR" "$@"
     ;;
   -h|--help|help)

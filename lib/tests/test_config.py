@@ -1,4 +1,8 @@
-"""The shared config location: lib/config.sh and lib/system_tools_config.py agree."""
+"""The shared config location: lib/config.sh and lib/system_tools_config.py agree.
+
+Some checks read the pinned pack (`SD_ACCEPTANCE_PACK`, else `.ci/pack`):
+run them with `make test SUITE=lib`, which fetches the pin.
+"""
 
 import os
 import random

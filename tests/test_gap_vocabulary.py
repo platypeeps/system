@@ -99,5 +99,67 @@ class NoLivePack(unittest.TestCase):
         self.assertEqual(hits, [], "use os.environ.get('SD_ACCEPTANCE_PACK') or <repo>/.ci/pack")
 
 
+#: A `<tool>.sh` case arm for the `test` subcommand.
+TEST_ARM = re.compile(r"^\s*test\)", re.MULTILINE)
+
+
+class HandRunsTakeThePin(unittest.TestCase):
+    """sd:11317: a hand run of a suite that reads the pinned pack fetches it.
+
+    `<tool>.sh test` with SD_ACCEPTANCE_PACK unset hands off to `make test
+    SUITE=<tool>`, which fetches `.ci/pack` at the pin; a folder with no
+    such entrypoint names that command in its docstring instead. The gate
+    always sets SD_ACCEPTANCE_PACK, so the handoff never recurses."""
+
+    def readers(self) -> dict[pathlib.Path, list[pathlib.Path]]:
+        files = subprocess.run(["git", "ls-files", "-z", "--", "*/tests/*.py"],
+                               cwd=ROOT, capture_output=True, text=True, check=True).stdout.split("\0")
+        found: dict[pathlib.Path, list[pathlib.Path]] = {}
+        for name in files:
+            if name and not name.startswith("tests/") \
+                    and "SD_ACCEPTANCE_PACK" in (ROOT / name).read_text(encoding="utf-8"):
+                found.setdefault(ROOT / name.split("/", 1)[0], []).append(ROOT / name)
+        return found
+
+    def test_every_suite_that_reads_the_pin_routes_a_hand_run_to_make_test(self) -> None:
+        suites = (ROOT / "tests" / "ci-native.sh").read_text(encoding="utf-8")
+        readers = self.readers()
+        self.assertIn(ROOT / "local-home-prep", readers)
+        for folder, modules in sorted(readers.items()):
+            suite = folder.name.removeprefix("local-")
+            entry = folder / f"{suite}.sh"
+            with self.subTest(folder=folder.name):
+                self.assertRegex(suites, rf"(?m)^\s*run_suite {re.escape(suite)}(-[1-9])? ")
+                if entry.is_file() and TEST_ARM.search(entry.read_text(encoding="utf-8")):
+                    self.assertEqual(self.hand_run(entry), ["-C", str(ROOT), "test", f"SUITE={suite}"])
+                else:
+                    for module in modules:
+                        self.assertIn("make test SUITE=", ast.get_docstring(
+                            ast.parse(module.read_text(encoding="utf-8"))) or "", module)
+
+    def hand_run(self, entry: pathlib.Path) -> list[str]:
+        """The arguments `make` got from `<entry> test -v`, the pack unset."""
+        with tempfile.TemporaryDirectory() as tmp:
+            stubs, log = pathlib.Path(tmp) / "bin", pathlib.Path(tmp) / "make.args"
+            stubs.mkdir()
+            # make records its words; python only says it ran, so a suite
+            # that did not hand off fails fast here instead of running.
+            for name, body in (("make", f'printf "%s\\n" "$@" > "{log}"\n'),
+                               ("python3", 'echo "ran python3 $*" >&2\n')):
+                (stubs / name).write_text(f"#!/bin/sh\n{body}exit 0\n", encoding="utf-8")
+                (stubs / name).chmod(0o755)
+            env = {"PATH": f"{stubs}:/usr/bin:/bin", "HOME": tmp, "PYTHON": str(stubs / "python3"),
+                   "SYSTEM_TOOLS_CONFIG": str(pathlib.Path(tmp) / "config")}
+            run = subprocess.run(["sh", str(entry), "test", "-v"], env=env, cwd=tmp,
+                                 capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            if not log.is_file():
+                self.fail(f"{entry.name} test ran without make: {run.stderr.strip()}")
+            words = log.read_text(encoding="utf-8").splitlines()
+        if len(words) > 1:
+            words[1] = str(pathlib.Path(words[1]).resolve())
+        return words
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2 if "-v" in sys.argv else 1)

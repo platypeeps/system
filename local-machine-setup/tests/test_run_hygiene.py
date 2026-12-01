@@ -202,7 +202,8 @@ class RunHygiene(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_the_test_verb_still_passes_its_own_options_on(self):
-        result = self.run_verb("test", "--failfast")
+        # A set pack runs unittest here; unset, the verb hands off to make.
+        result = self.run_verb("test", "--failfast", SD_ACCEPTANCE_PACK=str(self.base))
         self.assertNotIn("unknown option", result.stderr)
 
 

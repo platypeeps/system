@@ -9,6 +9,9 @@ fleet's copy outlives a `git reset --hard`. `offsite-verify.py` is the check
 that reports a silent absence of the database snapshot on the NAS, so its own
 failure paths are what matter: a share that is not there, a snapshot that will
 not open, and counts that do not match the manifest.
+
+The verifier imports the pinned pack's sd_db (`SD_ACCEPTANCE_PACK`, else
+`.ci/pack`): run this with `make test SUITE=mirror-sync`, which fetches it.
 """
 
 from __future__ import annotations
