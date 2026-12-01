@@ -162,6 +162,11 @@ def parse(path: Path, tool: str, in_scope: bool, text: str, out) -> list[Entry]:
         value = next(g for g in literal.groups()[:3] if g is not None)
         if value in ("", "change-me") or value.startswith("@secret:"):
             continue
+        if var.startswith("OP_"):
+            # A 1Password credential (a service account token may write
+            # another vault) never goes into the runtime vault the read-only
+            # account reads (sd:11683 round 6).
+            continue
         try:
             value.encode("utf-8")
         except UnicodeEncodeError:
@@ -342,6 +347,7 @@ SHELL_HEAD = """\
 case $- in *x*) __st_x=1 ;; *) __st_x= ;; esac
 set +x
 __st_c="$HOME/.local/state/system/secrets/shell-cache.enc"
+__st_miss=__st_missing_cached_secret
 if [ -r "$__st_c" ] && __st_t=$(security find-generic-password -s %(item)s -w 2>/dev/null |
     openssl %(cipher)s -d -pass stdin -in "$__st_c" 2>/dev/null); then
     case "$__st_t" in "__st_ok=1"*) eval "$__st_t" ;; esac
@@ -349,7 +355,7 @@ fi
 """ % {"item": secrets_cache.ITEM, "cipher": " ".join(secrets_cache.CIPHER)}
 SHELL_UNSET = re.compile(r"^for __st_v in ([A-Za-z0-9_ ]*); do eval .*\n", re.M)
 SHELL_FOOT = """\
-eval "unset __st_v __st_t __st_c __st_names ${__st_names:-}"
+eval "unset __st_v __st_miss __st_t __st_c __st_names ${__st_names:-}"
 [ -z "$__st_x" ] || set -x
 unset __st_x
 """
@@ -363,11 +369,12 @@ def shell_text(before: bytes, entries: list[Entry]) -> bytes:
     lines = before.decode("utf-8", "surrogateescape").split("\n")
     # Only the value word changes, so every line keeps its shell shape (a
     # continued line, a case branch the switch's check does not run). A
-    # moved variable left empty, the cache missing or short, is unset in
-    # the cleanup: an empty export would win over a tool's .env.
+    # moved variable the cache lacks reads a mark, and the cleanup unsets
+    # it: an empty export would win over a tool's .env, and a branch that
+    # sets one empty on purpose stays empty.
     moved = []
     for e in entries:
-        lines[e.number - 1] = f'{e.prefix}{e.var}="${secrets_cache.var(e.secret)}"{e.tail}'
+        lines[e.number - 1] = f'{e.prefix}{e.var}="${{{secrets_cache.var(e.secret)}-$__st_miss}}"{e.tail}'
         moved.append(e.var)
     head = [lines.pop(0)] if lines and lines[0].startswith("#!") else []
     # A rerun over a switched file: one load block and one cleanup, the
@@ -378,7 +385,7 @@ def shell_text(before: bytes, entries: list[Entry]) -> bytes:
         moved = found.group(1).split() + moved
         body = body[:found.start()] + body[found.end():]
     body = body.replace(SHELL_FOOT, "", 1)
-    unset = "for __st_v in %s; do eval \"[ -n \\\"\\${$__st_v-}\\\" ] || unset $__st_v\"; done\n" % (
+    unset = "for __st_v in %s; do eval \"[ \\\"\\$__st_miss\\\" != \\\"\\${$__st_v-}\\\" ] || unset $__st_v\"; done\n" % (
         " ".join(dict.fromkeys(moved)))
     text = ("\n".join(head + [SHELL_HEAD + body]) + ("" if body.endswith("\n") else "\n")
             + unset + SHELL_FOOT)

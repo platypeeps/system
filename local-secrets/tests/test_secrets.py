@@ -791,6 +791,28 @@ class ShellCache(Fixture):
                 self.assertEqual(out.stdout, "MODE=work\nSERVICE_KEY=work-key-value\n", out.stderr)
                 self.assertEqual(out.stderr, "")
 
+    def test_a_1password_token_never_moves(self):
+        # Round 6 of sd:11683: a service account token can write another
+        # vault (Backups); copying it into the runtime vault hands it to
+        # the read-only runtime account.
+        line = f"export OP_BACKUP_SERVICE_ACCOUNT_TOKEN='{VALUE}-op'\n"
+        self.shell.write_text(ENV_SH + line)
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIsNone(self.stored("shell-op-backup-service-account-token"))
+        self.assertIn(line, self.shell.read_text())
+
+    def test_a_deliberate_empty_export_stays_empty(self):
+        # Round 6 of sd:11683: only a missing cached name is unset, never a
+        # branch that sets the variable empty on purpose.
+        self.shell.write_text(ENV_SH.replace("export SERVICE_KEY=home-key-value", "export SERVICE_KEY="))
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                out = self.source(shell, "", "SERVICE_KEY")
+                self.assertEqual(out.stdout, "SERVICE_KEY=\n", out.stderr)
+
     def test_a_missing_cache_leaves_moved_variables_unset(self):
         done = self.write()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -1006,7 +1028,7 @@ done
         text = self.shell.read_text()
         self.assertNotIn(VALUE, text)
         self.assertEqual(text.count("# Secrets come from"), 1)
-        self.assertEqual(text.count('eval "unset __st_v __st_t'), 1)
+        self.assertEqual(text.count('eval "unset __st_v __st_miss __st_t'), 1)
         self.assertEqual(text.count("for __st_v in "), 1)
         out = self.source("sh", show="GH_TOKEN NEW_TOKEN")
         self.assertEqual(out.stdout, f"GH_TOKEN={VALUE}\nNEW_TOKEN={VALUE}-new\n", out.stderr)
