@@ -508,7 +508,8 @@ than a nightly double-pull.
 
 The profiles are the names in machine-setup's profiles folder
 (`<config>/machine-setup/profiles`, one `<name>.<kind>` file or more each);
-`MACHINE_SETUP_PROFILES` overrides the list. A profile with a
+`MACHINE_SETUP_PROFILES`, exported or in `machine-setup.env`, overrides
+the list. A profile with a
 `<name>.repos-alone` file there does **not** layer on `repos.common.conf`:
 for a machine that carries only the toolbox. Every other pair is common +
 profile. A profiles folder with no such flag at all predates it: there the

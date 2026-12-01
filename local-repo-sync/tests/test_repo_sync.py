@@ -1318,6 +1318,26 @@ class ConfigDirTest(unittest.TestCase):
         refused = f.run("list", expect=1, extra_env={"REPO_SYNC_PROFILE": "terra"})
         self.assertIn("unknown profile 'terra' (want: alpha beta)", refused.stderr)
 
+    def test_a_recorded_profile_machine_setup_env_declares_is_known(self):
+        """Lane review of sd:11270: README documents MACHINE_SETUP_PROFILES
+        in machine-setup.env. machine-setup records `personal` from it, and
+        the nightly run, which never sources that file, refused the name."""
+        f = self.fixture(profile="alpha")
+        config = f.tmp / "config"
+        (config / "machine-setup").mkdir(parents=True)
+        (config / "machine-setup/machine-setup.env").write_text(
+            'MACHINE_SETUP_PROFILES="personal work"\n')
+        state = f.tmp / "state"
+        state.mkdir()
+        (state / "profile").write_text("personal\n")
+        (f.folder / "repos.common.conf").write_text("shared owner/shared\n")
+        (f.folder / "repos.personal.conf").write_text("p owner/personal-one\n")
+        env = {"REPO_SYNC_PROFILE": None, "MACHINE_SETUP_PROFILES": None,
+               "MACHINE_SETUP_PROFILE_DIR": str(f.tmp / "no-profiles"),
+               "MACHINE_SETUP_STATE": str(state), "SYSTEM_TOOLS_CONFIG": str(config)}
+        listed = f.run("list", extra_env=env)
+        self.assertIn("owner/personal-one", listed.stdout)
+
     def test_a_flagged_profile_reads_its_conf_alone(self):
         """REGRESSION (sd:11270): reading one conf alone was the terra
         profile's, by name; it is a flag file in the profiles folder."""

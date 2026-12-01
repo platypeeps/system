@@ -193,6 +193,24 @@ class ConfigDirTest(Fixture):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("unknown profile 'terra' (want: alpha beta)", refused.stderr)
 
+    def test_a_recorded_profile_machine_setup_env_declares_is_known(self):
+        """Lane review of sd:11270: README documents MACHINE_SETUP_PROFILES
+        in machine-setup.env. machine-setup records `personal` from it, and
+        this tool, which never sources that file, refused the name."""
+        config = self.tmp / "config"
+        (config / "machine-setup").mkdir(parents=True)
+        (config / "machine-setup/machine-setup.env").write_text(
+            'MACHINE_SETUP_PROFILES="personal work"\n')
+        state = self.tmp / "state"
+        state.mkdir()
+        (state / "profile").write_text("personal\n")
+        env = {"AI_APPS_PROFILE": None, "MACHINE_SETUP_PROFILES": None,
+               "MACHINE_SETUP_PROFILE_DIR": None, "MACHINE_SETUP_STATE": str(state),
+               "SYSTEM_TOOLS_CONFIG": str(config)}
+        result = self.run_tool("capture", extra_env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.folder / "profiles" / "personal.inv").is_file())
+
     def test_no_recorded_profile_is_refused_not_guessed(self):
         """REGRESSION (sd:11270): with no recorded profile and no work root
         the tool called the machine personal and wrote personal.inv."""

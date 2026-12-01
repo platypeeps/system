@@ -167,6 +167,25 @@ class Profiles(unittest.TestCase):
         env = dict(self.env, MACHINE_SETUP_PROFILES="delta  epsilon")
         self.assertEqual(shell("st_profiles", env).stdout, "delta\nepsilon\n")
 
+    def test_the_list_machine_setup_env_declares_counts(self):
+        """Lane review of sd:11270: README documents MACHINE_SETUP_PROFILES
+        in machine-setup.env, and a standalone caller (repo-sync, ai-apps)
+        never sources that file. The file's list counts there too; an
+        exported list still wins."""
+        (self.conf / "machine-setup/machine-setup.env").write_text(
+            'MACHINE_SETUP_PROFILES="personal work"\nOTHER=1\n')
+        self.assertEqual(shell("st_profiles", self.env).stdout, "personal\nwork\n")
+        env = dict(self.env, MACHINE_SETUP_PROFILES="delta")
+        self.assertEqual(shell("st_profiles", env).stdout, "delta\n")
+        done = shell('st_profiles >/dev/null; echo "${OTHER-unset}"', self.env)
+        self.assertEqual(done.stdout, "unset\n")
+
+    def test_a_machine_setup_env_that_does_not_source_falls_back(self):
+        (self.conf / "machine-setup/machine-setup.env").write_text("if then\n")
+        done = shell("st_profiles", self.env)
+        self.assertEqual((done.returncode, done.stdout), (0, "alpha\nbeta\n"))
+        self.assertIn("does not source", done.stderr)
+
     def test_no_profile_folder_lists_none(self):
         env = dict(self.env, SYSTEM_TOOLS_CONFIG=str(Path(self.tmp.name) / "missing"))
         done = shell("st_profiles", env)

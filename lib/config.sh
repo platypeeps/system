@@ -56,12 +56,30 @@ st_label_prefix() {
 # <name>.<kind> file in <config>/machine-setup/profiles (or
 # MACHINE_SETUP_PROFILE_DIR) but common. A name with other than letters,
 # digits, `_` or `-` is no profile. No folder lists none (sd:11270).
+# An unset MACHINE_SETUP_PROFILES is read from <config>/machine-setup/
+# machine-setup.env, where README documents it: repo-sync and ai-apps
+# never source that file. It is read in a subshell, so none of its other
+# names reach the caller; a file that does not source is named on stderr.
 st_profiles() {
-    if [ -n "${MACHINE_SETUP_PROFILES:-}" ]; then
+    _st_list=${MACHINE_SETUP_PROFILES-}
+    _st_msenv="$SYSTEM_TOOLS_CONFIG/machine-setup/machine-setup.env"
+    if [ -z "${MACHINE_SETUP_PROFILES+x}" ] && [ -f "$_st_msenv" ]; then
+        _st_list=$(
+            . "$_st_msenv" >/dev/null 2>&1 </dev/null || exit 1
+            printf '%s\n' "${MACHINE_SETUP_PROFILES-}"
+        ) || {
+            printf 'st_profiles: %s does not source; its profiles are ignored\n' "$_st_msenv" >&2
+            _st_list=
+        }
+    fi
+    unset _st_msenv
+    if [ -n "$_st_list" ]; then
         # shellcheck disable=SC2086 # a space-separated list, split on purpose
-        printf '%s\n' $MACHINE_SETUP_PROFILES
+        printf '%s\n' $_st_list
+        unset _st_list
         return 0
     fi
+    unset _st_list
     for _st_p in "${MACHINE_SETUP_PROFILE_DIR:-$SYSTEM_TOOLS_CONFIG/machine-setup/profiles}"/*.*; do
         [ -f "$_st_p" ] || continue
         _st_p=${_st_p##*/}
