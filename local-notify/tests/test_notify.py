@@ -314,6 +314,21 @@ class DefaultBehaviourTest(NotifyTestCase):
         self.assertTrue(self.banner_sent(), r.stderr)
         self.assertFalse(self.ntfy_sent(), "posted to the default ntfy host")
 
+    def test_a_strict_run_fails_when_an_ntfy_secret_did_not_resolve(self):
+        """Without -b a channel that tried and failed fails the run; an
+        unresolved secret is that, not an unconfigured channel (sd:11312)."""
+        for name in ("op", "security"):
+            self.fx._write(self.fx.bin_dir / name, "#!/bin/sh\nexit 1\n")
+        (self.fx.config / "notify" / ".env").write_text("NTFY_TOKEN=@secret:notify-ntfy-token\n")
+        env = self.fx.environ({"JEV_NOTIFY": "0"})
+        del env["NTFY_TOKEN"]
+        r = subprocess.run(["sh", str(self.fx.script), "-c", "local,ntfy", "msg"],
+                           env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.banner_sent(), r.stderr)
+        self.assertFalse(self.ntfy_sent())
+
     def test_a_missing_topic_names_the_config_file_to_copy_to(self):
         """The settings live in <config>/notify/.env, and the error says so."""
         r = self.fx.run(["-c", "ntfy", "msg"], env={"NTFY_TOPIC": "", "JEV_NOTIFY": "0"})

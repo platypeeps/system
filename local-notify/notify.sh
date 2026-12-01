@@ -447,14 +447,15 @@ send_local() {
 }
 
 send_ntfy() {
+  # A failed secret may be the token, the server or the topic: either way ntfy
+  # could post unauthenticated, or to the public default host. It is a failed
+  # delivery (1), not an unconfigured channel (2): a strict run must fail.
+  if [ "$NOTIFY_SECRET_FAILED" = 1 ]; then
+    echo "notify.sh: ntfy not sent: a secret in $NOTIFY_ENV_FILE did not resolve" >&2
+    return 1
+  fi
   if [ -z "${NTFY_TOPIC:-}" ]; then
     echo "notify.sh: NTFY_TOPIC not set (export it, or copy local-notify/.env.example to $NOTIFY_ENV_FILE)" >&2
-    return 2
-  fi
-  # A failed secret may be the token or the server: either way ntfy could
-  # post unauthenticated, or post the token to the public default host.
-  if [ "$NOTIFY_SECRET_FAILED" = 1 ]; then
-    echo "notify.sh: ntfy skipped: a secret in $NOTIFY_ENV_FILE did not resolve" >&2
     return 2
   fi
   server="${NTFY_SERVER:-https://ntfy.sh}"
