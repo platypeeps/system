@@ -1303,6 +1303,21 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
                 self.assertTrue(path.is_file(), path)
                 self.assertNotIn("repos/system", path.read_text())
 
+    def test_kiss_audit_skips_skills_a_ruling_kept(self):
+        # system sd:11469: the job re-filed sd-skill-adopt for retirement
+        # every week though decision #95290 on a skill-retire item kept it.
+        # Step 2 reads those items' decision notes and may run the reads.
+        text = (FOLDER / "examples" / "kiss-audit-weekly.job").read_text()
+        step2 = text[text.index(" 2. "):text.index(" 3. ")]
+        self.assertIn("sd store items --belongs-to", step2)
+        self.assertIn("skill-retire:", step2.split("sd task add")[0])
+        self.assertIn("sd note list", step2)
+        self.assertIn("decision note", step2)
+        self.assertIn("exact", step2)
+        tools = text[text.index("--allowedTools"):]
+        self.assertIn("Bash(sd store items:*)", tools)
+        self.assertIn("Bash(sd note list:*)", tools)
+
     def test_the_lane_run_example_outwaits_the_lane_unwind(self):
         # pack sd:9392 row 6: a lane run's TERM unwind (GROUP_CLEANUP_SECONDS,
         # 5 s, per group) must end before the wrapper's KILL, or sd-ship
