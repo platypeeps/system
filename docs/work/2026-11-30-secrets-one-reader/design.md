@@ -134,10 +134,11 @@ the Keychain item holds; the ruling's gain, no plaintext at rest, stays.
    succeeds and it starts with the mark. Only a secret line's value word
    changes, to `"${__st_s_<name>-$__st_miss}"`, so each line keeps its
    shell shape (a continued line, a case branch the switch's check does
-   not run). It ends by unsetting each moved variable holding the mark, a
-   name the cache lacks (an empty export wins over a tool's `.env`; an
-   empty export on purpose stays), then every `__st_` name, and restoring
-   xtrace. An `OP_*` variable never moves: a service account token may
+   not run). It ends by unsetting every exported variable holding the mark, a
+   name the cache lacks or a copy of one (an empty export wins over a
+   tool's `.env`; an empty export on purpose stays), then every `__st_`
+   name, and restoring xtrace and verbose, both off while it loads:
+   verbose would echo the eval's input, the whole cache. An `OP_*` variable never moves: a service account token may
    write another vault, and the runtime account reads this one. A missing file, a locked Keychain or a wrong key
    prints nothing. Case branches keep their labels and pick their own
    names.

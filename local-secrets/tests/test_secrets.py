@@ -813,6 +813,33 @@ class ShellCache(Fixture):
                 out = self.source(shell, "", "SERVICE_KEY")
                 self.assertEqual(out.stdout, "SERVICE_KEY=\n", out.stderr)
 
+    def test_a_copy_of_a_missing_secret_is_unset_too(self):
+        # Round 7 of sd:11683: a line that copies a moved secret
+        # (GITHUB_TOKEN="$GH_TOKEN") must not export the missing mark.
+        self.shell.write_text(ENV_SH.replace(f'GITHUB_TOKEN="{VALUE}"', 'GITHUB_TOKEN="x-$GH_TOKEN"'))
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.cache.unlink()
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                out = self.source(shell, "", "GH_TOKEN GITHUB_TOKEN")
+                self.assertEqual(out.stdout, "GH_TOKEN unset\nGITHUB_TOKEN unset\n", out.stderr)
+
+    def test_verbose_mode_prints_no_cached_value(self):
+        # Round 7 of sd:11683: set -v echoes the eval's input, the whole
+        # decrypted cache; the load turns verbose off as it does xtrace.
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                out = self.source(shell, "set -v", "GH_TOKEN")
+                self.assertNotIn(VALUE, out.stderr)
+                self.assertNotIn("home-key-value", out.stderr)
+                self.assertIn("v", subprocess.run(
+                    [shell, "-c", 'set -v; . "$1" 2>/dev/null; echo "$-"', "sh", str(self.shell)],
+                    env={"HOME": str(self.tmp), "PATH": self.env["PATH"]},
+                    capture_output=True, text=True, timeout=60).stdout)
+
     def test_a_missing_cache_leaves_moved_variables_unset(self):
         done = self.write()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)

@@ -343,7 +343,10 @@ class Refused(Exception):
 #: trace; an absent or unreadable cache loads nothing and prints nothing.
 SHELL_HEAD = """\
 # Secrets come from the cache `secrets.sh cache` fills (local-secrets,
-# sd:11683); a missing cache leaves them unset. Xtrace stays off here.
+# sd:11683); a missing cache leaves them unset. Xtrace and verbose stay
+# off here: verbose would echo the eval's input, the whole cache.
+case $- in *v*) __st_vb=1 ;; *) __st_vb= ;; esac
+set +v
 case $- in *x*) __st_x=1 ;; *) __st_x= ;; esac
 set +x
 __st_c="$HOME/.local/state/system/secrets/shell-cache.enc"
@@ -353,11 +356,12 @@ if [ -r "$__st_c" ] && __st_t=$(security find-generic-password -s %(item)s -w 2>
     case "$__st_t" in "__st_ok=1"*) eval "$__st_t" ;; esac
 fi
 """ % {"item": secrets_cache.ITEM, "cipher": " ".join(secrets_cache.CIPHER)}
-SHELL_UNSET = re.compile(r"^for __st_v in ([A-Za-z0-9_ ]*); do eval .*\n", re.M)
 SHELL_FOOT = """\
+for __st_v in $(env | sed -n "s/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*$__st_miss.*/\\1/p"); do unset "$__st_v"; done
 eval "unset __st_v __st_miss __st_t __st_c __st_names ${__st_names:-}"
 [ -z "$__st_x" ] || set -x
-unset __st_x
+[ -z "$__st_vb" ] || set -v
+unset __st_x __st_vb
 """
 SHELL_SKIP = {"_"}
 
@@ -369,26 +373,16 @@ def shell_text(before: bytes, entries: list[Entry]) -> bytes:
     lines = before.decode("utf-8", "surrogateescape").split("\n")
     # Only the value word changes, so every line keeps its shell shape (a
     # continued line, a case branch the switch's check does not run). A
-    # moved variable the cache lacks reads a mark, and the cleanup unsets
-    # it: an empty export would win over a tool's .env, and a branch that
-    # sets one empty on purpose stays empty.
-    moved = []
+    # name the cache lacks reads a mark, and the cleanup unsets every
+    # exported variable holding it, a copy too: an empty export would win
+    # over a tool's .env, and a branch empty on purpose stays empty.
     for e in entries:
         lines[e.number - 1] = f'{e.prefix}{e.var}="${{{secrets_cache.var(e.secret)}-$__st_miss}}"{e.tail}'
-        moved.append(e.var)
     head = [lines.pop(0)] if lines and lines[0].startswith("#!") else []
     # A rerun over a switched file: one load block and one cleanup, the
     # cleanup last, so a line appended after it still reads the cache.
-    body = "\n".join(lines).replace(SHELL_HEAD, "", 1)
-    found = SHELL_UNSET.search(body)
-    if found:
-        moved = found.group(1).split() + moved
-        body = body[:found.start()] + body[found.end():]
-    body = body.replace(SHELL_FOOT, "", 1)
-    unset = "for __st_v in %s; do eval \"[ \\\"\\$__st_miss\\\" != \\\"\\${$__st_v-}\\\" ] || unset $__st_v\"; done\n" % (
-        " ".join(dict.fromkeys(moved)))
-    text = ("\n".join(head + [SHELL_HEAD + body]) + ("" if body.endswith("\n") else "\n")
-            + unset + SHELL_FOOT)
+    body = "\n".join(lines).replace(SHELL_HEAD, "", 1).replace(SHELL_FOOT, "", 1)
+    text = "\n".join(head + [SHELL_HEAD + body]) + ("" if body.endswith("\n") else "\n") + SHELL_FOOT
     return text.encode("utf-8", "surrogateescape")
 
 
