@@ -37,6 +37,23 @@ if args[:1] == ["read"]:
         sys.exit(1)
     sys.stdout.write(open(path).read())
     sys.exit(0)
+if args[:1] == ["inject"]:
+    import re
+    if os.environ.get("FAKE_OP_READ_FAIL"):
+        sys.exit(1)
+    text = sys.stdin.read()
+    def value(m):
+        path = os.path.join(root, m.group(1))
+        if not os.path.isfile(path):
+            sys.exit(1)
+        return open(path).read()
+    text = re.sub(r"\\x7b\\x7b op://(\\S+) \\x7d\\x7d", value, text)
+    if os.environ.get("FAKE_OP_INJECT_SHORT"):
+        cut = text.split(" ", 1)[0] + " "
+        blocks = text.split(cut)
+        text = cut.join(blocks[:-2] + blocks[-1:])  # the last name's block
+    sys.stdout.write(text)
+    sys.exit(0)
 if args[:2] == ["item", "list"]:
     if os.environ.get("FAKE_OP_LIST_FAIL"):
         sys.exit(1)
@@ -635,6 +652,304 @@ class ImportWrite(Fixture):
 
     def notify_text(self):
         return self.alerts.read_text()
+
+
+# A Keychain in <bin>/../keychain, one file a service: found from the
+# fake's own path, so a clean `env -i` shell finds it too. `-i` takes
+# `add-generic-password ... -s S -w V` lines on stdin. Each argv goes to
+# op-argv.log beside it.
+FAKE_KEYCHAIN = f"""#!{sys.executable}
+import os, sys
+top = os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[0])))
+keys = os.path.join(top, "keychain")
+with open(os.path.join(top, "op-argv.log"), "a") as log:
+    log.write("security " + " ".join(sys.argv[1:]) + "\\n")
+args = sys.argv[1:]
+if os.path.exists(os.path.join(top, "locked")):
+    sys.exit(51)
+if args[:1] == ["-i"]:
+    for line in sys.stdin.read().splitlines():
+        words = line.split()
+        if words[:1] != ["add-generic-password"] or os.path.exists(os.path.join(top, "add-fails")):
+            sys.exit(1)
+        svc, value = words[words.index("-s") + 1], words[words.index("-w") + 1]
+        os.makedirs(keys, exist_ok=True)
+        open(os.path.join(keys, svc.replace("/", "%")), "w").write(value)
+    sys.exit(0)
+if args[:1] == ["find-generic-password"]:
+    path = os.path.join(keys, args[args.index("-s") + 1].replace("/", "%"))
+    if not os.path.isfile(path):
+        sys.exit(44)
+    if "-w" in args:
+        print(open(path).read())
+    sys.exit(0)
+sys.exit(64)
+"""
+
+ENV_SH = f"""#!/bin/sh
+# operator shell environment
+export PATH_HINT=/usr/local/bin
+export GH_TOKEN='{VALUE}'  # the token
+GITHUB_TOKEN="{VALUE}"
+export GITHUB_TOKEN
+case "$WORK_LABEL" in
+    work)
+        export SERVICE_KEY=work-key-value
+        ;;
+    *)
+        export SERVICE_KEY=home-key-value
+        ;;
+esac
+for d in a b; do export LOOP_$d=1; done
+export NOW_SET=$(printf set)
+"""
+
+
+class ShellCache(Fixture):
+    """Slice 4 (sd:11683): `import --write shell`, `cache`, and the env.sh
+    that loads it; one test per failure table row of the design."""
+
+    def setUp(self):
+        super().setUp()
+        (self.tmp / "bin" / "security").write_text(FAKE_KEYCHAIN)
+        self.keys = self.tmp / "keychain"
+        self.keys.mkdir()
+        (self.keys / "system-tools%op-service-account").write_text("sa")
+        self.shell = self.tmp / ".config/shell/env.sh"
+        self.shell.parent.mkdir(parents=True)
+        self.shell.write_text(ENV_SH)
+        self.shell.chmod(0o600)
+        self.cache = self.tmp / ".local/state/system/secrets/shell-cache.enc"
+
+    def write(self, **extra):
+        self.env.update(extra)
+        done = self.run_verb("import", "--write", "shell")
+        self.assertNotIn(VALUE, done.stdout + done.stderr)
+        self.assertNotIn(VALUE, self.argv_log())
+        return done
+
+    def source(self, shell="sh", pre="", show="GH_TOKEN SERVICE_KEY"):
+        """Source env.sh in a clean shell; print each of `show` as
+        name=<value> or name unset."""
+        lines = "".join(f'if [ -n "${{{v}+x}}" ]; then printf "%s=%s\\n" {v} "${v}"; '
+                        f'else echo {v} unset; fi\n' for v in show.split())
+        script = f'{pre}\n. "$1"\n{{ set +x; }} 2>/dev/null\n{lines}'
+        argv = [shell, "-f"] if shell == "zsh" else [shell]
+        return subprocess.run([*argv, "-c", script, "sh", str(self.shell)],
+                              env={"HOME": str(self.tmp), "PATH": self.env["PATH"]},
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+
+    def module(self, name):
+        sys.path.insert(0, str(FOLDER))
+        self.addCleanup(sys.path.remove, str(FOLDER))
+        return __import__(name)
+
+    def registry_shell(self, values):
+        self.registry("".join(f"{n} - shell personal -\n" for n in values))
+        for n, v in values.items():
+            self.store(n, v)
+
+    def test_the_switch_moves_env_sh_to_the_cache(self):
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        text = self.shell.read_text()
+        self.assertNotIn(VALUE, text)
+        self.assertNotIn("key-value", text)
+        self.assertEqual(self.shell.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(text.startswith("#!/bin/sh\n# Secrets come from"))
+        self.assertEqual(self.stored("shell-gh-token"), VALUE)
+        self.assertEqual(self.stored("shell-work-service-key"), "work-key-value")
+        self.assertEqual(self.stored("shell-default-service-key"), "home-key-value")
+        self.assertIn("shell-gh-token op://system-tools/shell-gh-token/credential shell personal -",
+                      (self.config / "secrets/secrets.list").read_text())
+        self.assertEqual(self.cache.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(VALUE.encode(), self.cache.read_bytes())
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                out = self.source(shell, "WORK_LABEL=work", "GH_TOKEN GITHUB_TOKEN SERVICE_KEY __st_s_shell_gh_token")
+                self.assertEqual(out.stdout, f"GH_TOKEN={VALUE}\nGITHUB_TOKEN={VALUE}\n"
+                                 "SERVICE_KEY=work-key-value\n__st_s_shell_gh_token unset\n", out.stderr)
+        self.assertEqual(self.run_verb("doctor").returncode, 0, self.run_verb("doctor").stdout)
+        # A rerun finds no literal left and moves nothing.
+        again = self.write()
+        self.assertEqual(again.returncode, 0, again.stdout)
+        self.assertIn("0 plaintext value(s)", again.stdout)
+        self.assertEqual(self.shell.read_text(), text)
+
+    # Row 1: store. A store that cannot go on leaves env.sh as it was.
+    def test_a_fill_that_fails_after_the_store_leaves_env_sh_byte_equal(self):
+        done = self.write(FAKE_OP_INJECT_SHORT="1")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("SWITCH", done.stdout)
+        self.assertEqual(self.shell.read_text(), ENV_SH)
+        self.assertEqual(self.stored("shell-gh-token"), VALUE)
+        self.assertFalse(self.cache.exists())
+
+    def test_write_shell_takes_no_other_tool(self):
+        done = self.run_verb("import", "--write", "shell", "alerts")
+        self.assertEqual(done.returncode, 2)
+        self.assertEqual(self.argv_log(), "")
+
+    # Row 2, read: op fails or returns fewer names; the old cache stays.
+    def test_a_failed_or_short_read_writes_nothing(self):
+        self.registry_shell({"alpha-token": "a1", "beta-token": "b1"})
+        self.assertEqual(self.run_verb("cache").returncode, 0)
+        old = self.cache.read_bytes()
+        self.store("alpha-token", "a2")
+        for flag in ("FAKE_OP_READ_FAIL", "FAKE_OP_INJECT_SHORT"):
+            with self.subTest(flag=flag):
+                env = dict(self.env)
+                self.env[flag] = "1"
+                done = self.run_verb("cache")
+                self.env = env
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn("nothing written", done.stdout)
+                self.assertEqual(self.cache.read_bytes(), old)
+
+    def test_a_name_that_is_no_name_or_shares_a_variable_writes_nothing(self):
+        for names in ({"ok-token": "a", "x;touch${IFS}pwned": "b"}, {"a-b": "1", "a.b": "2"}):
+            with self.subTest(names=list(names)):
+                self.registry("".join(f"{n} op://system-tools/ok-token/credential shell personal -\n"
+                                      for n in names))
+                self.store("ok-token", "a")
+                done = self.run_verb("cache")
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn("nothing written", done.stdout)
+                self.assertFalse(self.cache.exists())
+                self.assertFalse((self.tmp / "pwned").exists())
+
+    # Row 2, write: the Keychain write fails; the old cache stays.
+    def test_a_failed_keychain_write_keeps_the_old_cache(self):
+        self.registry_shell({"alpha-token": "a1"})
+        self.cache.parent.mkdir(parents=True)
+        self.cache.write_bytes(b"old cache")
+        (self.tmp / "add-fails").write_text("")
+        done = self.run_verb("cache")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("was not stored", done.stdout)
+        self.assertEqual(self.cache.read_bytes(), b"old cache")
+        self.assertEqual(sorted(p.name for p in self.cache.parent.iterdir()), ["shell-cache.enc"])
+
+    # Row 2, value: quotes, newlines, `$`, backslashes and empty come back
+    # byte-equal through the load, in sh and zsh.
+    def test_every_value_loads_byte_equal(self):
+        import random
+        alphabet = ["'", '"', "\n", "$", "\\", "`", " ", "a", "é", "$(x)", "''", "\t", "#", ";"]
+        rng = random.Random(11683)
+        values = ["", "'", "\n", "\n\n", "a'b\"c$d\\e`f", "$(touch pwned)", "x" * 3000]
+        values += ["".join(rng.choice(alphabet) for _ in range(rng.randint(1, 40))) for _ in range(40)]
+        names = {f"v{i}-key": v for i, v in enumerate(values)}
+        self.registry_shell(names)
+        self.assertEqual(self.run_verb("cache").returncode, 0)
+        out = self.tmp / "out"
+        self.shell.write_text(f"""\
+{self.module("secrets_import").SHELL_HEAD}
+for n in {" ".join(f"v{i}_key" for i in range(len(values)))}; do
+    eval "printf '%s' \\"\\$__st_s_$n\\"" > "{out}/$n"
+done
+""")
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                out.mkdir()
+                done = self.source(shell, show="X")
+                self.assertEqual(done.stderr, "")
+                for i, value in enumerate(values):
+                    self.assertEqual((out / f"v{i}_key").read_text(), value, i)
+                self.assertFalse((self.tmp / "pwned").exists())
+                shutil.rmtree(out)
+
+    # Row 3, load: no cache or a locked Keychain prints nothing and leaves
+    # the variables unset; xtrace never shows a value.
+    def test_no_cache_loads_nothing_silently_and_traces_no_value(self):
+        self.assertEqual(self.write().returncode, 0)
+        traced = self.source("sh", "set -x")
+        self.assertIn(f"GH_TOKEN={VALUE}", traced.stdout)
+        self.assertNotIn(VALUE, traced.stderr)
+        self.assertIn("+ ", traced.stderr)
+        (self.tmp / "locked").write_text("")
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell, case="locked"):
+                done = self.source(shell)
+                self.assertEqual((done.stdout, done.stderr), ("GH_TOKEN unset\nSERVICE_KEY unset\n", ""))
+        (self.tmp / "locked").unlink()
+        self.cache.unlink()
+        done = self.source("sh")
+        self.assertEqual((done.stdout, done.stderr), ("GH_TOKEN unset\nSERVICE_KEY unset\n", ""))
+        self.cache.parent.mkdir(parents=True, exist_ok=True)
+        self.cache.write_bytes(b"not a cache")
+        done = self.source("sh")
+        self.assertEqual((done.stdout, done.stderr), ("GH_TOKEN unset\nSERVICE_KEY unset\n", ""))
+        status = self.run_verb("status")
+        self.assertEqual(status.returncode, 1)
+        self.assertIn("CACHE   unreadable", self.run_verb("doctor").stdout)
+
+    # Row 4, stale: an old stamp, a missing cache and a missing name report.
+    def test_a_stale_cache_or_a_missing_name_reports(self):
+        import time
+        self.registry_shell({"alpha-token": "a1"})
+        self.assertIn("CACHE   missing", self.run_verb("doctor").stdout)
+        self.assertEqual(self.run_verb("status").returncode, 1)
+        self.assertEqual(self.run_verb("cache").returncode, 0)
+        self.assertEqual(self.run_verb("status").returncode, 0)
+        cache = self.module("secrets_cache")
+        self.assertEqual(cache.problems(self.env, time.time() + 86400), [])
+        self.assertIn("filled 3 day(s) ago", " ".join(cache.problems(self.env, time.time() + 3 * 86400)))
+        self.assertIn("in the future", " ".join(cache.problems(self.env, time.time() - 86400)))
+        with (self.config / "secrets/secrets.list").open("a") as f:
+            f.write("beta-token - shell personal -\n")
+        self.store("beta-token", "b1")
+        done = self.run_verb("doctor")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("CACHE   lacks beta-token", done.stdout)
+        self.assertNotIn("UNUSED", done.stdout)
+
+    # Row 5, switch: a rewrite that exports otherwise stops with the file
+    # unchanged, naming variables only. A joined line is the case here.
+    def test_a_rewrite_that_exports_otherwise_stops(self):
+        text = f"export LEAD=one \\\n  API_TOKEN={VALUE}\n" + ENV_SH
+        self.shell.write_text(text)
+        done = self.write()
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("SWITCH", done.stdout)
+        self.assertIn("differ: API_TOKEN", done.stdout)
+        self.assertEqual(self.shell.read_text(), text)
+        self.assertEqual(sorted(p.name for p in self.shell.parent.iterdir()), ["env.sh"])
+
+    # Row 5, switch: killed before the rename, or edited since the plan.
+    def test_a_kill_before_the_rename_keeps_env_sh(self):
+        import contextlib
+        import io
+        from unittest import mock
+        imp = self.module("secrets_import")
+        with mock.patch.object(imp.os, "replace", side_effect=SystemExit(9)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                imp.main(["--write", "shell"], dict(self.env))
+        self.assertEqual(self.shell.read_text(), ENV_SH)
+        self.assertEqual(sorted(p.name for p in self.shell.parent.iterdir()), ["env.sh"])
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertNotIn(VALUE, self.shell.read_text())
+
+    def test_an_env_sh_edited_since_the_plan_is_refused(self):
+        import contextlib
+        import io
+        from unittest import mock
+        imp = self.module("secrets_import")
+        real = imp.secrets_cache.fill
+
+        def fill_and_edit(*args):
+            with self.shell.open("a") as f:
+                f.write("export EDITED=1\n")
+            return real(*args)
+
+        out = io.StringIO()
+        with mock.patch.object(imp.secrets_cache, "fill", side_effect=fill_and_edit), \
+                contextlib.redirect_stdout(out):
+            rc = imp.main(["--write", "shell"], dict(self.env))
+        self.assertEqual(rc, 1)
+        self.assertIn("CHANGED", out.getvalue())
+        self.assertEqual(self.shell.read_text(), ENV_SH + "export EDITED=1\n")
 
 
 if __name__ == "__main__":

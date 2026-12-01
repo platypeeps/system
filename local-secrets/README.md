@@ -61,6 +61,8 @@ Scope that service account to the one vault the registry names.
 ./secrets.sh status       # one line; exit 0, 3 or 1
 ./secrets.sh import       # dry run: plaintext secrets by file, line and name
 ./secrets.sh import --write <tool>...  # move them; leave references
+./secrets.sh import --write shell      # move env.sh's; it reads the cache
+./secrets.sh cache        # refill the shell's cache from the store
 ./secrets.sh test -v      # this folder's suite
 ```
 
@@ -102,3 +104,33 @@ name, among the lines one run moves: a tool that stays lends no name. One
 name stands for one value; the run checks it and stops otherwise. `env.sh`, `shared.env`, other `*.env` files and a symlinked `.env`
 stay as they are. A rerun is safe: a reference is no plaintext, and a
 stored item reads back equal. Run `./secrets.sh doctor` after.
+
+## The shell's cache
+
+`~/.config/shell/env.sh` runs in every shell and LaunchAgent, so it cannot
+pay an `op read` a name (sd:11683). Run once, from a terminal:
+
+```sh
+./secrets.sh import --write shell
+```
+
+It stores `env.sh`'s literal secrets as `import --write` does for a tool
+(registry `used-by` is `shell`), runs `cache`, then writes a new `env.sh`
+whose lines read the cache. It renames that file into place only when it
+exports the same variables, with the same values, as the old one in clean
+`sh` and `zsh -f` shells; else it names the variables that differ and
+leaves `env.sh` as it was. `env.sh.bak-*` copies stay until you delete them.
+
+`cache` reads every `used-by shell` name in one `op inject` call and
+writes the lines `env.sh` loads, encrypted (`openssl enc`, AES-256), to
+`$XDG_STATE_HOME/system/secrets/shell-cache.enc`, mode 0600. The key is
+the Keychain item `system-tools/shell-cache`, made once through
+`security -i` on stdin; `security -i` drops a line over about 4 KB, too
+short for the lines themselves. A failed or short read writes nothing.
+The example job `local-cron-jobs/examples/secrets-cache-daily.job` runs
+it daily; `doctor` reports a cache that is missing, unreadable, over two
+days old, or lacks a `used-by shell` name.
+
+A missing cache or a locked Keychain loads nothing and prints nothing:
+the variables stay unset, never empty. Any process running as you can
+read the Keychain item; the gain is no plaintext at rest or in backups.
