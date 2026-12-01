@@ -31,6 +31,27 @@ exit 0
 """
 
 
+def signal_group(pgid, sig):
+    """Send `sig` to the group; False when no member of it can still run.
+
+    macOS answers killpg on a group of only zombies with EPERM, not ESRCH
+    (sd:11421), so EPERM is read against the process table: a group whose
+    members are all zombies has ended, and any other EPERM is raised.
+    """
+    try:
+        os.killpg(pgid, sig)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        table = subprocess.run(["ps", "-A", "-o", "pgid=,stat="], capture_output=True, text=True,
+                               check=True).stdout
+        if any(fields[0] == str(pgid) and not fields[1].startswith("Z")
+               for fields in (line.split() for line in table.splitlines()) if len(fields) == 2):
+            raise
+        return False
+
+
 class DemoConfig(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -62,15 +83,11 @@ class DemoConfig(unittest.TestCase):
     def end_verb_groups(self):
         """Kill each verb's process group and wait until it is empty."""
         for pgid in self.groups:
-            try:
-                os.killpg(pgid, signal.SIGKILL)
-            except ProcessLookupError:
+            if not signal_group(pgid, signal.SIGKILL):
                 continue
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
-                try:
-                    os.killpg(pgid, 0)
-                except ProcessLookupError:
+                if not signal_group(pgid, 0):
                     break
                 time.sleep(0.05)
             else:
@@ -89,12 +106,25 @@ class DemoConfig(unittest.TestCase):
         except subprocess.TimeoutExpired:
             # The whole group: a child left in the background holds the
             # pipes, and a wait for them never ends.
-            os.killpg(proc.pid, signal.SIGKILL)
+            signal_group(proc.pid, signal.SIGKILL)
             out, err = proc.communicate(timeout=30)
             self.fail(f"{args} timed out: {out}{err}")
         done = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
         self.assertEqual(done.returncode, expect, done.stdout + done.stderr)
         return done
+
+    def test_a_group_of_only_zombies_counts_as_ended(self):
+        """sd:11421: under load the cleanup found a verb's group with only
+        an unreaped member, and macOS answers killpg on such a group with
+        EPERM, not ESRCH. Nothing in it can run, so it has ended."""
+        zombie = subprocess.Popen(["/bin/sh", "-c", "exit 0"], start_new_session=True)
+        self.addCleanup(zombie.wait)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not os.waitid(
+                os.P_PID, zombie.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+            time.sleep(0.01)
+        self.groups.append(zombie.pid)
+        self.end_verb_groups()
 
     def test_help_exits_zero(self):
         done = self.run_verb("help", expect=0)
