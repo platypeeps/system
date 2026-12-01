@@ -317,6 +317,17 @@ def reader_can_sign_in(env) -> bool:
     return bool(env.get("OP_SERVICE_ACCOUNT_TOKEN")) or sys.stdin.isatty()
 
 
+def read_as_job(name: str, env) -> str | None:
+    """`name` through st_secret with no terminal and no exported token: the
+    Keychain service account path a launchd job takes; None when it fails."""
+    job = {k: v for k, v in env.items() if k != "OP_SERVICE_ACCOUNT_TOKEN"}
+    done = subprocess.run(
+        ["/bin/sh", "-c", '. "$1"; st_secret "$2"', "sh",
+         str(Path(stc.__file__).resolve().parent / "config.sh"), name],
+        env=job, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+    return done.stdout if done.returncode == 0 else None
+
+
 def unattended_can_read(env) -> bool:
     """The Keychain item st_secret signs a job with no terminal in with
     (lib/config.sh). Without it a moved key reads only from a terminal
@@ -405,11 +416,10 @@ def write(env, out, tools: list[str]) -> int:
             registered.add(name)
             print(f"registered {name}", file=out)
         # The line will read through st_secret and the registry, which may
-        # name another item than the one checked above.
-        try:
-            resolved = stc.secret(name, "", env)
-        except stc.SecretError:
-            resolved = None
+        # name another item than the one checked above; read it as a launchd
+        # job will, with no terminal and only the Keychain token, so a key no
+        # job can read never replaces its plaintext (sd:11641 round 11).
+        resolved = read_as_job(name, env)
         if resolved != value:
             print(f"RESOLVES {name}: @secret:{name} does not read back as this value through"
                   f" the registry ({registry}); no file changed", file=out)

@@ -27,6 +27,8 @@ with open(os.path.join(os.path.dirname(root), "op-argv.log"), "a") as log:
     log.write(" ".join(sys.argv[1:]) + "\\n")
 args = sys.argv[1:]
 if args[:1] == ["read"]:
+    if os.environ.get("OP_SERVICE_ACCOUNT_TOKEN") == "revoked":
+        sys.exit(1)
     if os.environ.get("FAKE_OP_READ_FAIL"):
         sys.exit(1)
     args = [a for a in args[1:] if a != "--no-newline"]
@@ -60,7 +62,8 @@ if args[:2] == ["item", "create"] and args[-1] == "-":
     sys.exit(0)
 sys.exit(64)
 """
-FAKE_SECURITY = "#!/bin/sh\nexit ${FAKE_SECURITY_RC:-44}\n"
+FAKE_SECURITY = ("#!/bin/sh\n[ \"${FAKE_SECURITY_RC:-44}\" = 0 ] || exit \"${FAKE_SECURITY_RC:-44}\"\n"
+                 "case \" $* \" in *\" -w \"*) echo \"${FAKE_SECURITY_TOKEN:-sa}\" ;; esac\n")
 
 
 class Fixture(unittest.TestCase):
@@ -568,6 +571,15 @@ class ImportWrite(Fixture):
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("system-tools/op-service-account", done.stdout)
         self.assertIsNone(self.stored("alerts-ntfy-token"))
+        self.assertEqual(self.alerts.read_text(), self.before)
+
+    def test_a_key_a_job_cannot_read_back_keeps_its_line(self):
+        # Round 11 (sd:11641): the read-back runs as a launchd job reads,
+        # no terminal and the Keychain token; a revoked one must stop the
+        # run before the plaintext goes.
+        done = self.write("alerts", FAKE_SECURITY_TOKEN="revoked")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("RESOLVES", done.stdout)
         self.assertEqual(self.alerts.read_text(), self.before)
 
     def test_a_secret_used_by_another_line_keeps_its_file(self):
