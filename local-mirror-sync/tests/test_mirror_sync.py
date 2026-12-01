@@ -13,6 +13,7 @@ not open, and counts that do not match the manifest.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import errno
 import hashlib
@@ -4210,7 +4211,9 @@ class NasFullCopy(unittest.TestCase):
         result = self.run_copy()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         [call] = self.notified.read_text().splitlines()
-        day = subprocess.run(["date", "+%Y-%m-%d"], capture_output=True, text=True, check=True).stdout.strip()
+        # The script's own env, so its zone and the test's agree when a caller sets TZ.
+        day = subprocess.run(["date", "+%Y-%m-%d"], env=self.env(), capture_output=True, text=True,
+                             check=True).stdout.strip()
         self.assertTrue(call.startswith(f"reports brief add --belongs-to {FOLDER.parent} --replace "), call)
         self.assertTrue(call.endswith(f"/{day} - NAS Full Copy.md"), call)
         text = Path(f"{self.notified}.text").read_text()
@@ -4308,6 +4311,32 @@ class NasFullCopy(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 10, "the wait held the TERM")
         self.assertEqual(process.returncode, 143, out + err)
         self.assertEqual(self.attempts(), 1)
+        self.assertFalse((self.state_dir / "lock").exists(), "the lock goes with the run")
+
+    def test_a_term_to_the_run_alone_ends_its_wait_child_too(self) -> None:
+        """sd:11420: under load the group TERM reached the shell before it
+        forked the wait's sleep, which then held the output pipes for the
+        whole wait. A TERM the sleep never sees stands in for that order:
+        the run must end its own wait child, whenever the TERM lands."""
+        process = subprocess.Popen(["sh", str(NAS_FULL_COPY), "run"],
+                                   env=self.env(23, NAS_COPY_RETRY_WAIT="60"),
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True, start_new_session=True)
+        def end_group() -> None:
+            # The group outlives the shell when the sleep leaks; end it either way.
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+        self.addCleanup(end_group)
+        for line in process.stdout:
+            if "retry 1 of" in line:
+                break
+        os.kill(process.pid, signal.SIGTERM)
+        try:
+            out, err = process.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.fail("the wait's sleep outlived the run and held its output")
+        self.assertEqual(process.returncode, 143, out + err)
         self.assertFalse((self.state_dir / "lock").exists(), "the lock goes with the run")
 
     def test_a_live_lock_skips_and_a_stale_one_is_removed(self) -> None:

@@ -58,11 +58,24 @@ def gone(pid, within=5.0):
 
 
 def kill_group(pgid):
-    """Cleanup: KILL a group a failed case may have left; gone is fine."""
+    """Cleanup: KILL a group a failed case may have left; gone is fine.
+    A group left holding only a zombie answers EPERM on macOS, not ESRCH:
+    nothing in it can run, so it is gone too (sd:11421)."""
     try:
         os.killpg(pgid, signal.SIGKILL)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
+
+
+class KillGroup(unittest.TestCase):
+    def test_a_group_of_only_zombies_is_gone(self):
+        zombie = subprocess.Popen(["/bin/sh", "-c", "exit 0"], start_new_session=True)
+        self.addCleanup(zombie.wait)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not os.waitid(
+                os.P_PID, zombie.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+            time.sleep(0.01)
+        kill_group(zombie.pid)
 
 
 class Bounded(unittest.TestCase):
