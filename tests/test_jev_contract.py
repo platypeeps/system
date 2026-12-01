@@ -105,6 +105,11 @@ SELF = "tests/test_jev_contract.py"
 #: asks Jev nothing, so it is excluded by path the same way.
 SUITE_RUNNER = "tests/ci-native.sh"
 
+#: The gate-scope suite names `local-jev` as a folder to scope and writes
+#: `jev enabled` into a fixture tree to test the JEV_ rule. It asks Jev
+#: nothing, so it is excluded by path the same way.
+GATE_SCOPE_SUITE = "tests/test_check_script.py"
+
 #: Folders that name `jev` without asking it anything, named here rather than
 #: pattern-matched away so that a day one of them does starts an argument.
 #: `local-bin-links` puts `jev` on PATH.
@@ -160,7 +165,7 @@ def caller_folders():
     """
     folders = {}
     for rel in tracked("*/*.py", "*/*.sh", "*/*/*.py", "*/*/*.sh"):
-        if rel.startswith(TOOL) or rel in (SELF, SUITE_RUNNER):
+        if rel.startswith(TOOL) or rel in (SELF, SUITE_RUNNER, GATE_SCOPE_SUITE):
             continue
         folder = rel.split("/")[0]
         for number, line in code_lines(rel):
