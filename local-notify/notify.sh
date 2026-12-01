@@ -451,8 +451,9 @@ send_ntfy() {
     echo "notify.sh: NTFY_TOPIC not set (export it, or copy local-notify/.env.example to $NOTIFY_ENV_FILE)" >&2
     return 2
   fi
-  # A token that did not resolve is no reason to post without one.
-  if [ "$NOTIFY_SECRET_FAILED" = 1 ] && [ -z "${NTFY_TOKEN:-}" ]; then
+  # A failed secret may be the token or the server: either way ntfy could
+  # post unauthenticated, or post the token to the public default host.
+  if [ "$NOTIFY_SECRET_FAILED" = 1 ]; then
     echo "notify.sh: ntfy skipped: a secret in $NOTIFY_ENV_FILE did not resolve" >&2
     return 2
   fi

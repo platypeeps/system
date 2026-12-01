@@ -9278,7 +9278,9 @@ else:
   # sd-db backup, report_failure). A machine that keeps ntfy and drops email
   # is ready too (operator ruling, sd:4683); its first word says which.
   hr_unset=$(PYTHONPATH="$ROOT/lib" python3 -c 'import os, system_tools_config as stc
-env = stc.read_env("notify")
+# Only whether a value is set matters here: an @secret ref counts as set
+# and is not read, so a store outage cannot stop promotion (sd:11312).
+env = stc.read_env_file(stc.config_dir("notify") / ".env", os.environ)
 def unset(k):
     v = os.environ[k] if k in os.environ else env.get(k, "")
     return not v or "change-me" in v

@@ -1156,6 +1156,17 @@ class Promote(PromoteCase):
         self.assertIn("NOT-READY notify's email channel lacks NOTIFY_EMAIL_TO EMAIL_FROM", result.stdout)
         self.assertTrue(self.hub_json.exists())
 
+    def test_an_unreadable_ntfy_token_does_not_stop_promotion(self):
+        """The probe asks only whether values are set; it never reads a
+        secret, so a store outage cannot abort a failover (sd:11312 review)."""
+        for name in ("op", "security"):
+            write_stub(self.fixture.stubs, name, "exit 1\n")
+        (self.config / "notify/.env").write_text(
+            "NOTIFY_EMAIL_TO=ops@example.test\nEMAIL_FROM=hub@example.test\n"
+            "NTFY_TOKEN=@secret:notify-ntfy-token\n")
+        out = self.run_promote().stdout
+        self.assertIn("  ok      notify's email channel is set", out)
+
     def test_a_notify_with_ntfy_and_no_email_is_ready(self):
         """sd:4683 (d): a machine that keeps ntfy and drops email is ready; a
         placeholder topic is no channel."""

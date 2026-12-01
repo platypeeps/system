@@ -301,6 +301,19 @@ class DefaultBehaviourTest(NotifyTestCase):
         self.assertIn("NTFY_TOKEN: secret notify-ntfy-token did not resolve", r.stderr)
         self.assertFalse(self.ntfy_sent(), "posted to ntfy without its token")
 
+    def test_an_unresolved_ntfy_server_does_not_send_the_token_to_ntfy_sh(self):
+        """A failed server ref is unset; the default host must not get the
+        token and message (sd:11312 review). op and security are stubs."""
+        for name in ("op", "security"):
+            self.fx._write(self.fx.bin_dir / name, "#!/bin/sh\nexit 1\n")
+        (self.fx.config / "notify" / ".env").write_text("NTFY_SERVER=@secret:private-ntfy-server\n")
+        env = self.fx.environ({"JEV_NOTIFY": "0"})
+        r = subprocess.run(["sh", str(self.fx.script), "-c", "local,ntfy", "-b", "msg"],
+                           env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=60)
+        self.assertTrue(self.banner_sent(), r.stderr)
+        self.assertFalse(self.ntfy_sent(), "posted to the default ntfy host")
+
     def test_a_missing_topic_names_the_config_file_to_copy_to(self):
         """The settings live in <config>/notify/.env, and the error says so."""
         r = self.fx.run(["-c", "ntfy", "msg"], env={"NTFY_TOPIC": "", "JEV_NOTIFY": "0"})
