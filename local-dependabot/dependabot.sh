@@ -90,6 +90,7 @@ case "${1:-}" in
     test)
         shift
         [ -n "${SD_ACCEPTANCE_PACK:-}" ] || exec sh "$DIR/../lib/hand-run.sh" dependabot "$@"
+        export SD_PACK_ROOT="$SD_ACCEPTANCE_PACK" PYTHONPATH="$SD_ACCEPTANCE_PACK/lib${PYTHONPATH:+:$PYTHONPATH}"
         pick_python
         exec "$PYTHON" -m unittest discover -s "$DIR/tests" -t "$DIR" "$@"
         ;;

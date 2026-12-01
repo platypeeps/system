@@ -10777,8 +10777,8 @@ case "$VERB" in
   test)
     shift
     [ -n "${SD_ACCEPTANCE_PACK:-}" ] || exec sh "$DIR/../lib/hand-run.sh" machine-setup "$@"
-    PYTHONPATH="$SD_PACK_ROOT/lib${PYTHONPATH:+:$PYTHONPATH}" \
-      exec "${PYTHON:-python3}" -m unittest discover -s "$DIR/tests" -t "$DIR" "$@"
+    export SD_PACK_ROOT="$SD_ACCEPTANCE_PACK" PYTHONPATH="$SD_ACCEPTANCE_PACK/lib${PYTHONPATH:+:$PYTHONPATH}"
+    exec "${PYTHON:-python3}" -m unittest discover -s "$DIR/tests" -t "$DIR" "$@"
     ;;
   upgrade) cmd_upgrade ;;
   upgrade-report) cmd_upgrade_report ;;

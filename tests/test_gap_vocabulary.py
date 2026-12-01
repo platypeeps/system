@@ -136,12 +136,33 @@ class HandRunsTakeThePin(unittest.TestCase):
                     # drop (a filter, -f) is refused, not silently lost.
                     refused = self.hand_run(entry, "-k", "one case", rc=2)
                     self.assertEqual(refused[0], [])
-                    self.assertIn("SD_ACCEPTANCE_PACK", refused[1])
                     self.assertIn(f"make test SUITE={suite}", refused[1])
+                    # It names no variable to set by hand: a retry with
+                    # SD_ACCEPTANCE_PACK alone is not the gate's run.
+                    self.assertNotIn("SD_ACCEPTANCE_PACK", refused[1])
+                    self.pack_set_run_reads_only_the_pin(entry)
                 else:
                     for module in modules:
                         self.assertIn("make test SUITE=", ast.get_docstring(
                             ast.parse(module.read_text(encoding="utf-8"))) or "", module)
+
+    def pack_set_run_reads_only_the_pin(self, entry: pathlib.Path) -> None:
+        """SD_ACCEPTANCE_PACK set by hand, SD_PACK_ROOT and PYTHONPATH still
+        naming a live pack: the suite and its children get the pin on both."""
+        with tempfile.TemporaryDirectory() as tmp:
+            stubs, seen = pathlib.Path(tmp) / "bin", pathlib.Path(tmp) / "seen"
+            stubs.mkdir()
+            (stubs / "python3").write_text(
+                f'#!/bin/sh\nprintf "%s\\n" "$SD_PACK_ROOT" "$PYTHONPATH" > "{seen}"\n', encoding="utf-8")
+            (stubs / "python3").chmod(0o755)
+            pin, live = f"{tmp}/pin", f"{tmp}/live"
+            env = {"PATH": f"{stubs}:/usr/bin:/bin", "HOME": tmp, "PYTHON": str(stubs / "python3"),
+                   "SYSTEM_TOOLS_CONFIG": f"{tmp}/config", "SD_ACCEPTANCE_PACK": pin,
+                   "SD_PACK_ROOT": live, "PYTHONPATH": f"{live}/lib"}
+            run = subprocess.run(["sh", str(entry), "test", "-k", "one case"], env=env, cwd=tmp,
+                                 capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(seen.read_text(encoding="utf-8").splitlines(), [pin, f"{pin}/lib:{live}/lib"])
 
     def hand_run(self, entry: pathlib.Path, *args: str, rc: int = 0):
         """The arguments `make` got from `<entry> test -v`, the pack unset;
