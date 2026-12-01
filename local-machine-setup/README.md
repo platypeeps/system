@@ -376,7 +376,8 @@ DIFFERS and `--force` signed the machine out of every profile.
 
 A command is a per-profile extra: every file in `dotfiles/<profile>/.local/bin/`
 or `dotfiles/common/.local/bin/` installs to `~/.local/bin/`, 0755 whatever
-mode its copy kept; a profile without one gets none. One example is
+mode its copy kept; a profile without one gets none. `capture` never
+copies one back: edit its copy in the config folder. One example is
 `examples/dotfiles/work/.local/bin/sdm-login`: it signs StrongDM's `sdm` in
 when `sdm status` exits 9 (signed out), then prints `sdm status`. It reads
 the email from `SDM_EMAIL`, exported or in `machine-setup.env`.
@@ -828,10 +829,11 @@ Every captured dotfile is re-scanned for credential shapes immediately before
 it is copied. A file that matches is refused with a count, so a key pasted into
 `.zshrc` next year cannot reach the repo through `capture`.
 
-The scan matches four shapes: keyword assignments (`API_KEY=…`), high-entropy
+The scan matches five shapes: keyword assignments (`API_KEY=…`), high-entropy
 assignment values, **colon-shaped secret keys** (`"github_personal_access_token":
-"…"`), and **known provider token prefixes** anywhere on the line (`ghp_`,
-`github_pat_`, `xoxb-`, `sk-`, `AKIA`, `AIza`, `glpat-`). The last two were
+"…"`), **known provider token prefixes** anywhere on the line (`ghp_`,
+`github_pat_`, `xoxb-`, `sk-`, `AKIA`, `AIza`, `glpat-`), and a **URL with a
+password** (`https://user:pass@host`); agent plists get that last check too. The last two were
 added after the first two were found to be blind to JSON and YAML: they all
 require an `=`, so a live `ghp_` token sitting in a JSON config scored zero.
 `~/.config/zed/settings.json` is exactly that case and is why it is **not** in

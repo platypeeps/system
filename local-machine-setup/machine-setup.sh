@@ -5985,12 +5985,23 @@ common_manifest() {
   profile_entries common "$1" | sort | drop_negated "$cm_neg"
 }
 
+# Lines in file $1 with a URL that carries a password, as in
+# https://user:pass@host: basic auth in a command or a git remote. A user
+# alone (ssh://git@host) is no secret, and a password that starts with `$`
+# is an indirection, as the dotfile scans below read one (sd:11269).
+url_password_lines() {
+  grep -cIE '[A-Za-z][A-Za-z0-9+.-]*://[^/@[:space:]:"'"'"'<>]+:[^/@[:space:]$"'"'"'<>][^/@[:space:]"'"'"'<>]*@' "$1" 2>/dev/null || true
+}
+
 # A dotfile is only copied in after it passes a credential scan, so a key
-# pasted into .zshrc cannot reach the repo by way of capture.
+# pasted into .zshrc cannot reach the repo by way of capture. Only the
+# DOTFILES allowlist is captured: a command under .local/bin/ installs from
+# the config folder one way and is edited there, so a credential written
+# into the live copy never reaches the checkout (sd:11269).
 capture_dotfiles() {
   tmp="$1"
   echo "  dotfiles:"
-  for f in $(dotfile_list); do
+  for f in $DOTFILES; do
     src="$HOME/$f"
     if [ ! -f "$src" ]; then
       echo "    --      $f absent on this machine"
@@ -6014,7 +6025,8 @@ capture_dotfiles() {
     js=${js:-0}
     pfx=$(grep -cIE '(gh[pousr]_|github_pat_|xox[baprs]-|sk-[A-Za-z0-9]|AKIA|AIza|glpat-)[A-Za-z0-9_-]{16,}' "$src" 2>/dev/null || true)
     pfx=${pfx:-0}
-    hits=$((hits + ent + js + pfx))
+    url=$(url_password_lines "$src")
+    hits=$((hits + ent + js + pfx + ${url:-0}))
     if [ "$hits" -gt 0 ]; then
       echo "    REFUSED $f — $hits credential-shaped assignment(s); not captured"
       continue
@@ -6045,6 +6057,11 @@ capture_dotfiles() {
       fi
       echo "    capture $f"
     fi
+  done
+  for f in $(dotfile_list); do
+    case "$f" in
+      .local/bin/*) echo "    skip    $f (a command: edit its copy in the config folder)" ;;
+    esac
   done
   for f in $DOTFILES_DENY; do
     echo "    skip    $f (holds live credentials — never tracked)"
@@ -6118,7 +6135,8 @@ capture_agents() {
     fi
     hits=$(grep -cIE '(API_KEY|_TOKEN|SECRET|PASSWORD|AKIA|ghp_|github_pat_|sk-[A-Za-z0-9]{16,})' "$pl" 2>/dev/null || true)
     ent=$(grep -cIE '>([0-9a-fA-F]{32,}|[A-Za-z0-9+/]{40,}={0,2})<' "$pl" 2>/dev/null || true)
-    hits=$(( ${hits:-0} + ${ent:-0} ))
+    url=$(url_password_lines "$pl")
+    hits=$(( ${hits:-0} + ${ent:-0} + ${url:-0} ))
     if [ "$hits" -gt 0 ]; then
       echo "    REFUSED $label — $hits credential-shaped value(s); not captured"
       continue
