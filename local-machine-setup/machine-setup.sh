@@ -1869,11 +1869,15 @@ stage_bin() {
   fi
   # Jev calls leave the machine, so it stays off unless the profile opts in.
   # A removed link is not enough: notify.sh runs this checkout's jev.sh.
-  # So switch it off at Jev's own switch, which every caller reads; `jev
-  # enabled` exits 3 with no key or the switch off, so this runs once
-  # (sd:11294). An opted-in machine keeps its switch: it is the operator's.
+  # So switch it off at Jev's own switch, which every caller reads
+  # (sd:11294). Read the switch file, not `jev enabled`: that exits 3 when
+  # this shell lacks the key, which a later caller's env.sh supplies. The
+  # words are jev.py's FLAG_OFF. An opted-in machine keeps its switch: it
+  # is the operator's, as is a session's own JEV_ENABLED=1.
   jev_sh="$ROOT/local-jev/jev.sh"
-  if ! optional_on jev && [ -x "$jev_sh" ] && "$jev_sh" enabled >/dev/null 2>&1; then
+  jev_switch=$(tr -d '[:space:]' < "${XDG_CONFIG_HOME:-$HOME/.config}/jev/enabled" 2>/dev/null | tr '[:upper:]' '[:lower:]') || jev_switch=
+  case $jev_switch in 0|off|false|no|disabled) jev_off=1 ;; *) jev_off=0 ;; esac
+  if ! optional_on jev && [ -x "$jev_sh" ] && [ "$jev_off" -eq 0 ]; then
     echo "  DIFFERS jev answers on this machine, and $PROFILE.optional does not name it"
     run "$jev_sh" off
   fi

@@ -366,7 +366,22 @@ class JevOffUnlessOptedIn(SyntheticHome):
         # Idempotent: the switch now reads off, so nothing more is written.
         out = self.run_tooling("--apply", stage="bin")
         self.assertNotIn("DIFFERS", out)
-        self.assertEqual(self.calls(), ["enabled", "enabled", "off", "enabled"])
+        self.assertEqual(self.calls(), ["off"])
+
+    def test_a_shell_without_the_key_still_writes_the_off_switch(self):
+        # `jev enabled` exits 3 with no TYPESAFE_API_KEY in this shell, but
+        # notify.sh later runs with env.sh's key: the switch file decides.
+        write_exec(self.repo / "local-jev/jev.sh",
+                   f'#!/bin/sh\necho "$*" >> "{self.log}"\n'
+                   f'f="{self.switch}"\n'
+                   'case "$1" in\n'
+                   '  enabled) exit 3 ;;\n'
+                   '  off) mkdir -p "$(dirname "$f")"; echo off > "$f" ;;\n'
+                   'esac\nexit 0\n')
+
+        self.run_tooling("--apply", stage="bin")
+
+        self.assertEqual(self.switch.read_text(), "off\n")
 
     def test_a_profile_that_opts_in_keeps_its_switch(self):
         (self.config_root / "machine-setup/profiles/personal.optional").write_text("jev\n")
