@@ -104,7 +104,8 @@ where `local-cron-jobs` installed it (sd:7335).
 
 A routine is a scheduled prompt kept as a `sys.routine` row in the sd
 database (pack sd:11253). The `sys` plugin declares the kind in the root
-`sd-plugin.json`; `routine.md` here is the template `sd store add` renders.
+`sd-plugin.json`. The prompt is the row's whole body, stored verbatim: it
+declares no sections, because a prompt carries `## ` headings of its own.
 Its status is `active` or `paused`; both map to row status `done`, so a
 routine never shows as open work.
 

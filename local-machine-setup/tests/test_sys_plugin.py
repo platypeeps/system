@@ -203,7 +203,10 @@ class RoutineKind(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         sys_row = next(row for row in json.loads(result.stdout) if row["prefix"] == "sys")
         self.assertEqual(sys_row.get("kinds"), ["routine"], result.stdout)
-        self.assertEqual(sys_row["rules"]["routine"]["sections"]["order"], ["Instructions"])
+        # The routine text is the row's whole body, stored verbatim. A
+        # prompt holds its own `## ` headings, and declared sections would
+        # make the pack split it there or refuse it.
+        self.assertNotIn("sections", sys_row["rules"]["routine"], result.stdout)
         self.assertEqual(sys_row["store"]["bases"], {"routine": "System/Databases/Routines"})
         self.assertEqual(sys_row["workflow"]["routine"]["status"],
                          {"active": "done", "paused": "done"})

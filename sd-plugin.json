@@ -23,12 +23,6 @@
         "paused": [
           "active"
         ]
-      },
-      "sections": {
-        "order": [
-          "Instructions"
-        ],
-        "template": "local-cron-jobs/routine.md"
       }
     }
   },
