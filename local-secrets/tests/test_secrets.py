@@ -474,20 +474,36 @@ class ImportWrite(Fixture):
         self.assertEqual((self.config / "aaa/.env").read_text(),
                          "API_KEY=one-value\nAPI_KEY=two-value\n")
 
-    def test_a_line_inside_a_multiline_value_is_not_an_assignment(self):
-        # Round 4 (sd:11641): a quoted value spanning lines holds text that
-        # looks like an assignment; rewriting it would corrupt the value.
-        body = ("NOTE='first line\nAPI_KEY=literal\nlast line'\n"
-                'MSG="a \\" quote\nOTHER_TOKEN=inside\n"\n'
-                "REAL_TOKEN=real-value\n")
-        self.dotenv("bbb", body)
+    def test_a_file_whose_lines_join_is_kept_whole(self):
+        # Rounds 4-5 (sd:11641): a quote, a trailing backslash, a here-doc
+        # or a command substitution joins physical lines, so text shaped
+        # like an assignment may sit inside another value. Rewriting such a
+        # line corrupts that value; the whole file is kept instead.
+        bodies = {
+            "quote": "NOTE='first line\nAPI_KEY=literal\nlast line'\n",
+            "escaped-quote": 'MSG="a \\" quote\nOTHER_TOKEN=inside\n"\n',
+            "continuation": "PREFIX=prefix\\\nAPI_KEY=sts_example\n",
+            "heredoc": "X=$(cat <<EOF\nAPI_KEY=inside\nEOF\n)\n",
+            "substitution": "X=$(printf %s \\\nAPI_KEY=inside)\n",
+        }
+        for case, body in bodies.items():
+            with self.subTest(case=case):
+                text = body + "REAL_TOKEN=real-value\n"
+                self.dotenv("bbb", text)
+                done = self.write("bbb")
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn("KEPT", done.stdout + done.stderr)
+                self.assertEqual((self.config / "bbb/.env").read_text(), text)
+                self.assertIsNone(self.stored("bbb-api-key"))
+                self.assertIsNone(self.stored("bbb-real-token"))
+
+    def test_a_plain_file_still_moves_beside_comments_and_quotes(self):
+        text = "# a comment with a ' quote\nURL='https://x.example.test/a#b'\nREAL_TOKEN=real-value\n"
+        self.dotenv("bbb", text)
         done = self.write("bbb")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual((self.config / "bbb/.env").read_text(),
-                         body.replace("REAL_TOKEN=real-value",
-                                      "REAL_TOKEN=@secret:bbb-real-token"))
-        self.assertIsNone(self.stored("bbb-api-key"))
-        self.assertIsNone(self.stored("bbb-other-token"))
+                         text.replace("real-value", "@secret:bbb-real-token"))
 
     def test_a_shared_name_comes_only_from_a_tool_that_moves(self):
         self.dotenv("aaa", f"API_KEY={VALUE}\n")

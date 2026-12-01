@@ -54,6 +54,7 @@ class Entry:
         self.own, self.prefix, self.tail, self.in_scope = own, prefix, tail, in_scope
         self.secret = own
         self.moves = False
+        self.kept = None  # why its file cannot be rewritten, or None
 
     @property
     def place(self):
@@ -108,6 +109,26 @@ def quote_after(line: str, quote: str | None) -> str | None:
             break
         i += 1
     return quote
+
+
+def not_plain(text: str) -> str | None:
+    """Why `text` is not one shell statement per line, or None.
+
+    --write rewrites physical lines, which is safe only when each line is a
+    whole statement. A quote, a trailing backslash, a here-document or a
+    command substitution can join lines, so a file holding one is kept
+    whole (sd:11641 rounds 4-5). A false match keeps a file; it never
+    rewrites one."""
+    for number, line in enumerate(text.split("\n"), 1):
+        if quote_after(line, None) is not None:
+            return f"line {number}: a quote runs past the line"
+        if line.rstrip().endswith("\\"):
+            return f"line {number}: the line continues"
+        if "<<" in line:
+            return f"line {number}: a here-document"
+        if line.count("`") % 2 or line.count("$(") > line.count(")"):
+            return f"line {number}: a command substitution runs past the line"
+    return None
 
 
 def parse(path: Path, tool: str, in_scope: bool, text: str, out) -> list[Entry]:
@@ -171,12 +192,18 @@ def plan(env, out, tools: list[str] | None = None):
             unreadable.append(path)
             continue
         texts[path] = data
-        entries += parse(path, tool, in_scope, data.decode("utf-8", "surrogateescape"), out)
+        text = data.decode("utf-8", "surrogateescape")
+        found = parse(path, tool, in_scope, text, out)
+        reason = not_plain(text) if in_scope and found else None
+        for e in found:
+            e.kept = reason
+        entries += found
     values: dict[str, set] = {}
     places: dict[str, list] = {}
     for e in entries:
         tool = e.path.parent.name
-        e.moves = e.in_scope and tool not in RAW_READERS and (tools is None or tool in tools)
+        e.moves = (e.in_scope and tool not in RAW_READERS and not e.kept
+                   and (tools is None or tool in tools))
         if e.moves:
             values.setdefault(e.own, set()).add(e.value)
             places.setdefault(e.own, []).append(e.place)
@@ -197,6 +224,8 @@ def report(entries, collisions, out):
         tool = e.path.parent.name
         if e.in_scope and tool in RAW_READERS:
             only = f"  (kept: {RAW_READERS[tool]})"
+        elif e.kept:
+            only = f"  (kept: {e.kept})"
         elif e.in_scope and not e.moves:
             only = "  (stays: tool not named)"
         print(f"{e.place} {e.var} -> {e.secret}{note}{only}", file=out)
@@ -289,6 +318,10 @@ def write(env, out, tools: list[str]) -> int:
     kept = [t for t in tools if t in RAW_READERS]
     for tool in kept:
         print(f"KEPT {tool}: {RAW_READERS[tool]}; a reference would reach it unresolved", file=out)
+    opaque = {e.path: e.kept for e in entries if e.kept and e.path.parent.name in tools}
+    for path, reason in opaque.items():
+        print(f"KEPT {path}: {reason}; --write rewrites only one statement per line", file=out)
+        kept.append(path)
     moving = [e for e in entries if e.moves]
     if kept or collisions or unreadable:
         print("import: stopped before any write; fix the lines above and rerun", file=out)
