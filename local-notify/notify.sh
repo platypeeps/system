@@ -470,20 +470,16 @@ send_ntfy() {
     return 2
   fi
   server="${NTFY_SERVER:-https://ntfy.sh}"
-  # sh -x prints each test and curl's arguments: keep the token out (sd:11312).
-  case $- in *x*) nt_x=1; set +x ;; *) nt_x= ;; esac
   if [ -n "${NTFY_TOKEN:-}" ]; then
     curl -fsS -o /dev/null \
       -H "Authorization: Bearer $NTFY_TOKEN" \
       -H "Title: $TITLE" -H "Priority: $PRIORITY" \
-      -d "$MESSAGE" "$server/$NTFY_TOPIC" && nt_rc=0 || nt_rc=$?
+      -d "$MESSAGE" "$server/$NTFY_TOPIC"
   else
     curl -fsS -o /dev/null \
       -H "Title: $TITLE" -H "Priority: $PRIORITY" \
-      -d "$MESSAGE" "$server/$NTFY_TOPIC" && nt_rc=0 || nt_rc=$?
+      -d "$MESSAGE" "$server/$NTFY_TOPIC"
   fi
-  [ -z "$nt_x" ] || set -x
-  return "$nt_rc"
 }
 
 # One MCP session with workspace-mcp: initialize (the session id rides a

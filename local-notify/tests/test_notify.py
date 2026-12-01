@@ -355,14 +355,30 @@ class DefaultBehaviourTest(NotifyTestCase):
         self.assertFalse(self.ntfy_sent(), r.stderr)
         self.assertNotEqual(r.returncode, 0, r.stderr)
 
-    def test_a_traced_run_does_not_print_the_ntfy_token(self):
-        """sh -x prints each command's arguments; the bearer token is not
-        one of them (sd:11312 review)."""
+    def test_a_traced_run_prints_no_value_a_secret_ref_loaded(self):
+        """sh -x prints each command; a value from an @secret ref (here the
+        token and a server URL with a password) appears in none of them
+        (sd:11312 review). security is a stub; nothing real is read."""
+        self.fx._write(self.fx.bin_dir / "security", """#!/bin/sh
+case "$*" in
+  *system-tools/notify-ntfy-token*) echo tk_secret_token ;;
+  *system-tools/private-ntfy-server*) echo https://u:pw-in-url@ntfy.example.test ;;
+  *) exit 1 ;;
+esac
+""")
+        self.fx._write(self.fx.bin_dir / "op", "#!/bin/sh\nexit 1\n")
+        (self.fx.config / "shared.env").write_text("SECRETS_BACKEND=keychain\n")
+        (self.fx.config / "notify" / ".env").write_text(
+            "NTFY_TOKEN=@secret:notify-ntfy-token\nNTFY_SERVER=@secret:private-ntfy-server\n")
+        env = self.fx.environ({"JEV_NOTIFY": "0"})
+        del env["NTFY_TOKEN"]
         r = subprocess.run(["sh", "-x", str(self.fx.script), "-c", "ntfy", "msg"],
-                           env=self.fx.environ({"JEV_NOTIFY": "0"}), stdin=subprocess.DEVNULL,
+                           env=env, stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, timeout=60)
         self.assertTrue(self.ntfy_sent(), r.stderr)
         self.assertNotIn(TOKEN, r.stderr)
+        self.assertNotIn("pw-in-url", r.stderr)
+        self.assertIn("xtrace off", r.stderr)
 
     def test_a_strict_run_fails_when_an_ntfy_secret_did_not_resolve(self):
         """Without -b a channel that tried and failed fails the run; an

@@ -181,17 +181,20 @@ st_source_env() {
 # `@secret:<name>` gets the secret's value (sd:11312). One that does not
 # resolve is unset and named with both remedies; returns 1 if any failed.
 # ST_SECRET_FAILED lists the names that failed, so a caller can tell which
-# path a failure blocks. Xtrace stays off, so no value reaches a trace.
+# path a failure blocks. Xtrace stays off once a value loaded, so no value
+# reaches a trace.
 _st_resolve_refs() {
     case $- in *x*) _st_rx=1 ;; *) _st_rx= ;; esac
     set +x
     _st_rc=0
+    _st_loaded=
     ST_SECRET_FAILED=
     for _st_name in $(grep -o -E '[A-Za-z_][A-Za-z0-9_]*:?=' "$1" | sed 's/:*=$//' | sort -u); do
         _st_val=$(printenv "$_st_name") || continue
         case "$_st_val" in @secret:*) ;; *) continue ;; esac
         if _st_val=$(st_secret "${_st_val#@secret:}" "$_st_name"); then
             eval "$_st_name=\$_st_val; export $_st_name"
+            _st_loaded=1
         else
             unset "$_st_name"
             ST_SECRET_FAILED="${ST_SECRET_FAILED:+$ST_SECRET_FAILED }$_st_name"
@@ -199,8 +202,16 @@ _st_resolve_refs() {
         fi
     done
     unset _st_name _st_val
-    [ -z "$_st_rx" ] || set -x
-    unset _st_rx
+    # A loaded value is now a plain variable: every later command that uses
+    # it would print it under sh -x. So xtrace stays off once one loaded.
+    if [ -n "$_st_rx" ]; then
+        if [ -n "$_st_loaded" ]; then
+            echo "config.sh: xtrace off: $1 loaded secret values" >&2
+        else
+            set -x
+        fi
+    fi
+    unset _st_rx _st_loaded
     [ "$_st_rc" = 0 ] || { unset _st_rc; return 1; }
     unset _st_rc
 }
