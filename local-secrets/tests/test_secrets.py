@@ -178,7 +178,7 @@ class Secrets(Fixture):
         self.assertIn("UNUSED  idle-token", done.stdout)
 
     def test_import_lists_names_and_files_never_values(self):
-        self.dotenv("notify", f"NTFY_TOKEN={VALUE}\nNTFY_TOPIC=alerts\n"
+        self.dotenv("pager", f"NTFY_TOKEN={VALUE}\nNTFY_TOPIC=alerts\n"
                               "EMPTY_TOKEN=\nTEMPLATE_KEY=change-me\nREF_TOKEN=@secret:x\n"
                               "CMD_TOKEN=$(security find-generic-password -w)\n")
         self.dotenv("mail", f"export API_KEY='{VALUE}'\n")
@@ -191,16 +191,20 @@ class Secrets(Fixture):
         out = done.stdout
         self.assertIn(f"{self.config}/mail/.env:1 API_KEY -> mail-api-key", out)
         # Equal values share one secret, the first place's name (sd:11641).
-        self.assertIn(f"{self.config}/notify/.env:1 NTFY_TOKEN -> mail-api-key", out)
+        self.assertIn(f"{self.config}/pager/.env:1 NTFY_TOKEN -> mail-api-key", out)
         # The write step leaves env.sh alone, so the dry run says so.
         self.assertIn(f"{shell}/env.sh:1 GH_TOKEN -> shell-gh-token", out)
         self.assertIn("listed only", out)
+        # A tool with a raw reader lends no name and takes none.
+        self.dotenv("notify", f"NTFY_TOKEN={VALUE}\n")
+        self.assertIn(f"{self.config}/notify/.env:1 NTFY_TOKEN -> notify-ntfy-token",
+                      self.run_verb("import").stdout)
         for name in ("NTFY_TOPIC", "EMPTY_TOKEN", "TEMPLATE_KEY", "REF_TOKEN", "CMD_TOKEN"):
             self.assertNotIn(name, out)
         # One value in two files is named as a duplicate, by place only.
         self.assertIn(f"same value as {self.config}/mail/.env:1", out)
         self.assertIn("nothing written", out)
-        self.assertEqual((self.config / "notify/.env").read_text().count(VALUE), 1)
+        self.assertEqual((self.config / "pager/.env").read_text().count(VALUE), 1)
 
 
 class ImportWrite(Fixture):
@@ -451,6 +455,56 @@ class ImportWrite(Fixture):
         self.assertEqual(done.returncode, 1)
         self.assertNotIn("right-secret-part", done.stdout + done.stderr)
         self.assertIn("FAILED alerts-ntfy-token", done.stdout)
+
+    # The class of review round 3 (sd:11641): one name must stand for one
+    # value, checked over the lines that move, not assumed.
+
+    def test_a_name_never_stands_for_two_values(self):
+        # A tool that stays holds one name with two values; the tool that
+        # moves holds those two values under two names of its own.
+        self.dotenv("aaa", "API_KEY=one-value\nAPI_KEY=two-value\n")
+        self.dotenv("bbb", "FIRST_TOKEN=one-value\nSECOND_TOKEN=two-value\n")
+        done = self.write("bbb")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((self.config / "bbb/.env").read_text(),
+                         "FIRST_TOKEN=@secret:bbb-first-token\n"
+                         "SECOND_TOKEN=@secret:bbb-second-token\n")
+        self.assertEqual(self.stored("bbb-first-token"), "one-value")
+        self.assertEqual(self.stored("bbb-second-token"), "two-value")
+        self.assertEqual((self.config / "aaa/.env").read_text(),
+                         "API_KEY=one-value\nAPI_KEY=two-value\n")
+
+    def test_a_shared_name_comes_only_from_a_tool_that_moves(self):
+        self.dotenv("aaa", f"API_KEY={VALUE}\n")
+        self.dotenv("graphiti-mcp", f"OPENAI_API_KEY={VALUE}\n")
+        done = self.write("alerts")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("NTFY_TOKEN=@secret:alerts-ntfy-token", self.alerts.read_text())
+        self.assertEqual(self.stored("alerts-ntfy-token"), VALUE)
+        self.assertIsNone(self.stored("aaa-api-key"))
+
+    def test_every_reference_reads_back_as_its_own_line_value(self):
+        import itertools
+        values = ["v-one", "v-two", "v-three"]
+        for case, combo in enumerate(itertools.product(values, repeat=4)):
+            with self.subTest(combo=combo):
+                tools = (f"s{case}", f"t{case}")
+                # The tool that stays may hold one name with two values.
+                self.dotenv(tools[0], f"A_KEY={combo[0]}\nA_KEY={combo[1]}\n")
+                self.dotenv(tools[1], f"A_KEY={combo[2]}\nB_KEY={combo[3]}\n")
+                done = self.write(tools[1])
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                lines = (self.config / tools[1] / ".env").read_text().splitlines()
+                for line, value in zip(lines, combo[2:]):
+                    self.assertEqual(self.stored(line.split("@secret:")[1]), value, line)
+            for tool in tools:  # each case starts from its own two tools
+                shutil.rmtree(self.config / tool)
+
+    def test_an_item_title_in_another_case_is_the_same_item(self):
+        done = self.write(FAKE_OP_LIST_EXTRA="ALERTS-NTFY-TOKEN")
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(self.creates(), 0)
+        self.assertEqual(self.notify_text(), self.before)
 
     def notify_text(self):
         return self.alerts.read_text()

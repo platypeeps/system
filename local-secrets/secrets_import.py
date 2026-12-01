@@ -9,7 +9,7 @@ No value is printed, and none goes on an argument list: `op` takes it on
 stdin. Naming (ruling on sd:11641): `<tool>-<var>`, and a var inside a
 `case` branch takes the branch label, `<tool>-<label>-<var>`. A name still
 holding two values stops the write before anything moves; equal values
-share one secret, the first place's name.
+share one secret, the first place's name, among the lines that move.
 """
 
 from __future__ import annotations
@@ -53,6 +53,7 @@ class Entry:
         self.path, self.number, self.var, self.value = path, number, var, value
         self.own, self.prefix, self.tail, self.in_scope = own, prefix, tail, in_scope
         self.secret = own
+        self.moves = False
 
     @property
     def place(self):
@@ -123,8 +124,14 @@ def parse(path: Path, tool: str, in_scope: bool, text: str, out) -> list[Entry]:
     return entries
 
 
-def plan(env, out):
-    """(entries, collisions, unreadable, texts) over every config file."""
+def plan(env, out, tools: list[str] | None = None):
+    """(entries, collisions, unreadable, texts) over every config file.
+
+    One name stands for one value: collisions and shared names are worked
+    out over the lines that move alone (`e.moves`: a tool .env that has no
+    raw reader and, for `--write`, is named). A line that stays lends no
+    name and hides no collision, so with no collision each name has one
+    value and each value one name."""
     entries, unreadable, texts = [], [], {}
     for path, tool, in_scope in files(env):
         try:
@@ -138,26 +145,30 @@ def plan(env, out):
     values: dict[str, set] = {}
     places: dict[str, list] = {}
     for e in entries:
-        if e.in_scope:
+        tool = e.path.parent.name
+        e.moves = e.in_scope and tool not in RAW_READERS and (tools is None or tool in tools)
+        if e.moves:
             values.setdefault(e.own, set()).add(e.value)
             places.setdefault(e.own, []).append(e.place)
     collisions = {name: places[name] for name, seen in values.items() if len(seen) > 1}
     first_name: dict[str, str] = {}
     for e in entries:
-        if e.in_scope:
+        if e.moves:
             e.secret = first_name.setdefault(e.value, e.own)
     return entries, collisions, unreadable, texts
 
 
 def report(entries, collisions, out):
     first: dict[str, str] = {}
-    for e in entries:
+    for e in sorted(entries, key=lambda e: not e.moves):
         note = f"  (same value as {first[e.value]})" if e.value in first else ""
         first.setdefault(e.value, e.place)
         only = "" if e.in_scope else "  (listed only: --write moves tool .env files alone)"
         tool = e.path.parent.name
         if e.in_scope and tool in RAW_READERS:
             only = f"  (kept: {RAW_READERS[tool]})"
+        elif e.in_scope and not e.moves:
+            only = "  (stays: tool not named)"
         print(f"{e.place} {e.var} -> {e.secret}{note}{only}", file=out)
     for name, where in collisions.items():
         print(f"COLLISION {name}: two values at {' '.join(where)}; --write stops", file=out)
@@ -243,13 +254,12 @@ def rewrite(path: Path, before: bytes, entries: list[Entry]) -> bool:
 
 
 def write(env, out, tools: list[str]) -> int:
-    entries, collisions, unreadable, texts = plan(env, out)
+    entries, collisions, unreadable, texts = plan(env, out, tools)
     report(entries, collisions, out)
     kept = [t for t in tools if t in RAW_READERS]
     for tool in kept:
         print(f"KEPT {tool}: {RAW_READERS[tool]}; a reference would reach it unresolved", file=out)
-    moving = [e for e in entries if e.in_scope and e.path.parent.name in tools]
-    collisions = {n: w for n, w in collisions.items() if any(e.own == n for e in moving)}
+    moving = [e for e in entries if e.moves]
     if kept or collisions or unreadable:
         print("import: stopped before any write; fix the lines above and rerun", file=out)
         return 1
@@ -262,6 +272,13 @@ def write(env, out, tools: list[str]) -> int:
     groups: dict[str, list[Entry]] = {}
     for e in moving:
         groups.setdefault(e.secret, []).append(e)
+    # The plan gives one value a name; checked here, not assumed: every
+    # line of a group is rewritten to the one name stored below.
+    for name, group in groups.items():
+        if len({e.value for e in group}) != 1:
+            print(f"COLLISION {name}: two values at {' '.join(e.place for e in group)};"
+                  " nothing written", file=out)
+            return 1
     titles = op_titles(vault, env) if groups else []
     if titles is None:
         print(f"LOOKUP {vault}: op item list failed; nothing created, no file changed", file=out)
@@ -270,7 +287,8 @@ def write(env, out, tools: list[str]) -> int:
     for name, group in groups.items():
         value = group[0].value
         ref = f"op://{vault}/{name}/credential"
-        count = titles.count(name)
+        # 1Password finds an item by title in any case; so does this count.
+        count = [t.lower() for t in titles].count(name.lower())
         if count > 1:
             print(f"DUPLICATE {name}: {count} items in {vault}; keep one and rerun", file=out)
             return 1

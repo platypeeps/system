@@ -78,7 +78,7 @@ The import's write step (slice 2) is the one state move.
 | 4 registry line | secrets.list gains the name | killed after step 4; the registry names another item | doctor reports UNUSED (a warning); rerun rewrites; RESOLVES stops when st_secret reads another value | slice 2: kill before rename; registry ref to another item |
 | 5 rewrite line | .env line -> @secret ref, temp file then rename | killed mid-write, or file edited since the plan | rename is atomic: old or new file, never half; an edited file is named, not rewritten | slice 2: kill between write and rename; file changed after plan |
 | rerun | none new | a line already a ref | skipped: refs are not plaintext | slice 2: a rerun moves nothing |
-| plan | nothing | a name holds two values | stop before step 2, naming it | slice 2: collision stops before any write |
+| plan | nothing | a name holds two values, among the lines that move; a name shared from a line that stays | stop before step 2, naming it; names and collisions come from moving lines alone, so one name has one value | slice 2: collision stops before any write; a name never stands for two values; every reference reads back as its line's value |
 
 Slice 2 writes the registry line before the file, not after: a kill
 between them then leaves a warning, not a failure, and the rerun has

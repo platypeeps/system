@@ -93,6 +93,7 @@ It never prints `op`'s diagnostics: they may quote the value.
 
 A name is `<tool>-<var>`; a var inside a `case` branch takes the label,
 `<tool>-<label>-<var>`. Equal values share one secret, the first place's
-name. `env.sh`, `shared.env`, other `*.env` files and a symlinked `.env`
+name, among the lines one run moves: a tool that stays lends no name. One
+name stands for one value; the run checks it and stops otherwise. `env.sh`, `shared.env`, other `*.env` files and a symlinked `.env`
 stay as they are. A rerun is safe: a reference is no plaintext, and a
 stored item reads back equal. Run `./secrets.sh doctor` after.
