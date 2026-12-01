@@ -314,6 +314,34 @@ class DefaultBehaviourTest(NotifyTestCase):
         self.assertTrue(self.banner_sent(), r.stderr)
         self.assertFalse(self.ntfy_sent(), "posted to the default ntfy host")
 
+    def test_an_unrelated_missing_secret_does_not_block_ntfy(self):
+        """A failed IMESSAGE_TO reference is no reason to hold a phone alert
+        (sd:11312 review); op and security are stubs."""
+        for name in ("op", "security"):
+            self.fx._write(self.fx.bin_dir / name, "#!/bin/sh\nexit 1\n")
+        (self.fx.config / "notify" / ".env").write_text("IMESSAGE_TO=@secret:notify-imessage-to\n")
+        env = self.fx.environ({"JEV_NOTIFY": "0"})
+        del env["IMESSAGE_TO"]  # an export would win, and the ref never be read
+        r = subprocess.run(["sh", str(self.fx.script), "-c", "ntfy", "msg"],
+                           env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=60)
+        self.assertIn("IMESSAGE_TO: secret notify-imessage-to did not resolve", r.stderr)
+        self.assertTrue(self.ntfy_sent(), r.stderr)
+
+    def test_an_unresolved_imessage_secret_fails_its_channel_not_skips_it(self):
+        """Class pass (sd:11312 review): each channel fails on its own
+        unresolved reference, 1 not 2, so a strict run reports it."""
+        for name in ("op", "security"):
+            self.fx._write(self.fx.bin_dir / name, "#!/bin/sh\nexit 1\n")
+        (self.fx.config / "notify" / ".env").write_text("IMESSAGE_TO=@secret:notify-imessage-to\n")
+        env = self.fx.environ({"JEV_NOTIFY": "0"})
+        del env["IMESSAGE_TO"]
+        r = subprocess.run(["sh", str(self.fx.script), "-c", "imessage", "msg"],
+                           env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertIn("imessage not sent: IMESSAGE_TO", r.stderr)
+
     def test_a_strict_run_fails_when_an_ntfy_secret_did_not_resolve(self):
         """Without -b a channel that tried and failed fails the run; an
         unresolved secret is that, not an unconfigured channel (sd:11312)."""
