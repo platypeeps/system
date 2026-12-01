@@ -325,6 +325,14 @@ class Bridge(unittest.TestCase):
         self.assertIn(f"no handshake or no tool list from {self.url}", self.first(result))
         self.assertLess(time.monotonic() - started, 30)
 
+    def test_a_loaded_machine_still_names_the_missing_handshake(self):
+        """Under gate load each wait step ran long; 20 of them passed the 22s bound (sd:11451)."""
+        write_exec(self.stubs / "sleep", '#!/bin/sh\nexec /bin/sleep "$(echo "$1 + 0.25" | bc)"\n')
+        result = self.run_script("status", NPX_MODE="silent")
+
+        self.assertEqual(result.returncode, 1, self.out(result))
+        self.assertIn(f"no handshake or no tool list from {self.url}", self.first(result))
+
     def test_status_ends_a_bridge_that_ignores_stdin_inside_the_sweep_bound(self):
         """A cold npm cache can stall npx before mcp-remote reads stdin (round 1)."""
         started = time.monotonic()

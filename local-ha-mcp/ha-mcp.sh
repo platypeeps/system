@@ -251,13 +251,14 @@ probe() { # seconds
     printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}'
     printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
     # `"tools":[` is the tool list; initialize's capabilities hold `"tools":{`.
-    # A relay that could not reach the host ends the wait too.
-    waited=0
-    while [ "$waited" -lt "$1" ] && [ ! -e "$PROBE_OUT.done" ] \
+    # A relay that could not reach the host ends the wait too. The wait
+    # reads the clock: under load a counted `sleep 1` ran long, and 20 of
+    # them passed the bridge's bound (sd:11451).
+    deadline=$(($(date +%s) + $1))
+    while [ "$(date +%s)" -lt "$deadline" ] && [ ! -e "$PROBE_OUT.done" ] \
         && ! grep -q '"tools":\[' "$PROBE_OUT" \
         && ! grep -q 'cannot reach' "$RELAY_ERR" 2>/dev/null; do
       sleep 1
-      waited=$((waited + 1))
     done
   } | {
     # shellcheck disable=SC2034 # st_bounded reads it
