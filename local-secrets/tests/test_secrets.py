@@ -497,6 +497,37 @@ class ImportWrite(Fixture):
                 self.assertIsNone(self.stored("bbb-api-key"))
                 self.assertIsNone(self.stored("bbb-real-token"))
 
+    def test_a_crlf_file_is_kept_whole(self):
+        # Round 7 (sd:11641): sh keeps the \r of an unquoted CRLF value;
+        # the parser would drop it, so the reference would read back short.
+        text = "REAL_TOKEN=real-value\r\n"
+        self.dotenv("bbb", text)
+        done = self.write("bbb")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("KEPT", done.stdout)
+        self.assertEqual((self.config / "bbb/.env").read_bytes(), text.encode())
+        self.assertIsNone(self.stored("bbb-real-token"))
+
+    def test_an_edit_saved_during_the_rewrite_is_kept(self):
+        # Round 7 (sd:11641): an edit saved after the first comparison, while
+        # the temp file is written, must not be replaced by the old snapshot.
+        from unittest import mock
+        sys.path.insert(0, str(ENTRYPOINT.parent))
+        import secrets_import as si
+        path = self.config / "alerts/.env"
+        before = path.read_bytes()
+        entry = si.Entry(path, 2, "NTFY_TOKEN", VALUE, "alerts-ntfy-token",
+                         "export ", "  # the token", True)
+        real_fsync = os.fsync
+
+        def edit_then_fsync(fd):
+            path.write_text("EDITED=yes\n")
+            real_fsync(fd)
+        with mock.patch.object(si.os, "fsync", edit_then_fsync):
+            self.assertFalse(si.rewrite(path, before, [entry]))
+        self.assertEqual(path.read_text(), "EDITED=yes\n")
+        self.assertFalse(path.with_name(".env.import-tmp").exists())
+
     def test_a_run_the_reader_cannot_authenticate_creates_nothing(self):
         # Round 6 (sd:11641): op may answer the import's own calls (the
         # app) while st_secret, with no terminal, no service token and no

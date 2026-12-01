@@ -120,6 +120,8 @@ def not_plain(text: str) -> str | None:
     whole (sd:11641 rounds 4-5). A false match keeps a file; it never
     rewrites one."""
     for number, line in enumerate(text.split("\n"), 1):
+        if "\r" in line:
+            return f"line {number}: a carriage return, which sh keeps in a value"
         if quote_after(line, None) is not None:
             return f"line {number}: a quote runs past the line"
         if line.rstrip().endswith("\\"):
@@ -305,6 +307,13 @@ def rewrite(path: Path, before: bytes, entries: list[Entry]) -> bool:
             out.flush()
             os.fsync(out.fileno())
         os.chmod(tmp, path.stat().st_mode & 0o7777)
+        # Again just before the rename: an edit saved while the temp file
+        # was written wins. A save inside the last microseconds can still
+        # race; no rename-based writer closes that without the editor's
+        # cooperation (sd:11641 round 7).
+        if path.read_bytes() != before:
+            tmp.unlink(missing_ok=True)
+            return False
         os.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
