@@ -1319,9 +1319,9 @@ class ConfigDirTest(unittest.TestCase):
         self.assertIn("unknown profile 'terra' (want: alpha beta)", refused.stderr)
 
     def test_a_recorded_profile_machine_setup_env_declares_is_known(self):
-        """Lane review of sd:11270: README documents MACHINE_SETUP_PROFILES
-        in machine-setup.env. machine-setup records `personal` from it, and
-        the nightly run, which never sources that file, refused the name."""
+        """REGRESSION (lane review of sd:11270): README documents
+        MACHINE_SETUP_PROFILES in machine-setup.env. machine-setup records
+        `personal` from it, and the nightly run, which never sources that file, refused the name."""
         f = self.fixture(profile="alpha")
         config = f.tmp / "config"
         (config / "machine-setup").mkdir(parents=True)
