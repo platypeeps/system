@@ -4211,7 +4211,9 @@ class NasFullCopy(unittest.TestCase):
         result = self.run_copy()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         [call] = self.notified.read_text().splitlines()
-        day = subprocess.run(["date", "+%Y-%m-%d"], capture_output=True, text=True, check=True).stdout.strip()
+        # The script's own env, so its zone and the test's agree when a caller sets TZ.
+        day = subprocess.run(["date", "+%Y-%m-%d"], env=self.env(), capture_output=True, text=True,
+                             check=True).stdout.strip()
         self.assertTrue(call.startswith(f"reports brief add --belongs-to {FOLDER.parent} --replace "), call)
         self.assertTrue(call.endswith(f"/{day} - NAS Full Copy.md"), call)
         text = Path(f"{self.notified}.text").read_text()
