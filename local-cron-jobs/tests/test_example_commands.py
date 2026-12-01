@@ -888,6 +888,12 @@ class NightlyBackupGradeTest(unittest.TestCase):
 
     JOB = EXAMPLES / "sd-db-backup.job"
     SAFE = "SD_REPORT_ATTENTION: data safe, one step failed: NAS copy"
+    # Run exits 0; the line opens one Reports row, and a repeat folds
+    # into it, as its text carries no date (sd:11328).
+    SKIP_ALERT = ("SD_REPORT_ATTENTION: data safe, NAS copy skipped:"
+                  " the share did not answer; the next run retries")
+    BOUND_ALERT = ("SD_REPORT_ATTENTION: data safe, NAS copy stopped at its"
+                   " 5400 s bound; the next run goes on")
 
     def run_job(self, snapshot_rc, preflight_rc, nas=True, env_sh=False, mirror_rc=None,
                 step_rc=None):
@@ -931,11 +937,14 @@ class NightlyBackupGradeTest(unittest.TestCase):
         self.assertEqual(result.returncode, 5, result.stdout + result.stderr)
         self.assertNotIn(self.SAFE, log)
 
-    def test_a_share_that_does_not_answer_skips_the_copy_with_a_warning(self):
-        """REGRESSION (sd:8549): mirror-sync's 75 is a skip, not a failure."""
+    def test_a_share_that_does_not_answer_skips_the_copy_with_one_alert(self):
+        """REGRESSION (sd:8549): mirror-sync's 75 is a skip, not a failure.
+        REGRESSION (sd:11328): the skip printed a warning alone, so the
+        off-box copy lagged with nothing in Reports."""
         result, log = self.run_job(0, 0, mirror_rc=75)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn(SKIPPED, log)
+        self.assertEqual([line for line in log if line.startswith("SD_REPORT_ATTENTION")],
+                         [self.SKIP_ALERT], log)
         self.assertNotIn(self.SAFE, log)
 
     def test_the_snapshot_copy_runs_under_a_bound_inside_the_job_limit(self):
@@ -952,7 +961,8 @@ class NightlyBackupGradeTest(unittest.TestCase):
         additive copy goes on, and offsite-verify catches a second miss."""
         result, log = self.run_job(0, 0, mirror_rc=0, step_rc=124)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr + "\n".join(log))
-        self.assertTrue(any(line.startswith("warning: NAS copy stopped at its") for line in log), log)
+        self.assertEqual([line for line in log if line.startswith("SD_REPORT_ATTENTION")],
+                         [self.BOUND_ALERT], log)
         self.assertNotIn(self.SAFE, log)
 
     def test_a_failed_copy_still_fails_the_run(self):
@@ -1000,13 +1010,13 @@ class NightlyBackupGradeTest(unittest.TestCase):
         log = (fx.folder / "logs" / f"{self.JOB.stem}.log").read_text()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr + log)
         self.assertTrue((nas / "sd-backups/2026-01-01.1/db.sqlite").is_file(), log)
-        self.assertNotIn(SKIPPED, log)
+        self.assertNotIn(self.SKIP_ALERT, log)
         snap = backups / "2026-01-01.1"
         self.assertEqual(calls.read_text(),
                          f"|{snap}|{nas}/sd-backups/.incoming/2026-01-01.1|runner-journal/*.lock\n"
                          f"|{backups}|{nas}/sd-backups|runner-journal/*.lock\n")
 
-    def publish(self, mirror_body, hang=None, incoming=None):
+    def publish(self, mirror_body, hang=None, incoming=None, hang_on=None):
         """Run the job with a real st_step and a mirror-sync stub.
 
         The NAS already holds last night's complete snapshot, 2026-01-01;
@@ -1014,7 +1024,8 @@ class NightlyBackupGradeTest(unittest.TestCase):
         that hangs on the NAS folder, as a stale smbfs mount does
         (sd:8549), with the probe bound shrunk to 2 s. `incoming` gets
         the NAS's .incoming folder and the snapshot root, to stage what
-        an earlier night left there.
+        an earlier night left there. `hang_on` names the hanging folder
+        under the fixture, the NAS's sd-backups when unset.
         """
         fx = Fixture()
         self.addCleanup(fx.destroy)
@@ -1050,7 +1061,8 @@ class NightlyBackupGradeTest(unittest.TestCase):
             stub = fx.tmp / "hang-bin" / hang
             stub.parent.mkdir()
             real = shutil.which(hang)
-            stub.write_text(f'#!/bin/sh\ncase "$*" in *"{self.nas}"*) sleep 30 ;; esac\nexec {real} "$@"\n')
+            where = fx.tmp / hang_on if hang_on else self.nas
+            stub.write_text(f'#!/bin/sh\ncase "$*" in *"{where}"*) sleep 30 ;; esac\nexec {real} "$@"\n')
             stub.chmod(0o755)
             env.update(PATH=f"{stub.parent}:{fx.path()}", MIRROR_SYNC_PROBE_TIMEOUT="2")
         fx.write_job(self.JOB.stem, self.JOB.read_text())
@@ -1104,7 +1116,17 @@ class NightlyBackupGradeTest(unittest.TestCase):
         result, log = self.publish('cp -R "$src/." "$dst/"\n', hang="mkdir")
         self.assertLess(time.monotonic() - self.started, 20, log)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr + log)
-        self.assertIn(SKIPPED, log)
+        self.assertIn(self.SKIP_ALERT, log)
+        self.assertEqual(self.dated(), ["2026-01-01"], log)
+
+    def test_a_share_that_hangs_on_read_skips_before_the_preflight(self):
+        """REGRESSION (sd:11328): nothing probed the share before the
+        preflight, which runs outside every bound, so a share that hangs
+        reads held the run to the 2 h job limit and failed it ungraded."""
+        result, log = self.publish('cp -R "$src/." "$dst/"\n', hang="ls", hang_on="nas")
+        self.assertLess(time.monotonic() - self.started, 20, log)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr + log)
+        self.assertIn(self.SKIP_ALERT, log)
         self.assertEqual(self.dated(), ["2026-01-01"], log)
 
     def test_a_share_that_hangs_at_the_rename_skips_it_with_a_warning(self):
@@ -1113,7 +1135,7 @@ class NightlyBackupGradeTest(unittest.TestCase):
         result, log = self.publish('cp -R "$src/." "$dst/"\n', hang="mv")
         self.assertLess(time.monotonic() - self.started, 20, log)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr + log)
-        self.assertIn(SKIPPED, log)
+        self.assertIn(self.SKIP_ALERT, log)
         self.assertEqual(self.dated(), ["2026-01-01"], log)
 
     def test_a_part_this_job_staged_is_deleted_a_later_night(self):
@@ -1235,6 +1257,12 @@ class NasBulkCopyJobTest(unittest.TestCase):
 
     JOB = EXAMPLES / "mirror-sync-nas.job"
     SAFE = "SD_REPORT_ATTENTION: data safe, one step failed: NAS copy"
+    # Run exits 0; the line opens one Reports row, and a repeat folds
+    # into it, as its text carries no date (sd:11328).
+    SKIP_ALERT = ("SD_REPORT_ATTENTION: data safe, NAS copy skipped:"
+                  " the share did not answer; the next run retries")
+    BOUND_ALERT = ("SD_REPORT_ATTENTION: data safe, NAS copy stopped at its"
+                   " 5400 s bound; the next run goes on")
 
     def run_job(self, preflight_rc=0, mirror_rc=0, nas=True):
         fx = Fixture()
