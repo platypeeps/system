@@ -42,6 +42,7 @@ ALLOWED = {
     "CLAUDE.md": "states the rule, so it names the product the rule is about",
     "README.md": "its folder table tells a reader what the mezmo-* folders hold",
     "docs/work/archive/": "delivered records that are never edited",
+    "local-secrets/secrets_import.py": "gives a mezmo-* tool's secret the work scope",
     "tests/test_product_name.py": "spells the word it searches for",
 }
 

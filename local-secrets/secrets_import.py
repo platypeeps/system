@@ -1,0 +1,285 @@
+"""`secrets.sh import [--write]`: plaintext secrets in config files.
+
+The dry run lists each one by file, line and name, with the secret name it
+gets; `--write` moves the values of the tool .env files into 1Password and
+rewrites their lines as `VAR=@secret:<name>` (sd:11641). Design and failure
+table: docs/work/2026-11-30-secrets-one-reader/design.md.
+
+No value is printed, and none goes on an argument list: `op` takes it on
+stdin. Naming (ruling on sd:11641): `<tool>-<var>`, and a var inside a
+`case` branch takes the branch label, `<tool>-<label>-<var>`. A name still
+holding two values stops the write before anything moves; equal values
+share one secret, the first place's name.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import system_tools_config as stc  # noqa: E402
+
+SECRET_VAR = re.compile(r"(TOKEN|SECRET|PASSWORD|PASSWD|_KEY|_PAT|CREDENTIALS?)$")
+ASSIGN = re.compile(r"^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+# A value whose shell reading is its text: single quotes, double quotes
+# with nothing that expands or escapes, or plain safe characters.
+LITERAL = re.compile(r"""^(?:'([^']*)'|"([^"$`\\]*)"|([A-Za-z0-9_./:@+,%=-]+))(\s+#.*|\s*)$""")
+CASE = re.compile(r"^\s*case\s.*\sin\s*$")
+LABEL = re.compile(r"^\s*\(?([^()\s]+)\)\s*$")
+ESAC = re.compile(r"^\s*esac\s*(;.*)?$")
+OP_TIMEOUT = 120
+
+
+class Entry:
+    def __init__(self, path, number, var, value, own, prefix, tail, in_scope):
+        self.path, self.number, self.var, self.value = path, number, var, value
+        self.own, self.prefix, self.tail, self.in_scope = own, prefix, tail, in_scope
+        self.secret = own
+
+    @property
+    def place(self):
+        return f"{self.path}:{self.number}"
+
+
+def slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9.-]+", "-", text.lower().replace("*", "default")).strip("-.")
+
+
+def files(env: dict[str, str]) -> list[tuple[Path, str, bool]]:
+    """Each config file as (path, tool, in scope), tool .env files first.
+    In scope: `<config>/<tool>/.env`, neither it nor its folder a symlink."""
+    root = stc.root(env)
+    found: list[tuple[Path, str, bool]] = []
+    for path in sorted(set(root.glob("*.env")) | set(root.glob("*/*.env"))):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(root).parts
+        tool = rel[0] if len(rel) == 2 else re.sub(r"\.env$", "", rel[0])
+        scope = (len(rel) == 2 and rel[1] == ".env" and not path.is_symlink()
+                 and not path.parent.is_symlink())
+        found.append((path, tool, scope))
+    shell = Path(env.get("HOME") or os.path.expanduser("~")) / ".config/shell"
+    for path in [shell / "env.sh", *sorted(shell.glob("env.sh.bak-*"))]:
+        if path.is_file():
+            found.append((path, "shell", False))
+    return sorted(found, key=lambda f: not f[2])
+
+
+def parse(path: Path, tool: str, in_scope: bool, text: str, out) -> list[Entry]:
+    entries = []
+    depth, label = 0, None
+    for number, line in enumerate(text.split("\n"), 1):
+        if CASE.match(line):
+            depth += 1
+            continue
+        if ESAC.match(line):
+            depth, label = max(depth - 1, 0), None
+            continue
+        if depth and LABEL.match(line):
+            label = slug(LABEL.match(line).group(1))
+            continue
+        if line.strip() == ";;":
+            label = None
+            continue
+        match = ASSIGN.match(line)
+        if not match or not SECRET_VAR.search(match.group(2)):
+            continue
+        prefix, var, raw = match.groups()
+        if raw.lstrip("'\"")[:1] in ("$", "`") or raw.startswith("@secret:"):
+            continue  # computed, or already a reference: not plaintext
+        literal = LITERAL.match(raw)
+        if not literal:
+            if raw.strip() and not raw.strip().startswith("#"):
+                print(f"{path}:{number} {var} skipped: not a literal value", file=out)
+            continue
+        value = next(g for g in literal.groups()[:3] if g is not None)
+        if value in ("", "change-me") or value.startswith("@secret:"):
+            continue
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            print(f"{path}:{number} {var} skipped: not UTF-8", file=out)
+            continue
+        own = slug(f"{tool}-{label}-{var}" if label else f"{tool}-{var}")
+        entries.append(Entry(path, number, var, value, own, prefix, literal.group(4), in_scope))
+    return entries
+
+
+def plan(env, out):
+    """(entries, collisions, unreadable, texts) over every config file."""
+    entries, unreadable, texts = [], [], {}
+    for path, tool, in_scope in files(env):
+        try:
+            data = path.read_bytes()
+        except OSError as err:
+            print(f"UNREADABLE {path}: {err.strerror}", file=out)
+            unreadable.append(path)
+            continue
+        texts[path] = data
+        entries += parse(path, tool, in_scope, data.decode("utf-8", "surrogateescape"), out)
+    values: dict[str, set] = {}
+    places: dict[str, list] = {}
+    for e in entries:
+        if e.in_scope:
+            values.setdefault(e.own, set()).add(e.value)
+            places.setdefault(e.own, []).append(e.place)
+    collisions = {name: places[name] for name, seen in values.items() if len(seen) > 1}
+    first_name: dict[str, str] = {}
+    for e in entries:
+        if e.in_scope:
+            e.secret = first_name.setdefault(e.value, e.own)
+    return entries, collisions, unreadable, texts
+
+
+def report(entries, collisions, out):
+    first: dict[str, str] = {}
+    for e in entries:
+        note = f"  (same value as {first[e.value]})" if e.value in first else ""
+        first.setdefault(e.value, e.place)
+        only = "" if e.in_scope else "  (listed only: --write moves tool .env files alone)"
+        print(f"{e.place} {e.var} -> {e.secret}{note}{only}", file=out)
+    for name, where in collisions.items():
+        print(f"COLLISION {name}: two values at {' '.join(where)}; --write stops", file=out)
+
+
+def op_read(ref: str, env) -> str | None:
+    try:
+        done = subprocess.run(["op", "read", "--no-newline", ref], env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=OP_TIMEOUT, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def op_create(vault: str, name: str, value: str, env) -> str:
+    """Store `value` as item `name`'s credential; "" on success, else why.
+    The value goes to `op` on stdin in a JSON template, never as an argument."""
+    item = {"title": name, "category": "API_CREDENTIAL",
+            "fields": [{"id": "credential", "type": "CONCEALED", "label": "credential", "value": value}]}
+    try:
+        done = subprocess.run(["op", "item", "create", "--vault", vault, "--format", "json", "-"],
+                              env=env, input=json.dumps(item), capture_output=True, text=True,
+                              timeout=OP_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        return f"op timed out after {OP_TIMEOUT} s"
+    except OSError as err:
+        return f"op did not run: {err.strerror}"
+    if done.returncode == 0:
+        return ""
+    why = (done.stderr.strip().splitlines() or [""])[0].replace(value, "<value>")
+    return f"op exited {done.returncode}: {why}"
+
+
+def register(registry: Path, line: str) -> None:
+    """Append one registry line in one write; the header comes with the file."""
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    text = registry.read_text() if registry.is_file() else "# name ref used-by scope rotate-by\n"
+    lead = "" if registry.is_file() else text
+    if text and not text.endswith("\n"):
+        lead = "\n"
+    with registry.open("a") as out:
+        out.write(lead + line + "\n")
+
+
+def rewrite(path: Path, before: bytes, entries: list[Entry]) -> bool:
+    """Rewrite the lines of `entries` as references: a temp file, then a
+    rename, so a kill leaves the old file or the new one. False when the
+    file changed since it was read."""
+    if path.read_bytes() != before:
+        return False
+    lines = before.decode("utf-8", "surrogateescape").split("\n")
+    for e in entries:
+        lines[e.number - 1] = f"{e.prefix}{e.var}=@secret:{e.secret}{e.tail}"
+    data = "\n".join(lines).encode("utf-8", "surrogateescape")
+    # A fixed name: a rerun after a kill truncates and replaces the leftover.
+    tmp = path.with_name(path.name + ".import-tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.chmod(tmp, path.stat().st_mode & 0o7777)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return True
+
+
+def write(env, out) -> int:
+    entries, collisions, unreadable, texts = plan(env, out)
+    report(entries, collisions, out)
+    if collisions or unreadable:
+        print("import: stopped before any write; fix the lines above and rerun", file=out)
+        return 1
+    moving = [e for e in entries if e.in_scope]
+    vault = stc.shared("SECRETS_OP_VAULT", env) or "system-tools"
+    registry = stc.root(env) / "secrets" / "secrets.list"
+    registered = set()
+    if registry.is_file():
+        registered = {ln.split()[0] for ln in registry.read_text().splitlines()
+                      if ln.strip() and not ln.lstrip().startswith("#")}
+    groups: dict[str, list[Entry]] = {}
+    for e in moving:
+        groups.setdefault(e.secret, []).append(e)
+    # Steps 2, 3 and 5 for every secret before step 4 touches a file.
+    for name, group in groups.items():
+        value = group[0].value
+        ref = f"op://{vault}/{name}/credential"
+        held = op_read(ref, env)
+        if held is None:
+            why = op_create(vault, name, value, env)
+            if why:
+                print(f"FAILED {name}: {why}; no file changed", file=out)
+                return 1
+            if op_read(ref, env) != value:
+                print(f"MISMATCH {name}: {ref} does not read back equal; no file changed", file=out)
+                return 1
+            print(f"stored  {name}", file=out)
+        elif held != value:
+            print(f"EXISTS {name}: {ref} holds another value; rename the item or the line", file=out)
+            return 1
+        else:
+            print(f"exists  {name}: already stored", file=out)
+        if name not in registered:
+            tools = sorted({e.path.parent.name for e in group})
+            scope = "work" if any(t.startswith("mezmo-") for t in tools) else "personal"
+            register(registry, f"{name} {ref} {','.join(tools)} {scope} -")
+            registered.add(name)
+            print(f"registered {name}", file=out)
+    rc = 0
+    by_file: dict[Path, list[Entry]] = {}
+    for e in moving:
+        by_file.setdefault(e.path, []).append(e)
+    for path, group in by_file.items():
+        if rewrite(path, texts[path], group):
+            print(f"rewrote {path}: {len(group)} line(s)", file=out)
+        else:
+            print(f"CHANGED {path}: edited while import ran; not rewritten, rerun", file=out)
+            rc = 1
+    print(f"import: {len(moving)} plaintext value(s) moved; run secrets.sh doctor", file=out)
+    return rc
+
+
+def main(argv: list[str], env: dict[str, str] | None = None) -> int:
+    env = dict(os.environ if env is None else env)
+    out = sys.stdout
+    if argv == ["--write"]:
+        return write(env, out)
+    if argv:
+        print("usage: secrets.sh import [--write]", file=sys.stderr)
+        return 2
+    entries, collisions, _, _ = plan(env, out)
+    report(entries, collisions, out)
+    print(f"import (dry run): {len(entries)} plaintext value(s); nothing written", file=out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

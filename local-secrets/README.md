@@ -60,6 +60,7 @@ Scope that service account to the one vault the registry names.
 ./secrets.sh doctor       # DUPLICATE, MISSING, OVERDUE, UNREGISTERED, UNUSED
 ./secrets.sh status       # one line; exit 0, 3 or 1
 ./secrets.sh import       # dry run: plaintext secrets by file, line and name
+./secrets.sh import --write  # move them into 1Password; leave references
 ./secrets.sh test -v      # this folder's suite
 ```
 
@@ -68,7 +69,21 @@ a second each with the app or a service account.
 
 `import` reads `<config>`'s `.env` files and `~/.config/shell/env.sh` (its
 `.bak-` copies too) and prints each plaintext secret by place and name, the
-secret name it would get, and a value held in two places. It never prints a
-value and writes nothing. Moving the values into 1Password and rewriting
-the files as references is the design's next slice, and runs only on the
-operator's OK.
+secret name it would get, a value held in two places, and a name holding
+two values (`COLLISION`). It never prints a value and writes nothing.
+
+`import --write` moves the values of `<config>/<tool>/.env` files alone:
+
+1. It stops before any write on a `COLLISION`.
+2. It stores each value in 1Password (`SECRETS_OP_VAULT`, default
+   `system-tools`), on `op`'s stdin, never as an argument, and reads it
+   back; an item that holds another value stops it.
+3. It adds a registry line, `name op://... <tools> <scope> -`.
+4. It rewrites each line as `VAR=@secret:<name>`, through a temp file and
+   a rename.
+
+A name is `<tool>-<var>`; a var inside a `case` branch takes the label,
+`<tool>-<label>-<var>`. Equal values share one secret, the first place's
+name. `env.sh`, `shared.env`, other `*.env` files and a symlinked `.env`
+stay as they are. A rerun is safe: a reference is no plaintext, and a
+stored item reads back equal. Run `./secrets.sh doctor` after.

@@ -72,11 +72,18 @@ The import's write step (slice 2) is the one state move.
 | Step | State moved | Failure | Recovery | Test |
 | --- | --- | --- | --- | --- |
 | 1 dry run | nothing | a config file unreadable | named; run again | import lists names only |
-| 2 store item | 1Password item created | op fails or times out | no file changed; rerun stores again, op edit replaces | slice 2: fake op fails, file unchanged |
-| 3 read back | nothing | item does not read back equal | stop before step 4; file unchanged | slice 2: mismatch leaves file |
-| 4 rewrite line | .env line -> @secret ref, temp file then rename | killed mid-write | rename is atomic: old or new file, never half | slice 2: kill between write and rename |
-| 5 registry line | secrets.list gains the name | killed after step 4 | doctor reports UNREGISTERED; rerun adds it | doctor test: unregistered fails |
-| rerun | none new | a line already a ref | skipped: refs are not plaintext | import skips @secret lines |
+| 2 store item | 1Password item created | op fails or times out | no file changed; rerun reads the item back and skips the store | slice 2: fake op fails, file unchanged |
+| 3 read back | nothing | item does not read back equal, or holds another value | stop before step 4; file unchanged | slice 2: mismatch leaves file; another value stops |
+| 4 registry line | secrets.list gains the name | killed after step 4 | doctor reports UNUSED (a warning); rerun rewrites | slice 2: kill before rename, rerun stores once |
+| 5 rewrite line | .env line -> @secret ref, temp file then rename | killed mid-write, or file edited since the plan | rename is atomic: old or new file, never half; an edited file is named, not rewritten | slice 2: kill between write and rename; file changed after plan |
+| rerun | none new | a line already a ref | skipped: refs are not plaintext | slice 2: a rerun moves nothing |
+| plan | nothing | a name holds two values | stop before step 2, naming it | slice 2: collision stops before any write |
+
+Slice 2 writes the registry line before the file, not after: a kill
+between them then leaves a warning, not a failure, and the rerun has
+nothing to recover (sd:11641). Steps 2 to 4 run for every secret before
+step 5 touches a file. Only `<config>/<tool>/.env` files move; `env.sh`,
+its copies, `shared.env` and a symlinked file stay as they are.
 
 A value never goes to an argument list: slice 2 passes it to `op` on stdin.
 
