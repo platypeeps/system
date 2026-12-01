@@ -155,14 +155,15 @@ else:
 ' "$@"
 }
 
-# The published row's value on stdout. Exit 1 with sd's own words on stderr
+# The published row's value on stdout. Exit non-zero (124 when the bound
+# ended the read) with sd's own words on stderr
 # when it cannot be read, is unset or is no UUID: each is no answer.
 # SD_FOLLOWED is the pack's marker (lib/sd_db/follow.py): with it, a hub
 # that refuses this sd_db build is refused at once, instead of sd running
 # `repo-sync.sh follow` for up to 600 s, which the 60 s bound cut part way.
 published() {
   local value
-  value=$(SD_FOLLOWED=1 st_bounded 60 "$PACK/bin/sd" config get "$SETTING") || return 1
+  value=$(SD_FOLLOWED=1 st_bounded 60 "$PACK/bin/sd" config get "$SETTING") || return "$?"
   if [[ ! "$value" =~ $UUID_RE ]]; then
     echo "$SETTING holds '$value', which is no organizationUuid" >&2
     return 1
@@ -1026,12 +1027,16 @@ lead() {
 # REFUSAL_LIMIT-th in a row. A count that cannot be written fails at once:
 # skipping without a count would never fail. $1 is build or unreachable.
 # The two causes share one count, so the failure names both and this run's
-# (sd:7722).
+# (sd:7722). A read its 60 s bound ended ($1 slow) counts too: a busy hub
+# answered the next minute (sd:11359).
 refused_build() {
   local runs now skip
   if [[ "$1" == unreachable ]]; then
     now="the hub is unreachable"
     skip="skipped: the hub is unreachable"
+  elif [[ "$1" == slow ]]; then
+    now="the hub did not answer within 60 s"
+    skip="skipped: the hub did not answer within 60 s"
   else
     now="the hub refuses this sd_db build"
     skip="skipped: the hub refuses this sd_db build until repo-sync.sh follow catches up"
@@ -1042,7 +1047,7 @@ refused_build() {
   { mkdir -p "${REFUSALS%/*}" && printf '%s\n' "$runs" >"$REFUSALS"; } 2>/dev/null ||
     fail read "$now, and $REFUSALS cannot be written; nothing switched"
   if ((runs >= REFUSAL_LIMIT)); then
-    fail read "$runs runs in a row could not read the hub's account, each one a refused sd_db build or an unreachable hub; this run: $now; check repo-sync.sh follow, Tailscale and the hub; nothing switched"
+    fail read "$runs runs in a row could not read the hub's account, each one a refused sd_db build, an unreachable hub or a read past its bound; this run: $now; check repo-sync.sh follow, Tailscale and the hub; nothing switched"
   fi
   echo "$skip (run $runs of $REFUSAL_LIMIT); nothing switched"
 }
@@ -1051,16 +1056,24 @@ refused_build() {
 # unreadable hub, an unset row and a UUID no single account here has all
 # change nothing.
 follow() {
-  local want json active number rc=0 err
+  local want json active number rc=0 err read_rc=0
   err=$(mktemp)
-  if ! want=$(published 2>"$err"); then
+  want=$(published 2>"$err") || read_rc=$?
+  if ((read_rc != 0)); then
     cat "$err" >&2
+    # 124: st_bounded ended the read; the hub was busy, not wrong.
+    if ((read_rc == 124)); then
+      rm -f "$err"
+      refused_build slow
+      return 0
+    fi
     if grep -q "sd_db build mismatch" "$err"; then
       rm -f "$err"
       refused_build build
       return 0
     fi
-    if grep -Eq "HubUnreachable|Tailscale does not name this node" "$err"; then
+    # A failed whois is the hub's Tailscale, not this node's admission.
+    if grep -Eq "HubUnreachable|Tailscale does not name this node|PeerRefused: refused the peer [^ ]+: tailscale whois failed" "$err"; then
       rm -f "$err"
       refused_build unreachable
       return 0
