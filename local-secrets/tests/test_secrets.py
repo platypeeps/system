@@ -73,6 +73,25 @@ class Secrets(unittest.TestCase):
         self.assertEqual(self.run_verb("status").returncode, 3)
         self.assertEqual(self.run_verb("doctor").returncode, 3)
 
+    def test_doctor_reads_through_the_terminal_with_no_service_token(self):
+        # The signed-in 1Password app answers `op read` from a terminal; an
+        # operator's doctor run has one even with no service account token.
+        import os
+        import pty
+        self.registry("alpha-token - tool personal 2099-01-01\n")
+        self.store("alpha-token")
+        self.dotenv("tool", "TOKEN=@secret:alpha-token\n")
+        env = {k: v for k, v in self.env.items() if k != "OP_SERVICE_ACCOUNT_TOKEN"}
+        main, tty = pty.openpty()
+        self.addCleanup(os.close, main)
+        try:
+            done = subprocess.run(["sh", str(ENTRYPOINT), "doctor"], env=env, stdin=tty,
+                                  capture_output=True, text=True, timeout=60)
+        finally:
+            os.close(tty)
+        self.assertIn("ok      alpha-token", done.stdout)
+        self.assertEqual(done.returncode, 0)
+
     def test_a_healthy_registry_passes(self):
         self.registry("# name ref used-by scope rotate-by\n"
                       "alpha-token - tool personal 2099-01-01\n")

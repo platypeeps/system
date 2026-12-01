@@ -24,7 +24,10 @@ NOTIFY_ENV_FILE="$(st_config_dir notify)/.env"
 # targets a different topic, and a caller's `JEV_NOTIFY=0` keeps one message off
 # the wire whatever the file says. The file's values are exported, so a
 # `JEV_NOTIFY=0` line there reaches `jev enabled JEV_NOTIFY`, a subprocess.
-st_source_env notify
+# A `@secret:` value that does not resolve is unset and named on stderr; the
+# local channel needs no secret, so an alert still reaches it (sd:11312).
+NOTIFY_SECRET_FAILED=0
+st_source_env notify || NOTIFY_SECRET_FAILED=1
 
 TITLE="Alert"
 PRIORITY="default"
@@ -446,6 +449,11 @@ send_local() {
 send_ntfy() {
   if [ -z "${NTFY_TOPIC:-}" ]; then
     echo "notify.sh: NTFY_TOPIC not set (export it, or copy local-notify/.env.example to $NOTIFY_ENV_FILE)" >&2
+    return 2
+  fi
+  # A token that did not resolve is no reason to post without one.
+  if [ "$NOTIFY_SECRET_FAILED" = 1 ] && [ -z "${NTFY_TOKEN:-}" ]; then
+    echo "notify.sh: ntfy skipped: a secret in $NOTIFY_ENV_FILE did not resolve" >&2
     return 2
   fi
   server="${NTFY_SERVER:-https://ntfy.sh}"

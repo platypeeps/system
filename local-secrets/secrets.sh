@@ -91,8 +91,10 @@ doctor() {
         case " $seen " in *" $name "*) continue ;; esac
         seen="$seen $name"
         problem=
-        if ! st_secret "$name" >/dev/null 2>&1 </dev/null; then
-            echo "MISSING $name: $(st_secret "$name" 2>&1 >/dev/null </dev/null | head -n 1)"
+        # stdin stays the caller's: from a terminal the signed-in 1Password
+        # app answers; an unattended run has none and takes the token path.
+        if ! st_secret "$name" >/dev/null 2>&1; then
+            echo "MISSING $name: $(st_secret "$name" 2>&1 >/dev/null | head -n 1)"
             problem=1
         fi
         case "$rotate" in

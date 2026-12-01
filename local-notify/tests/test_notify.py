@@ -286,6 +286,21 @@ class DefaultBehaviourTest(NotifyTestCase):
                           if not ln.startswith("ARGV\tenabled")], [],
                          "a .env value overrode the caller's kill switch")
 
+    def test_an_unresolved_ntfy_secret_still_sends_the_local_banner(self):
+        """The local channel needs no secret: a store outage must not stop it
+        (sd:11312 review). Stub op and security fail; nothing real is read."""
+        for name in ("op", "security"):
+            self.fx._write(self.fx.bin_dir / name, "#!/bin/sh\nexit 1\n")
+        (self.fx.config / "notify" / ".env").write_text("NTFY_TOKEN=@secret:notify-ntfy-token\n")
+        env = self.fx.environ({"JEV_NOTIFY": "0"})
+        del env["NTFY_TOKEN"]
+        r = subprocess.run(["sh", str(self.fx.script), "-c", "local,ntfy", "-b", "msg"],
+                           env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=60)
+        self.assertTrue(self.banner_sent(), r.stderr)
+        self.assertIn("NTFY_TOKEN: secret notify-ntfy-token did not resolve", r.stderr)
+        self.assertFalse(self.ntfy_sent(), "posted to ntfy without its token")
+
     def test_a_missing_topic_names_the_config_file_to_copy_to(self):
         """The settings live in <config>/notify/.env, and the error says so."""
         r = self.fx.run(["-c", "ntfy", "msg"], env={"NTFY_TOPIC": "", "JEV_NOTIFY": "0"})

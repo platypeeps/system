@@ -118,7 +118,8 @@ evaluate() {
         cc_rc=0
         cc_tmp=$(mktemp "${TMPDIR:-/tmp}/config-check.XXXXXX")
         trap 'rm -f "$cc_tmp"' EXIT
-        st_source_env "$cc_tool" >/dev/null 2>"$cc_tmp" </dev/null || cc_rc=$?
+        # stdin stays the caller's, as in secrets.sh doctor (sd:11312).
+        st_source_env "$cc_tool" >/dev/null 2>"$cc_tmp" || cc_rc=$?
         if [ "$cc_rc" -ne 0 ]; then
             cc_refs=$(sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\): secret .* did not resolve from .*/\1/p' "$cc_tmp" | sort -u)
             # The loader failed and named no variable: still not healthy.
