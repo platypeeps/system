@@ -38,7 +38,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 FOLDER = HERE.parent
 ROOT = FOLDER.parent
 # The command pack checkout whose lib/ holds sd_db, as machine-setup.sh names it.
-PACK = pathlib.Path(os.environ.get("SD_PACK_ROOT") or pathlib.Path.home() / "repos/platypeeps/sd-workflow")
+PACK = pathlib.Path(os.environ.get("SD_ACCEPTANCE_PACK") or pathlib.Path(__file__).resolve().parents[2] / ".ci/pack")
 SCRIPT = FOLDER / "machine-setup.sh"
 PROFILES = fixture_config.PROFILES
 AGENTS = fixture_config.AGENTS

@@ -128,8 +128,8 @@ class LaneRunJobTest(unittest.TestCase):
 
 
 #: The pack the gate pins (`.sd-pack-rev`), which the hub runs once the pin lands.
-PINNED_PACK = pathlib.Path(os.environ.get("SD_ACCEPTANCE_PACK") or os.environ.get("SD_PACK_ROOT")
-                           or pathlib.Path.home() / "repos/platypeeps/sd-workflow")
+PINNED_PACK = pathlib.Path(os.environ.get("SD_ACCEPTANCE_PACK")
+                           or pathlib.Path(__file__).resolve().parents[2] / ".ci/pack")
 
 # A pack `sd` that records its words; with SPAWN_PID set, it starts a sleeper
 # through the pinned pack's own `build_run.spawn`, the call the tick makes for

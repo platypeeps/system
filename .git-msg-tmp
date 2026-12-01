@@ -1,0 +1,19 @@
+test: fixtures for the pack, host name and time zone
+
+Test modules read the operator's machine on a hand run:
+- the live pack when SD_PACK_ROOT was set or the home clone existed;
+  they now take SD_ACCEPTANCE_PACK, else the repo's .ci/pack, the
+  gate's pin. test_scheduled_recovery looked beside the repo instead.
+  A guard in tests/test_gap_vocabulary.py fails a test module that
+  reads SD_PACK_ROOT or a ~/repos path.
+- the real host name: agent-telemetry, promote and cron-jobs stub
+  `hostname`; satellite-refresh and sensitive-backup pin
+  socket.gethostname with a sitecustomize on PYTHONPATH; test_config
+  mocks it in process.
+- local wall time minus a timedelta, an hour off across a DST change:
+  jev-order and mirror-sync stamps now take the local time of the
+  instant.
+
+The random generators in the four named suites were already seeded.
+
+Closes: sd:11317

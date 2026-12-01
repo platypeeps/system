@@ -123,6 +123,10 @@ class Fixture:
             f"printf '%s\\n' \"$@\" >> '{self.osascript_log}'\n"
             "exit 0\n")
         osascript.chmod(osascript.stat().st_mode | stat.S_IXUSR)
+        # The machine's name is the fixture's, never the real one (sd:11317).
+        hostname = self.quiet / "hostname"
+        hostname.write_text('#!/bin/sh\n[ "$1" = -s ] && echo Fixture-Host || echo Fixture-Host.example.test\n')
+        hostname.chmod(0o755)
 
     def destroy(self):
         # sd:813. Removing the directory does not release a process blocked
@@ -4917,8 +4921,8 @@ class RealNotifierPushTest(unittest.TestCase):
 
 
 def host_name():
-    """`hostname -s`, as the script spells the host."""
-    return subprocess.run(["hostname", "-s"], capture_output=True, text=True, check=True).stdout.strip()
+    """The fixture's `hostname -s`, as the script spells the host."""
+    return "Fixture-Host"
 
 
 class WatchdogTest(unittest.TestCase):

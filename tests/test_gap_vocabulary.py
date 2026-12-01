@@ -26,6 +26,8 @@ from __future__ import annotations
 import ast
 import os
 import pathlib
+import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -78,6 +80,23 @@ class PinnedPack(unittest.TestCase):
             with self.assertRaises(AssertionError) as caught:
                 pinned_pack()
         self.assertIn("make test SUITE=", str(caught.exception))
+
+
+#: A test module that reads the pack from SD_PACK_ROOT, or from the home
+#: checkout when it is unset, tests the operator's live pack on a hand run.
+LIVE_PACK = re.compile(r"""environ\.get\(\s*["']SD_PACK_ROOT["']|Path\.home\(\)\s*/\s*["']repos/""")
+
+
+class NoLivePack(unittest.TestCase):
+    def test_no_test_module_falls_back_to_the_live_pack(self) -> None:
+        # sd:11317: a test takes SD_ACCEPTANCE_PACK, else <repo>/.ci/pack.
+        files = subprocess.run(["git", "ls-files", "-z", "--", "tests/*.py", "*/tests/*.py"],
+                               cwd=ROOT, capture_output=True, text=True, check=True).stdout.split("\0")
+        hits = [f"{name}:{number}" for name in files
+                if name and "/fixtures/" not in name and name != "tests/test_gap_vocabulary.py"
+                for number, line in enumerate((ROOT / name).read_text(encoding="utf-8").splitlines(), 1)
+                if LIVE_PACK.search(line)]
+        self.assertEqual(hits, [], "use os.environ.get('SD_ACCEPTANCE_PACK') or <repo>/.ci/pack")
 
 
 if __name__ == "__main__":

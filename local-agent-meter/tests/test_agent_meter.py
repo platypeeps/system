@@ -30,8 +30,8 @@ SYSTEM = Path(__file__).resolve().parents[2]
 SCRIPT = SYSTEM / "local-agent-meter/agent-meter.py"
 #: The command pack checkout whose lib/ holds the sd_db the collector imports
 #: (sd:3279), as the script names it.
-PACK = Path(os.environ.get("SD_PACK_ROOT")
-            or Path.home() / "repos/platypeeps/sd-workflow")
+PACK = Path(os.environ.get("SD_ACCEPTANCE_PACK")
+            or Path(__file__).resolve().parents[2] / ".ci/pack")
 
 #: The shipped file's two `start` entries on their two bills, which is what
 #: the sampler names when it says `--provider claude` and `--provider codex`.

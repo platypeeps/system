@@ -16,10 +16,11 @@ import json
 import os
 import pathlib
 import shutil
-import socket
 import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_follow import PROOF, FollowFixture  # noqa: E402
@@ -41,7 +42,10 @@ SETUP_STUB = ('printf \'%s\\n\' "$*" >> "$UPDATE_LOG"\n'
               f'  satellite) echo "{PROOF["satellite"]}" ;;\n'
               'esac; fi\n')
 
-HOST = socket.gethostname().split(".")[0].lower()
+#: The machine every case runs on. A sitecustomize first on PYTHONPATH pins
+#: socket.gethostname, so no case reads the real host (sd:11317).
+HOST = "satellite-one"
+HOST_SHIM = 'import socket\nsocket.gethostname = lambda: "Satellite-One.example.test"\n'
 
 # satellite_refresh.py that always has request ab12 pending, so a case can fail
 # one write: `start` exits START_RC and `finish` FINISH_RC. It logs its verbs.
@@ -108,6 +112,15 @@ class RefreshFixture(FollowFixture):
 
 
 class RefreshTest(unittest.TestCase):
+    def setUp(self):
+        shim = tempfile.TemporaryDirectory()
+        self.addCleanup(shim.cleanup)
+        pathlib.Path(shim.name, "sitecustomize.py").write_text(HOST_SHIM)
+        path = os.pathsep.join(filter(None, [shim.name, os.environ.get("PYTHONPATH")]))
+        patch = mock.patch.dict(os.environ, {"PYTHONPATH": path})
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def fixture(self):
         f = RefreshFixture()
         self.addCleanup(f.destroy)
