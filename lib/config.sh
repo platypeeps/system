@@ -65,6 +65,7 @@ st_profiles() {
     _st_msenv="$SYSTEM_TOOLS_CONFIG/machine-setup/machine-setup.env"
     if [ -z "${MACHINE_SETUP_PROFILES+x}" ] && [ -f "$_st_msenv" ]; then
         _st_list=$(
+            # shellcheck source=/dev/null
             . "$_st_msenv" >/dev/null 2>&1 </dev/null || exit 1
             printf '%s\n' "${MACHINE_SETUP_PROFILES-}"
         ) || {
