@@ -1,7 +1,7 @@
 #!/bin/sh
 # The secret registry and its checks (sd:11312). Tools read a secret through
 # st_secret in lib/config.sh; this folder holds the operator's view of them.
-# Usage: secrets.sh get <name>|doctor|status|import|test|help
+# Usage: secrets.sh get <name>|doctor|status|import [--write <tool>...]|test|help
 #
 # No verb prints a value but `get`, and `get` prints it to stdout alone.
 set -e
@@ -39,8 +39,15 @@ Usage: secrets.sh <command>
               local-health-check reads these codes.
   import      Dry run: each plaintext secret in <config>'s .env files and
               ~/.config/shell/env.sh*, by file, line and name, the secret
-              name it would get, and one value held in two places. Never a
-              value; writes nothing. The write step waits for the operator.
+              name it would get, a value held in two places, and a name
+              holding two values (COLLISION). Never a value; writes nothing.
+  import --write <tool>...
+              Move the values of each named <config>/<tool>/.env into
+              1Password (vault SECRETS_OP_VAULT, default system-tools; on
+              stdin), list each in the registry, and rewrite each line as
+              VAR=@secret:<name>. Refuses a tool whose .env a reader takes
+              as text (KEPT), and stops on a COLLISION, before any write;
+              equal values share one secret. Other files stay as they are.
   test        Run this folder's tests.
   help        This text.
 
@@ -118,40 +125,6 @@ doctor() {
     return "$bad"
 }
 
-# The dry run. awk holds each value in memory to find one held twice and
-# prints only places and names.
-import_dry_run() {
-    files=$(config_files)
-    [ -n "$files" ] || { echo "import (dry run): no config file to read; nothing written"; return 0; }
-    printf '%s\n' "$files" | while IFS= read -r f; do printf '%s\0' "$f"; done |
-        xargs -0 awk -v config="$SYSTEM_TOOLS_CONFIG" -v shell="$HOME/.config/shell/" '
-        function tool(path,   rest) {
-            if (index(path, shell) == 1) return "shell"
-            rest = substr(path, length(config) + 2)
-            if (rest ~ /\//) { sub(/\/.*/, "", rest); return rest }
-            sub(/\.env$/, "", rest); return rest
-        }
-        {
-            line = $0
-            sub(/^[[:space:]]*export[[:space:]]+/, "", line)
-            if (line !~ /^[A-Za-z_][A-Za-z0-9_]*=/) next
-            name = substr(line, 1, index(line, "=") - 1)
-            if (name !~ /(TOKEN|SECRET|PASSWORD|PASSWD|_KEY|_PAT|CREDENTIALS?)$/) next
-            value = substr(line, index(line, "=") + 1)
-            sub(/[[:space:]]+#.*$/, "", value)
-            if (value ~ /^".*"$/ || value ~ /^\047.*\047$/) value = substr(value, 2, length(value) - 2)
-            if (value == "" || value == "change-me" || value ~ /^@secret:/ || value ~ /^[$`]/) next
-            secret = tolower(tool(FILENAME) "-" name)
-            gsub(/_/, "-", secret)
-            place = FILENAME ":" FNR
-            note = (value in first) ? "  (same value as " first[value] ")" : ""
-            if (!(value in first)) first[value] = place
-            print place, name, "->", secret note
-            n++
-        }
-        END { printf "import (dry run): %d plaintext value(s); nothing written\n", n }'
-}
-
 case "${1:-}" in
     get)
         [ "$#" -eq 2 ] || { usage >&2; exit 1; }
@@ -168,7 +141,7 @@ case "${1:-}" in
         esac
         exit "$rc"
         ;;
-    import) import_dry_run ;;
+    import) shift; exec "${PYTHON:-python3}" "$DIR/secrets_import.py" "$@" ;;
     test)
         shift
         exec "${PYTHON:-python3}" -m unittest discover -s "$DIR/tests" -t "$DIR" "$@"

@@ -60,6 +60,7 @@ Scope that service account to the one vault the registry names.
 ./secrets.sh doctor       # DUPLICATE, MISSING, OVERDUE, UNREGISTERED, UNUSED
 ./secrets.sh status       # one line; exit 0, 3 or 1
 ./secrets.sh import       # dry run: plaintext secrets by file, line and name
+./secrets.sh import --write <tool>...  # move them; leave references
 ./secrets.sh test -v      # this folder's suite
 ```
 
@@ -68,7 +69,36 @@ a second each with the app or a service account.
 
 `import` reads `<config>`'s `.env` files and `~/.config/shell/env.sh` (its
 `.bak-` copies too) and prints each plaintext secret by place and name, the
-secret name it would get, and a value held in two places. It never prints a
-value and writes nothing. Moving the values into 1Password and rewriting
-the files as references is the design's next slice, and runs only on the
-operator's OK.
+secret name it would get, a value held in two places, and a name holding
+two values (`COLLISION`). It never prints a value and writes nothing.
+
+`import --write <tool>...` moves the values of the named tools'
+`<config>/<tool>/.env` files alone. Name a tool only when every reader of
+its `.env` resolves references (`st_source_env`, `read_env`):
+
+1. It refuses a tool whose `.env` a known reader takes as text (`KEPT`,
+   `RAW_READERS` in `secrets_import.py`), and stops on a `COLLISION`,
+   before any write. It keeps a file whole (`KEPT`) unless every line is
+   blank, a comment, a plain `case` line or a one-line assignment
+   (`PLAIN`), and when another line expands a moving `$VAR`. Run it from
+   a terminal or with an exported `OP_SERVICE_ACCOUNT_TOKEN` that can
+   create items; the Keychain service account only reads, but it must
+   be stored: a job with no terminal reads the moved keys through it.
+2. It lists the vault's items once; a failed list stops it. It stores
+   each new value in 1Password (`SECRETS_OP_VAULT`, default
+   `system-tools`), on `op`'s stdin, never as an argument, and reads it
+   back. An item that holds another value, does not read, or exists
+   twice stops it; it never creates a second item.
+3. It adds a registry line, `name op://... <tools> <scope> -`, then reads
+   the name through `st_secret`: the reference must give the same value.
+4. It rewrites each line as `VAR=@secret:<name>`, through a temp file and
+   a rename.
+
+It never prints `op`'s diagnostics: they may quote the value.
+
+A name is `<tool>-<var>`; a var inside a `case` branch takes the label,
+`<tool>-<label>-<var>`. Equal values share one secret, the first place's
+name, among the lines one run moves: a tool that stays lends no name. One
+name stands for one value; the run checks it and stops otherwise. `env.sh`, `shared.env`, other `*.env` files and a symlinked `.env`
+stay as they are. A rerun is safe: a reference is no plaintext, and a
+stored item reads back equal. Run `./secrets.sh doctor` after.

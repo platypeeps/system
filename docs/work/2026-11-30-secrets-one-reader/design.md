@@ -72,13 +72,22 @@ The import's write step (slice 2) is the one state move.
 | Step | State moved | Failure | Recovery | Test |
 | --- | --- | --- | --- | --- |
 | 1 dry run | nothing | a config file unreadable | named; run again | import lists names only |
-| 2 store item | 1Password item created | op fails or times out | no file changed; rerun stores again, op edit replaces | slice 2: fake op fails, file unchanged |
-| 3 read back | nothing | item does not read back equal | stop before step 4; file unchanged | slice 2: mismatch leaves file |
-| 4 rewrite line | .env line -> @secret ref, temp file then rename | killed mid-write | rename is atomic: old or new file, never half | slice 2: kill between write and rename |
-| 5 registry line | secrets.list gains the name | killed after step 4 | doctor reports UNREGISTERED; rerun adds it | doctor test: unregistered fails |
-| rerun | none new | a line already a ref | skipped: refs are not plaintext | import skips @secret lines |
+| 1b scope | nothing | a named tool's .env has a reader that does not resolve refs | KEPT: stop before any write; only named tools move | slice 2: raw reader refused; unnamed tool stays |
+| 2 store item | 1Password item created | op fails or times out; the item list fails; the item exists but does not read, or twice | no file changed; no create unless the list shows no item | slice 2: fake op fails; failed lookup; unreadable item; duplicate |
+| 3 read back | nothing | item does not read back equal, or holds another value | stop before step 4; file unchanged | slice 2: mismatch leaves file; another value stops |
+| 4 registry line | secrets.list gains the name | killed after step 4; the registry names another item | doctor reports UNUSED (a warning); rerun rewrites; RESOLVES stops when st_secret reads another value | slice 2: kill before rename; registry ref to another item |
+| 5 rewrite line | .env line -> @secret ref, temp file then rename | killed mid-write, or file edited since the plan | rename is atomic: old or new file, never half; an edited file is named, not rewritten | slice 2: kill between write and rename; file changed after plan |
+| rerun | none new | a line already a ref | skipped: refs are not plaintext | slice 2: a rerun moves nothing |
+| plan | nothing | a name holds two values, among the lines that move; a name shared from a line that stays | stop before step 2, naming it; names and collisions come from moving lines alone, so one name has one value | slice 2: collision stops before any write; a name never stands for two values; every reference reads back as its line's value |
+
+Slice 2 writes the registry line before the file, not after: a kill
+between them then leaves a warning, not a failure, and the rerun has
+nothing to recover (sd:11641). Steps 2 to 4 run for every secret before
+step 5 touches a file. Only `<config>/<tool>/.env` files move; `env.sh`,
+its copies, `shared.env` and a symlinked file stay as they are.
 
 A value never goes to an argument list: slice 2 passes it to `op` on stdin.
+No `op` diagnostic is printed: it may quote the template and the value.
 
 ## Slices
 
