@@ -1387,19 +1387,26 @@ class InstallBootstrapTest(unittest.TestCase):
 
     def test_bootstrap_waits_for_the_label_to_leave_launchd(self):
         # launchd still holds the label for a moment after `bootout` returns:
-        # the stub keeps answering `print` until a file it removes a second
-        # after `bootout` is gone. The old fixed half-second sleep did not wait.
+        # the stub keeps answering `print` for two polls after `bootout`,
+        # then removes the file that holds it. The old fixed half-second
+        # sleep did not wait. The polls' `sleep` returns at once.
         held = self.fx.tmp / "held"
         held.write_text("")
+        polls = self.fx.tmp / "polls"
         # A folder of its own: run_script rewrites stub_bin's launchctl.
         stub = self.fx.tmp / "teardown-bin"
         stub.mkdir()
+        instant_sleep(stub)
         launchctl = stub / "launchctl"
         text = (stub_bin(self.fx.tmp) / "launchctl").read_text().replace(
             'case "$1" in\n',
             'case "$1" in\n'
-            f'  bootout) (sleep 1; rm -f \'{held}\') >/dev/null 2>&1 & exit 0 ;;\n'
-            f'  print) [ -e \'{held}\' ] || exit 1\n'
+            f'  bootout) : > \'{polls}\'; exit 0 ;;\n'
+            f'  print) if [ -e \'{polls}\' ]; then\n'
+            f'      [ $(wc -c < \'{polls}\') -lt 2 ] || rm -f \'{held}\'\n'
+            f'      printf x >> \'{polls}\'\n'
+            f'    fi\n'
+            f'    [ -e \'{held}\' ] || exit 1\n'
             f'    printf \'\\tstdout path = %s\\n\' \'{self.fx.folder}/logs/demo.log\' ;;\n', 1)
         launchctl.write_text(text)
         launchctl.chmod(launchctl.stat().st_mode | stat.S_IXUSR)
@@ -2068,7 +2075,7 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
         helper = subprocess.Popen(["sh", str(self.fx.folder / "cron-jobs.sh"), "install", "demo"],
                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(lambda: helper.poll() is None and helper.kill())
-        time.sleep(1.5)
+        self.assertTrue(waits_on_the_install_lock(helper), "the helper never waited on the lock")
         # The other checkout's uninstall, done under the shared lock.
         self.helper_plist().unlink()
         held.close()
@@ -2202,7 +2209,7 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
         candidate refused by plutil, had no trigger and left the job
         unloaded."""
         self.plist().write_text("the plist launchd holds\n")
-        slow = self.fx.path(self.launchd_with("slow-teardown-bin", "  bootout) exit 0 ;;\n"))
+        slow = self.fx.path(instant_sleep(self.launchd_with("slow-teardown-bin", "  bootout) exit 0 ;;\n")))
         result = self.run_script("install", "demo", path=slow)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("still holds the old label", result.stderr)
@@ -2262,7 +2269,7 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
         update = subprocess.Popen(["sh", str(self.fx.folder / "cron-jobs.sh"), "install", "demo"],
                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(lambda: update.poll() is None and update.kill())
-        time.sleep(1.5)
+        self.assertTrue(waits_on_the_install_lock(update), "the update never waited on the lock")
         # The manual install, killed after its bootout.
         self.accepted().with_name(self.accepted().name + ".pending").write_text("a candidate\n")
         self.gone().touch()
@@ -2603,7 +2610,8 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
         saw a loaded label matching the pending copy and promoted the
         untested plist over the rollback copy. It now refuses first."""
         self.plist().write_text("the plist launchd holds\n")
-        path = self.fx.path(self.launchd_with("stuck-bootout-bin", '  bootout) echo busy >&2; exit 5 ;;\n'))
+        path = self.fx.path(instant_sleep(
+            self.launchd_with("stuck-bootout-bin", '  bootout) echo busy >&2; exit 5 ;;\n')))
         result = self.run_script("install", "demo", path=path)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("demo: launchd still holds the old label", result.stderr)
@@ -3083,6 +3091,41 @@ class HostJobsTest(unittest.TestCase):
             self.assertIn(name, text)
 
 
+def instant_sleep(folder):
+    """A `sleep` in `folder` that returns at once: the clock of the
+    install's polls (`wait_unloaded`) for a run whose PATH starts there,
+    so a bounded wait runs out in its count of polls, not in seconds."""
+    sleep = folder / "sleep"
+    sleep.write_text("#!/bin/sh\nexit 0\n")
+    sleep.chmod(0o755)
+    return folder
+
+
+def waits_on_the_install_lock(process, within=20):
+    """Wait until a process under `process` blocks in INSTALL_LOCK_TAKE,
+    the perl that takes the per-user install lock; True once one does."""
+    deadline = time.monotonic() + within
+    while time.monotonic() < deadline:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,command="],
+                             capture_output=True, text=True, check=True).stdout
+        parent, perl = {}, []
+        for line in out.splitlines():
+            fields = line.split(None, 2)
+            if len(fields) == 3:
+                parent[int(fields[0])] = int(fields[1])
+                if "alarm 120; flock(" in fields[2]:
+                    perl.append(int(fields[0]))
+        for pid in perl:
+            while pid > 1 and pid != process.pid:
+                pid = parent.get(pid, 0)
+            if pid == process.pid:
+                return True
+        if process.poll() is not None:
+            return False
+        time.sleep(0.05)
+    return False
+
+
 def stub_bin(tmp):
     """A directory to put in front of PATH, holding the two commands `status`
     asks the machine about. The stubs answer what the test sets: launchd's run
@@ -3407,7 +3450,9 @@ class EveryRunLeavesAnOutcomeTest(unittest.TestCase):
 
 # The fake `sd`: one line per call, its arguments, then it exits with
 # FAKE_SD_EXIT (0 when unset); FAKE_SD_FAIL_RUN fails that run id alone. FAKE_SD_SLEEP, when set, makes it hang first.
+# FAKE_SD_PIDS, when set, gets its pid, so a case can end a call it orphaned.
 FAKE_SD = """#!/bin/sh
+[ -z "$FAKE_SD_PIDS" ] || echo $$ >> "$FAKE_SD_PIDS"
 printf '%s\\n' "$*" >> "$FAKE_SD_LOG"
 [ -z "$FAKE_SD_SLEEP" ] || sleep "$FAKE_SD_SLEEP"
 case " $* " in *" --run-id $FAKE_SD_FAIL_RUN "*) [ -z "$FAKE_SD_FAIL_RUN" ] || exit 3 ;; esac
@@ -3426,6 +3471,7 @@ class RunReportTest(unittest.TestCase):
         self.sd.write_text(FAKE_SD)
         self.sd.chmod(self.sd.stat().st_mode | stat.S_IXUSR)
         self.sd_log = self.fx.tmp / "sd-calls"
+        self.sd_pids = self.fx.tmp / "sd-pids"
 
     def exec_job(self, job="demo", timeout=60, **extra):
         return self.fx.exec_job(job, {"SD_REPORT_BIN": str(self.sd),
@@ -3497,9 +3543,12 @@ class RunReportTest(unittest.TestCase):
         self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="exit 7"\n')
         env = {"PATH": self.fx.path(), "HOME": str(self.fx.home),
                "SYSTEM_TOOLS_CONFIG": str(self.fx.config), "SD_REPORT_BIN": str(self.sd),
-               "FAKE_SD_LOG": str(self.sd_log), "FAKE_SD_SLEEP": "3"}
+               "FAKE_SD_LOG": str(self.sd_log), "FAKE_SD_SLEEP": "30",
+               "FAKE_SD_PIDS": str(self.sd_pids)}
+        # A group of its own, as launchd starts a job: never this suite's.
         run = subprocess.Popen(["sh", str(self.fx.folder / "cron-jobs.sh"), "exec", "demo"],
-                               env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                               env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               start_new_session=True)
         deadline = time.monotonic() + 30
         while not self.reports() and time.monotonic() < deadline:
             time.sleep(0.05)
@@ -3507,7 +3556,7 @@ class RunReportTest(unittest.TestCase):
         run.kill()
         run.wait(timeout=10)
         lost = self.ingests()[0][0]
-        time.sleep(3.5)
+        self.end_orphaned_reports()
         self.sd_log.unlink()
         self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
         self.assertEqual(self.exec_job().returncode, 0)
@@ -3523,9 +3572,12 @@ class RunReportTest(unittest.TestCase):
         self.fx.write_job("demo", f'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="{command}"\n')
         env = {"PATH": self.fx.path(), "HOME": str(self.fx.home),
                "SYSTEM_TOOLS_CONFIG": str(self.fx.config), "SD_REPORT_BIN": str(self.sd),
-               "FAKE_SD_LOG": str(self.sd_log), "FAKE_SD_SLEEP": "3"}
+               "FAKE_SD_LOG": str(self.sd_log), "FAKE_SD_SLEEP": "30",
+               "FAKE_SD_PIDS": str(self.sd_pids)}
+        # A group of its own, as launchd starts a job: never this suite's.
         run = subprocess.Popen(["sh", str(self.fx.folder / "cron-jobs.sh"), "exec", "demo"],
-                               env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                               env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               start_new_session=True)
         deadline = time.monotonic() + 30
         while not self.reports() and time.monotonic() < deadline:
             time.sleep(0.05)
@@ -3533,8 +3585,22 @@ class RunReportTest(unittest.TestCase):
         run.kill()
         run.wait(timeout=10)
         killed = self.ingests()[-1][0]
-        time.sleep(3.5)
+        self.end_orphaned_reports()
         return killed
+
+    def end_orphaned_reports(self):
+        """End the report calls the KILLed runner left, with what they
+        started, as launchd's KILL of the job would; wait until they are
+        gone, so none holds a lock or writes the log after this."""
+        for pid in map(int, self.sd_pids.read_text().split()):
+            try:
+                pgid = os.getpgid(pid)
+            except ProcessLookupError:
+                continue
+            self.assertNotEqual(pgid, os.getpgrp(), "the report runs in this suite's group")
+            kill_group(pgid)
+            self.assertTrue(group_gone(pgid), f"report call {pid} outlived its KILL")
+        self.sd_pids.unlink()
 
     def test_a_retry_record_the_replay_cannot_move_is_kept(self):
         """Build 1232 rounds 6 and 7. The replay could not move an older
