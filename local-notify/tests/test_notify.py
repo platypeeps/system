@@ -380,6 +380,14 @@ esac
         self.assertNotIn("pw-in-url", r.stderr)
         self.assertIn("xtrace off", r.stderr)
 
+    def test_a_failing_command_in_the_dotenv_still_stops_the_run(self):
+        """A `$(...)` that fails in .env stopped notify.sh at the base; the
+        load must not swallow it and post the token to ntfy.sh (sd:11312)."""
+        (self.fx.config / "notify" / ".env").write_text("NTFY_SERVER=$(false)\n")
+        r = self.fx.run(["-c", "ntfy", "msg"], env={"JEV_NOTIFY": "0"})
+        self.assertFalse(self.ntfy_sent(), r.stderr)
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+
     def test_a_strict_run_fails_when_an_ntfy_secret_did_not_resolve(self):
         """Without -b a channel that tried and failed fails the run; an
         unresolved secret is that, not an unconfigured channel (sd:11312)."""
