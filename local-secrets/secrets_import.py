@@ -114,6 +114,16 @@ def not_plain(text: str) -> str | None:
     return None
 
 
+def reused(entries: list[Entry], text: str) -> str | None:
+    """A secret another line expands: sourcing expands `$VAR` before
+    references resolve, so that line would take the reference text
+    (sd:11641 round 9)."""
+    for e in entries:
+        if re.search(r"\$\{?" + re.escape(e.var) + r"(?![A-Za-z0-9_])", text):
+            return f"{e.var} is used as ${e.var} in this file"
+    return None
+
+
 def parse(path: Path, tool: str, in_scope: bool, text: str, out) -> list[Entry]:
     entries = []
     depth, label = 0, None
@@ -173,7 +183,7 @@ def plan(env, out, tools: list[str] | None = None):
         texts[path] = data
         text = data.decode("utf-8", "surrogateescape")
         found = parse(path, tool, in_scope, text, out)
-        reason = not_plain(text) if in_scope and found else None
+        reason = (not_plain(text) or reused(found, text)) if in_scope and found else None
         for e in found:
             e.kept = reason
         entries += found
@@ -299,15 +309,12 @@ def rewrite(path: Path, before: bytes, entries: list[Entry]) -> bool:
 
 
 def reader_can_sign_in(env) -> bool:
-    """st_secret's own sign-in rule (lib/config.sh): a terminal, a service
-    token, or the Keychain item. Checked before any create, since op may
-    answer this run's own calls through the app while the read-back cannot
-    (sd:11641 round 6). `security` without -w prints no token."""
-    if env.get("OP_SERVICE_ACCOUNT_TOKEN") or sys.stdin.isatty():
-        return True
-    return subprocess.run(["security", "find-generic-password", "-s",
-                           "system-tools/op-service-account"], env=env,
-                          stdin=subprocess.DEVNULL, capture_output=True).returncode == 0
+    """A terminal (the signed-in 1Password app) or an exported service
+    token: the sign-ins this run's own op calls and st_secret's read-back
+    share. Checked before any create (sd:11641 rounds 6, 9). The Keychain
+    item is not one: this run's op calls never get it, and its account
+    only reads."""
+    return bool(env.get("OP_SERVICE_ACCOUNT_TOKEN")) or sys.stdin.isatty()
 
 
 def write(env, out, tools: list[str]) -> int:
@@ -325,9 +332,10 @@ def write(env, out, tools: list[str]) -> int:
         print("import: stopped before any write; fix the lines above and rerun", file=out)
         return 1
     if moving and not reader_can_sign_in(env):
-        print("import: st_secret could not read an item back: no terminal, no"
-              " OP_SERVICE_ACCOUNT_TOKEN, and no Keychain item"
-              " system-tools/op-service-account; nothing written", file=out)
+        print("import: --write needs a terminal or an exported"
+              " OP_SERVICE_ACCOUNT_TOKEN that can create items; the Keychain"
+              " item system-tools/op-service-account only reads; nothing written",
+              file=out)
         return 1
     vault = stc.shared("SECRETS_OP_VAULT", env) or "system-tools"
     registry = stc.root(env) / "secrets" / "secrets.list"

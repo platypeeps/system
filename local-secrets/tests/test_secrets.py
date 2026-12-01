@@ -60,7 +60,7 @@ if args[:2] == ["item", "create"] and args[-1] == "-":
     sys.exit(0)
 sys.exit(64)
 """
-FAKE_SECURITY = "#!/bin/sh\nexit 44\n"
+FAKE_SECURITY = "#!/bin/sh\nexit ${FAKE_SECURITY_RC:-44}\n"
 
 
 class Fixture(unittest.TestCase):
@@ -547,6 +547,27 @@ class ImportWrite(Fixture):
         self.assertIsNone(self.stored("alerts-ntfy-token"))
         self.assertEqual(self.registry_text(), "")
         self.assertEqual(self.alerts.read_text(), self.before)
+
+    def test_a_keychain_token_alone_does_not_start_a_write(self):
+        # Round 9 (sd:11641): the import's own op calls never get the
+        # Keychain token, and that read-only account cannot create items;
+        # --write needs a terminal or an exported token.
+        del self.env["OP_SERVICE_ACCOUNT_TOKEN"]
+        done = self.write("alerts", FAKE_SECURITY_RC="0")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIsNone(self.stored("alerts-ntfy-token"))
+        self.assertEqual(self.alerts.read_text(), self.before)
+
+    def test_a_secret_used_by_another_line_keeps_its_file(self):
+        # Round 9 (sd:11641): sourcing expands $API_KEY before references
+        # resolve, so OTHER would hold the reference text, not the key.
+        text = 'API_KEY=example-key\nOTHER="prefix-$API_KEY"\n'
+        self.dotenv("bbb", text)
+        done = self.write("bbb")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("KEPT", done.stdout)
+        self.assertEqual((self.config / "bbb/.env").read_text(), text)
+        self.assertIsNone(self.stored("bbb-api-key"))
 
     def test_a_plain_file_still_moves_beside_comments_and_quotes(self):
         text = "# a comment with a ' quote\nURL='https://x.example.test/a#b'\nREAL_TOKEN=real-value\n"

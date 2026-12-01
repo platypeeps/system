@@ -78,7 +78,11 @@ its `.env` resolves references (`st_source_env`, `read_env`):
 
 1. It refuses a tool whose `.env` a known reader takes as text (`KEPT`,
    `RAW_READERS` in `secrets_import.py`), and stops on a `COLLISION`,
-   before any write.
+   before any write. It keeps a file whole (`KEPT`) unless every line is
+   blank, a comment, a plain `case` line or a one-line assignment
+   (`PLAIN`), and when another line expands a moving `$VAR`. Run it from
+   a terminal or with an exported `OP_SERVICE_ACCOUNT_TOKEN` that can
+   create items; the Keychain service account only reads.
 2. It lists the vault's items once; a failed list stops it. It stores
    each new value in 1Password (`SECRETS_OP_VAULT`, default
    `system-tools`), on `op`'s stdin, never as an argument, and reads it
