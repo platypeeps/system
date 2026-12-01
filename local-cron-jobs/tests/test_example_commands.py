@@ -129,6 +129,41 @@ class LaneRunJobTest(unittest.TestCase):
         return [arg.replace(str(pack), "{pack}") for arg in marker.read_text().splitlines()]
 
 
+class PackFullNightlyJobTest(unittest.TestCase):
+    """The pack's nightly full run, on the hub only (system sd:11355).
+
+    `nightly-full-run.py` records its verdict in the git common dir of the
+    clone it runs from, and the pack's lane gate narrows only behind a fresh
+    pass there (pack sd:11313), so the job runs the script from the hub's
+    pack clone, `SD_PACK_ROOT`, with that clone's interpreter.
+    """
+
+    JOB = EXAMPLES / "pack-full-nightly.job"
+
+    def test_the_job_runs_the_pack_script_from_the_pack_clone(self):
+        fx = Fixture()
+        self.addCleanup(fx.destroy)
+        pack, marker = fx.tmp / "custom pack", fx.tmp / "pack-ran"
+        python = pack / ".venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_text('#!/bin/sh\nprintf "%s\\n" "$0" "$@" >> "$PACK_MARKER"\n')
+        python.chmod(0o755)
+        env_sh = fx.home / ".config" / "shell" / "env.sh"
+        env_sh.parent.mkdir(parents=True)
+        env_sh.write_text(f'export SD_PACK_ROOT="{pack}"\nexport PACK_MARKER="{marker}"\n')
+        fx.write_job(self.JOB.stem, self.JOB.read_text())
+        result = fx.exec_job(self.JOB.stem)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([arg.replace(str(pack), "{pack}") for arg in marker.read_text().splitlines()],
+                         ["{pack}/.venv/bin/python", "{pack}/.github/scripts/nightly-full-run.py"])
+
+    def test_the_job_runs_nightly_with_room_for_a_whole_gate_check(self):
+        text = self.JOB.read_text()
+        self.assertRegex(re.search(r'^JOB_SCHEDULE="([^"]+)"', text, re.M).group(1), r"^\d+ \d+ \* \* \*$")
+        # The check gets 3600 s (GATE_CHECK_SECONDS) with its slot wait inside, plus fetch and grace.
+        self.assertEqual(re.search(r'^JOB_TIMEOUT="([^"]+)"', text, re.M).group(1), "75m")
+
+
 #: The pack the gate pins (`.sd-pack-rev`), which the hub runs once the pin lands.
 PINNED_PACK = pathlib.Path(os.environ.get("SD_ACCEPTANCE_PACK") or os.environ.get("SD_PACK_ROOT")
                            or pathlib.Path.home() / "repos/platypeeps/sd-workflow")

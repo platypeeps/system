@@ -84,7 +84,7 @@ so local-cron-jobs opens a report without pushing "data at risk" to the
 phone: no failure here risks data, since the TERM either went out or did not.
 
 The TERM needs the machine-setup-repairs sudoers line, or the
-machine-setup-sudo Keychain item (local-machine-setup/README.md,
+machine-setup-sudo Keychain item (local-machine-setup/REFERENCE.md,
 "Unattended sudo"). With neither, sudo refuses and repair says so.
 USAGE
 }
