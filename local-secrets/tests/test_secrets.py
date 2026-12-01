@@ -179,8 +179,8 @@ class Secrets(Fixture):
 
     def test_import_lists_names_and_files_never_values(self):
         self.dotenv("pager", f"NTFY_TOKEN={VALUE}\nNTFY_TOPIC=alerts\n"
-                              "EMPTY_TOKEN=\nTEMPLATE_KEY=change-me\nREF_TOKEN=@secret:x\n"
-                              "CMD_TOKEN=$(security find-generic-password -w)\n")
+                              "EMPTY_TOKEN=\nTEMPLATE_KEY=change-me\nREF_TOKEN=@secret:x\n")
+        self.dotenv("cmd", "CMD_TOKEN=$(security find-generic-password -w)\n")
         self.dotenv("mail", f"export API_KEY='{VALUE}'\n")
         shell = self.tmp / ".config/shell"
         shell.mkdir(parents=True)
@@ -381,15 +381,21 @@ class ImportWrite(Fixture):
         self.assertEqual(self.creates(), 1)
 
     def test_a_value_that_is_no_literal_stays(self):
-        self.dotenv("tool", 'A_TOKEN="$OTHER"\nB_TOKEN="a\\"b"\nC_TOKEN=two words\n'
-                            "D_TOKEN='quoted-literal'\n")
+        self.dotenv("tool", 'A_TOKEN="$OTHER"\nD_TOKEN=\'quoted-literal\'\n')
         done = self.write("tool")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual((self.config / "tool/.env").read_text(),
-                         'A_TOKEN="$OTHER"\nB_TOKEN="a\\"b"\nC_TOKEN=two words\n'
-                         "D_TOKEN=@secret:tool-d-token\n")
-        self.assertIn("B_TOKEN skipped", done.stdout)
-        self.assertIn("C_TOKEN skipped", done.stdout)
+                         'A_TOKEN="$OTHER"\nD_TOKEN=@secret:tool-d-token\n')
+        # An escaped quote or a bare space is no PLAIN line: the file stays
+        # whole (round 8), and the line is named as no literal.
+        for line in ('B_TOKEN="a\\"b"\n', "C_TOKEN=two words\n"):
+            with self.subTest(line=line):
+                text = line + "D_TOKEN='quoted-literal'\n"
+                self.dotenv("other", text)
+                done = self.write("other")
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn("skipped", done.stdout)
+                self.assertEqual((self.config / "other/.env").read_text(), text)
 
     # The class of review round 1 (sd:11641): a step that trusts what it
     # cannot see. Each test below is one instance.
@@ -485,6 +491,8 @@ class ImportWrite(Fixture):
             "continuation": "PREFIX=prefix\\\nAPI_KEY=sts_example\n",
             "heredoc": "X=$(cat <<EOF\nAPI_KEY=inside\nEOF\n)\n",
             "substitution": "X=$(printf %s \\\nAPI_KEY=inside)\n",
+            "default-expansion": "NOTE=${NOTE:-\nAPI_KEY=inside\n}\n",
+            "comment-in-substitution": "NOTE=$( # )\nAPI_KEY=inside\n)\n",
         }
         for case, body in bodies.items():
             with self.subTest(case=case):

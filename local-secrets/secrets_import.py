@@ -85,62 +85,39 @@ def files(env: dict[str, str]) -> list[tuple[Path, str, bool]]:
     return sorted(found, key=lambda f: not f[2])
 
 
-def quote_after(line: str, quote: str | None) -> str | None:
-    """The shell quote still open after `line`, given the one open before it.
-
-    A line that starts inside a quote is part of a multiline value, not an
-    assignment: rewriting it would corrupt that value (sd:11641 round 4).
-    """
-    i = 0
-    while i < len(line):
-        c = line[i]
-        if quote == "'":
-            quote = None if c == "'" else quote
-        elif quote == '"':
-            if c == "\\":
-                i += 1
-            elif c == '"':
-                quote = None
-        elif c == "\\":
-            i += 1
-        elif c in "'\"":
-            quote = c
-        elif c == "#" and (i == 0 or line[i - 1].isspace()):
-            break
-        i += 1
-    return quote
+#: One line --write may rewrite or leave beside a rewrite: blank, a comment,
+#: a `case "$VAR" in`, `label)`, `;;` or `esac` line,
+#: or `[export ]VAR=` a single-quoted string, a double-quoted string with
+#: only `$VAR`/`${VAR}` expansions, or bare safe characters and those
+#: expansions; an optional trailing comment. Anything else can join lines
+#: or hide an assignment inside another value (sd:11641 rounds 4-8).
+_EXPAND = r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})"
+PLAIN = re.compile(
+    r"[ \t]*(?:#[^\r]*)?"
+    r'|[ \t]*case[ \t]+"?' + _EXPAND + r'"?[ \t]+in[ \t]*'
+    r"|[ \t]*\(?[A-Za-z0-9_.*|-]+\)[ \t]*|[ \t]*;;[ \t]*|[ \t]*esac[ \t]*"
+    r"|[ \t]*(?:export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*="
+    r"(?:'[^'\r]*'"
+    r'|"(?:[^"$`\\\r]|' + _EXPAND + r')*"'
+    r"|(?:[A-Za-z0-9_./:@+,%=~-]|" + _EXPAND + r")*)"
+    r"(?:[ \t]+#[^\r]*)?[ \t]*")
 
 
 def not_plain(text: str) -> str | None:
-    """Why `text` is not one shell statement per line, or None.
-
-    --write rewrites physical lines, which is safe only when each line is a
-    whole statement. A quote, a trailing backslash, a here-document or a
-    command substitution can join lines, so a file holding one is kept
-    whole (sd:11641 rounds 4-5). A false match keeps a file; it never
-    rewrites one."""
+    """Why `text` is not all PLAIN lines, or None. --write rewrites physical
+    lines, so a file it cannot read line by line is kept whole. An allow
+    list, not a deny list: four review rounds each found a new construct
+    that joins lines. A false match keeps a file; it never rewrites one."""
     for number, line in enumerate(text.split("\n"), 1):
-        if "\r" in line:
-            return f"line {number}: a carriage return, which sh keeps in a value"
-        if quote_after(line, None) is not None:
-            return f"line {number}: a quote runs past the line"
-        if line.rstrip().endswith("\\"):
-            return f"line {number}: the line continues"
-        if "<<" in line:
-            return f"line {number}: a here-document"
-        if line.count("`") % 2 or line.count("$(") > line.count(")"):
-            return f"line {number}: a command substitution runs past the line"
+        if not PLAIN.fullmatch(line):
+            return f"line {number}: not a one-line assignment --write can read"
     return None
 
 
 def parse(path: Path, tool: str, in_scope: bool, text: str, out) -> list[Entry]:
     entries = []
     depth, label = 0, None
-    quote = None
     for number, line in enumerate(text.split("\n"), 1):
-        inside, quote = quote, quote_after(line, quote)
-        if inside:
-            continue
         if CASE.match(line):
             depth += 1
             continue
