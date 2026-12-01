@@ -312,6 +312,18 @@ def rewrite(path: Path, before: bytes, entries: list[Entry]) -> bool:
     return True
 
 
+def reader_can_sign_in(env) -> bool:
+    """st_secret's own sign-in rule (lib/config.sh): a terminal, a service
+    token, or the Keychain item. Checked before any create, since op may
+    answer this run's own calls through the app while the read-back cannot
+    (sd:11641 round 6). `security` without -w prints no token."""
+    if env.get("OP_SERVICE_ACCOUNT_TOKEN") or sys.stdin.isatty():
+        return True
+    return subprocess.run(["security", "find-generic-password", "-s",
+                           "system-tools/op-service-account"], env=env,
+                          stdin=subprocess.DEVNULL, capture_output=True).returncode == 0
+
+
 def write(env, out, tools: list[str]) -> int:
     entries, collisions, unreadable, texts = plan(env, out, tools)
     report(entries, collisions, out)
@@ -325,6 +337,11 @@ def write(env, out, tools: list[str]) -> int:
     moving = [e for e in entries if e.moves]
     if kept or collisions or unreadable:
         print("import: stopped before any write; fix the lines above and rerun", file=out)
+        return 1
+    if moving and not reader_can_sign_in(env):
+        print("import: st_secret could not read an item back: no terminal, no"
+              " OP_SERVICE_ACCOUNT_TOKEN, and no Keychain item"
+              " system-tools/op-service-account; nothing written", file=out)
         return 1
     vault = stc.shared("SECRETS_OP_VAULT", env) or "system-tools"
     registry = stc.root(env) / "secrets" / "secrets.list"

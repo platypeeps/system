@@ -497,6 +497,18 @@ class ImportWrite(Fixture):
                 self.assertIsNone(self.stored("bbb-api-key"))
                 self.assertIsNone(self.stored("bbb-real-token"))
 
+    def test_a_run_the_reader_cannot_authenticate_creates_nothing(self):
+        # Round 6 (sd:11641): op may answer the import's own calls (the
+        # app) while st_secret, with no terminal, no service token and no
+        # Keychain item, cannot read the item back; stop before any create.
+        del self.env["OP_SERVICE_ACCOUNT_TOKEN"]
+        done = self.write("alerts")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("op-service-account", done.stdout + done.stderr)
+        self.assertIsNone(self.stored("alerts-ntfy-token"))
+        self.assertEqual(self.registry_text(), "")
+        self.assertEqual(self.alerts.read_text(), self.before)
+
     def test_a_plain_file_still_moves_beside_comments_and_quotes(self):
         text = "# a comment with a ' quote\nURL='https://x.example.test/a#b'\nREAL_TOKEN=real-value\n"
         self.dotenv("bbb", text)
