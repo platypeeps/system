@@ -814,7 +814,8 @@ class TheConfigFile(CompareCase):
 
     def test_a_command_that_sends_nothing_reads_no_secret(self):
         # `jev enabled` is a free readiness check: a Keychain or 1Password
-        # read for the Kev key stalled it and `jev --help` (sd:11498 review).
+        # read for the Kev key stalled it, `jev status` and `jev --help`; the
+        # ref is read only as a Kev request goes (sd:11498 review).
         log = self.bin / "lookups"
         (self.config / "shared.env").write_text("SECRETS_BACKEND=keychain\n")
         stub = self.bin / "security"
@@ -825,7 +826,7 @@ class TheConfigFile(CompareCase):
         env.update(self.env(PYTHON=sys.executable))
         for name in ("JEV_COMPARE_KEV_URL", "KEV_PORT", "KEV_API_KEY"):
             env.pop(name, None)
-        for command in (["enabled"], ["--help"]):
+        for command in (["enabled"], ["--help"], ["status"]):
             with self.subTest(command=command):
                 subprocess.run(["sh", str(ENTRYPOINT), *command], capture_output=True,
                                text=True, env=env, timeout=30)
@@ -835,12 +836,14 @@ class TheConfigFile(CompareCase):
         port = self.base.rsplit(":", 1)[1]
         self.keychain_secret("system-tools/other", "unused")
         self.kev_config(f'KEV_PORT="{port}"\nKEV_API_KEY="@secret:kev-key"\n')
-        result = self.via_entrypoint()
+        log = self.bin / "arms.log"
+        result = self.via_entrypoint(JEV_COMPARE_LOG=str(log))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.wait_rows(2)
         sent = [s for s in Arm.seen if s["path"] == "/v1/systemone"]
         self.assertNotIn("authorization", sent[0]["headers"])
-        self.assertIn("KEV_API_KEY", result.stderr)
+        # The ref is read as the arm sends, so its reason lands in the arm's log.
+        self.assertIn("KEV_API_KEY", log.read_text())
 
     def test_a_trace_never_shows_the_kev_key(self):
         # `sh -x jev.sh` traced each assignment and export of the key the

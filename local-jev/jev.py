@@ -242,6 +242,21 @@ def loopback(url: str) -> bool:
         return False
 
 
+def kev_key(key: str, env=None) -> str:
+    """The Kev key, an `@secret:` ref read here, as the request goes: a
+    Keychain or 1Password read stalled calls that sent Kev nothing. A ref
+    that does not read sends no key and says why on stderr."""
+    key = (key or "").strip()
+    if not key.startswith(system_tools_config.SECRET_REF):
+        return key
+    try:
+        return system_tools_config.secret(key[len(system_tools_config.SECRET_REF):],
+                                          "KEV_API_KEY", env).strip()
+    except system_tools_config.SecretError as error:
+        sys.stderr.write(f"jev: {error}\n")
+        return ""
+
+
 def local_settings(conf: dict, env) -> dict:
     """`conf` pointed at Kev. A URL that is not loopback is a `problem`, so
     the call declines before anything is sent."""
@@ -1306,8 +1321,9 @@ def post(conf: dict, payload: dict, opener=None, sleep=time.sleep) -> dict:
     note(_request=payload)
     body = json.dumps(payload).encode("utf-8")
     headers = {"Content-Type": "application/json"}
-    if conf["key"]:
-        headers["Authorization"] = f"Bearer {conf['key']}"
+    key = kev_key(conf["key"]) if conf.get("local") else conf["key"]
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
     request = urllib.request.Request(conf["url"], data=body, method="POST",
                                      headers=headers)
     send = opener or (LOCAL_OPENER.open if conf.get("local")

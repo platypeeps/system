@@ -47,7 +47,7 @@ kev_value() {
   # shellcheck disable=SC1090 # the config file, named at run time
   kev_v=$( unset "$1"; . "$KEV_ENV_FILE" >/dev/null 2>&1; eval "printf '%s' \"\${$1:-}\"" ) || kev_v=
   case "$kev_v" in
-    @secret:*) kev_v=$(st_secret "${kev_v#@secret:}" "$1") || kev_v= ;;
+    @secret:*) [ -n "${2:-}" ] || kev_v=$(st_secret "${kev_v#@secret:}" "$1") || kev_v= ;;
   esac
   printf '%s' "$kev_v"
   unset kev_v
@@ -72,14 +72,12 @@ if [ -n "${JEV_COMPARE_KEV_URL:-}" ]; then
        esac ;;
   esac
 fi
-# Only a command that sends a request reads the key: a Keychain or
-# 1Password read stalled `jev enabled`, a free readiness check.
-case "${1:-}" in
-  ask|noul|choice|score|status)
-    if [ -z "${KEV_API_KEY+set}" ] && [ -n "$kev_own" ]; then
-      KEV_API_KEY="$(kev_value KEV_API_KEY)"
-    fi ;;
-esac
+# The key goes on as written, an `@secret:` ref unread: jev.py reads it
+# only when a Kev request is about to go, so a Keychain or 1Password read
+# never stalls a call that sends Kev nothing (`kev_key`).
+if [ -z "${KEV_API_KEY+set}" ] && [ -n "$kev_own" ]; then
+  KEV_API_KEY="$(kev_value KEV_API_KEY raw)"
+fi
 case "${KEV_API_KEY:-}" in change-me|changeme) KEV_API_KEY="" ;; esac
 if [ -z "${JEV_COMPARE_KEV_URL:-}" ] && [ -n "$kev_port" ]; then
   JEV_COMPARE_KEV_URL="http://127.0.0.1:$kev_port/v1/systemone"
