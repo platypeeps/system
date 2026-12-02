@@ -114,8 +114,8 @@ GATE_SCOPE_SUITE = "tests/test_check_script.py"
 #: pattern-matched away so that a day one of them does starts an argument.
 #: `local-bin-links` puts `jev` on PATH.
 #: `local-machine-setup` runs `jev shadow on` on a satellite whose shadow file
-#: is missing (sd:2838): it sets a switch, asks Jev nothing, and skips the step
-#: where `jev` is not on PATH.
+#: is missing (sd:2838), and `jev off` where the profile
+#: does not opt in (sd:11294): it sets switches and asks Jev nothing.
 #: `local-weekly-digest` reads the judgment ledger through `sd-db judgments
 #: compare` to report Jev against the fallback (sd:3583); its suite fails a
 #: call to a `jev` on PATH.
