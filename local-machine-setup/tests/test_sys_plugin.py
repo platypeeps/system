@@ -196,8 +196,10 @@ import sd_db
 from sd_db import records
 from sd_db.migrate import initialise
 rules = records.rules_for("routine", home=sys.argv[3], entries=json.loads(sys.argv[2]))
-initialise(sys.argv[3] + "/sd.db", home=sys.argv[3])
-connection = sd_db.connect(sys.argv[3] + "/sd.db", home=sys.argv[3])
+# The CLI's default path, so `sd store` verbs read the same row.
+database = sys.argv[3] + "/.local/share/sd/sd.db"
+initialise(database, home=sys.argv[3])
+connection = sd_db.connect(database, home=sys.argv[3])
 row = records.add_row(connection, rules, title="example-routine", who="test",
                       fields={"model": "example-model"}, body=sys.argv[4])
 added = records.get_row(connection, kind="routine", title="example-routine")
@@ -260,8 +262,26 @@ class RoutineKind(unittest.TestCase):
         text = " ".join((MANIFEST.parent / "local-cron-jobs/README.md").read_text().split())
         self.assertIn("`sd store add` cannot make a routine", text)
         self.assertIn("`sd_db.records`", text)
+        # Operator ruling: the CLI path comes from the pack, not a template.
+        self.assertIn("whole-body input in pack sd:11253", text)
+
+    def test_every_section_verb_refuses_and_leaves_the_prompt(self):
+        # Class: store verbs that assume `## ` sections. With none declared,
+        # each refuses by name; none may cut or rewrite the stored prompt.
+        result = subprocess.run([sys.executable, "-I", "-c", ROUND_TRIP, str(PACK), self.listing,
+                                 self.home, PROMPT], env=self.env, capture_output=True, text=True,
+                                stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        before = self.sd("store", "get", "sys.routine", "example-routine").stdout
+        for verb in (("set", "--section", "Steps=x"), ("set-section", "--section", "Steps=x"),
+                     ("get", "--section", "Steps")):
+            refused = self.sd("store", verb[0], "sys.routine", "example-routine", *verb[1:],
+                              code=1)
+            self.assertRegex(refused.stderr, "declares no section", verb)
+        self.assertEqual(self.sd("store", "get", "sys.routine", "example-routine").stdout, before)
+        self.assertIn("## Steps", before)
 
     def test_store_add_refuses_by_name_and_writes_nothing(self):
         result = self.sd("store", "add", "sys.routine", "example-routine", code=1)
         self.assertIn("declares no `sections.template`", result.stderr)
-        self.assertEqual(os.path.exists(os.path.join(self.home, "sd.db")), False)
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".local/share/sd/sd.db")))
