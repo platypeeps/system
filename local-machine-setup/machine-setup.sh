@@ -1893,7 +1893,7 @@ jev_flag_file() {
 # enabled`: that exits 3 when this shell lacks the key, which a later
 # caller's env.sh supplies. The words are jev.py's FLAG_OFF.
 jev_switched_off() {
-  js_word=$(tr -d '[:space:]' < "$(jev_flag_file)" 2>/dev/null | tr '[:upper:]' '[:lower:]') || js_word=
+  js_word=$(tr -d '[:space:]' 2>/dev/null < "$(jev_flag_file)" | tr '[:upper:]' '[:lower:]') || js_word=
   case $js_word in 0|off|false|no|disabled) return 0 ;; esac
   return 1
 }

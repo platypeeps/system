@@ -80,7 +80,7 @@ turn them on, and the rest of the repository works without them.
 | `local-msgsnap` | a snapshot of the Messages database | leave `msgsnap-nightly` out of `<profile>.cron` |
 | `local-worldmonitor` | a local world-monitor checkout | run it by hand only; nothing installs it |
 | `local-cswap` | one Claude account across machines | leave `cswap-sync` out of `<profile>.cron` |
-| `local-trellis` | image-to-3D runs | run it by hand only; nothing installs it |
+| `local-trellis` | image-to-3D runs | leave `local-trellis install` out of `<profile>.service` |
 | `local-ha-mcp` | a Home Assistant MCP bridge | add no MCP client entry for `ha-mcp` |
 
 Jev and claude-mem are opt-in through the machine-setup profile's
