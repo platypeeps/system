@@ -1,4 +1,7 @@
-"""Instruction caps (sd:3005): the repo CLAUDE.md stays at or under 150 lines, the shared agent block at or under 200.
+"""Instruction caps (sd:3005): the repo AGENTS.md stays at or under 150 lines, the shared agent block at or under 200.
+
+AGENTS.md holds the rules and CLAUDE.md is the one line `@AGENTS.md`
+(sd:11325): codex and opencode read AGENTS.md, Claude Code follows the import.
 
 Stdlib only, so it runs in the `tests/ci-native.sh` preflight before the venv.
 `python3 tests/test_instruction_caps.py` from the repository root is the whole invocation.
@@ -8,7 +11,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CAPS = {"CLAUDE.md": 150, "local-agent-prompt/prompt/shared.md": 200}
+CAPS = {"AGENTS.md": 150, "local-agent-prompt/prompt/shared.md": 200}
 
 
 class InstructionCaps(unittest.TestCase):
@@ -17,6 +20,10 @@ class InstructionCaps(unittest.TestCase):
             count = len((ROOT / name).read_text(encoding="utf-8").splitlines())
             with self.subTest(file=name):
                 self.assertLessEqual(count, cap, f"{name} has {count} lines; the cap is {cap}")
+
+    def test_claude_md_only_imports_agents_md(self):
+        text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+        self.assertEqual("@AGENTS.md\n", text, "CLAUDE.md must be the one line @AGENTS.md")
 
 
 if __name__ == "__main__":

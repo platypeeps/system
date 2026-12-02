@@ -100,6 +100,21 @@ Delete its job file and drop it from every profile and host jobs folder.
 The `local-machine-setup` cron stage then uninstalls it on every machine
 where `local-cron-jobs` installed it (sd:7335).
 
+## Routines
+
+A routine is a scheduled prompt kept as a `sys.routine` row in the sd
+database (pack sd:11253). The `sys` plugin declares the kind in the root
+`sd-plugin.json`. The prompt is the row's whole body, stored verbatim: it
+declares no sections, because a prompt carries `## ` headings of its own.
+`sd store add` cannot make a routine: it writes a body only through
+sections and refuses section text with a `## ` line; it gains a
+whole-body input in pack sd:11253. Until then the pack makes and edits
+one through `sd_db.records` (its import and the Jobs panel), and
+`sd store get sys.routine <name>` prints the prompt. `set --section`,
+`set-section` and `get --section` refuse a routine by name.
+Its status is `active` or `paused`; both map to row status `done`, so a
+routine never shows as open work.
+
 ## Examples
 
 `examples/` holds sample jobs that run tools in this repository. They are

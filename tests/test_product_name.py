@@ -39,7 +39,7 @@ PREFIX = "mezmo-"
 #: Where the product may be named, and why. A key ending in `/` covers a
 #: folder; any other key is one file.
 ALLOWED = {
-    "CLAUDE.md": "states the rule, so it names the product the rule is about",
+    "AGENTS.md": "states the rule, so it names the product the rule is about",
     "README.md": "its folder table tells a reader what the mezmo-* folders hold",
     "docs/work/archive/": "delivered records that are never edited",
     "local-secrets/secrets_import.py": "gives a mezmo-* tool's secret the work scope",
@@ -183,7 +183,7 @@ class TheScan(unittest.TestCase):
         self.assertEqual([("docs/mezmo-notes.md", 0, "docs/mezmo-notes.md")], found)
 
     def test_an_allowed_file_is_skipped_and_a_binary_is_not_read(self):
-        self.assertEqual([], self.scan({"CLAUDE.md": "Mezmo\n", "local-x/a.bin": b"\0Mezmo"}))
+        self.assertEqual([], self.scan({"AGENTS.md": "Mezmo\n", "local-x/a.bin": b"\0Mezmo"}))
 
 
 if __name__ == "__main__":

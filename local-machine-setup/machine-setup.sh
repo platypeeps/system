@@ -5052,7 +5052,8 @@ tmpdisk_locked() {
 }
 
 # The one-shot move of a satellite's bulk storage from a local folder to
-# the NAS (sd:8242; design: docs/work/2026-11-10-bulkmove-quiesce/). Off
+# the NAS (sd:8242; design:
+# docs/work/archive/2026-11/2026-11-10-bulkmove-quiesce/). Off
 # until machine-setup.env sets MACHINE_SETUP_BULK_NAS, the share's mount
 # point; the data goes to its repo-storage folder. Once the folder is
 # gone the stage says ok. Writers are quiesced, not identified: the
