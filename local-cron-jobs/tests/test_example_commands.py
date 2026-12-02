@@ -736,7 +736,8 @@ class BackupDestinationTest(unittest.TestCase):
         now names the date shape exactly."""
         dest = pathlib.Path(tempfile.mkdtemp(prefix="example-backup."))
         self.addCleanup(shutil.rmtree, dest, True)
-        host = subprocess.run(["hostname", "-s"], capture_output=True, text=True).stdout.strip().lower()
+        # The job runs under the fixture's `hostname`, never the real one.
+        host = "fixture-host"
         longer = dest / f"system-config-{host}-mini-2020-01-01.tar.gz"
         mine = dest / f"system-config-{host}-2020-01-01.tar.gz"
         for path in (longer, mine):
