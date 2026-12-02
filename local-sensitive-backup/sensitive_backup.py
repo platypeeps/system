@@ -1,4 +1,4 @@
-"""Back up sensitive files to the 1Password vault Backups (sd:10098).
+"""Back up sensitive files to a 1Password vault (sd:10098).
 
 `plan` lists what a run would store. `run` packs the files the targets file
 names into a gzip tarball in a private temp folder, stores it with
@@ -8,6 +8,8 @@ KEEP months of this host's backups and deletes older ones.
 The targets file is `<config>/sensitive-backup/targets`: one glob per line,
 relative to $HOME; `!<pattern>` drops files whose name matches. It is
 private config, since the list itself names the operator's tools.
+The vault is SENSITIVE_BACKUP_VAULT, exported or in
+`<config>/sensitive-backup/.env`; `run` refuses without it (sd:11269).
 
 A rerun in one month replaces that month's item rather than adding one: the
 new item is created first, then every older item of the same title goes. A
@@ -36,7 +38,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import system_tools_config  # noqa: E402
 
 TOOL = "sensitive-backup"
-VAULT = "Backups"
 TAGS = "backup,sensitive"
 KEEP = 12
 CREATE_SECS = 600
@@ -191,9 +192,31 @@ def op(args, timeout, parse=True):
         raise Failure(f"op {args[0]} {args[1]} printed no JSON") from None
 
 
-def prune(title_re, new_id, new_title):
+#: The vault when nothing sets one: what the job always wrote to, so an
+#: installed monthly job keeps running after an upgrade (sd:11269 review).
+DEFAULT_VAULT = "Backups"
+
+
+def vault_name(environ):
+    """SENSITIVE_BACKUP_VAULT: exported, an empty one too, else the .env,
+    else DEFAULT_VAULT. A set but blank or change-me value refuses."""
+    if "SENSITIVE_BACKUP_VAULT" in environ:
+        value = environ["SENSITIVE_BACKUP_VAULT"]
+    else:
+        try:
+            value = system_tools_config.read_env(TOOL, environ).get("SENSITIVE_BACKUP_VAULT", DEFAULT_VAULT)
+        except (OSError, UnicodeError, system_tools_config.EnvFileError) as error:
+            raise Failure(f"cannot read {system_tools_config.config_dir(TOOL, environ) / '.env'}: {error}") from None
+    if not value.strip() or "change-me" in value:
+        raise Failure("SENSITIVE_BACKUP_VAULT is blank or change-me: export a vault name, or copy "
+                      "local-sensitive-backup/.env.example to "
+                      f"{system_tools_config.config_dir(TOOL, environ) / '.env'} and name the vault")
+    return value
+
+
+def prune(vault, title_re, new_id, new_title):
     """Delete all but the newest item per month, then all but KEEP months."""
-    listed = op(["item", "list", "--vault", VAULT, "--tags", "sensitive",
+    listed = op(["item", "list", "--vault", vault, "--tags", "sensitive",
                  "--format", "json"], OP_SECS)
     if not isinstance(listed, list):
         raise Failure("op item list did not return a list")
@@ -219,7 +242,7 @@ def prune(title_re, new_id, new_title):
     if new_id in doomed:
         raise Failure("retention chose the new document; deleted nothing")
     for ident in doomed:
-        op(["document", "delete", ident, "--vault", VAULT], OP_SECS, parse=False)
+        op(["document", "delete", ident, "--vault", vault], OP_SECS, parse=False)
     return min(len(by_title), KEEP), len(doomed)
 
 
@@ -234,6 +257,7 @@ def run(mode, environ):
             print(name)
         print(f"plan: {len(files)} files")
         return
+    vault = vault_name(environ)
     if not environ.get("OP_SERVICE_ACCOUNT_TOKEN"):
         raise Failure("OP_SERVICE_ACCOUNT_TOKEN is empty: the job sets it from "
                       "OP_BACKUP_SERVICE_ACCOUNT_TOKEN in ~/.config/shell/env.sh")
@@ -244,7 +268,7 @@ def run(mode, environ):
     try:
         archive = pack(files, folder)
         size = archive.stat().st_size
-        created = op(["document", "create", str(archive), "--vault", VAULT,
+        created = op(["document", "create", str(archive), "--vault", vault,
                       "--title", title, "--tags", TAGS,
                       "--file-name", f"{name}-sensitive-files-{month}.tar.gz",
                       "--format", "json"], CREATE_SECS)
@@ -256,7 +280,7 @@ def run(mode, environ):
     print(f"stored {new_id}: {len(files)} files, {size} bytes, as {title!r}")
     title_re = re.compile(re.escape(name) + r" sensitive files \d{4}-\d{2}")
     try:
-        kept, deleted = prune(title_re, new_id, title)
+        kept, deleted = prune(vault, title_re, new_id, title)
     except Failure as error:
         print(f"SD_REPORT_ATTENTION: backup stored, prune failed: {error}")
         raise

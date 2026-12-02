@@ -15,4 +15,4 @@
 # The sd-db-backup-hourly job runs this list right after its snapshot, and only
 # if the snapshot succeeded. offsite-verify restores the newest snapshot in
 # sd-backups-hourly and fails when it is more than 3 hours old.
-/Volumes/local/Backup Local/sd-backups|/Volumes/change-me-nas-share/Backup/sd-backups-hourly
+/Volumes/change-me-backup-disk/Backup Local/sd-backups|/Volumes/change-me-nas-share/Backup/sd-backups-hourly

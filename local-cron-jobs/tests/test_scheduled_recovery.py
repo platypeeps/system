@@ -115,13 +115,13 @@ class ScheduledRecovery(unittest.TestCase):
         # Operator ruling sd:3637: the hourly root keeps 24 snapshots, the nightly root 14.
         self.assertIn(" --keep 24 --no-row-prune", self.hourly_command())
         self.assertNotIn("--keep-days", self.hourly_command().partition(" && ")[0])
-        self.assertTrue(self.job_command("sd-db-backup").endswith(" --require-mount /Volumes/local --keep 14"),
+        self.assertTrue(self.job_command("sd-db-backup").endswith(' --require-mount "/Volumes/change-me-backup-disk" --keep 14'),
                         self.job_command("sd-db-backup"))
 
     def test_the_hourly_command_requires_the_mounted_local_disk(self):
         command = self.hourly_command()
-        self.assertIn('backup --destination "/Volumes/local/Backup Local/sd-backups"'
-                      " --require-mount /Volumes/local --keep 24 --no-row-prune", command)
+        self.assertIn('backup --destination "/Volumes/change-me-backup-disk/Backup Local/sd-backups"'
+                      ' --require-mount "/Volumes/change-me-backup-disk" --keep 24 --no-row-prune', command)
         # Naming the destination stands the mount check aside, as it does for
         # the nightly job; it is how this suite runs the job at all.
         command = self.hourly_command(SD_DB_BACKUP_HOURLY_DESTINATION="/tmp/somewhere")

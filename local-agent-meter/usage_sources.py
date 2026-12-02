@@ -723,8 +723,10 @@ NO_SOURCE = ("gemini", "groq", "typesafe", "socket")
 #: is the source, and a live run leaves the newest row standing (sd:9586).
 PASSED = ("huggingface",)
 
-#: The 'usage providers' list a database that never held the row starts with.
-STARTING = "\n".join(["claude", "codex", *READERS, *NO_SOURCE, *PASSED]) + "\n"
+#: The 'usage providers' list a database that never held the row starts
+#: with: the two agents. Each reader above runs only once its provider is
+#: added to that Settings row with its key set (sd:11269).
+STARTING = "claude\ncodex\n"
 
 #: ZeroGPU's quota error: "... GPU quota (60s requested vs. 0s left)".
 ZEROGPU = re.compile(r"\((\d{1,9})s requested vs\. (\d{1,9})s left\)")

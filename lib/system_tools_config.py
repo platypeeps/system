@@ -49,14 +49,6 @@ def label_prefix(environ: dict[str, str] | None = None) -> str:
     return shared("SYSTEM_TOOLS_LABEL_PREFIX", environ) or "local.system-tools"
 
 
-def obsidian_vault(environ: dict[str, str] | None = None) -> Path:
-    """The Obsidian vault of every tool that reads one; `st_obsidian_vault` in config.sh."""
-    env = os.environ if environ is None else environ
-    home = env.get("HOME") or os.path.expanduser("~")
-    named = shared("OBSIDIAN_VAULT", env) or "~/Documents/Obsidian Vault"
-    return Path(home + named[1:] if named == "~" or named.startswith("~/") else named)
-
-
 def config_dir(tool: str, environ: dict[str, str] | None = None) -> Path:
     """The tool's config directory. It may not exist."""
     return root(environ) / tool

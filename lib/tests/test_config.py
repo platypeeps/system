@@ -103,9 +103,7 @@ class SharedValues(unittest.TestCase):
         self.assertEqual(stc.label_prefix(self.envv), "org.example")
         want = f"{self.home}/My Vault"
         self.assertEqual(shell("st_shared OBSIDIAN_VAULT", self.envv).stdout.strip(), want)
-        self.assertEqual(shell("st_obsidian_vault", self.envv).stdout.strip(), want)
         self.assertEqual(stc.shared("OBSIDIAN_VAULT", self.envv), want)
-        self.assertEqual(stc.obsidian_vault(self.envv), Path(want))
 
     def test_an_exported_value_wins_over_the_file_an_empty_one_too(self):
         env = dict(self.envv, SYSTEM_TOOLS_LABEL_PREFIX="other.example", OBSIDIAN_VAULT="")
@@ -124,9 +122,12 @@ class SharedValues(unittest.TestCase):
         self.shared.unlink()
         self.assertEqual(shell("st_label_prefix", self.envv).stdout.strip(), "local.system-tools")
         self.assertEqual(stc.label_prefix(self.envv), "local.system-tools")
-        self.assertEqual(shell("st_obsidian_vault", self.envv).stdout.strip(),
-                         f"{self.home}/Documents/Obsidian Vault")
-        self.assertEqual(stc.obsidian_vault(self.envv), self.home / "Documents/Obsidian Vault")
+        # sd:11269: no vault is assumed; an unset one reads empty, and its
+        # reader skips.
+        self.assertEqual(shell("st_shared OBSIDIAN_VAULT", self.envv).stdout, "")
+        self.assertEqual(stc.shared("OBSIDIAN_VAULT", self.envv), "")
+        self.assertNotEqual(shell("command -v st_obsidian_vault", self.envv).returncode, 0)
+        self.assertFalse(hasattr(stc, "obsidian_vault"))
 
     def test_a_file_that_does_not_source_is_named_not_taken_for_empty(self):
         self.shared.write_text('OBSIDIAN_VAULT="unterminated\n')
@@ -142,6 +143,58 @@ class SharedValues(unittest.TestCase):
         self.shared.write_text("OTHER=1\nOBSIDIAN_VAULT=/v\n")
         done = shell('st_shared OBSIDIAN_VAULT >/dev/null; printf "%s" "${OTHER-unset}"', self.envv)
         self.assertEqual(done.stdout, "unset")
+
+
+class Profiles(unittest.TestCase):
+    """st_profiles: the machine profiles are the config's, not a list here (sd:11270)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.conf = Path(self.tmp.name) / "c"
+        self.dir = self.conf / "machine-setup/profiles"
+        self.dir.mkdir(parents=True)
+        for name in ("common.brew", "alpha.brew", "alpha.cron", "beta.repos-alone",
+                     "bad name.brew", "noext"):
+            (self.dir / name).write_text("")
+        self.env = {"PATH": os.environ["PATH"], "HOME": self.tmp.name,
+                    "SYSTEM_TOOLS_CONFIG": str(self.conf)}
+
+    def test_the_names_are_the_profile_files_but_common(self):
+        self.assertEqual(shell("st_profiles", self.env).stdout, "alpha\nbeta\n")
+
+    def test_the_profile_dir_and_the_named_list_override(self):
+        other = Path(self.tmp.name) / "other"
+        other.mkdir()
+        (other / "gamma.brew").write_text("")
+        env = dict(self.env, MACHINE_SETUP_PROFILE_DIR=str(other))
+        self.assertEqual(shell("st_profiles", env).stdout, "gamma\n")
+        env = dict(self.env, MACHINE_SETUP_PROFILES="delta  epsilon")
+        self.assertEqual(shell("st_profiles", env).stdout, "delta\nepsilon\n")
+
+    def test_the_list_machine_setup_env_declares_counts(self):
+        """Lane review of sd:11270: README documents MACHINE_SETUP_PROFILES
+        in machine-setup.env, and a standalone caller (repo-sync, ai-apps)
+        never sources that file. The file's list counts there too; an
+        exported list still wins."""
+        (self.conf / "machine-setup/machine-setup.env").write_text(
+            'MACHINE_SETUP_PROFILES="personal work"\nOTHER=1\n')
+        self.assertEqual(shell("st_profiles", self.env).stdout, "personal\nwork\n")
+        env = dict(self.env, MACHINE_SETUP_PROFILES="delta")
+        self.assertEqual(shell("st_profiles", env).stdout, "delta\n")
+        done = shell('st_profiles >/dev/null; echo "${OTHER-unset}"', self.env)
+        self.assertEqual(done.stdout, "unset\n")
+
+    def test_a_machine_setup_env_that_does_not_source_falls_back(self):
+        (self.conf / "machine-setup/machine-setup.env").write_text("if then\n")
+        done = shell("st_profiles", self.env)
+        self.assertEqual((done.returncode, done.stdout), (0, "alpha\nbeta\n"))
+        self.assertIn("does not source", done.stderr)
+
+    def test_no_profile_folder_lists_none(self):
+        env = dict(self.env, SYSTEM_TOOLS_CONFIG=str(Path(self.tmp.name) / "missing"))
+        done = shell("st_profiles", env)
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
 
 
 class EnvFile(unittest.TestCase):

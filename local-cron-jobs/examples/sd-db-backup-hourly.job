@@ -1,10 +1,13 @@
-# Hourly verified SQLite snapshot to /Volumes/local, a disk attached to this
-# Mac, then a copy of the hourly root to the NAS (sd:4009). It is the same verb
+# Hourly verified SQLite snapshot to SD_DB_BACKUP_HOURLY_DESTINATION, a
+# disk attached to this Mac, then a copy of the hourly root to the NAS (sd:4009). It is the same verb
 # as the nightly `sd-db-backup`; the NAS copy makes the hour also what a lost
 # Mac costs, and it is what a satellite promoted to hub restores from.
 #
-# `--require-mount /Volumes/local` is asked before anything is written: with
-# the disk detached, /Volumes/local is an ordinary directory on the boot disk,
+# Set SD_DB_BACKUP_HOURLY_DESTINATION, or replace the change-me disk below
+# with yours. For any root under /Volumes/<disk>, named or the
+# placeholder, `--require-mount /Volumes/<disk>` is asked before anything
+# is written: with the disk
+# detached, /Volumes/<disk> is an ordinary directory on the boot disk,
 # and a snapshot written there restores and compares perfectly on the disk it
 # was meant to leave. The refusal exits 1 and mails through sd-db, so a
 # detached drive is reported every hour until it is reattached.
@@ -48,8 +51,8 @@
 # days old; it refuses the run if any manifest names this root (sd:4917).
 #
 # SD_DB_BACKUP_HOURLY_DESTINATION moves the local root, as a promoted
-# satellite does (sd:4009 design, "Bulk storage and paths"); an operator who
-# names the destination has answered the mount question, so the check stands
+# satellite does (sd:4009 design, "Bulk storage and paths"). A root off
+# /Volumes is a local folder, not a detachable disk, so the check stands
 # aside, as it does for the nightly job. The NAS copy still runs: set the pair
 # list's source to the same root. A source the pair list names but this
 # machine lacks fails the copy, and the job mails. An empty
@@ -63,9 +66,21 @@ JOB_SCHEDULE="50 * * * *"
 # 45m then (sd:4758). 55m holds the copy's 2700 s and the prune's 300 s bound,
 # with five minutes for the snapshot, which takes under two (sd:4912).
 JOB_TIMEOUT="55m"
+SD_DB_BACKUP_HOURLY_ROOT="${SD_DB_BACKUP_HOURLY_DESTINATION:-/Volumes/change-me-backup-disk/Backup Local/sd-backups}"
+# A root under /Volumes is on a disk that can be detached, named or not:
+# sd-db asks that disk is mounted and serves the root before it writes.
+# /Volumes itself, or a dot name in the disk's place, names no disk.
 SD_DB_BACKUP_HOURLY_MOUNT=""
-[ -n "${SD_DB_BACKUP_HOURLY_DESTINATION:-}" ] || SD_DB_BACKUP_HOURLY_MOUNT=" --require-mount /Volumes/local"
-SD_DB_BACKUP_HOURLY_SNAPSHOT="\"$HOME/repos/platypeeps/sd-workflow/bin/sd-db\" backup --destination \"${SD_DB_BACKUP_HOURLY_DESTINATION:-/Volumes/local/Backup Local/sd-backups}\"$SD_DB_BACKUP_HOURLY_MOUNT --keep 24 --no-row-prune"
+SD_DB_BACKUP_HOURLY_REFUSE=""
+case "$SD_DB_BACKUP_HOURLY_ROOT" in
+  /Volumes|/Volumes/*)
+    SD_DB_BACKUP_HOURLY_DISK="${SD_DB_BACKUP_HOURLY_ROOT#/Volumes}"; SD_DB_BACKUP_HOURLY_DISK="${SD_DB_BACKUP_HOURLY_DISK#/}"; SD_DB_BACKUP_HOURLY_DISK="${SD_DB_BACKUP_HOURLY_DISK%%/*}"
+    case "$SD_DB_BACKUP_HOURLY_DISK" in
+      ""|.|..) SD_DB_BACKUP_HOURLY_REFUSE="echo 'refusing to write a backup: the destination names no disk under /Volumes' >&2; exit 1" ;;
+      *) SD_DB_BACKUP_HOURLY_MOUNT=" --require-mount \"/Volumes/$SD_DB_BACKUP_HOURLY_DISK\"" ;;
+    esac ;;
+esac
+SD_DB_BACKUP_HOURLY_SNAPSHOT="\"$HOME/repos/platypeeps/sd-workflow/bin/sd-db\" backup --destination \"$SD_DB_BACKUP_HOURLY_ROOT\"$SD_DB_BACKUP_HOURLY_MOUNT --keep 24 --no-row-prune"
 SD_DB_BACKUP_HOURLY_NAS_FOLDER="${SD_DB_BACKUP_HOURLY_NAS_FOLDER-/Volumes/change-me-nas-share/Backup/sd-backups-hourly}"
 # The copy publishes this hour's snapshot whole or not at all (sd:11061),
 # as the nightly job does (sd:11057): offsite-verify restores the newest
@@ -93,7 +108,7 @@ if [ -n "$n" ]; then
   elif [ $s -ne 3 ]; then exit $s; fi
 fi
 MIRROR_SYNC_CONF=mirrors-nas-hourly.conf sh "$3" sync'
-SD_DB_BACKUP_HOURLY_NAS="\"\${SD_DB_PYTHON:-python3}\" \"$ROOT/../local-mirror-sync/offsite-verify.py\" --preflight-only --destination \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" && . \"$ROOT/../lib/bounded.sh\" && st_step 2700 sh -c '$SD_DB_BACKUP_HOURLY_PUBLISH' sh \"${SD_DB_BACKUP_HOURLY_DESTINATION:-/Volumes/local/Backup Local/sd-backups}\" \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" \"$ROOT/../local-mirror-sync/mirror-sync.sh\" \"$ROOT/../lib/bounded.sh\" && st_step 300 \"$HOME/repos/platypeeps/sd-workflow/bin/sd-db\" backup --prune-only --destination \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" --keep-days 7 --prune-unmanifested"
+SD_DB_BACKUP_HOURLY_NAS="\"\${SD_DB_PYTHON:-python3}\" \"$ROOT/../local-mirror-sync/offsite-verify.py\" --preflight-only --destination \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" && . \"$ROOT/../lib/bounded.sh\" && st_step 2700 sh -c '$SD_DB_BACKUP_HOURLY_PUBLISH' sh \"$SD_DB_BACKUP_HOURLY_ROOT\" \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" \"$ROOT/../local-mirror-sync/mirror-sync.sh\" \"$ROOT/../lib/bounded.sh\" && st_step 300 \"$HOME/repos/platypeeps/sd-workflow/bin/sd-db\" backup --prune-only --destination \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" --keep-days 7 --prune-unmanifested"
 # A failed NAS step after a verified snapshot grades the run: the data is safe
 # on the local disk, so the line keeps the phone push for a run at risk
 # (sd:5997, ruling on sd:6030). The run still fails, and Today shows it.
@@ -102,5 +117,6 @@ SD_DB_BACKUP_HOURLY_NAS="\"\${SD_DB_PYTHON:-python3}\" \"$ROOT/../local-mirror-s
 # fails once the newest NAS copy is more than 3 hours old.
 JOB_COMMAND="$SD_DB_BACKUP_HOURLY_SNAPSHOT && { $SD_DB_BACKUP_HOURLY_NAS || { rc=\$?; [ \$rc -ne 75 ] || { echo 'warning: NAS copy skipped: the share did not answer'; exit 0; }; echo 'SD_REPORT_ATTENTION: data safe, one step failed: NAS copy'; exit \$rc; }; }"
 [ -n "$SD_DB_BACKUP_HOURLY_NAS_FOLDER" ] || JOB_COMMAND="$SD_DB_BACKUP_HOURLY_SNAPSHOT"
-unset SD_DB_BACKUP_HOURLY_MOUNT SD_DB_BACKUP_HOURLY_SNAPSHOT SD_DB_BACKUP_HOURLY_NAS SD_DB_BACKUP_HOURLY_NAS_FOLDER \
+[ -z "$SD_DB_BACKUP_HOURLY_REFUSE" ] || JOB_COMMAND="$SD_DB_BACKUP_HOURLY_REFUSE"
+unset SD_DB_BACKUP_HOURLY_ROOT SD_DB_BACKUP_HOURLY_DISK SD_DB_BACKUP_HOURLY_REFUSE SD_DB_BACKUP_HOURLY_MOUNT SD_DB_BACKUP_HOURLY_SNAPSHOT SD_DB_BACKUP_HOURLY_NAS SD_DB_BACKUP_HOURLY_NAS_FOLDER \
   SD_DB_BACKUP_HOURLY_PUBLISH

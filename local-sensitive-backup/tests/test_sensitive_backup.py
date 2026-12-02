@@ -84,6 +84,8 @@ class SensitiveBackupTest(unittest.TestCase):
         op.write_text(f"#!/bin/sh\nexec '{sys.executable}' '{bin_dir / 'fake_op.py'}' \"$@\"\n")
         op.chmod(0o755)
         self.env["SENSITIVE_BACKUP_OP"] = str(op)
+        self.env.pop("SENSITIVE_BACKUP_VAULT", None)
+        (self.config / "sensitive-backup/.env").write_text("SENSITIVE_BACKUP_VAULT=example-vault\n")
 
     def targets(self, *lines):
         (self.config / "sensitive-backup/targets").write_text("\n".join(lines) + "\n")
@@ -106,7 +108,7 @@ class SensitiveBackupTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         [item] = self.vault()
         self.assertEqual(item["title"], f"{HOST} sensitive files {MONTH}")
-        self.assertEqual(item["vault"], "Backups")
+        self.assertEqual(item["vault"], "example-vault")
         with tarfile.open(item["file"]) as tar:
             names = sorted(tar.getnames())
         self.assertEqual(names, [".aws/credentials", ".ssh/id_example", "naïve name.env"])
@@ -144,6 +146,31 @@ class SensitiveBackupTest(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn("OP_BACKUP_SERVICE_ACCOUNT_TOKEN", done.stderr)
         self.assertEqual(self.calls(), [])
+
+    def test_an_unset_vault_keeps_the_old_default(self):
+        # Review of sd:11269: an installed monthly job with no setting
+        # stopped writing backups; unset still means the Backups vault.
+        (self.config / "sensitive-backup/.env").unlink()
+        done = self.run_script("run")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.vault()[0]["vault"], "Backups")
+
+    def test_a_blank_or_placeholder_vault_refuses_before_op_runs(self):
+        # sd:11269: a set but empty or change-me vault is a mistake.
+        (self.config / "sensitive-backup/.env").unlink()
+        for value in ("", "change-me"):
+            with self.subTest(value=value):
+                env = {"SENSITIVE_BACKUP_VAULT": value}
+                done = self.run_script("run", **env)
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn("SENSITIVE_BACKUP_VAULT", done.stderr)
+                self.assertIn(".env.example", done.stderr)
+                self.assertEqual(self.calls(), [])
+
+    def test_an_exported_vault_wins_over_the_file(self):
+        done = self.run_script("run", SENSITIVE_BACKUP_VAULT="other-vault")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.vault()[0]["vault"], "other-vault")
 
     def test_a_failed_create_removes_the_tarball_and_fails(self):
         done = self.run_script("run", FAKE_OP_FAIL="document create")

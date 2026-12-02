@@ -11,5 +11,5 @@
 JOB_SCHEDULE="10 5 * * 1"
 JOB_COMMAND="sh \"$ROOT/../local-machine-setup/machine-setup.sh\" upgrade-report"
 # 13h: brew upgrade and the deferred source-build install are bounded
-# at 6h each (system sd:7103; terra measured 3h of builds 2026-11-01).
+# at 6h each (system sd:7103; a satellite measured 3h of builds 2026-11-01).
 JOB_TIMEOUT=13h
