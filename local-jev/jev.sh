@@ -34,11 +34,19 @@ st_source_env jev
 # the one the arm asks and records. Those values are defaults below everything
 # above -- an exported value or <config>/jev/.env wins, and JEV_COMPARE_KEV_URL
 # or JEV_COMPARE_KEV_MODEL beats them both. KEV_PORT only builds the URL.
+# A `@secret:<name>` value resolves as kev.sh's st_source_env resolves it;
+# one that does not resolve reads as unset and is named on stderr, so the
+# ref itself never reaches the server as a key (sd:11498).
 KEV_ENV_FILE="$(st_config_dir kev)/.env"
 kev_value() {
   [ -f "$KEV_ENV_FILE" ] || return 0
   # shellcheck disable=SC1090 # the config file, named at run time
-  ( unset "$1"; . "$KEV_ENV_FILE" >/dev/null 2>&1; eval "printf '%s' \"\${$1:-}\"" ) || true
+  kev_v=$( unset "$1"; . "$KEV_ENV_FILE" >/dev/null 2>&1; eval "printf '%s' \"\${$1:-}\"" ) || kev_v=
+  case "$kev_v" in
+    @secret:*) kev_v=$(st_secret "${kev_v#@secret:}" "$1") || kev_v= ;;
+  esac
+  printf '%s' "$kev_v"
+  unset kev_v
 }
 # Set-ness decides the fallback, not the value: an exported empty KEV_API_KEY
 # switches auth off, and the service key must not reach an overridden URL.

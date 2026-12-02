@@ -774,6 +774,37 @@ class TheConfigFile(CompareCase):
         sent = [s for s in Arm.seen if s["path"] == "/v1/systemone"]
         self.assertNotIn("authorization", sent[0]["headers"])
 
+    def keychain_secret(self, service, value):
+        # A stand-in `security` on the case's PATH answers one Keychain item.
+        (self.config / "shared.env").write_text("SECRETS_BACKEND=keychain\n")
+        stub = self.bin / "security"
+        stub.write_text('#!/bin/sh\n'
+                        f'case "$*" in *"-s {service} "*) printf %s "{value}" ;; *) exit 44 ;; esac\n')
+        stub.chmod(0o755)
+
+    def test_a_secret_ref_key_in_the_kev_service_config_resolves(self):
+        # kev.sh resolves `@secret:` refs through st_source_env; the arm read
+        # the file raw and sent "Bearer @secret:kev-key" (sd:11498).
+        port = self.base.rsplit(":", 1)[1]
+        self.keychain_secret("system-tools/kev-key", "kev-from-keychain")
+        self.kev_config(f'KEV_PORT="{port}"\nKEV_API_KEY="@secret:kev-key"\n')
+        result = self.via_entrypoint()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.by_arm(self.wait_rows(2))["kev"]["outcome"], "ok")
+        sent = [s for s in Arm.seen if s["path"] == "/v1/systemone"]
+        self.assertEqual(sent[0]["headers"]["authorization"], "Bearer kev-from-keychain")
+
+    def test_an_unresolved_kev_key_ref_is_never_sent(self):
+        port = self.base.rsplit(":", 1)[1]
+        self.keychain_secret("system-tools/other", "unused")
+        self.kev_config(f'KEV_PORT="{port}"\nKEV_API_KEY="@secret:kev-key"\n')
+        result = self.via_entrypoint()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.wait_rows(2)
+        sent = [s for s in Arm.seen if s["path"] == "/v1/systemone"]
+        self.assertNotIn("authorization", sent[0]["headers"])
+        self.assertIn("KEV_API_KEY", result.stderr)
+
     def test_a_jev_compare_setting_beats_the_kev_service_config(self):
         self.kev_config('KEV_PORT="9"\nKEV_MODEL="example/kev-other"\n')
         result = self.via_entrypoint(
