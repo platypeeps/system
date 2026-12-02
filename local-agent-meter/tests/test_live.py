@@ -1801,6 +1801,17 @@ class ComponentFilters(unittest.TestCase):
         self.assertEqual(got["status"], "outage", got)
         self.assertEqual([i["title"] for i in got["incidents"]], ["Turnstile errors"])
 
+    def test_an_incident_on_a_watched_leafs_parent_stays(self):
+        # Status pages often link an incident to the group alone; the
+        # watched leaf's row stays operational meanwhile (lane review).
+        incident = dict(EDGE["incidents"][1], name="Core outage", impact="major",
+                        components=[{"id": "core"}])
+        got = self.read({"groups": ["turnstile"]}, dict(EDGE, status={"indicator": "major"},
+                                                        incidents=[incident]))
+        self.assertEqual(got["status"], "outage", got)
+        self.assertEqual([i["title"] for i in got["incidents"]], ["Core outage"])
+        self.assertEqual(got["components"], [])
+
     def test_a_group_and_a_component_mix(self):
         # The group keeps its row and every child; the leaf keeps itself.
         got = self.read({"groups": ["cloudflare-sites-and-services",

@@ -348,6 +348,9 @@ def read_statuspage(url, fetch, options=None, now=None):
         # elsewhere. Built only here, where tree_checked typed every id:
         # a line without groups= reads no id (lane review).
         outside = {c["id"] for c in listed} - {c["id"] for c in kept}
+        # An incident linked only to a chosen leaf's parent group can be
+        # the leaf's outage; its row stays out, its incidents stay in.
+        outside -= {c.get("group_id") for c in listed if c["id"] in chosen}
     # kept: the worst kept cause on the indicator's scale (lane review).
     incidents, worst, whole, kept_rank = [], "ok", 0, 0
     # Maintenance is its own kind: only a listed maintenance cause
