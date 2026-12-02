@@ -70,8 +70,8 @@ registry does not name, so a name such as `claude#1` needs a pack change first.
 
 ## Run
 
-    ./agent-meter.py                       # append one reading, write the rows
-    ./agent-meter.py --out /tmp/probe.jsonl --no-db              # the JSONL line only
+    ./agent-meter.py record                # append one reading, write the rows
+    ./agent-meter.py record --out /tmp/probe.jsonl --no-db       # the JSONL line only
     make -C .. test SUITE=agent-meter      # the tests, against the pinned pack
 
 A probe store somewhere harmless: `--db` opens an existing database and never
@@ -81,7 +81,7 @@ bill, so make both first (`sd_db` is the pack's `lib/`):
     mkdir -p /tmp/probe && cp ~/.local/share/sd/providers.yaml /tmp/probe/
     PYTHONPATH=~/repos/platypeeps/sd-workflow/lib python3 -c \
         "from sd_db.migrate import initialise; initialise('/tmp/probe/sd.db')"
-    ./agent-meter.py --out /tmp/probe/meter.jsonl --db /tmp/probe/sd.db
+    ./agent-meter.py record --out /tmp/probe/meter.jsonl --db /tmp/probe/sd.db
 
 The rows need `sd_db`, which the script loads from the command pack checkout's `lib/`
 (`SD_PACK_ROOT`, default `~/repos/platypeeps/sd-workflow`) ahead of any copy

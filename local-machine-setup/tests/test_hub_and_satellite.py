@@ -204,9 +204,13 @@ class TheSatellite(Case):
         self.launchctl_log = self.stub_launchd(self.fixture)
         # A jev on this machine's PATH reads the fixture home: shadow is set,
         # so the cases below see no jev drift whether jev is installed or not.
+        # The kill switch reads off, as a profile with no `.optional` leaves
+        # it (sd:11294).
         self.shadow = self.fixture.home / ".config/jev/shadow"
         self.shadow.parent.mkdir(parents=True)
         self.shadow.write_text("on\n")
+        self.switch = self.fixture.home / ".config/jev/enabled"
+        self.switch.write_text("off\n")
 
     @staticmethod
     def stub_launchd(fixture):
@@ -391,7 +395,8 @@ class TheSatellite(Case):
         self.assertFalse(self.hub_json.exists())
 
     def stub_jev(self):
-        """`jev shadow on` as jev.py does it, each call logged."""
+        """`jev shadow on` as jev.py does it, each call logged; the profile opts in (sd:11296)."""
+        (self.profiles / "work.optional").write_text("jev\n")
         log = self.root / "jev.log"
         write_stub(self.fixture.stubs, "jev",
                    f'echo "$*" >> "{log}"\n'
@@ -402,6 +407,8 @@ class TheSatellite(Case):
     def jev_satellite(self, *flags, **extra):
         (self.profiles / "work.satellite").write_text("hub.example.test\n")
         python = write_stub(self.root, "stub-python", 'echo "  ok      sd_db satellite"\n')
+        # jev.sh takes SD_DB_PYTHON after PYTHON: the checkout's jev.py runs.
+        extra.setdefault("PYTHON", sys.executable)
         return self.run_stage("satellite", *flags, SD_DB_PYTHON=python, **extra)
 
     def test_a_satellite_without_a_shadow_file_gets_one_and_no_arms(self):
@@ -429,7 +436,76 @@ class TheSatellite(Case):
         self.assertEqual(self.shadow.read_text(), "off\n")
         self.assertFalse(log.exists())
 
+    def test_a_satellite_whose_profile_does_not_opt_in_switches_jev_off(self):
+        # sd:11294 review: `update satellite --apply` runs no bin stage, and
+        # notify.sh runs the checkout's jev.sh whatever PATH holds. So the
+        # stage writes Jev's own kill switch, and the shadow step stands
+        # down only once that switch reads off.
+        log = self.stub_jev()
+        (self.profiles / "work.optional").unlink()
+        self.shadow.unlink()
+        self.switch.unlink()
+        switch = self.switch
+        out = self.jev_satellite()
+        self.assertIn("  DIFFERS jev answers on this machine, and work.optional does not name it", out)
+        self.assertIn(f"[dry-run] {ROOT}/local-jev/jev.sh off", out)
+        self.assertFalse(switch.exists())
+        out = self.jev_satellite("--apply")
+        self.assertEqual(switch.read_text().strip(), "off")
+        self.assertFalse(self.shadow.exists())
+        self.assertFalse(log.exists())
+        # Idempotent: the switch reads off, so the next run is quiet.
+        self.assertEqual(markers(self.jev_satellite("--apply")), [])
+
+    def test_the_switch_jev_s_tool_config_names_is_the_one_turned_off(self):
+        """REGRESSION (sd:11294 lead review): jev.sh loads JEV_FLAG_FILE from
+        Jev's tool config; the stage read only the default file, found it
+        off and left the configured switch, absent and so live, alone."""
+        self.stub_jev()
+        (self.profiles / "work.optional").unlink(missing_ok=True)
+        self.switch.write_text("off\n")
+        live = self.root / "live-switch"
+        (self.config / "jev").mkdir(parents=True, exist_ok=True)
+        (self.config / "jev" / ".env").write_text(f"JEV_FLAG_FILE={live}\n")
+        self.jev_satellite("--apply")
+        self.assertTrue(live.exists(), "the configured switch was not written")
+        self.assertEqual(live.read_text().strip(), "off")
+
+    def test_a_failed_switch_keeps_the_shadow_safeguard(self):
+        # A switch that did not turn off leaves Jev live: shadow it.
+        log = self.stub_jev()
+        (self.profiles / "work.optional").unlink()
+        self.shadow.unlink()
+        self.switch.unlink()
+        self.switch.mkdir()
+        (self.profiles / "work.satellite").write_text("hub.example.test\n")
+        python = write_stub(self.root, "stub-python", 'echo "  ok      sd_db satellite"\n')
+        result = self.fixture.run("update", "satellite", "--apply", **fixture_config.env(self.config),
+                                  SD_DB_PYTHON=python, PYTHON=sys.executable)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"  FAILED  {ROOT}/local-jev/jev.sh off", result.stdout)
+        self.assertEqual(self.shadow.read_text(), "on\n")
+        self.assertEqual(log.read_text().splitlines(), ["shadow on"])
+
+    def test_a_failed_switch_shadows_through_the_checkout_once_the_link_is_gone(self):
+        """REGRESSION (sd:11294 lead review): the bin stage removes the jev
+        link on a profile that skips jev; a failed switch then left no
+        shadow, while notify.sh still runs the checkout's jev.sh live."""
+        (self.profiles / "work.optional").unlink(missing_ok=True)
+        self.shadow.unlink()
+        self.switch.unlink()
+        self.switch.mkdir()
+        (self.profiles / "work.satellite").write_text("hub.example.test\n")
+        python = write_stub(self.root, "stub-python", 'echo "  ok      sd_db satellite"\n')
+        result = self.fixture.run("update", "satellite", "--apply", **fixture_config.env(self.config),
+                                  SD_DB_PYTHON=python, PYTHON=sys.executable,
+                                  PATH=f"{self.fixture.stubs}:/usr/bin:/bin")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"  FAILED  {ROOT}/local-jev/jev.sh off", result.stdout)
+        self.assertTrue(self.shadow.exists(), result.stdout + result.stderr)
+
     def test_a_satellite_without_jev_skips_the_shadow_silently(self):
+        (self.profiles / "work.optional").write_text("jev\n")
         self.shadow.unlink()
         out = self.jev_satellite("--apply", PATH=f"{self.fixture.stubs}:/usr/bin:/bin")
         self.assertNotIn("jev", out)

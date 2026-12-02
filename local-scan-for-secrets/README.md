@@ -6,8 +6,8 @@ any folder you're about to commit, publish, or hand to someone.
 ## Usage
 
 ```sh
-./scan-for-secrets.sh      # scans $PWD recursively (skips local secrets files)
-./scan-for-secrets.sh -a   # also scan .env / *.env / .netrc / *.pem / ...
+./scan-for-secrets.sh scan    # scans $PWD recursively (skips local secrets files)
+./scan-for-secrets.sh scan -a # also scan .env / *.env / .netrc / *.pem / ...
 ./scan-for-secrets.sh critical # audit: ~ dotfiles + ~/bin + ~/repos + tool config dirs + AI logs
 ./scan-for-secrets.sh mask     # dry run: where would your keys be masked
 ./scan-for-secrets.sh mask --apply # actually mask them
@@ -17,7 +17,7 @@ any folder you're about to commit, publish, or hand to someone.
 ./scan-for-secrets.sh refresh --apply # write the current values into them
 ./scan-for-secrets.sh refresh --here  # ...scoped to $PWD instead of ~/repos
 scan-for-secrets           # alias in ~/.bash_aliases, works from anywhere
-s4s                        # short alias
+s4s                        # short alias for scan
 s4sc                       # short alias for the critical audit
 s4sm                       # short alias for mask (s4sm --apply to execute)
 s4sr                       # short alias for refresh (s4sr --apply to write)

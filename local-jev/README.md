@@ -42,7 +42,7 @@ TypeSafe ships an SDK and an agent skill, and no CLI. Every caller here is a
 shell: a cron `JOB_COMMAND`, a git hook, an agent running Bash. A command costs
 a session nothing, where an MCP server puts a tool schema in every session that
 loads it and still cannot be called by cron. Claude Code and Codex both reach
-this through Bash, and `local-bin-links` puts it on `PATH` as `jev`.
+this through Bash, and `local-bin-links` puts it on `PATH` as `jev` on a machine whose machine-setup profile names `jev` in its `.optional` (opt-in, sd:11296).
 
 The Claude Code skill `typesafe-ai` is for *writing* the questions — the
 primitives, the state shaping, the confidence guidance. This is what the
