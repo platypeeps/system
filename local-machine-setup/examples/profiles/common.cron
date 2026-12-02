@@ -20,3 +20,8 @@ fseventsd-hourly
 # machine-health-hourly stores this machine's disk and services for the
 # Health page (sd:9855), so the hub shows every satellite's readings.
 machine-health-hourly
+#
+# secrets-cache-daily refills the shell's secrets cache (local-secrets,
+# sd:11683), so a rotated value reaches new shells. With no `used-by shell`
+# name in the registry it has nothing to cache and exits 0.
+secrets-cache-daily

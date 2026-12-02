@@ -57,8 +57,10 @@ class PackRootFromEnvShTest(unittest.TestCase):
                 result = fx.exec_job(job.stem)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 ran = marker.read_text().splitlines() if marker.exists() else []
-                self.assertEqual(len(ran), 1, ran)
-                self.assertTrue(pathlib.Path(ran[0]).is_relative_to(pack), ran)
+                # build-dispatch probes the pack first, so it runs two (sd:11401).
+                self.assertIn(len(ran), (1, 2) if job.stem == "build-dispatch" else (1,), ran)
+                for line in ran:
+                    self.assertTrue(pathlib.Path(line).is_relative_to(pack), ran)
 
 
 
@@ -127,6 +129,41 @@ class LaneRunJobTest(unittest.TestCase):
         return [arg.replace(str(pack), "{pack}") for arg in marker.read_text().splitlines()]
 
 
+class PackFullNightlyJobTest(unittest.TestCase):
+    """The pack's nightly full run, on the hub only (system sd:11355).
+
+    `nightly-full-run.py` records its verdict in the git common dir of the
+    clone it runs from, and the pack's lane gate narrows only behind a fresh
+    pass there (pack sd:11313), so the job runs the script from the hub's
+    pack clone, `SD_PACK_ROOT`, with that clone's interpreter.
+    """
+
+    JOB = EXAMPLES / "pack-full-nightly.job"
+
+    def test_the_job_runs_the_pack_script_from_the_pack_clone(self):
+        fx = Fixture()
+        self.addCleanup(fx.destroy)
+        pack, marker = fx.tmp / "custom pack", fx.tmp / "pack-ran"
+        python = pack / ".venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_text('#!/bin/sh\nprintf "%s\\n" "$0" "$@" >> "$PACK_MARKER"\n')
+        python.chmod(0o755)
+        env_sh = fx.home / ".config" / "shell" / "env.sh"
+        env_sh.parent.mkdir(parents=True)
+        env_sh.write_text(f'export SD_PACK_ROOT="{pack}"\nexport PACK_MARKER="{marker}"\n')
+        fx.write_job(self.JOB.stem, self.JOB.read_text())
+        result = fx.exec_job(self.JOB.stem)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([arg.replace(str(pack), "{pack}") for arg in marker.read_text().splitlines()],
+                         ["{pack}/.venv/bin/python", "{pack}/.github/scripts/nightly-full-run.py"])
+
+    def test_the_job_runs_nightly_with_room_for_a_whole_gate_check(self):
+        text = self.JOB.read_text()
+        self.assertRegex(re.search(r'^JOB_SCHEDULE="([^"]+)"', text, re.M).group(1), r"^\d+ \d+ \* \* \*$")
+        # The check gets 3600 s (GATE_CHECK_SECONDS) with its slot wait inside, plus fetch and grace.
+        self.assertEqual(re.search(r'^JOB_TIMEOUT="([^"]+)"', text, re.M).group(1), "75m")
+
+
 #: The pack the gate pins (`.sd-pack-rev`), which the hub runs once the pin lands.
 PINNED_PACK = pathlib.Path(os.environ.get("SD_ACCEPTANCE_PACK") or os.environ.get("SD_PACK_ROOT")
                            or pathlib.Path.home() / "repos/platypeeps/sd-workflow")
@@ -137,6 +174,9 @@ PINNED_PACK = pathlib.Path(os.environ.get("SD_ACCEPTANCE_PACK") or os.environ.ge
 # as a loaded gate delays the tick's start.
 FAKE_DISPATCH = """#!{python}
 import os, pathlib, sys, time
+if sys.argv[-1] == "--help":
+    # PACK_OLD=1 is a pack before `sd builds` (pack sd:11274).
+    sys.exit(2 if os.environ.get("PACK_OLD") and sys.argv[1] == "builds" else 0)
 with open(os.environ["PACK_MARKER"], "a") as out:
     out.write(" ".join(sys.argv[1:]) + "\\n")
 if os.environ.get("SPAWN_PID"):
@@ -161,7 +201,9 @@ def alive(pid):
 
 
 class BuildDispatchJobTest(unittest.TestCase):
-    """The build-dispatch tick of each lane host: `sd assignments dispatch` every two minutes (sd:6098).
+    """The build-dispatch tick of each lane host: `sd builds dispatch` every two minutes (sd:6098).
+
+    A pack before `sd builds` (pack sd:11274) runs `sd assignments dispatch`.
 
     The tick spawns each supervisor in a session of its own, so the job's
     90 s limit and its lock must not reach one (design, Dispatcher).
@@ -261,13 +303,21 @@ class BuildDispatchJobTest(unittest.TestCase):
         """The hub: no hub.json, so the guard passes with no pack read."""
         result = self.run_job()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.marker.read_text().splitlines(), ["assignments dispatch"])
+        self.assertEqual(self.marker.read_text().splitlines(), ["builds dispatch"])
 
     def test_the_job_is_the_tick_alone(self):
         """The guard is the runner's, so no job file needs one."""
         command = re.search(r'^JOB_COMMAND="(.*)"$', self.JOB.read_text(), re.M).group(1)
-        self.assertEqual(command, r'\"\${SD_PACK_ROOT:-\$HOME/repos/platypeeps/sd-workflow}/bin/sd\" '
-                                  'assignments dispatch')
+        self.assertEqual(command, r'sd=\"\${SD_PACK_ROOT:-\$HOME/repos/platypeeps/sd-workflow}/bin/sd\"; '
+                                  r'if \"\$sd\" builds --help >/dev/null 2>&1; '
+                                  r'then exec \"\$sd\" builds dispatch; fi; '
+                                  r'exec \"\$sd\" assignments dispatch')
+
+    def test_a_pack_before_sd_builds_runs_the_old_group(self):
+        """Either pack dispatches while pack sd:11274 rolls out (sd:11401)."""
+        result = self.run_job(PACK_OLD="1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.ran(), ["assignments dispatch"])
 
     def test_the_pack_fixture_ignores_a_hostile_global_git_config(self):
         """A global hook that exits 1 and a failing signer must not reach it (system sd:7972)."""
@@ -287,13 +337,13 @@ class BuildDispatchJobTest(unittest.TestCase):
             result = self.run_job(satellite="new")
         self.assertFalse(operator_repo.exists(), "a fixture git call reached the inherited GIT_DIR")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.ran(), ["assignments dispatch"])
+        self.assertEqual(self.ran(), ["builds dispatch"])
         self.assertFalse(hook_ran.exists(), "the operator's hook ran")
 
     def test_a_satellite_on_a_scoped_pack_dispatches(self):
         result = self.run_job(satellite="new")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.ran(), ["assignments dispatch"])
+        self.assertEqual(self.ran(), ["builds dispatch"])
 
     def test_the_hub_on_a_pack_git_cannot_read_dispatches(self):
         """The hub's lanes are its own: no hub.json, no pack check."""
@@ -332,8 +382,11 @@ class BuildDispatchJobTest(unittest.TestCase):
 
         The tick spawns its supervisors as `dispatch --supervise RUN` (pack #1669).
         """
+        sd = [sys.executable, str(PINNED_PACK / "bin" / "sd")]
+        group = subprocess.run([*sd, "builds", "--help"], capture_output=True, timeout=60,
+                               stdin=subprocess.DEVNULL).returncode == 0
         result = subprocess.run(
-            [sys.executable, str(PINNED_PACK / "bin" / "sd"), "assignments", "dispatch", "--help"],
+            [*sd, "builds" if group else "assignments", "dispatch", "--help"],
             capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
         self.assertEqual(result.returncode, 0, f"{PINNED_PACK}: {result.stdout}{result.stderr}")
         self.assertIn("--supervise", result.stdout)
@@ -362,7 +415,7 @@ class BuildDispatchJobTest(unittest.TestCase):
         log = (self.fx.folder / "logs" / f"{self.JOB.stem}.log").read_text()
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertNotIn("skipped", log)
-        self.assertEqual(self.marker.read_text().splitlines(), ["assignments dispatch"] * 2)
+        self.assertEqual(self.marker.read_text().splitlines(), ["builds dispatch"] * 2)
 
 # A scan-for-secrets.sh that exits with SCAN_RC for `critical`, and records
 # each call; `mask` exits 0, so only the record shows it ran.

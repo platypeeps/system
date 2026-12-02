@@ -24,7 +24,24 @@ NOTIFY_ENV_FILE="$(st_config_dir notify)/.env"
 # targets a different topic, and a caller's `JEV_NOTIFY=0` keeps one message off
 # the wire whatever the file says. The file's values are exported, so a
 # `JEV_NOTIFY=0` line there reaches `jev enabled JEV_NOTIFY`, a subprocess.
-st_source_env notify
+# A `@secret:` value that does not resolve is unset and named on stderr. Only
+# a channel that reads it fails, with 1, not 2: an unconfigured channel is
+# skipped, a failed read is a failed delivery (sd:11312). The others go on.
+st_source_env notify || :
+
+# secret_failed CHANNEL VAR...: true, with a stderr line, when a VAR's
+# `@secret:` reference did not resolve (the loader's ST_SECRET_FAILED list).
+secret_failed() {
+  sf_ch=$1; shift
+  for v in "$@"; do
+    case " ${ST_SECRET_FAILED:-} " in
+      *" $v "*)
+        echo "notify.sh: $sf_ch not sent: $v in $NOTIFY_ENV_FILE did not resolve" >&2
+        return 0 ;;
+    esac
+  done
+  return 1
+}
 
 TITLE="Alert"
 PRIORITY="default"
@@ -444,6 +461,10 @@ send_local() {
 }
 
 send_ntfy() {
+  # A failed secret may be the token, the server or the topic: either way ntfy
+  # could post unauthenticated, or to the public default host. It is a failed
+  # delivery (1), not an unconfigured channel (2): a strict run must fail.
+  secret_failed ntfy NTFY_TOKEN NTFY_SERVER NTFY_TOPIC && return 1
   if [ -z "${NTFY_TOPIC:-}" ]; then
     echo "notify.sh: NTFY_TOPIC not set (export it, or copy local-notify/.env.example to $NOTIFY_ENV_FILE)" >&2
     return 2
@@ -483,6 +504,7 @@ mcp_open_session() {
 # machine (launchd, port 8083) — Mail.app is not configured here and headless
 # osascript automation hangs on TCC, so the MCP server is the reliable path.
 send_email() {
+  secret_failed email NOTIFY_EMAIL_TO EMAIL_TO EMAIL_FROM WORKSPACE_MCP_URL && return 1
   # The one address these notifications are allowed to reach. Not a default to
   # be overridden — a rule. Every job in this repo reports on one person's
   # machine, and a stray EMAIL_TO (a copied .env, an exported var left over
@@ -592,6 +614,7 @@ print(json.dumps({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
 }
 
 send_imessage() {
+  secret_failed imessage IMESSAGE_TO && return 1
   if [ -z "${IMESSAGE_TO:-}" ]; then
     echo "notify.sh: IMESSAGE_TO not set (export it, or copy local-notify/.env.example to $NOTIFY_ENV_FILE)" >&2
     return 2
