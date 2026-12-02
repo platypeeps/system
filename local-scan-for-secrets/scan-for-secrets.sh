@@ -15,11 +15,12 @@ set -eu
 
 usage() {
   cat <<EOF
-usage: $(basename "$0") scan|critical|mask|prune|refresh [-a|--all] [--apply]
+usage: $(basename "$0") [scan|critical|mask|prune|refresh] [-a|--all] [--apply]
        [--no-prune]
        [--here] [-h|--help]
 
-Scan for leaked tokens/keys. A bare call prints this and exits 1.
+Scan for leaked tokens/keys. Default (a bare call, or `scan`): the current
+directory, recursively.
 Findings that are YOUR keys (values exported in ~/.config/shell/env.sh,
 or ~/.bash_profile on a machine not split yet) are
 highlighted with the owning variable name; known prefixes are labeled
@@ -124,7 +125,7 @@ EOF
 }
 
 SCAN_SECRETS_FILES=0
-MODE=
+MODE=cwd
 APPLY=0
 HERE=0
 NO_PRUNE=0
@@ -144,9 +145,6 @@ for arg in "$@"; do
     *) usage >&2; exit 1 ;;
   esac
 done
-# Convention 1: a bare call (flags alone too) names no mode, so it scans
-# nothing; `scan` is the cwd scan (sd:11294).
-[ -n "$MODE" ] || { usage >&2; exit 1; }
 # Resolve the script dir BEFORE the cd below: critical/mask/prune move to
 # $HOME, after which a relative $0 no longer resolves (GH_STATE and ../lib
 # live next to us). Walk a symlink (e.g. from ~/bin) to the real script

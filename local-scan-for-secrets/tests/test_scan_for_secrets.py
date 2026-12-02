@@ -823,6 +823,18 @@ class TheLocalJudgment(unittest.TestCase):
     def seen(self, result):
         return (result.returncode, result.stdout, result.stderr)
 
+    def test_a_bare_call_scans_like_scan(self):
+        """REGRESSION (sd:11294 lead review): the operator's `s4s` alias runs
+        the script with no mode; a bare call (or flags alone) must still scan."""
+        for extra in ([], ["-a"]):
+            bare = subprocess.run(["sh", str(SCRIPT), *extra], cwd=self.root / "tree",
+                                  env=dict(self.env, JEV_SECRET_SCAN="0"),
+                                  capture_output=True, text=True, timeout=120)
+            named = subprocess.run(["sh", str(SCRIPT), "scan", *extra], cwd=self.root / "tree",
+                                   env=dict(self.env, JEV_SECRET_SCAN="0"),
+                                   capture_output=True, text=True, timeout=120)
+            self.assertEqual(self.seen(named), self.seen(bare), extra)
+
     def test_the_scan_is_the_same_with_the_stage_on_off_and_kev_down(self):
         # Without this case's `jev`. The inherited PATH may hold an installed
         # one, so the stage is switched off as well.

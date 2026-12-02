@@ -85,7 +85,7 @@ Area rules load from `.claude/rules/` when you touch matching files (index at th
 
 Deliberate deviations: each ends with its reason (`Why:`); conform a tool once that reason goes.
 
-- No-arg runs the action: `local-ha-mcp` serves; `local-agent-meter` records a reading. Why: MCP clients and installed cron job copies run the bare command from their own config.
+- No-arg runs the action: `local-ha-mcp` serves; `local-agent-meter` records a reading; `local-scan-for-secrets` scans the cwd. Why: MCP clients, installed cron job copies and the operator's shell aliases run the bare command from their own config.
 - Bash, not POSIX sh: `local-cswap` and `tests/ci-native.sh`. Why: both need arrays and `pipefail`.
 - Compose, not `--rm` and `docker run`: `local-genai-traces`, `local-graphiti-mcp` and `mezmo-aura`. Why: genai-traces needs `restart: unless-stopped`; the other two run upstream's multi-container stacks.
 - Config outside `<root>/<tool>/`: `local-gito` sources `~/.gito/.env`; `local-prism` reads `~/.prism/.env`. Why: each wrapped tool reads its own documented file.
