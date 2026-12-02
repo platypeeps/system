@@ -146,6 +146,72 @@ class HandRunsTakeThePin(unittest.TestCase):
                         self.assertIn("make test SUITE=", ast.get_docstring(
                             ast.parse(module.read_text(encoding="utf-8"))) or "", module)
 
+    def test_a_test_script_override_runs_unittest_against_the_fetched_pin(self) -> None:
+        """A *_TEST_SCRIPT override aims a suite at old code; make test runs
+        under `env -i` and would drop it, so the suite would pass against
+        the current script. With one set, the hand run fetches the pin
+        (`make pack`) and runs unittest itself, keeping the override and
+        every argument. Each override a suite reads is tried on its own
+        entrypoint; a suite that reads none tries an example name."""
+        named: set[str] = set()
+        for folder in sorted(self.readers()):
+            suite = folder.name.removeprefix("local-")
+            entry = folder / f"{suite}.sh"
+            if not (entry.is_file() and TEST_ARM.search(entry.read_text(encoding="utf-8"))):
+                continue
+            own = sorted({name for module in (folder / "tests").glob("*.py")
+                          for name in re.findall(r"""["']([A-Z0-9_]+_TEST_SCRIPT)["']""",
+                                                 module.read_text(encoding="utf-8"))})
+            named.update(own)
+            for name in own or ["EXAMPLE_TEST_SCRIPT"]:
+                with self.subTest(folder=folder.name, override=name):
+                    make, seen = self.override_run(entry, name)
+                    self.assertEqual(make, ["-C", str(ROOT), "pack"])
+                    self.assertEqual(seen[:2], [str(ROOT / ".ci/pack"), "/old/script.sh"])
+                    self.assertEqual(seen[-2:], ["-k", "one case"])
+        self.assertLessEqual({"REPO_SYNC_TEST_SCRIPT", "CRON_JOBS_TEST_SCRIPT", "HEALTH_CHECK_TEST_SCRIPT",
+                              "PROFILE_AUTOCAPTURE_TEST_SCRIPT"}, named)
+
+    def override_run(self, entry: pathlib.Path, name: str) -> tuple[list[str], list[str]]:
+        """`<entry> test -k 'one case'` with `name` set and the pack unset:
+        the words make got, and what python saw (the pack, the override,
+        then its arguments)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            stubs, log, seen = pathlib.Path(tmp) / "bin", pathlib.Path(tmp) / "make.args", pathlib.Path(tmp) / "seen"
+            stubs.mkdir()
+            for stub, body in (("make", f'printf "%s\\n" "$@" > "{log}"\n'),
+                               ("python3", f'printf "%s\\n" "$SD_ACCEPTANCE_PACK" "${name}" "$@" > "{seen}"\n')):
+                (stubs / stub).write_text(f"#!/bin/sh\n{body}exit 0\n", encoding="utf-8")
+                (stubs / stub).chmod(0o755)
+            env = {"PATH": f"{stubs}:/usr/bin:/bin", "HOME": tmp, "PYTHON": str(stubs / "python3"),
+                   "SYSTEM_TOOLS_CONFIG": f"{tmp}/config", name: "/old/script.sh"}
+            run = subprocess.run(["sh", str(entry), "test", "-k", "one case"], env=env, cwd=tmp,
+                                 capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            make = log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
+            if len(make) > 1:
+                make[1] = str(pathlib.Path(make[1]).resolve())
+            ran = seen.read_text(encoding="utf-8").splitlines() if seen.is_file() else []
+            if ran and ran[0]:
+                ran[0] = str(pathlib.Path(ran[0]).resolve())
+            return make, ran
+
+    def test_a_documented_test_route_fetches_the_pin(self) -> None:
+        """A README or test docstring in a folder whose suite reads the pin
+        names a route that fetches it: the tool's `test` verb or `make test
+        SUITE=`. A bare `python3 -m unittest` or `python3 tests/x.py` reads
+        a `.ci/pack` a fresh worktree does not have yet."""
+        direct = re.compile(r"-m unittest|\bpython3?(\.\d+)? +\S*tests/\S+\.py")
+        found = []
+        for folder, modules in sorted(self.readers().items()):
+            texts = [(module, ast.get_docstring(ast.parse(module.read_text(encoding="utf-8"))) or "")
+                     for module in modules]
+            if (folder / "README.md").is_file():
+                texts.append((folder / "README.md", (folder / "README.md").read_text(encoding="utf-8")))
+            found += [f"{path.relative_to(ROOT)}: {line.strip()}" for path, text in texts
+                      for line in text.splitlines() if direct.search(line)]
+        self.assertEqual(found, [], "name `make test SUITE=<suite>` or the tool's `test` verb")
+
     def pack_set_run_reads_only_the_pin(self, entry: pathlib.Path) -> None:
         """SD_ACCEPTANCE_PACK set by hand, SD_PACK_ROOT and PYTHONPATH still
         naming a live pack: the suite and its children get the pin on both."""
