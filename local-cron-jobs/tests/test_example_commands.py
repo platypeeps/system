@@ -682,6 +682,25 @@ class BackupDestinationTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(other.exists(), "the prune reached a subfolder")
 
+    def test_system_config_backup_keeps_another_hosts_tarball_in_a_shared_folder(self):
+        """REGRESSION (sd:11267 lead review): two machines naming one
+        destination wrote the same dated name, so the second replaced the
+        first; each tarball now names its host, and the prune takes only
+        this host's (and the older date-only names)."""
+        dest = pathlib.Path(tempfile.mkdtemp(prefix="example-backup."))
+        self.addCleanup(shutil.rmtree, dest, True)
+        today = subprocess.run(["date", "+%Y-%m-%d"], capture_output=True, text=True).stdout.strip()
+        other = dest / f"system-config-otherhost-{today}.tar.gz"
+        old_other = dest / "system-config-otherhost-2020-01-01.tar.gz"
+        for path in (other, old_other):
+            path.write_text("other")
+        os.utime(old_other, (0, 0))
+        fx, result = self.run_job("system-config-backup", SYSTEM_CONFIG_BACKUP_DESTINATION=str(dest))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual("other", other.read_text())
+        self.assertTrue(old_other.exists(), "the prune took another host's tarball")
+        self.assertEqual(3, len(list(dest.glob("system-config-*.tar.gz"))))
+
     def job_command(self, name, **env):
         clean = {k: v for k, v in os.environ.items() if not k.endswith("_DESTINATION")}
         result = subprocess.run(
