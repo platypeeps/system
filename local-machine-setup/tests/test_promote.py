@@ -251,9 +251,11 @@ class PromoteCase(unittest.TestCase):
         self.lanes.mkdir()
         (self.config / "notify").mkdir(exist_ok=True)
         (self.config / "notify/.env").write_text("NOTIFY_EMAIL_TO=ops@example.test\nEMAIL_FROM=ops@example.test\n")
-        # The satellite stage's Jev step finds its shadow file.
+        # The satellite stage's Jev step finds its shadow file, and the
+        # kill switch a profile without `.optional` leaves off (sd:11294).
         (f.home / ".config/jev").mkdir(parents=True)
         (f.home / ".config/jev/shadow").write_text("on\n")
+        (f.home / ".config/jev/enabled").write_text("off\n")
         # A weekly gate pass from an hour ago; the job's stamp is not there.
         self.gate_record = f.home / ".local/state/machine-setup/doctor-gate-last"
         self.gate_stamp = self.tmp / "logs" / ".doctor-gate-weekly.stamp"

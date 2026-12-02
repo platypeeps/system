@@ -1867,20 +1867,35 @@ stage_bin() {
   else
     echo "  local-bin-links missing from the repo"
   fi
-  # Jev calls leave the machine, so it stays off unless the profile opts in.
-  # A removed link is not enough: notify.sh runs this checkout's jev.sh.
-  # So switch it off at Jev's own switch, which every caller reads
-  # (sd:11294). Read the switch file, not `jev enabled`: that exits 3 when
-  # this shell lacks the key, which a later caller's env.sh supplies. The
-  # words are jev.py's FLAG_OFF. An opted-in machine keeps its switch: it
-  # is the operator's, as is a session's own JEV_ENABLED=1.
-  jev_sh="$ROOT/local-jev/jev.sh"
-  jev_switch=$(tr -d '[:space:]' < "${XDG_CONFIG_HOME:-$HOME/.config}/jev/enabled" 2>/dev/null | tr '[:upper:]' '[:lower:]') || jev_switch=
-  case $jev_switch in 0|off|false|no|disabled) jev_off=1 ;; *) jev_off=0 ;; esac
-  if ! optional_on jev && [ -x "$jev_sh" ] && [ "$jev_off" -eq 0 ]; then
-    echo "  DIFFERS jev answers on this machine, and $PROFILE.optional does not name it"
-    run "$jev_sh" off
-  fi
+  jev_profile_off
+}
+
+# Jev's kill switch file, as jev.py's flag_file finds it.
+jev_flag_file() {
+  echo "${JEV_FLAG_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/jev/enabled}"
+}
+
+# Exit 0 when Jev's kill switch file reads off. Read the file, not `jev
+# enabled`: that exits 3 when this shell lacks the key, which a later
+# caller's env.sh supplies. The words are jev.py's FLAG_OFF.
+jev_switched_off() {
+  js_word=$(tr -d '[:space:]' < "$(jev_flag_file)" 2>/dev/null | tr '[:upper:]' '[:lower:]') || js_word=
+  case $js_word in 0|off|false|no|disabled) return 0 ;; esac
+  return 1
+}
+
+# Jev calls leave the machine, so it stays off unless the profile opts in.
+# A removed link is not enough: notify.sh runs this checkout's jev.sh.
+# So switch it off at Jev's own switch, which every caller reads
+# (sd:11294). The bin stage and a satellite's shadow step both call this:
+# `update satellite` runs no bin stage. An opted-in machine keeps its
+# switch: it is the operator's, as is a session's own JEV_ENABLED=1.
+jev_profile_off() {
+  optional_on jev && return 0
+  [ -x "$ROOT/local-jev/jev.sh" ] || return 0
+  jev_switched_off && return 0
+  echo "  DIFFERS jev answers on this machine, and $PROFILE.optional does not name it"
+  run "$ROOT/local-jev/jev.sh" off
 }
 
 stage_dotfiles() {
@@ -4056,13 +4071,16 @@ stage_sd() {
 # (source:local-jev/jev.py::shadow_on), so its sd-review ran on Jev's answer
 # (sd:2838). Only a missing file is drift: a written `off` is the operator's.
 # The comparison arms stay off: nothing here sets JEV_COMPARE_STAGES. Jev is
-# opt-in (the profile's `.optional`, sd:11296), so a machine without it
-# skips this silently.
+# opt-in (the profile's `.optional`, sd:11296): a profile that does not
+# name it gets the kill switch off, and the shadow file stays the
+# safeguard until that switch reads off (sd:11294). A machine with no jev
+# on PATH skips the shadow silently.
 stage_satellite_jev_shadow() {
-  optional_on jev || return 0
+  jev_profile_off
+  if ! optional_on jev && jev_switched_off; then return 0; fi
   command -v jev >/dev/null 2>&1 || return 0
   # Where jev.py's shadow_file puts it: beside the kill switch.
-  shadow="$(dirname "${JEV_FLAG_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/jev/enabled}")/shadow"
+  shadow="$(dirname "$(jev_flag_file)")/shadow"
   if [ -e "$shadow" ]; then
     echo "  ok      jev shadow file $shadow ($(head -1 "$shadow"))"
   else
