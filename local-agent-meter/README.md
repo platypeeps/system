@@ -140,9 +140,12 @@ an `SD_REPORT_ATTENTION` line and the rest still run; a store that does not open
   `status` (`ok`, `degraded`, `outage`, `unknown`, `removed`), `indicator`, open `incidents`
   (title, url, impact, start), non-operational `components`, `providers`, `read_at`
   and `error`. A failed read is `unknown`, never `ok`.
-  A `statuspage` line may end in `groups=<g>[,<g>]` (each group's row
-  and its components, name lower-cased with `-` for spaces, plus
-  ungrouped ones) and
+  A `statuspage` line may end in `groups=<g>[,<g>]` (each named group's
+  row and its components, each named single component, plus ungrouped
+  ones; a name is lower-cased, each run of other characters one `-`,
+  trimmed: `Denver, United States - (DEN)` is
+  `denver-united-states-den`, `CDN/Cache` is `cdn-cache`, sd:11438; a
+  name two components share reads `unknown`) and
   `stale=<days>` (1 to 365; drop a none, minor or maintenance
   incident in `monitoring` with no update for longer; one still
   investigating or identified, a major or critical one, or one with
@@ -151,7 +154,8 @@ an `SD_REPORT_ATTENTION` line and the rest still run; a store that does not open
   `status` is the worst kept component or incident (sd:9722). An incident
   is dropped only when every component it names is listed outside the
   groups. Cloudflare keeps its core products in a group of their own:
-  name `cloudflare-sites-and-services` with the region. A page whose
+  name `cloudflare-sites-and-services` with the region, or name only
+  the products and sites you use (`turnstile`). A page whose
   indicator is worse than every component and incident it lists reads
   `unknown`: nothing proves the cause is outside the filter. A kept
   outage still reads `outage` on a critical page. Maintenance explains
