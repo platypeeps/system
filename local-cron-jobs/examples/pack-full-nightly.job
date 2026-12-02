@@ -1,0 +1,21 @@
+# The pack's nightly full run, on the hub only (system sd:11355). The
+# pack's lane gate runs only the tests a change's paths need, and narrows
+# only behind a pass of this run from the last 48 h (pack sd:11313).
+# `nightly-full-run.py` fetches origin main, runs the gate's full check at
+# its tip in a clean worktree, in the machine's gate queue, and writes the
+# verdict to `sd-nightly-full-run.json` in the clone's git common dir.
+#
+# It must run from the hub's pack clone, SD_PACK_ROOT: the gate worktrees
+# read the record there. Without this job, or after a failing night, every
+# pack gate runs the full suite. A failure exits 1 and names the commit
+# range of the last 26 h, so this job's failure report points at it.
+#
+# JOB_TIMEOUT is above the check's 60-minute bound, its slot wait inside,
+# plus the fetch and the gate's report grace. 01:00, before the doctor gate
+# at 03:20 and outside the 02:xx slot that needs a scheduled wake.
+#
+# SD_PACK_ROOT is escaped so the `bash -c` that runs the command reads it,
+# after ~/.config/shell/env.sh; this file is sourced before env.sh is.
+JOB_SCHEDULE="0 1 * * *"
+JOB_TIMEOUT="75m"
+JOB_COMMAND="\"\${SD_PACK_ROOT:-\$HOME/repos/platypeeps/sd-workflow}/.venv/bin/python\" \"\${SD_PACK_ROOT:-\$HOME/repos/platypeeps/sd-workflow}/.github/scripts/nightly-full-run.py\""

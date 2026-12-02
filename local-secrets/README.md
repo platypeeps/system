@@ -1,0 +1,138 @@
+# local-secrets
+
+One reader for every secret a tool uses, one list of them, and its checks
+(sd:11312). Design: `docs/work/2026-11-30-secrets-one-reader/design.md`.
+
+A tool's `.env` holds a reference, not a value:
+
+```sh
+NTFY_TOKEN=@secret:notify-ntfy-token
+```
+
+`st_source_env` (`lib/config.sh`) and `read_env` (`lib/system_tools_config.py`)
+resolve it through `st_secret`, the one reader. A value that is exported
+still wins, as for any `.env` value. A reference that does not resolve
+fails, naming the variable and both remedies: export it, or store the item
+and list it in the registry.
+
+A reference keeps the three rules a plain value has:
+
+- An exported value wins, an empty one too, in the shell and in Python;
+  its reference is then never read.
+- No value reaches a trace: `st_secret` turns `set -x` off for the read,
+  the service account token included, and puts it back.
+- `config-check.sh` reports a reference that does not resolve as
+  `secret did not resolve: <VAR>` and the tool as broken.
+
+References resolve in a tool's `<config>/<tool>/.env` only. `shared.env`
+and a file a tool reads by another path (`read_env_file`) keep the text
+as it is, so put no reference there.
+
+## Where a secret lives
+
+1Password is the store by default; the macOS login Keychain is the other
+backend.
+
+- `<config>/secrets/secrets.list` maps a name to its item, one
+  `name ref used-by scope rotate-by` line each; copy
+  `secrets.list.example`. Names only: never a value.
+- A ref is `op://<vault>/<item>/<field>`, `keychain:<service>`, or `-`.
+- `-`, or a name with no line, takes `SECRETS_BACKEND` from
+  `<config>/shared.env`: `onepassword` (default) reads
+  `op://<SECRETS_OP_VAULT, default system-tools>/<name>/credential`;
+  `keychain` reads service `system-tools/<name>`.
+
+A launchd job cannot answer the 1Password app's unlock prompt. With no
+terminal and no `OP_SERVICE_ACCOUNT_TOKEN`, `st_secret` reads that token
+from the Keychain item `system-tools/op-service-account` and passes it to
+`op` alone. Store it once, from a terminal:
+
+```sh
+security add-generic-password -s system-tools/op-service-account -a "$(id -un)" -w
+```
+
+Scope that service account to the one vault the registry names.
+
+## Usage
+
+```sh
+./secrets.sh get <name>   # the value, to stdout only
+./secrets.sh doctor       # DUPLICATE, MISSING, OVERDUE, UNREGISTERED, UNUSED
+./secrets.sh status       # one line; exit 0, 3 or 1
+./secrets.sh import       # dry run: plaintext secrets by file, line and name
+./secrets.sh import --write <tool>...  # move them; leave references
+./secrets.sh import --write shell      # move env.sh's; it reads the cache
+./secrets.sh cache        # refill the shell's cache from the store
+./secrets.sh test -v      # this folder's suite
+```
+
+`doctor` reads each name through `st_secret`: one `op read` per name, about
+a second each with the app or a service account.
+
+`import` reads `<config>`'s `.env` files and `~/.config/shell/env.sh` (its
+`.bak-` copies too) and prints each plaintext secret by place and name, the
+secret name it would get, a value held in two places, and a name holding
+two values (`COLLISION`). It never prints a value and writes nothing.
+
+`import --write <tool>...` moves the values of the named tools'
+`<config>/<tool>/.env` files alone. Name a tool only when every reader of
+its `.env` resolves references (`st_source_env`, `read_env`):
+
+1. It refuses a tool whose `.env` a known reader takes as text (`KEPT`,
+   `RAW_READERS` in `secrets_import.py`), and stops on a `COLLISION`,
+   before any write. It keeps a file whole (`KEPT`) unless every line is
+   blank, a comment, a plain `case` line or a one-line assignment
+   (`PLAIN`), and when another line expands a moving `$VAR`. Run it from
+   a terminal or with an exported `OP_SERVICE_ACCOUNT_TOKEN` that can
+   create items; the Keychain service account only reads, but it must
+   be stored: a job with no terminal reads the moved keys through it.
+2. It lists the vault's items once; a failed list stops it. It stores
+   each new value in 1Password (`SECRETS_OP_VAULT`, default
+   `system-tools`), on `op`'s stdin, never as an argument, and reads it
+   back. An item that holds another value, does not read, or exists
+   twice stops it; it never creates a second item.
+3. It adds a registry line, `name op://... <tools> <scope> -`, then reads
+   the name through `st_secret`: the reference must give the same value.
+4. It rewrites each line as `VAR=@secret:<name>`, through a temp file and
+   a rename.
+
+It never prints `op`'s diagnostics: they may quote the value.
+
+A name is `<tool>-<var>`; a var inside a `case` branch takes the label,
+`<tool>-<label>-<var>`. Equal values share one secret, the first place's
+name, among the lines one run moves: a tool that stays lends no name. One
+name stands for one value; the run checks it and stops otherwise. `env.sh`, `shared.env`, other `*.env` files and a symlinked `.env`
+stay as they are. A rerun is safe: a reference is no plaintext, and a
+stored item reads back equal. Run `./secrets.sh doctor` after.
+
+## The shell's cache
+
+`~/.config/shell/env.sh` runs in every shell and LaunchAgent, so it cannot
+pay an `op read` a name (sd:11683). Run once, from a terminal:
+
+```sh
+./secrets.sh import --write shell
+```
+
+It stores `env.sh`'s literal secrets as `import --write` does for a tool
+(registry `used-by` is `shell`), runs `cache`, then writes a new `env.sh`
+whose lines read the cache. It renames that file into place only when it
+exports the same variables, with the same values, as the old one in clean
+`sh` and `zsh -f` shells; else it names the variables that differ and
+leaves `env.sh` as it was. `env.sh.bak-*` copies stay until you delete them.
+
+`cache` reads every `used-by shell` name in one `op inject` call and
+writes the lines `env.sh` loads, encrypted (`openssl enc`, AES-256), to
+`~/.local/state/system/secrets/shell-cache.enc` (never `XDG_STATE_HOME`:
+a shell start may not see it), mode 0600. The key is
+the Keychain item `system-tools/shell-cache`, made once through
+`security -i` on stdin; `security -i` drops a line over about 4 KB, too
+short for the lines themselves. A failed or short read writes nothing.
+The job `local-cron-jobs/examples/secrets-cache-daily.job` runs it
+daily on every machine: `local-machine-setup/examples/profiles/common.cron`
+names it, so the cron stage installs it; `doctor` reports a cache that is missing, unreadable, over two
+days old, or lacks a `used-by shell` name.
+
+A missing cache or a locked Keychain loads nothing and prints nothing:
+the variables stay unset, never empty. Any process running as you can
+read the Keychain item; the gain is no plaintext at rest or in backups.

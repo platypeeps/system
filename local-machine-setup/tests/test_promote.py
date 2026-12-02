@@ -569,7 +569,7 @@ class Promote(PromoteCase):
         standby writes none of its own, so every remedy must name the shared
         copy: README step 2, and the override line when no shared file is
         there to fall back on."""
-        readme = (SCRIPT.parent / "README.md").read_text()
+        readme = (SCRIPT.parent / "REFERENCE.md").read_text()
         step2 = readme.split("\n2. On the standby", 1)[1].split("\n3. ", 1)[0]
         self.assertIn("local-cron-jobs/examples/shadow-sync-nightly.job", step2)
         shared = self.config / "cron-jobs/jobs"
@@ -1155,6 +1155,17 @@ class Promote(PromoteCase):
         result = self.run_promote("--apply", expect=1)
         self.assertIn("NOT-READY notify's email channel lacks NOTIFY_EMAIL_TO EMAIL_FROM", result.stdout)
         self.assertTrue(self.hub_json.exists())
+
+    def test_an_unreadable_ntfy_token_does_not_stop_promotion(self):
+        """The probe asks only whether values are set; it never reads a
+        secret, so a store outage cannot abort a failover (sd:11312 review)."""
+        for name in ("op", "security"):
+            write_stub(self.fixture.stubs, name, "exit 1\n")
+        (self.config / "notify/.env").write_text(
+            "NOTIFY_EMAIL_TO=ops@example.test\nEMAIL_FROM=hub@example.test\n"
+            "NTFY_TOKEN=@secret:notify-ntfy-token\n")
+        out = self.run_promote().stdout
+        self.assertIn("  ok      notify's email channel is set", out)
 
     def test_a_notify_with_ntfy_and_no_email_is_ready(self):
         """sd:4683 (d): a machine that keeps ntfy and drops email is ready; a

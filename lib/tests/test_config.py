@@ -879,6 +879,176 @@ HAND_ROLLED = re.compile(r'\.get\(\s*("[A-Za-z_]\w*"|[A-Za-z_]\w*)(?=[\s,)])[^()
                          r'(?!(?:os\.)?environ\b)[\w.]+(?:\([^()]*\))?\.get\(\s*\1(?=[\s,)])')
 
 
+# Fakes for the secret reader (sd:11312). `op read [--no-newline] op://v/i/f`
+# prints FAKE_OP/<v>/<i>/<f>; `security find-generic-password -s S -w` prints
+# FAKE_KC/<S with / as _>, exit 44 (errSecItemNotFound) when absent. Each
+# call is logged by name, with sa=1 when OP_SERVICE_ACCOUNT_TOKEN is set;
+# no value is ever logged.
+FAKE_OP = r"""#!/bin/sh
+[ "$1" = read ] || exit 64
+shift
+[ "$1" = --no-newline ] && shift
+echo "op read $1 sa=${OP_SERVICE_ACCOUNT_TOKEN:+1}" >> "$FAKE_LOG"
+path="$FAKE_OP/${1#op://}"
+[ -f "$path" ] || { echo '[ERROR] no such item' >&2; exit 1; }
+cat "$path"
+"""
+FAKE_SECURITY = r"""#!/bin/sh
+[ "$1" = find-generic-password ] || exit 64
+service=
+while [ $# -gt 0 ]; do
+  case "$1" in -s) service=$2; shift ;; esac
+  shift
+done
+echo "security $service" >> "$FAKE_LOG"
+file="$FAKE_KC/$(printf '%s' "$service" | tr / _)"
+[ -f "$file" ] || exit 44
+cat "$file"
+"""
+
+
+class Secrets(unittest.TestCase):
+    """`VAR=@secret:<name>` in a tool's .env resolves through one reader
+    (sd:11312): 1Password by default, the Keychain per name."""
+
+    VALUE = "s3cr3t-value-for-tests"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.conf = root / "c"
+        (self.conf / "secrets").mkdir(parents=True)
+        (self.conf / "tool").mkdir()
+        bin_ = root / "bin"
+        bin_.mkdir()
+        for name, text in (("op", FAKE_OP), ("security", FAKE_SECURITY)):
+            (bin_ / name).write_text(text)
+            (bin_ / name).chmod(0o755)
+        self.op = root / "op"
+        self.kc = root / "kc"
+        self.kc.mkdir()
+        self.log = root / "log"
+        self.log.touch()
+        self.envv = {"PATH": f"{bin_}:/usr/bin:/bin", "HOME": str(root),
+                     "SYSTEM_TOOLS_CONFIG": str(self.conf), "FAKE_OP": str(self.op),
+                     "FAKE_KC": str(self.kc), "FAKE_LOG": str(self.log),
+                     "OP_SERVICE_ACCOUNT_TOKEN": "sa-token"}
+
+    def registry(self, text):
+        (self.conf / "secrets/secrets.list").write_text(text)
+
+    def store_op(self, ref, value):
+        path = self.op / ref.removeprefix("op://")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value + "\n")
+
+    def dotenv(self, text):
+        (self.conf / "tool/.env").write_text(text)
+
+    def test_a_reference_resolves_through_1password_by_default(self):
+        self.store_op("op://system-tools/example-token/credential", self.VALUE)
+        self.dotenv("TOKEN=@secret:example-token\nPLAIN=1\n")
+        done = shell('st_source_env tool && printf "%s|%s" "$TOKEN" "$PLAIN"', self.envv)
+        self.assertEqual((done.returncode, done.stdout), (0, f"{self.VALUE}|1"), done.stderr)
+        self.assertEqual(stc.read_env("tool", self.envv), {"TOKEN": self.VALUE, "PLAIN": "1"})
+
+    def test_the_registry_names_the_item_and_may_pick_the_keychain(self):
+        self.registry("# name ref used-by scope rotate-by\n"
+                      "op-token op://vault/item/field tool personal -\n"
+                      "kc-token keychain:system-tools/kc-token tool work 2099-01-01\n")
+        self.store_op("op://vault/item/field", "from-op")
+        (self.kc / "system-tools_kc-token").write_text("from-kc")
+        self.dotenv("A=@secret:op-token\nB=@secret:kc-token\n")
+        done = shell('st_source_env tool && printf "%s|%s" "$A" "$B"', self.envv)
+        self.assertEqual(done.stdout, "from-op|from-kc", done.stderr)
+        self.assertEqual(shell("st_secret kc-token", self.envv).stdout, "from-kc")
+
+    def test_the_backend_setting_moves_unlisted_names_to_the_keychain(self):
+        (self.conf / "shared.env").write_text("SECRETS_BACKEND=keychain\n")
+        (self.kc / "system-tools_example-token").write_text(self.VALUE)
+        self.dotenv("TOKEN=@secret:example-token\n")
+        self.assertEqual(stc.read_env("tool", self.envv), {"TOKEN": self.VALUE})
+
+    def test_a_missing_item_fails_naming_the_variable_and_both_remedies(self):
+        self.dotenv("TOKEN=@secret:example-token\n")
+        done = shell('st_source_env tool; echo "rc=$? token=${TOKEN-unset}"', self.envv)
+        self.assertIn("rc=1 token=unset", done.stdout)
+        self.assertIn("TOKEN", done.stderr)
+        self.assertIn("Export TOKEN", done.stderr)
+        self.assertIn("op://system-tools/example-token/credential", done.stderr)
+        self.assertIn(str(self.conf / "secrets/secrets.list"), done.stderr)
+        with self.assertRaises(stc.SecretError) as caught:
+            stc.read_env("tool", self.envv)
+        self.assertIn("Export TOKEN", str(caught.exception))
+
+    def test_an_exported_value_still_wins(self):
+        self.dotenv("TOKEN=@secret:example-token\n")
+        done = shell('st_source_env tool && printf "%s" "$TOKEN"', {**self.envv, "TOKEN": "mine"})
+        self.assertEqual(done.stdout, "mine")
+        self.assertEqual(self.log.read_text(), "")
+
+    def test_python_lets_an_exported_value_win_before_any_read(self):
+        # Review: read_env resolved a saved ref before the export was
+        # looked at, so an export could not stand in for a missing item.
+        self.dotenv("TOKEN=@secret:example-token\nEMPTY=@secret:other-token\n")
+        env = {**self.envv, "TOKEN": "mine", "EMPTY": ""}
+        self.assertEqual(stc.read_env("tool", env), {"TOKEN": "mine", "EMPTY": ""})
+        self.assertEqual(self.log.read_text(), "")
+        saved = stc.read_env("tool", env)
+        self.assertEqual([stc.setting(n, saved, env) for n in ("TOKEN", "EMPTY")], ["mine", ""])
+
+    def test_no_value_or_service_token_reaches_a_callers_trace(self):
+        # Review: st_secret ran its reads with the caller's xtrace on, so
+        # `sh -x` printed the value and the service account token.
+        self.store_op("op://system-tools/example-token/credential", self.VALUE)
+        self.registry("kc-token keychain:system-tools/kc-token tool work -\n")
+        (self.kc / "system-tools_kc-token").write_text("kc-value-for-tests")
+        (self.kc / "system-tools_op-service-account").write_text("sa-from-keychain")
+        env = {k: v for k, v in self.envv.items() if k != "OP_SERVICE_ACCOUNT_TOKEN"}
+        script = (f'. "{LIB}/config.sh"; set -x; st_secret example-token >/dev/null; '
+                  'st_secret kc-token >/dev/null; st_secret gone-token >/dev/null; echo traced')
+        done = subprocess.run(["/bin/sh", "-c", script], env=env, capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL)
+        self.assertIn("echo traced", done.stderr)  # the caller's trace came back
+        for text in (self.VALUE, "kc-value-for-tests", "sa-from-keychain"):
+            self.assertNotIn(text, done.stderr)
+        self.assertIn("op read op://system-tools/example-token/credential sa=1", self.log.read_text())
+        entry = LIB.parent / "local-secrets/secrets.sh"
+        done = subprocess.run(["/bin/sh", "-x", str(entry), "get", "example-token"], env=env,
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(done.stdout, self.VALUE)
+        for text in (self.VALUE, "sa-from-keychain"):
+            self.assertNotIn(text, done.stderr)
+
+    def test_a_name_that_is_no_name_is_refused(self):
+        for name in ("../x", "a b", "", "a\nb", "ünï"):
+            with self.subTest(name=name):
+                done = shell('st_secret "$N"', {**self.envv, "N": name})
+                self.assertEqual(done.returncode, 2)
+                self.assertEqual(self.log.read_text(), "")
+
+    def test_an_unattended_read_takes_the_service_account_from_the_keychain(self):
+        self.store_op("op://system-tools/example-token/credential", self.VALUE)
+        env = {k: v for k, v in self.envv.items() if k != "OP_SERVICE_ACCOUNT_TOKEN"}
+        done = subprocess.run(["/bin/sh", "-c", f'. "{LIB}/config.sh"; st_secret example-token'],
+                              env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("system-tools/op-service-account", done.stderr)
+        self.assertNotIn("op read", self.log.read_text())
+        (self.kc / "system-tools_op-service-account").write_text("sa-token")
+        done = subprocess.run(["/bin/sh", "-c", f'. "{LIB}/config.sh"; st_secret example-token'],
+                              env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(done.stdout, self.VALUE, done.stderr)
+        self.assertIn("op read op://system-tools/example-token/credential sa=1", self.log.read_text())
+
+    def test_no_value_reaches_a_trace(self):
+        self.store_op("op://system-tools/example-token/credential", self.VALUE)
+        self.dotenv("TOKEN=@secret:example-token\n")
+        done = shell("set -x; st_source_env tool; set +x", self.envv)
+        self.assertNotIn(self.VALUE, done.stderr)
+
+
 class PythonReaders(unittest.TestCase):
     """The Python readers keep st_source_env's rule (sd:3964)."""
 

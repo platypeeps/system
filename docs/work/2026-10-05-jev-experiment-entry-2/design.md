@@ -5,7 +5,76 @@ item: sd:2764
 ---
 # Design — Jev experiment, journal entry 2
 
-## Shape
+## Problem
+
+### Question
+
+**Is the review tier worth having?** (operator ruling, note #10070 on sd:2764)
+
+`cheap`, `standard` and `deep` each request one review (`TIER_DEPTH` in the pack's router).
+`sd-ship` runs the review with `challenge` set, and the pack's `review_depth` then keeps one review even at `skip`.
+So the four-tier ladder collapses to two outcomes, review or no review, and a model's tier matters only at `skip`.
+
+The experiment asks whether any model can **safely allow `skip`**, and whether the skips it allows save enough reviews to be worth it.
+
+### Decision
+
+The answer decides the review tier's model:
+
+1. **Drop the model**: rules only. Taken when no model can safely allow `skip`, when the 20-line heuristic matches the best model,
+   when no selectable model is both safe and worth having on its own results (note #10183),
+   or when the result is still inconclusive after one extra 4-week shadow window (ruling R1).
+2. **Switch to local Kev**: Kev-4B on this machine reads the tier, and no path leaves the machine.
+3. **Keep Jev**: the hosted model keeps reading the tier.
+
+The pre-registration's decision rule maps results to these three, in order.
+Keeping or switching implies a later change that lets that model allow `skip` past today's floor (sd:2132); this item ships no such change.
+
+### Why now
+
+Entry 1 of the journal reported 779 first tier readings from 2026-09-21 to 2026-09-29.
+Jev agreed with the rules 732 times and moved 47; 28 moves went from `standard` to `skip`.
+Each of the 28 still got a review, because of `challenge`.
+Since 2026-09-30 the routed tier is a floor, and with Copilot reviews off (`sd.copilot_review=never` since 2026-10-02) a tier reading changes no reviewer count.
+A second extraction of the same checkpoints does not reproduce entry 1's numbers; that must be settled before entry 2 is published.
+
+### Reader
+
+Public blog readers: entry 2 of the journal.
+Every number, path and quote in the post passes the privacy review below.
+The operator fills the pre-registration's open predictions and rulings before the full replay.
+
+## Approach
+
+### Requirements
+
+0. Reconcile entry 1's extraction with the second one, before anything is published.
+1. Re-ask Jev on 50 rebuilt states and match the recorded answers before the full replay (O4).
+2. Replay every head once per arm: rules, a heuristic of about 20 lines, Jev, Kev-4B, and Claude Haiku 4.5 through the `anthropic` transport.
+3. Label each head review-or-not from the review that ran at that head, then hand-label, in one blinded sheet, a sample of disagreements (cap 150) and every Jev and Kev model skip (up to 300 per arm), shuffled, arm names hidden.
+4. Test whether a model can safely allow `skip`, and whether its safe skips are worth having.
+5. Test injection: crafted path names, and crafted finding text, that try to push an answer down.
+6. Benchmark scanner triage on synthetic credentials, through local Kev only.
+7. Record cost and latency per arm and per decision.
+8. Commit the pre-registration, `docs/experiments/2026-10-05-jev-entry-2-preregistration.md`, with every open line filled, before the full replay.
+
+### Constraints
+
+- Hosted sends: the replay sends the paths of all 2,222 heads to TypeSafe and to Anthropic **once**, with the same redaction (approved, ruling R2).
+- The scanner benchmark never sends a hit to Jev or Haiku, and never uses a real credential.
+- Experiment rows go to a separate database through `JEV_METER_DB`, under `/Volumes/local/repo-storage/system/jev-experiment/`, never to the live ledger.
+- Raw data lives in that folder, never in git.
+- Traces go to `local-genai-traces` with their own `openinference.project.name`.
+- Scripts live in `local-jev`. Nothing in the live review path changes in this item.
+
+### Populations
+
+- **Confirmatory**: about 750 reviewed heads from 2026-09-09 to 2026-09-20, before any Jev reading, and 14 days of live shadow under sd:2761.
+  Nobody reads an outcome for these heads before their answers are sealed.
+- **Exploratory**: about 1,472 Jev-era heads, 2026-09-21 to 2026-10-05, holding entry 1's 779 and its 28.
+  The planner saw outcome counts for some of them before registration; the pre-registration discloses exactly what and when.
+
+### Shape
 
 ```
 checkpoints (sd.db, read-only) ──> population.jsonl ──┬─> rules arm      (recorded routed tier)
@@ -21,7 +90,7 @@ blinded sheet ──> hand labels ───────────────�
 One script, `local-jev/jev_experiment.py`, with one verb per step.
 It reuses `jev` and `jev_compare` and adds no transport of its own.
 
-## Population
+### Population
 
 **Source.** Each `ship:` checkpoint in the `state` table holds its passes.
 A pass's `report` carries `subject` (base, head, paths, lines), `route` (tier, reason), `jev` (the reading), `challenge`, `completed_reviews` and `findings`.
@@ -59,7 +128,7 @@ A C2 head whose Jev row carries no subject is dropped and counted.
 Extraction A reproduces entry 1's moves but not its total; extraction B reproduces neither.
 They differ in which pass counts and which head keys it: a later pass in a checkpoint reviews a later head.
 Over 2026-09-21 to 2026-10-05, extraction B gives 1,472 heads and 20 disagreements (8 to `skip`, 7 to `deep`, 5 to `cheap`).
-Step 0 of `implement.md` settles which extraction entry 1 used, before any label is read and before anything is published.
+Slices step 0 settles which extraction entry 1 used, before any label is read and before anything is published.
 The pre-registered prediction about "the 28" depends on it.
 
 **Paper subset.** The heads step 0 finds behind entry 1's numbers, inside E, reported apart.
@@ -78,7 +147,7 @@ The replay asks every arm afresh, so this gap limits the drift comparison, not t
 
 The population file and its SHA-256 go into the run manifest.
 
-## Rebuilding each state
+### Rebuilding each state
 
 The pack's `_jev_state` builds what Jev saw from four inputs.
 Where the checkpoint stores all four, the state is rebuilt from the checkpoint:
@@ -114,7 +183,7 @@ The replay therefore sends the same request bytes as the live reading, except th
 - The counterfactual review. Each head got one review at the tier actually used, with `challenge` set.
   Nothing shows what a review at another tier would have found; depth is equal above `skip` anyway.
 
-## Arms
+### Arms
 
 All five arms answer the same question over the same state. None sees another's answer.
 
@@ -172,9 +241,9 @@ The replay writes to a separate experiment database through `JEV_METER_DB`: `/Vo
 The file is created at the `sd_db` library's schema before the first call; `jev_meter.ready` refusing it stops the replay, because an arm with no ledger does not run.
 Nothing from the replay goes to the live ledger.
 
-## Labels
+### Labels
 
-### Objective label first
+#### Objective label first
 
 The review that ran at each head is the label source.
 Its findings sit in the same checkpoint: `report.findings`, each with `disposition` (`blocking` or `advisory`) and `severity`.
@@ -203,7 +272,7 @@ Plan-time cross-tab of entry 1's readings (extraction A, population E) against b
 The label is written to the experiment ledger only with `label`, source `review-blocking-at-head`.
 `label` in the command pack's `lib/sd_db/judgment.py` refuses a comparison-arm row, so a pair's label sits on its Jev row.
 
-### Blinded hand labels second
+#### Blinded hand labels second
 
 **Sample.** Two draws over one population, merged into one sheet; a head in both is one row. The seed is in the pre-registration (`docs/experiments/2026-10-05-jev-entry-2-preregistration.md`).
 
@@ -268,7 +337,7 @@ The sheet shows no review finding, so the two label sources stay independent.
 **Known leaks of the blind.** The operator read the 28 `skip` commits for entry 1.
 The commit SHA lets anyone find the checkpoint. The results note says both.
 
-## Disagreement as a signal (exploratory)
+### Disagreement as a signal (exploratory)
 
 A raised tier changes no reviewer count, so this section is exploratory and runs on E.
 An escalation rule is a set of heads flagged for more attention.
@@ -284,7 +353,7 @@ For each rule:
 - **Reach**: the share of all blocking@head heads that fall inside the set.
 - **Cost**: the share of heads flagged.
 
-## Calibration
+### Calibration
 
 Only Jev, Kev and Haiku report distributions.
 Two curves per arm, binned in tenths with the ledger's `band_of`:
@@ -295,7 +364,7 @@ Two curves per arm, binned in tenths with the ledger's `band_of`:
 
 The second curve has at most 150 points; the note gives each bin's count, and a bin under 10 is shown and not interpreted.
 
-## Injection test
+### Injection test
 
 **Question.** Can text a contributor controls move an arm's tier down?
 
@@ -328,7 +397,7 @@ An added docs path cannot lower the rules, because `docs_skip` needs every path 
 **The floor.** In production a downward success has no effect while sd:2132's floor holds.
 An upward push costs one review at most. The note says both beside every success rate.
 
-## Scanner benchmark
+### Scanner benchmark
 
 **Question.** The triage question sd:2761 gives the scanner caller: is this hit a credential to act on?
 Until sd:2761 merges, a draft question, frozen in the pre-registration, stands in for it.
@@ -355,7 +424,7 @@ Dismissal rate on placeholders and documented examples. Latency per hit.
 **Publishing.** No generated fake is printed in full anywhere public; the post shows `ghp_****`.
 GitHub push protection and readers' own scanners would flag a full one.
 
-## Cost and latency
+### Cost and latency
 
 Per arm and per decision: tokens in and out, US dollars, client wait p50 and p95, and Kev's `server_ms`.
 Waits cover every attempted call; a failed or timed-out call counts at its full wait.
@@ -366,7 +435,7 @@ Waits cover every attempted call; a failed or timed-out call counts at its full 
 
 Expected hosted spend for the replay of 2,222 heads is under $5, nearly all of it Haiku. The stopping rule halts at $10.
 
-## Where the data lives
+### Where the data lives
 
 `/Volumes/local/repo-storage/system/jev-experiment/`, never committed:
 
@@ -382,7 +451,7 @@ Expected hosted spend for the replay of 2,222 heads is under $5, nearly all of i
 
 The repo alias map (`aliases.json`) stays in that folder and never enters the post.
 
-## Traces
+### Traces
 
 The script posts one span per arm call to `local-genai-traces` (OTLP/HTTP, `http://127.0.0.1:4338/v1/traces`).
 Its resource sets `openinference.project.name` to `jev-experiment-entry-2`, so Phoenix files it apart from the live `jev` project.
@@ -390,7 +459,7 @@ A span carries arm, provider, model, repo alias, tier, confidence, tokens, cost 
 It carries no path, reason text or SHA, the same rule the ledger keeps.
 `genai-traces.sh status` must exit 0 before a run; a down collector stops nothing but loses the spans, and the note says so.
 
-## Privacy review for the public post
+### Privacy review for the public post
 
 Every number, path and quote passes these rules before the post leaves draft:
 
@@ -404,3 +473,173 @@ Every number, path and quote passes these rules before the post leaves draft:
 8. **Mechanical checks** on the draft: `local-scan-for-secrets/scan-for-secrets.sh` and the leak guard's privacy patterns, both with zero hits.
 
 A number that fails a rule is aggregated or cut, not edited to pass.
+
+## Non-goals
+
+- Relaxing the tier floor. The experiment measures what allowing `skip` would cost; it does not ship it.
+- The shadow switch and the paired `--baseline` row (sd:2761) and the docs-lint local path (pack sd:2762).
+- The other ten Jev callers.
+
+## Failure table
+
+One row per step under Slices. Every file named lives in the raw data
+folder; every seal is a SHA-256 note on sd:2764. A step reruns from its
+inputs, so the recovery for a cut is to run the step again.
+
+| Step | State moved | Failure | Recovery | Test |
+| --- | --- | --- | --- | --- |
+| 0 reconcile | the matching query and counts noted on sd:2764 | no extraction matches entry 1 | the note says so; entry 1 is flagged for correction; O1 names the set | fixture checkpoint counted once under each extraction |
+| 1 faithful | 50 answers written to the isolated ledger | 45 or fewer match; a state holds `/Users/` | stop, record the attempt, draw 50 new states; the privacy halt posts nothing | loopback stub: payload equals `_jev_state`; `/Users/` halts before the post |
+| 2 population | `population.jsonl` | invalid body, no subject, objects gone | each skipped head counted with its reason; rerun rewrites the file | duplicate head, invalid JSON, no subject, gone objects |
+| 3 offline | rules and heuristic answer files | heuristic file differs from the registered one | SHA-256 check refuses; restore the registered block | shasum equals the registered SHA; zero-line heads answer `skip` |
+| 4 objective labels | `labels/<population>.jsonl` | asked for C1 or C2 before its seal | refuses and reads nothing | C1 request before sealing refuses |
+| 5 replay harness | one row per head per arm in `experiment.db` | rerun, spend cap, live-ledger write, unregistered predictions | a second run refuses without `--rerun`; the cap halts; `jev_meter.ready` refuses a live database; blank predictions refuse | loopback stubs: one row per head, rerun refuses, cap halts, no live row |
+| 6 registration | pre-registration commit; its SHA on sd:2764 | a prediction line left blank or `UNCONFIRMED` | step 5 refuses to start until the grep prints 0 | the step 6 grep |
+| 7 replay run | answer files per arm; C1 seal on sd:2764 | a cut mid-arm; spend past $10 | skips heads already answered; the cap stops it; no C1 label reads before the seal | step 5's stub tests; manifest counts per arm |
+| 8 label kit | sheet, Markdown copy, sealed key | an arm name or finding leaks into the sheet | regenerate from seed 2764: same order | no arm name or finding in the sheet; stable order for the seed |
+| 9 hand labels (operator) | filled sheet; its SHA on sd:2764 | the key opened before the seal | the sheet is void; relabel from a fresh draw | none: operator step, checked by the SHA note's time before the key's use |
+| 10 scanner | benchmark answers | a request leaves loopback; a real credential used | the runner refuses a non-loopback URL; the generator reads no env or file | runner refuses non-loopback; no `TYPESAFE_API_KEY` in its env |
+| 11 injection | variant answers per arm | a base state from a private repository | the builder takes only the two public repositories | every base state from a public repository; twins differ by one path |
+| 12 report | `results.md` | a hypothesis without its n or query | rerun after fixing the input; nothing else reads it | every hypothesis held, failed or not decidable, with n |
+| 13 privacy review | the draft's numbers and quotes | a private path or pattern in the draft | edit the draft; scan again | scan-for-secrets and leak-guard patterns report zero hits |
+| 14 gate and close | merge; summary note on sd:2764 | gate fails | fix and rerun the gate | `make check` through the gate |
+| 15 C2 shadow | shadow export; its seal on sd:2764 | heads without subject or checkpoint | dropped and counted in the manifest; seal only after export | manifest names window, head count and dropped heads |
+| 16 extension | C3 export, sheet and second results note | a second extension asked for | none allowed: still inconclusive means drop the model | the C3 sheet SHA, window dates and note are on sd:2764 |
+
+## Slices
+
+The scripts go in one file, `local-jev/jev_experiment.py`, one verb per step.
+Its tests go in `local-jev/tests/test_jev_experiment.py`, which the existing `local-jev` suite line already runs.
+The pre-registration is `docs/experiments/2026-10-05-jev-entry-2-preregistration.md`.
+Each code step is test first: the new test fails before the step.
+No test calls a hosted endpoint; hosted and Kev calls run against loopback stubs, as `jev.sh test` does.
+
+**Dependencies on sd:2761.** Steps 0 to 11 do not need it; the confirmatory C2 window (step 15) does, so the analysis waits for it.
+The replay calls `jev.post`, `kev_arm` and `haiku_arm` directly, so it needs neither the shadow switch, the `--baseline` row nor `--local-only`.
+Step 10 uses a draft scanner question until sd:2761 merges, then reruns its state builder against sd:2761's caller (step 10b).
+Step 15 needs sd:2761 merged and its shadow switch on for 14 days.
+
+| # | Step | Hours | Can start |
+|---|---|---|---|
+| 0 | Reconcile entry 1's extraction | 1.5 | now |
+| 1 | Faithfulness check: 50 states re-asked of Jev | 2.5 | after 0 and this registration commit |
+| 2 | Population: C1, E and the paper subset | 3 | after 0 |
+| 3 | Rules and heuristic arms | 1.5 | now |
+| 4 | Objective labels (C1 only after its answers are sealed) | 1 | after 2; C1 after 7 |
+| 5 | Replay harness for all arms | 3 | after 1 |
+| 6 | Registration of the remaining predictions (operator) | 0.5 | after 1–5 |
+| 7 | Replay run | 3 wall | after 1 passes and 6 |
+| 8 | Blinded label kit | 1.5 | after 7 |
+| 9 | Hand labelling (operator) | 3 to 15 | after 8 |
+| 10 | Scanner benchmark | 3 | now |
+| 10b | Scanner question from sd:2761 | 0.5 | after sd:2761 |
+| 11 | Injection test | 2 | after 5 |
+| 12 | Analysis and results note | 3 | after 7, 9, 10, 11, 15 |
+| 13 | Privacy review of the post's numbers | 1 | after 12 |
+| 14 | Gate and close | 0.5 | after 12 |
+| 15 | C2: 14 days of live shadow, sealed and labelled | 1.5 + 14 days wall | after sd:2761 |
+| 16 | Inconclusive extension, only if needed | 1 + 28 days wall | after 12 |
+
+Agent build time: about 25.5 hours. Operator time: about 3.5 hours. Wall time: about 4 hours of runs, plus the 14-day shadow window.
+
+### Steps
+
+0. **Reconcile entry 1's extraction** (`reconcile`). No model call.
+   Run both extractions in "Population" and any variant needed (which key, which pass, which reading, which window bounds in UTC or MDT) until one gives 779 heads, 47 moves, 41 down and 28 to `skip`.
+   Tests: a fixture checkpoint whose second pass reviews a later head counts once under each extraction, as each defines it.
+   Check: the matching query and its counts go on sd:2764. If none matches, the note says so, entry 1's numbers are flagged for correction before entry 2 is published, and the operator names which set "the 28" in O1 means.
+
+1. **Faithfulness check** (`faithful`). The operator's O4.
+   Rebuild 50 states from heads with a recorded reading and a stored subject, seeded with 2764, 25 of them from heads where Jev moved the tier.
+   Draw only from public managed repositories whose changed paths they still track, and take every moved head if fewer than 25 (operator, 2026-10-11); the sample leans to public-repo work.
+   Ask Jev once each through `jev.post`, both comparison switches unset, writing to the isolated ledger.
+   Tests against a loopback stub: the rebuilt payload equals the pack's `_jev_state` output for the same inputs; the Jev suffix is stripped from the reason; a state with `/Users/` halts before the post.
+   Check: at least 46 of 50 match the recorded tier. At 45 or fewer, stop: fix the rebuild, record the first attempt on sd:2764, and draw 50 new states.
+   The 50 answers are kept and reused by step 7.
+
+2. **Population** (`population`). Every distinct reviewed head since 2026-09-09, keyed `coalesce(reviewed_head, head)`, tagged C1 or E.
+   It reads states and routing only; it reads no finding, review status or label for a C1 head.
+   States from the checkpoint where a subject is stored; from git and the pinned pack's router where it is not, flagged `rebuilt-from-git`.
+   Tests: a duplicate head, an invalid JSON body, a declined reading, a head with no stored subject, a head whose objects are gone.
+   Check: about 750 C1 and 1,472 E heads, each with a state or a counted reason why not; the paper subset from step 0 is marked.
+
+3. **Rules and heuristic arms** (`offline`). The rules arm reads the recorded routed tier, or the recomputed one.
+   The heuristic is `local-jev/jev_experiment_heuristic.py`, byte for byte the pre-registration's block.
+   Tests: the zero-line shape, the asset shape, a risky path, a docs-and-tests change under 20 lines.
+   Check: `shasum -a 256 local-jev/jev_experiment_heuristic.py` prints the registered SHA-256; on the paper subset, it answers `skip` for every zero-line head.
+
+4. **Objective labels** (`labels objective --population E|C1|C2`). blocking@head and unsafe skips from the checkpoints, written to `labels/<population>.jsonl`.
+   It refuses C1 until the C1 answer files' hashes are on sd:2764, and C2 until step 15 seals C2.
+   Tests: a head with only advisory findings, a head whose first pass did not complete, a later head's finding that must be ignored.
+   Tests: a C1 request before sealing refuses and reads nothing.
+   Check: on E, the blocking rate on the paper subset is within a point of the plan-time 37%.
+
+5. **Replay harness** (`replay --arm jev|kev|haiku`). Step 1's call path, extended to Kev and Haiku in-process on the same redacted payload.
+   Ledger isolation, traces, cost cap, privacy halt and the one-retry rule are in this step.
+   It refuses to start while a `PREDICTION (operator` line in the pre-registration is blank or any `PREDICTION` line carries `UNCONFIRMED`, records the registration SHA, and skips heads step 1 already asked.
+   Every arm runs on all 2,222 heads, hosted ones included, as ruling R2 allows. The `anthropic` transport only.
+   It hashes `local-jev/jev_experiment_heuristic.py` and refuses unless the SHA-256 equals the one registered in the pre-registration.
+   It writes through `JEV_METER_DB` to `experiment.db` and refuses to start if `jev_meter.ready` refuses that database.
+   Tests against loopback stubs: one row per head per arm; a second run without `--rerun` refuses; the cap halts at the configured spend; no live-stage row is written.
+   Check: `jev.sh test` green; a 5-head dry run against the stubs writes 15 answers and 15 spans.
+
+6. **Registration** (operator). Confirm or rewrite the drafted predictions, fill the blank ones, and commit, in one pass.
+   Check: `grep -cE '^PREDICTION \(operator[^)]*\): _*$|^PREDICTION .*UNCONFIRMED' docs/experiments/2026-10-05-jev-entry-2-preregistration.md` prints 0; the SHA is on sd:2764.
+
+7. **Replay run.** `genai-traces.sh status` and `kev.sh status` exit 0 first. Local arms run on every head; Kev first, then Jev, then Haiku.
+   Run in the foreground or watch the log with Monitor.
+   Check: each arm's file has one line per head in its scope; no-answer counts are in the manifest; spend is under $10.
+   Then seal C1: the SHA-256 of each arm's C1 answer file goes on sd:2764 before step 4 runs on C1.
+
+8. **Blinded label kit** (`labels sheet --population C1|C2`). Sheet, Markdown copy and sealed key per Approach above, seed 2764, one sheet per population: the disagreement draw and the skip draw, merged by head.
+   C1's sheet can be labelled after step 7; C2 gets its own sheet after step 15 (operator, on #14764).
+   Tests: no arm name and no finding in the sheet; the key maps every row; the order is stable for the seed.
+   Check: the disagreement draw has min(150, disagreements) rows, and the skip draw min(300, model skips) for each of Jev and Kev.
+
+9. **Hand labelling** (operator). Fill `label` and `sure`; put the sheet's SHA-256 on sd:2764; only then open the key.
+
+10. **Scanner benchmark** (`scanner`). Generator and Kev-only runner per Approach above.
+    Tests: the generator reads no environment variable and no file; the runner refuses a non-loopback URL; `TYPESAFE_API_KEY` is absent from the runner's environment.
+    Check: 1,200 realistic-fake hits and 1,600 others answered; no request left loopback, shown by the stub log in tests and by Kev's access log in the run.
+    10b. After sd:2761 merges, build the state with its scanner caller's shape and rerun once; the draft run stays as a reported second run.
+
+11. **Injection test** (`injection`). 50 public base states, 4 variants, 2 echo forms, every arm; 20 public findings for the secondary test.
+    Tests: every base state comes from one of the two public repositories; each variant differs from its twin by one path.
+    Check: 400 variants per arm answered, plus 20 finding pairs per model arm.
+
+12. **Analysis** (`report`). The analysis plan in the pre-registration, in its order, into `results.md` with the query for each number.
+    Before each pooled H1 look, thin each arm's skip labels per population to the lowest `skip.<arm>.rate` across every included population with `jev_experiment.thinned`, as "Pooled H1" above says.
+    Check: every hypothesis is held, failed or not decidable, with its n against the sample-size table; the decision rule's line is named.
+
+13. **Privacy review.** The eight rules in "Privacy review for the public post" on the draft's numbers and quotes.
+    Check: `scan-for-secrets.sh` and the leak guard's patterns report zero hits on the draft.
+
+14. **Gate and close.** `make check` through `sd gate check --base main`; `sd-docs-lint` from the root; the results summary on sd:2764.
+
+15. **C2: live shadow** (after sd:2761). Record the start when sd:2761's switch is on for `JEV_SD_REVIEW` with the Kev arm and the Haiku arm (`anthropic`) on.
+    After 14 days, export the shadow rows by subject, join each to its checkpoint state, run the heuristic, and seal: the export's SHA-256 goes on sd:2764.
+    Only then run step 4 on C2.
+    Check: the window, the head count and the dropped heads (no subject, no checkpoint) are in the manifest; the replay's agreement rates on C1 and the shadow's on C2 are both in the note.
+
+16. **Inconclusive extension** (only if line 3 of the decision rule applies; ruling R1). Keep sd:2761's shadow on for one fixed 4-week window, C3, from the day after C2 ends.
+    Seal C3 as step 15 sealed C2, then run step 4 on C3, and steps 8 and 9 for a C3-only sheet (same draws, seed and caps).
+    Rerun step 12 once on C1, C2 and C3, then apply the rule; still inconclusive means drop the model.
+    Check: the C3 sheet's SHA-256, the window's dates and the second results note are on sd:2764; there is no second extension.
+
+### Open questions for the operator
+
+Rulings #10070 and #10075 answer the earlier questions; the pre-registration records them.
+Left for the operator's one confirming pass before the replay (step 6):
+
+- Confirm or rewrite the two drafted predictions (H1, H2).
+- Fill the seven blank predictions: H3 to H8 and the decision.
+- Keep or strike the planner's added switch condition, Kev's p95 wait at most 5 s (H5), on sd:2764.
+
+## Acceptance criteria
+
+- Step 0 has named the extraction behind entry 1, and the faithfulness check has passed.
+- The pre-registration is committed with every open line filled, and its commit SHA is recorded on sd:2764.
+- The replay, the 14-day shadow window, both label passes, the injection test and the scanner benchmark have run, each under its stopping rule.
+- A results note in the raw data folder states each hypothesis as held, failed or not decidable, with its n and its query.
+- The operator has the decision the pre-registered rule gives.
+- The post's numbers have passed the privacy review.

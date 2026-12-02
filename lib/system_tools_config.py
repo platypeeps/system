@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import re
 import socket
+import subprocess
 from pathlib import Path
 
 
@@ -68,7 +69,35 @@ def read_env(tool: str, environ: dict[str, str] | None = None,
     file no shell sources: see `read_env_file`.
     """
     env = os.environ if environ is None else environ
-    return read_env_file(config_dir(tool, environ) / ".env", env, sourced)
+    values = read_env_file(config_dir(tool, environ) / ".env", env, sourced)
+    for key, value in values.items():
+        if not value.startswith(SECRET_REF):
+            continue
+        # An exported value wins, an empty one too, as in st_source_env:
+        # it is returned as it is, and its reference is never read.
+        values[key] = env[key] if key in env else secret(value[len(SECRET_REF):], key, environ)
+    return values
+
+
+SECRET_REF = "@secret:"
+
+
+class SecretError(RuntimeError):
+    """A `@secret:<name>` reference that did not resolve; names no value."""
+
+
+def secret(name: str, var: str = "", environ: dict[str, str] | None = None) -> str:
+    """The secret `name`, read by `st_secret` in lib/config.sh, the one
+    reader (sd:11312). Raises `SecretError` with its message: the variable,
+    the item it looked in and both remedies."""
+    env = dict(os.environ if environ is None else environ)
+    done = subprocess.run(
+        ["/bin/sh", "-c", '. "$1"; st_secret "$2" "$3"', "sh",
+         str(Path(__file__).resolve().parent / "config.sh"), name, var],
+        env=env, capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        raise SecretError(done.stderr.strip())
+    return done.stdout
 
 
 def read_env_file(path: Path, env: dict[str, str], sourced: bool = True) -> dict[str, str]:
