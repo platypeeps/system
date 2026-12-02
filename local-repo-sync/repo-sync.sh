@@ -676,12 +676,14 @@ git_busy() {
 # old or more and git_busy says no git process works in $1 (sd:6480).
 # Runs before each pull, not only after one fails on the lock: a pull with
 # nothing to fetch takes no lock, so it succeeded and a dead git's lock sat
-# for days, failing every hand pull (sd:11719). Returns 1, and touches
-# nothing, when any of that is not so or cannot be read; held_lock then
-# reports the lock as before.
+# for days, failing every hand pull (sd:11719). Only an empty lock goes:
+# one with content may hold an index git wrote but never renamed into
+# place, as index_lock_note keeps on the refresh path. Returns 1, and
+# touches nothing, when any of that is not so or cannot be read; held_lock
+# then reports the lock as before.
 clear_stale_lock() {
   c_lock="$1/.git/index.lock"
-  [ -f "$c_lock" ] || return 1
+  [ -f "$c_lock" ] && [ ! -s "$c_lock" ] || return 1
   c_mtime=$(date -r "$c_lock" +%s 2>/dev/null) || return 1
   c_min=$(( ($(date +%s) - c_mtime) / 60 ))
   [ "$c_min" -ge "$LOCK_CLEAR_MINUTES" ] || return 1

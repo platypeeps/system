@@ -436,6 +436,22 @@ class HeldLockSyncTest(unittest.TestCase):
         self.assertRegex(result.stdout, r"removed stale \S*/\.git/index\.lock, 60 min old")
         self.assertFalse(lock.exists(), "sync kept the stale lock in an up-to-date checkout")
 
+    def test_a_lock_with_content_is_never_removed(self):
+        """NEW. sd:11719 review: a lock with content may hold the only copy
+        of an index git wrote but never renamed into place. Only an empty
+        lock goes, as on the refresh path."""
+        f = self.fixture()
+        repo = f.repo()
+        lock = pathlib.Path(repo) / ".git/index.lock"
+        lock.write_bytes(b"DIRC staged index")
+        then = time.time() - 3600
+        os.utime(lock, (then, then))
+
+        f.run("sync", expect=0)
+
+        self.assertEqual(lock.read_bytes(), b"DIRC staged index",
+                         "sync removed a lock that holds content")
+
     def test_the_pull_leaves_no_detached_maintenance_in_the_checkout(self):
         """NEW. sd:8271: a pull's fetch starts `git maintenance run --auto
         --detach`, a git that works in the checkout until it exits. Under
