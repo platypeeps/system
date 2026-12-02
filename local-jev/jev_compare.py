@@ -521,6 +521,12 @@ def wanted(env, stage) -> bool:
     return stage_listed(env, stage)
 
 
+#: The Kev arm follows no redirect: urllib's default opener keeps the
+#: Authorization header on a 302, which took the service key to whatever
+#: host the reply named. A redirect is a decline, "HTTP 302".
+KEV_OPENER = urllib.request.build_opener(jev._NoRedirect())
+
+
 def kev_arm(job: dict, env, opener=None) -> dict:
     event = {"provider": jev.BASELINE_PROVIDER,
              "model": (env.get("JEV_COMPARE_KEV_MODEL") or env.get("KEV_MODEL") or
@@ -536,7 +542,7 @@ def kev_arm(job: dict, env, opener=None) -> dict:
     try:
         try:
             response = http_json((env.get("JEV_COMPARE_KEV_URL") or DEFAULT_KEV_URL).strip(),
-                                 payload, headers, timeout_of(env), opener)
+                                 payload, headers, timeout_of(env), opener or KEV_OPENER)
         finally:
             event["duration_ms"] = int(round((time.monotonic() - started) * 1000))
         event["_response"] = response

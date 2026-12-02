@@ -73,14 +73,31 @@ class Arm(BaseHTTPRequestHandler):
     # A chat completion with usage but no message, when set.
     no_message = False
 
+    # A Location every POST is redirected to with a 302, when set.
+    redirect = None
+
     def log_message(self, *args):
         pass
+
+    def do_GET(self):
+        # Only a followed redirect gets here: every arm request is a POST.
+        Arm.seen.append({"path": self.path, "body": None,
+                         "headers": {k.lower(): v for k, v in self.headers.items()}})
+        self.send_response(404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length", 0))
         body = json.loads(self.rfile.read(length).decode("utf-8"))
         Arm.seen.append({"path": self.path, "body": body,
                          "headers": {k.lower(): v for k, v in self.headers.items()}})
+        if Arm.redirect is not None:
+            self.send_response(302)
+            self.send_header("Location", Arm.redirect)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if Arm.hold is not None:
             Arm.hold.wait(CHILD_CEILING)
         if Arm.status != 200:
@@ -736,8 +753,9 @@ class TheConfigFile(CompareCase):
     def via_entrypoint(self, drop=(), **extra):
         env = dict(os.environ)
         env.update(self.env(PYTHON=sys.executable, **extra))
+        # JEV_STAGE too: an exported stage outside the case's list runs no arm.
         for name in ("JEV_COMPARE_KEV_URL", "JEV_COMPARE_KEV_MODEL", "KEV_MODEL",
-                     "KEV_PORT", "KEV_API_KEY", *drop):
+                     "KEV_PORT", "KEV_API_KEY", "JEV_STAGE", *drop):
             if name not in extra:
                 env.pop(name, None)
         return subprocess.run(["sh", str(ENTRYPOINT), "noul", "is it?"],
@@ -816,7 +834,7 @@ class TheConfigFile(CompareCase):
                 self.kev_config(f'KEV_PORT="{port}"\n{line}\n')
                 env = dict(os.environ)
                 env.update(self.env(PYTHON=sys.executable))
-                for name in ("JEV_COMPARE_KEV_URL", "KEV_PORT", "KEV_API_KEY"):
+                for name in ("JEV_COMPARE_KEV_URL", "KEV_PORT", "KEV_API_KEY", "JEV_STAGE"):
                     env.pop(name, None)
                 result = subprocess.run(["sh", "-x", str(ENTRYPOINT), "noul", "is it?"],
                                         input="a sentence", capture_output=True, text=True,
@@ -868,6 +886,18 @@ class TheConfigFile(CompareCase):
         for kev_port in (port[:-1], "*", port + "/v1/systemone#", ""):
             with self.subTest(kev_port=kev_port):
                 self.assertIsNone(self.key_sent(kev_port, url))
+
+    def test_the_kev_arm_follows_no_redirect_with_its_key(self):
+        # urllib's default opener follows a 302 and keeps Authorization, so
+        # a redirecting endpoint took the service key elsewhere (review 4).
+        port = self.base.rsplit(":", 1)[1]
+        Arm.redirect = self.base + "/elsewhere"
+        self.addCleanup(setattr, Arm, "redirect", None)
+        self.kev_config(f'KEV_PORT="{port}"\nKEV_API_KEY="kev-plain-test-key"\n')
+        result = self.via_entrypoint()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.by_arm(self.wait_rows(2))["kev"]["outcome"], "unavailable")
+        self.assertEqual([s["path"] for s in Arm.seen if s["path"] == "/elsewhere"], [])
 
     def test_a_jev_compare_setting_beats_the_kev_service_config(self):
         self.kev_config('KEV_PORT="9"\nKEV_MODEL="example/kev-other"\n')
