@@ -72,7 +72,7 @@ registry does not name, so a name such as `claude#1` needs a pack change first.
 
     ./agent-meter.py                       # append one reading, write the rows
     ./agent-meter.py --out /tmp/probe.jsonl --no-db              # the JSONL line only
-    PYTHONPATH=$SD_PACK_ROOT/lib python3 -m unittest discover -s tests -t .   # the tests
+    make -C .. test SUITE=agent-meter      # the tests, against the pinned pack
 
 A probe store somewhere harmless: `--db` opens an existing database and never
 creates one, and the sample reads `providers.yaml` beside it for each provider's
