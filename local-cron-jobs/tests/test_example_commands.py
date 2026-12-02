@@ -181,8 +181,8 @@ class PackFullNightlyJobTest(unittest.TestCase):
 
 
 #: The pack the gate pins (`.sd-pack-rev`), which the hub runs once the pin lands.
-PINNED_PACK = pathlib.Path(os.environ.get("SD_ACCEPTANCE_PACK") or os.environ.get("SD_PACK_ROOT")
-                           or pathlib.Path.home() / "repos/platypeeps/sd-workflow")
+PINNED_PACK = pathlib.Path(os.environ.get("SD_ACCEPTANCE_PACK")
+                           or pathlib.Path(__file__).resolve().parents[2] / ".ci/pack")
 
 # A pack `sd` that records its words; with SPAWN_PID set, it starts a sleeper
 # through the pinned pack's own `build_run.spawn`, the call the tick makes for
@@ -580,7 +580,7 @@ class HourlyBackupJobTest(unittest.TestCase):
 
     def test_the_job_names_the_default_root_and_nas_placeholder(self):
         text = self.JOB.read_text()
-        self.assertIn('${SD_DB_BACKUP_HOURLY_DESTINATION:-/Volumes/local/Backup Local/sd-backups}', text)
+        self.assertIn('${SD_DB_BACKUP_HOURLY_DESTINATION:-/Volumes/change-me-backup-disk/Backup Local/sd-backups}', text)
         self.assertIn(f'SD_DB_BACKUP_HOURLY_NAS_FOLDER-{self.NAS}}}', text)
 
     def test_a_failed_copy_prunes_nothing(self):
@@ -618,8 +618,8 @@ class HourlyBackupJobTest(unittest.TestCase):
         # With no destination named, the default root and its mount check.
         result, calls = self.run_job(SD_DB_BACKUP_HOURLY_NAS_FOLDER="", SD_DB_BACKUP_HOURLY_DESTINATION="")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(calls, ["sd-db backup --destination /Volumes/local/Backup Local/sd-backups"
-                                 " --require-mount /Volumes/local --keep 24 --no-row-prune"])
+        self.assertEqual(calls, ["sd-db backup --destination /Volumes/change-me-backup-disk/Backup Local/sd-backups"
+                                 " --require-mount /Volumes/change-me-backup-disk --keep 24 --no-row-prune"])
 
 
 class NightlyReviewJobTest(unittest.TestCase):
@@ -656,21 +656,165 @@ class NightlyReviewJobTest(unittest.TestCase):
                 self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
 
 
-class KoiWaterDailyTest(unittest.TestCase):
-    """The daily Koi sync (sd:8080) runs the pack's `dashboard.sh koi-sync`.
+class BackupDestinationTest(unittest.TestCase):
+    """Backup jobs name no operator disk (sd:11268).
 
-    It keeps Home Assistant's water changes past the recorder's retention
-    even on a day nobody opens the Koi view (pack sd:8077).
+    Each destination is a setting with a change-me placeholder: unset, the
+    job refuses; named, it writes there.
     """
 
-    JOB = EXAMPLES / "koi-water-daily.job"
+    def run_job(self, name, prefix="", **env):
+        fx = Fixture()
+        self.addCleanup(fx.destroy)
+        (fx.home / ".config" / "system").mkdir(parents=True)
+        (fx.home / ".config" / "system" / "marker").write_text("x")
+        fx.write_job(name, prefix + (EXAMPLES / f"{name}.job").read_text())
+        return fx, fx.exec_job(name, extra_env=env)
 
-    def test_the_job_runs_koi_sync_once_a_day_from_the_pack(self):
-        text = self.JOB.read_text()
-        self.assertRegex(text, r'(?m)^JOB_SCHEDULE="\d+ \d+ \* \* \*"$')
-        command = text.split("JOB_COMMAND=", 1)[1].strip()
-        self.assertTrue(command.endswith('/dashboard/dashboard.sh\\" koi-sync"'), command)
-        self.assertIn("\\${SD_PACK_ROOT", command)
+    def test_system_config_backup_refuses_without_a_destination(self):
+        fx, result = self.run_job("system-config-backup")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        log = result.stdout + result.stderr + "".join(p.read_text() for p in (fx.folder / "logs").glob("*.log"))
+        self.assertIn("SYSTEM_CONFIG_BACKUP_DESTINATION", log)
+
+    def test_system_config_backup_writes_to_the_named_destination(self):
+        dest = pathlib.Path(tempfile.mkdtemp(prefix="example-backup."))
+        self.addCleanup(shutil.rmtree, dest, True)
+        fx, result = self.run_job("system-config-backup", SYSTEM_CONFIG_BACKUP_DESTINATION=str(dest / "system-config"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(1, len(list((dest / "system-config").glob("system-config-*.tar.gz"))))
+
+    def test_system_config_backup_reads_a_destination_set_in_the_job_file(self):
+        """REGRESSION (sd:11267 lead review): the header says to set the
+        destination in the job file, but JOB_COMMAND runs in a child
+        `bash -c` that saw no unexported assignment and refused."""
+        dest = pathlib.Path(tempfile.mkdtemp(prefix="example-backup."))
+        self.addCleanup(shutil.rmtree, dest, True)
+        fx, result = self.run_job("system-config-backup", prefix=f"SYSTEM_CONFIG_BACKUP_DESTINATION='{dest}'\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(1, len(list(dest.glob("system-config-*.tar.gz"))))
+
+    def test_every_destination_a_job_reads_is_exported(self):
+        """REGRESSION (sd:11267 lead review): a `*_DESTINATION` the command
+        reads must reach its child shell when set in the job file."""
+        for job in sorted(EXAMPLES.glob("*.job")):
+            text = job.read_text()
+            command = "".join(re.findall(r"(?m)^JOB_COMMAND=.*$", text))
+            for name in sorted(set(re.findall(r"\$\{(\w+_DESTINATION):-", command))):
+                self.assertRegex(text, rf"(?m)^export {name}$", f"{job.name} does not export {name}")
+
+    def test_system_config_backup_prunes_only_its_own_folder(self):
+        """REGRESSION (sd:11267 lead review): the destination is a setting
+        now, so it can be a shared Backup folder; a recursive prune deleted
+        another machine's old tarballs in a subfolder."""
+        dest = pathlib.Path(tempfile.mkdtemp(prefix="example-backup."))
+        self.addCleanup(shutil.rmtree, dest, True)
+        other = dest / "retired-mac" / "system-config-2020-01-01.tar.gz"
+        other.parent.mkdir()
+        other.write_text("x")
+        os.utime(other, (0, 0))
+        fx, result = self.run_job("system-config-backup", SYSTEM_CONFIG_BACKUP_DESTINATION=str(dest))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(other.exists(), "the prune reached a subfolder")
+
+    def test_system_config_backup_keeps_another_hosts_tarball_in_a_shared_folder(self):
+        """REGRESSION (sd:11267 lead review): two machines naming one
+        destination wrote the same dated name, so the second replaced the
+        first; each tarball now names its host, and the prune takes only
+        this host's."""
+        dest = pathlib.Path(tempfile.mkdtemp(prefix="example-backup."))
+        self.addCleanup(shutil.rmtree, dest, True)
+        today = subprocess.run(["date", "+%Y-%m-%d"], capture_output=True, text=True).stdout.strip()
+        other = dest / f"system-config-otherhost-{today}.tar.gz"
+        old_other = dest / "system-config-otherhost-2020-01-01.tar.gz"
+        for path in (other, old_other):
+            path.write_text("other")
+        os.utime(old_other, (0, 0))
+        fx, result = self.run_job("system-config-backup", SYSTEM_CONFIG_BACKUP_DESTINATION=str(dest))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual("other", other.read_text())
+        self.assertTrue(old_other.exists(), "the prune took another host's tarball")
+        self.assertEqual(3, len(list(dest.glob("system-config-*.tar.gz"))))
+
+    def test_system_config_backup_keeps_an_old_date_only_tarball(self):
+        """REGRESSION (sd:11267 lane review): a date-only name from before
+        tarballs named their host may be a retired machine's last backup in
+        a shared destination; the prune keeps it."""
+        dest = pathlib.Path(tempfile.mkdtemp(prefix="example-backup."))
+        self.addCleanup(shutil.rmtree, dest, True)
+        legacy = dest / "system-config-2025-01-01.tar.gz"
+        legacy.write_text("retired")
+        os.utime(legacy, (0, 0))
+        fx, result = self.run_job("system-config-backup", SYSTEM_CONFIG_BACKUP_DESTINATION=str(dest))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(legacy.exists(), "the prune took a date-only tarball")
+
+    def test_system_config_backup_keeps_a_host_whose_name_extends_this_one(self):
+        """REGRESSION (sd:11267 lead review, round 4): `system-config-$H-*`
+        on host `mac` also matched `mac-mini`'s old tarballs; the prune
+        now names the date shape exactly."""
+        dest = pathlib.Path(tempfile.mkdtemp(prefix="example-backup."))
+        self.addCleanup(shutil.rmtree, dest, True)
+        # The job runs under the fixture's `hostname`, never the real one.
+        host = "fixture-host"
+        longer = dest / f"system-config-{host}-mini-2020-01-01.tar.gz"
+        mine = dest / f"system-config-{host}-2020-01-01.tar.gz"
+        for path in (longer, mine):
+            path.write_text("old")
+            os.utime(path, (0, 0))
+        fx, result = self.run_job("system-config-backup", SYSTEM_CONFIG_BACKUP_DESTINATION=str(dest))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(longer.exists(), "the prune took a longer host name's tarball")
+        self.assertFalse(mine.exists(), "the prune kept this host's old tarball")
+
+    def job_command(self, name, **env):
+        clean = {k: v for k, v in os.environ.items() if not k.endswith("_DESTINATION")}
+        result = subprocess.run(
+            ["/bin/bash", "-c", '. "$1"; printf "%s" "$JOB_COMMAND"', "job", str(EXAMPLES / f"{name}.job")],
+            env=dict(clean, ROOT=str(EXAMPLES.parent), **env), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    SD_DB_JOBS = (("sd-db-backup", "SD_DB_BACKUP_DESTINATION"),
+                  ("sd-db-backup-hourly", "SD_DB_BACKUP_HOURLY_DESTINATION"))
+
+    def test_a_named_disk_destination_keeps_its_mount_check(self):
+        """REGRESSION (sd:11268 review): the jobs say to set the destination
+        to a disk; naming it dropped --require-mount, so a detached disk
+        sent the snapshot to the boot disk's /Volumes folder."""
+        for name, var in self.SD_DB_JOBS:
+            with self.subTest(job=name):
+                command = self.job_command(name, **{var: "/Volumes/Example Disk/Backup/sd-backups"})
+                self.assertIn('--destination "/Volumes/Example Disk/Backup/sd-backups"'
+                              ' --require-mount "/Volumes/Example Disk"', command)
+                # A path off /Volumes is a local root (a promoted satellite).
+                self.assertNotIn("--require-mount", self.job_command(name, **{var: "/tmp/somewhere"}))
+
+    def test_a_destination_naming_no_disk_refuses(self):
+        """PIN: /Volumes itself, or a dot name, is no disk to check."""
+        for name, var in self.SD_DB_JOBS:
+            for dest in ("/Volumes", "/Volumes/", "/Volumes/../Users/operator", "/Volumes/./x"):
+                with self.subTest(job=name, dest=dest):
+                    command = self.job_command(name, **{var: dest})
+                    self.assertNotIn("sd-db", command)
+                    self.assertIn("exit 1", command)
+
+    def test_system_config_backup_refuses_a_volume_path_on_the_boot_disk(self):
+        """REGRESSION (sd:11268 review): the check matched /Volumes/*/*
+        only and judged the disk folder alone; a disk root, or a path
+        that leaves the disk by '..', wrote to the boot disk."""
+        for dest in ("/Volumes/example-detached-disk", "/Volumes", "/Volumes/../tmp/example-config"):
+            with self.subTest(dest=dest):
+                fx, result = self.run_job("system-config-backup", SYSTEM_CONFIG_BACKUP_DESTINATION=dest)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                log = result.stdout + result.stderr + "".join(
+                    p.read_text() for p in (fx.folder / "logs").glob("*.log"))
+                self.assertIn("refusing to write a backup to the boot disk", log)
+        self.assertFalse(pathlib.Path("/tmp/example-config").exists())
+
+    def test_repos_mirror_reads_its_destination(self):
+        text = (EXAMPLES / "repos-mirror.job").read_text()
+        self.assertIn('${REPOS_MIRROR_DESTINATION:-/Volumes/change-me-backup-disk/Backup Local}', text)
 
 
 class NeedsSweepNightlyTest(unittest.TestCase):
@@ -1024,6 +1168,34 @@ class NightlyBackupGradeTest(unittest.TestCase):
         self.assertTrue(self.steps.is_file(), log)
         bound = int(self.steps.read_text().split()[0])
         self.assertLess(bound, 2 * 3600 - 15 * 60, "leave the snapshot its time")
+
+    def test_the_run_and_its_copy_bound_stay_out_of_the_bulk_window(self):
+        """REGRESSION (sd:11551): at 02:10 the copy shared the share with
+        nas-full-copy (23:00 to 05:00); it took 75 min on 11-28 and 11-29
+        and moved no data for 1800 s on 11-30 and 12-01, so offsite-verify
+        found the newest NAS snapshot 51.8 h old. The window and the times
+        are read from the files, not pinned here."""
+        script = (FOLDER.parent / "local-mirror-sync/nas-full-copy.sh").read_text()
+        start = int(re.search(r"^START_HOUR=(\d+)$", script, re.M).group(1)) * 60
+        # The script stops rsync at END_HOUR, then grants 2 min of kill grace.
+        end = int(re.search(r"^END_HOUR=(\d+)$", script, re.M).group(1)) * 60 + 2
+
+        def at(job):
+            minute, hour = re.search(r'^JOB_SCHEDULE="(\d+) (\d+) \* \* \*"$',
+                                     (EXAMPLES / job).read_text(), re.M).groups()
+            return int(hour) * 60 + int(minute)
+
+        def busy(minute):
+            minute %= 24 * 60
+            return minute >= start or minute < end if start > end else start <= minute < end
+
+        bound = int(re.search(r"st_step (\d+) sh -c '\$SD_DB_BACKUP_PUBLISH'",
+                              self.JOB.read_text()).group(1))
+        run = at(self.JOB.name)
+        self.assertFalse(busy(run), f"sd-db-backup starts at minute {run}, inside "
+                         f"nas-full-copy's window {start}..{end}")
+        self.assertFalse(busy(run + bound // 60), "the copy's bound reaches the window")
+        self.assertLess(run, at("offsite-verify.job"), "verify reads tonight's copy")
 
     def test_a_copy_stopped_at_its_bound_warns_and_passes(self):
         """sd:11057: the snapshot is verified and local; the next night's

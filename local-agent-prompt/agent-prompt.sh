@@ -18,6 +18,10 @@ while [ -L "$SELF" ]; do
 done
 DIR="$(cd "$(dirname "$SELF")" && pwd)"
 SRC="$DIR/prompt/shared.md"
+. "$DIR/../lib/config.sh"
+# The operator's own rules (sd:11267): shared.md stays neutral, and this
+# file, when present, follows it inside the block.
+OVERLAY="$(st_config_dir agent-prompt)/local.md"
 
 if [ "${1:-}" = test ]; then
   shift
@@ -68,7 +72,7 @@ block() {
 #     `gemini` being absent from PATH does not make ~/.gemini/GEMINI.md moot;
 #   - the config directory already exists, which covers a tool installed
 #     outside PATH.
-# Without this a terra machine gets config directories created for tools it
+# Without this a machine gets config directories created for tools it
 # does not have.
 installed() {
   case "$1" in
@@ -106,19 +110,140 @@ state() { # label, path
 # One byte parser serves comparison, extraction, and hashing. Unmanaged bytes
 # need no text encoding. Read or marker failures must not become empty hashes.
 managed() { # operation, path, optional label
-  python3 - "$1" "$2" "$BEGIN" "$END" "$SRC" "$GENERATED" "$STATE_DIR" "${3:-}" <<'PYEOF'
+  python3 - "$1" "$2" "$BEGIN" "$END" "$SRC" "$GENERATED" "$STATE_DIR" "${3:-}" "$OVERLAY" <<'PYEOF'
 import hashlib, pathlib, sys
 
-operation, filename, begin, end, source, notice, state_dir, label = sys.argv[1:]
+operation, filename, begin, end, source, notice, state_dir, label, overlay = sys.argv[1:]
 begin, end = begin.encode(), end.encode()
 target = pathlib.Path(filename)
 
+# The overlay sits below one marker line, so the installed block records
+# where the private part starts: capture strips it by the marker, not by the
+# current local.md, which may be gone or changed since the last refresh.
+MARK = b"<!-- local overlay: edit agent-prompt/local.md in the config folder -->"
+
+def overlay_text():
+    path = pathlib.Path(overlay)
+    if not path.is_file():
+        return b""
+    text = path.read_bytes()
+    if not text.strip():
+        return b""
+    return text + (b"" if text.endswith(b"\n") else b"\n")
+
+def tail():
+    # One blank line after shared.md, the marker, then the overlay, which
+    # ends in a newline so the end marker keeps its own line.
+    text = overlay_text()
+    return b"\n" + MARK + b"\n" + text if text else b""
+
+def digest(line):
+    return hashlib.sha256(line.strip()).hexdigest()
+
+def overlay_digest(part):
+    return hashlib.sha256(part.replace(b"\r\n", b"\n").strip(b"\n")).hexdigest()
+
+def public(captured):
+    # capture adds no line local.md holds: a block from before a line moved
+    # there still carries it. The line itself is never printed.
+    # local.md may be gone since the refresh: the record keeps a hash of
+    # each overlay line it installed (record_hash), never the line.
+    mine = {digest(line) for line in overlay_text().splitlines()}
+    record = pathlib.Path(state_dir) / (label + ".overlay")
+    if record.is_file():
+        mine |= set(record.read_text(encoding="ascii").split())
+    mine.discard(digest(b""))
+    have = {line.strip() for line in pathlib.Path(source).read_bytes().splitlines()}
+    for line in captured.replace(b"\r\n", b"\n").splitlines():
+        if digest(line) in mine and line.strip() not in have:
+            raise ValueError(f"the block holds a line of {overlay} outside the overlay part;"
+                             " nothing captured: run refresh --apply --force (it saves the edited block in the state folder), then edit again")
+    return captured
+
+def based(captured):
+    # capture takes a block only while shared.md is the file it was written
+    # from: an older block still holds lines since moved out of shared.md,
+    # and nothing else names them (record_hash writes the record).
+    captured = public(captured)
+    record = pathlib.Path(state_dir) / (label + ".src")
+    if not record.is_file():
+        raise ValueError("no record of the shared.md this block was written from;"
+                         " nothing captured: run refresh --apply --force (it saves the edited block in the state folder), then edit again")
+    if record.read_text(encoding="ascii").strip() != hashlib.sha256(pathlib.Path(source).read_bytes()).hexdigest():
+        raise ValueError("shared.md moved since this block was written;"
+                         " nothing captured: run refresh --apply --force (it saves the edited block in the state folder), then edit again")
+    return captured
+
 def desired():
-    return begin + b"\n" + notice.encode() + b"\n" + pathlib.Path(source).read_bytes() + end
+    return begin + b"\n" + notice.encode() + b"\n" + pathlib.Path(source).read_bytes() + tail() + end
 
 def run():
     if operation == "block":
         sys.stdout.buffer.write(desired() + b"\n")
+        return
+    if operation == "strip":
+        # A captured body without the overlay. The target is editable, so
+        # the marker alone is not trusted: the state folder records that
+        # the block carried an overlay (record_hash), and a body whose
+        # boundary cannot be found is refused, never captured whole.
+        body = target.read_bytes()
+        text = overlay_text()
+        at = body.find(MARK)
+        if at < 0:
+            if (pathlib.Path(state_dir) / (label + ".overlay")).exists():
+                raise ValueError("the block was installed with a local overlay and its marker line is gone;"
+                                 " nothing captured: run refresh --apply --force (it saves the edited block in the state folder), then edit again")
+            sys.stdout.buffer.write(based(body))
+            return
+        start = body.rfind(b"\n", 0, at) + 1
+        if start != at:
+            raise ValueError("the overlay marker line was edited; nothing captured:"
+                             " run refresh --apply --force (it saves the edited block in the state folder), then edit again")
+        rest = body[at + len(MARK):].replace(b"\r\n", b"\n")
+        if text and rest != b"\n" + text:
+            raise ValueError(f"the block's overlay part differs from {overlay}; edit it there, then refresh")
+        if not text:
+            # local.md is gone: judge the overlay part against the line
+            # hashes refresh recorded, so an edit below the marker is
+            # refused, not dropped from the capture.
+            record = pathlib.Path(state_dir) / (label + ".overlay")
+            kept = record.read_text(encoding="ascii").split() if record.is_file() else []
+            if "body:" + overlay_digest(rest) not in kept:
+                raise ValueError("the block's overlay part was edited and local.md is gone; nothing captured:"
+                                 " run refresh --apply --force (it saves the edited block in the state folder), then edit again")
+        shared = body[:start]
+        # Drop the one blank line refresh put before the marker.
+        for blank in (b"\r\n", b"\n"):
+            if shared.endswith(blank + blank):
+                shared = shared[:-len(blank)]
+                break
+        sys.stdout.buffer.write(based(shared))
+        return
+    if operation == "base":
+        # The hash of the shared.md bytes the installed block was written
+        # from; exit 3 when the block is not one refresh wrote.
+        content = target.read_bytes()
+        first, last = content.find(begin), content.find(end)
+        head = begin + b"\n" + notice.encode() + b"\n"
+        if first < 0 or last < first or not content.startswith(head, first):
+            sys.exit(3)
+        body = content[first + len(head):last]
+        at = body.find(b"\n" + MARK + b"\n")
+        print(hashlib.sha256(body if at < 0 else body[:at]).hexdigest())
+        return
+    if operation == "overlaid":
+        # Does the installed block carry the marker? If so, print a hash
+        # of each overlay line, for capture once local.md is gone.
+        content = target.read_bytes()
+        first, last = content.find(begin), content.find(end)
+        if not (0 <= first < last and MARK in content[first:last]):
+            sys.exit(3)
+        body = content[content.find(MARK, first) + len(MARK):last]
+        for line in sorted({digest(line) for line in body.splitlines()} - {digest(b"")}):
+            print(line)
+        # The whole overlay part, exact: capture with local.md gone
+        # refuses any edit to it, order and indentation included.
+        print("body:" + overlay_digest(body))
         return
     if operation == "state" and not target.exists():
         print("missing")
@@ -170,7 +295,23 @@ installed_hash() { managed hash "$1"; }
 record_hash() { # label, path
   fingerprint=$(installed_hash "$2") || return 1
   mkdir -p "$STATE_DIR" || return 1
-  printf '%s\n' "$fingerprint" > "$(hash_file "$1")"
+  printf '%s\n' "$fingerprint" > "$(hash_file "$1")" || return 1
+  # Beside the hash: whether this block carries the local overlay. capture
+  # reads it, since the marker line in the target can be edited away.
+  src_rc=0
+  managed base "$2" > "$STATE_DIR/$1.src.tmp" || src_rc=$?
+  case $src_rc in
+    0) mv "$STATE_DIR/$1.src.tmp" "$STATE_DIR/$1.src" || return 1 ;;
+    3) rm -f "$STATE_DIR/$1.src.tmp" "$STATE_DIR/$1.src" ;;
+    *) rm -f "$STATE_DIR/$1.src.tmp"; return 1 ;;
+  esac
+  ov_rc=0
+  managed overlaid "$2" > "$STATE_DIR/$1.overlay.tmp" || ov_rc=$?
+  case $ov_rc in
+    0) mv "$STATE_DIR/$1.overlay.tmp" "$STATE_DIR/$1.overlay" || return 1 ;;
+    3) rm -f "$STATE_DIR/$1.overlay.tmp" "$STATE_DIR/$1.overlay" ;;
+    *) rm -f "$STATE_DIR/$1.overlay.tmp"; return 1 ;;
+  esac
 }
 
 # Replaces the block in place, or appends it when the file has no markers.
@@ -373,6 +514,16 @@ cmd_refresh() {
         continue
       fi
       if [ "$APPLY" -eq 1 ]; then
+        # --force replaces an edit capture may refuse (a block from before
+        # the .src record): keep it in the state folder, never lose it.
+        if [ "$st" = edited ] || [ "$st" = unknown ]; then
+          saved="$STATE_DIR/$label.replaced-$(date +%Y%m%d%H%M%S).md"
+          if ! { mkdir -p "$STATE_DIR" && extract "$path" > "$saved.tmp" && mv "$saved.tmp" "$saved"; }; then
+            rm -f "$saved.tmp"
+            exit 1
+          fi
+          echo "  saved   $label's replaced block in $saved"
+        fi
         write_block "$path" || exit 1
         record_hash "$label" "$path" || exit 1
         echo "  wrote   $label $path ($st)"
@@ -417,6 +568,10 @@ cmd_capture() {
   [ -n "$path" ] || die "unknown target '$label' (see: agent-prompt.sh targets)"
   [ -f "$path" ] || die "$path does not exist"
   grep -qF "$BEGIN" "$path" || die "$path has no managed block — nothing to capture"
+  # A block refresh wrote and nobody edited holds nothing new, only an
+  # older shared.md, with whatever has since moved out of it.
+  cap_state=$(state "$label" "$path") || return 1
+  [ "$cap_state" != stale ] || die "$path holds the block refresh wrote; shared.md or local.md moved since. Nothing to capture: run refresh --apply"
   cap=$(mktemp)
   have=$(mktemp)
   if ! extract "$path" > "$have"; then
@@ -424,7 +579,11 @@ cmd_capture() {
     return 1
   fi
   sed -e "1d" -e "\$d" "$have" | sed '1{/^<!-- Generated by/d;}' > "$cap"
-  rm -f "$have"
+  if ! managed strip "$cap" "$label" > "$have"; then
+    rm -f "$cap" "$have"
+    return 1
+  fi
+  mv "$have" "$cap"
   if cmp -s "$cap" "$SRC"; then
     echo "  ok      shared.md already matches $label"
     rm -f "$cap"
@@ -456,7 +615,9 @@ for a in "$@"; do
 usage: agent-prompt.sh status|refresh [--apply] [--force]|diff|capture [target] [--apply]|targets|test [-v]
 
 One shared system prompt, distributed into every coding agent's global
-instructions file. The source of truth is prompt/shared.md in this folder.
+instructions file. The source of truth is prompt/shared.md in this folder,
+followed by <config>/agent-prompt/local.md when that file exists: the
+operator's own rules, kept out of this public repository.
 
   status     per-target report: is the managed block present and current
   refresh    write the block into every target (dry run without --apply)

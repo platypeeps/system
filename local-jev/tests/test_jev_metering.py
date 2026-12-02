@@ -1243,8 +1243,8 @@ class TheCallContext(MeteringCase):
 
 #: The command pack checkout whose lib/ holds the sd_db the meter imports
 #: (sd:3279), as `jev_meter.use_pack_library` names it.
-PACK = Path(os.environ.get("SD_PACK_ROOT")
-            or Path.home() / "repos/platypeeps/sd-workflow")
+PACK = Path(os.environ.get("SD_ACCEPTANCE_PACK")
+            or Path(__file__).resolve().parents[2] / ".ci/pack")
 
 
 class TheMeterImportsThePacksLib(unittest.TestCase):

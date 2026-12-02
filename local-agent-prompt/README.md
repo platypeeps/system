@@ -25,6 +25,18 @@ Archify remains optional when unavailable, and simple relationships need no diag
 The GitHub rule prefers MCP for public and private repositories.
 Use `gh` for missing equivalents or an unavailable MCP connection.
 
+## Local overlay
+
+`shared.md` holds rules any operator can use; it names no person, account or machine.
+Put your own rules in `<config>/agent-prompt/local.md` (`<config>` is `SYSTEM_TOOLS_CONFIG`).
+When that file exists, the block holds `shared.md`, one blank line, a marker line, then `local.md`.
+Edit the overlay there, not in a target: `capture` refuses a block whose overlay part changed.
+`capture` cuts the block at the marker, so text from a removed or emptied `local.md` never reaches `shared.md`.
+The state folder records that a block carries an overlay: `capture` refuses a block whose marker line is gone or edited, and one that holds `local.md`'s text with no marker.
+`refresh --apply --force` rewrites such a block and saves the one it replaced as `<label>.replaced-<time>.md` in the state folder; then edit again.
+`capture` also refuses a block nobody edited since `refresh` wrote it (it holds only an older `shared.md`), and any added line that `local.md` holds.
+It takes a block only while `shared.md` is the file `refresh` wrote it from, and refuses any line the overlay held, by a hash the state folder keeps: so a block from before an upgrade, or from a `local.md` since removed, puts no old line back.
+
 ## Verification
 
 Run these checks from the repository root:
@@ -67,7 +79,7 @@ honors it.
 ## Tools that are not installed
 
 A target whose tool is absent is reported `SKIP` and never written — otherwise
-a terra machine ends up with config directories for tools it does not have.
+a machine ends up with config directories for tools it does not have.
 
 Presence is decided three ways, because no single one is enough:
 

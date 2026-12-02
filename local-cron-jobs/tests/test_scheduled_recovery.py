@@ -17,7 +17,7 @@ from sd_db.shadow_sync import TRACKER, read_watermark, write_watermark
 from sd_db.testing.home import FixtureHome
 
 SYSTEM = Path(__file__).resolve().parents[2]
-PACK = Path(os.environ.get("SD_ACCEPTANCE_PACK", SYSTEM.parent / "pack"))
+PACK = Path(os.environ.get("SD_ACCEPTANCE_PACK") or SYSTEM / ".ci/pack")
 
 
 class ScheduledRecovery(unittest.TestCase):
@@ -67,7 +67,8 @@ class ScheduledRecovery(unittest.TestCase):
     def test_both_profile_jobs_install_with_their_real_calendar_and_verify(self):
         # The machine profile that lists these jobs is private configuration and
         # is not in this repository; the jobs themselves are.
-        for job, minute in (("sd-db-backup", 10),):
+        # 05:05, after nas-full-copy leaves the share (sd:11551).
+        for job, hour, minute in (("sd-db-backup", 5, 5),):
             result = self.run_job("install", job)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             path = self.fixture.path / f"Library/LaunchAgents/{PREFIX}{job}.plist"
@@ -75,7 +76,7 @@ class ScheduledRecovery(unittest.TestCase):
             calendar = plist["StartCalendarInterval"]
             if isinstance(calendar, list):
                 calendar = calendar[0]
-            self.assertEqual((calendar["Hour"], calendar["Minute"]), (2, minute))
+            self.assertEqual((calendar["Hour"], calendar["Minute"]), (hour, minute))
             self.assertEqual(self.run_job("verify", job).returncode, 0)
 
     def test_the_hourly_job_installs_every_hour_at_fifty(self):
@@ -114,13 +115,13 @@ class ScheduledRecovery(unittest.TestCase):
         # Operator ruling sd:3637: the hourly root keeps 24 snapshots, the nightly root 14.
         self.assertIn(" --keep 24 --no-row-prune", self.hourly_command())
         self.assertNotIn("--keep-days", self.hourly_command().partition(" && ")[0])
-        self.assertTrue(self.job_command("sd-db-backup").endswith(" --require-mount /Volumes/local --keep 14"),
+        self.assertTrue(self.job_command("sd-db-backup").endswith(' --require-mount "/Volumes/change-me-backup-disk" --keep 14'),
                         self.job_command("sd-db-backup"))
 
     def test_the_hourly_command_requires_the_mounted_local_disk(self):
         command = self.hourly_command()
-        self.assertIn('backup --destination "/Volumes/local/Backup Local/sd-backups"'
-                      " --require-mount /Volumes/local --keep 24 --no-row-prune", command)
+        self.assertIn('backup --destination "/Volumes/change-me-backup-disk/Backup Local/sd-backups"'
+                      ' --require-mount "/Volumes/change-me-backup-disk" --keep 24 --no-row-prune', command)
         # Naming the destination stands the mount check aside, as it does for
         # the nightly job; it is how this suite runs the job at all.
         command = self.hourly_command(SD_DB_BACKUP_HOURLY_DESTINATION="/tmp/somewhere")

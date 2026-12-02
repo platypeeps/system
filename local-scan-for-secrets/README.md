@@ -23,6 +23,10 @@ s4sm                       # short alias for mask (s4sm --apply to execute)
 s4sr                       # short alias for refresh (s4sr --apply to write)
 ```
 
+A bare call still scans `$PWD`, as `scan` does; name `scan` in new callers
+and aliases (`alias s4s='scan-for-secrets scan'`), since convention 1 has a
+bare call print usage, and sd:11294 moves the script to it (sd:11478).
+
 > **Key source.** The exports moved out of `~/.bash_profile` into
 > `~/.config/shell/env.sh` on 2026-08-25 so LaunchAgents could load them too.
 > Both files are read, so mentions of `~/.bash_profile` below apply to either.

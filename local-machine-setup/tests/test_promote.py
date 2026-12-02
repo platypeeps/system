@@ -216,6 +216,7 @@ class PromoteCase(unittest.TestCase):
         write_stub(f.stubs, "launchctl", LAUNCHCTL_STUB)
         self.prove = write_stub(f.stubs, "prove-python", PROVE_STUB)
         write_stub(f.stubs, "git", GIT_STUB)
+        write_stub(f.stubs, "hostname", "#!/bin/sh\necho Satellite-One\n")
         write_stub(f.stubs, "gh", GH_STUB)
         write_stub(f.stubs, "notify", "exit 0\n")
         write_stub(f.stubs, "jev", "exit 0\n")
@@ -485,7 +486,7 @@ class Promote(PromoteCase):
 
     def test_a_standby_needs_no_nas_bulk_copy_job(self):
         """Review (sd:10899): mirror-sync-nas copies the hub's own
-        /Volumes/local/Backup, which a standby lacks, as the iCloud
+        /Volumes/change-me-backup-disk/Backup, which a standby lacks, as the iCloud
         mirror does. It is no role job: a standby set up before it
         reads ready, and promote installs no copy of it."""
         out = self.run_promote().stdout
@@ -1113,7 +1114,7 @@ class Promote(PromoteCase):
         self.assertNotIn("sd_db build matches", out)
 
     def lane_repos(self):
-        host = subprocess.run(["hostname", "-s"], capture_output=True, text=True, check=True).stdout.strip().lower()
+        host = "satellite-one"  # the stubbed `hostname -s`, lower-cased
         return ("sd-db: ~/repos/a  git@github.com:owner-a/one.git  yes  local  hub  auto\n"
                 f"sd-db: ~/repos/b b  https://github.com/owner-b/two  yes  local  {host}  auto\n"
                 "sd-db: ~/repos/c  https://github.com/owner-c/three  yes  local  other-host  auto\n")

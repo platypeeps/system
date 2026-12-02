@@ -34,26 +34,63 @@ st_source_env jev
 # the one the arm asks and records. Those values are defaults below everything
 # above -- an exported value or <config>/jev/.env wins, and JEV_COMPARE_KEV_URL
 # or JEV_COMPARE_KEV_MODEL beats them both. KEV_PORT only builds the URL.
+# A `@secret:<name>` value resolves as kev.sh's st_source_env resolves it;
+# one that does not resolve reads as unset and is named on stderr, so the
+# ref itself never reaches the server as a key (sd:11498).
+# Xtrace stays off from here to the exports: each line below may hold the
+# key, and `sh -x jev.sh` would print it (sd:11498 review).
+case $- in *x*) jev_trace=1 ;; *) jev_trace= ;; esac
+set +x
 KEV_ENV_FILE="$(st_config_dir kev)/.env"
 kev_value() {
   [ -f "$KEV_ENV_FILE" ] || return 0
   # shellcheck disable=SC1090 # the config file, named at run time
-  ( unset "$1"; . "$KEV_ENV_FILE" >/dev/null 2>&1; eval "printf '%s' \"\${$1:-}\"" ) || true
+  kev_v=$( unset "$1"; . "$KEV_ENV_FILE" >/dev/null 2>&1; eval "printf '%s' \"\${$1:-}\"" ) || kev_v=
+  case "$kev_v" in
+    @secret:*) [ -n "${2:-}" ] || kev_v=$(st_secret "${kev_v#@secret:}" "$1") || kev_v= ;;
+  esac
+  printf '%s' "$kev_v"
+  unset kev_v
 }
 # Set-ness decides the fallback, not the value: an exported empty KEV_API_KEY
-# switches auth off, and the service key must not reach an overridden URL.
+# switches auth off. The service key follows the server, not whether a URL
+# is set: it goes to the URL kev.sh serves (127.0.0.1 and the service's
+# port, 8009 unless KEV_PORT names one), spelled out in JEV_COMPARE_KEV_URL
+# or not. Any other URL may be another server: it gets no key from kev's
+# .env, and no ref is read for it.
 [ -n "${KEV_MODEL+set}" ] || KEV_MODEL="$(kev_value KEV_MODEL)"
-[ -n "${KEV_API_KEY+set}" ] || KEV_API_KEY="$(kev_value KEV_API_KEY)"
-case "${KEV_API_KEY:-}" in change-me|changeme) KEV_API_KEY="" ;; esac
-if [ -z "${JEV_COMPARE_KEV_URL:-}" ]; then
-  kev_port="${KEV_PORT:-$(kev_value KEV_PORT)}"
-  [ -z "$kev_port" ] || JEV_COMPARE_KEV_URL="http://127.0.0.1:$kev_port/v1/systemone"
+kev_port="${KEV_PORT:-$(kev_value KEV_PORT)}"
+kev_own=1
+if [ -n "${JEV_COMPARE_KEV_URL:-}" ]; then
+  kev_own=
+  kev_serves="${kev_port:-8009}"
+  # Digits only: a port with a pattern character would match any URL.
+  case "$kev_serves" in
+    ''|*[!0-9]*) ;;
+    *) case "$JEV_COMPARE_KEV_URL" in
+         "http://127.0.0.1:$kev_serves"|"http://127.0.0.1:$kev_serves"/*) kev_own=1 ;;
+       esac ;;
+  esac
 fi
+# The key goes on as written, an `@secret:` ref unread: jev.py reads it
+# only when a Kev request is about to go, so a Keychain or 1Password read
+# never stalls a call that sends Kev nothing (`kev_key`).
+if [ -z "${KEV_API_KEY+set}" ] && [ -n "$kev_own" ]; then
+  KEV_API_KEY="$(kev_value KEV_API_KEY raw)"
+fi
+case "${KEV_API_KEY:-}" in change-me|changeme) KEV_API_KEY="" ;; esac
+if [ -z "${JEV_COMPARE_KEV_URL:-}" ] && [ -n "$kev_port" ]; then
+  JEV_COMPARE_KEV_URL="http://127.0.0.1:$kev_port/v1/systemone"
+fi
+unset kev_port kev_own kev_serves
 for var in KEV_MODEL KEV_API_KEY JEV_COMPARE_KEV_URL; do
   eval "value=\${$var:-}"
   # shellcheck disable=SC2163 # exports the variable var names
   [ -z "$value" ] || export "$var"
 done
+unset value
+[ -z "$jev_trace" ] || set -x
+unset jev_trace
 
 # The meter loads `sd_db` from the command pack's lib/ (jev_meter.py, sd:3279),
 # so the interpreter no longer decides which copy runs. Pick it the way
@@ -72,6 +109,8 @@ fi
 case "$1" in
   test)
     shift
+    [ -n "${SD_ACCEPTANCE_PACK:-}" ] || exec sh "$DIR/../lib/hand-run.sh" jev "$@"
+    export SD_PACK_ROOT="$SD_ACCEPTANCE_PACK" PYTHONPATH="$SD_ACCEPTANCE_PACK/lib${PYTHONPATH:+:$PYTHONPATH}"
     exec "${PYTHON:-python3}" -m unittest discover -s "$DIR/tests" -t "$DIR" "$@"
     ;;
   ask|noul|choice|score|status|enabled|on|off|shadow|record)
