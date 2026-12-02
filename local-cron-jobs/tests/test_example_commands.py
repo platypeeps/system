@@ -686,7 +686,7 @@ class BackupDestinationTest(unittest.TestCase):
         """REGRESSION (sd:11267 lead review): two machines naming one
         destination wrote the same dated name, so the second replaced the
         first; each tarball now names its host, and the prune takes only
-        this host's (and the older date-only names)."""
+        this host's."""
         dest = pathlib.Path(tempfile.mkdtemp(prefix="example-backup."))
         self.addCleanup(shutil.rmtree, dest, True)
         today = subprocess.run(["date", "+%Y-%m-%d"], capture_output=True, text=True).stdout.strip()
@@ -700,6 +700,19 @@ class BackupDestinationTest(unittest.TestCase):
         self.assertEqual("other", other.read_text())
         self.assertTrue(old_other.exists(), "the prune took another host's tarball")
         self.assertEqual(3, len(list(dest.glob("system-config-*.tar.gz"))))
+
+    def test_system_config_backup_keeps_an_old_date_only_tarball(self):
+        """REGRESSION (sd:11267 lane review): a date-only name from before
+        tarballs named their host may be a retired machine's last backup in
+        a shared destination; the prune keeps it."""
+        dest = pathlib.Path(tempfile.mkdtemp(prefix="example-backup."))
+        self.addCleanup(shutil.rmtree, dest, True)
+        legacy = dest / "system-config-2025-01-01.tar.gz"
+        legacy.write_text("retired")
+        os.utime(legacy, (0, 0))
+        fx, result = self.run_job("system-config-backup", SYSTEM_CONFIG_BACKUP_DESTINATION=str(dest))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(legacy.exists(), "the prune took a date-only tarball")
 
     def test_system_config_backup_keeps_a_host_whose_name_extends_this_one(self):
         """REGRESSION (sd:11267 lead review, round 4): `system-config-$H-*`
