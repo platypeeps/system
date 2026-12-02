@@ -22,7 +22,8 @@
 # An unmounted share exits 1 here, which is the whole point: a quiet pass on a
 # missing destination is the failure this row was opened for.
 #
-# 06:00 is well after sd-db-backup's 02:10 run has written the snapshot to
-# the USB disk and then carried it to the NAS.
+# 06:00 is after sd-db-backup's 05:05 run has written the snapshot to the
+# USB disk and then carried it to the NAS, which takes a few minutes once
+# nas-full-copy has left the share at 05:00 (sd:11551).
 JOB_SCHEDULE="0 6 * * *"
 JOB_COMMAND="\"${SD_DB_PYTHON:-$HOME/repos/platypeeps/sd-workflow/.venv/bin/python}\" \"$ROOT/../local-mirror-sync/offsite-verify.py\""
