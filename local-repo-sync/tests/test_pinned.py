@@ -563,7 +563,7 @@ class HeldLockSyncTest(unittest.TestCase):
 
         self.assertRegex(result.stdout, r"25 h old; past 24 h it is stale, and it has"
                                         r" content, maybe a staged index: move it aside"
-                                        r" by hand \(mv '\S*index\.lock' '\S*index\.lock\.saved'\)")
+                                        r" by hand \(mv -n '\S*index\.lock' '\S*index\.lock\.saved'\)")
         self.assertNotIn("remove it by hand", result.stdout)
         self.assertEqual(lock.read_bytes(), b"DIRC staged index")
 
@@ -829,7 +829,7 @@ class RefreshTest(unittest.TestCase):
         Only a 0-byte lock is removed; this one is named for a hand mv
         aside, never an rm, which would lose that index (sd:11719)."""
         line, lock = self.locked_refresh(content="DIRC pending index\n")
-        self.assertIn(f"mv '{lock}' '{lock}.saved'", line)
+        self.assertIn(f"mv -n '{lock}' '{lock}.saved'", line)
         self.assertNotIn("rm '", line)
         self.assertNotIn("removed", line)
 

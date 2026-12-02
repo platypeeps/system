@@ -713,7 +713,8 @@ held_lock() {
     "$(date -r "$l_path" '+%Y-%m-%d %H:%M %Z')" "$l_hours"
   if [ "$l_hours" -ge "$LOCK_STALE_HOURS" ] && [ -s "$l_path" ]; then
     # Content may be the only copy of a staged index: move it, never rm (sd:11719).
-    echo "; past $LOCK_STALE_HOURS h it is stale, and it has content, maybe a staged index: move it aside by hand (mv '$l_path' '$l_path.saved')"
+    l_q=$(printf '%s' "$l_path" | sed "s/'/'\\\\''/g")
+    echo "; past $LOCK_STALE_HOURS h it is stale, and it has content, maybe a staged index: move it aside by hand (mv -n '$l_q' '$l_q.saved')"
     return 2
   elif [ "$l_hours" -ge "$LOCK_STALE_HOURS" ]; then
     echo "; past $LOCK_STALE_HOURS h it is stale, remove it by hand"
@@ -930,7 +931,7 @@ index_lock_note() { # checkout [clear]
     return 3
   elif [ -s "$il_lock" ]; then
     # Content may be the only copy of a staged index: move it, never rm (sd:11719).
-    printf "; lsof finds no process holding it, and it has content, maybe a staged index: mv '%s' '%s.saved', then refresh again" "$il_q" "$il_q"
+    printf "; lsof finds no process holding it, and it has content, maybe a staged index: mv -n '%s' '%s.saved', then refresh again" "$il_q" "$il_q"
   else
     printf "; lsof finds no process holding it: rm '%s', then refresh again" "$il_q"
   fi
