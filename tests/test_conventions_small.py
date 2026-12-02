@@ -109,7 +109,7 @@ class Entrypoints(Scratch):
 
 class ConventionText(unittest.TestCase):
     def test_convention_4_names_state(self):
-        text = (REPO_ROOT / "CLAUDE.md").read_text()
+        text = (REPO_ROOT / "AGENTS.md").read_text()
         line = next(l for l in text.splitlines() if l.startswith("4. **Data and log folders**"))
         self.assertTrue(re.search(r"`state/`", line), line)
 

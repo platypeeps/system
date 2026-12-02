@@ -4,7 +4,8 @@
 # this machine?", repairs what it may, files code bugs, and the alerts get
 # updated. Usage: night-triage.sh run|test|help
 #
-# Design: docs/work/2026-11-08-night-triage/design.md. The model holds no
+# Design: docs/work/archive/2026-11/2026-11-08-night-triage/design.md.
+# The model holds no
 # alert writer: night_triage.py claims this machine's alerts before it runs
 # and settles them from its reply. Each step is bounded (lib/bounded.sh); a
 # failed step gives every claim back and exits non-zero, so cron's failure

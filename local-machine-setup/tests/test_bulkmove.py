@@ -6,7 +6,7 @@ lock so no slot starts a run, checks again, copies, checks the copy,
 points sd.bulk_storage_root at the NAS and removes the local folder.
 Every refusal keeps the folder; no job is booted out, and the locks go
 with the stage's shell. One case per row of the failure table
-in docs/work/2026-11-10-bulkmove-quiesce/design.md.
+in docs/work/archive/2026-11/2026-11-10-bulkmove-quiesce/design.md.
 
 No case reads the Mac: launchctl, mount, sd and the database read are
 stubs, and the "NAS" is a temporary folder. rsync is the real one behind
