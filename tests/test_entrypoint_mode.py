@@ -163,7 +163,7 @@ class TheTree(unittest.TestCase):
 
     def test_each_deviation_carries_its_reason(self):
         """sd:11294: a kept deviation says why it cannot conform."""
-        text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+        text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
         section = text.split("Deliberate deviations", 1)[1].split("\n## ", 1)[0]
         bullets = [line for line in section.splitlines() if line.startswith("- ")]
         self.assertGreater(len(bullets), 0, "no deviation lines found")
