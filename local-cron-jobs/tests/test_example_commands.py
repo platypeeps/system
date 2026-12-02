@@ -663,12 +663,12 @@ class BackupDestinationTest(unittest.TestCase):
     job refuses; named, it writes there.
     """
 
-    def run_job(self, name, **env):
+    def run_job(self, name, prefix="", **env):
         fx = Fixture()
         self.addCleanup(fx.destroy)
         (fx.home / ".config" / "system").mkdir(parents=True)
         (fx.home / ".config" / "system" / "marker").write_text("x")
-        fx.write_job(name, (EXAMPLES / f"{name}.job").read_text())
+        fx.write_job(name, prefix + (EXAMPLES / f"{name}.job").read_text())
         return fx, fx.exec_job(name, extra_env=env)
 
     def test_system_config_backup_refuses_without_a_destination(self):
@@ -683,6 +683,25 @@ class BackupDestinationTest(unittest.TestCase):
         fx, result = self.run_job("system-config-backup", SYSTEM_CONFIG_BACKUP_DESTINATION=str(dest / "system-config"))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(1, len(list((dest / "system-config").glob("system-config-*.tar.gz"))))
+
+    def test_system_config_backup_reads_a_destination_set_in_the_job_file(self):
+        """REGRESSION (sd:11267 lead review): the header says to set the
+        destination in the job file, but JOB_COMMAND runs in a child
+        `bash -c` that saw no unexported assignment and refused."""
+        dest = pathlib.Path(tempfile.mkdtemp(prefix="example-backup."))
+        self.addCleanup(shutil.rmtree, dest, True)
+        fx, result = self.run_job("system-config-backup", prefix=f"SYSTEM_CONFIG_BACKUP_DESTINATION='{dest}'\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(1, len(list(dest.glob("system-config-*.tar.gz"))))
+
+    def test_every_destination_a_job_reads_is_exported(self):
+        """REGRESSION (sd:11267 lead review): a `*_DESTINATION` the command
+        reads must reach its child shell when set in the job file."""
+        for job in sorted(EXAMPLES.glob("*.job")):
+            text = job.read_text()
+            command = "".join(re.findall(r"(?m)^JOB_COMMAND=.*$", text))
+            for name in sorted(set(re.findall(r"\$\{(\w+_DESTINATION):-", command))):
+                self.assertRegex(text, rf"(?m)^export {name}$", f"{job.name} does not export {name}")
 
     def test_system_config_backup_prunes_only_its_own_folder(self):
         """REGRESSION (sd:11267 lead review): the destination is a setting
