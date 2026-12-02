@@ -437,6 +437,16 @@ class ImportWrite(Fixture):
         self.assertEqual((self.config / "jev/.env").read_text(), jev)
         self.assertIn("@secret:", self.notify_text())
 
+    def test_a_tool_the_pack_reads_is_no_longer_held(self):
+        # sd:11811: the pack's read_env resolves @secret refs (pack
+        # sd:11398, sd:11642), so its tools may move.
+        sys.path.insert(0, str(FOLDER))
+        self.addCleanup(sys.path.remove, str(FOLDER))
+        import secrets_import
+        for tool in ("ha-mcp", "shared-upload", "cron-jobs", "sd-db"):
+            with self.subTest(tool=tool):
+                self.assertNotIn(tool, secrets_import.RAW_READERS)
+
     def test_a_tool_whose_reader_does_not_resolve_is_refused(self):
         sys.path.insert(0, str(FOLDER))
         self.addCleanup(sys.path.remove, str(FOLDER))

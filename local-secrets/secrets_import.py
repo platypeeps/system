@@ -45,10 +45,6 @@ RAW_READERS = {
     "graphiti-mcp": "docker compose reads it as env_file (local-graphiti-mcp)",
     "kev": "jev.sh sources it raw for KEV_API_KEY (local-jev/jev.sh)",
     "notify": "machine-setup reads it with read_env_file; the pack's read_env",
-    "ha-mcp": "the pack's dashboard read_env resolves no reference yet",
-    "shared-upload": "the pack's dashboard read_env resolves no reference yet",
-    "cron-jobs": "the pack's sd_db.config.read_env resolves no reference yet",
-    "sd-db": "the pack's sd_db.config.read_env resolves no reference yet",
 }
 
 
