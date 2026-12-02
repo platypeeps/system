@@ -14,13 +14,13 @@ with neither (`lib/`, `tests/`) has no entrypoint and is skipped.
 Each entrypoint also runs in a sandbox: a bare call exits 1 with usage on
 stderr, and `help`, `-h` and `--help` exit 0 with usage on stdout. A folder
 whose bare call acts, and a folder whose entrypoint is not a shell script,
-are named on CLAUDE.md "Deliberate deviations" lines, which this reads.
+are named on AGENTS.md "Deliberate deviations" lines, which this reads.
 
 Each entrypoint whose `status` answers unlike an unknown verb also runs it
 on an empty machine: a scratch HOME and config folder, stubs first on PATH
 for every service command a status asks, stdin closed. Nothing is set up
 there, so convention 6 wants exit 3, nothing to check. A status that is a
-report and exits 0 is named on its CLAUDE.md "Deliberate deviations" line.
+report and exits 0 is named on its AGENTS.md "Deliberate deviations" line.
 
 Stdlib and git only. This runs in the `tests/ci-native.sh` preflight as
 `python3 tests/test_entrypoint_mode.py` from the repository root, and the
@@ -81,12 +81,12 @@ def entrypoints(entries):
 
 
 def recorded(lead, text=None):
-    """The folders that CLAUDE.md's deviation line `- <lead>...` names in backticks."""
+    """The folders that AGENTS.md's deviation line `- <lead>...` names in backticks."""
     if text is None:
-        text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+        text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     lines = [line for line in text.splitlines() if line.startswith("- " + lead)]
     if len(lines) != 1:
-        raise AssertionError(f"CLAUDE.md holds {len(lines)} deviation lines starting {lead!r}, not 1")
+        raise AssertionError(f"AGENTS.md holds {len(lines)} deviation lines starting {lead!r}, not 1")
     return set(re.findall(r"`([a-z0-9]+(?:-[a-z0-9]+)+)`", lines[0]))
 
 
@@ -151,10 +151,10 @@ class TheTree(unittest.TestCase):
         self.assertIn("local-agent-meter", programs, "the enumeration found no program folders")
         self.assertEqual(set(), programs - recorded("Not a shell entrypoint"),
                          "a root *.py or *.js with no *.sh beside it: give the folder its <name>.sh, "
-                         "or name it on CLAUDE.md's `Not a shell entrypoint` line")
+                         "or name it on AGENTS.md's `Not a shell entrypoint` line")
 
     def test_each_deviation_names_a_folder_that_exists(self):
-        text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+        text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
         section = text.split("Deliberate deviations:", 1)[1].split("\n## ", 1)[0]
         named = set(re.findall(r"`([a-z0-9]+(?:-[a-z0-9]+)+)`", section))
         folders = {path.split("/")[0] for path in index()}
@@ -202,7 +202,7 @@ class UsageOnAnEmptyMachine(unittest.TestCase):
         wrong = {p: (code, err[:80]) for p, (code, _, err) in self.answers(paths).items()
                  if code != 1 or not err.strip()}
         self.assertEqual({}, wrong, "convention 1: no-arg prints usage to stderr and exits 1; "
-                         "a bare call that acts goes on CLAUDE.md's `No-arg runs the action` line")
+                         "a bare call that acts goes on AGENTS.md's `No-arg runs the action` line")
 
     def test_each_help_form_prints_usage_to_stdout_and_exits_0(self):
         for form in ("help", "-h", "--help"):
@@ -221,7 +221,7 @@ class StatusOnAnEmptyMachine(unittest.TestCase):
         wrong = {p: code for p, code in codes.items()
                  if code != (0 if p.split("/")[0] in reports else 3)}
         self.assertEqual({}, wrong, "status on a machine with nothing set up must exit 3 "
-                         "(convention 6); a report that exits 0 goes on CLAUDE.md's "
+                         "(convention 6); a report that exits 0 goes on AGENTS.md's "
                          "`status` reports deviation line")
 
     def test_probes_run_a_copy_of_the_tree(self):
