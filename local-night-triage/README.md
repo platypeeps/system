@@ -5,7 +5,7 @@ scheduled jobs, one unattended Sonnet run answers one question: are there
 system, workflow or operational issues on this machine? It repairs what it
 may, files code bugs, and this machine's alerts get settled.
 
-The design is `docs/work/2026-11-08-night-triage/design.md`.
+The design is `docs/work/archive/2026-11/2026-11-08-night-triage/design.md`.
 
 ## Usage
 

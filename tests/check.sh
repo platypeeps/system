@@ -45,7 +45,9 @@ Environment:
                      (default: ~/repos/platypeeps/sd-workflow)
   CI_PACK_URL        where to fetch the pinned command pack from otherwise
                      (default: https://github.com/platypeeps/sd-workflow.git)
-  CHECK_LANES        how many jobs run at once (default 8)
+  CHECK_LANES        how many jobs run at once (default: 32 over
+                     SD_GATE_POOL_SIZE, the gate cap a slot holder
+                     exports, at most 8)
   CHECK_FULL         1 runs every suite; otherwise `run` runs the suites
                      the change since CHECK_BASE needs (tests/gate-scope.sh)
   CHECK_BASE         the base of that change (default origin/main)
@@ -348,13 +350,23 @@ for leg in $LEGS; do
   done
 done
 
-# sd:9926: 8 lanes, fixed. CPUs / gate cap (sd:2719) gave the hub 2
-# lanes and made the gate 38 minutes; each job keeps about one CPU busy,
-# and 8 suit the hub. CHECK_LANES overrides it, for the tests.
+# sd:9926: CPUs / gate cap (sd:2719) gave the hub 2 lanes and made the
+# gate 38 minutes; each job keeps about one CPU busy, and 8 suit one gate.
+# sd:11626: 8 lanes under 8 gate slots ran 64 jobs. The gates under the
+# cap the slot holder exports (SD_GATE_POOL_SIZE) share 32 jobs, at most
+# 8 lanes each: a cap up to 4 keeps 8. An unset or bad cap counts as 1.
+# ponytail: 32 is the hub's 4 slots x 8; read the cores if a satellite gates.
+# CHECK_LANES overrides it, for the tests.
 # Each lane takes the next job no lane has claimed; mkdir is the claim.
 set -- $jobs
-lanes="${CHECK_LANES:-8}"
-case "$lanes" in ''|*[!0-9]*|0) lanes=8 ;; esac
+pool="${SD_GATE_POOL_SIZE:-1}"
+case "$pool" in ''|*[!0-9]*|0*) pool=1 ;; esac
+# More than 2 digits is above 32 already; it also keeps $(( )) in range.
+[ "${#pool}" -le 2 ] || pool=32
+lanes=$((32 / pool))
+[ "$lanes" -le 8 ] || lanes=8
+[ "$lanes" -ge 1 ] || lanes=1
+case "${CHECK_LANES:-}" in ''|*[!0-9]*|0*) ;; *) lanes=$CHECK_LANES ;; esac
 [ "$lanes" -le "$#" ] || lanes=$#
 echo "check.sh: $# jobs, $lanes at a time"
 lead=own_group

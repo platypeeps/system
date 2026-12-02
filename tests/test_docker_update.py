@@ -42,7 +42,7 @@ class DockerImagesByID(unittest.TestCase):
         self.assertEqual(grep(r"docker images.*(awk|cut|grep)", "*.sh"), [])
 
     def test_the_convention_text_does_not_prescribe_the_column(self):
-        self.assertEqual(grep(r"awk '\{print \$3\}'", "CLAUDE.md", "README.md"), [])
+        self.assertEqual(grep(r"awk '\{print \$3\}'", "AGENTS.md", "README.md"), [])
 
 
 if __name__ == "__main__":

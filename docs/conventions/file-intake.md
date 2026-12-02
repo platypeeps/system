@@ -17,7 +17,7 @@ Written from item `sd:1096`.
 
 ## Shape
 
-One folder, one entrypoint, per the repository conventions in `CLAUDE.md`. The
+One folder, one entrypoint, per the repository conventions in `AGENTS.md`. The
 entrypoint is a POSIX `sh` wrapper that hands the verbs to a Python module and
 runs the suite on `test`. It resolves its own folder through symlinks, because
 `local-bin-links` may put it on `PATH`.
@@ -213,7 +213,7 @@ not a folder. Type `peek`, not `fetch`, when you only want to look.
 ## Exit codes
 
 **0** something changed or something to show. **3** nothing to do. **1** a
-real error. They follow repository convention 6 in `CLAUDE.md`.
+real error. They follow repository convention 6 in `AGENTS.md`.
 
 | Situation | Exit |
 |---|---|

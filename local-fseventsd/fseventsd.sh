@@ -84,7 +84,7 @@ so local-cron-jobs opens a report without pushing "data at risk" to the
 phone: no failure here risks data, since the TERM either went out or did not.
 
 The TERM needs the machine-setup-repairs sudoers line, or the
-machine-setup-sudo Keychain item (local-machine-setup/README.md,
+machine-setup-sudo Keychain item (local-machine-setup/REFERENCE.md,
 "Unattended sudo"). With neither, sudo refuses and repair says so.
 USAGE
 }
@@ -105,7 +105,8 @@ whole() {
 
 # fs_daemon: "<pid> <resident-kb>" of the running fseventsd, or nothing.
 # pgrep names the process and ps reads one pid, the reading
-# docs/work/2026-11-04-ramdisk-tmp/design.md:134 already used on this daemon.
+# docs/work/archive/2026-11/2026-11-04-ramdisk-tmp/design.md:134
+# already used on this daemon.
 # No comm column: ps cuts its output to the window width when it writes to a
 # terminal, 80 characters at 79 columns, and the daemon's comm path is 134, so
 # a basename match on that field finds nothing in a narrow window. pgrep -x

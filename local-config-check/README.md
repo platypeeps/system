@@ -28,6 +28,8 @@ tools read through; `privacy-patterns` and `shared.env` sit at the config root.
 For `.env.example`:
 
 - whether `<config>/<tool>/.env` exists;
+- any variable whose `@secret:<name>` reference does not resolve, named in
+  the example or not: `st_source_env` then fails and the tool does not start;
 - required variables (uncommented in the example) that are unset or empty
   after sourcing the `.env` the way `st_source_env` does, so an exported
   value counts;
