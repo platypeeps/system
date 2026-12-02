@@ -216,6 +216,22 @@ class PromptDistribution(unittest.TestCase):
         self.assertEqual(before, self.source.read_bytes())
         self.assertIn(b"suffix edit", claude.read_bytes())
 
+    def test_capture_refuses_a_reordered_overlay_after_local_md_left(self):
+        """REGRESSION (sd:11267 lead review, round 4): the overlay check
+        compared sets of stripped line hashes, so a reorder or reindent
+        below the marker passed and the next refresh erased it."""
+        self.overlay.parent.mkdir(parents=True)
+        self.overlay.write_bytes(b"# Operator\n\n- Outer\n  - Nested\n")
+        self.run_script("refresh", "--apply")
+        claude = self.targets["claude"]
+        self.overlay.unlink()
+        claude.write_bytes(claude.read_bytes().replace(b"# Writing style", b"# Writing rules", 1)
+                           .replace(b"- Outer\n  - Nested\n", b"- Nested\n- Outer\n", 1))
+        before = self.source.read_bytes()
+        result = self.run_script("capture", "--apply", expected=1)
+        self.assertIn("overlay part was edited", result.stderr)
+        self.assertEqual(before, self.source.read_bytes())
+
     def test_capture_keeps_the_overlay_out_of_a_crlf_target(self):
         """Review round 2: an editor that saved the target with CRLF hid
         the marker from the byte match."""

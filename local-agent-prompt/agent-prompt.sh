@@ -140,6 +140,9 @@ def tail():
 def digest(line):
     return hashlib.sha256(line.strip()).hexdigest()
 
+def overlay_digest(part):
+    return hashlib.sha256(part.replace(b"\r\n", b"\n").strip(b"\n")).hexdigest()
+
 def public(captured):
     # capture adds no line local.md holds: a block from before a line moved
     # there still carries it. The line itself is never printed.
@@ -204,8 +207,8 @@ def run():
             # hashes refresh recorded, so an edit below the marker is
             # refused, not dropped from the capture.
             record = pathlib.Path(state_dir) / (label + ".overlay")
-            kept = set(record.read_text(encoding="ascii").split()) if record.is_file() else set()
-            if {digest(line) for line in rest.splitlines()} - {digest(b"")} != kept:
+            kept = record.read_text(encoding="ascii").split() if record.is_file() else []
+            if "body:" + overlay_digest(rest) not in kept:
                 raise ValueError("the block's overlay part was edited and local.md is gone; nothing captured:"
                                  " run refresh --apply --force (it saves the edited block in the state folder), then edit again")
         shared = body[:start]
@@ -238,6 +241,9 @@ def run():
         body = content[content.find(MARK, first) + len(MARK):last]
         for line in sorted({digest(line) for line in body.splitlines()} - {digest(b"")}):
             print(line)
+        # The whole overlay part, exact: capture with local.md gone
+        # refuses any edit to it, order and indentation included.
+        print("body:" + overlay_digest(body))
         return
     if operation == "state" and not target.exists():
         print("missing")
