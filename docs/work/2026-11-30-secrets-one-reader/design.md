@@ -73,8 +73,8 @@ The import's write step (slice 2) is the one state move.
 | --- | --- | --- | --- | --- |
 | 1 dry run | nothing | a config file unreadable | named; run again | import lists names only |
 | 1b scope | nothing | a named tool's .env has a reader that does not resolve refs | KEPT: stop before any write; only named tools move | slice 2: raw reader refused; unnamed tool stays |
-| 2 store item | 1Password item created | op fails or times out; the item list fails; the item exists but does not read, or twice | no file changed; no create unless the list shows no item | slice 2: fake op fails; failed lookup; unreadable item; duplicate |
-| 3 read back | nothing | item does not read back equal, or holds another value | stop before step 4; file unchanged | slice 2: mismatch leaves file; another value stops |
+| 2 store item | 1Password item created | op fails or times out; the item list fails or holds an entry with no text title; the item exists but does not read, or twice | no file changed; no create unless the list shows no item | slice 2: fake op fails; failed lookup; malformed list entry; unreadable item; duplicate |
+| 3 read back | nothing | item does not read back (UNREADABLE), reads back unequal (MISMATCH), or holds another value | stop before step 4; file unchanged; a rerun finds the created item and reads it | slice 2: mismatch leaves file; failed read after create; another value stops |
 | 4 registry line | secrets.list gains the name | killed after step 4; the registry names another item | doctor reports UNUSED (a warning); rerun rewrites; RESOLVES stops when st_secret reads another value | slice 2: kill before rename; registry ref to another item |
 | 5 rewrite line | .env line -> @secret ref, temp file then rename | killed mid-write, or file edited since the plan | rename is atomic: old or new file, never half; an edited file is named, not rewritten | slice 2: kill between write and rename; file changed after plan |
 | rerun | none new | a line already a ref | skipped: refs are not plaintext | slice 2: a rerun moves nothing |
