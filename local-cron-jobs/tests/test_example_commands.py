@@ -701,6 +701,23 @@ class BackupDestinationTest(unittest.TestCase):
         self.assertTrue(old_other.exists(), "the prune took another host's tarball")
         self.assertEqual(3, len(list(dest.glob("system-config-*.tar.gz"))))
 
+    def test_system_config_backup_keeps_a_host_whose_name_extends_this_one(self):
+        """REGRESSION (sd:11267 lead review, round 4): `system-config-$H-*`
+        on host `mac` also matched `mac-mini`'s old tarballs; the prune
+        now names the date shape exactly."""
+        dest = pathlib.Path(tempfile.mkdtemp(prefix="example-backup."))
+        self.addCleanup(shutil.rmtree, dest, True)
+        host = subprocess.run(["hostname", "-s"], capture_output=True, text=True).stdout.strip().lower()
+        longer = dest / f"system-config-{host}-mini-2020-01-01.tar.gz"
+        mine = dest / f"system-config-{host}-2020-01-01.tar.gz"
+        for path in (longer, mine):
+            path.write_text("old")
+            os.utime(path, (0, 0))
+        fx, result = self.run_job("system-config-backup", SYSTEM_CONFIG_BACKUP_DESTINATION=str(dest))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(longer.exists(), "the prune took a longer host name's tarball")
+        self.assertFalse(mine.exists(), "the prune kept this host's old tarball")
+
     def job_command(self, name, **env):
         clean = {k: v for k, v in os.environ.items() if not k.endswith("_DESTINATION")}
         result = subprocess.run(
