@@ -86,15 +86,20 @@ class SecretError(RuntimeError):
     """A `@secret:<name>` reference that did not resolve; names no value."""
 
 
-def secret(name: str, var: str = "", environ: dict[str, str] | None = None) -> str:
+def secret(name: str, var: str = "", environ: dict[str, str] | None = None,
+           timeout: float | None = None) -> str:
     """The secret `name`, read by `st_secret` in lib/config.sh, the one
     reader (sd:11312). Raises `SecretError` with its message: the variable,
     the item it looked in and both remedies."""
     env = dict(os.environ if environ is None else environ)
-    done = subprocess.run(
-        ["/bin/sh", "-c", '. "$1"; st_secret "$2" "$3"', "sh",
-         str(Path(__file__).resolve().parent / "config.sh"), name, var],
-        env=env, capture_output=True, text=True, check=False)
+    try:
+        done = subprocess.run(
+            ["/bin/sh", "-c", '. "$1"; st_secret "$2" "$3"', "sh",
+             str(Path(__file__).resolve().parent / "config.sh"), name, var],
+            env=env, capture_output=True, text=True, check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise SecretError(f"{var or name}: the secret store did not answer "
+                          f"within {timeout:g}s") from None
     if done.returncode != 0:
         raise SecretError(done.stderr.strip())
     return done.stdout

@@ -1032,6 +1032,26 @@ class TheStageList(TheArmsAreOptIn):
 
 
 
+class KevKeyTimeoutTest(unittest.TestCase):
+    def test_a_secret_store_that_does_not_answer_sends_no_key_in_time(self):
+        """REGRESSION (sd:11498 lane review): the ref read had no bound, so
+        a secret store waiting on an unlock stalled the call before its
+        request timeout started."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "bin").mkdir()
+            (root / "config").mkdir()
+            (root / "config" / "shared.env").write_text("SECRETS_BACKEND=keychain\n")
+            stub = root / "bin" / "security"
+            stub.write_text("#!/bin/sh\nexec sleep 30\n")
+            stub.chmod(0o755)
+            env = dict(os.environ, PATH=f"{root / 'bin'}:/usr/bin:/bin", HOME=str(root),
+                       SYSTEM_TOOLS_CONFIG=str(root / "config"))
+            started = time.monotonic()
+            self.assertEqual(jev.kev_key("@secret:kev-key", env, timeout=1), "")
+            self.assertLess(time.monotonic() - started, 10)
+
+
 class KevOpenerTest(unittest.TestCase):
     def test_the_kev_arm_uses_no_proxy(self):
         """REGRESSION (sd:11498 lead review): the Kev opener took urllib's

@@ -533,7 +533,7 @@ def kev_arm(job: dict, env, opener=None) -> dict:
                        DEFAULT_KEV_MODEL).strip(),
              "usd": 0.0}
     headers = {}
-    key = jev.kev_key(env.get("KEV_API_KEY"), env)
+    key = jev.kev_key(env.get("KEV_API_KEY"), env, timeout_of(env))
     if key:
         headers["Authorization"] = f"Bearer {key}"
     payload = dict(job["payload"], model=KEV_REQUEST_MODEL)
