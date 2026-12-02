@@ -11,9 +11,13 @@ appends to it on `plugin add`; `bin/sd-db` fails, so the stage's other steps
 skip.
 """
 
+import json
 import os
 import pathlib
 import subprocess
+import sys
+import tempfile
+import unittest
 
 from tests import fixture_config
 from tests import test_claude_settings as base
@@ -175,3 +179,109 @@ class SysPlugin(base.SyntheticHome):
         self.assertIn("MISSING sys sd plugin", before)
         self.assertIn("ok      sys sd plugin", after)
         self.assertEqual(drift_before - drift_after, 1, before + after)
+
+
+PACK = pathlib.Path(os.environ.get("SD_PACK_ROOT") or pathlib.Path.home() / "repos/platypeeps/sd-workflow")
+
+
+# A routine prompt as the vault holds them: its own `## ` headings, one
+# indented, a fenced one, non-ASCII text and no final newline.
+PROMPT = "Do the weekly sweep — żółć.\n\n## Steps\n\n1. Read.\n\n   ## Indented\n\n```\n## fenced\n```\n\n## Report\nOne line"
+
+# Runs under the pack's lib: argv is the pack, the plugin list, a database
+# path and the prompt. Prints the body after the add and after the edit.
+ROUND_TRIP = r"""import json, sys
+sys.path.insert(0, sys.argv[1] + "/lib")
+import sd_db
+from sd_db import records
+from sd_db.migrate import initialise
+rules = records.rules_for("routine", home=sys.argv[3], entries=json.loads(sys.argv[2]))
+# The CLI's default path, so `sd store` verbs read the same row.
+database = sys.argv[3] + "/.local/share/sd/sd.db"
+initialise(database, home=sys.argv[3])
+connection = sd_db.connect(database, home=sys.argv[3])
+row = records.add_row(connection, rules, title="example-routine", who="test",
+                      fields={"model": "example-model"}, body=sys.argv[4])
+added = records.get_row(connection, kind="routine", title="example-routine")
+records.edit_row(connection, row["id"], rules, revision=added["revision"], who="test",
+                 body=sys.argv[4] + "\n\n## Added\n")
+edited = records.get_row(connection, kind="routine", title="example-routine")
+print(json.dumps([added["body"], edited["body"], added["stage"], added["status"]]))
+"""
+
+
+class RoutineKind(unittest.TestCase):
+    """pack sd:11253 keeps routines as `sys.routine` rows (sd:11477).
+
+    Registers this checkout's manifest with the pack at SD_PACK_ROOT (the
+    gate's pin) in a scratch config, so every validator the pack runs at
+    `plugin add` reads the real file.
+
+    The prompt is the row's whole body. The pack's `sd store add` and
+    `set` write a body only through `## ` sections and refuse section text
+    with a `## ` line, so no manifest lets them carry a prompt. A routine
+    is made and edited through `sd_db.records`, which stores a body as
+    given; the kind declares no sections so no verb splits one.
+    """
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = tmp.name
+        self.env = {"HOME": self.home, "XDG_CONFIG_HOME": self.home, "PATH": "/usr/bin:/bin",
+                    "LANG": "en_US.UTF-8", "OBSIDIAN_VAULT": self.home}
+        self.sd("plugin", "add", str(MANIFEST.parent))
+        self.listing = self.sd("plugin", "list", "--json").stdout
+
+    def sd(self, *args, code=0):
+        result = subprocess.run([sys.executable, "-I", str(PACK / "bin/sd"), *args], env=self.env,
+                                capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return result
+
+    def test_the_pack_registers_the_routine_kind(self):
+        sys_row = next(row for row in json.loads(self.listing) if row["prefix"] == "sys")
+        self.assertEqual(sys_row.get("kinds"), ["routine"], self.listing)
+        self.assertNotIn("sections", sys_row["rules"]["routine"], self.listing)
+        self.assertEqual(sys_row["store"]["bases"], {"routine": "System/Databases/Routines"})
+        self.assertEqual(sys_row["workflow"]["routine"]["status"],
+                         {"active": "done", "paused": "done"})
+
+    def test_a_prompt_with_its_own_headings_is_stored_and_edited_unchanged(self):
+        result = subprocess.run([sys.executable, "-I", "-c", ROUND_TRIP, str(PACK), self.listing,
+                                 self.home, PROMPT], env=self.env, capture_output=True, text=True,
+                                stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        added, edited, stage, status = json.loads(result.stdout)
+        self.assertEqual(added, PROMPT)
+        self.assertEqual(edited, PROMPT + "\n\n## Added\n")
+        self.assertEqual((stage, status), ("active", "done"))
+
+    def test_the_readme_names_how_a_routine_is_made(self):
+        # `sd store add` cannot make one: the reader must not be sent there.
+        text = " ".join((MANIFEST.parent / "local-cron-jobs/README.md").read_text().split())
+        self.assertIn("`sd store add` cannot make a routine", text)
+        self.assertIn("`sd_db.records`", text)
+        # Operator ruling: the CLI path comes from the pack, not a template.
+        self.assertIn("whole-body input in pack sd:11253", text)
+
+    def test_every_section_verb_refuses_and_leaves_the_prompt(self):
+        # Class: store verbs that assume `## ` sections. With none declared,
+        # each refuses by name; none may cut or rewrite the stored prompt.
+        result = subprocess.run([sys.executable, "-I", "-c", ROUND_TRIP, str(PACK), self.listing,
+                                 self.home, PROMPT], env=self.env, capture_output=True, text=True,
+                                stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        before = self.sd("store", "get", "sys.routine", "example-routine").stdout
+        for verb in (("set", "--section", "Steps=x"), ("set-section", "--section", "Steps=x"),
+                     ("get", "--section", "Steps")):
+            refused = self.sd("store", verb[0], "sys.routine", "example-routine", *verb[1:],
+                              code=1)
+            self.assertRegex(refused.stderr, "declares no section", verb)
+        self.assertEqual(self.sd("store", "get", "sys.routine", "example-routine").stdout, before)
+        self.assertIn("## Steps", before)
+
+    def test_store_add_refuses_by_name_and_writes_nothing(self):
+        result = self.sd("store", "add", "sys.routine", "example-routine", code=1)
+        self.assertIn("declares no `sections.template`", result.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".local/share/sd/sd.db")))
