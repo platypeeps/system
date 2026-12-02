@@ -805,6 +805,43 @@ class TheConfigFile(CompareCase):
         self.assertNotIn("authorization", sent[0]["headers"])
         self.assertIn("KEV_API_KEY", result.stderr)
 
+    def test_a_trace_never_shows_the_kev_key(self):
+        # `sh -x jev.sh` traced each assignment and export of the key the
+        # kev .env names, resolved ref or plain value (sd:11498 review).
+        port = self.base.rsplit(":", 1)[1]
+        self.keychain_secret("system-tools/kev-key", "kev-from-keychain")
+        for n, (line, value) in enumerate((('KEV_API_KEY="@secret:kev-key"', "kev-from-keychain"),
+                                           ('KEV_API_KEY="kev-plain-test-key"', "kev-plain-test-key")), 1):
+            with self.subTest(line=line):
+                self.kev_config(f'KEV_PORT="{port}"\n{line}\n')
+                env = dict(os.environ)
+                env.update(self.env(PYTHON=sys.executable))
+                for name in ("JEV_COMPARE_KEV_URL", "KEV_PORT", "KEV_API_KEY"):
+                    env.pop(name, None)
+                result = subprocess.run(["sh", "-x", str(ENTRYPOINT), "noul", "is it?"],
+                                        input="a sentence", capture_output=True, text=True,
+                                        env=env, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("+ ", result.stderr)  # the trace ran
+                self.assertNotIn(value, result.stderr)
+                self.wait_rows(2 * n)
+
+    def test_an_overridden_kev_url_gets_no_service_key(self):
+        # The kev .env key belongs to the server kev.sh serves; a URL the
+        # caller set may be another server (sd:11498 review).
+        for n, line in enumerate(('KEV_API_KEY="@secret:kev-key"',
+                                  'KEV_API_KEY="kev-plain-test-key"'), 1):
+            with self.subTest(line=line):
+                Arm.seen = []
+                self.keychain_secret("system-tools/kev-key", "kev-from-keychain")
+                self.kev_config(f'KEV_PORT="9"\n{line}\n')
+                result = self.via_entrypoint(JEV_COMPARE_KEV_URL=self.base + "/v1/systemone")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.wait_rows(2 * n)
+                sent = [s for s in Arm.seen if s["path"] == "/v1/systemone"]
+                self.assertEqual(len(sent), 1)
+                self.assertNotIn("authorization", sent[0]["headers"])
+
     def test_a_jev_compare_setting_beats_the_kev_service_config(self):
         self.kev_config('KEV_PORT="9"\nKEV_MODEL="example/kev-other"\n')
         result = self.via_entrypoint(

@@ -37,6 +37,10 @@ st_source_env jev
 # A `@secret:<name>` value resolves as kev.sh's st_source_env resolves it;
 # one that does not resolve reads as unset and is named on stderr, so the
 # ref itself never reaches the server as a key (sd:11498).
+# Xtrace stays off from here to the exports: each line below may hold the
+# key, and `sh -x jev.sh` would print it (sd:11498 review).
+case $- in *x*) jev_trace=1 ;; *) jev_trace= ;; esac
+set +x
 KEV_ENV_FILE="$(st_config_dir kev)/.env"
 kev_value() {
   [ -f "$KEV_ENV_FILE" ] || return 0
@@ -49,9 +53,13 @@ kev_value() {
   unset kev_v
 }
 # Set-ness decides the fallback, not the value: an exported empty KEV_API_KEY
-# switches auth off, and the service key must not reach an overridden URL.
+# switches auth off. The service key goes only to the service's own URL: a
+# JEV_COMPARE_KEV_URL set by the caller or jev's .env may name another
+# server, so it gets no key from kev's .env, and no ref is read for it.
 [ -n "${KEV_MODEL+set}" ] || KEV_MODEL="$(kev_value KEV_MODEL)"
-[ -n "${KEV_API_KEY+set}" ] || KEV_API_KEY="$(kev_value KEV_API_KEY)"
+if [ -z "${KEV_API_KEY+set}" ] && [ -z "${JEV_COMPARE_KEV_URL:-}" ]; then
+  KEV_API_KEY="$(kev_value KEV_API_KEY)"
+fi
 case "${KEV_API_KEY:-}" in change-me|changeme) KEV_API_KEY="" ;; esac
 if [ -z "${JEV_COMPARE_KEV_URL:-}" ]; then
   kev_port="${KEV_PORT:-$(kev_value KEV_PORT)}"
@@ -62,6 +70,9 @@ for var in KEV_MODEL KEV_API_KEY JEV_COMPARE_KEV_URL; do
   # shellcheck disable=SC2163 # exports the variable var names
   [ -z "$value" ] || export "$var"
 done
+unset value
+[ -z "$jev_trace" ] || set -x
+unset jev_trace
 
 # The meter loads `sd_db` from the command pack's lib/ (jev_meter.py, sd:3279),
 # so the interpreter no longer decides which copy runs. Pick it the way
