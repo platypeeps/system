@@ -21,7 +21,7 @@
 # `--no-row-prune`: the row prune files one report item per run, which is
 # right once a night and 24 items a day here. The nightly job keeps it.
 #
-# :50 keeps clear of the nightly job at 02:10 and of the mirror passes that
+# :50 keeps clear of the nightly job at 05:05 and of the mirror passes that
 # write to this disk at 03:30, 04:30 and 16:30. The two backups write to
 # different roots, and cron-jobs.sh's lock stops an hourly run overlapping
 # the one before it.

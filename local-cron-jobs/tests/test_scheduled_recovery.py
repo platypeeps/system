@@ -67,7 +67,8 @@ class ScheduledRecovery(unittest.TestCase):
     def test_both_profile_jobs_install_with_their_real_calendar_and_verify(self):
         # The machine profile that lists these jobs is private configuration and
         # is not in this repository; the jobs themselves are.
-        for job, minute in (("sd-db-backup", 10),):
+        # 05:05, after nas-full-copy leaves the share (sd:11551).
+        for job, hour, minute in (("sd-db-backup", 5, 5),):
             result = self.run_job("install", job)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             path = self.fixture.path / f"Library/LaunchAgents/{PREFIX}{job}.plist"
@@ -75,7 +76,7 @@ class ScheduledRecovery(unittest.TestCase):
             calendar = plist["StartCalendarInterval"]
             if isinstance(calendar, list):
                 calendar = calendar[0]
-            self.assertEqual((calendar["Hour"], calendar["Minute"]), (2, minute))
+            self.assertEqual((calendar["Hour"], calendar["Minute"]), (hour, minute))
             self.assertEqual(self.run_job("verify", job).returncode, 0)
 
     def test_the_hourly_job_installs_every_hour_at_fifty(self):

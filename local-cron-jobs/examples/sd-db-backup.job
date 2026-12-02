@@ -1,6 +1,6 @@
 # Nightly verified SQLite snapshot of the sd workflow database, through the
 # shared backup entrypoint (`sd-db backup`), including its independent
-# failure notification, before other nightly jobs.
+# failure notification.
 #
 # THE SNAPSHOT goes to SD_DB_BACKUP_DESTINATION, a disk attached to this
 # Mac; set it, or replace the change-me disk below with yours. For any
@@ -49,7 +49,14 @@
 # and reads as a failed backup. At the bound the step exits 124, and the
 # run passes with its own attention line, like a share that does not
 # answer; the next night's additive copy goes on.
-JOB_SCHEDULE="10 2 * * *"
+#
+# 05:05, after nas-full-copy stops writing to the share at 05:00
+# (sd:11551). At 02:10 the copy ran inside that window: it took 75 min
+# on 2026-11-28 and 11-29, moved no data for 1800 s on 11-30 and 12-01,
+# and offsite-verify found the newest NAS snapshot 51.8 h old. Alone on
+# the share the copy takes a few minutes, so offsite-verify at 06:00
+# reads tonight's; the bulk copy, mirror-sync-nas, starts at 05:20.
+JOB_SCHEDULE="5 5 * * *"
 SD_DB_BACKUP_ROOT="${SD_DB_BACKUP_DESTINATION:-/Volumes/change-me-backup-disk/Backup/sd-backups}"
 # A root under /Volumes is on a disk that can be detached, named or not:
 # sd-db asks that disk is mounted and serves the root before it writes.

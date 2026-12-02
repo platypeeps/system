@@ -1149,6 +1149,34 @@ class NightlyBackupGradeTest(unittest.TestCase):
         bound = int(self.steps.read_text().split()[0])
         self.assertLess(bound, 2 * 3600 - 15 * 60, "leave the snapshot its time")
 
+    def test_the_run_and_its_copy_bound_stay_out_of_the_bulk_window(self):
+        """REGRESSION (sd:11551): at 02:10 the copy shared the share with
+        nas-full-copy (23:00 to 05:00); it took 75 min on 11-28 and 11-29
+        and moved no data for 1800 s on 11-30 and 12-01, so offsite-verify
+        found the newest NAS snapshot 51.8 h old. The window and the times
+        are read from the files, not pinned here."""
+        script = (FOLDER.parent / "local-mirror-sync/nas-full-copy.sh").read_text()
+        start = int(re.search(r"^START_HOUR=(\d+)$", script, re.M).group(1)) * 60
+        # The script stops rsync at END_HOUR, then grants 2 min of kill grace.
+        end = int(re.search(r"^END_HOUR=(\d+)$", script, re.M).group(1)) * 60 + 2
+
+        def at(job):
+            minute, hour = re.search(r'^JOB_SCHEDULE="(\d+) (\d+) \* \* \*"$',
+                                     (EXAMPLES / job).read_text(), re.M).groups()
+            return int(hour) * 60 + int(minute)
+
+        def busy(minute):
+            minute %= 24 * 60
+            return minute >= start or minute < end if start > end else start <= minute < end
+
+        bound = int(re.search(r"st_step (\d+) sh -c '\$SD_DB_BACKUP_PUBLISH'",
+                              self.JOB.read_text()).group(1))
+        run = at(self.JOB.name)
+        self.assertFalse(busy(run), f"sd-db-backup starts at minute {run}, inside "
+                         f"nas-full-copy's window {start}..{end}")
+        self.assertFalse(busy(run + bound // 60), "the copy's bound reaches the window")
+        self.assertLess(run, at("offsite-verify.job"), "verify reads tonight's copy")
+
     def test_a_copy_stopped_at_its_bound_warns_and_passes(self):
         """sd:11057: the snapshot is verified and local; the next night's
         additive copy goes on, and offsite-verify catches a second miss."""
