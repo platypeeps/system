@@ -521,10 +521,10 @@ def wanted(env, stage) -> bool:
     return stage_listed(env, stage)
 
 
-#: The Kev arm follows no redirect: urllib's default opener keeps the
-#: Authorization header on a 302, which took the service key to whatever
-#: host the reply named. A redirect is a decline, "HTTP 302".
-KEV_OPENER = urllib.request.build_opener(jev._NoRedirect())
+#: The Kev arm follows no redirect and no proxy: either carried the
+#: Authorization header, and with it the service key, to another host.
+#: A redirect is a decline, "HTTP 302".
+KEV_OPENER = jev.LOCAL_OPENER
 
 
 def kev_arm(job: dict, env, opener=None) -> dict:

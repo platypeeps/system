@@ -1009,6 +1009,20 @@ class TheStageList(TheArmsAreOptIn):
             self.assertLessEqual({(stage, "jev"), (stage, "kev"), (stage, "haiku")}, arms, stage)
 
 
+
+class KevOpenerTest(unittest.TestCase):
+    def test_the_kev_arm_uses_no_proxy(self):
+        """REGRESSION (sd:11498 lead review): the Kev opener took urllib's
+        default proxy handler, so with http_proxy set the resolved service
+        key went through the proxy."""
+        import importlib
+        import urllib.request
+        with unittest.mock.patch.dict(os.environ, {"http_proxy": "http://proxy.example.test:3128", "no_proxy": ""}):
+            module = importlib.reload(jev_compare)
+        self.addCleanup(importlib.reload, jev_compare)
+        proxies = [h.proxies for h in module.KEV_OPENER.handlers if isinstance(h, urllib.request.ProxyHandler)]
+        self.assertEqual([p for p in proxies if p], [])
+
 class NoRetiredStage(unittest.TestCase):
     """pack sd:8972 deletes `JEV_SD_REVIEW` and `JEV_SD_REVIEW_BLIND`, so no
     example or stage list here may name them (sd:8973)."""
