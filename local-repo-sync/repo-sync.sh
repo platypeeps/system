@@ -690,7 +690,7 @@ git_busy() {
 
 # Removes checkout $1's own index.lock when the lock is LOCK_CLEAR_MINUTES
 # old or more and git_busy says no git process works in $1 (sd:6480).
-# Runs before each pull, not only after one fails on the lock: a pull with
+# Runs for each checkout, not only after a pull fails on the lock: a pull with
 # nothing to fetch takes no lock, so it succeeded and a dead git's lock sat
 # for days, failing every hand pull (sd:11719). Only an empty lock goes:
 # one with content may hold an index git wrote but never renamed into
@@ -707,7 +707,7 @@ clear_stale_lock() {
   git_busy "$1" || c_rc=$?
   [ "$c_rc" -eq 1 ] || return 1
   rm -f "$c_lock" || return 1
-  echo "removed stale $c_lock, $c_min min old, no git process in it; pulling"
+  echo "removed stale $c_lock, $c_min min old, no git process in it"
 }
 
 # The index.lock git output $1 says exists, with its age. Returns 1 when $1
@@ -757,6 +757,10 @@ sync() {
     else
       mover=refresh
     fi
+    # Before every path, not only a pull: a pinned, no-upstream or
+    # diverged checkout is fetched or left alone, and kept a dead git's
+    # lock for weeks (sd:11792).
+    [ -d "$target/.git" ] && { clear_stale_lock "$target" || true; }
     if [ -d "$target/.git" ] && { is_pinned "$target" || [ "$mover" = follow ]; }; then
       # A pinned checkout is fetched, so its behind count is fresh, and never
       # pulled; `git pull` would refuse a detached HEAD anyway. On a
@@ -787,7 +791,7 @@ sync() {
       elif state=$(side_branch_diverged "$target"); then
         echo "$state; left alone"
         echo "$full_repo $state" >> "$DIVLOG"
-      elif { clear_stale_lock "$target" || true; } && ! pull_one "$target"; then
+      elif ! pull_one "$target"; then
         # Another git process holds a lock: a skip the next run retries. A
         # lock LOCK_STALE_HOURS old is stale and fails. Either way the lock
         # stays (sd:6308); clear_stale_lock already removed one it could
