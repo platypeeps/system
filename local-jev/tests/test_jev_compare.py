@@ -812,6 +812,25 @@ class TheConfigFile(CompareCase):
         sent = [s for s in Arm.seen if s["path"] == "/v1/systemone"]
         self.assertEqual(sent[0]["headers"]["authorization"], "Bearer kev-from-keychain")
 
+    def test_a_command_that_sends_nothing_reads_no_secret(self):
+        # `jev enabled` is a free readiness check: a Keychain or 1Password
+        # read for the Kev key stalled it and `jev --help` (sd:11498 review).
+        log = self.bin / "lookups"
+        (self.config / "shared.env").write_text("SECRETS_BACKEND=keychain\n")
+        stub = self.bin / "security"
+        stub.write_text(f'#!/bin/sh\necho "$*" >> "{log}"\nprintf kev-from-keychain\n')
+        stub.chmod(0o755)
+        self.kev_config('KEV_API_KEY="@secret:kev-key"\n')
+        env = dict(os.environ)
+        env.update(self.env(PYTHON=sys.executable))
+        for name in ("JEV_COMPARE_KEV_URL", "KEV_PORT", "KEV_API_KEY"):
+            env.pop(name, None)
+        for command in (["enabled"], ["--help"]):
+            with self.subTest(command=command):
+                subprocess.run(["sh", str(ENTRYPOINT), *command], capture_output=True,
+                               text=True, env=env, timeout=30)
+                self.assertFalse(log.exists() and log.read_text(), command)
+
     def test_an_unresolved_kev_key_ref_is_never_sent(self):
         port = self.base.rsplit(":", 1)[1]
         self.keychain_secret("system-tools/other", "unused")

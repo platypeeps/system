@@ -72,9 +72,14 @@ if [ -n "${JEV_COMPARE_KEV_URL:-}" ]; then
        esac ;;
   esac
 fi
-if [ -z "${KEV_API_KEY+set}" ] && [ -n "$kev_own" ]; then
-  KEV_API_KEY="$(kev_value KEV_API_KEY)"
-fi
+# Only a command that sends a request reads the key: a Keychain or
+# 1Password read stalled `jev enabled`, a free readiness check.
+case "${1:-}" in
+  ask|noul|choice|score|status)
+    if [ -z "${KEV_API_KEY+set}" ] && [ -n "$kev_own" ]; then
+      KEV_API_KEY="$(kev_value KEV_API_KEY)"
+    fi ;;
+esac
 case "${KEV_API_KEY:-}" in change-me|changeme) KEV_API_KEY="" ;; esac
 if [ -z "${JEV_COMPARE_KEV_URL:-}" ] && [ -n "$kev_port" ]; then
   JEV_COMPARE_KEV_URL="http://127.0.0.1:$kev_port/v1/systemone"
