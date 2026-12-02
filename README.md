@@ -63,8 +63,9 @@ sh local-redis/redis.sh help              # every entrypoint answers help
 Many tools and cron jobs call the `sd` workflow commands from
 [platypeeps/sd-workflow](https://github.com/platypeeps/sd-workflow).
 Clone it to `~/repos/platypeeps/sd-workflow`, or set `SD_PACK_ROOT` to
-its checkout, and run its installer. A job that needs it and finds no
-pack says so and exits 0, as `machine-health-hourly` does.
+its checkout, and run its installer, before you install any cron job.
+Only `machine-health-hourly` checks for the pack: without it, that job
+says so and exits 0. Every other job that calls `sd` fails without it.
 
 ### Personal and optional tools
 
