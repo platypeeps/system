@@ -84,16 +84,16 @@ Area rules load from `.claude/rules/` when you touch matching files (index at th
    - Do not list the declaring tools in prose; lists go stale.
 7. **launchd labels** use the prefix in `SYSTEM_TOOLS_LABEL_PREFIX` (default `local.system-tools`); never hardcode a personal prefix.
 
-Deliberate deviations:
+Deliberate deviations: each ends with its reason (`Why:`); conform a tool once that reason goes.
 
-- No-arg runs the action, for cron and launchd: `local-scan-for-secrets` scans the cwd; `local-ha-mcp` serves; `local-agent-meter` appends a reading.
-- Bash, not POSIX sh: `local-cswap` and `tests/ci-native.sh`.
-- Compose, not `--rm` and `docker run`: `local-genai-traces` (`restart: unless-stopped`, to stay always on), `local-graphiti-mcp` and `mezmo-aura`.
-- Config outside `<root>/<tool>/`: `local-gito` sources `~/.gito/.env`; `local-prism` reads `~/.prism/.env`.
-- `local-cswap` reads the tracked `cswap-auto.conf`, which holds defaults only.
-- `local-cron-jobs` uses `local`.
-- Not a shell entrypoint: `local-agent-meter` runs `agent-meter.py`, `mezmo-webhook` runs `mezmo-webhook.js`, `mezmo-langchain` runs `main.py`.
-- `status` reports state and exits 0, so it declares nothing: `local-agent-prompt`, `local-ai-apps`, `local-bin-links`; `tests/test_entrypoint_mode.py` wants 3 from every other `status` on an empty machine.
+- No-arg runs the action: `local-ha-mcp` serves; `local-agent-meter` records a reading; `local-scan-for-secrets` scans the cwd. Why: MCP clients, installed cron job copies and the operator's shell aliases run the bare command from their own config.
+- Bash, not POSIX sh: `local-cswap` and `tests/ci-native.sh`. Why: both need arrays and `pipefail`.
+- Compose, not `--rm` and `docker run`: `local-genai-traces`, `local-graphiti-mcp` and `mezmo-aura`. Why: genai-traces needs `restart: unless-stopped`; the other two run upstream's multi-container stacks.
+- Config outside `<root>/<tool>/`: `local-gito` sources `~/.gito/.env`; `local-prism` reads `~/.prism/.env`. Why: each wrapped tool reads its own documented file.
+- `local-cswap` reads the tracked `cswap-auto.conf`. Why: it holds defaults only, and the environment overrides each.
+- `local-cron-jobs` uses `local`. Why: every `sh` it runs under has it, and its helpers recurse.
+- Not a shell entrypoint: `local-agent-meter` runs `agent-meter.py`, `mezmo-webhook` runs `mezmo-webhook.js`, `mezmo-langchain` runs `main.py`. Why: each runs under its own runtime; a wrapper adds nothing.
+- `status` reports state and exits 0, so it declares nothing: `local-agent-prompt`, `local-ai-apps`, `local-bin-links`. Why: each is a report a person or machine-setup reads, with no service to be broken.
 
 ## Planned work lives in `docs/work/`
 

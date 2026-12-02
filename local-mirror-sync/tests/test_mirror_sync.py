@@ -9,6 +9,9 @@ fleet's copy outlives a `git reset --hard`. `offsite-verify.py` is the check
 that reports a silent absence of the database snapshot on the NAS, so its own
 failure paths are what matter: a share that is not there, a snapshot that will
 not open, and counts that do not match the manifest.
+
+The verifier imports the pinned pack's sd_db (`SD_ACCEPTANCE_PACK`, else
+`.ci/pack`): run this with `make test SUITE=mirror-sync`, which fetches it.
 """
 
 from __future__ import annotations
@@ -41,8 +44,8 @@ SET_BY_CASE = ("MIRROR_SYNC_ADDITIVE", "MIRROR_SYNC_BACKUP_ROOT",
 FOLDER = Path(__file__).resolve().parent.parent
 #: The command pack checkout whose lib/ holds the sd_db the verifier imports
 #: (sd:3279), as the script names it.
-PACK = Path(os.environ.get("SD_PACK_ROOT")
-            or Path.home() / "repos/platypeeps/sd-workflow")
+PACK = Path(os.environ.get("SD_ACCEPTANCE_PACK")
+            or Path(__file__).resolve().parents[2] / ".ci/pack")
 sys.path.insert(0, str(FOLDER.parent / "lib"))
 import system_tools_config  # noqa: E402
 
@@ -1517,12 +1520,10 @@ class PruneReplaced(Fixture):
         self.conf = self.write(self.work / "pairs.conf", f"{self.source}|{self.mirror}\n")
 
     def run_dir(self, days_old: float, *, name: str | None = None) -> Path:
-        # Named the way mirror-sync.sh names BACKUP_RUN: local time, to the second.
-        import datetime
-
+        # Named the way mirror-sync.sh names BACKUP_RUN: local time, to the
+        # second, of that instant, so a DST change in between shifts nothing.
         if name is None:
-            when = datetime.datetime.now() - datetime.timedelta(days=days_old)
-            name = when.strftime("%Y-%m-%dT%H%M%S")
+            name = datetime.datetime.fromtimestamp(time.time() - days_old * 86400).strftime("%Y-%m-%dT%H%M%S")
         return self.write(self.replaced / name / "mirror" / "work.md", "old\n").parent.parent
 
     def prune(
@@ -1599,9 +1600,7 @@ class PruneReplaced(Fixture):
     def test_a_symlinked_run_folder_is_not_followed(self) -> None:
         stale = self.run_dir(30)
         elsewhere = self.write(self.work / "elsewhere" / "precious.txt", "precious\n")
-        import datetime
-
-        name = (datetime.datetime.now() - datetime.timedelta(days=40)).strftime("%Y-%m-%dT%H%M%S")
+        name = datetime.datetime.fromtimestamp(time.time() - 40 * 86400).strftime("%Y-%m-%dT%H%M%S")
         link = self.replaced / name
         link.symlink_to(elsewhere.parent, target_is_directory=True)
 
@@ -2975,7 +2974,7 @@ class PairOrder(unittest.TestCase):
     """A pair that feeds another pair's source runs before that pair.
 
     `mirror-sync.sh` runs the pairs one at a time, in file order. Documents
-    reaches iCloud in two hops: into /Volumes/local/Backup, then with that
+    reaches iCloud in two hops: into /Volumes/change-me-backup-disk/Backup, then with that
     folder to iCloud. With the hops the wrong way round, iCloud gets the
     previous night's Documents, a day behind the local drive.
     """
@@ -3072,7 +3071,7 @@ class RepoMirror(unittest.TestCase):
         # twelve hours. Additive keeps deletions out; the backup root keeps
         # overwrites. Both have to be on.
         self.assertIn("MIRROR_SYNC_ADDITIVE=1", self.command)
-        self.assertIn('MIRROR_SYNC_BACKUP_ROOT="/Volumes/local/Backup Local/replaced"', self.command)
+        self.assertIn('MIRROR_SYNC_BACKUP_ROOT="/Volumes/change-me-backup-disk/Backup Local/replaced"', self.command)
         self.assertIn(f"MIRROR_SYNC_CONF={self.CONF_NAME} ", self.command)
 
     def test_a_backup_root_with_a_space_keeps_what_it_overwrites(self) -> None:
@@ -3315,10 +3314,10 @@ class WriterPreflight(unittest.TestCase):
         )
 
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertIn('--destination "/Volumes/local/Backup/sd-backups"', run.stdout)
+        self.assertIn('--destination "/Volumes/change-me-backup-disk/Backup/sd-backups"', run.stdout)
 
     def test_the_snapshot_checks_the_disk_before_it_writes_anything(self) -> None:
-        # /Volumes/local with the disk detached is a directory on the boot
+        # /Volumes/change-me-backup-disk with the disk detached is a directory on the boot
         # disk. sd-db asks before it writes; the job has to pass the flag.
         env = {key: value for key, value in os.environ.items() if key != "SD_DB_BACKUP_DESTINATION"}
         run = subprocess.run(
@@ -3328,7 +3327,7 @@ class WriterPreflight(unittest.TestCase):
         )
 
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertIn("--require-mount /Volumes/local", run.stdout)
+        self.assertIn("--require-mount /Volumes/change-me-backup-disk", run.stdout)
 
     def test_an_operator_who_names_the_destination_is_not_second_guessed(self) -> None:
         # The override is documented for a machine whose disk is mounted

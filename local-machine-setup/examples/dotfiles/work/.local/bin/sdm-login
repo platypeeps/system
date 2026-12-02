@@ -54,8 +54,8 @@ fi
 case "${SDM_EMAIL:-}" in
   ''|change-me*)
     echo "sdm-login: sdm is signed out and SDM_EMAIL is empty or unset." >&2
-    echo "  export SDM_EMAIL=<your sign-in email>, or copy" >&2
-    echo "  local-machine-setup/machine-setup.env.example to $conf and set SDM_EMAIL there" >&2
+    echo "  export SDM_EMAIL=<your sign-in email>, or add the line" >&2
+    echo "  SDM_EMAIL=<your sign-in email> to $conf" >&2
     exit 1 ;;
 esac
 

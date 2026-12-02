@@ -1,9 +1,8 @@
-# Weekly KISS audit (operator ruling 2026-10-08: guard simplicity).
+# Weekly KISS audit, to guard simplicity.
 # One read-only Claude run lists what the last 7 days added to system and the
 # pack: new commands, flags, config keys, state stores, files, documents, and
 # net lines. It files one sd item when it finds any; the dashboard shows it.
-# Step 2 files one item to retire skills unused for 60 days (ruling
-# #58341, operator 2026-11-16).
+# Step 2 files one item to retire skills unused for 60 days.
 # It drops a skill a decision note on an earlier skill-retire item
 # kept (system sd:11469).
 JOB_SCHEDULE="0 7 * * 1"

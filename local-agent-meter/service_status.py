@@ -56,36 +56,13 @@ GOOGLE_MAX_BODY = 16 << 20
 URL = 2048
 
 #: The 'status services' list a database that never held the row starts
-#: with (operator 2026-11-17, notes #59922 and #59926; feeds checked then).
-#: LangSmith's summary.json answers with every field null, so it is `http`.
-#: Suno has no status feed, so `http` checks suno.com (sd:9903).
+#: with: the big providers most setups lean on. Add your own services in
+#: the Settings row; the job reads that row, never this seed (sd:11269).
 STARTING = """\
 claude statuspage https://status.claude.com/api/v2/summary.json claude
 openai statuspage https://status.openai.com/api/v2/summary.json codex,openai
 google-cloud google-incidents https://status.cloud.google.com/incidents.json gemini
 github statuspage https://www.githubstatus.com/api/v2/summary.json copilot
-tailscale statuspage https://status.tailscale.com/api/v2/summary.json
-google-workspace google-incidents https://www.google.com/appsstatus/dashboard/incidents.json
-slack slack https://slack-status.com/api/v2.0.0/current
-notion statuspage https://www.notion-status.com/api/v2/summary.json
-atlassian statuspage https://status.atlassian.com/api/v2/summary.json
-docker-hub statuspage https://www.dockerstatus.com/api/v2/summary.json
-cloudflare statuspage https://www.cloudflarestatus.com/api/v2/summary.json groups=north-america,cloudflare-sites-and-services stale=3
-strongdm statuspage https://status.strongdm.com/api/v2/summary.json
-heygen statuspage https://status.heygen.com/api/v2/summary.json heygen
-groq statuspage https://groqstatus.com/api/v2/summary.json groq
-baseten statuspage https://status.baseten.co/api/v2/summary.json baseten
-runway statuspage https://status.runwayml.com/api/v2/summary.json runway
-langsmith http https://status.smith.langchain.com langsmith
-minimax statuspage https://status.minimax.io/api/v2/summary.json minimax
-youcom statuspage https://status.you.com/api/v2/summary.json youcom
-deepinfra http https://status.deepinfra.com deepinfra
-openrouter http https://status.openrouter.ai openrouter
-huggingface http https://status.huggingface.co huggingface
-firecrawl http https://status.firecrawl.dev firecrawl
-moonshot http https://platform.moonshot.ai moonshot
-typesafe http https://status.typesafe.ai typesafe
-suno http https://suno.com
 """
 
 #: A statuspage indicator as a status; anything else is unknown.

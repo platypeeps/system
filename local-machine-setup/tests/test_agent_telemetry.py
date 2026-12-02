@@ -9,8 +9,6 @@ down. `genai-traces.sh` and `codex` are stubs.
 
 import http.server
 import json
-import socket
-import subprocess
 import sys
 import threading
 import tomllib
@@ -38,8 +36,8 @@ case "$1" in
   status) exit "${TRACES_STATUS:-0}" ;;
 esac
 """ % TAILNET
-HOST = subprocess.run(["hostname", "-s"], capture_output=True, text=True).stdout.strip().lower() \
-    or socket.gethostname().split(".")[0].lower()
+#: The stubbed `hostname -s`, mixed case to prove the stage lower-cases it.
+HOST = "satellite-one"
 OTEL_ENV = {
     "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
     "OTEL_METRICS_EXPORTER": "otlp",
@@ -68,6 +66,7 @@ class HubTelemetry(SyntheticHome):
         self.collector = self.repo / "local-genai-traces/collector.yaml"
         self.collector.write_text(COLLECTOR)
         write_exec(self.stubs / "codex", "#!/bin/sh\nexit 0\n")
+        write_exec(self.stubs / "hostname", "#!/bin/sh\necho Satellite-One\n")
         self.codex = self.home / ".codex/config.toml"
         self.codex.parent.mkdir(parents=True)
         self.codex.write_text('model = "gpt-5"\n\n[otel]\nexporter = "none"\n\n[tui]\nnotifications = true\n')

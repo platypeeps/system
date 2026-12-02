@@ -70,9 +70,9 @@ registry does not name, so a name such as `claude#1` needs a pack change first.
 
 ## Run
 
-    ./agent-meter.py                       # append one reading, write the rows
-    ./agent-meter.py --out /tmp/probe.jsonl --no-db              # the JSONL line only
-    PYTHONPATH=$SD_PACK_ROOT/lib python3 -m unittest discover -s tests -t .   # the tests
+    ./agent-meter.py record                # append one reading, write the rows
+    ./agent-meter.py record --out /tmp/probe.jsonl --no-db       # the JSONL line only
+    make -C .. test SUITE=agent-meter      # the tests, against the pinned pack
 
 A probe store somewhere harmless: `--db` opens an existing database and never
 creates one, and the sample reads `providers.yaml` beside it for each provider's
@@ -81,7 +81,7 @@ bill, so make both first (`sd_db` is the pack's `lib/`):
     mkdir -p /tmp/probe && cp ~/.local/share/sd/providers.yaml /tmp/probe/
     PYTHONPATH=~/repos/platypeeps/sd-workflow/lib python3 -c \
         "from sd_db.migrate import initialise; initialise('/tmp/probe/sd.db')"
-    ./agent-meter.py --out /tmp/probe/meter.jsonl --db /tmp/probe/sd.db
+    ./agent-meter.py record --out /tmp/probe/meter.jsonl --db /tmp/probe/sd.db
 
 The rows need `sd_db`, which the script loads from the command pack checkout's `lib/`
 (`SD_PACK_ROOT`, default `~/repos/platypeeps/sd-workflow`) ahead of any copy
@@ -99,7 +99,9 @@ Each reads a Settings list, a workflow database setting row, and writes one
 `heartbeat` state row per entry in one transaction; the newest row per key is the
 answer and the retention job keeps one per key. A database that never held the row
 gets the starting list written once, so Settings shows what the job reads; a cleared
-row reads nothing. A key the list no longer names, or every key of a cleared row, gets
+row reads nothing. The starting lists assume no one's accounts (sd:11269): `usage`
+starts with `claude` and `codex`, and `services` with Claude, OpenAI, Google Cloud
+and GitHub; add each other provider's line to the Settings row. A key the list no longer names, or every key of a cleared row, gets
 one row with status `removed`, once; a reader skips a removed key. A refused line is
 an `SD_REPORT_ATTENTION` line and the rest still run; a store that does not open exits 1. Neither writes the ledger.
 

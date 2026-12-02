@@ -54,14 +54,14 @@ which files a failure report that Today shows.
 
 | List | Destination | Job | Schedule |
 |---|---|---|---|
-| `mirrors.conf` | iCloud and `/Volumes/local` | `mirror-sync-nightly` | 03:30 daily |
-| `mirrors-repos.conf` | `/Volumes/local` | `repos-mirror` | 04:30 and 16:30 |
+| `mirrors.conf` | iCloud and the backup disk | `mirror-sync-nightly` | 03:30 daily |
+| `mirrors-repos.conf` | the backup disk | `repos-mirror` | 04:30 and 16:30 |
 | `mirrors-nas.conf` | the NAS, `/Volumes/Offsite` | `mirror-sync-nas` | 05:20 daily |
 | `mirrors-nas-hourly.conf` | the NAS, `Backup/sd-backups-hourly` | `sd-db-backup-hourly`, after its snapshot | :50 hourly |
 
 `sd-db-backup-hourly` (`local-cron-jobs`) snapshots the sd database into
-`/Volumes/local/Backup Local/sd-backups` at :50 every hour, keeps its newest
-24 snapshots, and refuses to write when `/Volumes/local` is not mounted. After a
+`SD_DB_BACKUP_HOURLY_DESTINATION` at :50 every hour, keeps its newest
+24 snapshots, and refuses to write when the backup disk is not mounted. After a
 snapshot that succeeded and offsite-verify's preflight, it copies that root to
 the NAS folder `Backup/sd-backups-hourly`, additive, through
 `mirrors-nas-hourly.conf` (sd:4009). The newest snapshot goes first to
@@ -79,14 +79,14 @@ days old (sd:4917). It needs a pack with both flags. A machine that
 moves the local root with `SD_DB_BACKUP_HOURLY_DESTINATION`, such as a promoted
 satellite, still copies and prunes; the pair list's source must name that root.
 
-`/Volumes/local` is a portable USB disk plugged into this Mac. A copy there
+The backup disk is a disk plugged into this Mac. A copy there
 does not survive theft, fire or a dead Mac. `mirrors-repos.conf` replaced
 two lists on 2026-09-23: `mirrors-weekly.conf`, and `mirrors-offsite.conf`,
 which copied the repo fleet to the NAS over SMB at about 80 minutes per no-op
 pass.
 
 **`mirrors-nas.conf` is the off-machine copy.** The `mirror-sync-nas`
-job copies `/Volumes/local/Backup` to the NAS share's `Backup` folder
+job copies the backup disk's `Backup` folder to the NAS share's `Backup` folder
 (`SD_DB_BACKUP_NAS_FOLDER`) once a day, after offsite-verify's preflight,
 each pair under a 3000 s wall bound. That folder holds the nightly
 `sd-db-backup` snapshot, in `sd-backups/`, which this list leaves out:

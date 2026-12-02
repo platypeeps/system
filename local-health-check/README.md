@@ -203,8 +203,8 @@ taken back.
 
 ## Tests
 
-`./health-check.sh test` runs `tests/test_sweep.py` (`unittest`; arguments
-are forwarded, so `-v` lists the cases). It builds a root of scratch
+`./health-check.sh test` runs `tests/test_sweep.py` (`unittest`; `-v`
+lists the cases). It builds a root of scratch
 tools — one that declares the contract and exits 1, one that exits 3, one
 that exits 124, three that hang (a plain `sleep`, a `sleep` in a grandchild,
 and one that ignores TERM), one that says nothing and has no `status` —

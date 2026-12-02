@@ -123,6 +123,10 @@ class Fixture:
             f"printf '%s\\n' \"$@\" >> '{self.osascript_log}'\n"
             "exit 0\n")
         osascript.chmod(osascript.stat().st_mode | stat.S_IXUSR)
+        # The machine's name is the fixture's, never the real one (sd:11317).
+        hostname = self.quiet / "hostname"
+        hostname.write_text('#!/bin/sh\n[ "$1" = -s ] && echo Fixture-Host || echo Fixture-Host.example.test\n')
+        hostname.chmod(0o755)
 
     def destroy(self):
         # sd:813. Removing the directory does not release a process blocked
@@ -1293,7 +1297,7 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
                      "plugin-cache-prune", "codex-snapshot-prune",
                      "claude-mem-log-prune", "repos-mirror",
                      "system-config-backup", "night-build", "nas-full-copy",
-                     "model-catalogue-audit", "secrets-cache-daily"):
+                     "secrets-cache-daily"):
             with self.subTest(job=name):
                 path = FOLDER / "examples" / f"{name}.job"
                 self.assertTrue(path.is_file(), path)
@@ -4932,8 +4936,8 @@ class RealNotifierPushTest(unittest.TestCase):
 
 
 def host_name():
-    """`hostname -s`, as the script spells the host."""
-    return subprocess.run(["hostname", "-s"], capture_output=True, text=True, check=True).stdout.strip()
+    """The fixture's `hostname -s`, as the script spells the host."""
+    return "Fixture-Host"
 
 
 class WatchdogTest(unittest.TestCase):
@@ -5804,7 +5808,7 @@ class OwnGroupCleanupTest(unittest.TestCase):
 class TimeoutBreakerTest(unittest.TestCase):
     """Three timeouts in a row open a job's breaker (sd:6831).
 
-    REGRESSION. A hung /Volumes/local held build-dispatch to its 90 s limit
+    REGRESSION. A hung /Volumes/change-me-backup-disk held build-dispatch to its 90 s limit
     for 12.6 hours on 2026-10-27/28: every two-minute slot spawned a run
     that timed out, 383 rc=124 lines in failures.log. Now the third
     timeout in a row logs one `breaker open` line; later slots skip until

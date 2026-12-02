@@ -9,7 +9,7 @@
 # such as older sd-db snapshots in sd-backups/. An exact mirror would delete
 # that history on its first pass.
 #
-# /Volumes/local/Backup carries the nightly sd-db snapshot in sd-backups/;
+# /Volumes/change-me-backup-disk/Backup carries the nightly sd-db snapshot in sd-backups/;
 # the job copies that folder in its own step before this list (sd:9070).
 #
 # A promoted satellite pairs its SD_DB_BACKUP_DESTINATION folder with the
@@ -27,4 +27,4 @@
 # unbounded, from a pair it names (sd:9070); this list is the bulk copy,
 # each pair under a wall bound. Its `/sd-backups` leaves that folder out,
 # so it is not copied twice. A list without it still works.
-/Volumes/local/Backup|/Volumes/Offsite/Backup|/sd-backups,runner-journal/*.lock
+/Volumes/change-me-backup-disk/Backup|/Volumes/Offsite/Backup|/sd-backups,runner-journal/*.lock

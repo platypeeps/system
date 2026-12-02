@@ -636,11 +636,12 @@ class Readers(unittest.TestCase):
         got = usage_sources.read_provider("nosuch", {}, failing("unreached"), NOW)
         self.assertEqual((got["status"], got["error"]), ("unknown", "no reader for this name"))
 
-    def test_the_starting_list_names_every_reader_once(self):
+    def test_the_starting_list_reads_only_the_two_agents(self):
+        # sd:11269: an API reader runs only once its provider is added to
+        # the list; a new store assumes no operator's accounts.
         names, problems = usage_sources.parse_providers(usage_sources.STARTING)
         self.assertEqual(problems, [])
-        self.assertEqual(sorted(entry[0] for entry in names), sorted(["claude", "codex", *usage_sources.READERS,
-                                                *usage_sources.NO_SOURCE, *usage_sources.PASSED]))
+        self.assertEqual([entry[0] for entry in names], ["claude", "codex"])
 
     def test_the_providers_grammar(self):
         names, problems = usage_sources.parse_providers(
@@ -1284,13 +1285,10 @@ class ServiceFilters(unittest.TestCase):
             "a statuspage https://example.test/s.json stale=365\n")
         self.assertEqual((problems, services[0][4]), ([], {"stale": 365}))
 
-    def test_the_starting_list_filters_cloudflare(self):
+    def test_the_starting_list_seeds_the_big_providers_only(self):
+        # sd:11269: an operator's own services go in their Settings list.
         services, _ = service_status.parse_services(service_status.STARTING)
-        options = {s[0]: s[4] for s in services}
-        self.assertEqual(options["cloudflare"],
-                         {"groups": ["north-america", "cloudflare-sites-and-services"],
-                          "stale": 3})
-        self.assertEqual(options["claude"], {})
+        self.assertEqual([s[0] for s in services], ["claude", "openai", "google-cloud", "github"])
 
     def test_a_group_filter_keeps_its_components_and_ungrouped_ones(self):
         got = self.read({"groups": ["north-america"]})
@@ -1418,8 +1416,7 @@ class ServiceFilters(unittest.TestCase):
                 "incidents": [{"id": "g", "name": "CDN down", "status": "investigating",
                                "impact": "critical", "created_at": "2026-11-17T19:00:00Z",
                                "components": [{"id": "cdn"}]}]}
-        services, _ = service_status.parse_services(service_status.STARTING)
-        options = {s[0]: s[4] for s in services}["cloudflare"]
+        options = {"groups": ["north-america", "cloudflare-sites-and-services"], "stale": 3}
         got = self.read(options, page)
         self.assertEqual((got["status"], [i["title"] for i in got["incidents"]]),
                          ("outage", ["CDN down"]))
@@ -1764,12 +1761,6 @@ class Services(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertEqual(len(services), len(service_status.STARTING.splitlines()))
 
-    def test_suno_is_an_http_reachability_check(self):
-        # sd:9903: Suno has no status feed and no credits row; the
-        # operator wants http reachability of suno.com only.
-        services, _ = service_status.parse_services(service_status.STARTING)
-        self.assertIn(("suno", "http", "https://suno.com", [], {}), services)
-
     def test_a_statuspage_summary(self):
         got = self.read("statuspage", SUMMARY)
         self.assertEqual((got["status"], got["indicator"]), ("degraded", "minor"))
@@ -2016,18 +2007,19 @@ class Live(unittest.TestCase):
         self.assertEqual(rows["usage:claude"]["windows"][0]["used_percent"], 40.0)
         self.assertEqual(rows["usage:codex"]["status"], "ok")
         self.assertEqual(rows["usage:codex"]["source"], "codex-app-server")
-        self.assertEqual(rows["usage:openrouter"],
-                         usage_sources.reading("openrouter", "unknown", "api",
-                                               error="OPENROUTER_API_KEY not set"))
-        self.assertEqual(rows["usage:gemini"]["status"], "no-source")
+        # sd:11269: no API reader runs before its provider is listed.
+        self.assertEqual(sorted(rows), ["usage:claude", "usage:codex"])
         self.assertNotIn("example.test", json.dumps(rows))
         self.assertIn("rows", done.stdout)
 
     def test_usage_reads_the_held_list_only_and_names_a_refused_line(self):
-        self.setting("dashboard.usage_providers", "codex\nnot a name\ngroq cap=5\n")
+        self.setting("dashboard.usage_providers", "codex\nnot a name\ngroq cap=5\nopenrouter\n")
         done = self.run_live("usage")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(sorted(self.rows("usage:")), ["usage:codex", "usage:groq"])
+        self.assertEqual(sorted(self.rows("usage:")), ["usage:codex", "usage:groq", "usage:openrouter"])
+        self.assertEqual(self.rows("usage:")["usage:openrouter"],
+                         usage_sources.reading("openrouter", "unknown", "api",
+                                               error="OPENROUTER_API_KEY not set"))
         self.assertIn("SD_REPORT_ATTENTION: dashboard.usage_providers line 2: not a provider name",
                       done.stdout)
 
@@ -2100,6 +2092,16 @@ class Live(unittest.TestCase):
         rows = self.rows("service-status:")
         self.assertEqual(len(rows), len(service_status.STARTING.splitlines()))
         self.assertEqual({row["status"] for row in rows.values()}, {"unknown"})
+
+    def test_an_edited_list_stays_as_the_operator_left_it(self):
+        self.env.update({name: "http://127.0.0.1:%d" % closed_port() for name in PROXIES},
+                        NO_PROXY="", no_proxy="")
+        edited = service_status.STARTING + "example http https://status.example.test\n"
+        self.setting("dashboard.status_services", edited)
+        done = self.run_live("services")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        held = writes.read_settings(self.connection(), ["dashboard.status_services"])
+        self.assertEqual(held["dashboard.status_services"], edited)
 
     def test_an_entry_dropped_from_its_list_is_removed_once(self):
         # sd:9256 round 5: a dropped entry's last row stood as its newest

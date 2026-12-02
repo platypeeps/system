@@ -12,6 +12,9 @@ one that fails, because `find_bin` falls back to
 the Homebrew prefix when PATH has none and the real binary's answer is not a
 fixture. What matters about `rtk` here is only that its failure is an
 `errors.rtk` entry beside the rows, not instead of them.
+
+The collector imports the pinned pack's sd_db (`SD_ACCEPTANCE_PACK`, else
+`.ci/pack`): run this with `make test SUITE=agent-meter`, which fetches it.
 """
 
 import json
@@ -30,8 +33,8 @@ SYSTEM = Path(__file__).resolve().parents[2]
 SCRIPT = SYSTEM / "local-agent-meter/agent-meter.py"
 #: The command pack checkout whose lib/ holds the sd_db the collector imports
 #: (sd:3279), as the script names it.
-PACK = Path(os.environ.get("SD_PACK_ROOT")
-            or Path.home() / "repos/platypeeps/sd-workflow")
+PACK = Path(os.environ.get("SD_ACCEPTANCE_PACK")
+            or Path(__file__).resolve().parents[2] / ".ci/pack")
 
 #: The shipped file's two `start` entries on their two bills, which is what
 #: the sampler names when it says `--provider claude` and `--provider codex`.
@@ -158,7 +161,7 @@ class MeterRun(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
-    def run_meter(self, *args, pythonpath=None, home=None, pack="", isolated=False):
+    def run_meter(self, *args, pythonpath=None, home=None, pack="", isolated=False, verb="record"):
         """`pack` is SD_PACK_ROOT; "" leaves the caller's, None removes it.
         `isolated` runs `python -I`, which drops PYTHONPATH and the cwd, so
         only the pack's lib/ and the interpreter's own packages can answer."""
@@ -180,7 +183,7 @@ class MeterRun(unittest.TestCase):
         if pythonpath is not None:
             env["PYTHONPATH"] = pythonpath
         return subprocess.run(
-            [sys.executable, *(["-I"] if isolated else []), str(SCRIPT),
+            [sys.executable, *(["-I"] if isolated else []), str(SCRIPT), *([verb] if verb else []),
              "--out", str(self.out), "--timeout", "10", *args],
             capture_output=True, text=True, env=env, timeout=60,
         )
@@ -432,7 +435,7 @@ class MeterRun(unittest.TestCase):
                    PATH=os.pathsep.join([str(self.bin), os.environ.get("PATH", "/usr/bin:/bin")]),
                    CODEX_HOME=str(self.codex_home), CSWAP_BIN=str(self.cswap),
                    CSWAP_FIXTURE=str(self.cswap_fixture))
-        done = subprocess.run([sys.executable, str(SCRIPT), "--no-db", "--timeout", "10"],
+        done = subprocess.run([sys.executable, str(SCRIPT), "record", "--no-db", "--timeout", "10"],
                               capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.lines(), [])
@@ -454,7 +457,7 @@ class MeterRun(unittest.TestCase):
                            CODEX_HOME=str(self.codex_home), CSWAP_BIN=str(self.cswap),
                            CSWAP_FIXTURE=str(self.cswap_fixture))
                 env.pop("AGENT_METER_FILE", None)
-                done = subprocess.run([sys.executable, str(SCRIPT), "--no-db", "--timeout", "10"],
+                done = subprocess.run([sys.executable, str(SCRIPT), "record", "--no-db", "--timeout", "10"],
                                       capture_output=True, text=True, env=env, timeout=60)
                 self.assertNotEqual(done.returncode, 0, done.stdout)
                 self.assertIn(".env:1: AGENT_METER_FILE: ", done.stderr)
@@ -806,6 +809,12 @@ class MeterRun(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn(str(self.out), done.stderr)
         self.assertNotIn("Traceback", done.stderr)
+
+    def test_a_call_without_a_command_still_records_a_reading(self):
+        """sd:11294 review: installed job copies call it with no command; they keep recording."""
+        done = self.run_meter("--no-db", verb=None)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(self.lines()), 1)
 
     def test_help_names_the_subcommands(self):
         done = subprocess.run([sys.executable, str(SCRIPT), "--help"],

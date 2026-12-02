@@ -137,9 +137,20 @@ class SdmLoginTest(unittest.TestCase):
         self.assertTrue(os.access(self.installed, os.X_OK))
 
     def test_a_profile_without_a_copy_installs_none(self):
+        # sd:11269: the helper is a per-profile extra, not a global entry,
+        # so a profile without a copy does not even name it.
         out = self.run_stage("personal", "--apply")
-        self.assertIn(f"--      {NAME} not captured for personal yet", out)
+        self.assertNotIn(NAME, out)
         self.assertFalse(self.installed.exists())
+
+    def test_any_command_a_profile_carries_installs(self):
+        tool = self.config / "machine-setup/dotfiles/personal/.local/bin/example-tool"
+        tool.parent.mkdir(parents=True)
+        tool.write_text("#!/bin/sh\necho example\n")
+        out = self.run_stage("personal", "--apply")
+        self.assertIn("MISSING .local/bin/example-tool", out)
+        self.assertTrue(os.access(self.home / ".local/bin/example-tool", os.X_OK))
+        self.assertNotIn(NAME, out)
 
     def test_signed_in_prints_status_and_logs_nothing_in(self):
         result, calls = self.helper(0)
@@ -180,7 +191,9 @@ class SdmLoginTest(unittest.TestCase):
                 self.assertEqual(calls, ["sdm status"])
                 self.assertIn("SDM_EMAIL", result.stderr)
                 self.assertIn("export SDM_EMAIL", result.stderr)
-                self.assertIn("machine-setup.env.example", result.stderr)
+                # sd:11269: the shared example names no StrongDM setting.
+                self.assertNotIn("machine-setup.env.example", result.stderr)
+                self.assertIn("SDM_EMAIL=<your sign-in email>", result.stderr)
                 self.assertIn(str(self.config / "machine-setup/machine-setup.env"), result.stderr)
 
     def test_another_status_failure_is_not_signed_out(self):
