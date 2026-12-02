@@ -549,6 +549,24 @@ class HeldLockSyncTest(unittest.TestCase):
         self.assertTrue(lock.exists(), "sync removed the lock")
         self.assertEqual(before, f.head(repo))
 
+    def test_a_stale_lock_with_content_says_move_it_aside_not_remove(self):
+        """NEW. sd:11719 review: a lock with content may hold the only copy
+        of a staged index. The pull fails on it, and the report says to
+        move it aside, never to remove it."""
+        f = self.fixture()
+        repo, lock = self.held(f, 25)
+        lock.write_bytes(b"DIRC staged index")
+        then = time.time() - 25 * 3600
+        os.utime(lock, (then, then))
+
+        result = f.run("sync", expect=1)
+
+        self.assertRegex(result.stdout, r"25 h old; past 24 h it is stale, and it has"
+                                        r" content, maybe a staged index: move it aside"
+                                        r" by hand \(mv '\S*index\.lock' '\S*index\.lock\.saved'\)")
+        self.assertNotIn("remove it by hand", result.stdout)
+        self.assertEqual(lock.read_bytes(), b"DIRC staged index")
+
     def test_a_pull_that_fails_for_another_reason_still_fails(self):
         """PIN. Only a held lock is a skip: a diverged default branch with a
         lock elsewhere on disk is still a failure."""
@@ -808,9 +826,11 @@ class RefreshTest(unittest.TestCase):
     def test_a_stale_lock_with_content_is_kept(self):
         """sd:10847 lead review: a lock git wrote an index into holds a
         change it never renamed into place; removing it loses that.
-        Only a 0-byte lock is removed; this one is named for a hand rm."""
+        Only a 0-byte lock is removed; this one is named for a hand mv
+        aside, never an rm, which would lose that index (sd:11719)."""
         line, lock = self.locked_refresh(content="DIRC pending index\n")
-        self.assertIn("rm '", line)
+        self.assertIn(f"mv '{lock}' '{lock}.saved'", line)
+        self.assertNotIn("rm '", line)
         self.assertNotIn("removed", line)
 
     def test_a_held_index_lock_names_its_pids_and_no_rm(self):
