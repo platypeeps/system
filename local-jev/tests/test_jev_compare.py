@@ -842,6 +842,33 @@ class TheConfigFile(CompareCase):
                 self.assertEqual(len(sent), 1)
                 self.assertNotIn("authorization", sent[0]["headers"])
 
+    def key_sent(self, kev_port, url):
+        """The Authorization header one call sends with this kev port and URL."""
+        Arm.seen = []
+        self.calls = getattr(self, "calls", 0) + 1
+        self.kev_config(f'KEV_PORT="{kev_port}"\nKEV_API_KEY="kev-plain-test-key"\n')
+        result = self.via_entrypoint(JEV_COMPARE_KEV_URL=url)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.wait_rows(2 * self.calls)
+        sent = [s for s in Arm.seen if s["path"].startswith("/v1/systemone")]
+        self.assertEqual(len(sent), 1)
+        return sent[0]["headers"].get("authorization")
+
+    def test_an_explicit_url_of_the_kev_service_keeps_its_key(self):
+        # The key follows the server, not whether a URL is set: the URL
+        # kev.sh serves, written out, is still that service (review 3).
+        port = self.base.rsplit(":", 1)[1]
+        self.assertEqual(self.key_sent(port, self.base + "/v1/systemone"),
+                         "Bearer kev-plain-test-key")
+
+    def test_a_url_that_only_resembles_the_kev_service_gets_no_key(self):
+        port = self.base.rsplit(":", 1)[1]
+        url = self.base + "/v1/systemone"
+        # A port that is a prefix of the URL's, a pattern, and no port.
+        for kev_port in (port[:-1], "*", port + "/v1/systemone#", ""):
+            with self.subTest(kev_port=kev_port):
+                self.assertIsNone(self.key_sent(kev_port, url))
+
     def test_a_jev_compare_setting_beats_the_kev_service_config(self):
         self.kev_config('KEV_PORT="9"\nKEV_MODEL="example/kev-other"\n')
         result = self.via_entrypoint(

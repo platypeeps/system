@@ -53,18 +53,33 @@ kev_value() {
   unset kev_v
 }
 # Set-ness decides the fallback, not the value: an exported empty KEV_API_KEY
-# switches auth off. The service key goes only to the service's own URL: a
-# JEV_COMPARE_KEV_URL set by the caller or jev's .env may name another
-# server, so it gets no key from kev's .env, and no ref is read for it.
+# switches auth off. The service key follows the server, not whether a URL
+# is set: it goes to the URL kev.sh serves (127.0.0.1 and the service's
+# port, 8009 unless KEV_PORT names one), spelled out in JEV_COMPARE_KEV_URL
+# or not. Any other URL may be another server: it gets no key from kev's
+# .env, and no ref is read for it.
 [ -n "${KEV_MODEL+set}" ] || KEV_MODEL="$(kev_value KEV_MODEL)"
-if [ -z "${KEV_API_KEY+set}" ] && [ -z "${JEV_COMPARE_KEV_URL:-}" ]; then
+kev_port="${KEV_PORT:-$(kev_value KEV_PORT)}"
+kev_own=1
+if [ -n "${JEV_COMPARE_KEV_URL:-}" ]; then
+  kev_own=
+  kev_serves="${kev_port:-8009}"
+  # Digits only: a port with a pattern character would match any URL.
+  case "$kev_serves" in
+    ''|*[!0-9]*) ;;
+    *) case "$JEV_COMPARE_KEV_URL" in
+         "http://127.0.0.1:$kev_serves"|"http://127.0.0.1:$kev_serves"/*) kev_own=1 ;;
+       esac ;;
+  esac
+fi
+if [ -z "${KEV_API_KEY+set}" ] && [ -n "$kev_own" ]; then
   KEV_API_KEY="$(kev_value KEV_API_KEY)"
 fi
 case "${KEV_API_KEY:-}" in change-me|changeme) KEV_API_KEY="" ;; esac
-if [ -z "${JEV_COMPARE_KEV_URL:-}" ]; then
-  kev_port="${KEV_PORT:-$(kev_value KEV_PORT)}"
-  [ -z "$kev_port" ] || JEV_COMPARE_KEV_URL="http://127.0.0.1:$kev_port/v1/systemone"
+if [ -z "${JEV_COMPARE_KEV_URL:-}" ] && [ -n "$kev_port" ]; then
+  JEV_COMPARE_KEV_URL="http://127.0.0.1:$kev_port/v1/systemone"
 fi
+unset kev_port kev_own kev_serves
 for var in KEV_MODEL KEV_API_KEY JEV_COMPARE_KEV_URL; do
   eval "value=\${$var:-}"
   # shellcheck disable=SC2163 # exports the variable var names
