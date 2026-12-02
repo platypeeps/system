@@ -663,12 +663,12 @@ class BackupDestinationTest(unittest.TestCase):
     job refuses; named, it writes there.
     """
 
-    def run_job(self, name, prefix="", **env):
+    def run_job(self, name, prefix="", suffix="", **env):
         fx = Fixture()
         self.addCleanup(fx.destroy)
         (fx.home / ".config" / "system").mkdir(parents=True)
         (fx.home / ".config" / "system" / "marker").write_text("x")
-        fx.write_job(name, prefix + (EXAMPLES / f"{name}.job").read_text())
+        fx.write_job(name, prefix + (EXAMPLES / f"{name}.job").read_text() + suffix)
         return fx, fx.exec_job(name, extra_env=env)
 
     def test_system_config_backup_refuses_without_a_destination(self):
@@ -803,14 +803,25 @@ class BackupDestinationTest(unittest.TestCase):
         """REGRESSION (sd:11268 review): the check matched /Volumes/*/*
         only and judged the disk folder alone; a disk root, or a path
         that leaves the disk by '..', wrote to the boot disk."""
+        # REGRESSION (sd:11487): a regressed refusal wrote the backup to
+        # /tmp. The command now finds its writers as stubs that record and
+        # fail, so a regression fails here and writes nothing outside.
+        stubs = pathlib.Path(tempfile.mkdtemp(prefix="example-writers."))
+        self.addCleanup(shutil.rmtree, stubs, True)
+        calls = stubs / "calls"
+        for writer in ("mkdir", "tar", "mv", "find", "ls"):
+            (stubs / writer).write_text(f'#!/bin/sh\nprintf "%s\\n" "$0 $*" >> "{calls}"\nexit 1\n')
+            (stubs / writer).chmod(0o755)
+        suffix = f'JOB_COMMAND="PATH=\'{stubs}\':\\$PATH; $JOB_COMMAND"\n'
         for dest in ("/Volumes/example-detached-disk", "/Volumes", "/Volumes/../tmp/example-config"):
             with self.subTest(dest=dest):
-                fx, result = self.run_job("system-config-backup", SYSTEM_CONFIG_BACKUP_DESTINATION=dest)
+                fx, result = self.run_job("system-config-backup", suffix=suffix,
+                                          SYSTEM_CONFIG_BACKUP_DESTINATION=dest)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 log = result.stdout + result.stderr + "".join(
                     p.read_text() for p in (fx.folder / "logs").glob("*.log"))
                 self.assertIn("refusing to write a backup to the boot disk", log)
-        self.assertFalse(pathlib.Path("/tmp/example-config").exists())
+                self.assertFalse(calls.exists(), calls.read_text() if calls.exists() else "")
 
     def test_repos_mirror_reads_its_destination(self):
         text = (EXAMPLES / "repos-mirror.job").read_text()
