@@ -1726,6 +1726,118 @@ class ServiceFilters(unittest.TestCase):
         self.assertEqual(len(plain["components"]), 4)
 
 
+#: A Cloudflare-shaped page: a region degraded by one far site, a
+#: product group degraded by Workers, and the components one operator
+#: watches all operational (sd:11438).
+EDGE = {
+    "page": {"url": "https://status.example.test"},
+    "status": {"indicator": "minor"},
+    "components": [
+        {"id": "na", "name": "North America", "group": True, "group_id": None,
+         "status": "partial_outage"},
+        {"id": "abq", "name": "Albuquerque, United States - (ABQ)", "group": False,
+         "group_id": "na", "status": "partial_outage"},
+        {"id": "den", "name": "Denver, United States - (DEN)", "group": False,
+         "group_id": "na", "status": "operational"},
+        {"id": "core", "name": "Cloudflare Sites and Services", "group": True,
+         "group_id": None, "status": "degraded_performance"},
+        {"id": "workers", "name": "Workers", "group": False, "group_id": "core",
+         "status": "degraded_performance"},
+        {"id": "cache", "name": "CDN/Cache", "group": False, "group_id": "core",
+         "status": "operational"},
+        {"id": "dns", "name": "Authoritative DNS", "group": False, "group_id": "core",
+         "status": "operational"},
+        {"id": "turnstile", "name": "Turnstile", "group": False, "group_id": "core",
+         "status": "operational"}],
+    "incidents": [
+        {"id": "i1", "name": "ABQ rerouted", "status": "identified", "impact": "minor",
+         "created_at": "2026-11-17T10:00:00Z", "components": [{"id": "abq"}]},
+        {"id": "i2", "name": "Workers errors", "status": "investigating",
+         "impact": "minor", "created_at": "2026-11-17T10:00:00Z",
+         "components": [{"id": "workers"}]}]}
+WATCHED = ["denver-united-states-den", "cdn-cache", "authoritative-dns", "turnstile"]
+
+
+class ComponentFilters(unittest.TestCase):
+    """groups= names single components by their slug (sd:11438)."""
+
+    def read(self, options, answer=EDGE):
+        return service_status.read_service(
+            ("svc", "statuspage", "https://status.example.test/api", [], options), NOW,
+            fetch=answering(answer))
+
+    def test_the_slug_of_a_name(self):
+        for name, want in (("Denver, United States - (DEN)", "denver-united-states-den"),
+                           ("CDN/Cache", "cdn-cache"), ("Authoritative DNS", "authoritative-dns"),
+                           ("Turnstile", "turnstile"), ("North America", "north-america"),
+                           ("Latin America & the Caribbean", "latin-america-the-caribbean"),
+                           ("  --  ", ""), (None, None), (7, None)):
+            with self.subTest(name=name):
+                self.assertEqual(service_status.group_key(name), want)
+
+    def test_watched_components_read_ok_beside_outages_elsewhere(self):
+        got = self.read({"groups": WATCHED})
+        self.assertEqual(got["status"], "ok", got)
+        self.assertEqual(got["incidents"], [])
+        self.assertEqual(got["components"], [])
+
+    def test_a_watched_component_degraded_reads_degraded(self):
+        for cid in ("turnstile", "den", "cache", "dns"):
+            with self.subTest(component=cid):
+                comps = [dict(c, status="degraded_performance") if c["id"] == cid else c
+                         for c in EDGE["components"]]
+                got = self.read({"groups": WATCHED}, dict(EDGE, components=comps))
+                self.assertEqual(got["status"], "degraded", got)
+                self.assertEqual(len(got["components"]), 1, got)
+
+    def test_an_incident_on_a_watched_component_stays(self):
+        incident = dict(EDGE["incidents"][1], name="Turnstile errors", impact="major",
+                        components=[{"id": "turnstile"}, {"id": "workers"}])
+        got = self.read({"groups": WATCHED}, dict(EDGE, status={"indicator": "major"},
+                                                  incidents=[incident]))
+        self.assertEqual(got["status"], "outage", got)
+        self.assertEqual([i["title"] for i in got["incidents"]], ["Turnstile errors"])
+
+    def test_an_incident_on_a_watched_leafs_parent_stays(self):
+        # Status pages often link an incident to the group alone; the
+        # watched leaf's row stays operational meanwhile (lane review).
+        incident = dict(EDGE["incidents"][1], name="Core outage", impact="major",
+                        components=[{"id": "core"}])
+        got = self.read({"groups": ["turnstile"]}, dict(EDGE, status={"indicator": "major"},
+                                                        incidents=[incident]))
+        self.assertEqual(got["status"], "outage", got)
+        self.assertEqual([i["title"] for i in got["incidents"]], ["Core outage"])
+        self.assertEqual(got["components"], [])
+
+    def test_a_group_and_a_component_mix(self):
+        # The group keeps its row and every child; the leaf keeps itself.
+        got = self.read({"groups": ["cloudflare-sites-and-services",
+                                    "denver-united-states-den"]})
+        self.assertEqual(got["status"], "degraded", got)
+        self.assertEqual(sorted(c["name"] for c in got["components"]),
+                         ["Cloudflare Sites and Services", "Workers"])
+        self.assertEqual([i["title"] for i in got["incidents"]], ["Workers errors"])
+
+    def test_a_name_two_components_share_is_unknown_never_ok(self):
+        # Another Turnstile under North America in major_outage: the
+        # name cannot say which one is watched.
+        twin = {"id": "t2", "name": "Turnstile", "group": False, "group_id": "na",
+                "status": "major_outage"}
+        page = dict(EDGE, status={"indicator": "major"},
+                    components=EDGE["components"] + [twin])
+        got = self.read({"groups": WATCHED}, page)
+        self.assertEqual(got["status"], "unknown", got)
+        self.assertIn("turnstile", got["error"])
+        # Unchosen, the shared name is no matter.
+        got = self.read({"groups": ["denver-united-states-den"]}, page)
+        self.assertEqual(got["status"], "ok", got)
+
+    def test_a_component_the_page_lacks_is_unknown_never_ok(self):
+        got = self.read({"groups": WATCHED + ["bogota-colombia-bog"]})
+        self.assertEqual(got["status"], "unknown")
+        self.assertIn("bogota-colombia-bog", got["error"])
+
+
 class Services(unittest.TestCase):
     def read(self, kind, answer, url="https://status.example.test/api"):
         return service_status.read_service(("svc", kind, url, ["claude"]), NOW,
