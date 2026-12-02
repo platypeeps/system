@@ -414,10 +414,27 @@ class HeldLockSyncTest(unittest.TestCase):
         result = f.run("sync", expect=0)
 
         self.assertRegex(result.stdout, r"removed stale \S*/a/proj/\.git/index\.lock,"
-                                        r" 60 min old, no git process in it; pulling again")
+                                        r" 60 min old, no git process in it; pulling")
         self.assertFalse(lock.exists(), "sync kept the stale lock")
         self.assertEqual(want, f.head(repo))
         self.assertIn("all repos synced", result.stdout)
+
+    def test_a_stale_lock_in_an_up_to_date_checkout_is_removed(self):
+        """NEW. sd:11719: `git pull` with nothing to fetch takes no index
+        lock, so it succeeded and the cleaner never ran; a dead git's lock
+        then sat for days and failed every hand pull and post-merge pull.
+        sync now clears a provably stale lock before the pull."""
+        f = self.fixture()
+        repo = f.repo()
+        lock = pathlib.Path(repo) / ".git/index.lock"
+        lock.write_text("")
+        then = time.time() - 3600
+        os.utime(lock, (then, then))
+
+        result = f.run("sync", expect=0)
+
+        self.assertRegex(result.stdout, r"removed stale \S*/\.git/index\.lock, 60 min old")
+        self.assertFalse(lock.exists(), "sync kept the stale lock in an up-to-date checkout")
 
     def test_the_pull_leaves_no_detached_maintenance_in_the_checkout(self):
         """NEW. sd:8271: a pull's fetch starts `git maintenance run --auto
