@@ -112,8 +112,8 @@ python3 tests/test_ports.py
 # the venv, and the guard below demands this line.
 python3 tests/test_instruction_caps.py
 
-# The public repo names none of one operator's disks or hobbies
-# (sd:11268). Stdlib and git only, so it runs here before the venv, and
+# The public repo names none of one operator's disks, hobbies, zone,
+# profiles or handles (sd:11268, sd:11272). Stdlib and git only, so it runs here before the venv, and
 # the guard below demands this line.
 python3 tests/test_operator_specifics.py
 
