@@ -521,13 +521,19 @@ def wanted(env, stage) -> bool:
     return stage_listed(env, stage)
 
 
+#: The Kev arm follows no redirect and no proxy: either carried the
+#: Authorization header, and with it the service key, to another host.
+#: A redirect is a decline, "HTTP 302".
+KEV_OPENER = jev.LOCAL_OPENER
+
+
 def kev_arm(job: dict, env, opener=None) -> dict:
     event = {"provider": jev.BASELINE_PROVIDER,
              "model": (env.get("JEV_COMPARE_KEV_MODEL") or env.get("KEV_MODEL") or
                        DEFAULT_KEV_MODEL).strip(),
              "usd": 0.0}
     headers = {}
-    key = (env.get("KEV_API_KEY") or "").strip()
+    key = jev.kev_key(env.get("KEV_API_KEY"), env, timeout_of(env))
     if key:
         headers["Authorization"] = f"Bearer {key}"
     payload = dict(job["payload"], model=KEV_REQUEST_MODEL)
@@ -536,7 +542,7 @@ def kev_arm(job: dict, env, opener=None) -> dict:
     try:
         try:
             response = http_json((env.get("JEV_COMPARE_KEV_URL") or DEFAULT_KEV_URL).strip(),
-                                 payload, headers, timeout_of(env), opener)
+                                 payload, headers, timeout_of(env), opener or KEV_OPENER)
         finally:
             event["duration_ms"] = int(round((time.monotonic() - started) * 1000))
         event["_response"] = response
