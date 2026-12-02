@@ -7,7 +7,6 @@ offline against a temporary HOME and config root.
 import json
 import os
 import pathlib
-import socket
 import subprocess
 import sys
 import tarfile
@@ -18,7 +17,10 @@ import unittest
 
 FOLDER = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = FOLDER / "sensitive-backup.sh"
-HOST = socket.gethostname().split(".")[0].lower()
+#: The machine every case runs on. A sitecustomize first on PYTHONPATH pins
+#: socket.gethostname, so no case reads the real host (sd:11317).
+HOST = "satellite-one"
+HOST_SHIM = 'import socket\nsocket.gethostname = lambda: "Satellite-One.example.test"\n'
 MONTH = time.strftime("%Y-%m")
 
 FAKE_OP = textwrap.dedent("""\
@@ -71,7 +73,9 @@ class SensitiveBackupTest(unittest.TestCase):
         (bin_dir / "fake_op.py").write_text(FAKE_OP)
         self.state = self.root / "vault.json"
         self.vault([])
+        (bin_dir / "sitecustomize.py").write_text(HOST_SHIM)
         self.env = {**os.environ, "HOME": str(self.home),
+                    "PYTHONPATH": os.pathsep.join(filter(None, [str(bin_dir), os.environ.get("PYTHONPATH")])),
                     "SYSTEM_TOOLS_CONFIG": str(self.config),
                     "OP_SERVICE_ACCOUNT_TOKEN": "token-for-test",
                     "FAKE_OP_STATE": str(self.state), "TMPDIR": str(self.root),

@@ -117,8 +117,11 @@ def _stub(d, name, body):
 
 
 def stamped(**ago):
-    """The capture time in a report's file name, `-YYYY-MM-DD-HHMMSS`, that long ago."""
-    return (datetime.now() - timedelta(**ago)).strftime("-%Y-%m-%d-%H%M%S")
+    """The capture time in a report's file name, `-YYYY-MM-DD-HHMMSS`, that long ago.
+
+    Local wall time of that instant, so a DST change in between moves no
+    stamp an hour off (sd:11317)."""
+    return datetime.fromtimestamp(time.time() - timedelta(**ago).total_seconds()).strftime("-%Y-%m-%d-%H%M%S")
 
 
 class JevOrdering(unittest.TestCase):

@@ -22,8 +22,8 @@ from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPT = HERE.parent / "weekly-digest.sh"
-PACK = pathlib.Path(os.environ.get("SD_PACK_ROOT")
-                    or pathlib.Path.home() / "repos/platypeeps/sd-workflow")
+PACK = pathlib.Path(os.environ.get("SD_ACCEPTANCE_PACK")
+                    or pathlib.Path(__file__).resolve().parents[2] / ".ci/pack")
 HEADING = "jev against the fallback, last 7 days (per stage):"
 UNKNOWN = "jev against the fallback: unknown (the judgment ledger read failed)"
 

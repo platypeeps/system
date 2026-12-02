@@ -544,6 +544,10 @@ regression test tests anything; point the suite at an old copy to see it:
 REPO_SYNC_TEST_SCRIPT=/tmp/old-repo-sync.sh ./repo-sync.sh test
 ```
 
+With an override set, `test` fetches the pack pin with `make pack` and runs
+unittest itself, so the override reaches the suite and unittest options
+pass through; without one, it hands off to `make test SUITE=repo-sync`.
+
 A `PIN` case records a decision rather than reproducing a bug — that the
 list keeps conf order instead of sorting, that a nightly with nothing to
 report stays silent.

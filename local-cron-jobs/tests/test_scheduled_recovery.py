@@ -17,7 +17,7 @@ from sd_db.shadow_sync import TRACKER, read_watermark, write_watermark
 from sd_db.testing.home import FixtureHome
 
 SYSTEM = Path(__file__).resolve().parents[2]
-PACK = Path(os.environ.get("SD_ACCEPTANCE_PACK", SYSTEM.parent / "pack"))
+PACK = Path(os.environ.get("SD_ACCEPTANCE_PACK") or SYSTEM / ".ci/pack")
 
 
 class ScheduledRecovery(unittest.TestCase):

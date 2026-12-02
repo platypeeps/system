@@ -12,6 +12,13 @@ check:
 test:
 	sh tests/check.sh suite "$(SUITE)"
 
+# `make pack` fetches the pack pin into .ci/pack and runs no suite: a
+# hand run that aims a suite at old code with a *_TEST_SCRIPT override
+# runs unittest itself against that pin (lib/hand-run.sh, sd:11317).
+.PHONY: pack
+pack:
+	sh tests/check.sh pack
+
 # `make post-merge` runs in the hub checkout after the lane merges a PR
 # here (pack sd:3566): move the checkout to the merge, rewrite stale agent
 # prompt targets (it writes nothing current and refuses hand edits), then

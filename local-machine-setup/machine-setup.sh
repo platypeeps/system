@@ -10744,6 +10744,8 @@ environment:
   MACHINE_SETUP_RELEASE_BASE  tests only: the URL that stands in for https://github.com
   MACHINE_SETUP_UNITY_ROOT    tests only: the folder that stands in for /Applications/Unity
   MACHINE_SETUP_UNITY_BASE    tests only: the URL that stands in for Unity's download site
+  SD_ACCEPTANCE_PACK      test: the pinned pack the suite runs against;
+                          unset hands the run to make test
   MACHINE_SETUP_TMPDISK_MB  tmpdisk: the RAM disk's size in MiB; unset turns
                           the stage off (sd:7092)
   MACHINE_SETUP_TMPDISK_VOLUMES  tests only: the folder that stands in for /Volumes
@@ -10835,8 +10837,9 @@ case "$VERB" in
   # so the pack's lib/, the sd_db doctor reads, goes on PYTHONPATH (sd:3279).
   test)
     shift
-    PYTHONPATH="$SD_PACK_ROOT/lib${PYTHONPATH:+:$PYTHONPATH}" \
-      exec "${PYTHON:-python3}" -m unittest discover -s "$DIR/tests" -t "$DIR" "$@"
+    [ -n "${SD_ACCEPTANCE_PACK:-}" ] || exec sh "$DIR/../lib/hand-run.sh" machine-setup "$@"
+    export SD_PACK_ROOT="$SD_ACCEPTANCE_PACK" PYTHONPATH="$SD_ACCEPTANCE_PACK/lib${PYTHONPATH:+:$PYTHONPATH}"
+    exec "${PYTHON:-python3}" -m unittest discover -s "$DIR/tests" -t "$DIR" "$@"
     ;;
   upgrade) cmd_upgrade ;;
   upgrade-report) cmd_upgrade_report ;;

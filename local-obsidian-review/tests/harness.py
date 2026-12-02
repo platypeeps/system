@@ -25,9 +25,9 @@ TOOL_DIR = HERE.parent
 TOOL = TOOL_DIR / "obsidian-review.sh"
 FIXTURES = HERE / "fixtures"
 #: The command pack checkout whose lib/ holds sd_db: the gate's pin when it
-#: sets SD_PACK_ROOT, else the home clone. Read before any run moves HOME.
-PACK_ROOT = pathlib.Path(os.environ.get("SD_PACK_ROOT")
-                         or pathlib.Path.home() / "repos/platypeeps/sd-workflow")
+#: sets SD_ACCEPTANCE_PACK, else the repo's .ci/pack. Read before any run moves HOME.
+PACK_ROOT = pathlib.Path(os.environ.get("SD_ACCEPTANCE_PACK")
+                         or pathlib.Path(__file__).resolve().parents[2] / ".ci/pack")
 sys.path.insert(0, str(PACK_ROOT / "lib"))
 
 #: The one date a run uses. `build_root` writes the notes' added dates from
