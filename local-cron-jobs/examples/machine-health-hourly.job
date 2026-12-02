@@ -7,10 +7,11 @@
 # Every machine runs it: local-machine-setup/examples/profiles/common.cron
 # names it. SD_PACK_ROOT is escaped so the `bash -c` that runs the command
 # reads it, after ~/.config/shell/env.sh; this file is sourced before
-# env.sh is.
+# env.sh is. A machine without the pack has no database to report to, so
+# the run says so and exits 0 (sd:11271).
 JOB_SCHEDULE="15 * * * *"
 JOB_TIMEOUT="5m"
-JOB_COMMAND="\"\${SD_PACK_ROOT:-\$HOME/repos/platypeeps/sd-workflow}/bin/sd\" services list --record 3600"
+JOB_COMMAND="sd=\"\${SD_PACK_ROOT:-\$HOME/repos/platypeeps/sd-workflow}/bin/sd\"; if [ ! -x \"\$sd\" ]; then echo \"skipped: no sd pack at \$sd\"; exit 0; fi; \"\$sd\" services list --record 3600"
 JOB_PROMPT=""
 JOB_MODEL=""
 JOB_CLAUDE_ARGS=""

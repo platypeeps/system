@@ -58,6 +58,33 @@ sh local-bin-links/bin-links.sh help      # put the tools on PATH
 sh local-redis/redis.sh help              # every entrypoint answers help
 ```
 
+### Prerequisite: the sd command pack
+
+Many tools and cron jobs call the `sd` workflow commands from
+[platypeeps/sd-workflow](https://github.com/platypeeps/sd-workflow).
+Clone it to `~/repos/platypeeps/sd-workflow`, or set `SD_PACK_ROOT` to
+its checkout, and run its installer. A job that needs it and finds no
+pack says so and exits 0, as `machine-health-hourly` does.
+
+### Personal and optional tools
+
+These tools serve one operator's own setup. Nothing runs them unless you
+turn them on, and the rest of the repository works without them.
+
+| Tool | What it is for | To skip it |
+| --- | --- | --- |
+| `local-home-prep` | an evening model run that preps the home's day | leave `home-prep-daily` out of `<profile>.cron` |
+| `local-mail-intake` | who owes a reply in shared mail aliases | leave `mail-intake-daily` out of `<profile>.cron` |
+| `local-ai-songs-backup` | a nightly copy of audio and video files | install no cron job for it |
+| `local-msgsnap` | a snapshot of the Messages database | leave `msgsnap-nightly` out of `<profile>.cron` |
+| `local-worldmonitor` | a local world-monitor checkout | run it by hand only; nothing installs it |
+| `local-cswap` | one Claude account across machines | leave `cswap-sync` out of `<profile>.cron` |
+| `local-trellis` | image-to-3D runs | run it by hand only; nothing installs it |
+| `local-ha-mcp` | a Home Assistant MCP bridge | add no MCP client entry for `ha-mcp` |
+
+Jev and claude-mem are opt-in through the machine-setup profile's
+`.optional` list; see `local-machine-setup/README.md`.
+
 ## Configuration
 
 Private and per-machine values live in one folder outside the checkout:

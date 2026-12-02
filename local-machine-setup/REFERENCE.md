@@ -150,6 +150,10 @@ Standalone apps (informational — nothing installs these).
 
 `local-cron-jobs` job names to install; this host's own jobs need no entry.
 
+### `.optional`
+
+Opt-in tools, one name per line: `jev` (the `bin` stage links it, and a satellite gets its shadow file) and `claude-mem` (the `tooling` stage turns its work state off). A machine whose profile names neither installs neither (sd:11296). Where `jev` is not named and Jev's kill switch does not read off, the `bin` stage and a satellite's `satellite` stage run `jev off`, so a machine that opts in later runs `jev on` once (sd:11294).
+
 ### `.spotlight`
 
 Spotlight privacy exclusions: absolute paths, a leading `~` is the account's home.
@@ -246,7 +250,7 @@ Delegates to: the pack's `bin/sd-db`, `tailscale`.
 
 ### `satellite`
 
-On a profile with a `.satellite`: writes `~/.config/sd/hub.json`, checks that the pack's `lib/sd_db`, which every caller runs, is the hub's build (`DIFFERS` names both values; `local-repo-sync/repo-sync.sh follow` moves the pack to the hub's pin, sd:3279), and installs the hub's `providers.yaml`. It passes the hub's tailnet IP (`tailscale ip -4`) as `--address`, and where codex is installed it holds the `sd-hub` permissions profile in `~/.codex/config.toml`: the sandbox's SOCKS5 proxy allows only the IP `hub.json` names, with no local binding (Codex checks the host, not the port; sd:10754). A local `sd.db` is `EXTRA` and stops the stage; a hub that does not answer is `SKIP`. On a satellite (a `.satellite` or a `hub.json`, and no hub agent in the profile), each hub-only job in `SD_HUB_ONLY_AGENTS` that is installed or loaded is `EXTRA` and stays. A satellite that holds the hub role (see "Hub failover") is `SKIP`. Where `jev` is on `PATH`, a missing jev shadow file is `MISSING`, and `--apply` runs `jev shadow on` (sd:2838). Installs no LaunchAgent.
+On a profile with a `.satellite`: writes `~/.config/sd/hub.json`, checks that the pack's `lib/sd_db`, which every caller runs, is the hub's build (`DIFFERS` names both values; `local-repo-sync/repo-sync.sh follow` moves the pack to the hub's pin, sd:3279), and installs the hub's `providers.yaml`. It passes the hub's tailnet IP (`tailscale ip -4`) as `--address`, and where codex is installed it holds the `sd-hub` permissions profile in `~/.codex/config.toml`: the sandbox's SOCKS5 proxy allows only the IP `hub.json` names, with no local binding (Codex checks the host, not the port; sd:10754). A local `sd.db` is `EXTRA` and stops the stage; a hub that does not answer is `SKIP`. On a satellite (a `.satellite` or a `hub.json`, and no hub agent in the profile), each hub-only job in `SD_HUB_ONLY_AGENTS` that is installed or loaded is `EXTRA` and stays. A satellite that holds the hub role (see "Hub failover") is `SKIP`. Where the profile's `.optional` does not name `jev` and Jev's kill switch does not read off, it is `DIFFERS` and `--apply` runs `jev off` (sd:11294). Unless that switch reads off on such a profile, where `jev` is on `PATH`, a missing jev shadow file is `MISSING`, and `--apply` runs `jev shadow on` (sd:2838). Installs no LaunchAgent.
 
 Delegates to: `sd_db.satellite` from `$SD_PACK_ROOT/lib` under `SD_DB_PYTHON` (default: the pack's virtualenv).
 

@@ -161,6 +161,15 @@ class TheTree(unittest.TestCase):
         self.assertIn("local-cswap", named)
         self.assertEqual(set(), named - folders, "a deviation names a folder that is gone; drop it")
 
+    def test_each_deviation_carries_its_reason(self):
+        """sd:11294: a kept deviation says why it cannot conform."""
+        text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        section = text.split("Deliberate deviations", 1)[1].split("\n## ", 1)[0]
+        bullets = [line for line in section.splitlines() if line.startswith("- ")]
+        self.assertGreater(len(bullets), 0, "no deviation lines found")
+        bare = [line for line in bullets if not line.partition(" Why: ")[2].strip()]
+        self.assertEqual([], bare, "each deviation line ends with ` Why: <reason>`")
+
     def test_every_entrypoint_is_tracked_executable(self):
         found = entrypoints(index())
         self.assertIn("local-repo-sync/repo-sync.sh", found, "the enumeration found no entrypoints")
