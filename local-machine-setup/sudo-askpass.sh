@@ -4,7 +4,7 @@
 # sudo runs it with its prompt as the one argument and reads the password
 # from its stdout. It prints the password of the login-Keychain item
 # machine-setup-sudo, account `id -un`, which the operator creates on each
-# machine (README: Unattended sudo); without the item it prints nothing and
+# machine (REFERENCE.md: Unattended sudo); without the item it prints nothing and
 # exits with security's code, so sudo refuses as it would with no terminal.
 # machine-setup.sh sets it only for the casks that need sudo (sudo_casks)
 # and the App Store upgrades (sd:7248).

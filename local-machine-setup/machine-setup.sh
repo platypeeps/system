@@ -3970,7 +3970,7 @@ stage_sd() {
   # An old hub demoted by the README keeps its hub profile until it takes the
   # role back; a database built here would stop that promote at step 1.
   if sd_in_profile && [ -e "$SD_HUB_CONFIG" ] && [ ! -f "$SD_DB" ]; then
-    echo "  DIFFERS $SD_HUB_CONFIG — this hub profile is demoted (hub.json, no database): take the role back with $(basename "$SELF") promote --apply, or rejoin with a satellite profile (README, 'Hub failover')"
+    echo "  DIFFERS $SD_HUB_CONFIG — this hub profile is demoted (hub.json, no database): take the role back with $(basename "$SELF") promote --apply, or rejoin with a satellite profile (REFERENCE.md, 'Hub failover')"
     return 0
   fi
   if [ -f "$SD_DB" ]; then
@@ -4006,7 +4006,7 @@ stage_sd() {
   # It is also the README demotion's first step (sd:5986), so the line names
   # the second; removing it there would let the stale database write again.
   if [ -e "$SD_HUB_CONFIG" ]; then
-    echo "  EXTRA   $SD_HUB_CONFIG — this machine is the sd hub, and that file makes it a satellite too; remove it, or, to demote this hub, move $SD_DB to sd.db.demoted-<date> next (README, 'Hub failover')"
+    echo "  EXTRA   $SD_HUB_CONFIG — this machine is the sd hub, and that file makes it a satellite too; remove it, or, to demote this hub, move $SD_DB to sd.db.demoted-<date> next (REFERENCE.md, 'Hub failover')"
   fi
   if role_agents | grep -qxF "$LABEL_PREFIX.sd-dashboard"; then
     if ! command -v tailscale >/dev/null 2>&1; then
@@ -9305,7 +9305,9 @@ else:
   # sd-db backup, report_failure). A machine that keeps ntfy and drops email
   # is ready too (operator ruling, sd:4683); its first word says which.
   hr_unset=$(PYTHONPATH="$ROOT/lib" python3 -c 'import os, system_tools_config as stc
-env = stc.read_env("notify")
+# Only whether a value is set matters here: an @secret ref counts as set
+# and is not read, so a store outage cannot stop promotion (sd:11312).
+env = stc.read_env_file(stc.config_dir("notify") / ".env", os.environ)
 def unset(k):
     v = os.environ[k] if k in os.environ else env.get(k, "")
     return not v or "change-me" in v
@@ -9691,7 +9693,7 @@ cmd_promote() {
   fi
   if [ -z "$step" ]; then
     # Step 1: nothing moves until every check passes.
-    [ -e "$SD_HUB_CONFIG" ] || promote_refuse "no $SD_HUB_CONFIG: this machine is not a satellite. An old hub becomes one first: README, 'Hub failover'"
+    [ -e "$SD_HUB_CONFIG" ] || promote_refuse "no $SD_HUB_CONFIG: this machine is not a satellite. An old hub becomes one first: REFERENCE.md, 'Hub failover'"
     [ ! -e "$SD_DB" ] || promote_refuse "a database is here already, $SD_DB, beside $SD_HUB_CONFIG; move one aside by hand"
     # shellcheck disable=SC2046 # two words, host and port
     set -- $(hub_named "$SD_HUB_CONFIG")
@@ -10177,7 +10179,7 @@ promote_undo() { # marker step
     rm -f "$PROMOTE_MARKER"
     hub_holder || promote_refuse "this machine does not hold the hub role: no hub.json, $SD_DB here and sd-db fence reading holder; nothing to hand back"
     # Undo hands a standby's role back; a hub profile runs the role as its own.
-    ! sd_in_profile || promote_refuse "this hub profile holds the role as the hub, not as a promoted standby; demote it instead: README, 'Hub failover'"
+    ! sd_in_profile || promote_refuse "this hub profile holds the role as the hub, not as a promoted standby; demote it instead: REFERENCE.md, 'Hub failover'"
     # shellcheck disable=SC2012 # the stamp sorts; the newest promotion is the one held
     moved=$(ls -d "$SD_HUB_CONFIG".promoted-* 2>/dev/null | sort | tail -1)
     [ -n "$moved" ] || promote_refuse "no $SD_HUB_CONFIG.promoted-* to put back"

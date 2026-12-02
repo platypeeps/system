@@ -119,9 +119,12 @@ GATE_SCOPE_SUITE = "tests/test_check_script.py"
 #: `local-weekly-digest` reads the judgment ledger through `sd-db judgments
 #: compare` to report Jev against the fallback (sd:3583); its suite fails a
 #: call to a `jev` on PATH.
+#: `local-secrets` names `local-jev/jev.sh` as the raw reader of kev's .env,
+#: to refuse moving it (sd:11641); it asks Jev nothing.
 NOT_CALLERS = frozenset({
     "local-bin-links",
     "local-machine-setup",
+    "local-secrets",
     "local-weekly-digest",
 })
 

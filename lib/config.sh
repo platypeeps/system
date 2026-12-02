@@ -172,8 +172,129 @@ st_source_env() {
             _st_n=$((_st_n - 1))
         done
         unset _st_n _st_name _st_val
+        _st_resolve_refs "$_st_env" || { unset _st_env; return 1; }
     fi
     unset _st_env
+}
+
+# _st_resolve_refs <file>: each name <file> assigns whose value is now
+# `@secret:<name>` gets the secret's value (sd:11312). One that does not
+# resolve is unset and named with both remedies; returns 1 if any failed.
+# ST_SECRET_FAILED lists the names that failed, so a caller can tell which
+# path a failure blocks. Xtrace stays off once a value loaded, so no value
+# reaches a trace.
+_st_resolve_refs() {
+    case $- in *x*) _st_rx=1 ;; *) _st_rx= ;; esac
+    set +x
+    _st_rc=0
+    _st_loaded=
+    ST_SECRET_FAILED=
+    for _st_name in $(grep -o -E '[A-Za-z_][A-Za-z0-9_]*:?=' "$1" | sed 's/:*=$//' | sort -u); do
+        _st_val=$(printenv "$_st_name") || continue
+        case "$_st_val" in @secret:*) ;; *) continue ;; esac
+        if _st_val=$(st_secret "${_st_val#@secret:}" "$_st_name"); then
+            eval "$_st_name=\$_st_val; export $_st_name"
+            _st_loaded=1
+        else
+            unset "$_st_name"
+            ST_SECRET_FAILED="${ST_SECRET_FAILED:+$ST_SECRET_FAILED }$_st_name"
+            _st_rc=1
+        fi
+    done
+    unset _st_name _st_val
+    # A loaded value is now a plain variable: every later command that uses
+    # it would print it under sh -x. So xtrace stays off once one loaded.
+    if [ -n "$_st_rx" ]; then
+        if [ -n "$_st_loaded" ]; then
+            echo "config.sh: xtrace off: $1 loaded secret values" >&2
+        else
+            set -x
+        fi
+    fi
+    unset _st_rx _st_loaded
+    [ "$_st_rc" = 0 ] || { unset _st_rc; return 1; }
+    unset _st_rc
+}
+
+# st_secret <name> [var]: print the secret <name>, the one reader for every
+# tool (sd:11312). <config>/secrets/secrets.list maps a name to its item,
+# one `name ref used-by scope rotate-by` line each; a ref of `-`, or a name
+# with no line, takes the default: SECRETS_BACKEND (shared.env; onepassword
+# or keychain) at `op://<SECRETS_OP_VAULT, default system-tools>/<name>/credential`
+# or Keychain service `system-tools/<name>`. A ref is `op://...` (1Password,
+# through `op read`) or `keychain:<service>`. With no terminal and no
+# OP_SERVICE_ACCOUNT_TOKEN, 1Password reads take the service account token
+# from Keychain item `system-tools/op-service-account`: an unattended job
+# cannot answer the app's unlock prompt. Exit 2 for a name that is no name,
+# 1 for no value, with [var] (the variable it was for) and both remedies on
+# stderr. The value goes to stdout only: xtrace is off for the read, so a
+# caller's `set -x` shows neither a value nor the service account token,
+# and comes back after.
+st_secret() {
+    case $- in *x*) _st_sx=1 ;; *) _st_sx= ;; esac
+    set +x
+    _st_src=0
+    _st_secret_read "$@" || _st_src=$?
+    if [ -n "$_st_sx" ]; then
+        unset _st_sx
+        set -x
+    else
+        unset _st_sx
+    fi
+    [ "$_st_src" = 0 ] || { set -- "$_st_src"; unset _st_src; return "$1"; }
+    unset _st_src
+}
+
+_st_secret_read() {
+    case "$1" in
+        '' | *[!A-Za-z0-9._-]* | .* )
+            printf 'st_secret: %s is no secret name (letters, digits, . _ -)\n' "$1" >&2
+            return 2 ;;
+    esac
+    _st_reg="$SYSTEM_TOOLS_CONFIG/secrets/secrets.list"
+    _st_ref=
+    [ ! -f "$_st_reg" ] || _st_ref=$(awk -v n="$1" '$1 == n { print $2; exit }' "$_st_reg")
+    if [ -z "$_st_ref" ] || [ "$_st_ref" = - ]; then
+        _st_backend=$(st_shared SECRETS_BACKEND)
+        case "${_st_backend:-onepassword}" in
+            keychain) _st_ref="keychain:system-tools/$1" ;;
+            onepassword)
+                _st_vault=$(st_shared SECRETS_OP_VAULT)
+                _st_ref="op://${_st_vault:-system-tools}/$1/credential" ;;
+            *) printf 'st_secret: SECRETS_BACKEND is %s, not onepassword or keychain\n' "$_st_backend" >&2
+               unset _st_reg _st_ref _st_backend
+               return 1 ;;
+        esac
+        unset _st_backend _st_vault
+    fi
+    _st_out=
+    _st_why=
+    case "$_st_ref" in
+        op://*)
+            if [ -n "${OP_SERVICE_ACCOUNT_TOKEN:-}" ] || [ -t 0 ]; then
+                _st_out=$(op read --no-newline "$_st_ref" </dev/null 2>/dev/null) || _st_out=
+            elif _st_sa=$(security find-generic-password -s system-tools/op-service-account -w 2>/dev/null) &&
+                [ -n "$_st_sa" ]; then
+                _st_out=$(OP_SERVICE_ACCOUNT_TOKEN=$_st_sa op read --no-newline "$_st_ref" </dev/null 2>/dev/null) ||
+                    _st_out=
+            else
+                _st_why=" (no terminal, no OP_SERVICE_ACCOUNT_TOKEN, and no Keychain item system-tools/op-service-account)"
+            fi
+            unset _st_sa ;;
+        keychain:?*)
+            _st_out=$(security find-generic-password -s "${_st_ref#keychain:}" -w 2>/dev/null) || _st_out= ;;
+        *) _st_why=" (a ref is op://... or keychain:<service>)" ;;
+    esac
+    if [ -z "$_st_out" ]; then
+        printf '%s: secret %s did not resolve from %s%s.\n' "${2:-st_secret}" "$1" "$_st_ref" "$_st_why" >&2
+        [ -z "${2:-}" ] || printf '  Export %s, or ' "$2" >&2
+        [ -n "${2:-}" ] || printf '  ' >&2
+        printf 'store it at %s and list %s in %s.\n' "$_st_ref" "$1" "$_st_reg" >&2
+        unset _st_reg _st_ref _st_out _st_why
+        return 1
+    fi
+    printf '%s' "$_st_out"
+    unset _st_reg _st_ref _st_out _st_why
 }
 
 # st_missing <what> <tool> <file> [folder]: print the standard remedy for a
