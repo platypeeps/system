@@ -457,6 +457,20 @@ class TheSatellite(Case):
         # Idempotent: the switch reads off, so the next run is quiet.
         self.assertEqual(markers(self.jev_satellite("--apply")), [])
 
+    def test_the_switch_jev_s_tool_config_names_is_the_one_turned_off(self):
+        """REGRESSION (sd:11294 lead review): jev.sh loads JEV_FLAG_FILE from
+        Jev's tool config; the stage read only the default file, found it
+        off and left the configured switch, absent and so live, alone."""
+        self.stub_jev()
+        (self.profiles / "work.optional").unlink(missing_ok=True)
+        self.switch.write_text("off\n")
+        live = self.root / "live-switch"
+        (self.config / "jev").mkdir(parents=True, exist_ok=True)
+        (self.config / "jev" / ".env").write_text(f"JEV_FLAG_FILE={live}\n")
+        self.jev_satellite("--apply")
+        self.assertTrue(live.exists(), "the configured switch was not written")
+        self.assertEqual(live.read_text().strip(), "off")
+
     def test_a_failed_switch_keeps_the_shadow_safeguard(self):
         # A switch that did not turn off leaves Jev live: shadow it.
         log = self.stub_jev()

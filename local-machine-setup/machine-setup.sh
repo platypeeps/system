@@ -1870,9 +1870,13 @@ stage_bin() {
   jev_profile_off
 }
 
-# Jev's kill switch file, as jev.py's flag_file finds it.
+# Jev's kill switch file, as jev.py's flag_file finds it through jev.sh,
+# which first loads Jev's tool config: a JEV_FLAG_FILE set there counts.
 jev_flag_file() {
-  echo "${JEV_FLAG_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/jev/enabled}"
+  (
+    st_source_env jev >/dev/null 2>&1 || :
+    echo "${JEV_FLAG_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/jev/enabled}"
+  )
 }
 
 # Exit 0 when Jev's kill switch file reads off. Read the file, not `jev
