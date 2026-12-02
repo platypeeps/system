@@ -56,12 +56,12 @@ REFUSAL = "adversarial-gate: run: --out is required"
 JEV_PINS = {"JEV_METER": "0", "JEV_CORPUS": "0", "JEV_TRACES_URL": "0"}
 
 # `sd_db` as `local-jev`'s metering suite finds it: installed, or the pack's
-# `lib/` (`SD_PACK_ROOT`). It builds the fixture HOME's ledger.
+# `lib/` at the pin. It builds the fixture HOME's ledger.
 try:  # pragma: no cover - one branch per machine
     import sd_db
 except ImportError:  # pragma: no cover - one branch per machine
-    sys.path.insert(0, str(pathlib.Path(os.environ.get("SD_PACK_ROOT")
-                                        or pathlib.Path.home() / "repos/platypeeps/sd-workflow") / "lib"))
+    sys.path.insert(0, str(pathlib.Path(os.environ.get("SD_ACCEPTANCE_PACK")
+                                        or pathlib.Path(__file__).resolve().parents[2] / ".ci/pack") / "lib"))
     import sd_db
 from sd_db.database import connect  # noqa: E402
 from sd_db.migrate import initialise  # noqa: E402

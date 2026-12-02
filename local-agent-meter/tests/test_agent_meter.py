@@ -12,6 +12,9 @@ one that fails, because `find_bin` falls back to
 the Homebrew prefix when PATH has none and the real binary's answer is not a
 fixture. What matters about `rtk` here is only that its failure is an
 `errors.rtk` entry beside the rows, not instead of them.
+
+The collector imports the pinned pack's sd_db (`SD_ACCEPTANCE_PACK`, else
+`.ci/pack`): run this with `make test SUITE=agent-meter`, which fetches it.
 """
 
 import json
@@ -30,8 +33,8 @@ SYSTEM = Path(__file__).resolve().parents[2]
 SCRIPT = SYSTEM / "local-agent-meter/agent-meter.py"
 #: The command pack checkout whose lib/ holds the sd_db the collector imports
 #: (sd:3279), as the script names it.
-PACK = Path(os.environ.get("SD_PACK_ROOT")
-            or Path.home() / "repos/platypeeps/sd-workflow")
+PACK = Path(os.environ.get("SD_ACCEPTANCE_PACK")
+            or Path(__file__).resolve().parents[2] / ".ci/pack")
 
 #: The shipped file's two `start` entries on their two bills, which is what
 #: the sampler names when it says `--provider claude` and `--provider codex`.

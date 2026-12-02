@@ -9,6 +9,9 @@ fleet's copy outlives a `git reset --hard`. `offsite-verify.py` is the check
 that reports a silent absence of the database snapshot on the NAS, so its own
 failure paths are what matter: a share that is not there, a snapshot that will
 not open, and counts that do not match the manifest.
+
+The verifier imports the pinned pack's sd_db (`SD_ACCEPTANCE_PACK`, else
+`.ci/pack`): run this with `make test SUITE=mirror-sync`, which fetches it.
 """
 
 from __future__ import annotations
@@ -41,8 +44,8 @@ SET_BY_CASE = ("MIRROR_SYNC_ADDITIVE", "MIRROR_SYNC_BACKUP_ROOT",
 FOLDER = Path(__file__).resolve().parent.parent
 #: The command pack checkout whose lib/ holds the sd_db the verifier imports
 #: (sd:3279), as the script names it.
-PACK = Path(os.environ.get("SD_PACK_ROOT")
-            or Path.home() / "repos/platypeeps/sd-workflow")
+PACK = Path(os.environ.get("SD_ACCEPTANCE_PACK")
+            or Path(__file__).resolve().parents[2] / ".ci/pack")
 sys.path.insert(0, str(FOLDER.parent / "lib"))
 import system_tools_config  # noqa: E402
 
@@ -1517,12 +1520,10 @@ class PruneReplaced(Fixture):
         self.conf = self.write(self.work / "pairs.conf", f"{self.source}|{self.mirror}\n")
 
     def run_dir(self, days_old: float, *, name: str | None = None) -> Path:
-        # Named the way mirror-sync.sh names BACKUP_RUN: local time, to the second.
-        import datetime
-
+        # Named the way mirror-sync.sh names BACKUP_RUN: local time, to the
+        # second, of that instant, so a DST change in between shifts nothing.
         if name is None:
-            when = datetime.datetime.now() - datetime.timedelta(days=days_old)
-            name = when.strftime("%Y-%m-%dT%H%M%S")
+            name = datetime.datetime.fromtimestamp(time.time() - days_old * 86400).strftime("%Y-%m-%dT%H%M%S")
         return self.write(self.replaced / name / "mirror" / "work.md", "old\n").parent.parent
 
     def prune(
@@ -1599,9 +1600,7 @@ class PruneReplaced(Fixture):
     def test_a_symlinked_run_folder_is_not_followed(self) -> None:
         stale = self.run_dir(30)
         elsewhere = self.write(self.work / "elsewhere" / "precious.txt", "precious\n")
-        import datetime
-
-        name = (datetime.datetime.now() - datetime.timedelta(days=40)).strftime("%Y-%m-%dT%H%M%S")
+        name = datetime.datetime.fromtimestamp(time.time() - 40 * 86400).strftime("%Y-%m-%dT%H%M%S")
         link = self.replaced / name
         link.symlink_to(elsewhere.parent, target_is_directory=True)
 
