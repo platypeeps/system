@@ -524,6 +524,125 @@ class CronJobFromRepoExample(Case):
         self.assertNotIn(f"install {OTHER_JOB}", self.cron_calls())
 
 
+REAL_GIT = shutil.which("git")
+
+
+class CronJobRefreshFromExample(Case):
+    """sd:11520: a seeded copy was never refreshed, so a fix to an
+    example's JOB_COMMAND reached no machine that held a copy. A copy git
+    knows as an older version of the example is refreshed; an edited one
+    stays, and a JOB_COMMAND it no longer shares is DIFFERS with the fix."""
+
+    OLD_COMMAND = 'JOB_COMMAND="sh \\"$ROOT/../local-volume-probe/old.sh\\" status"\n'
+
+    def setUp(self):
+        super().setUp()
+        (self.profiles / "personal.cron").write_text(f"{OTHER_JOB}\n")
+        self.example = self.examples / f"{OTHER_JOB}.job"
+        self.current = self.example.read_text()
+        self.old = "".join(self.OLD_COMMAND if line.startswith("JOB_COMMAND=") else line
+                           for line in self.current.splitlines(keepends=True))
+        self.assertNotEqual(self.old, self.current)
+        # The temporary repository holds the old example, then the current
+        # one, as the checkout's history does after an example changes.
+        env = fixture_config.git_env()
+        git = [REAL_GIT, "-C", str(self.root), "-c", "user.name=t",
+               "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false"]
+        subprocess.run([*git, "init", "-q"], env=env, check=True)
+        self.example.write_text(self.old)
+        subprocess.run([*git, "add", "-A"], env=env, check=True)
+        subprocess.run([*git, "commit", "-qm", "old"], env=env, check=True)
+        self.example.write_text(self.current)
+        subprocess.run([*git, "commit", "-qam", "new"], env=env, check=True)
+        # The real git, isolated from the operator's config, for the stage.
+        write_exec(self.stubs / "git",
+                   "#!/bin/sh\nGIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "
+                   f"exec '{REAL_GIT}' \"$@\"\n")
+        self.jobs.mkdir(parents=True)
+        self.copy = self.jobs / f"{OTHER_JOB}.job"
+        self.install_plist(OTHER_JOB)
+
+    def backups(self):
+        return list((self.config / "machine-setup/backups").rglob(f"{OTHER_JOB}.job.*"))
+
+    def test_an_untouched_older_copy_is_refreshed_from_the_example(self):
+        self.copy.write_text(self.old)
+        result = self.run_script("update", "cron", "--apply")
+        out = result.stdout
+        self.assertIn(f"  STALE   {self.copy} — an untouched copy", out, out + result.stderr)
+        self.assertEqual(result.returncode, 0, out + result.stderr)
+        self.assertEqual(self.copy.read_text(), self.current)
+        self.assertEqual(len(self.backups()), 1, out)
+
+    def test_a_dry_run_reports_the_older_copy_and_writes_nothing(self):
+        self.copy.write_text(self.old)
+        result = self.run_script("update", "cron")
+        out = result.stdout
+        self.assertIn(f"  STALE   {self.copy} — an untouched copy", out, out + result.stderr)
+        self.assertEqual(self.copy.read_text(), self.old)
+        self.assertEqual(self.backups(), [])
+
+    def test_a_copy_equal_to_the_example_reads_ok(self):
+        self.copy.write_text(self.current)
+        result = self.run_script("update", "cron", "--apply")
+        out = result.stdout
+        self.assertNotIn(str(self.copy), out, out + result.stderr)
+        self.assertEqual(self.backups(), [])
+
+    def test_an_edited_copy_with_the_old_command_stays_and_is_differs(self):
+        edited = self.old.replace('JOB_SCHEDULE="5 * * * *"', 'JOB_SCHEDULE="9 * * * *"')
+        self.assertNotEqual(edited, self.old)
+        self.copy.write_text(edited)
+        result = self.run_script("update", "cron", "--apply")
+        out = result.stdout
+        self.assertIn(f"  DIFFERS {self.copy} — edited here", out, out + result.stderr)
+        self.assertIn(f"install -m 644 {self.example} {self.copy}", out)
+        self.assertEqual(self.copy.read_text(), edited)
+
+    def test_an_edited_schedule_with_the_current_command_stays_quiet(self):
+        edited = self.current.replace('JOB_SCHEDULE="5 * * * *"', 'JOB_SCHEDULE="9 * * * *"')
+        self.copy.write_text(edited)
+        result = self.run_script("update", "cron", "--apply")
+        out = result.stdout
+        self.assertNotIn(str(self.copy), out, out + result.stderr)
+        self.assertEqual(self.copy.read_text(), edited)
+
+    def test_a_hand_adapted_command_stays_quiet(self):
+        """Most copies write a path out or add an env prefix by hand: a
+        command line no version of the example held is a local edit, and
+        reading each as drift would turn every nightly update red."""
+        own = 'JOB_COMMAND="env X=1 sh /opt/example/volume-probe.sh status"\n'
+        edited = "".join(own if line.startswith("JOB_COMMAND=") else line
+                         for line in self.old.splitlines(keepends=True))
+        self.copy.write_text(edited)
+        result = self.run_script("update", "cron", "--apply")
+        out = result.stdout
+        self.assertNotIn(str(self.copy), out, out + result.stderr)
+        self.assertEqual(self.copy.read_text(), edited)
+
+    def test_git_that_cannot_answer_writes_nothing_and_is_differs(self):
+        """A failed git read is no answer: neither "older copy" nor "edit"."""
+        write_exec(self.stubs / "git", "#!/bin/sh\nexit 1\n")
+        self.copy.write_text(self.old)
+        result = self.run_script("update", "cron", "--apply")
+        out = result.stdout
+        self.assertIn(f"  DIFFERS {self.copy} — git cannot tell", out, out + result.stderr)
+        self.assertIn(f"install -m 644 {self.example} {self.copy}", out)
+        self.assertEqual(self.copy.read_text(), self.old)
+
+    def test_a_copy_in_an_extra_dir_is_never_written(self):
+        """CRON_JOBS_EXTRA_DIRS folders belong to other checkouts."""
+        extra = self.base / "extra"
+        extra.mkdir()
+        (extra / f"{OTHER_JOB}.job").write_text(self.old)
+        result = self.run_script("update", "cron", "--apply",
+                                 CRON_JOBS_EXTRA_DIRS=str(extra))
+        out = result.stdout
+        self.assertEqual(result.returncode, 0, out + result.stderr)
+        self.assertNotIn("STALE", out)
+        self.assertEqual((extra / f"{OTHER_JOB}.job").read_text(), self.old)
+
+
 class RepoCommonCron(Case):
     """The repository's examples/profiles/common.cron is a roster, not only
     a sample: the cron stage reads it beside this machine's own."""
