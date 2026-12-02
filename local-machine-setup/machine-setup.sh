@@ -4073,19 +4073,26 @@ stage_sd() {
 # The comparison arms stay off: nothing here sets JEV_COMPARE_STAGES. Jev is
 # opt-in (the profile's `.optional`, sd:11296): a profile that does not
 # name it gets the kill switch off, and the shadow file stays the
-# safeguard until that switch reads off (sd:11294). A machine with no jev
-# on PATH skips the shadow silently.
+# safeguard until that switch reads off (sd:11294). An opted-in machine
+# with no jev on PATH skips the shadow silently; on one that skips jev the
+# bin stage removed the link, but notify.sh still runs this checkout's
+# jev.sh, so the shadow goes through it.
 stage_satellite_jev_shadow() {
   jev_profile_off
   if ! optional_on jev && jev_switched_off; then return 0; fi
-  command -v jev >/dev/null 2>&1 || return 0
+  jev=jev
+  if ! command -v jev >/dev/null 2>&1; then
+    optional_on jev && return 0
+    jev="$ROOT/local-jev/jev.sh"
+    [ -x "$jev" ] || return 0
+  fi
   # Where jev.py's shadow_file puts it: beside the kill switch.
   shadow="$(dirname "$(jev_flag_file)")/shadow"
   if [ -e "$shadow" ]; then
     echo "  ok      jev shadow file $shadow ($(head -1 "$shadow"))"
   else
     echo "  MISSING $shadow — Jev would answer live on this satellite"
-    run jev shadow on
+    run "$jev" shadow on
   fi
 }
 

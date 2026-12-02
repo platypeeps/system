@@ -473,6 +473,23 @@ class TheSatellite(Case):
         self.assertEqual(self.shadow.read_text(), "on\n")
         self.assertEqual(log.read_text().splitlines(), ["shadow on"])
 
+    def test_a_failed_switch_shadows_through_the_checkout_once_the_link_is_gone(self):
+        """REGRESSION (sd:11294 lead review): the bin stage removes the jev
+        link on a profile that skips jev; a failed switch then left no
+        shadow, while notify.sh still runs the checkout's jev.sh live."""
+        (self.profiles / "work.optional").unlink(missing_ok=True)
+        self.shadow.unlink()
+        self.switch.unlink()
+        self.switch.mkdir()
+        (self.profiles / "work.satellite").write_text("hub.example.test\n")
+        python = write_stub(self.root, "stub-python", 'echo "  ok      sd_db satellite"\n')
+        result = self.fixture.run("update", "satellite", "--apply", **fixture_config.env(self.config),
+                                  SD_DB_PYTHON=python, PYTHON=sys.executable,
+                                  PATH=f"{self.fixture.stubs}:/usr/bin:/bin")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"  FAILED  {ROOT}/local-jev/jev.sh off", result.stdout)
+        self.assertTrue(self.shadow.exists(), result.stdout + result.stderr)
+
     def test_a_satellite_without_jev_skips_the_shadow_silently(self):
         (self.profiles / "work.optional").write_text("jev\n")
         self.shadow.unlink()
