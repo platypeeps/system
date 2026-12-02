@@ -59,11 +59,11 @@ class SyntheticHome(unittest.TestCase):
         self.config_root = fixture_config.copy_config(base)
         self.backup_dir = self.config_root / "machine-setup/backups"
 
-    def run_tooling(self, *flags):
+    def run_tooling(self, *flags, stage="tooling"):
         env = {"HOME": str(self.home), "MACHINE_SETUP_STATE": str(self.state),
                "PATH": f"{self.stubs}:/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8",
                **fixture_config.env(self.config_root), "SYSTEM_TOOLS_LABEL_PREFIX": fixture_config.LABEL_PREFIX}
-        result = subprocess.run([str(self.folder / "machine-setup.sh"), "update", "tooling", *flags],
+        result = subprocess.run([str(self.folder / "machine-setup.sh"), "update", stage, *flags],
                                 env=env, capture_output=True, text=True, cwd=self.cwd,
                                 stdin=subprocess.DEVNULL, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -269,6 +269,19 @@ class ClaudeMemWorkState(SyntheticHome):
         self.mem.parent.mkdir()
         self.mine = {"CLAUDE_MEM_WORKER_PORT": "37701", "CLAUDE_MEM_WORK_STATE_ENABLED": "true"}
         self.mem.write_text(json.dumps(self.mine, indent=2) + "\n")
+        # sd:11296: claude-mem is opt-in; this profile names it.
+        self.optional = self.config_root / "machine-setup/profiles/personal.optional"
+        self.optional.write_text("# opt-in tools\nclaude-mem\n")
+
+    def test_a_profile_that_does_not_name_it_still_turns_work_state_off(self):
+        # Opt-in governs installing claude-mem; switching an installed
+        # one's work state off installs nothing (sd:5995, sd:11296).
+        self.optional.unlink()
+
+        self.run_tooling("--apply")
+
+        self.assertEqual(json.loads(self.mem.read_text()),
+                         {**self.mine, "CLAUDE_MEM_WORK_STATE_ENABLED": "false"})
 
     def test_a_dry_run_names_the_switch_and_writes_nothing(self):
         out = self.run_tooling()
@@ -298,6 +311,86 @@ class ClaudeMemWorkState(SyntheticHome):
 
         self.assertIn(f"SKIP    no {self.mem} (claude-mem not set up)", out)
         self.assertFalse(self.mem.exists())
+
+
+class OptionalJevLink(SyntheticHome):
+    """sd:11296: the bin stage hands bin-links the profile's opt-in list."""
+
+    def setUp(self):
+        super().setUp()
+        self.log = pathlib.Path(self.cwd) / "bin-links.log"
+        write_exec(self.repo / "local-bin-links/bin-links.sh",
+                   f'#!/bin/sh\nprintf "%s|%s\\n" "$1" "${{BIN_LINKS_OPTIONAL-unset}}" >> "{self.log}"\n')
+
+    def test_an_empty_profile_opts_into_nothing(self):
+        self.run_tooling("--apply", stage="bin")
+
+        self.assertEqual(self.log.read_text().splitlines(), ["install|"])
+
+    def test_the_profile_list_reaches_bin_links(self):
+        (self.config_root / "machine-setup/profiles/personal.optional").write_text("jev\nclaude-mem\n")
+
+        self.run_tooling(stage="bin")
+
+        self.assertEqual(self.log.read_text().splitlines(), ["status|claude-mem jev"])
+
+
+class JevOffUnlessOptedIn(SyntheticHome):
+    """sd:11294: notify.sh runs the checkout's jev.sh with no link on PATH,
+    so a profile that does not opt in switches Jev off at its own switch."""
+
+    def setUp(self):
+        super().setUp()
+        write_exec(self.repo / "local-bin-links/bin-links.sh", "#!/bin/sh\nexit 0\n")
+        self.switch = self.home / ".config/jev/enabled"
+        self.log = pathlib.Path(self.cwd) / "jev.log"
+        # jev.py's switch: `enabled` exits 3 once the file reads off.
+        write_exec(self.repo / "local-jev/jev.sh",
+                   f'#!/bin/sh\necho "$*" >> "{self.log}"\n'
+                   f'f="{self.switch}"\n'
+                   'case "$1" in\n'
+                   '  enabled) [ "$(cat "$f" 2>/dev/null)" != off ] || exit 3 ;;\n'
+                   '  off) mkdir -p "$(dirname "$f")"; echo off > "$f" ;;\n'
+                   'esac\nexit 0\n')
+
+    def calls(self):
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def test_a_profile_without_jev_switches_a_live_jev_off(self):
+        out = self.run_tooling(stage="bin")
+        self.assertIn("  DIFFERS jev answers on this machine, and personal.optional does not name it", out)
+        self.assertFalse(self.switch.exists())
+
+        self.run_tooling("--apply", stage="bin")
+        self.assertEqual(self.switch.read_text(), "off\n")
+        # Idempotent: the switch now reads off, so nothing more is written.
+        out = self.run_tooling("--apply", stage="bin")
+        self.assertNotIn("DIFFERS", out)
+        self.assertEqual(self.calls(), ["off"])
+
+    def test_a_shell_without_the_key_still_writes_the_off_switch(self):
+        # `jev enabled` exits 3 with no TYPESAFE_API_KEY in this shell, but
+        # notify.sh later runs with env.sh's key: the switch file decides.
+        write_exec(self.repo / "local-jev/jev.sh",
+                   f'#!/bin/sh\necho "$*" >> "{self.log}"\n'
+                   f'f="{self.switch}"\n'
+                   'case "$1" in\n'
+                   '  enabled) exit 3 ;;\n'
+                   '  off) mkdir -p "$(dirname "$f")"; echo off > "$f" ;;\n'
+                   'esac\nexit 0\n')
+
+        self.run_tooling("--apply", stage="bin")
+
+        self.assertEqual(self.switch.read_text(), "off\n")
+
+    def test_a_profile_that_opts_in_keeps_its_switch(self):
+        (self.config_root / "machine-setup/profiles/personal.optional").write_text("jev\n")
+
+        out = self.run_tooling("--apply", stage="bin")
+
+        self.assertNotIn("DIFFERS", out)
+        self.assertFalse(self.switch.exists())
+        self.assertEqual(self.calls(), [])
 
 
 OPENCODE = """{

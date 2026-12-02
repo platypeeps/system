@@ -1,6 +1,6 @@
 #!/bin/sh
-# scan-for-secrets.sh — scan the CURRENT directory (recursively) for leaked
-# tokens/keys. Two passes:
+# scan-for-secrets.sh scan — scan the CURRENT directory (recursively) for
+# leaked tokens/keys. Two passes:
 #   1. pattern pass: well-known credential formats (OpenAI, GitHub, AWS, ...).
 #      Findings whose matched text is one of YOUR keys (a value exported in
 #      ~/.config/shell/env.sh or ~/.bash_profile) are highlighted with the
@@ -15,16 +15,18 @@ set -eu
 
 usage() {
   cat <<EOF
-usage: $(basename "$0") [critical|mask|prune|refresh] [-a|--all] [--apply]
+usage: $(basename "$0") [scan|critical|mask|prune|refresh] [-a|--all] [--apply]
        [--no-prune]
        [--here] [-h|--help]
 
-Scan for leaked tokens/keys. Default: the current directory, recursively.
+Scan for leaked tokens/keys. Default (a bare call, or `scan`): the current
+directory, recursively.
 Findings that are YOUR keys (values exported in ~/.config/shell/env.sh,
 or ~/.bash_profile on a machine not split yet) are
 highlighted with the owning variable name; known prefixes are labeled
 with the provider they identify.
 
+  scan         the current directory, recursively
   critical     scan only: dotfiles at the top level of \$HOME, ~/bin and
                ~/repos recursively, and AI-assistant session logs
                (~/.claude/projects, ~/.codex, OpenCode, ~/.gemini,
@@ -129,6 +131,7 @@ HERE=0
 NO_PRUNE=0
 for arg in "$@"; do
   case "$arg" in
+    scan) MODE=cwd ;;
     critical) MODE=critical ;;
     mask) MODE=mask ;;
     prune) MODE=prune ;;

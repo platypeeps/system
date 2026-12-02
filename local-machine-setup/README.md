@@ -115,6 +115,7 @@ what each line holds.
 | `.app` | standalone apps (informational) |
 | `.service` | `local-*` docker services to run, or tools to install |
 | `.cron` | `local-cron-jobs` job names |
+| `.optional` | opt-in tools: `jev`, `claude-mem` |
 | `.spotlight` | Spotlight privacy exclusions |
 | `.satellite` | the sd hub this satellite reaches |
 | `.node` | node majors for fnm |
