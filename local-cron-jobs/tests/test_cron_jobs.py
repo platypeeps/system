@@ -1297,7 +1297,7 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
                      "plugin-cache-prune", "codex-snapshot-prune",
                      "claude-mem-log-prune", "repos-mirror",
                      "system-config-backup", "night-build", "nas-full-copy",
-                     "model-catalogue-audit"):
+                     "model-catalogue-audit", "secrets-cache-daily"):
             with self.subTest(job=name):
                 path = FOLDER / "examples" / f"{name}.job"
                 self.assertTrue(path.is_file(), path)

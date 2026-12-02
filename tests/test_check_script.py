@@ -1,7 +1,8 @@
 """`tests/check.sh` against stub suites: its lanes and its pack source.
 
-sd:9926: the lanes are 8, fixed; CPUs / gate cap (sd:2719) gave the hub 2
-and a 38-minute gate. The tools leg runs as 8 shards, and the venv is named
+sd:9926: CPUs / gate cap (sd:2719) gave the hub 2 lanes and a 38-minute
+gate. sd:11626: 8 fixed lanes ran 64 jobs under 8 slots; the gates share
+32 jobs, at most 8 lanes each. The tools leg runs as 8 shards, and the venv is named
 by a key of the pack's lib/ and the python, so gates share it. sd:2720: the pinned pack came
 from GitHub in every gate; the machine's clone answers when it holds the pin.
 
@@ -170,7 +171,8 @@ class CheckFixture(unittest.TestCase):
         self.lanes = {}
 
     def check(self, *args, expect=0, **extra):
-        environment = {key: value for key, value in os.environ.items() if key != "CHECK_LANES"}
+        environment = {key: value for key, value in os.environ.items()
+                       if key not in ("CHECK_LANES", "SD_GATE_POOL_SIZE")}
         environment.update({"PATH": f"{self.bin}:{os.environ['PATH']}", "SD_PACK_ROOT": str(self.clone),
                             "CI_PACK_URL": str(self.base / "no-such-remote"),
                             "XDG_CACHE_HOME": str(self.base / "cache"),
@@ -189,15 +191,24 @@ class CheckFixture(unittest.TestCase):
 
 
 class CheckScript(CheckFixture):
-    def test_eight_jobs_run_at_once_whatever_the_cores_or_the_pool(self):
-        for extra in ({}, {"SD_GATE_POOL_SIZE": "4"}, {"CHECK_LANES": "nope"}):
-            with self.subTest(extra=extra):
-                (self.root / "ran").unlink(missing_ok=True)
-                (self.root / "counts").unlink(missing_ok=True)
-                done = self.check(**extra)
-                self.assertIn(f"check.sh: {JOBS} jobs, 8 at a time\n", done.stdout)
-                self.assertEqual(len((self.root / "ran").read_text().splitlines()), JOBS)
-                self.assertLessEqual(max(self.counts()), 8, self.counts())
+    def test_the_lanes_share_32_jobs_across_the_gate_cap_at_most_8_each(self):
+        # sd:11626: 8 slots ran 64 jobs. Up to a cap of 4, 8 lanes;
+        # above it, 32 / cap; an unset, empty or bad cap counts as 1.
+        for pool, lanes in (("", 8), ("1", 8), ("4", 8), ("5", 6), ("8", 4), ("16", 2), ("64", 1),
+                            ("0", 8), ("08", 8), ("nope", 8), ("-3", 8), ("4\n8", 8),
+                            ("9" * 40, 1)):
+            for extra in ({"SD_GATE_POOL_SIZE": pool}, {"SD_GATE_POOL_SIZE": pool, "CHECK_LANES": "nope"}):
+                with self.subTest(extra=extra):
+                    (self.root / "ran").unlink(missing_ok=True)
+                    (self.root / "counts").unlink(missing_ok=True)
+                    done = self.check(**extra)
+                    self.assertIn(f"check.sh: {JOBS} jobs, {lanes} at a time\n", done.stdout)
+                    self.assertEqual(len((self.root / "ran").read_text().splitlines()), JOBS)
+                    self.assertLessEqual(max(self.counts()), lanes, self.counts())
+
+    def test_check_lanes_wins_over_the_gate_cap(self):
+        done = self.check(CHECK_LANES="6", SD_GATE_POOL_SIZE="8")
+        self.assertIn(f"check.sh: {JOBS} jobs, 6 at a time\n", done.stdout)
 
     def test_the_tools_leg_runs_as_eight_shards(self):
         self.check()

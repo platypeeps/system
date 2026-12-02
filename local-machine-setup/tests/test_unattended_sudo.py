@@ -285,9 +285,9 @@ class Sudoers(unittest.TestCase):
     def rendered(self, prefix):
         """The drop-in the README's install step writes on a machine whose
         `brew --prefix` is PREFIX, its rules only (sd:6475)."""
-        readme = (FOLDER / "README.md").read_text()
+        readme = (FOLDER / "REFERENCE.md").read_text()
         step = re.search(r"^ +(sed .+?\n.+? > )/tmp/machine-setup-repairs$", readme, re.M)
-        self.assertIsNotNone(step, "README: no sed step that writes /tmp/machine-setup-repairs")
+        self.assertIsNotNone(step, "REFERENCE.md: no sed step that writes /tmp/machine-setup-repairs")
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         write_exec(tmp / "bin/brew", f'#!/bin/sh\n[ "$*" = --prefix ] && echo {prefix}\n')
         write_exec(tmp / "bin/id", '#!/bin/sh\n[ "$*" = -un ] && echo example\n')

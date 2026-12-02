@@ -286,6 +286,123 @@ class DefaultBehaviourTest(NotifyTestCase):
                           if not ln.startswith("ARGV\tenabled")], [],
                          "a .env value overrode the caller's kill switch")
 
+    def test_an_unresolved_ntfy_secret_still_sends_the_local_banner(self):
+        """The local channel needs no secret: a store outage must not stop it
+        (sd:11312 review). Stub op and security fail; nothing real is read."""
+        for name in ("op", "security"):
+            self.fx._write(self.fx.bin_dir / name, "#!/bin/sh\nexit 1\n")
+        (self.fx.config / "notify" / ".env").write_text("NTFY_TOKEN=@secret:notify-ntfy-token\n")
+        env = self.fx.environ({"JEV_NOTIFY": "0"})
+        del env["NTFY_TOKEN"]
+        r = subprocess.run(["sh", str(self.fx.script), "-c", "local,ntfy", "-b", "msg"],
+                           env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=60)
+        self.assertTrue(self.banner_sent(), r.stderr)
+        self.assertIn("NTFY_TOKEN: secret notify-ntfy-token did not resolve", r.stderr)
+        self.assertFalse(self.ntfy_sent(), "posted to ntfy without its token")
+
+    def test_an_unresolved_ntfy_server_does_not_send_the_token_to_ntfy_sh(self):
+        """A failed server ref is unset; the default host must not get the
+        token and message (sd:11312 review). op and security are stubs."""
+        for name in ("op", "security"):
+            self.fx._write(self.fx.bin_dir / name, "#!/bin/sh\nexit 1\n")
+        (self.fx.config / "notify" / ".env").write_text("NTFY_SERVER=@secret:private-ntfy-server\n")
+        env = self.fx.environ({"JEV_NOTIFY": "0"})
+        r = subprocess.run(["sh", str(self.fx.script), "-c", "local,ntfy", "-b", "msg"],
+                           env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=60)
+        self.assertTrue(self.banner_sent(), r.stderr)
+        self.assertFalse(self.ntfy_sent(), "posted to the default ntfy host")
+
+    def test_an_unrelated_missing_secret_does_not_block_ntfy(self):
+        """A failed IMESSAGE_TO reference is no reason to hold a phone alert
+        (sd:11312 review); op and security are stubs."""
+        for name in ("op", "security"):
+            self.fx._write(self.fx.bin_dir / name, "#!/bin/sh\nexit 1\n")
+        (self.fx.config / "notify" / ".env").write_text("IMESSAGE_TO=@secret:notify-imessage-to\n")
+        env = self.fx.environ({"JEV_NOTIFY": "0"})
+        del env["IMESSAGE_TO"]  # an export would win, and the ref never be read
+        r = subprocess.run(["sh", str(self.fx.script), "-c", "ntfy", "msg"],
+                           env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=60)
+        self.assertIn("IMESSAGE_TO: secret notify-imessage-to did not resolve", r.stderr)
+        self.assertTrue(self.ntfy_sent(), r.stderr)
+
+    def test_an_unresolved_imessage_secret_fails_its_channel_not_skips_it(self):
+        """Class pass (sd:11312 review): each channel fails on its own
+        unresolved reference, 1 not 2, so a strict run reports it."""
+        for name in ("op", "security"):
+            self.fx._write(self.fx.bin_dir / name, "#!/bin/sh\nexit 1\n")
+        (self.fx.config / "notify" / ".env").write_text("IMESSAGE_TO=@secret:notify-imessage-to\n")
+        env = self.fx.environ({"JEV_NOTIFY": "0"})
+        del env["IMESSAGE_TO"]
+        r = subprocess.run(["sh", str(self.fx.script), "-c", "imessage", "msg"],
+                           env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertIn("imessage not sent: IMESSAGE_TO", r.stderr)
+
+    def test_a_server_ref_second_on_its_line_still_keeps_ntfy_off_ntfy_sh(self):
+        """The loader names what failed; a line-start scan missed a second
+        assignment on one line (sd:11312 review round 7)."""
+        for name in ("op", "security"):
+            self.fx._write(self.fx.bin_dir / name, "#!/bin/sh\nexit 1\n")
+        (self.fx.config / "notify" / ".env").write_text(
+            "JEV_NOTIFY=0; NTFY_SERVER=@secret:private-ntfy-server\n")
+        r = subprocess.run(["sh", str(self.fx.script), "-c", "ntfy", "msg"],
+                           env=self.fx.environ({"JEV_NOTIFY": "0"}), stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=60)
+        self.assertFalse(self.ntfy_sent(), r.stderr)
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+
+    def test_a_traced_run_prints_no_value_a_secret_ref_loaded(self):
+        """sh -x prints each command; a value from an @secret ref (here the
+        token and a server URL with a password) appears in none of them
+        (sd:11312 review). security is a stub; nothing real is read."""
+        self.fx._write(self.fx.bin_dir / "security", """#!/bin/sh
+case "$*" in
+  *system-tools/notify-ntfy-token*) echo tk_secret_token ;;
+  *system-tools/private-ntfy-server*) echo https://u:pw-in-url@ntfy.example.test ;;
+  *) exit 1 ;;
+esac
+""")
+        self.fx._write(self.fx.bin_dir / "op", "#!/bin/sh\nexit 1\n")
+        (self.fx.config / "shared.env").write_text("SECRETS_BACKEND=keychain\n")
+        (self.fx.config / "notify" / ".env").write_text(
+            "NTFY_TOKEN=@secret:notify-ntfy-token\nNTFY_SERVER=@secret:private-ntfy-server\n")
+        env = self.fx.environ({"JEV_NOTIFY": "0"})
+        del env["NTFY_TOKEN"]
+        r = subprocess.run(["sh", "-x", str(self.fx.script), "-c", "ntfy", "msg"],
+                           env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=60)
+        self.assertTrue(self.ntfy_sent(), r.stderr)
+        self.assertNotIn(TOKEN, r.stderr)
+        self.assertNotIn("pw-in-url", r.stderr)
+        self.assertIn("xtrace off", r.stderr)
+
+    def test_a_failing_command_in_the_dotenv_still_stops_the_run(self):
+        """A `$(...)` that fails in .env stopped notify.sh at the base; the
+        load must not swallow it and post the token to ntfy.sh (sd:11312)."""
+        (self.fx.config / "notify" / ".env").write_text("NTFY_SERVER=$(false)\n")
+        r = self.fx.run(["-c", "ntfy", "msg"], env={"JEV_NOTIFY": "0"})
+        self.assertFalse(self.ntfy_sent(), r.stderr)
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+
+    def test_a_strict_run_fails_when_an_ntfy_secret_did_not_resolve(self):
+        """Without -b a channel that tried and failed fails the run; an
+        unresolved secret is that, not an unconfigured channel (sd:11312)."""
+        for name in ("op", "security"):
+            self.fx._write(self.fx.bin_dir / name, "#!/bin/sh\nexit 1\n")
+        (self.fx.config / "notify" / ".env").write_text("NTFY_TOKEN=@secret:notify-ntfy-token\n")
+        env = self.fx.environ({"JEV_NOTIFY": "0"})
+        del env["NTFY_TOKEN"]
+        r = subprocess.run(["sh", str(self.fx.script), "-c", "local,ntfy", "msg"],
+                           env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.banner_sent(), r.stderr)
+        self.assertFalse(self.ntfy_sent())
+
     def test_a_missing_topic_names_the_config_file_to_copy_to(self):
         """The settings live in <config>/notify/.env, and the error says so."""
         r = self.fx.run(["-c", "ntfy", "msg"], env={"NTFY_TOPIC": "", "JEV_NOTIFY": "0"})

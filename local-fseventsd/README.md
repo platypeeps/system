@@ -96,7 +96,7 @@ names. pkill by name and not kill by pid, because a pid argument would need a
 wildcard in that line, and a wildcard there allows any pid.
 
 Without that sudoers line, sudo asks machine-setup's askpass for the
-`machine-setup-sudo` Keychain item (`local-machine-setup/README.md`,
+`machine-setup-sudo` Keychain item (`local-machine-setup/REFERENCE.md`,
 "Unattended sudo"). With neither, sudo refuses, `repair` exits 1 and reports
 sudo's own reason.
 

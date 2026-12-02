@@ -672,15 +672,18 @@ git_busy() {
   return 1
 }
 
-# Removes checkout $1's own index.lock when the pull in $TMPD/pull.err met
-# a held lock, the lock is LOCK_CLEAR_MINUTES old or more, and git_busy
-# says no git process works in $1 (sd:6480). Returns 1, and touches
-# nothing, when any of that is not so or cannot be read; held_lock then
-# reports the lock as before.
+# Removes checkout $1's own index.lock when the lock is LOCK_CLEAR_MINUTES
+# old or more and git_busy says no git process works in $1 (sd:6480).
+# Runs before each pull, not only after one fails on the lock: a pull with
+# nothing to fetch takes no lock, so it succeeded and a dead git's lock sat
+# for days, failing every hand pull (sd:11719). Only an empty lock goes:
+# one with content may hold an index git wrote but never renamed into
+# place, as index_lock_note keeps on the refresh path. Returns 1, and
+# touches nothing, when any of that is not so or cannot be read; held_lock
+# then reports the lock as before.
 clear_stale_lock() {
   c_lock="$1/.git/index.lock"
-  grep -q "Unable to create '.*index\.lock': File exists\." "$TMPD/pull.err" || return 1
-  [ -f "$c_lock" ] || return 1
+  [ -f "$c_lock" ] && [ ! -s "$c_lock" ] || return 1
   c_mtime=$(date -r "$c_lock" +%s 2>/dev/null) || return 1
   c_min=$(( ($(date +%s) - c_mtime) / 60 ))
   [ "$c_min" -ge "$LOCK_CLEAR_MINUTES" ] || return 1
@@ -688,7 +691,7 @@ clear_stale_lock() {
   git_busy "$1" || c_rc=$?
   [ "$c_rc" -eq 1 ] || return 1
   rm -f "$c_lock" || return 1
-  echo "removed stale $c_lock, $c_min min old, no git process in it; pulling again"
+  echo "removed stale $c_lock, $c_min min old, no git process in it; pulling"
 }
 
 # The index.lock git output $1 says exists, with its age. Returns 1 when $1
@@ -708,7 +711,12 @@ held_lock() {
   l_hours=$(( ($(date +%s) - l_mtime) / 3600 ))
   printf '%s exists since %s, %s h old' "$l_path" \
     "$(date -r "$l_path" '+%Y-%m-%d %H:%M %Z')" "$l_hours"
-  if [ "$l_hours" -ge "$LOCK_STALE_HOURS" ]; then
+  if [ "$l_hours" -ge "$LOCK_STALE_HOURS" ] && [ -s "$l_path" ]; then
+    # Content may be the only copy of a staged index: move it, never rm (sd:11719).
+    l_q=$(printf '%s' "$l_path" | sed "s/'/'\\\\''/g")
+    echo "; past $LOCK_STALE_HOURS h it is stale, and it has content, maybe a staged index: move it aside by hand (mv -n '$l_q' '$l_q.saved')"
+    return 2
+  elif [ "$l_hours" -ge "$LOCK_STALE_HOURS" ]; then
     echo "; past $LOCK_STALE_HOURS h it is stale, remove it by hand"
     return 2
   fi
@@ -763,7 +771,7 @@ sync() {
       elif state=$(side_branch_diverged "$target"); then
         echo "$state; left alone"
         echo "$full_repo $state" >> "$DIVLOG"
-      elif ! pull_one "$target" && ! { clear_stale_lock "$target" && pull_one "$target"; }; then
+      elif { clear_stale_lock "$target" || true; } && ! pull_one "$target"; then
         # Another git process holds a lock: a skip the next run retries. A
         # lock LOCK_STALE_HOURS old is stale and fails. Either way the lock
         # stays (sd:6308); clear_stale_lock already removed one it could
@@ -921,6 +929,9 @@ index_lock_note() { # checkout [clear]
   elif [ "${2:-}" = clear ] && [ ! -s "$il_lock" ] && rm -f -- "$il_lock" && [ ! -e "$il_lock" ]; then
     printf '; lsof finds no process holding it: removed %s' "$il_lock"
     return 3
+  elif [ -s "$il_lock" ]; then
+    # Content may be the only copy of a staged index: move it, never rm (sd:11719).
+    printf "; lsof finds no process holding it, and it has content, maybe a staged index: mv -n '%s' '%s.saved', then refresh again" "$il_q" "$il_q"
   else
     printf "; lsof finds no process holding it: rm '%s', then refresh again" "$il_q"
   fi
