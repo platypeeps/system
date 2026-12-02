@@ -668,6 +668,20 @@ class BackupDestinationTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(1, len(list((dest / "system-config").glob("system-config-*.tar.gz"))))
 
+    def test_system_config_backup_prunes_only_its_own_folder(self):
+        """REGRESSION (sd:11267 lead review): the destination is a setting
+        now, so it can be a shared Backup folder; a recursive prune deleted
+        another machine's old tarballs in a subfolder."""
+        dest = pathlib.Path(tempfile.mkdtemp(prefix="example-backup."))
+        self.addCleanup(shutil.rmtree, dest, True)
+        other = dest / "retired-mac" / "system-config-2020-01-01.tar.gz"
+        other.parent.mkdir()
+        other.write_text("x")
+        os.utime(other, (0, 0))
+        fx, result = self.run_job("system-config-backup", SYSTEM_CONFIG_BACKUP_DESTINATION=str(dest))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(other.exists(), "the prune reached a subfolder")
+
     def job_command(self, name, **env):
         clean = {k: v for k, v in os.environ.items() if not k.endswith("_DESTINATION")}
         result = subprocess.run(
