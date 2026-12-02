@@ -201,6 +201,21 @@ class PromptDistribution(unittest.TestCase):
         before = self.assert_capture_keeps_private_text_out()
         self.assertEqual(before, self.source.read_bytes())
 
+    def test_capture_refuses_an_overlay_edit_after_local_md_left(self):
+        """REGRESSION (sd:11267 lead review): local.md removed, then an edit
+        above and below the marker. capture saved the edit above, dropped
+        the one below and recorded the whole block as captured, so the
+        next refresh overwrote the lost edit."""
+        claude = self.install_overlay()
+        self.overlay.unlink()
+        claude.write_bytes(claude.read_bytes().replace(b"# Writing style", b"# Writing rules", 1)
+                           .replace(b"private rule", b"private rule\nsuffix edit", 1))
+        before = self.source.read_bytes()
+        result = self.run_script("capture", "--apply", expected=1)
+        self.assertIn("overlay part was edited", result.stderr)
+        self.assertEqual(before, self.source.read_bytes())
+        self.assertIn(b"suffix edit", claude.read_bytes())
+
     def test_capture_keeps_the_overlay_out_of_a_crlf_target(self):
         """Review round 2: an editor that saved the target with CRLF hid
         the marker from the byte match."""

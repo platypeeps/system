@@ -199,6 +199,15 @@ def run():
         rest = body[at + len(MARK):].replace(b"\r\n", b"\n")
         if text and rest != b"\n" + text:
             raise ValueError(f"the block's overlay part differs from {overlay}; edit it there, then refresh")
+        if not text:
+            # local.md is gone: judge the overlay part against the line
+            # hashes refresh recorded, so an edit below the marker is
+            # refused, not dropped from the capture.
+            record = pathlib.Path(state_dir) / (label + ".overlay")
+            kept = set(record.read_text(encoding="ascii").split()) if record.is_file() else set()
+            if {digest(line) for line in rest.splitlines()} - {digest(b"")} != kept:
+                raise ValueError("the block's overlay part was edited and local.md is gone; nothing captured:"
+                                 " run refresh --apply --force (it saves the edited block in the state folder), then edit again")
         shared = body[:start]
         # Drop the one blank line refresh put before the marker.
         for blank in (b"\r\n", b"\n"):
