@@ -2616,11 +2616,12 @@ job_body_lines() { # [job file]; stdin without one
 }
 
 # Does an edited copy still carry a line its example dropped? Exits 0 when
-# each of its lines (job_body_lines) the example no longer has is one an
-# older version held; 1 when one is a line of its own, a local edit, or
-# none differs; 2 when git cannot answer. Most copies on a machine adapt
-# the command by hand (a path written out, an env prefix): only a line
-# the history holds says the copy missed a fix.
+# any of its lines (job_body_lines) the example no longer has is one an
+# older version held; 1 when none is; 2 when git cannot answer. Most
+# copies on a machine adapt the command by hand (a path written out, an
+# env prefix): only a line the history holds says the copy missed a fix.
+# A line of its own (a local JOB_TIMEOUT) is skipped, not an answer, so it
+# hides no old line beside it (sd:11978 review).
 cron_copy_old_command() { # job file, job
   cco_log=$(git -C "$ROOT" log -p --no-color --no-ext-diff --format= \
     -- "local-cron-jobs/examples/$2.job" </dev/null 2>/dev/null) || return 2
@@ -2632,8 +2633,9 @@ cron_copy_old_command() { # job file, job
   while IFS= read -r cco_l; do
     [ -n "$cco_l" ] || continue
     ! printf '%s\n' "$cco_cur" | grep -qxF -- "$cco_l" || continue
-    printf '%s\n' "$cco_hist" | grep -qxF -- "$cco_l" || return 1
+    printf '%s\n' "$cco_hist" | grep -qxF -- "$cco_l" || continue
     cco_old=0
+    break
   done <<EOF
 $(job_body_lines "$1")
 EOF

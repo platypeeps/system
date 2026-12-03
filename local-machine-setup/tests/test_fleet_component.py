@@ -613,6 +613,26 @@ class CronJobRefreshFromExample(Case):
         out = result.stdout
         self.assertNotIn(str(self.copy), out, out + result.stderr)
 
+    def test_a_local_timeout_edit_does_not_hide_an_old_command(self):
+        """Review of sd:11978: a line of the copy's own (a JOB_TIMEOUT
+        set here) ended the check before it reached the old command."""
+        edited = self.old + "JOB_TIMEOUT=60\n"
+        self.copy.write_text(edited)
+        result = self.run_script("update", "cron", "--apply")
+        out = result.stdout
+        self.assertIn(f"  DIFFERS {self.copy} — edited here", out, out + result.stderr)
+        self.assertEqual(self.copy.read_text(), edited)
+
+    def test_an_own_line_before_an_old_multiline_line_does_not_hide_it(self):
+        old, _ = self.commit_multiline()
+        edited = old.replace("  sd shadow sync --strict\n",
+                             "  env X=1 sd shadow sync --strict\n")
+        self.assertNotEqual(edited, old)
+        self.copy.write_text(edited)
+        result = self.run_script("update", "cron", "--apply")
+        out = result.stdout
+        self.assertIn(f"  DIFFERS {self.copy} — edited here", out, out + result.stderr)
+
     def test_git_that_cannot_answer_reads_a_multiline_body_differs(self):
         old, _ = self.commit_multiline()
         write_exec(self.stubs / "git", "#!/bin/sh\nexit 1\n")
