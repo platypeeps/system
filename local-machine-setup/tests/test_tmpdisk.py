@@ -190,6 +190,7 @@ case "$1 $2 $3" in
     [ -f "$FAKE_SD_VALUE" ] && { cat "$FAKE_SD_VALUE"; exit 0; }
     echo "sd: sd.tmp_disk is not set" >&2; exit 1 ;;
   "config set sd.tmp_disk") printf '%s' "$4" > "$FAKE_SD_VALUE" ;;
+  "config unset sd.tmp_disk") rm -f "$FAKE_SD_VALUE" ;;
   *) echo "fake sd: unexpected $*" >&2; exit 2 ;;
 esac
 '''
@@ -683,6 +684,61 @@ exec /bin/mv "$@"
         self.assertIn("  FAILED  sd config get sd.tmp_disk: sd: database is locked (exit 1)", lines)
         self.assertNotIn("config set", log.read_text())
         self.assertFalse(value.exists())
+
+    # Review of build 2878: the stage set the key whatever it found, so a
+    # resize pointed the gate at the old, undersized disk, still marked
+    # ready. Each path that does not accept the disk unsets the key.
+    def assert_rejected_unsets(self, **run):
+        value, _, extra = self.sd_pack(have=str(self.mount))
+        lines = self.run_stage("--apply", extra=extra, **run)
+        self.assertIn(f"  DIFFERS sd setting sd.tmp_disk is {self.mount}, want unset: "
+                      "the gate keeps $TMPDIR until the disk is right", lines)
+        self.assertFalse(value.exists(), lines)
+        lines = self.run_stage("--apply", extra=extra, **run)
+        self.assertIn("  ok      sd setting sd.tmp_disk=unset", lines)
+
+    def ready_markers(self):
+        for name in (".fseventsd/no_log", ".metadata_never_index", ".tmpdisk-ready"):
+            (self.mount / name).touch()
+
+    def test_a_ready_disk_of_another_size_unsets_the_key(self):
+        self.add_image(sectors=SECTORS * 2, mount=self.mount)
+        self.ready_markers()
+        self.assert_rejected_unsets()
+
+    def test_a_disk_of_unknown_file_system_unsets_the_key(self):
+        self.add_image(mount=self.mount, fs="hfs")
+        self.ready_markers()
+        self.assert_rejected_unsets()
+
+    def test_a_folder_or_image_at_the_mount_point_unsets_the_key(self):
+        self.add_image(mount=self.mount, path="/Users/example/disk.dmg")
+        (self.mount / ".tmpdisk-ready").touch()
+        self.assert_rejected_unsets()
+
+    def test_a_plain_folder_at_the_mount_point_unsets_the_key(self):
+        self.mount.mkdir()
+        self.assert_rejected_unsets()
+
+    def test_an_unmounted_disk_that_blocks_a_new_one_unsets_the_key(self):
+        self.add_image()
+        self.assert_rejected_unsets()
+
+    def test_an_unreadable_disk_list_unsets_the_key(self):
+        self.assert_rejected_unsets(fail="info", code=1)
+
+    def test_a_failed_create_unsets_the_key(self):
+        self.assert_rejected_unsets(fail="attach", code=1)
+
+    def test_a_dry_run_names_the_unset_and_changes_nothing(self):
+        self.add_image(sectors=SECTORS * 2, mount=self.mount)
+        self.ready_markers()
+        value, log, extra = self.sd_pack(have=str(self.mount))
+        lines = self.run_stage(extra=extra)
+        self.assertIn(f"  DIFFERS sd setting sd.tmp_disk is {self.mount}, want unset: "
+                      "the gate keeps $TMPDIR until the disk is right", lines)
+        self.assertEqual(value.read_text(), str(self.mount))
+        self.assertNotIn("config unset", log.read_text())
 
     def test_off_leaves_the_key_alone(self):
         _, log, extra = self.sd_pack()

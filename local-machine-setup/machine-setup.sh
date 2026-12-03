@@ -5107,17 +5107,25 @@ stage_tmpdisk() {
   # Dry runs too: a read while another run sits between two steps sees
   # its device as no one's.
   tmpdisk_lock || return 0
+  TMPDISK_ACCEPTED=
   tmpdisk_locked || :
   rm -f "$TMPDISK_LOCK"
-  tmpdisk_sd_key "$TMPDISK_VOLUMES/$TMPDISK_NAME" || :
+  if [ -n "$TMPDISK_ACCEPTED" ]; then
+    tmpdisk_sd_key "$TMPDISK_VOLUMES/$TMPDISK_NAME" || :
+  else
+    tmpdisk_sd_key "" || :
+  fi
 }
 
 # The pack's gate takes the disk only at the path sd.tmp_disk names, and
 # only while it is mounted with .tmpdisk-ready (pack sd:11263): unset, the
-# gate runs without it. So the stage names its mount point there while it
-# is on; a key naming a disk that is not ready costs nothing, so nothing
-# clears it (sd:11637). Only a read that answers "not set" counts as unset.
-tmpdisk_sd_key() { # mount point
+# gate runs without it. The stage names its mount point there only when
+# this run accepted the disk (ok, or made, mounted or recycled), and
+# unsets it otherwise: a disk of another size, unknown file system or
+# unreadable state may still hold an old ready mark (sd:11637). An empty
+# mount point means unset. Only a read that answers "not set" counts as
+# unset.
+tmpdisk_sd_key() { # mount point, or "" for unset
   tk_sd="$SD_PACK_ROOT/bin/sd"
   # No pack, no gate to tell: the repos stage clones it.
   [ -x "$tk_sd" ] || return 0
@@ -5135,7 +5143,10 @@ tmpdisk_sd_key() { # mount point
   fi
   rm -f "$tk_err"
   if [ "$tk_have" = "$1" ]; then
-    echo "  ok      sd setting sd.tmp_disk=$1"
+    echo "  ok      sd setting sd.tmp_disk=${1:-unset}"
+  elif [ -z "$1" ]; then
+    echo "  DIFFERS sd setting sd.tmp_disk is $tk_have, want unset: the gate keeps \$TMPDIR until the disk is right"
+    run bound_step 30 "$tk_sd" config unset sd.tmp_disk
   else
     echo "  DIFFERS sd setting sd.tmp_disk is ${tk_have:-unset}, want $1"
     run bound_step 30 "$tk_sd" config set sd.tmp_disk "$1"
@@ -5223,6 +5234,7 @@ tmpdisk_locked() {
       remount) say "write the markers in $td_mnt; diskutil unmount and mount it again" ;;
       recycle) say "while no consumer folder is on it: remove $td_mnt/.tmpdisk-ready; hdiutil detach $td_dev; make it again" ;;
     esac
+    TMPDISK_ACCEPTED=1
     return 0
   fi
   case $td_action in
@@ -5232,6 +5244,9 @@ tmpdisk_locked() {
       echo "  mounted $td_mnt again with its markers" ;;
     recycle) tmpdisk_recycle "$td_mnt" "$td_dev" "$td_sectors" || return 1 ;;
   esac
+  # Only a disk of the configured size, on APFS, that this run left
+  # mounted or ready reaches here; every other path returned above.
+  TMPDISK_ACCEPTED=1
 }
 
 # The one-shot move of a satellite's bulk storage from a local folder to
