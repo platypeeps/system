@@ -817,3 +817,81 @@ class MachineHealthJob(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SeededJobIsCommitted(Case):
+    """sd:11815: a job file seeded into the config root's clone stayed
+    untracked, so every machine read DIFFERS until a session committed
+    it. The seed is committed and pushed alone; anything else stays."""
+
+    IDENTITY = {"GIT_AUTHOR_NAME": "operator", "GIT_AUTHOR_EMAIL": "operator@example.test",
+                "GIT_COMMITTER_NAME": "operator", "GIT_COMMITTER_EMAIL": "operator@example.test"}
+
+    def setUp(self):
+        super().setUp()
+        (self.profiles / "personal.cron").write_text(f"{OTHER_JOB}\n")
+        self.remote = self.base / "config.git"
+        self.cfg_git("init", "-q", "--bare", "-b", "main", str(self.remote), cwd=None)
+        self.cfg_git("init", "-q", "-b", "main")
+        self.cfg_git("add", "-A")
+        self.cfg_git("commit", "-qm", "config")
+        self.cfg_git("remote", "add", "origin", str(self.remote))
+        self.cfg_git("push", "-q", "-u", "origin", "main")
+        write_exec(self.stubs / "git",
+                   "#!/bin/sh\nGIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "
+                   f"exec '{REAL_GIT}' \"$@\"\n")
+        self.seeded = self.jobs / f"{OTHER_JOB}.job"
+        self.rel = f"cron-jobs/jobs/{OTHER_JOB}.job"
+
+    def cfg_git(self, *args, cwd=True):
+        prefix = [REAL_GIT, "-C", str(self.config)] if cwd else [REAL_GIT]
+        return subprocess.run([*prefix, "-c", "commit.gpgsign=false", *args],
+                              env={**fixture_config.git_env(), **self.IDENTITY},
+                              check=True, capture_output=True, text=True).stdout
+
+    def run_cron(self):
+        result = self.run_script("update", "cron", "--apply", **self.IDENTITY)
+        return result, result.stdout + result.stderr
+
+    def test_the_seed_is_committed_and_pushed(self):
+        result, out = self.run_cron()
+        self.assertEqual(result.returncode, 0, out)
+        self.assertIn(f"  SEEDED  {self.seeded}", out)
+        self.assertEqual(self.cfg_git("status", "--porcelain", "-uall"), "", out)
+        self.assertIn(self.rel, self.cfg_git("ls-tree", "-r", "--name-only", "origin/main"))
+        remote_log = subprocess.run([REAL_GIT, "--git-dir", str(self.remote), "log", "--format=%s"],
+                                    capture_output=True, text=True, check=True).stdout
+        self.assertIn(f"seed {OTHER_JOB}", remote_log)
+
+    def test_other_uncommitted_config_stays_out_of_the_commit(self):
+        (self.config / "local-note.txt").write_text("mine\n")
+        result, out = self.run_cron()
+        self.assertEqual(result.returncode, 0, out)
+        self.assertIn(f"  SEEDED  {self.seeded}", out)
+        self.assertEqual(self.cfg_git("status", "--porcelain", "-uall"), "?? local-note.txt\n")
+        self.assertNotIn("local-note.txt", self.cfg_git("ls-tree", "-r", "--name-only", "origin/main"))
+
+    def test_an_unpushed_commit_leaves_the_seed_untracked(self):
+        (self.config / "local-note.txt").write_text("mine\n")
+        self.cfg_git("add", "-A")
+        self.cfg_git("commit", "-qm", "unpushed")
+        result, out = self.run_cron()
+        self.assertEqual(result.returncode, 0, out)
+        self.assertNotIn("SEEDED", out)
+        self.assertIn(f"?? {self.rel}", self.cfg_git("status", "--porcelain", "-uall"))
+        self.assertNotIn(self.rel, self.cfg_git("ls-tree", "-r", "--name-only", "origin/main"))
+
+    def test_a_rejected_push_takes_the_commit_back(self):
+        (self.config / "staged.txt").write_text("staged\n")
+        self.cfg_git("add", "staged.txt")
+        head = self.cfg_git("rev-parse", "HEAD")
+        hook = self.remote / "hooks/pre-receive"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        result, out = self.run_cron()
+        self.assertIn(f"  DIFFERS {self.seeded}", out)
+        self.assertEqual(self.cfg_git("rev-parse", "HEAD"), head)
+        status = self.cfg_git("status", "--porcelain", "-uall")
+        self.assertIn(f"?? {self.rel}\n", status)
+        self.assertIn("A  staged.txt\n", status)
+        self.assertTrue(self.seeded.is_file())

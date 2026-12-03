@@ -2642,6 +2642,39 @@ EOF
   return "$cco_old"
 }
 
+# A job file seeded into the config root's clone is committed and pushed
+# alone: left untracked, it read as DIFFERS on every machine until a
+# session committed it (sd:11815). It holds the public example's bytes,
+# so no secret scan is owed. Only on main, level with origin/main, and
+# only an untracked file equal to the example; else it stays as it was
+# and config_clone's DIFFERS names it. A failed commit or push takes the
+# commit back, so the file reads as before; a kill between the two
+# leaves an unpushed commit, which config_clone reports.
+cron_seed_commit() { # file, job
+  [ "$APPLY" -eq 1 ] || return 0
+  csc_root=$SYSTEM_TOOLS_CONFIG
+  [ -e "$csc_root/.git" ] || return 0
+  case $1 in "$csc_root"/*) csc_rel=${1#"$csc_root"/} ;; *) return 0 ;; esac
+  cmp -s "$ROOT/local-cron-jobs/examples/$2.job" "$1" || return 0
+  [ "$(git -C "$csc_root" symbolic-ref -q --short HEAD 2>/dev/null)" = main ] || return 0
+  [ "$(git -C "$csc_root" rev-list --count '@{u}..HEAD' 2>/dev/null)" = 0 ] || return 0
+  csc_st=$(git -c core.quotepath=off -C "$csc_root" status --porcelain -uall -- "$csc_rel" 2>/dev/null) || return 0
+  [ "$csc_st" = "?? $csc_rel" ] || return 0
+  csc_head=$(git -C "$csc_root" rev-parse -q --verify HEAD 2>/dev/null) || return 0
+  if git -C "$csc_root" add -- "$csc_rel" </dev/null >/dev/null 2>&1 &&
+      git -C "$csc_root" commit -q -m "cron-jobs: seed $2 from local-cron-jobs/examples" \
+        -- "$csc_rel" </dev/null >/dev/null 2>&1 &&
+      bound_step 120 env GIT_TERMINAL_PROMPT=0 git -C "$csc_root" push -q origin HEAD:main >/dev/null 2>&1; then
+    echo "  SEEDED  $1 — committed and pushed in the config root"
+  else
+    # Soft, then this path alone: what the operator staged stays staged.
+    [ "$(git -C "$csc_root" rev-parse -q --verify HEAD 2>/dev/null)" = "$csc_head" ] ||
+      git -C "$csc_root" reset -q --soft "$csc_head" </dev/null >/dev/null 2>&1 || :
+    git -C "$csc_root" reset -q -- "$csc_rel" </dev/null >/dev/null 2>&1 || :
+    echo "  DIFFERS $1 — seeded, but its commit or push failed; commit it in the config root"
+  fi
+}
+
 # A config-folder copy of an example job, checked against the example. An
 # untouched older copy is replaced (backup kept). An edited one stays; it
 # is DIFFERS with the one-line fix only when it still holds a line the
@@ -2830,6 +2863,7 @@ stage_cron() {
       run_ok mkdir -p "$seed_dir" &&
         run_ok install -m 644 "$ROOT/local-cron-jobs/examples/$j.job" "$seed_dir/$j.job" ||
         continue
+      cron_seed_commit "$seed_dir/$j.job" "$j"
     elif [ -n "$seed_dir" ] && [ -f "$ROOT/local-cron-jobs/examples/$j.job" ]; then
       if ! cf=$(cron_job_file "$j"); then
         echo "  DIFFERS $j — cron-jobs.sh cannot say which file defines it; not compared with local-cron-jobs/examples/$j.job"
