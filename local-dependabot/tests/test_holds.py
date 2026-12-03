@@ -18,7 +18,6 @@ the CI wrapper asserts a `Ran N tests` summary and fails on skips.
 
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
