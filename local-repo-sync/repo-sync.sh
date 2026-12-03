@@ -73,12 +73,10 @@ WORK_ROOT="${REPO_SYNC_WORK_ROOT:-${SYSTEM_TOOLS_WORK_ROOT:-}}"
 
 # Machines carry different repo lists, so the profile picks the config file.
 # machine-setup already records what this machine is, and that answer beats
-# guessing: the directory heuristic below calls anything without a work
-# checkout root "personal", which on a terra machine resolved a 68-repo
-# fleet and made `nightly` reconcile 67 absent checkouts out of the tracked
-# confs. The heuristic stays as the fallback for a machine that predates the
-# state file: it calls the machine `work` when the work root names an
-# existing directory, else `personal`.
+# guessing: a default profile once resolved another machine's 68-repo fleet
+# and made `nightly` reconcile 67 absent checkouts out of the tracked confs.
+# A machine that predates the state file is `work` when the work root names
+# an existing directory; with neither, the run refuses (sd:11270).
 MACHINE_SETUP_PROFILE_FILE="${MACHINE_SETUP_STATE:-$HOME/.config/machine-setup}/profile"
 if [ -n "${REPO_SYNC_PROFILE:-}" ]; then
   PROFILE="$REPO_SYNC_PROFILE"
@@ -87,21 +85,27 @@ elif [ -r "$MACHINE_SETUP_PROFILE_FILE" ]; then
 elif [ -n "$WORK_ROOT" ] && [ -d "$WORK_ROOT" ]; then
   PROFILE="work"
 else
-  PROFILE="personal"
+  PROFILE=
 fi
 
-# The profiles there are, one list: the check below and hygiene's fleet
-# list of repos (hyg_keep_load) both read it.
-# A profile is one whole word of it: `personal work` is none.
-PROFILES="personal work terra"
-p_known=
-for p_name in $PROFILES; do
-  [ "$PROFILE" != "$p_name" ] || p_known=1
-done
-if [ -z "$p_known" ]; then
-  echo "repo-sync.sh: unknown profile '$PROFILE' (want: $PROFILES)" >&2
-  exit 1
-fi
+# The profiles there are, one list, read from the config (st_profiles,
+# sd:11270): the check below and hygiene's fleet list of repos
+# (hyg_keep_load) both read it. A profile is one whole line of it.
+# Help and the suite answer without one.
+PROFILES=$(st_profiles | tr '\n' ' ' | sed 's/ $//')
+case "${1:-}" in
+  ''|test|-h|--help|help) ;;
+  *)
+    if [ -z "$PROFILE" ]; then
+      echo "repo-sync.sh: no profile recorded: run machine-setup.sh setup <profile>, or set REPO_SYNC_PROFILE" >&2
+      exit 1
+    fi
+    if ! st_profiles | grep -qxF -- "$PROFILE"; then
+      echo "repo-sync.sh: unknown profile '$PROFILE' (want: $PROFILES)" >&2
+      exit 1
+    fi
+    ;;
+esac
 case "$PROFILE" in
   work) DEFAULT_ROOT="${WORK_ROOT:-$HOME/repos}" ;;
   *)    DEFAULT_ROOT="$HOME/repos" ;;
@@ -118,12 +122,24 @@ PROFILE_CONF="$CONF_DIR/repos.$PROFILE.conf"
 
 # Which conf files this profile reads, newline-separated (paths may contain
 # spaces, so consumers iterate with IFS=$NL rather than plain word splitting).
-# Every profile is common + profile, except terra: common carries the shared
-# `ai` checkouts, and a terra machine holds nothing but `system`. See the
-# header of repos.terra.conf.
+# Every profile is common + profile, except one flagged to stand alone: a
+# <profile>.repos-alone file in machine-setup's profiles folder, for a
+# machine that carries only this repo and none of common's checkouts.
+# A folder with no flag at all predates the flag (sd:11270): there the
+# one profile that stood alone by name still does, so an upgrade changes
+# no machine's list. Any flag file switches that rule off.
+# ponytail: legacy name, delete once every config carries its flag.
 NL='
 '
-if [ "$PROFILE" = terra ]; then
+RS_PROFILE_DIR="${MACHINE_SETUP_PROFILE_DIR:-$SYSTEM_TOOLS_CONFIG/machine-setup/profiles}"
+rs_alone() {
+  [ -f "$RS_PROFILE_DIR/$PROFILE.repos-alone" ] && return 0
+  for rs_flag in "$RS_PROFILE_DIR"/*.repos-alone; do
+    [ -f "$rs_flag" ] && return 1
+  done
+  [ "$PROFILE" = terra ]
+}
+if rs_alone; then
   CONF_FILES="$PROFILE_CONF"
 else
   CONF_FILES="$COMMON_CONF$NL$PROFILE_CONF"
@@ -674,7 +690,7 @@ git_busy() {
 
 # Removes checkout $1's own index.lock when the lock is LOCK_CLEAR_MINUTES
 # old or more and git_busy says no git process works in $1 (sd:6480).
-# Runs before each pull, not only after one fails on the lock: a pull with
+# Runs for each checkout, not only after a pull fails on the lock: a pull with
 # nothing to fetch takes no lock, so it succeeded and a dead git's lock sat
 # for days, failing every hand pull (sd:11719). Only an empty lock goes:
 # one with content may hold an index git wrote but never renamed into
@@ -691,7 +707,7 @@ clear_stale_lock() {
   git_busy "$1" || c_rc=$?
   [ "$c_rc" -eq 1 ] || return 1
   rm -f "$c_lock" || return 1
-  echo "removed stale $c_lock, $c_min min old, no git process in it; pulling"
+  echo "removed stale $c_lock, $c_min min old, no git process in it"
 }
 
 # The index.lock git output $1 says exists, with its age. Returns 1 when $1
@@ -741,6 +757,10 @@ sync() {
     else
       mover=refresh
     fi
+    # Before every path, not only a pull: a pinned, no-upstream or
+    # diverged checkout is fetched or left alone, and kept a dead git's
+    # lock for weeks (sd:11792).
+    [ -d "$target/.git" ] && { clear_stale_lock "$target" || true; }
     if [ -d "$target/.git" ] && { is_pinned "$target" || [ "$mover" = follow ]; }; then
       # A pinned checkout is fetched, so its behind count is fresh, and never
       # pulled; `git pull` would refuse a detached HEAD anyway. On a
@@ -771,7 +791,7 @@ sync() {
       elif state=$(side_branch_diverged "$target"); then
         echo "$state; left alone"
         echo "$full_repo $state" >> "$DIVLOG"
-      elif { clear_stale_lock "$target" || true; } && ! pull_one "$target"; then
+      elif ! pull_one "$target"; then
         # Another git process holds a lock: a skip the next run retries. A
         # lock LOCK_STALE_HOURS old is stale and fails. Either way the lock
         # stays (sd:6308); clear_stale_lock already removed one it could
@@ -3146,6 +3166,8 @@ case "$1" in
     ;;
   test)
     shift
+    [ -n "${SD_ACCEPTANCE_PACK:-}" ] || exec sh "$DIR/../lib/hand-run.sh" repo-sync "$@"
+    export SD_PACK_ROOT="$SD_ACCEPTANCE_PACK" PYTHONPATH="$SD_ACCEPTANCE_PACK/lib${PYTHONPATH:+:$PYTHONPATH}"
     exec "${PYTHON:-python3}" -m unittest discover -s "$DIR/tests" -t "$DIR" "$@"
     ;;
   -h|--help|help)
@@ -3324,15 +3346,17 @@ that never reached the hub. Copy the committed repos.<profile>.conf.example
 there. Format is "<subdir> <owner/repo>", with # comments and blank lines
 ignored; subdir "." means the repo sits directly in the root.
 
-The terra profile reads repos.terra.conf alone and skips repos.common.conf,
-because a terra machine deliberately carries only the system repo.
+A profile is a name machine-setup's profiles folder holds (a
+<name>.<kind> file there). One with a <name>.repos-alone file there reads
+repos.<name>.conf alone and skips repos.common.conf: a machine that
+carries only this repo.
 
 environment:
-  REPO_SYNC_PROFILE   personal | work | terra (default: the profile
+  REPO_SYNC_PROFILE   a profile name (default: the profile
                       machine-setup recorded in
                       ~/.config/machine-setup/profile, else work if
                       the work root names an existing directory,
-                      else personal)
+                      else the run refuses)
   REPO_SYNC_ROOT      checkout root (default: ~/repos, or the work root
                       on the work profile)
   REPO_SYNC_WORK_ROOT work checkout root; also selects the work profile

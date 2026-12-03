@@ -65,7 +65,7 @@ its quota (Hugging Face ZeroGPU, sd:9586) gets its row from the caller:
 `usage --huggingface-error TEXT` writes that one row, and a live run
 leaves it standing until the next.
 
-  agent-meter.py [--out PATH] [--db PATH | --no-db] [--providers claude,codex] [--timeout S]
+  agent-meter.py [record] [--out PATH] [--db PATH | --no-db] [--providers claude,codex] [--timeout S]
   agent-meter.py accounts [--out PATH]
   agent-meter.py usage|services [--db PATH]
   agent-meter.py usage --huggingface-error TEXT [--db PATH]
@@ -719,11 +719,12 @@ def fmt_pct(value):
 def main() -> None:
     p = argparse.ArgumentParser(prog="agent-meter.py", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", nargs="?", choices=["accounts", "usage", "services"],
-                   help="accounts: per cswap account, the pct used at each "
-                        "past 7-day reset and the current pace; usage: one "
-                        "row per 'usage providers' line; services: one row "
-                        "per 'status services' line; omit to append one reading")
+    p.add_argument("command", nargs="?", choices=["record", "accounts", "usage", "services", "help"],
+                   help="record (the default): append one reading; accounts: per cswap "
+                        "account, the pct used at each past 7-day reset and "
+                        "the current pace; usage: one row per 'usage "
+                        "providers' line; services: one row per 'status "
+                        "services' line")
     # Resolved after parsing, for the commands that use it: it reads the
     # tool's .env, which must not stop a usage run (sd:9718 review).
     p.add_argument("--out", default=None,
@@ -744,7 +745,14 @@ def main() -> None:
                    help="usage: write the huggingface row from a ZeroGPU quota "
                         "error, '(60s requested vs. 0s left)', and read nothing else")
     a = p.parse_args()
-    if a.out is None and a.command in (None, "accounts"):
+    # No command is `record`: installed job copies in the config folder call
+    # it that way, and the example cannot reach them (sd:11294 review).
+    if a.command is None:
+        a.command = "record"
+    if a.command == "help":
+        p.print_help()
+        return
+    if a.out is None and a.command in ("record", "accounts"):
         a.out = default_out()
     if a.huggingface_error is not None and a.command != "usage":
         p.error("--huggingface-error goes with usage")

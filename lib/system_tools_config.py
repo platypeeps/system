@@ -49,14 +49,6 @@ def label_prefix(environ: dict[str, str] | None = None) -> str:
     return shared("SYSTEM_TOOLS_LABEL_PREFIX", environ) or "local.system-tools"
 
 
-def obsidian_vault(environ: dict[str, str] | None = None) -> Path:
-    """The Obsidian vault of every tool that reads one; `st_obsidian_vault` in config.sh."""
-    env = os.environ if environ is None else environ
-    home = env.get("HOME") or os.path.expanduser("~")
-    named = shared("OBSIDIAN_VAULT", env) or "~/Documents/Obsidian Vault"
-    return Path(home + named[1:] if named == "~" or named.startswith("~/") else named)
-
-
 def config_dir(tool: str, environ: dict[str, str] | None = None) -> Path:
     """The tool's config directory. It may not exist."""
     return root(environ) / tool
@@ -94,15 +86,20 @@ class SecretError(RuntimeError):
     """A `@secret:<name>` reference that did not resolve; names no value."""
 
 
-def secret(name: str, var: str = "", environ: dict[str, str] | None = None) -> str:
+def secret(name: str, var: str = "", environ: dict[str, str] | None = None,
+           timeout: float | None = None) -> str:
     """The secret `name`, read by `st_secret` in lib/config.sh, the one
     reader (sd:11312). Raises `SecretError` with its message: the variable,
     the item it looked in and both remedies."""
     env = dict(os.environ if environ is None else environ)
-    done = subprocess.run(
-        ["/bin/sh", "-c", '. "$1"; st_secret "$2" "$3"', "sh",
-         str(Path(__file__).resolve().parent / "config.sh"), name, var],
-        env=env, capture_output=True, text=True, check=False)
+    try:
+        done = subprocess.run(
+            ["/bin/sh", "-c", '. "$1"; st_secret "$2" "$3"', "sh",
+             str(Path(__file__).resolve().parent / "config.sh"), name, var],
+            env=env, capture_output=True, text=True, check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise SecretError(f"{var or name}: the secret store did not answer "
+                          f"within {timeout:g}s") from None
     if done.returncode != 0:
         raise SecretError(done.stderr.strip())
     return done.stdout

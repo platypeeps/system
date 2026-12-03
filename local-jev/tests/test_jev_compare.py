@@ -73,14 +73,31 @@ class Arm(BaseHTTPRequestHandler):
     # A chat completion with usage but no message, when set.
     no_message = False
 
+    # A Location every POST is redirected to with a 302, when set.
+    redirect = None
+
     def log_message(self, *args):
         pass
+
+    def do_GET(self):
+        # Only a followed redirect gets here: every arm request is a POST.
+        Arm.seen.append({"path": self.path, "body": None,
+                         "headers": {k.lower(): v for k, v in self.headers.items()}})
+        self.send_response(404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length", 0))
         body = json.loads(self.rfile.read(length).decode("utf-8"))
         Arm.seen.append({"path": self.path, "body": body,
                          "headers": {k.lower(): v for k, v in self.headers.items()}})
+        if Arm.redirect is not None:
+            self.send_response(302)
+            self.send_header("Location", Arm.redirect)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if Arm.hold is not None:
             Arm.hold.wait(CHILD_CEILING)
         if Arm.status != 200:
@@ -736,8 +753,9 @@ class TheConfigFile(CompareCase):
     def via_entrypoint(self, drop=(), **extra):
         env = dict(os.environ)
         env.update(self.env(PYTHON=sys.executable, **extra))
+        # JEV_STAGE too: an exported stage outside the case's list runs no arm.
         for name in ("JEV_COMPARE_KEV_URL", "JEV_COMPARE_KEV_MODEL", "KEV_MODEL",
-                     "KEV_PORT", "KEV_API_KEY", *drop):
+                     "KEV_PORT", "KEV_API_KEY", "JEV_STAGE", *drop):
             if name not in extra:
                 env.pop(name, None)
         return subprocess.run(["sh", str(ENTRYPOINT), "noul", "is it?"],
@@ -773,6 +791,135 @@ class TheConfigFile(CompareCase):
         self.assertEqual(self.by_arm(self.wait_rows(2))["kev"]["outcome"], "ok")
         sent = [s for s in Arm.seen if s["path"] == "/v1/systemone"]
         self.assertNotIn("authorization", sent[0]["headers"])
+
+    def keychain_secret(self, service, value):
+        # A stand-in `security` on the case's PATH answers one Keychain item.
+        (self.config / "shared.env").write_text("SECRETS_BACKEND=keychain\n")
+        stub = self.bin / "security"
+        stub.write_text('#!/bin/sh\n'
+                        f'case "$*" in *"-s {service} "*) printf %s "{value}" ;; *) exit 44 ;; esac\n')
+        stub.chmod(0o755)
+
+    def test_a_secret_ref_key_in_the_kev_service_config_resolves(self):
+        # kev.sh resolves `@secret:` refs through st_source_env; the arm read
+        # the file raw and sent "Bearer @secret:kev-key" (sd:11498).
+        port = self.base.rsplit(":", 1)[1]
+        self.keychain_secret("system-tools/kev-key", "kev-from-keychain")
+        self.kev_config(f'KEV_PORT="{port}"\nKEV_API_KEY="@secret:kev-key"\n')
+        result = self.via_entrypoint()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.by_arm(self.wait_rows(2))["kev"]["outcome"], "ok")
+        sent = [s for s in Arm.seen if s["path"] == "/v1/systemone"]
+        self.assertEqual(sent[0]["headers"]["authorization"], "Bearer kev-from-keychain")
+
+    def test_a_command_that_sends_nothing_reads_no_secret(self):
+        # `jev enabled` is a free readiness check: a Keychain or 1Password
+        # read for the Kev key stalled it, `jev status` and `jev --help`; the
+        # ref is read only as a Kev request goes (sd:11498 review).
+        log = self.bin / "lookups"
+        (self.config / "shared.env").write_text("SECRETS_BACKEND=keychain\n")
+        stub = self.bin / "security"
+        stub.write_text(f'#!/bin/sh\necho "$*" >> "{log}"\nprintf kev-from-keychain\n')
+        stub.chmod(0o755)
+        self.kev_config('KEV_API_KEY="@secret:kev-key"\n')
+        env = dict(os.environ)
+        env.update(self.env(PYTHON=sys.executable))
+        for name in ("JEV_COMPARE_KEV_URL", "KEV_PORT", "KEV_API_KEY"):
+            env.pop(name, None)
+        for command in (["enabled"], ["--help"], ["status"]):
+            with self.subTest(command=command):
+                subprocess.run(["sh", str(ENTRYPOINT), *command], capture_output=True,
+                               text=True, env=env, timeout=30)
+                self.assertFalse(log.exists() and log.read_text(), command)
+
+    def test_an_unresolved_kev_key_ref_is_never_sent(self):
+        port = self.base.rsplit(":", 1)[1]
+        self.keychain_secret("system-tools/other", "unused")
+        self.kev_config(f'KEV_PORT="{port}"\nKEV_API_KEY="@secret:kev-key"\n')
+        log = self.bin / "arms.log"
+        result = self.via_entrypoint(JEV_COMPARE_LOG=str(log))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.wait_rows(2)
+        sent = [s for s in Arm.seen if s["path"] == "/v1/systemone"]
+        self.assertNotIn("authorization", sent[0]["headers"])
+        # The ref is read as the arm sends, so its reason lands in the arm's log.
+        self.assertIn("KEV_API_KEY", log.read_text())
+
+    def test_a_trace_never_shows_the_kev_key(self):
+        # `sh -x jev.sh` traced each assignment and export of the key the
+        # kev .env names, resolved ref or plain value (sd:11498 review).
+        port = self.base.rsplit(":", 1)[1]
+        self.keychain_secret("system-tools/kev-key", "kev-from-keychain")
+        for n, (line, value) in enumerate((('KEV_API_KEY="@secret:kev-key"', "kev-from-keychain"),
+                                           ('KEV_API_KEY="kev-plain-test-key"', "kev-plain-test-key")), 1):
+            with self.subTest(line=line):
+                self.kev_config(f'KEV_PORT="{port}"\n{line}\n')
+                env = dict(os.environ)
+                env.update(self.env(PYTHON=sys.executable))
+                for name in ("JEV_COMPARE_KEV_URL", "KEV_PORT", "KEV_API_KEY", "JEV_STAGE"):
+                    env.pop(name, None)
+                result = subprocess.run(["sh", "-x", str(ENTRYPOINT), "noul", "is it?"],
+                                        input="a sentence", capture_output=True, text=True,
+                                        env=env, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("+ ", result.stderr)  # the trace ran
+                self.assertNotIn(value, result.stderr)
+                self.wait_rows(2 * n)
+
+    def test_an_overridden_kev_url_gets_no_service_key(self):
+        # The kev .env key belongs to the server kev.sh serves; a URL the
+        # caller set may be another server (sd:11498 review).
+        for n, line in enumerate(('KEV_API_KEY="@secret:kev-key"',
+                                  'KEV_API_KEY="kev-plain-test-key"'), 1):
+            with self.subTest(line=line):
+                Arm.seen = []
+                self.keychain_secret("system-tools/kev-key", "kev-from-keychain")
+                self.kev_config(f'KEV_PORT="9"\n{line}\n')
+                result = self.via_entrypoint(JEV_COMPARE_KEV_URL=self.base + "/v1/systemone")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.wait_rows(2 * n)
+                sent = [s for s in Arm.seen if s["path"] == "/v1/systemone"]
+                self.assertEqual(len(sent), 1)
+                self.assertNotIn("authorization", sent[0]["headers"])
+
+    def key_sent(self, kev_port, url):
+        """The Authorization header one call sends with this kev port and URL."""
+        Arm.seen = []
+        self.calls = getattr(self, "calls", 0) + 1
+        self.kev_config(f'KEV_PORT="{kev_port}"\nKEV_API_KEY="kev-plain-test-key"\n')
+        result = self.via_entrypoint(JEV_COMPARE_KEV_URL=url)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.wait_rows(2 * self.calls)
+        sent = [s for s in Arm.seen if s["path"].startswith("/v1/systemone")]
+        self.assertEqual(len(sent), 1)
+        return sent[0]["headers"].get("authorization")
+
+    def test_an_explicit_url_of_the_kev_service_keeps_its_key(self):
+        # The key follows the server, not whether a URL is set: the URL
+        # kev.sh serves, written out, is still that service (review 3).
+        port = self.base.rsplit(":", 1)[1]
+        self.assertEqual(self.key_sent(port, self.base + "/v1/systemone"),
+                         "Bearer kev-plain-test-key")
+
+    def test_a_url_that_only_resembles_the_kev_service_gets_no_key(self):
+        port = self.base.rsplit(":", 1)[1]
+        url = self.base + "/v1/systemone"
+        # A port that is a prefix of the URL's, a pattern, and no port.
+        for kev_port in (port[:-1], "*", port + "/v1/systemone#", ""):
+            with self.subTest(kev_port=kev_port):
+                self.assertIsNone(self.key_sent(kev_port, url))
+
+    def test_the_kev_arm_follows_no_redirect_with_its_key(self):
+        # urllib's default opener follows a 302 and keeps Authorization, so
+        # a redirecting endpoint took the service key elsewhere (review 4).
+        port = self.base.rsplit(":", 1)[1]
+        Arm.redirect = self.base + "/elsewhere"
+        self.addCleanup(setattr, Arm, "redirect", None)
+        self.kev_config(f'KEV_PORT="{port}"\nKEV_API_KEY="kev-plain-test-key"\n')
+        result = self.via_entrypoint()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.by_arm(self.wait_rows(2))["kev"]["outcome"], "unavailable")
+        self.assertEqual([s["path"] for s in Arm.seen if s["path"] == "/elsewhere"], [])
 
     def test_a_jev_compare_setting_beats_the_kev_service_config(self):
         self.kev_config('KEV_PORT="9"\nKEV_MODEL="example/kev-other"\n')
@@ -883,6 +1030,40 @@ class TheStageList(TheArmsAreOptIn):
         for stage in self.HUB_STAGES:
             self.assertLessEqual({(stage, "jev"), (stage, "kev"), (stage, "haiku")}, arms, stage)
 
+
+
+class KevKeyTimeoutTest(unittest.TestCase):
+    def test_a_secret_store_that_does_not_answer_sends_no_key_in_time(self):
+        """REGRESSION (sd:11498 lane review): the ref read had no bound, so
+        a secret store waiting on an unlock stalled the call before its
+        request timeout started."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "bin").mkdir()
+            (root / "config").mkdir()
+            (root / "config" / "shared.env").write_text("SECRETS_BACKEND=keychain\n")
+            stub = root / "bin" / "security"
+            stub.write_text("#!/bin/sh\nexec sleep 30\n")
+            stub.chmod(0o755)
+            env = dict(os.environ, PATH=f"{root / 'bin'}:/usr/bin:/bin", HOME=str(root),
+                       SYSTEM_TOOLS_CONFIG=str(root / "config"))
+            started = time.monotonic()
+            self.assertEqual(jev.kev_key("@secret:kev-key", env, timeout=1), "")
+            self.assertLess(time.monotonic() - started, 10)
+
+
+class KevOpenerTest(unittest.TestCase):
+    def test_the_kev_arm_uses_no_proxy(self):
+        """REGRESSION (sd:11498 lead review): the Kev opener took urllib's
+        default proxy handler, so with http_proxy set the resolved service
+        key went through the proxy."""
+        import importlib
+        import urllib.request
+        with unittest.mock.patch.dict(os.environ, {"http_proxy": "http://proxy.example.test:3128", "no_proxy": ""}):
+            module = importlib.reload(jev_compare)
+        self.addCleanup(importlib.reload, jev_compare)
+        proxies = [h.proxies for h in module.KEV_OPENER.handlers if isinstance(h, urllib.request.ProxyHandler)]
+        self.assertEqual([p for p in proxies if p], [])
 
 class NoRetiredStage(unittest.TestCase):
     """pack sd:8972 deletes `JEV_SD_REVIEW` and `JEV_SD_REVIEW_BLIND`, so no

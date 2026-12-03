@@ -157,9 +157,10 @@ FORCE=0
 
 # Dotfiles safe to copy into the repo. ~/.bash_profile is deliberately absent:
 # it holds ~40 live API keys, and capturing it would commit them.
-# .local/bin/sdm-login signs StrongDM's sdm back in (sd:5919); only a profile
-# with a copy gets it, and examples/dotfiles/work/ holds one.
-DOTFILES=".zshrc .zshenv .zprofile .bash_aliases .gitconfig .gitignore_global .ssh/config .config/gh/config.yml .prism/.env .gito/.env .aws/config .vale.ini .local/bin/sdm-login"
+# A command under .local/bin/ is a per-profile extra, not an entry here:
+# dotfile_list adds each one the profile's or common's folder carries
+# (sd:11269); examples/dotfiles/work/.local/bin/sdm-login is one.
+DOTFILES=".zshrc .zshenv .zprofile .bash_aliases .gitconfig .gitignore_global .ssh/config .config/gh/config.yml .prism/.env .gito/.env .aws/config .vale.ini"
 # Dotfiles installed 0600 rather than with cp's default mode. Not because
 # they hold secrets — capture refuses those — but because they sit where a
 # secret would go, and a world-readable ~/.gito/.env is how the last one
@@ -188,6 +189,22 @@ PLACEHOLDER_EXPECTED="${MACHINE_SETUP_PLACEHOLDER_EXPECTED:-}"
 # The directory used to be flat, which made capture a cross-machine hazard —
 # capturing this machine's 158-line .zshrc would have overwritten the other
 # machine's 31-line one in the repo, with nothing in the output saying so.
+# DOTFILES, then each command common's or this profile's folder carries
+# under .local/bin/, once each. A name with other than letters, digits,
+# `.`, `_` or `-`, or a leading dot, is skipped: the list is split on
+# whitespace.
+dotfile_list() {
+  printf '%s\n' $DOTFILES
+  for dl_dir in "$DOTFILE_DIR/common" "$DOTFILE_DIR/$PROFILE"; do
+    for dl_path in "$dl_dir"/.local/bin/*; do
+      [ -f "$dl_path" ] || continue
+      dl_name=${dl_path##*/}
+      case "$dl_name" in .*|*[!A-Za-z0-9._-]*) continue ;; esac
+      printf '.local/bin/%s\n' "$dl_name"
+    done
+  done | awk '!seen[$0]++'
+}
+
 dotfile_src() {
   if [ -f "$DOTFILE_DIR/$PROFILE/$1" ]; then
     echo "$DOTFILE_DIR/$PROFILE/$1"
@@ -602,6 +619,12 @@ drop_negated() { # names, [exact]
     { k = key($0); if (!(k in drop) && (exact != "" || !(bare(k) in drop))) print }'
 }
 
+# Exit 0 when the profile's `.optional` list names $1 exactly: the opt-in
+# tools (jev, claude-mem) no machine gets unasked (sd:11296).
+optional_on() {
+  manifest optional | grep -qxF -- "$1"
+}
+
 # The node majors fnm keeps: common.node and <profile>.node, one per line,
 # without a line's `link` field, each once: common's `26` and a profile's
 # `26 link` are two manifest lines. With neither file, the three every
@@ -677,18 +700,11 @@ require_config() {
 
 # The profile names: every <name>.<kind> in the profile directory but common,
 # or MACHINE_SETUP_PROFILES when it lists them. Read from the directory so a
-# new machine's profile needs a file, not an edit here.
+# new machine's profile needs a file, not an edit here. lib/config.sh holds
+# the rule, so repo-sync and ai-apps read the same names (sd:11270); its
+# default folder is PROFILE_DIR's.
 known_profiles() {
-  if [ -n "${MACHINE_SETUP_PROFILES:-}" ]; then
-    # shellcheck disable=SC2086 # a space-separated list, split on purpose
-    printf '%s\n' $MACHINE_SETUP_PROFILES
-    return 0
-  fi
-  for kp in "$PROFILE_DIR"/*.*; do
-    [ -f "$kp" ] || continue
-    kp=$(basename "$kp")
-    printf '%s\n' "${kp%%.*}"
-  done | grep -vx common | sort -u || :
+  st_profiles
 }
 
 load_profile() {
@@ -1846,18 +1862,54 @@ stage_appstore() {
 stage_bin() {
   echo "== bin"
   if [ -x "$ROOT/local-bin-links/bin-links.sh" ]; then
+    # The profile's opt-in rows (jev), one line of words (sd:11296).
+    bin_optional=$(manifest optional | tr '\n' ' ' | sed 's/ $//')
     if [ "$APPLY" -eq 1 ]; then
       # The pipe hides the tool's exit status; the braces keep it (sd:3543).
-      { "$ROOT/local-bin-links/bin-links.sh" install || note_failure "bin-links.sh install" "$?"; } | sed 's/^/  /'
+      { BIN_LINKS_OPTIONAL="$bin_optional" "$ROOT/local-bin-links/bin-links.sh" install \
+          || note_failure "bin-links.sh install" "$?"; } | sed 's/^/  /'
     else
       # Not tagged [dry-run]: `status` is already read-only and reports what
       # IS, so tagging it as a would-be action misread as "would link these"
       # and hid the MISSING/DIFFERS states from the drift count.
-      "$ROOT/local-bin-links/bin-links.sh" status | sed 's/^/  /'
+      BIN_LINKS_OPTIONAL="$bin_optional" "$ROOT/local-bin-links/bin-links.sh" status | sed 's/^/  /'
     fi
   else
     echo "  local-bin-links missing from the repo"
   fi
+  jev_profile_off
+}
+
+# Jev's kill switch file, as jev.py's flag_file finds it through jev.sh,
+# which first loads Jev's tool config: a JEV_FLAG_FILE set there counts.
+jev_flag_file() {
+  (
+    st_source_env jev >/dev/null 2>&1 || :
+    echo "${JEV_FLAG_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/jev/enabled}"
+  )
+}
+
+# Exit 0 when Jev's kill switch file reads off. Read the file, not `jev
+# enabled`: that exits 3 when this shell lacks the key, which a later
+# caller's env.sh supplies. The words are jev.py's FLAG_OFF.
+jev_switched_off() {
+  js_word=$(tr -d '[:space:]' 2>/dev/null < "$(jev_flag_file)" | tr '[:upper:]' '[:lower:]') || js_word=
+  case $js_word in 0|off|false|no|disabled) return 0 ;; esac
+  return 1
+}
+
+# Jev calls leave the machine, so it stays off unless the profile opts in.
+# A removed link is not enough: notify.sh runs this checkout's jev.sh.
+# So switch it off at Jev's own switch, which every caller reads
+# (sd:11294). The bin stage and a satellite's shadow step both call this:
+# `update satellite` runs no bin stage. An opted-in machine keeps its
+# switch: it is the operator's, as is a session's own JEV_ENABLED=1.
+jev_profile_off() {
+  optional_on jev && return 0
+  [ -x "$ROOT/local-jev/jev.sh" ] || return 0
+  jev_switched_off && return 0
+  echo "  DIFFERS jev answers on this machine, and $PROFILE.optional does not name it"
+  run "$ROOT/local-jev/jev.sh" off
 }
 
 stage_dotfiles() {
@@ -1865,7 +1917,7 @@ stage_dotfiles() {
   # Scratch for dotfile_view; the record is a hash of what the stage judges,
   # so a session line written after install does not read as a local edit.
   view=$(mktemp)
-  for f in $DOTFILES; do
+  for f in $(dotfile_list); do
     src=$(dotfile_src "$f")
     dst="$HOME/$f"
     if [ -z "$src" ]; then
@@ -3685,6 +3737,8 @@ open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")' "$hud_config"
   # sd is the one work-state store, so claude-mem's own stays off
   # (sd:5995); its default is on. The plugin writes this file on its first
   # run, and a machine without it has no claude-mem to switch off.
+  # Opt-in (sd:11296) governs installing claude-mem; this switch installs
+  # nothing, so it holds on every profile.
   claude_mem="$HOME/.claude-mem/settings.json"
   if [ -f "$claude_mem" ]; then
     self_update_json "$claude_mem" CLAUDE_MEM_WORK_STATE_ENABLED '"false"'
@@ -3778,12 +3832,13 @@ SD_HUB_CONFIG="$HOME/.config/sd/hub.json"
 # database; the cron stage installs them under `<prefix>.cron.`.
 # The satellite stage reports each one present as EXTRA; the agents and cron
 # stages skip each one on a satellite.
-# The full role (sd:5986) adds the account agent that holds the mail and
-# Drive logins, its watch job, and the nightly builder, which writes the
-# database, as needs-sweep-nightly does. The hub's other host jobs stay
+# The full role (sd:5986) adds the nightly builder, which writes the
+# database, as needs-sweep-nightly does. workspace-mcp and its watch job
+# left the list: the work satellite runs them too, from its own profile,
+# so the role no longer moves them (sd:11919). The hub's other host jobs stay
 # off the list: they pause until the hub returns (#31095). build-dispatch is off it too: each lane host
 # runs its own tick for its own lanes (sd:7932); the role still moves it.
-SD_HUB_ONLY_AGENTS="sd-dashboard sd-serve google-workspace-mcp cron.sd-db-backup cron.sd-db-backup-hourly cron.offsite-verify cron.mirror-sync-nightly cron.mirror-sync-nas cron.shadow-sync-nightly cron.workspace-mcp-watch cron.night-build cron.needs-sweep-nightly"
+SD_HUB_ONLY_AGENTS="sd-dashboard sd-serve cron.sd-db-backup cron.sd-db-backup-hourly cron.offsite-verify cron.mirror-sync-nightly cron.mirror-sync-nas cron.shadow-sync-nightly cron.night-build cron.needs-sweep-nightly"
 # Hub jobs whose bundled example runs as it is: a plain hub installs them
 # with no profile line, seeded from local-cron-jobs/examples. A role job
 # here also reads ready on a standby with no job file, since step 8's cron
@@ -3894,9 +3949,11 @@ hub_role_labels() { # agent|cron
 # The logins the hub role needs (sd:5986). No machine copies a login or a
 # secret, and readiness tests none (#31094): the operator logs in on the
 # promoted standby and signs out at the hand-back. One per line:
-# name|login|sign-out.
-ROLE_ACCOUNTS="work Google account, in workspace-mcp|in a Claude session here, call workspace-mcp's start_google_auth with it as user_google_email, then open the link it returns|delete its <address>.json in ~/.google_workspace_mcp/credentials
-personal Google account, in workspace-mcp|in a Claude session here, call workspace-mcp's start_google_auth with it as user_google_email, then open the link it returns|delete its <address>.json in ~/.google_workspace_mcp/credentials
+# name|login|sign-out. The Google logins are listed again (sd:11928):
+# the promoted hub serves mail and Drive with them. A login the machine's
+# own workspace-mcp held before stays at the hand-back (sd:11919).
+ROLE_ACCOUNTS="work Google account, in workspace-mcp|in a Claude session here, call workspace-mcp's start_google_auth with it as user_google_email, then open the link it returns|delete its <address>.json in ~/.google_workspace_mcp/credentials, unless this machine's own workspace-mcp used it before the promotion
+personal Google account, in workspace-mcp|in a Claude session here, call workspace-mcp's start_google_auth with it as user_google_email, then open the link it returns|delete its <address>.json in ~/.google_workspace_mcp/credentials, unless this machine's own workspace-mcp used it before the promotion
 Slack, the Slack plugin's MCP server|in Claude Code, run /mcp, pick the Slack plugin's server, then Authenticate|in Claude Code, run /mcp, pick the Slack plugin's server, then Clear authentication
 Notion, the notion MCP server|in Claude Code, run /mcp, pick notion, then Authenticate|in Claude Code, run /mcp, pick notion, then Clear authentication"
 role_accounts() { # login|drill|signout
@@ -4119,16 +4176,28 @@ stage_sd() {
 # (source:local-jev/jev.py::shadow_on), so its sd-review ran on Jev's answer
 # (sd:2838). Only a missing file is drift: a written `off` is the operator's.
 # The comparison arms stay off: nothing here sets JEV_COMPARE_STAGES. Jev is
-# optional, so a machine without it skips this silently.
+# opt-in (the profile's `.optional`, sd:11296): a profile that does not
+# name it gets the kill switch off, and the shadow file stays the
+# safeguard until that switch reads off (sd:11294). An opted-in machine
+# with no jev on PATH skips the shadow silently; on one that skips jev the
+# bin stage removed the link, but notify.sh still runs this checkout's
+# jev.sh, so the shadow goes through it.
 stage_satellite_jev_shadow() {
-  command -v jev >/dev/null 2>&1 || return 0
+  jev_profile_off
+  if ! optional_on jev && jev_switched_off; then return 0; fi
+  jev=jev
+  if ! command -v jev >/dev/null 2>&1; then
+    optional_on jev && return 0
+    jev="$ROOT/local-jev/jev.sh"
+    [ -x "$jev" ] || return 0
+  fi
   # Where jev.py's shadow_file puts it: beside the kill switch.
-  shadow="$(dirname "${JEV_FLAG_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/jev/enabled}")/shadow"
+  shadow="$(dirname "$(jev_flag_file)")/shadow"
   if [ -e "$shadow" ]; then
     echo "  ok      jev shadow file $shadow ($(head -1 "$shadow"))"
   else
     echo "  MISSING $shadow — Jev would answer live on this satellite"
-    run jev shadow on
+    run "$jev" shadow on
   fi
 }
 
@@ -6064,8 +6133,19 @@ common_manifest() {
   profile_entries common "$1" | sort | drop_negated "$cm_neg"
 }
 
+# Lines in file $1 with a URL that carries a password, as in
+# https://user:pass@host: basic auth in a command or a git remote. A user
+# alone (ssh://git@host) is no secret, and a password that starts with `$`
+# is an indirection, as the dotfile scans below read one (sd:11269).
+url_password_lines() {
+  grep -cIE '[A-Za-z][A-Za-z0-9+.-]*://[^/@[:space:]:"'"'"'<>]+:[^/@[:space:]$"'"'"'<>][^/@[:space:]"'"'"'<>]*@' "$1" 2>/dev/null || true
+}
+
 # A dotfile is only copied in after it passes a credential scan, so a key
-# pasted into .zshrc cannot reach the repo by way of capture.
+# pasted into .zshrc cannot reach the repo by way of capture. Only the
+# DOTFILES allowlist is captured: a command under .local/bin/ installs from
+# the config folder one way and is edited there, so a credential written
+# into the live copy never reaches the checkout (sd:11269).
 capture_dotfiles() {
   tmp="$1"
   echo "  dotfiles:"
@@ -6093,7 +6173,8 @@ capture_dotfiles() {
     js=${js:-0}
     pfx=$(grep -cIE '(gh[pousr]_|github_pat_|xox[baprs]-|sk-[A-Za-z0-9]|AKIA|AIza|glpat-)[A-Za-z0-9_-]{16,}' "$src" 2>/dev/null || true)
     pfx=${pfx:-0}
-    hits=$((hits + ent + js + pfx))
+    url=$(url_password_lines "$src")
+    hits=$((hits + ent + js + pfx + ${url:-0}))
     if [ "$hits" -gt 0 ]; then
       echo "    REFUSED $f — $hits credential-shaped assignment(s); not captured"
       continue
@@ -6124,6 +6205,11 @@ capture_dotfiles() {
       fi
       echo "    capture $f"
     fi
+  done
+  for f in $(dotfile_list); do
+    case "$f" in
+      .local/bin/*) echo "    skip    $f (a command: edit its copy in the config folder)" ;;
+    esac
   done
   for f in $DOTFILES_DENY; do
     echo "    skip    $f (holds live credentials — never tracked)"
@@ -6197,7 +6283,8 @@ capture_agents() {
     fi
     hits=$(grep -cIE '(API_KEY|_TOKEN|SECRET|PASSWORD|AKIA|ghp_|github_pat_|sk-[A-Za-z0-9]{16,})' "$pl" 2>/dev/null || true)
     ent=$(grep -cIE '>([0-9a-fA-F]{32,}|[A-Za-z0-9+/]{40,}={0,2})<' "$pl" 2>/dev/null || true)
-    hits=$(( ${hits:-0} + ${ent:-0} ))
+    url=$(url_password_lines "$pl")
+    hits=$(( ${hits:-0} + ${ent:-0} + ${url:-0} ))
     if [ "$hits" -gt 0 ]; then
       echo "    REFUSED $label — $hits credential-shaped value(s); not captured"
       continue
@@ -10776,6 +10863,8 @@ environment:
   MACHINE_SETUP_RELEASE_BASE  tests only: the URL that stands in for https://github.com
   MACHINE_SETUP_UNITY_ROOT    tests only: the folder that stands in for /Applications/Unity
   MACHINE_SETUP_UNITY_BASE    tests only: the URL that stands in for Unity's download site
+  SD_ACCEPTANCE_PACK      test: the pinned pack the suite runs against;
+                          unset hands the run to make test
   MACHINE_SETUP_TMPDISK_MB  tmpdisk: the RAM disk's size in MiB; unset turns
                           the stage off (sd:7092)
   MACHINE_SETUP_TMPDISK_VOLUMES  tests only: the folder that stands in for /Volumes
@@ -10867,8 +10956,9 @@ case "$VERB" in
   # so the pack's lib/, the sd_db doctor reads, goes on PYTHONPATH (sd:3279).
   test)
     shift
-    PYTHONPATH="$SD_PACK_ROOT/lib${PYTHONPATH:+:$PYTHONPATH}" \
-      exec "${PYTHON:-python3}" -m unittest discover -s "$DIR/tests" -t "$DIR" "$@"
+    [ -n "${SD_ACCEPTANCE_PACK:-}" ] || exec sh "$DIR/../lib/hand-run.sh" machine-setup "$@"
+    export SD_PACK_ROOT="$SD_ACCEPTANCE_PACK" PYTHONPATH="$SD_ACCEPTANCE_PACK/lib${PYTHONPATH:+:$PYTHONPATH}"
+    exec "${PYTHON:-python3}" -m unittest discover -s "$DIR/tests" -t "$DIR" "$@"
     ;;
   upgrade) cmd_upgrade ;;
   upgrade-report) cmd_upgrade_report ;;

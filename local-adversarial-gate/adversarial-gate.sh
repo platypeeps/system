@@ -287,6 +287,8 @@ case "${1:-}" in
           jev_rank "$2" ;;
   lenses) ls "$LENS_DIR" | sed 's/\.md$//' ;;
   test)   shift
+          [ -n "${SD_ACCEPTANCE_PACK:-}" ] || exec sh "$ROOT/../lib/hand-run.sh" adversarial-gate "$@"
+          export SD_PACK_ROOT="$SD_ACCEPTANCE_PACK" PYTHONPATH="$SD_ACCEPTANCE_PACK/lib${PYTHONPATH:+:$PYTHONPATH}"
           exec "${PYTHON:-python3}" -m unittest discover -s "$ROOT/tests" -t "$ROOT" "$@" ;;
   -h|--help|help) usage ;;
   "")

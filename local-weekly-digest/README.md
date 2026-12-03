@@ -86,7 +86,7 @@ the block is left out, like the drift line.
 ## Tests
 
 `./weekly-digest.sh test` runs `tests/test_failure_order.py` (`unittest`;
-arguments are forwarded, so `-v` lists the cases). It points `check` at a
+`-v` lists the cases). It points `check` at a
 fixture cron-log tree (`WEEKLY_DIGEST_CRON_LOGS`) and a fixture
 machine-setup (`WEEKLY_DIGEST_MSETUP`). It stubs `brew`, `mas` and
 `hostname` on `PATH`, so two runs produce the same bytes. The cases are the

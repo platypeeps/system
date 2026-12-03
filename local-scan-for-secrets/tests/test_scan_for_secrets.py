@@ -96,7 +96,7 @@ class UrlCredentials(unittest.TestCase):
     bracketed grammar line `scheme://[user[:password]@]host` is not a
     credential (sd:2591); a real `user:password@` still is."""
 
-    def scan(self, text: str, path: str) -> subprocess.CompletedProcess:
+    def scan(self, text: str, path: str, *mode: str) -> subprocess.CompletedProcess:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             (root / "home").mkdir()
@@ -107,7 +107,7 @@ class UrlCredentials(unittest.TestCase):
                        JEV_SECRET_SCAN="0")
             env.pop("S4S_CONF", None)
             isolate_jev(env)
-            return subprocess.run(["sh", str(SCRIPT)], cwd=root / "tree", env=env,
+            return subprocess.run(["sh", str(SCRIPT), *mode], cwd=root / "tree", env=env,
                                   capture_output=True, text=True, timeout=120)
 
     #: The scan uses ripgrep when PATH has it and `grep -E` otherwise; the
@@ -126,6 +126,19 @@ class UrlCredentials(unittest.TestCase):
             with self.subTest(searcher=searcher):
                 # Joined here, so this file is not a finding of the repository scan.
                 result = self.scan("REMOTE = 'https://alice:" + "correct-horse-battery@example.test/repo.git'\n", path)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("URL with embedded credentials", result.stdout)
+
+
+    def test_scan_names_the_cwd_scan_and_a_bare_call_still_scans(self) -> None:
+        # The s4s alias calls the script bare. `scan` lets callers name the
+        # cwd scan now, so a later change that makes a bare call print
+        # usage breaks no caller that moved to `scan` (sd:11478).
+        path = self.SEARCHERS["grep -E"]
+        text = "REMOTE = 'https://alice:" + "correct-horse-battery@example.test/r.git'\n"
+        for mode in (("scan",), ()):
+            with self.subTest(mode=mode):
+                result = self.scan(text, path, *mode)
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertIn("URL with embedded credentials", result.stdout)
 
@@ -154,7 +167,7 @@ class IdentifierExports(unittest.TestCase):
                        JEV_SECRET_SCAN="0")
             env.pop("S4S_CONF", None)
             isolate_jev(env)
-            return subprocess.run(["sh", str(SCRIPT)], cwd=root / "tree", env=env,
+            return subprocess.run(["sh", str(SCRIPT), "scan"], cwd=root / "tree", env=env,
                                   capture_output=True, text=True, timeout=120)
 
     SEARCHERS = UrlCredentials.SEARCHERS
@@ -383,7 +396,7 @@ class FixtureFingerprints(unittest.TestCase):
                        JEV_SECRET_SCAN="0")
             env.pop("S4S_CONF", None)
             isolate_jev(env)
-            return subprocess.run(["sh", str(SCRIPT)], cwd=root / "tree", env=env,
+            return subprocess.run(["sh", str(SCRIPT), "scan"], cwd=root / "tree", env=env,
                                   capture_output=True, text=True, timeout=120)
 
     @staticmethod
@@ -817,11 +830,23 @@ class TheLocalJudgment(unittest.TestCase):
         self._tmp.cleanup()
 
     def scan(self, **extra):
-        return subprocess.run(["sh", str(SCRIPT)], cwd=self.root / "tree", env=dict(self.env, **extra),
+        return subprocess.run(["sh", str(SCRIPT), "scan"], cwd=self.root / "tree", env=dict(self.env, **extra),
                               capture_output=True, text=True, timeout=120)
 
     def seen(self, result):
         return (result.returncode, result.stdout, result.stderr)
+
+    def test_a_bare_call_scans_like_scan(self):
+        """REGRESSION (sd:11294 lead review): the operator's `s4s` alias runs
+        the script with no mode; a bare call (or flags alone) must still scan."""
+        for extra in ([], ["-a"]):
+            bare = subprocess.run(["sh", str(SCRIPT), *extra], cwd=self.root / "tree",
+                                  env=dict(self.env, JEV_SECRET_SCAN="0"),
+                                  capture_output=True, text=True, timeout=120)
+            named = subprocess.run(["sh", str(SCRIPT), "scan", *extra], cwd=self.root / "tree",
+                                   env=dict(self.env, JEV_SECRET_SCAN="0"),
+                                   capture_output=True, text=True, timeout=120)
+            self.assertEqual(self.seen(named), self.seen(bare), extra)
 
     def test_the_scan_is_the_same_with_the_stage_on_off_and_kev_down(self):
         # Without this case's `jev`. The inherited PATH may hold an installed

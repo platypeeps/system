@@ -414,7 +414,7 @@ class HeldLockSyncTest(unittest.TestCase):
         result = f.run("sync", expect=0)
 
         self.assertRegex(result.stdout, r"removed stale \S*/a/proj/\.git/index\.lock,"
-                                        r" 60 min old, no git process in it; pulling")
+                                        r" 60 min old, no git process in it")
         self.assertFalse(lock.exists(), "sync kept the stale lock")
         self.assertEqual(want, f.head(repo))
         self.assertIn("all repos synced", result.stdout)
@@ -435,6 +435,36 @@ class HeldLockSyncTest(unittest.TestCase):
 
         self.assertRegex(result.stdout, r"removed stale \S*/\.git/index\.lock, 60 min old")
         self.assertFalse(lock.exists(), "sync kept the stale lock in an up-to-date checkout")
+
+    def test_a_stale_lock_on_a_fetch_only_checkout_is_removed(self):
+        """REGRESSION (sd:11792): the cleaner ran only before a pull, so a
+        checkout sync fetches but never pulls (no upstream, a diverged
+        side branch, a pinned HEAD) kept a dead git's lock for weeks."""
+        def no_upstream(f, repo):
+            f.git(repo, "switch", "-q", "-c", "keep", "--no-track", "origin/main")
+
+        def side_branch(f, repo):
+            f.git(repo, "switch", "-q", "-c", "pr", "--track", "origin/main")
+            f.commit(repo, "mine", "mine\n", "local work")
+            f.advance_origin(repo)
+
+        def pinned(f, repo):
+            f.pin(repo)
+
+        for setup in (no_upstream, side_branch, pinned):
+            with self.subTest(setup=setup.__name__):
+                f = self.fixture()
+                repo = f.repo()
+                setup(f, repo)
+                lock = pathlib.Path(repo) / ".git/index.lock"
+                lock.write_text("")
+                then = time.time() - 3600
+                os.utime(lock, (then, then))
+
+                result = f.run("sync", expect=0)
+
+                self.assertRegex(result.stdout, r"removed stale \S*/\.git/index\.lock, 60 min old")
+                self.assertFalse(lock.exists(), "sync kept the stale lock")
 
     def test_a_lock_with_content_is_never_removed(self):
         """NEW. sd:11719 review: a lock with content may hold the only copy

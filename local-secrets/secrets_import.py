@@ -45,10 +45,6 @@ RAW_READERS = {
     "graphiti-mcp": "docker compose reads it as env_file (local-graphiti-mcp)",
     "kev": "jev.sh sources it raw for KEV_API_KEY (local-jev/jev.sh)",
     "notify": "machine-setup reads it with read_env_file; the pack's read_env",
-    "ha-mcp": "the pack's dashboard read_env resolves no reference yet",
-    "shared-upload": "the pack's dashboard read_env resolves no reference yet",
-    "cron-jobs": "the pack's sd_db.config.read_env resolves no reference yet",
-    "sd-db": "the pack's sd_db.config.read_env resolves no reference yet",
 }
 
 
@@ -249,9 +245,12 @@ def op_titles(vault: str, env) -> list[str] | None:
         items = json.loads(done.stdout) if done.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return None
-    if not isinstance(items, list):
+    # Every entry an object with a text title, or the listing proves
+    # nothing: a skipped or crashing entry could hide the item (sd:11652).
+    if not isinstance(items, list) or not all(
+            isinstance(i, dict) and isinstance(i.get("title"), str) for i in items):
         return None
-    return [i.get("title", "") for i in items if isinstance(i, dict)]
+    return [i["title"] for i in items]
 
 
 def op_read(ref: str, env) -> str | None:
@@ -534,8 +533,14 @@ def write(env, out, tools: list[str]) -> int:
             if why:
                 print(f"FAILED {name}: {why}; no file changed", file=out)
                 return 1
-            if op_read(ref, env) != value:
-                print(f"MISMATCH {name}: {ref} does not read back equal; no file changed", file=out)
+            held = op_read(ref, env)
+            if held is None:
+                print(f"UNREADABLE {name}: created {ref}, but it does not read back;"
+                      " no file changed; rerun once it reads", file=out)
+                return 1
+            if held != value:
+                print(f"MISMATCH {name}: created {ref}, but it does not read back equal;"
+                      " no file changed", file=out)
                 return 1
             print(f"stored  {name}", file=out)
         else:
@@ -572,13 +577,15 @@ def write(env, out, tools: list[str]) -> int:
         print(f"import: {len(moving) if rc == 0 else 0} plaintext value(s) moved;"
               " run secrets.sh doctor", file=out)
         return rc
+    moved = 0
     for path, group in by_file.items():
         if rewrite(path, texts[path], group):
             print(f"rewrote {path}: {len(group)} line(s)", file=out)
+            moved += len(group)
         else:
             print(f"CHANGED {path}: edited while import ran; not rewritten, rerun", file=out)
             rc = 1
-    print(f"import: {len(moving)} plaintext value(s) moved; run secrets.sh doctor", file=out)
+    print(f"import: {moved} plaintext value(s) moved; run secrets.sh doctor", file=out)
     return rc
 
 

@@ -1,7 +1,10 @@
 # local-sensitive-backup
 
 Monthly backup of sensitive files (keys, tokens, cloud configs) to the
-1Password vault `Backups`, as one document per month.
+1Password vault you name, as one document per month.
+Name it in `SENSITIVE_BACKUP_VAULT`, exported or in
+`$SYSTEM_TOOLS_CONFIG/sensitive-backup/.env` (copy `.env.example`).
+Unset means the vault `Backups`; a blank or `change-me` value refuses.
 
 ```sh
 ./sensitive-backup.sh plan   # the files a run would store
@@ -29,7 +32,7 @@ in one month replaces that month's item. The report gives the file
 count, the bytes and the item id; it never prints a file or a token.
 
 `run` signs in only with `OP_SERVICE_ACCOUNT_TOKEN`, a 1Password service
-account that can read and write `Backups` alone: with app integration op
+account that can read and write that vault alone: with app integration op
 waits for Touch ID, which an unattended run never gets. The example job
 `local-cron-jobs/examples/sensitive-backup-monthly.job` sets it from
 `OP_BACKUP_SERVICE_ACCOUNT_TOKEN` in `~/.config/shell/env.sh`, so no

@@ -150,6 +150,10 @@ Standalone apps (informational — nothing installs these).
 
 `local-cron-jobs` job names to install; this host's own jobs need no entry.
 
+### `.optional`
+
+Opt-in tools, one name per line: `jev` (the `bin` stage links it, and a satellite gets its shadow file) and `claude-mem` (the `tooling` stage turns its work state off). A machine whose profile names neither installs neither (sd:11296). Where `jev` is not named and Jev's kill switch does not read off, the `bin` stage and a satellite's `satellite` stage run `jev off`, so a machine that opts in later runs `jev on` once (sd:11294).
+
 ### `.spotlight`
 
 Spotlight privacy exclusions: absolute paths, a leading `~` is the account's home.
@@ -246,7 +250,7 @@ Delegates to: the pack's `bin/sd-db`, `tailscale`.
 
 ### `satellite`
 
-On a profile with a `.satellite`: writes `~/.config/sd/hub.json`, checks that the pack's `lib/sd_db`, which every caller runs, is the hub's build (`DIFFERS` names both values; `local-repo-sync/repo-sync.sh follow` moves the pack to the hub's pin, sd:3279), and installs the hub's `providers.yaml`. It passes the hub's tailnet IP (`tailscale ip -4`) as `--address`, and where codex is installed it holds the `sd-hub` permissions profile in `~/.codex/config.toml`: the sandbox's SOCKS5 proxy allows only the IP `hub.json` names, with no local binding (Codex checks the host, not the port; sd:10754). A local `sd.db` is `EXTRA` and stops the stage; a hub that does not answer is `SKIP`. On a satellite (a `.satellite` or a `hub.json`, and no hub agent in the profile), each hub-only job in `SD_HUB_ONLY_AGENTS` that is installed or loaded is `EXTRA` and stays. A satellite that holds the hub role (see "Hub failover") is `SKIP`. Where `jev` is on `PATH`, a missing jev shadow file is `MISSING`, and `--apply` runs `jev shadow on` (sd:2838). Installs no LaunchAgent.
+On a profile with a `.satellite`: writes `~/.config/sd/hub.json`, checks that the pack's `lib/sd_db`, which every caller runs, is the hub's build (`DIFFERS` names both values; `local-repo-sync/repo-sync.sh follow` moves the pack to the hub's pin, sd:3279), and installs the hub's `providers.yaml`. It passes the hub's tailnet IP (`tailscale ip -4`) as `--address`, and where codex is installed it holds the `sd-hub` permissions profile in `~/.codex/config.toml`: the sandbox's SOCKS5 proxy allows only the IP `hub.json` names, with no local binding (Codex checks the host, not the port; sd:10754). A local `sd.db` is `EXTRA` and stops the stage; a hub that does not answer is `SKIP`. On a satellite (a `.satellite` or a `hub.json`, and no hub agent in the profile), each hub-only job in `SD_HUB_ONLY_AGENTS` that is installed or loaded is `EXTRA` and stays. A satellite that holds the hub role (see "Hub failover") is `SKIP`. Where the profile's `.optional` does not name `jev` and Jev's kill switch does not read off, it is `DIFFERS` and `--apply` runs `jev off` (sd:11294). Unless that switch reads off on such a profile, where `jev` is on `PATH`, a missing jev shadow file is `MISSING`, and `--apply` runs `jev shadow on` (sd:2838). Installs no LaunchAgent.
 
 Delegates to: `sd_db.satellite` from `$SD_PACK_ROOT/lib` under `SD_DB_PYTHON` (default: the pack's virtualenv).
 
@@ -503,7 +507,8 @@ The hub role is a state, not a profile.
 A satellite holds it while it has no `hub.json`, has a local `sd.db`, and the pack's `sd-db fence` reads `holder`.
 While it holds the role, the `sd`, `cron` and `agents` stages add the hub's agents and jobs (`SD_HUB_ONLY_AGENTS`, less the iCloud mirror and the NAS bulk copy `mirror-sync-nas`, which copy the hub's own folders, plus `build-dispatch`) on top of its own profile.
 A plist comes from the config folder's `launchagents/`, else from `examples/launchagents/`; job files come from the satellite's own `cron-jobs/jobs/`.
-The role is the sd services and backups, the `google-workspace-mcp` agent and its watch job, and the builder jobs `night-build` and `build-dispatch` (sd:5986).
+The role is the sd services and backups and the builder jobs `night-build` and `build-dispatch` (sd:5986).
+The `google-workspace-mcp` agent and its `workspace-mcp-watch` job are not in it: the work satellite runs them from its own profile, so the role neither adds nor stops them (sd:11919).
 The hub's other host jobs, such as mail intake, briefs, home prep and HOA, do not move: they pause until the hub returns.
 
 Get the standby ready, once:
@@ -515,8 +520,7 @@ Get the standby ready, once:
    The hourly job sets `SD_DB_BACKUP_HOURLY_DESTINATION` to a folder on this machine; the nightly job sets `SD_DB_BACKUP_DESTINATION` the same way.
    Both keep their NAS copy, one folder to one folder, run additive (`MIRROR_SYNC_ADDITIVE=1`), as the hub's hourly copy is: `mirrors-nas-hourly.conf` pairs the hourly folder with the NAS's `sd-backups-hourly`, and `mirrors-nas.conf` pairs the nightly `sd-backups` folder with the NAS's `sd-backups`; without the nightly copy, offsite-verify fails the promoted hub's nightly check after 36 h.
    Never pair a parent folder with the NAS share: a pass with `--delete` trims the share to the source and deletes its other folders. `hub-ready` reads `NOT-READY` for a NAS pair whose destination holds a folder its source lacks.
-   Write the rest of the role's job files too: `workspace-mcp-watch`, `night-build`, `needs-sweep-nightly` and `build-dispatch`.
-   Put the `<prefix>.google-workspace-mcp` plist in the config folder's `launchagents/`, and clone the server it runs.
+   Write the rest of the role's job files too: `night-build`, `needs-sweep-nightly` and `build-dispatch`.
    Copy no login or secret from the hub: the logins wait for a promotion, and `hub-ready` does not test them.
 3. Set `OFFSITE_VERIFY_ROOT` in `<config>/mirror-sync/.env`: promote restores from its `sd-backups-hourly` and `sd-backups` folders.
 4. Copy `local-cron-jobs/examples/doctor-gate-weekly.job` into the job folder of each machine that runs `lane-run`; it runs nightly.
@@ -554,7 +558,7 @@ This is the second guard: an old hub cut from the control plane already refuses,
    If a NAS root still cannot be listed, the hub serves but the promotion pauses: the NAS copies refuse until `promote --apply` runs again with the NAS back.
    That rerun stays paused while an hourly snapshot taken here has a name the NAS holds for another snapshot; it names the folder to move aside.
 6. Read the report. Enqueue each NULL-host repository's open pull requests again, then run `sd restore resume`.
-7. Log in to each account its `accounts` block names, by hand on the standby: the work and personal Google accounts in workspace-mcp, Slack and Notion.
+7. Log in to each account its `accounts` block names, by hand on the standby: the work and personal Google accounts in workspace-mcp, Slack and Notion (sd:11928).
    The block repeats on every run until the marker goes.
 
 A run that stops leaves `~/.local/state/sd/promote-intent`, which names the next step; `promote --apply` goes on from there.
@@ -579,6 +583,7 @@ Hand the role back to a personal machine:
 4. It then deletes the database files in `~/.local/share/sd/` and the snapshot folders `sd-db backup` wrote (they hold its `backup-manifest.json`) in the hub-role backup roots under `$HOME`, then each root left empty. It keeps anything else and lists it. It runs `update satellite --apply` and checks the stage's dry run.
 5. Sign out of each account its report's `accounts` block names. The hand-back ends without them, so do it then:
    delete each Google account's `<address>.json` in `~/.google_workspace_mcp/credentials`, and clear Slack's and Notion's authentication in Claude Code's `/mcp`.
+   Keep a Google login this machine's own workspace-mcp used before the promotion: deleting it breaks that server (sd:11919).
 
 A run that stops leaves `~/.local/state/sd/promote-undo`, which names the next step; `status` names it in its `hub-ready` block.
 If the snapshot fails, the hub role starts again and nothing is deleted.

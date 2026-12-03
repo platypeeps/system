@@ -300,6 +300,18 @@ class CheckScript(CheckFixture):
         self.assertNotIn(str(other), done.stdout)
         self.assertEqual(git("rev-parse", "HEAD", cwd=self.root / ".ci/pack"), self.pin)
 
+    def test_pack_fetches_the_pin_and_runs_no_suite(self):
+        # sd:11317: a hand run with a *_TEST_SCRIPT override takes the pin
+        # from `make pack` and runs unittest itself, on its own python.
+        (self.bin / "python3.15").unlink()
+        done = self.check("pack")
+        self.assertIn(f"check.sh: fetching the pack from {self.clone}\n", done.stdout)
+        self.assertEqual(git("rev-parse", "HEAD", cwd=self.root / ".ci/pack"), self.pin)
+        self.assertEqual(self.ran(), [])
+        again = self.check("pack")
+        self.assertNotIn("fetching", again.stdout)
+        self.assertIn(f"check.sh: pack {self.pin} in {self.root}/.ci/pack\n", again.stdout)
+
 
 class FailFast(CheckFixture):
     """sd:3749: a failed job stops the run. Lanes claim no new job, and each

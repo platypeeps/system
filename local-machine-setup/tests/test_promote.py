@@ -25,11 +25,13 @@ HUB = "hub.example.test"
 
 def utc_today():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-ROLE_AGENTS = [f"{PREFIX}.sd-dashboard", f"{PREFIX}.sd-serve", f"{PREFIX}.google-workspace-mcp"]
+ROLE_AGENTS = [f"{PREFIX}.sd-dashboard", f"{PREFIX}.sd-serve"]
 ROLE_JOBS = ["sd-db-backup", "sd-db-backup-hourly", "offsite-verify", "shadow-sync-nightly",
-             "night-build", "build-dispatch", "workspace-mcp-watch", "needs-sweep-nightly"]
+             "night-build", "build-dispatch", "needs-sweep-nightly"]
 # The logins the role needs and no machine copies (sd:5986, #31094): promote
 # lists each login, the hand-back each sign-out.
+# The Google logins are listed again (sd:11928): the promoted hub serves
+# mail and Drive with them.
 ACCOUNTS = ("work Google account", "personal Google account", "Slack", "Notion")
 # The jobs the repository's own common.cron names: the cron stage installs them
 # on every machine, whoever holds the hub role (sd:8607). Read them from that
@@ -216,6 +218,7 @@ class PromoteCase(unittest.TestCase):
         write_stub(f.stubs, "launchctl", LAUNCHCTL_STUB)
         self.prove = write_stub(f.stubs, "prove-python", PROVE_STUB)
         write_stub(f.stubs, "git", GIT_STUB)
+        write_stub(f.stubs, "hostname", "#!/bin/sh\necho Satellite-One\n")
         write_stub(f.stubs, "gh", GH_STUB)
         write_stub(f.stubs, "notify", "exit 0\n")
         write_stub(f.stubs, "jev", "exit 0\n")
@@ -251,9 +254,11 @@ class PromoteCase(unittest.TestCase):
         self.lanes.mkdir()
         (self.config / "notify").mkdir(exist_ok=True)
         (self.config / "notify/.env").write_text("NOTIFY_EMAIL_TO=ops@example.test\nEMAIL_FROM=ops@example.test\n")
-        # The satellite stage's Jev step finds its shadow file.
+        # The satellite stage's Jev step finds its shadow file, and the
+        # kill switch a profile without `.optional` leaves off (sd:11294).
         (f.home / ".config/jev").mkdir(parents=True)
         (f.home / ".config/jev/shadow").write_text("on\n")
+        (f.home / ".config/jev/enabled").write_text("off\n")
         # A weekly gate pass from an hour ago; the job's stamp is not there.
         self.gate_record = f.home / ".local/state/machine-setup/doctor-gate-last"
         self.gate_stamp = self.tmp / "logs" / ".doctor-gate-weekly.stamp"
@@ -458,16 +463,21 @@ class Promote(PromoteCase):
         self.assertIn("leases released: run-7", result.stdout)
         self.assertIsNone(self.marker_step())
 
-    # The full role (sd:5986): the account agent, the builder jobs and the logins.
+    # The full role (sd:5986): the builder jobs and the logins; workspace-mcp
+    # left it (sd:11919).
 
-    def test_the_role_moves_the_account_agent_and_the_builder_jobs(self):
+    def test_the_role_moves_the_builder_jobs_not_workspace_mcp(self):
+        """sd:11919: the work satellite runs workspace-mcp and its watch job
+        from its own profile, so the role neither adds nor stops them."""
         self.run_promote("--apply")
-        for label in ("google-workspace-mcp", "cron.night-build", "cron.build-dispatch", "cron.workspace-mcp-watch"):
+        for label in ("cron.night-build", "cron.build-dispatch"):
             self.assertIn(f"{PREFIX}.{label}", self.installed())
+        for label in ("google-workspace-mcp", "cron.workspace-mcp-watch"):
+            self.assertNotIn(f"{PREFIX}.{label}", self.installed())
 
-    def test_a_standby_without_the_account_agents_plist_is_not_ready(self):
+    def test_a_standby_without_the_workspace_mcp_plist_is_ready(self):
         (self.config / f"machine-setup/launchagents/{PREFIX}.google-workspace-mcp.plist").unlink()
-        self.assertIn(f"NOT-READY no plist for {PREFIX}.google-workspace-mcp", self.run_promote().stdout)
+        self.assertNotIn("NOT-READY no plist", self.run_promote().stdout)
 
     def test_a_standby_from_before_the_sweep_job_is_ready_and_promotes(self):
         """Review: needs-sweep-nightly joined the role after standbys were
@@ -483,7 +493,7 @@ class Promote(PromoteCase):
 
     def test_a_standby_needs_no_nas_bulk_copy_job(self):
         """Review (sd:10899): mirror-sync-nas copies the hub's own
-        /Volumes/local/Backup, which a standby lacks, as the iCloud
+        /Volumes/change-me-backup-disk/Backup, which a standby lacks, as the iCloud
         mirror does. It is no role job: a standby set up before it
         reads ready, and promote installs no copy of it."""
         out = self.run_promote().stdout
@@ -1111,7 +1121,7 @@ class Promote(PromoteCase):
         self.assertNotIn("sd_db build matches", out)
 
     def lane_repos(self):
-        host = subprocess.run(["hostname", "-s"], capture_output=True, text=True, check=True).stdout.strip().lower()
+        host = "satellite-one"  # the stubbed `hostname -s`, lower-cased
         return ("sd-db: ~/repos/a  git@github.com:owner-a/one.git  yes  local  hub  auto\n"
                 f"sd-db: ~/repos/b b  https://github.com/owner-b/two  yes  local  {host}  auto\n"
                 "sd-db: ~/repos/c  https://github.com/owner-c/three  yes  local  other-host  auto\n")

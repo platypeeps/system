@@ -181,7 +181,7 @@ class SysPlugin(base.SyntheticHome):
         self.assertEqual(drift_before - drift_after, 1, before + after)
 
 
-PACK = pathlib.Path(os.environ.get("SD_PACK_ROOT") or pathlib.Path.home() / "repos/platypeeps/sd-workflow")
+PACK = pathlib.Path(os.environ.get("SD_ACCEPTANCE_PACK") or pathlib.Path(__file__).resolve().parents[2] / ".ci/pack")
 
 
 # A routine prompt as the vault holds them: its own `## ` headings, one

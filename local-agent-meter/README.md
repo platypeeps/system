@@ -70,9 +70,9 @@ registry does not name, so a name such as `claude#1` needs a pack change first.
 
 ## Run
 
-    ./agent-meter.py                       # append one reading, write the rows
-    ./agent-meter.py --out /tmp/probe.jsonl --no-db              # the JSONL line only
-    PYTHONPATH=$SD_PACK_ROOT/lib python3 -m unittest discover -s tests -t .   # the tests
+    ./agent-meter.py record                # append one reading, write the rows
+    ./agent-meter.py record --out /tmp/probe.jsonl --no-db       # the JSONL line only
+    make -C .. test SUITE=agent-meter      # the tests, against the pinned pack
 
 A probe store somewhere harmless: `--db` opens an existing database and never
 creates one, and the sample reads `providers.yaml` beside it for each provider's
@@ -81,7 +81,7 @@ bill, so make both first (`sd_db` is the pack's `lib/`):
     mkdir -p /tmp/probe && cp ~/.local/share/sd/providers.yaml /tmp/probe/
     PYTHONPATH=~/repos/platypeeps/sd-workflow/lib python3 -c \
         "from sd_db.migrate import initialise; initialise('/tmp/probe/sd.db')"
-    ./agent-meter.py --out /tmp/probe/meter.jsonl --db /tmp/probe/sd.db
+    ./agent-meter.py record --out /tmp/probe/meter.jsonl --db /tmp/probe/sd.db
 
 The rows need `sd_db`, which the script loads from the command pack checkout's `lib/`
 (`SD_PACK_ROOT`, default `~/repos/platypeeps/sd-workflow`) ahead of any copy
@@ -99,7 +99,9 @@ Each reads a Settings list, a workflow database setting row, and writes one
 `heartbeat` state row per entry in one transaction; the newest row per key is the
 answer and the retention job keeps one per key. A database that never held the row
 gets the starting list written once, so Settings shows what the job reads; a cleared
-row reads nothing. A key the list no longer names, or every key of a cleared row, gets
+row reads nothing. The starting lists assume no one's accounts (sd:11269): `usage`
+starts with `claude` and `codex`, and `services` with Claude, OpenAI, Google Cloud
+and GitHub; add each other provider's line to the Settings row. A key the list no longer names, or every key of a cleared row, gets
 one row with status `removed`, once; a reader skips a removed key. A refused line is
 an `SD_REPORT_ATTENTION` line and the rest still run; a store that does not open exits 1. Neither writes the ledger.
 
@@ -140,9 +142,12 @@ an `SD_REPORT_ATTENTION` line and the rest still run; a store that does not open
   `status` (`ok`, `degraded`, `outage`, `unknown`, `removed`), `indicator`, open `incidents`
   (title, url, impact, start), non-operational `components`, `providers`, `read_at`
   and `error`. A failed read is `unknown`, never `ok`.
-  A `statuspage` line may end in `groups=<g>[,<g>]` (each group's row
-  and its components, name lower-cased with `-` for spaces, plus
-  ungrouped ones) and
+  A `statuspage` line may end in `groups=<g>[,<g>]` (each named group's
+  row and its components, each named single component, plus ungrouped
+  ones; a name is lower-cased, each run of other characters one `-`,
+  trimmed: `Denver, United States - (DEN)` is
+  `denver-united-states-den`, `CDN/Cache` is `cdn-cache`, sd:11438; a
+  name two components share reads `unknown`) and
   `stale=<days>` (1 to 365; drop a none, minor or maintenance
   incident in `monitoring` with no update for longer; one still
   investigating or identified, a major or critical one, or one with
@@ -151,7 +156,8 @@ an `SD_REPORT_ATTENTION` line and the rest still run; a store that does not open
   `status` is the worst kept component or incident (sd:9722). An incident
   is dropped only when every component it names is listed outside the
   groups. Cloudflare keeps its core products in a group of their own:
-  name `cloudflare-sites-and-services` with the region. A page whose
+  name `cloudflare-sites-and-services` with the region, or name only
+  the products and sites you use (`turnstile`). A page whose
   indicator is worse than every component and incident it lists reads
   `unknown`: nothing proves the cause is outside the filter. A kept
   outage still reads `outage` on a critical page. Maintenance explains

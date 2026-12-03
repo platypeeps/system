@@ -57,6 +57,9 @@ if args[:1] == ["inject"]:
 if args[:2] == ["item", "list"]:
     if os.environ.get("FAKE_OP_LIST_FAIL"):
         sys.exit(1)
+    if os.environ.get("FAKE_OP_LIST_RAW"):
+        print(os.environ["FAKE_OP_LIST_RAW"])
+        sys.exit(0)
     vault = os.path.join(root, args[args.index("--vault") + 1])
     titles = sorted(os.listdir(vault)) if os.path.isdir(vault) else []
     titles += [t for t in [os.environ.get("FAKE_OP_LIST_EXTRA")] if t]
@@ -434,6 +437,16 @@ class ImportWrite(Fixture):
         self.assertEqual((self.config / "jev/.env").read_text(), jev)
         self.assertIn("@secret:", self.notify_text())
 
+    def test_a_tool_the_pack_reads_is_no_longer_held(self):
+        # sd:11811: the pack's read_env resolves @secret refs (pack
+        # sd:11398, sd:11642), so its tools may move.
+        sys.path.insert(0, str(FOLDER))
+        self.addCleanup(sys.path.remove, str(FOLDER))
+        import secrets_import
+        for tool in ("ha-mcp", "shared-upload", "cron-jobs", "sd-db"):
+            with self.subTest(tool=tool):
+                self.assertNotIn(tool, secrets_import.RAW_READERS)
+
     def test_a_tool_whose_reader_does_not_resolve_is_refused(self):
         sys.path.insert(0, str(FOLDER))
         self.addCleanup(sys.path.remove, str(FOLDER))
@@ -483,6 +496,51 @@ class ImportWrite(Fixture):
         self.assertEqual(done.returncode, 1)
         self.assertNotIn("right-secret-part", done.stdout + done.stderr)
         self.assertIn("FAILED alerts-ntfy-token", done.stdout)
+
+    # sd:11652: the lookup, the read-back and the summary each say what
+    # happened, never a guess or another step's outcome.
+
+    def test_a_malformed_item_list_entry_is_an_inconclusive_lookup(self):
+        for raw in ('[{"title": 5}]', '["alerts-ntfy-token"]', '[{"id": "x"}]',
+                    '[{"title": "a"}, null]'):
+            with self.subTest(raw=raw):
+                done = self.write(FAKE_OP_LIST_RAW=raw)
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn("LOOKUP system-tools", done.stdout)
+                self.assertNotIn("Traceback", done.stderr)
+                self.assertEqual(self.creates(), 0)
+                self.assertEqual(self.alerts.read_text(), self.before)
+
+    def test_a_failed_read_after_create_is_no_mismatch(self):
+        done = self.write(FAKE_OP_READ_FAIL="1")
+        self.assertEqual(done.returncode, 1)
+        self.assertNotIn("MISMATCH", done.stdout)
+        self.assertIn("UNREADABLE alerts-ntfy-token: created", done.stdout)
+        self.assertEqual(self.alerts.read_text(), self.before)
+
+    def test_the_summary_counts_only_rewritten_lines(self):
+        import contextlib
+        import io
+        from unittest import mock
+        sys.path.insert(0, str(FOLDER))
+        self.addCleanup(sys.path.remove, str(FOLDER))
+        import secrets_import
+        self.dotenv("relay", "RELAY_TOKEN=relay-value-one\n")
+        real = secrets_import.rewrite
+
+        def edit_alerts_first(path, before, entries):
+            if path == self.alerts:
+                with self.alerts.open("a") as out:
+                    out.write("EDITED=1\n")
+            return real(path, before, entries)
+
+        out = io.StringIO()
+        with mock.patch.object(secrets_import, "rewrite", side_effect=edit_alerts_first), \
+                contextlib.redirect_stdout(out):
+            rc = secrets_import.main(["--write", "alerts", "relay"], dict(self.env))
+        self.assertEqual(rc, 1)
+        self.assertIn("CHANGED", out.getvalue())
+        self.assertIn("import: 1 plaintext value(s) moved", out.getvalue())
 
     # The class of review round 3 (sd:11641): one name must stand for one
     # value, checked over the lines that move, not assumed.

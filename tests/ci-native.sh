@@ -112,6 +112,11 @@ python3 tests/test_ports.py
 # the venv, and the guard below demands this line.
 python3 tests/test_instruction_caps.py
 
+# The public repo names none of one operator's disks, hobbies, zone,
+# profiles or handles (sd:11268, sd:11272). Stdlib and git only, so it runs here before the venv, and
+# the guard below demands this line.
+python3 tests/test_operator_specifics.py
+
 # Every folder's convention-1 entrypoint is tracked 100755 (sd:2648),
 # read from `git ls-files -s`, so `./<name>.sh` runs. Stdlib and git
 # only, so it runs here before the venv, and the guard below demands

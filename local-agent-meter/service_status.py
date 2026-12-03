@@ -5,10 +5,13 @@ The 'status services' list holds one service per line:
     <name> <kind> <url> [provider[,provider...]] [key=value ...]
 
 A `statuspage` line takes two options (sd:9722). `groups=<g>[,<g>]` keeps
-each group's own row and its components (the name lower-cased, spaces as
-`-`) and the ungrouped ones, and drops an incident whose components all
-sit outside them; a group the page lacks, or a nested one, reads
-unknown. `stale=<days>`
+each named group's own row and its components, each named single
+component, and the ungrouped ones, and drops an incident whose
+components all sit outside them. A name is the component's name
+lower-cased, each run of other characters one `-`, trimmed
+(`Denver, United States - (DEN)` is `denver-united-states-den`,
+sd:11438). A name the page lacks, or two components share, or a
+nested group reads unknown. `stale=<days>`
 drops an incident in monitoring, of impact none, minor or
 maintenance, with no update for more than that many days (1 to 365);
 one still investigating or identified, a major or critical one, or
@@ -56,36 +59,13 @@ GOOGLE_MAX_BODY = 16 << 20
 URL = 2048
 
 #: The 'status services' list a database that never held the row starts
-#: with (operator 2026-11-17, notes #59922 and #59926; feeds checked then).
-#: LangSmith's summary.json answers with every field null, so it is `http`.
-#: Suno has no status feed, so `http` checks suno.com (sd:9903).
+#: with: the big providers most setups lean on. Add your own services in
+#: the Settings row; the job reads that row, never this seed (sd:11269).
 STARTING = """\
 claude statuspage https://status.claude.com/api/v2/summary.json claude
 openai statuspage https://status.openai.com/api/v2/summary.json codex,openai
 google-cloud google-incidents https://status.cloud.google.com/incidents.json gemini
 github statuspage https://www.githubstatus.com/api/v2/summary.json copilot
-tailscale statuspage https://status.tailscale.com/api/v2/summary.json
-google-workspace google-incidents https://www.google.com/appsstatus/dashboard/incidents.json
-slack slack https://slack-status.com/api/v2.0.0/current
-notion statuspage https://www.notion-status.com/api/v2/summary.json
-atlassian statuspage https://status.atlassian.com/api/v2/summary.json
-docker-hub statuspage https://www.dockerstatus.com/api/v2/summary.json
-cloudflare statuspage https://www.cloudflarestatus.com/api/v2/summary.json groups=north-america,cloudflare-sites-and-services stale=3
-strongdm statuspage https://status.strongdm.com/api/v2/summary.json
-heygen statuspage https://status.heygen.com/api/v2/summary.json heygen
-groq statuspage https://groqstatus.com/api/v2/summary.json groq
-baseten statuspage https://status.baseten.co/api/v2/summary.json baseten
-runway statuspage https://status.runwayml.com/api/v2/summary.json runway
-langsmith http https://status.smith.langchain.com langsmith
-minimax statuspage https://status.minimax.io/api/v2/summary.json minimax
-youcom statuspage https://status.you.com/api/v2/summary.json youcom
-deepinfra http https://status.deepinfra.com deepinfra
-openrouter http https://status.openrouter.ai openrouter
-huggingface http https://status.huggingface.co huggingface
-firecrawl http https://status.firecrawl.dev firecrawl
-moonshot http https://platform.moonshot.ai moonshot
-typesafe http https://status.typesafe.ai typesafe
-suno http https://suno.com
 """
 
 #: A statuspage indicator as a status; anything else is unknown.
@@ -231,7 +211,12 @@ COMPONENT_RANK = {"operational": 0, "degraded_performance": 1, "partial_outage":
 
 
 def group_key(name):
-    return "-".join(name.lower().split()) if isinstance(name, str) else None
+    """The name groups= gives a component: lower-case, each run of
+    other characters one `-`, trimmed (sd:11438). A name of words alone
+    keeps its old key, so `north-america` names what it named."""
+    if not isinstance(name, str):
+        return None
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
 
 
 def tree_checked(listed):
@@ -317,18 +302,32 @@ def read_statuspage(url, fetch, options=None, now=None):
             raise ReadFailed("a group name of another shape")
         if len(named) != sum(c.get("group") is True for c in listed):
             raise ReadFailed("two groups with one name")
-        missing = [g for g in options["groups"] if g not in named]
+        # A name may also pick one component, group or leaf (sd:11438).
+        # One that two components share cannot say which: the other may
+        # be the one in an outage, so it reads unknown.
+        keyed = {}
+        for c in listed:
+            keyed.setdefault(group_key(c.get("name")), []).append(c["id"])
+        missing = [g for g in options["groups"] if g not in keyed]
         if missing:
-            raise ReadFailed("no group %s on the page" % ",".join(missing))
-        chosen = {named[g] for g in options["groups"]}
+            raise ReadFailed("no group or component %s on the page" % ",".join(missing))
+        shared = [g for g in options["groups"] if len(keyed[g]) > 1]
+        if shared:
+            raise ReadFailed("components share the name %s" % ",".join(shared))
+        chosen = {keyed[g][0] for g in options["groups"]}
         # A kept group's own row counts: its status can be the only
-        # sign of an outage (review round 3).
+        # sign of an outage (review round 3). A chosen leaf keeps only
+        # itself; a group not chosen keeps neither its row nor its
+        # children.
         kept = [c for c in listed if c["id"] in chosen or c.get("group_id") in chosen
                 or (not c.get("group_id") and c.get("group") is not True)]
         # Ids the page lists outside the kept ones: proof an incident is
         # elsewhere. Built only here, where tree_checked typed every id:
         # a line without groups= reads no id (lane review).
         outside = {c["id"] for c in listed} - {c["id"] for c in kept}
+        # An incident linked only to a chosen leaf's parent group can be
+        # the leaf's outage; its row stays out, its incidents stay in.
+        outside -= {c.get("group_id") for c in listed if c["id"] in chosen}
     # kept: the worst kept cause on the indicator's scale (lane review).
     incidents, worst, whole, kept_rank = [], "ok", 0, 0
     # Maintenance is its own kind: only a listed maintenance cause

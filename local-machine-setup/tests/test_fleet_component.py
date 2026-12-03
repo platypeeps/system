@@ -718,10 +718,24 @@ class MachineHealthJob(unittest.TestCase):
     def test_every_machine_records_its_health_each_hour(self):
         roster = (FOLDER / "examples/profiles/common.cron").read_text().split("\n")
         self.assertIn("machine-health-hourly", roster)
-        job = (ROOT / "local-cron-jobs/examples/machine-health-hourly.job").read_text()
-        self.assertRegex(job, r'(?m)^JOB_SCHEDULE="[0-5]?[0-9] \* \* \* \*"$')
-        # --record names the job's interval; a reading older is stale.
-        self.assertRegex(job, r'(?m)^JOB_COMMAND=".*/bin/sd\\?" services list --record 3600"$')
+        path = ROOT / "local-cron-jobs/examples/machine-health-hourly.job"
+        self.assertRegex(path.read_text(), r'(?m)^JOB_SCHEDULE="[0-5]?[0-9] \* \* \* \*"$')
+        # --record names the job's interval; a reading older is stale. The
+        # command runs against a recording `sd`, as `bash -c` runs it, so a
+        # reworded command still passes and a changed argument does not.
+        with tempfile.TemporaryDirectory() as tmp:
+            sd = pathlib.Path(tmp, "a pack/bin/sd")
+            sd.parent.mkdir(parents=True)
+            sd.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$SD_ARGS"\n')
+            sd.chmod(0o755)
+            args = pathlib.Path(tmp, "args")
+            command = subprocess.run(["sh", "-c", '. "$1"; printf %s "$JOB_COMMAND"', "sh", str(path)],
+                                     capture_output=True, text=True, check=True).stdout
+            env = {"PATH": "/usr/bin:/bin", "HOME": tmp, "SD_ARGS": str(args),
+                   "SD_PACK_ROOT": str(sd.parents[1])}
+            result = subprocess.run(["bash", "-c", command], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(args.read_text().splitlines(), ["services", "list", "--record", "3600"])
 
 
 if __name__ == "__main__":

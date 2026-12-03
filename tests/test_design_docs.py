@@ -3,7 +3,8 @@
 The dashboard in the command pack renders `docs/design/*.md` and the table of
 `local-cron-jobs/examples/*.job`. Its tests ran this checkout's own files until
 pack sd:6044 gave them fixtures, so the checks on what this repository ships
-live here, run against the converter at `SD_PACK_ROOT` (the gate's pin).
+live here, run against the converter in the pinned pack (`SD_ACCEPTANCE_PACK` or `.ci/pack`);
+`make test SUITE=design-docs` fetches the pin.
 
 Each check is a function over a root that returns its problems. The real tree
 must return none; a planted fault in a temporary tree must return one, so a
@@ -18,7 +19,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PACK = Path(os.environ.get("SD_PACK_ROOT") or Path.home() / "repos/platypeeps/sd-workflow")
+PACK = Path(os.environ.get("SD_ACCEPTANCE_PACK") or ROOT / ".ci/pack")
 sys.path.insert(0, str(PACK / "dashboard"))
 
 import design_docs  # noqa: E402  the pack's converter; its path is set above

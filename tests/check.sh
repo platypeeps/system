@@ -28,6 +28,7 @@ usage() {
   cat <<'USAGE'
 Usage: check.sh run
        check.sh suite <name>
+       check.sh pack
        check.sh legs
 
   run    the preflight, then the legs and (on macOS) each suite of
@@ -37,6 +38,8 @@ Usage: check.sh run
          or a line of tests/macos-only-suites.txt, in the same environment
          and venv, without the preflight's repository-wide checks;
          `make test SUITE=<name>` runs this
+  pack   fetch the pack at the pin into .ci/pack and run nothing; a
+         hand run with a *_TEST_SCRIPT override takes it (lib/hand-run.sh)
   legs   print the leg names
 
 Environment:
@@ -68,6 +71,7 @@ case "${1:-}" in
   legs) echo "$LEGS"; exit 0 ;;
   run) [ "$#" -eq 1 ] || { usage >&2; exit 1; } ;;
   suite) [ "$#" -eq 2 ] && [ -n "$2" ] || { usage >&2; exit 1; } ;;
+  pack) [ "$#" -eq 1 ] || { usage >&2; exit 1; } ;;
   *) usage >&2; exit 1 ;;
 esac
 
@@ -80,6 +84,30 @@ case "$pin" in
   *[!0-9a-f]*|"") echo "check.sh: no 40-hex pack sha in $PIN_FILE" >&2; exit 1 ;;
 esac
 [ "${#pin}" -eq 40 ] || { echo "check.sh: no 40-hex pack sha in $PIN_FILE" >&2; exit 1; }
+
+env_dir="$ROOT/.ci"
+pack="$env_dir/pack"
+fetch_pack() {
+  [ "$(git -C "$pack" rev-parse -q --verify HEAD 2>/dev/null)" != "$pin" ] || return 0
+  # sd:2720: a gate runs in a fresh worktree, so this fetch ran in every
+  # gate. The machine's own clone answers it when it holds the pin.
+  source="$PACK_URL"
+  if git -C "$PACK_CLONE" cat-file -e "$pin^{commit}" 2>/dev/null; then
+    source="$PACK_CLONE"
+  fi
+  echo "check.sh: fetching the pack from $source"
+  rm -rf "$pack"
+  git init -q "$pack"
+  git -C "$pack" fetch -q --depth 1 "$source" "$pin"
+  git -C "$pack" -c advice.detachedHead=false checkout -q FETCH_HEAD
+}
+# `pack` needs git alone: a hand run's own python runs the suite.
+if [ "$1" = pack ]; then
+  command -v git > /dev/null || { echo "check.sh: git is not on PATH; the pack fetch needs it" >&2; exit 1; }
+  fetch_pack
+  echo "check.sh: pack $pin in $pack"
+  exit 0
+fi
 
 python="$(command -v python3.15 || true)"
 [ -n "$python" ] || { echo "check.sh: python3.15 is not on PATH; the suites need 3.15" >&2; exit 1; }
@@ -112,7 +140,6 @@ except OSError as exc:
   }
 fi
 
-env_dir="$ROOT/.ci"
 mkdir -p "$env_dir/bin"
 ln -sf "$python" "$env_dir/bin/python3"
 # A suite must never reach the machine's launchd. Every suite that drives
@@ -136,20 +163,7 @@ exit 1
 GUARD
 chmod +x "$env_dir/bin/launchctl"
 
-pack="$env_dir/pack"
-if [ "$(git -C "$pack" rev-parse -q --verify HEAD 2>/dev/null)" != "$pin" ]; then
-  # sd:2720: a gate runs in a fresh worktree, so this fetch ran in every
-  # gate. The machine's own clone answers it when it holds the pin.
-  source="$PACK_URL"
-  if git -C "$PACK_CLONE" cat-file -e "$pin^{commit}" 2>/dev/null; then
-    source="$PACK_CLONE"
-  fi
-  echo "check.sh: fetching the pack from $source"
-  rm -rf "$pack"
-  git init -q "$pack"
-  git -C "$pack" fetch -q --depth 1 "$source" "$pin"
-  git -C "$pack" -c advice.detachedHead=false checkout -q FETCH_HEAD
-fi
+fetch_pack
 echo "check.sh: pack $pin, $("$python" --version)"
 
 # sd:9926: one venv per pack lib/ tree and python, kept across gates;

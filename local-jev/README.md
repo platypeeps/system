@@ -42,7 +42,7 @@ TypeSafe ships an SDK and an agent skill, and no CLI. Every caller here is a
 shell: a cron `JOB_COMMAND`, a git hook, an agent running Bash. A command costs
 a session nothing, where an MCP server puts a tool schema in every session that
 loads it and still cannot be called by cron. Claude Code and Codex both reach
-this through Bash, and `local-bin-links` puts it on `PATH` as `jev`.
+this through Bash, and `local-bin-links` puts it on `PATH` as `jev` on a machine whose machine-setup profile names `jev` in its `.optional` (opt-in, sd:11296).
 
 The Claude Code skill `typesafe-ai` is for *writing* the questions — the
 primitives, the state shaping, the confidence guidance. This is what the
@@ -436,7 +436,11 @@ one records no old answer, and its `changed` is `unknown`.
   anything is sent; `localhost` is refused too, since a name is resolved. The
   request uses no proxy and follows no redirect.
 - No `TYPESAFE_API_KEY` is needed and none is sent; `KEV_API_KEY` is sent when
-  set. Privacy redaction is skipped, because the text stays here.
+  set; a `@secret:<name>` value in `<config>/kev/.env` resolves first, and
+  one that does not resolve sends no key. The key in `<config>/kev/.env`
+  goes only to the service's own URL, `http://127.0.0.1:<KEV_PORT>/...`,
+  written out in `JEV_COMPARE_KEV_URL` or not; any other URL gets none
+  unless `KEV_API_KEY` is exported. Privacy redaction is skipped, because the text stays here.
 - The row is written under the stage with `arm=kev`, `provider=local`.
 - Kev down, slow, or the URL refused is a decline: the `--fallback` or
   `--shadow` answer is printed, or exit 3, exactly as when Jev is down.

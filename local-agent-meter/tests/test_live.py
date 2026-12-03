@@ -636,11 +636,12 @@ class Readers(unittest.TestCase):
         got = usage_sources.read_provider("nosuch", {}, failing("unreached"), NOW)
         self.assertEqual((got["status"], got["error"]), ("unknown", "no reader for this name"))
 
-    def test_the_starting_list_names_every_reader_once(self):
+    def test_the_starting_list_reads_only_the_two_agents(self):
+        # sd:11269: an API reader runs only once its provider is added to
+        # the list; a new store assumes no operator's accounts.
         names, problems = usage_sources.parse_providers(usage_sources.STARTING)
         self.assertEqual(problems, [])
-        self.assertEqual(sorted(entry[0] for entry in names), sorted(["claude", "codex", *usage_sources.READERS,
-                                                *usage_sources.NO_SOURCE, *usage_sources.PASSED]))
+        self.assertEqual([entry[0] for entry in names], ["claude", "codex"])
 
     def test_the_providers_grammar(self):
         names, problems = usage_sources.parse_providers(
@@ -1284,13 +1285,10 @@ class ServiceFilters(unittest.TestCase):
             "a statuspage https://example.test/s.json stale=365\n")
         self.assertEqual((problems, services[0][4]), ([], {"stale": 365}))
 
-    def test_the_starting_list_filters_cloudflare(self):
+    def test_the_starting_list_seeds_the_big_providers_only(self):
+        # sd:11269: an operator's own services go in their Settings list.
         services, _ = service_status.parse_services(service_status.STARTING)
-        options = {s[0]: s[4] for s in services}
-        self.assertEqual(options["cloudflare"],
-                         {"groups": ["north-america", "cloudflare-sites-and-services"],
-                          "stale": 3})
-        self.assertEqual(options["claude"], {})
+        self.assertEqual([s[0] for s in services], ["claude", "openai", "google-cloud", "github"])
 
     def test_a_group_filter_keeps_its_components_and_ungrouped_ones(self):
         got = self.read({"groups": ["north-america"]})
@@ -1418,8 +1416,7 @@ class ServiceFilters(unittest.TestCase):
                 "incidents": [{"id": "g", "name": "CDN down", "status": "investigating",
                                "impact": "critical", "created_at": "2026-11-17T19:00:00Z",
                                "components": [{"id": "cdn"}]}]}
-        services, _ = service_status.parse_services(service_status.STARTING)
-        options = {s[0]: s[4] for s in services}["cloudflare"]
+        options = {"groups": ["north-america", "cloudflare-sites-and-services"], "stale": 3}
         got = self.read(options, page)
         self.assertEqual((got["status"], [i["title"] for i in got["incidents"]]),
                          ("outage", ["CDN down"]))
@@ -1729,6 +1726,118 @@ class ServiceFilters(unittest.TestCase):
         self.assertEqual(len(plain["components"]), 4)
 
 
+#: A Cloudflare-shaped page: a region degraded by one far site, a
+#: product group degraded by Workers, and the components one operator
+#: watches all operational (sd:11438).
+EDGE = {
+    "page": {"url": "https://status.example.test"},
+    "status": {"indicator": "minor"},
+    "components": [
+        {"id": "na", "name": "North America", "group": True, "group_id": None,
+         "status": "partial_outage"},
+        {"id": "abq", "name": "Albuquerque, United States - (ABQ)", "group": False,
+         "group_id": "na", "status": "partial_outage"},
+        {"id": "den", "name": "Denver, United States - (DEN)", "group": False,
+         "group_id": "na", "status": "operational"},
+        {"id": "core", "name": "Cloudflare Sites and Services", "group": True,
+         "group_id": None, "status": "degraded_performance"},
+        {"id": "workers", "name": "Workers", "group": False, "group_id": "core",
+         "status": "degraded_performance"},
+        {"id": "cache", "name": "CDN/Cache", "group": False, "group_id": "core",
+         "status": "operational"},
+        {"id": "dns", "name": "Authoritative DNS", "group": False, "group_id": "core",
+         "status": "operational"},
+        {"id": "turnstile", "name": "Turnstile", "group": False, "group_id": "core",
+         "status": "operational"}],
+    "incidents": [
+        {"id": "i1", "name": "ABQ rerouted", "status": "identified", "impact": "minor",
+         "created_at": "2026-11-17T10:00:00Z", "components": [{"id": "abq"}]},
+        {"id": "i2", "name": "Workers errors", "status": "investigating",
+         "impact": "minor", "created_at": "2026-11-17T10:00:00Z",
+         "components": [{"id": "workers"}]}]}
+WATCHED = ["denver-united-states-den", "cdn-cache", "authoritative-dns", "turnstile"]
+
+
+class ComponentFilters(unittest.TestCase):
+    """groups= names single components by their slug (sd:11438)."""
+
+    def read(self, options, answer=EDGE):
+        return service_status.read_service(
+            ("svc", "statuspage", "https://status.example.test/api", [], options), NOW,
+            fetch=answering(answer))
+
+    def test_the_slug_of_a_name(self):
+        for name, want in (("Denver, United States - (DEN)", "denver-united-states-den"),
+                           ("CDN/Cache", "cdn-cache"), ("Authoritative DNS", "authoritative-dns"),
+                           ("Turnstile", "turnstile"), ("North America", "north-america"),
+                           ("Latin America & the Caribbean", "latin-america-the-caribbean"),
+                           ("  --  ", ""), (None, None), (7, None)):
+            with self.subTest(name=name):
+                self.assertEqual(service_status.group_key(name), want)
+
+    def test_watched_components_read_ok_beside_outages_elsewhere(self):
+        got = self.read({"groups": WATCHED})
+        self.assertEqual(got["status"], "ok", got)
+        self.assertEqual(got["incidents"], [])
+        self.assertEqual(got["components"], [])
+
+    def test_a_watched_component_degraded_reads_degraded(self):
+        for cid in ("turnstile", "den", "cache", "dns"):
+            with self.subTest(component=cid):
+                comps = [dict(c, status="degraded_performance") if c["id"] == cid else c
+                         for c in EDGE["components"]]
+                got = self.read({"groups": WATCHED}, dict(EDGE, components=comps))
+                self.assertEqual(got["status"], "degraded", got)
+                self.assertEqual(len(got["components"]), 1, got)
+
+    def test_an_incident_on_a_watched_component_stays(self):
+        incident = dict(EDGE["incidents"][1], name="Turnstile errors", impact="major",
+                        components=[{"id": "turnstile"}, {"id": "workers"}])
+        got = self.read({"groups": WATCHED}, dict(EDGE, status={"indicator": "major"},
+                                                  incidents=[incident]))
+        self.assertEqual(got["status"], "outage", got)
+        self.assertEqual([i["title"] for i in got["incidents"]], ["Turnstile errors"])
+
+    def test_an_incident_on_a_watched_leafs_parent_stays(self):
+        # Status pages often link an incident to the group alone; the
+        # watched leaf's row stays operational meanwhile (lane review).
+        incident = dict(EDGE["incidents"][1], name="Core outage", impact="major",
+                        components=[{"id": "core"}])
+        got = self.read({"groups": ["turnstile"]}, dict(EDGE, status={"indicator": "major"},
+                                                        incidents=[incident]))
+        self.assertEqual(got["status"], "outage", got)
+        self.assertEqual([i["title"] for i in got["incidents"]], ["Core outage"])
+        self.assertEqual(got["components"], [])
+
+    def test_a_group_and_a_component_mix(self):
+        # The group keeps its row and every child; the leaf keeps itself.
+        got = self.read({"groups": ["cloudflare-sites-and-services",
+                                    "denver-united-states-den"]})
+        self.assertEqual(got["status"], "degraded", got)
+        self.assertEqual(sorted(c["name"] for c in got["components"]),
+                         ["Cloudflare Sites and Services", "Workers"])
+        self.assertEqual([i["title"] for i in got["incidents"]], ["Workers errors"])
+
+    def test_a_name_two_components_share_is_unknown_never_ok(self):
+        # Another Turnstile under North America in major_outage: the
+        # name cannot say which one is watched.
+        twin = {"id": "t2", "name": "Turnstile", "group": False, "group_id": "na",
+                "status": "major_outage"}
+        page = dict(EDGE, status={"indicator": "major"},
+                    components=EDGE["components"] + [twin])
+        got = self.read({"groups": WATCHED}, page)
+        self.assertEqual(got["status"], "unknown", got)
+        self.assertIn("turnstile", got["error"])
+        # Unchosen, the shared name is no matter.
+        got = self.read({"groups": ["denver-united-states-den"]}, page)
+        self.assertEqual(got["status"], "ok", got)
+
+    def test_a_component_the_page_lacks_is_unknown_never_ok(self):
+        got = self.read({"groups": WATCHED + ["bogota-colombia-bog"]})
+        self.assertEqual(got["status"], "unknown")
+        self.assertIn("bogota-colombia-bog", got["error"])
+
+
 class Services(unittest.TestCase):
     def read(self, kind, answer, url="https://status.example.test/api"):
         return service_status.read_service(("svc", kind, url, ["claude"]), NOW,
@@ -1763,12 +1872,6 @@ class Services(unittest.TestCase):
         services, problems = service_status.parse_services(service_status.STARTING)
         self.assertEqual(problems, [])
         self.assertEqual(len(services), len(service_status.STARTING.splitlines()))
-
-    def test_suno_is_an_http_reachability_check(self):
-        # sd:9903: Suno has no status feed and no credits row; the
-        # operator wants http reachability of suno.com only.
-        services, _ = service_status.parse_services(service_status.STARTING)
-        self.assertIn(("suno", "http", "https://suno.com", [], {}), services)
 
     def test_a_statuspage_summary(self):
         got = self.read("statuspage", SUMMARY)
@@ -2016,18 +2119,19 @@ class Live(unittest.TestCase):
         self.assertEqual(rows["usage:claude"]["windows"][0]["used_percent"], 40.0)
         self.assertEqual(rows["usage:codex"]["status"], "ok")
         self.assertEqual(rows["usage:codex"]["source"], "codex-app-server")
-        self.assertEqual(rows["usage:openrouter"],
-                         usage_sources.reading("openrouter", "unknown", "api",
-                                               error="OPENROUTER_API_KEY not set"))
-        self.assertEqual(rows["usage:gemini"]["status"], "no-source")
+        # sd:11269: no API reader runs before its provider is listed.
+        self.assertEqual(sorted(rows), ["usage:claude", "usage:codex"])
         self.assertNotIn("example.test", json.dumps(rows))
         self.assertIn("rows", done.stdout)
 
     def test_usage_reads_the_held_list_only_and_names_a_refused_line(self):
-        self.setting("dashboard.usage_providers", "codex\nnot a name\ngroq cap=5\n")
+        self.setting("dashboard.usage_providers", "codex\nnot a name\ngroq cap=5\nopenrouter\n")
         done = self.run_live("usage")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(sorted(self.rows("usage:")), ["usage:codex", "usage:groq"])
+        self.assertEqual(sorted(self.rows("usage:")), ["usage:codex", "usage:groq", "usage:openrouter"])
+        self.assertEqual(self.rows("usage:")["usage:openrouter"],
+                         usage_sources.reading("openrouter", "unknown", "api",
+                                               error="OPENROUTER_API_KEY not set"))
         self.assertIn("SD_REPORT_ATTENTION: dashboard.usage_providers line 2: not a provider name",
                       done.stdout)
 
@@ -2100,6 +2204,16 @@ class Live(unittest.TestCase):
         rows = self.rows("service-status:")
         self.assertEqual(len(rows), len(service_status.STARTING.splitlines()))
         self.assertEqual({row["status"] for row in rows.values()}, {"unknown"})
+
+    def test_an_edited_list_stays_as_the_operator_left_it(self):
+        self.env.update({name: "http://127.0.0.1:%d" % closed_port() for name in PROXIES},
+                        NO_PROXY="", no_proxy="")
+        edited = service_status.STARTING + "example http https://status.example.test\n"
+        self.setting("dashboard.status_services", edited)
+        done = self.run_live("services")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        held = writes.read_settings(self.connection(), ["dashboard.status_services"])
+        self.assertEqual(held["dashboard.status_services"], edited)
 
     def test_an_entry_dropped_from_its_list_is_removed_once(self):
         # sd:9256 round 5: a dropped entry's last row stood as its newest

@@ -1,9 +1,9 @@
-# Monthly backup of sensitive files to the 1Password vault Backups
+# Monthly backup of sensitive files to the 1Password vault SENSITIVE_BACKUP_VAULT
 # (sd:10098), on the hub only: its profile's .cron names it. The files
 # come from <config>/sensitive-backup/targets; local-sensitive-backup has
 # the example and the rules.
 #
-# op signs in as a service account that can write only to Backups. Its
+# op signs in as a service account that can write only to that vault. Its
 # token is OP_BACKUP_SERVICE_ACCOUNT_TOKEN in ~/.config/shell/env.sh, which
 # the runner loads before this command; the command maps it to
 # OP_SERVICE_ACCOUNT_TOKEN for this run alone, so no other op call in a

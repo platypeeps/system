@@ -480,10 +480,9 @@ cp repos.personal.conf.example ~/.config/system/repo-sync/repos.personal.conf
 
 | File | Contents |
 | --- | --- |
-| `repos.common.conf` | personal and work, not terra — for example the `ai` and `platypeeps` groups |
-| `repos.personal.conf` | personal machine — for example `ha`, `platypeeps` |
+| `repos.common.conf` | every profile not flagged repos-alone — for example the `ai` and `platypeeps` groups |
+| `repos.personal.conf` | personal machine — for example `platypeeps` |
 | `repos.work.conf` | work machine — for example `work` and the toolbox itself |
-| `repos.terra.conf` | terra machine — the toolbox repo and nothing else |
 | `keep-branches` | optional: branches local on purpose, one `<owner/name> <branch glob>` line each; hygiene skips them (see Hygiene) |
 
 `nightly` writes no conf and commits nothing.
@@ -507,14 +506,19 @@ duplicate line stays in the file for as long as its checkout does; it just
 no longer does anything, so a hand-edit that repeats an entry is inert rather
 than a nightly double-pull.
 
-`terra` is the one profile that does **not** layer on `repos.common.conf`.
-Everywhere else the pair is common + profile; a terra machine carries only
-the toolbox, and inheriting common's `ai` group would contradict that.
+The profiles are the names in machine-setup's profiles folder
+(`<config>/machine-setup/profiles`, one `<name>.<kind>` file or more each);
+`MACHINE_SETUP_PROFILES`, exported or in `machine-setup.env`, overrides
+the list. A profile with a
+`<name>.repos-alone` file there does **not** layer on `repos.common.conf`:
+for a machine that carries only the toolbox. Every other pair is common +
+profile. A profiles folder with no such flag at all predates it: there the
+`terra` profile still stands alone, as it did by name, until any flag exists.
 
 Profile selection follows the profile `machine-setup` recorded in
 `~/.config/machine-setup/profile`. Without that file it falls back to the old
-condition — `work` if the work root names an existing directory, else
-`personal`. Override with `REPO_SYNC_PROFILE`, and the checkout root with
+condition — `work` if the work root names an existing directory; with
+neither, the run refuses. Override with `REPO_SYNC_PROFILE`, and the checkout root with
 `REPO_SYNC_ROOT`. The work profile's default root is the work root, else
 `~/repos`.
 
@@ -522,9 +526,8 @@ The work root is `REPO_SYNC_WORK_ROOT`, else `SYSTEM_TOOLS_WORK_ROOT`.
 `local-ai-apps` reads the same meaning from `AI_APPS_WORK_ROOT`, with the same
 `SYSTEM_TOOLS_WORK_ROOT` fallback; set the shared name once to drive both.
 
-Deferring to the recorded profile matters: the fallback calls any machine
-without a work root `personal`, so a terra machine would clone all of
-`personal`'s list.
+Deferring to the recorded profile matters: a default profile once made a
+toolbox-only machine clone another machine's whole list.
 
 ## Tests
 
@@ -543,6 +546,10 @@ regression test tests anything; point the suite at an old copy to see it:
 ```sh
 REPO_SYNC_TEST_SCRIPT=/tmp/old-repo-sync.sh ./repo-sync.sh test
 ```
+
+With an override set, `test` fetches the pack pin with `make pack` and runs
+unittest itself, so the override reaches the suite and unittest options
+pass through; without one, it hands off to `make test SUITE=repo-sync`.
 
 A `PIN` case records a decision rather than reproducing a bug — that the
 list keeps conf order instead of sorting, that a nightly with nothing to
@@ -592,9 +599,9 @@ fix the suite made an SSH connection every time it was pointed at old code,
 and on a machine without network it would have waited for a connect timeout
 instead of failing.
 
-Fixtures use the `terra` profile: profile names are validated against a fixed
-list, and `terra` is the one that reads a single conf instead of layering on
-`repos.common.conf`.
+Fixtures use a `terra` profile, declared in the fixture's own profiles
+folder with a `terra.repos-alone` flag, so it reads a single conf instead of
+layering on `repos.common.conf`.
 
 ## Gotchas
 
