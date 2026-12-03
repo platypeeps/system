@@ -36,8 +36,15 @@ class StatusAsksForItsConfigFolder(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         (self.root / "config").mkdir()
-        # No docker on PATH: the collector's status must not need one.
-        self.base = {"PATH": "/usr/bin:/bin", "HOME": str(self.root),
+        # A docker that lists no container, first on PATH: a real one in
+        # /usr/bin would show this machine's running collector, and the
+        # status would probe it (review of build 2878).
+        stubs = self.root / "stubs"
+        stubs.mkdir()
+        self.docker_log = self.root / "docker.log"
+        (stubs / "docker").write_text(f'#!/bin/sh\necho "$*" >> "{self.docker_log}"\n')
+        (stubs / "docker").chmod(0o755)
+        self.base = {"PATH": f"{stubs}:/usr/bin:/bin", "HOME": str(self.root),
                      "SYSTEM_TOOLS_CONFIG": str(self.root / "config")}
 
     def status(self, entry, extra):
@@ -70,6 +77,8 @@ class StatusAsksForItsConfigFolder(unittest.TestCase):
                 self.assertEqual(done.returncode, code, done.stdout + done.stderr)
                 self.assertIn(text, done.stdout + done.stderr)
                 self.assertNotIn("make it to check here", done.stdout)
+        # The collector asked the stub, never a docker of this machine.
+        self.assertIn("ps -q", self.docker_log.read_text())
 
     def test_the_folder_alone_keeps_the_variable_check(self):
         for entry, folder, _ in GATED:
