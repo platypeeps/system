@@ -2394,39 +2394,48 @@ cc_copy() {
 
 # cc_scan: read the root's git status into cc_n (dirty entries),
 # cc_untracked (untracked paths) and, while cc_tip_ok is set,
-# cc_copy_paths and cc_copies: entries cc_copy approves. A renamed or
-# unmerged entry, or a name git quotes ("), never counts as a copy.
+# cc_copy_paths and cc_copies: entries cc_copy approves. Only the index
+# side decides what the pull may write there: an untracked (??) or
+# unstaged (" M") copy goes in cc_stage_paths, to stage and unstage; a
+# staged one whose worktree matches its index ("A ", "M ") needs no
+# staging, so its index stays as the operator left it. Any other entry
+# (an index edit the worktree does not hold, a rename, a conflict, a
+# name git quotes) is no copy, so the pull never writes an index-only
+# edit (review round 5).
 cc_scan() {
   cc_dirty=$(git -c core.quotepath=off -C "$cc_root" status --porcelain -uall 2>/dev/null) || return 1
   cc_n=$(printf '%s' "$cc_dirty" | grep -c . || :)
   cc_untracked=$(printf '%s\n' "$cc_dirty" | sed -n 's/^?? //p')
   cc_copy_paths=
+  cc_stage_paths=
   cc_copies=0
   [ -n "$cc_tip_ok" ] || return 0
   while IFS= read -r cc_l; do
-    case $cc_l in '' | ???\"* | *' -> '* | U* | ?U* | AA* | DD*) continue ;; esac
+    case $cc_l in ???\"*) continue ;; '?? '* | ' M '* | 'A  '* | 'M  '*) ;; *) continue ;; esac
     cc_p=${cc_l#???}
     cc_copy "$cc_root" "$cc_p" || continue
     cc_copy_paths="$cc_copy_paths$cc_p
 "
+    case $cc_l in '?? '* | ' M '*) cc_stage_paths="$cc_stage_paths$cc_p
+" ;; esac
     cc_copies=$((cc_copies + 1))
   done <<CC_EOF
 $cc_dirty
 CC_EOF
 }
 
-# cc_stage_copies: stage each of cc_copy_paths; cc_unstage_copies takes
+# cc_stage_copies: stage each of cc_stage_paths; cc_unstage_copies takes
 # them back out. After a fast-forward the index already matches HEAD
 # there, so the reset changes nothing; after a failed one the files are
-# as before. An interrupted run leaves a staged copy, which the next
-# scan counts as a copy again.
+# as before. An interrupted run leaves a staged copy ("A "), which the
+# next scan takes as a copy that needs no staging.
 cc_stage_copies() {
-  printf '%s' "$cc_copy_paths" | while IFS= read -r csc_p; do
+  printf '%s' "$cc_stage_paths" | while IFS= read -r csc_p; do
     GIT_LITERAL_PATHSPECS=1 git -C "$cc_root" add -- "$csc_p" </dev/null >/dev/null 2>&1 || exit 1
   done
 }
 cc_unstage_copies() {
-  printf '%s' "$cc_copy_paths" | while IFS= read -r cuc_p; do
+  printf '%s' "$cc_stage_paths" | while IFS= read -r cuc_p; do
     GIT_LITERAL_PATHSPECS=1 git -C "$cc_root" reset -q -- "$cuc_p" </dev/null >/dev/null 2>&1 || :
   done
 }

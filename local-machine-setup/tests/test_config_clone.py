@@ -224,6 +224,46 @@ class ConfigClone(base.SyntheticHome):
         self.assertIn(f"PULLED  config root {self.config_root} to {self.head(other)[:7]}", out)
         self.assertEqual(self.status(), "")
 
+    def index_text(self, path):
+        return subprocess.run(["git", "-C", str(self.config_root), "show", f":{path}"],
+                              check=True, capture_output=True, text=True).stdout
+
+    def test_an_index_only_edit_is_kept_and_blocks_the_pull(self):
+        """Review round 5: staging the worktree file over an index entry
+        the operator changed lost that edit."""
+        self.committed_root()
+        other = self.home.parent / "other"
+        self.git(None, "clone", "-q", str(self.remote), str(other))
+        (other / "remote-only.txt").write_text("changed\n")
+        self.git(other, "commit", "-q", "-am", "change")
+        self.git(other, "push", "-q", "origin", "main")
+        target = self.config_root / "remote-only.txt"
+        target.write_text("staged by hand\n")
+        self.git(self.config_root, "add", "remote-only.txt")
+        target.write_text("changed\n")
+        before = self.head(self.config_root)
+
+        out = self.run_repos("--apply")
+        self.assertEqual(self.index_text("remote-only.txt"), "staged by hand\n")
+        self.assertEqual(self.head(self.config_root), before)
+        self.assertNotIn("PULLED", out)
+        self.assertIn("1 uncommitted change(s)", out)
+
+    def test_a_failed_pull_keeps_a_copy_the_operator_staged(self):
+        """Review round 5: the unstage after a failed pull reset an
+        entry the operator had staged."""
+        self.committed_root()
+        self.push_from_elsewhere("other")
+        (self.config_root / "new.txt").write_text("other\n")
+        self.git(self.config_root, "add", "new.txt")
+        base.write_exec(self.stubs / "git", "#!/bin/sh\n"
+                        'case " $* " in *" merge "*) exit 1 ;; esac\n'
+                        'exec /usr/bin/git "$@"\n')
+
+        out = self.run_repos("--apply")
+        self.assertNotIn("PULLED", out)
+        self.assertEqual(self.status(), "A  new.txt\n")
+
     # sd:11815: a job file the cron stage seeds is byte for byte its
     # repository example, so it is no config of the operator's to
     # commit: untracked, it is not DIFFERS and blocks no pull. Nothing
