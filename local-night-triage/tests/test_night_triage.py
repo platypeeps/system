@@ -56,7 +56,10 @@ def flag(name):
 # one exits 2, as argparse does (sd:8143 review: `sd today --all`).
 FLAGS = {"reports list": {"--json"}, "today": {"--json", "--only"}, "task show": {"--json"},
          "task status": {"--json", "--if-revision", "--reason"}, "task note": {"--json", "--if-revision"},
-         "reports acknowledge": {"--json", "--if-revision", "--resolve-followups"},
+         "reports acknowledge": {"--json", "--if-revision",
+                                 # pack sd:11276 renames the note kind and its flag
+                                 "--resolve-actions" if os.environ.get("FAKE_SD_RENAMED")
+                                 else "--resolve-followups"},
          "task edit": {"--json", "--if-revision", "--park", "--unpark", "--reason"}}
 verb = "today" if args[:1] == ["today"] else " ".join(args[:2])
 if verb not in FLAGS or any(a.startswith("--") and a not in FLAGS[verb] for a in args):
@@ -126,8 +129,8 @@ elif args[:2] == ["reports", "acknowledge"]:
         item["revision"] += 1
     if flag("--if-revision") not in (None, str(item["revision"])):
         save(); print("refused: the item changed", file=sys.stderr); sys.exit(1)
-    open_followups = [n for n in item["notes"] if n["kind"] == "followup" and not n["resolved_at"]]
-    if open_followups and "--resolve-followups" not in args:
+    open_followups = [n for n in item["notes"] if n["kind"] in ("followup", "action") and not n["resolved_at"]]
+    if open_followups and not {"--resolve-followups", "--resolve-actions"} & set(args):
         save(); sys.exit(1)
     for note in open_followups:
         note["resolved_at"] = "now"
@@ -149,10 +152,13 @@ exit "${CLAUDE_RC:-0}"
 """
 
 
-def report(host, status="planning", followups=(), session="cron"):
-    """A report; its followups are the ingest's (session `cron`) unless `session` says otherwise."""
+def report(host, status="planning", followups=(), session="cron", kind="followup"):
+    """A report; its followups are the ingest's (session `cron`) unless `session` says otherwise.
+
+    `kind` is the note kind: `action` after pack sd:11276's rename.
+    """
     return {"host": host, "status": status, "title": f"a job on {host}: needs attention", "revision": 1,
-            "notes": [{"id": n, "kind": "followup", "session": session, "body": f"followup {n}",
+            "notes": [{"id": n, "kind": kind, "session": session, "body": f"followup {n}",
                        "resolved_at": None} for n in followups]}
 
 
@@ -238,6 +244,35 @@ class NightTriage(unittest.TestCase):
         self.assertIn("Followup #41: the rerun passed", self.comments("1")[0])
         self.assertIsNotNone(item["notes"][0]["resolved_at"])
         self.assertFalse((self.folder / "state/claims").exists())
+
+    def test_an_action_note_after_the_pack_rename_is_judged_and_resolved(self):
+        # Pack sd:11276 renames the note kind followup to action, and
+        # --resolve-followups to --resolve-actions, with no alias.
+        for kind, renamed in (("followup", ""), ("action", "1")):
+            with self.subTest(kind=kind):
+                self.given({"1": report("node1", followups=[41, 42], kind=kind)}, [
+                    {"id": 1, "outcome": "fixed", "summary": "cleared", "evidence": ["exit 0"],
+                     "followups": {"41": "the rerun passed"}}])
+                result = self.run_job(FAKE_SD_RENAMED=renamed)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.items()["1"]["status"], "planning")
+                self.assertIn("open followups without evidence: #42", self.comments("1")[0])
+                self.given({"1": report("node1", followups=[41], kind=kind)}, [
+                    {"id": 1, "outcome": "fixed", "summary": "cleared", "evidence": ["exit 0"],
+                     "followups": {"41": "the rerun passed"}}])
+                result = self.run_job(FAKE_SD_RENAMED=renamed)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                item = self.items()["1"]
+                self.assertEqual(item["status"], "done")
+                self.assertIsNotNone(item["notes"][0]["resolved_at"])
+
+    def test_a_fixed_alert_with_no_open_note_passes_no_resolve_flag(self):
+        # Neither flag parses on both packs, so a call with none needs none.
+        self.given({"1": report("node1")}, [
+            {"id": 1, "outcome": "fixed", "summary": "cleared", "evidence": ["exit 0"]}])
+        result = self.run_job(FAKE_SD_RENAMED="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.items()["1"]["status"], "done")
 
     def test_a_fix_without_evidence_for_each_followup_stays_open(self):
         self.given({"1": report("node1", followups=[41, 42])}, [

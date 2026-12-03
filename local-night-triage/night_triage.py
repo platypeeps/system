@@ -284,9 +284,15 @@ def claim(binary, host, claims, context):
     print(len(found))
 
 
+# The note kinds that block an acknowledge, each with the flag that resolves
+# it: pack sd:11276 renames followup to action, with no alias; both are read
+# so the job works on either side of that change.
+RESOLVE = {"followup": "--resolve-followups", "action": "--resolve-actions"}
+
+
 def _open_followups(notes):
-    return [{"id": n["id"], "body": n["body"][:2000], "session": n.get("session")} for n in notes
-            if n["kind"] == "followup" and not n.get("resolved_at")]
+    return [{"id": n["id"], "kind": n["kind"], "body": n["body"][:2000], "session": n.get("session")}
+            for n in notes if n["kind"] in RESOLVE and not n.get("resolved_at")]
 
 
 def _history(notes, host):
@@ -435,9 +441,9 @@ def apply(binary, host, claims, context, reply):
                                      "the run; left to them; claim released."), False
             else:
                 # Judge against the followups open now: a rerun that failed
-                # again adds one, and --resolve-followups would close it.
-                note, acknowledge = verdict(dict(alert, followups=_open_followups(current["notes"])),
-                                            entry, host)
+                # again adds one, and the resolve flag would close it.
+                opened = _open_followups(current["notes"])
+                note, acknowledge = verdict(dict(alert, followups=opened), entry, host)
                 if current["item"]["status"] != "planning":
                     acknowledge = False
             try:
@@ -464,8 +470,11 @@ def apply(binary, host, claims, context, reply):
         if not acknowledge:
             return
         try:
+            # Only the flag the open notes' kind needs: no pack parses both,
+            # and with none open, none is needed. Mixed kinds pass both, and
+            # the pack refuses the call.
             sd(binary, "reports", "acknowledge", item, "--if-revision", noted["revision"],
-               "--resolve-followups")
+               *sorted({RESOLVE[f["kind"]] for f in opened}))
         except RuntimeError:
             if unchanged_since(item, noted["revision"]):
                 raise
