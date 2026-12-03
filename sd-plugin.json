@@ -27,11 +27,7 @@
     }
   },
   "store": {
-    "driver": "db",
-    "root": "$OBSIDIAN_VAULT",
-    "bases": {
-      "routine": "System/Databases/Routines"
-    }
+    "driver": "db"
   },
   "workflow": {
     "routine": {
