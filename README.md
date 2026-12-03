@@ -63,8 +63,9 @@ sh local-redis/redis.sh help              # every entrypoint answers help
 Many tools and cron jobs call the `sd` workflow commands from
 [platypeeps/sd-workflow](https://github.com/platypeeps/sd-workflow).
 Clone it to `~/repos/platypeeps/sd-workflow`, or set `SD_PACK_ROOT` to
-its checkout, and run its installer. A job that needs it and finds no
-pack says so and exits 0, as `machine-health-hourly` does.
+its checkout, and run its installer, before you install any cron job.
+Only `machine-health-hourly` checks for the pack: without it, that job
+says so and exits 0. Every other job that calls `sd` fails without it.
 
 ### Personal and optional tools
 
@@ -79,7 +80,7 @@ turn them on, and the rest of the repository works without them.
 | `local-msgsnap` | a snapshot of the Messages database | leave `msgsnap-nightly` out of `<profile>.cron` |
 | `local-worldmonitor` | a local world-monitor checkout | run it by hand only; nothing installs it |
 | `local-cswap` | one Claude account across machines | leave `cswap-sync` out of `<profile>.cron` |
-| `local-trellis` | image-to-3D runs | run it by hand only; nothing installs it |
+| `local-trellis` | image-to-3D runs | leave `local-trellis install` out of `<profile>.service` |
 | `local-ha-mcp` | a Home Assistant MCP bridge | add no MCP client entry for `ha-mcp` |
 
 Jev and claude-mem are opt-in through the machine-setup profile's

@@ -457,6 +457,19 @@ class TheSatellite(Case):
         # Idempotent: the switch reads off, so the next run is quiet.
         self.assertEqual(markers(self.jev_satellite("--apply")), [])
 
+    def test_a_missing_switch_file_prints_no_shell_error(self):
+        # sd:11500: `< missing 2>/dev/null` fails the redirect before stderr
+        # moves, so a fresh machine saw the shell's own error line.
+        self.stub_jev()
+        (self.profiles / "work.optional").unlink()
+        self.switch.unlink()
+        (self.profiles / "work.satellite").write_text("hub.example.test\n")
+        python = write_stub(self.root, "stub-python", 'echo "  ok      sd_db satellite"\n')
+        result = self.fixture.run("update", "satellite", **fixture_config.env(self.config),
+                                  SD_DB_PYTHON=python, PYTHON=sys.executable)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn(str(self.switch), result.stderr)
+
     def test_the_switch_jev_s_tool_config_names_is_the_one_turned_off(self):
         """REGRESSION (sd:11294 lead review): jev.sh loads JEV_FLAG_FILE from
         Jev's tool config; the stage read only the default file, found it
