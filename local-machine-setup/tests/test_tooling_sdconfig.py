@@ -180,6 +180,16 @@ class ToolingSdconfigTest(unittest.TestCase):
         self.assertIn("  FAILED  personal.sdconfig: sd.hub_name is the hub role's", out)
         self.assertEqual(self.store.read_text(), "sd.gate_slots=5\n", out)
 
+    def test_a_key_the_tmpdisk_stage_owns_is_refused(self):
+        # The tmpdisk stage names its disk there (sd:11637); a profile line
+        # would undo it on every run.
+        (self.profiles / "personal.sdconfig").write_text("sd.tmp_disk /Volumes/other\n")
+
+        out = self.tooling("--apply")
+
+        self.assertIn("  FAILED  personal.sdconfig: sd.tmp_disk is the tmpdisk stage's", out)
+        self.assertEqual(self.store.read_text(), "sd.gate_slots=5\n", out)
+
     def test_report_keeps_one_setting_per_line(self):
         (self.profiles / "personal.sdconfig").write_text("sd.bundle_max 5\nsd.gate_slots 3\n")
 

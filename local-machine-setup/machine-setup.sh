@@ -3379,6 +3379,7 @@ for k in sorted(set(sd_lib.CORE_CONFIG) - set(sd_lib.FLEET_KEYS)):
       sd.bulk_storage_root) ss_owner="the bulkmove stage's" ;;
       sys.cswap_account) ss_owner="local-cswap's" ;;
       sd.hub_name) ss_owner="the hub role's" ;;
+      sd.tmp_disk) ss_owner="the tmpdisk stage's" ;;
     esac
     if [ -n "$ss_owner" ]; then
       note_failure "$ss_from.sdconfig: $ss_key is $ss_owner to set" 1
@@ -5108,6 +5109,37 @@ stage_tmpdisk() {
   tmpdisk_lock || return 0
   tmpdisk_locked || :
   rm -f "$TMPDISK_LOCK"
+  tmpdisk_sd_key "$TMPDISK_VOLUMES/$TMPDISK_NAME" || :
+}
+
+# The pack's gate takes the disk only at the path sd.tmp_disk names, and
+# only while it is mounted with .tmpdisk-ready (pack sd:11263): unset, the
+# gate runs without it. So the stage names its mount point there while it
+# is on; a key naming a disk that is not ready costs nothing, so nothing
+# clears it (sd:11637). Only a read that answers "not set" counts as unset.
+tmpdisk_sd_key() { # mount point
+  tk_sd="$SD_PACK_ROOT/bin/sd"
+  # No pack, no gate to tell: the repos stage clones it.
+  [ -x "$tk_sd" ] || return 0
+  tk_err=$(mktemp) || { note_failure "mktemp for sd config get sd.tmp_disk" 1; return 1; }
+  tk_rc=0
+  tk_have=$(bound_step 30 "$tk_sd" config get sd.tmp_disk 2>"$tk_err" </dev/null) || tk_rc=$?
+  if [ "$tk_rc" -ne 0 ]; then
+    if grep -qF "sd.tmp_disk is not set" "$tk_err"; then
+      tk_have=
+    else
+      note_failure "sd config get sd.tmp_disk: $(head -1 "$tk_err")" "$tk_rc"
+      rm -f "$tk_err"
+      return 1
+    fi
+  fi
+  rm -f "$tk_err"
+  if [ "$tk_have" = "$1" ]; then
+    echo "  ok      sd setting sd.tmp_disk=$1"
+  else
+    echo "  DIFFERS sd setting sd.tmp_disk is ${tk_have:-unset}, want $1"
+    run bound_step 30 "$tk_sd" config set sd.tmp_disk "$1"
+  fi
 }
 
 # Everything below runs under the lock.

@@ -180,6 +180,21 @@ def write_stub(directory, name, body):
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
+# `sd config get|set sd.tmp_disk` over one file, as the pack answers:
+# an unset key is "<key> is not set" on stderr and exit 1.
+SD_FAKE = r'''#!/bin/sh
+echo "$*" >> "$FAKE_SD_LOG"
+case "$1 $2 $3" in
+  "config get sd.tmp_disk")
+    if [ -n "$FAKE_SD_GET_ERROR" ]; then echo "$FAKE_SD_GET_ERROR" >&2; exit 1; fi
+    [ -f "$FAKE_SD_VALUE" ] && { cat "$FAKE_SD_VALUE"; exit 0; }
+    echo "sd: sd.tmp_disk is not set" >&2; exit 1 ;;
+  "config set sd.tmp_disk") printf '%s' "$4" > "$FAKE_SD_VALUE" ;;
+  *) echo "fake sd: unexpected $*" >&2; exit 2 ;;
+esac
+'''
+
+
 class TmpdiskTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -210,7 +225,8 @@ class TmpdiskTest(unittest.TestCase):
         self.record = self.state / "tmpdisk.device"
         fixture_config.seal(self, self.stubs)
 
-    def run_stage(self, *flags, mb=str(MB), fail="", fail_nth="", hide_volume="", code=0, rss="", used="", late=""):
+    def run_stage(self, *flags, mb=str(MB), fail="", fail_nth="", hide_volume="", code=0, rss="", used="", late="",
+                  extra=None):
         env = {
             "HOME": str(self.home),
             "MACHINE_SETUP_STATE": str(self.state),
@@ -227,6 +243,7 @@ class TmpdiskTest(unittest.TestCase):
             "FAKE_USED": used,
             "FAKE_LATE": late,
             "MACHINE_SETUP_TMPDISK_GRACE": "0",
+            **(extra or {}),
         }
         if mb is not None:
             env["MACHINE_SETUP_TMPDISK_MB"] = mb
@@ -625,6 +642,52 @@ exec /bin/mv "$@"
         self.run_stage("--apply")
         self.assertEqual(self.mutations(), [])
         self.assert_ready()
+
+    def sd_pack(self, have=None, get_error=""):
+        """A pack whose `sd config` keeps sd.tmp_disk in a file; `get_error` fails every read."""
+        pack = pathlib.Path(self.tmp.name) / "pack"
+        (pack / "bin").mkdir(parents=True)
+        write_stub(pack / "bin", "sd", SD_FAKE)
+        value = pathlib.Path(self.tmp.name) / "sd-tmp-disk"
+        if have is not None:
+            value.write_text(have)
+        log = pathlib.Path(self.tmp.name) / "sd.log"
+        return value, log, {"SD_PACK_ROOT": str(pack), "FAKE_SD_VALUE": str(value),
+                            "FAKE_SD_LOG": str(log), "FAKE_SD_GET_ERROR": get_error}
+
+    def test_the_stage_names_its_disk_in_sd_tmp_disk(self):
+        # Pack sd:11263: the gate takes the disk only at the path sd.tmp_disk
+        # names; unset, it runs without one (sd:11637).
+        self.add_image(mount=self.mount)
+        for name in (".fseventsd/no_log", ".metadata_never_index", ".tmpdisk-ready"):
+            (self.mount / name).touch()
+        value, log, extra = self.sd_pack()
+        lines = self.run_stage(extra=extra)
+        self.assertIn(f"  DIFFERS sd setting sd.tmp_disk is unset, want {self.mount}", lines)
+        self.assertFalse(value.exists(), "a dry run set the key")
+        lines = self.run_stage("--apply", extra=extra)
+        self.assertEqual(value.read_text(), str(self.mount))
+        lines = self.run_stage("--apply", extra=extra)
+        self.assertIn(f"  ok      sd setting sd.tmp_disk={self.mount}", lines)
+        self.assertEqual(log.read_text().splitlines().count(f"config set sd.tmp_disk {self.mount}"), 1)
+
+    def test_another_value_is_replaced(self):
+        value, _, extra = self.sd_pack(have="/Volumes/elsewhere")
+        lines = self.run_stage("--apply", extra=extra)
+        self.assertIn(f"  DIFFERS sd setting sd.tmp_disk is /Volumes/elsewhere, want {self.mount}", lines)
+        self.assertEqual(value.read_text(), str(self.mount))
+
+    def test_a_failed_read_writes_nothing(self):
+        value, log, extra = self.sd_pack(get_error="sd: database is locked")
+        lines = self.run_stage("--apply", code=1, extra=extra)
+        self.assertIn("  FAILED  sd config get sd.tmp_disk: sd: database is locked (exit 1)", lines)
+        self.assertNotIn("config set", log.read_text())
+        self.assertFalse(value.exists())
+
+    def test_off_leaves_the_key_alone(self):
+        _, log, extra = self.sd_pack()
+        self.run_stage("--apply", mb=None, extra=extra)
+        self.assertFalse(log.exists())
 
     def no_volume(self, dev):
         return (f"  DIFFERS {self.mount}: hdiutil info lists no APFS volume on {dev}, so its "
