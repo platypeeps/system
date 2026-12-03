@@ -160,7 +160,7 @@ Spotlight privacy exclusions: absolute paths, a leading `~` is the account's hom
 
 ### `.satellite`
 
-The sd hub this machine reaches, as `host` or `host:port` (default 8769); one line, on a satellite only. One machine runs each profile: `personal` is the hub, and a profile with this file (`work.satellite`, `terra.satellite`) is a satellite; the hub's own is refused.
+The sd hub this machine reaches, as `host` or `host:port` (default 8769); one line, on a satellite only. One machine runs each profile: `personal` is the hub, and a profile with this file (`<profile>.satellite`) is a satellite; the hub's own is refused.
 
 ### `.node`
 
