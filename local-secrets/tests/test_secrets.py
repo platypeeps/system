@@ -381,6 +381,22 @@ class ImportWrite(Fixture):
         self.assertEqual(self.alerts.read_text(), self.before)
         self.assertEqual(self.creates(), 0)
 
+    def test_every_differing_item_reports_in_one_pass(self):
+        # sd:11826: the import stopped at the first EXISTS, so each rerun
+        # showed one more name. Every check runs before any create.
+        self.dotenv("alerts", f"NEW_TOKEN='{VALUE}-new'\nNTFY_TOKEN='{VALUE}'\n"
+                              f"PUSH_TOKEN='{VALUE}-push'\n")
+        self.store("alerts-ntfy-token", "another-value")
+        self.store("alerts-push-token", "another-value")
+        before = (self.config / "alerts/.env").read_text()
+        done = self.write()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("EXISTS alerts-ntfy-token", done.stdout)
+        self.assertIn("EXISTS alerts-push-token", done.stdout)
+        self.assertEqual(self.creates(), 0)
+        self.assertEqual(self.registry_text(), "")
+        self.assertEqual((self.config / "alerts/.env").read_text(), before)
+
     def test_a_kill_between_write_and_rename_keeps_the_old_file(self):
         import contextlib
         import io

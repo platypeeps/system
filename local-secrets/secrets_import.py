@@ -519,16 +519,34 @@ def write(env, out, tools: list[str]) -> int:
     if titles is None:
         print(f"LOOKUP {vault}: op item list failed; nothing created, no file changed", file=out)
         return 1
+    # Every existing item is checked before any is created, and every
+    # problem is listed: stopping at the first hid the rest, one per rerun
+    # (sd:11826).
+    lowered = [t.lower() for t in titles]
+    stops = 0
+    for name, group in groups.items():
+        ref = f"op://{vault}/{name}/credential"
+        # 1Password finds an item by title in any case; so does this count.
+        count = lowered.count(name.lower())
+        if count > 1:
+            print(f"DUPLICATE {name}: {count} items in {vault}; keep one and rerun", file=out)
+            stops += 1
+        elif count == 1:
+            held = op_read(ref, env)
+            if held is None:
+                print(f"UNREADABLE {name}: {ref} exists but does not read; nothing created", file=out)
+                stops += 1
+            elif held != group[0].value:
+                print(f"EXISTS {name}: {ref} holds another value; rename the item or the line", file=out)
+                stops += 1
+    if stops:
+        print(f"import: {stops} item(s) above stop it; nothing created, no file changed", file=out)
+        return 1
     # Steps 2 to 4 for every secret before step 5 touches a file.
     for name, group in groups.items():
         value = group[0].value
         ref = f"op://{vault}/{name}/credential"
-        # 1Password finds an item by title in any case; so does this count.
-        count = [t.lower() for t in titles].count(name.lower())
-        if count > 1:
-            print(f"DUPLICATE {name}: {count} items in {vault}; keep one and rerun", file=out)
-            return 1
-        if count == 0:
+        if name.lower() not in lowered:
             why = op_create(vault, name, value, env)
             if why:
                 print(f"FAILED {name}: {why}; no file changed", file=out)
@@ -544,13 +562,6 @@ def write(env, out, tools: list[str]) -> int:
                 return 1
             print(f"stored  {name}", file=out)
         else:
-            held = op_read(ref, env)
-            if held is None:
-                print(f"UNREADABLE {name}: {ref} exists but does not read; nothing created", file=out)
-                return 1
-            if held != value:
-                print(f"EXISTS {name}: {ref} holds another value; rename the item or the line", file=out)
-                return 1
             print(f"exists  {name}: already stored", file=out)
         if name not in registered:
             users = sorted({e.path.parent.name for e in group})
