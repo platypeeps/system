@@ -381,16 +381,15 @@ class BuildDispatchJobTest(unittest.TestCase):
         self.assertIn("or git could not read it", result.stderr)
 
     def test_the_pinned_pack_has_the_dispatch_verb_and_its_supervise_flag(self):
-        """The job names a verb of the pinned pack, not only of a later one.
+        """The job's own verb runs on the pinned pack, not only on a later one.
 
         The tick spawns its supervisors as `dispatch --supervise RUN` (pack #1669).
         """
+        command = re.search(r'^JOB_COMMAND="(.*)"$', self.JOB.read_text(), re.M).group(1)
+        verb = command.split(r'/bin/sd\" ', 1)[1].split()
         sd = [sys.executable, str(PINNED_PACK / "bin" / "sd")]
-        group = subprocess.run([*sd, "builds", "--help"], capture_output=True, timeout=60,
-                               stdin=subprocess.DEVNULL).returncode == 0
-        result = subprocess.run(
-            [*sd, "builds" if group else "assignments", "dispatch", "--help"],
-            capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        result = subprocess.run([*sd, *verb, "--help"],
+                                capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
         self.assertEqual(result.returncode, 0, f"{PINNED_PACK}: {result.stdout}{result.stderr}")
         self.assertIn("--supervise", result.stdout)
 
