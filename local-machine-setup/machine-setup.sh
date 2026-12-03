@@ -2607,43 +2607,47 @@ cron_copy_from_example() { # job file, job
   printf '%s\n' "$cce_hist" | awk '{print $4}' | grep -qxF "$cce_blob"
 }
 
-# The lines of a job file that assign JOB_COMMAND, comments left out: what a
-# local edit of the schedule alone leaves as the example has it.
-job_command_lines() { # job file
-  sed -e '/^[[:space:]]*#/d' -e '/JOB_COMMAND=/!d' "$1" 2>/dev/null
+# A job file's lines but comments and JOB_SCHEDULE assignments: what a
+# local edit of the schedule alone leaves as the example has it. The whole
+# file, not the JOB_COMMAND= line alone, so a fix to a later line of a
+# multiline command counts too (sd:11978).
+job_body_lines() { # [job file]; stdin without one
+  sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*JOB_SCHEDULE=/d' ${1:+"$1"} 2>/dev/null
 }
 
-# Does an edited copy still carry a JOB_COMMAND line its example dropped?
-# Exits 0 when each of its JOB_COMMAND lines the example no longer has is
-# one an older version held; 1 when one is a line of its own, a local
-# command edit, or none differs; 2 when git cannot answer. Most copies on
-# a machine adapt the command by hand (a path written out, an env prefix):
-# only a line the history holds says the copy missed a fix.
+# Does an edited copy still carry a line its example dropped? Exits 0 when
+# any of its lines (job_body_lines) the example no longer has is one an
+# older version held; 1 when none is; 2 when git cannot answer. Most
+# copies on a machine adapt the command by hand (a path written out, an
+# env prefix): only a line the history holds says the copy missed a fix.
+# A line of its own (a local JOB_TIMEOUT) is skipped, not an answer, so it
+# hides no old line beside it (sd:11978 review).
 cron_copy_old_command() { # job file, job
   cco_log=$(git -C "$ROOT" log -p --no-color --no-ext-diff --format= \
     -- "local-cron-jobs/examples/$2.job" </dev/null 2>/dev/null) || return 2
   cco_hist=$(printf '%s\n' "$cco_log" | sed -n -e '/^+++/d' -e 's/^+//p' |
-    sed -e '/^[[:space:]]*#/d' -e '/JOB_COMMAND=/!d')
+    job_body_lines)
   [ -n "$cco_hist" ] || return 2
-  cco_cur=$(job_command_lines "$ROOT/local-cron-jobs/examples/$2.job")
+  cco_cur=$(job_body_lines "$ROOT/local-cron-jobs/examples/$2.job")
   cco_old=1
   while IFS= read -r cco_l; do
     [ -n "$cco_l" ] || continue
     ! printf '%s\n' "$cco_cur" | grep -qxF -- "$cco_l" || continue
-    printf '%s\n' "$cco_hist" | grep -qxF -- "$cco_l" || return 1
+    printf '%s\n' "$cco_hist" | grep -qxF -- "$cco_l" || continue
     cco_old=0
+    break
   done <<EOF
-$(job_command_lines "$1")
+$(job_body_lines "$1")
 EOF
   return "$cco_old"
 }
 
 # A config-folder copy of an example job, checked against the example. An
 # untouched older copy is replaced (backup kept). An edited one stays; it
-# is DIFFERS with the one-line fix only when it still runs a JOB_COMMAND
-# line the example dropped, so a hand-adapted command or a changed
-# schedule reads ok. Unknown, when git cannot answer, is no license to
-# write: DIFFERS when its JOB_COMMAND lines are not the example's.
+# is DIFFERS with the one-line fix only when it still holds a line the
+# example dropped, so a hand-adapted command or a changed schedule reads
+# ok. Unknown, when git cannot answer, is no license to write: DIFFERS
+# when its lines but comments and schedule are not the example's.
 cron_copy_refresh() { # job file, job
   ccr_ex="$ROOT/local-cron-jobs/examples/$2.job"
   ! cmp -s "$ccr_ex" "$1" || return 0
@@ -2658,14 +2662,14 @@ cron_copy_refresh() { # job file, job
     ccr_old=0
     cron_copy_old_command "$1" "$2" || ccr_old=$?
     case "$ccr_old" in
-      0) ccr_why="edited here, so it stays; it still runs a JOB_COMMAND line the example dropped" ;;
+      0) ccr_why="edited here, so it stays; it still holds a line the example dropped" ;;
       2) ccr_rc=2 ;;
       *) return 0 ;;
     esac
   fi
   if [ "$ccr_rc" = 2 ]; then
-    [ "$(job_command_lines "$1")" != "$(job_command_lines "$ccr_ex")" ] || return 0
-    ccr_why="git cannot tell an older copy from a local edit, and its JOB_COMMAND is not the example's"
+    [ "$(job_body_lines "$1")" != "$(job_body_lines "$ccr_ex")" ] || return 0
+    ccr_why="git cannot tell an older copy from a local edit, and its body is not the example's"
   fi
   echo "  DIFFERS $1 — $ccr_why; to take local-cron-jobs/examples/$2.job: install -m 644 $ccr_ex $1"
 }

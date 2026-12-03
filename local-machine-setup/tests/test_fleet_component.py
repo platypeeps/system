@@ -545,15 +545,12 @@ class CronJobRefreshFromExample(Case):
         self.assertNotEqual(self.old, self.current)
         # The temporary repository holds the old example, then the current
         # one, as the checkout's history does after an example changes.
-        env = fixture_config.git_env()
-        git = [REAL_GIT, "-C", str(self.root), "-c", "user.name=t",
-               "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false"]
-        subprocess.run([*git, "init", "-q"], env=env, check=True)
+        self.git("init", "-q")
         self.example.write_text(self.old)
-        subprocess.run([*git, "add", "-A"], env=env, check=True)
-        subprocess.run([*git, "commit", "-qm", "old"], env=env, check=True)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "old")
         self.example.write_text(self.current)
-        subprocess.run([*git, "commit", "-qam", "new"], env=env, check=True)
+        self.git("commit", "-qam", "new")
         # The real git, isolated from the operator's config, for the stage.
         write_exec(self.stubs / "git",
                    "#!/bin/sh\nGIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "
@@ -562,8 +559,88 @@ class CronJobRefreshFromExample(Case):
         self.copy = self.jobs / f"{OTHER_JOB}.job"
         self.install_plist(OTHER_JOB)
 
+    def git(self, *args):
+        subprocess.run([REAL_GIT, "-C", str(self.root), "-c", "user.name=t",
+                        "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false",
+                        *args], env=fixture_config.git_env(), check=True)
+
     def backups(self):
         return list((self.config / "machine-setup/backups").rglob(f"{OTHER_JOB}.job.*"))
+
+    def multiline(self, body):
+        """The example with a JOB_COMMAND whose body spans lines, as
+        shadow-sync-nightly's did when 91563e78 fixed one of them."""
+        command = f"JOB_COMMAND='\n  sd shadow sync --strict\n  {body}\n'\n"
+        return "".join(command if line.startswith("JOB_COMMAND=") else line
+                       for line in self.current.splitlines(keepends=True))
+
+    def commit_multiline(self):
+        """Commits an older and a current multiline example; returns both.
+        Only the second body line differs, so the JOB_COMMAND= line agrees."""
+        old, new = self.multiline("retries=1"), self.multiline("retries=4")
+        self.example.write_text(old)
+        self.git("commit", "-qam", "multiline old")
+        self.example.write_text(new)
+        self.git("commit", "-qam", "multiline new")
+        return old, new
+
+    def test_a_schedule_edited_copy_of_an_older_multiline_command_is_differs(self):
+        """sd:11978: only JOB_COMMAND= lines were compared, so a fix to a
+        later line of the command reached no copy whose schedule was
+        edited."""
+        old, _ = self.commit_multiline()
+        edited = old.replace('JOB_SCHEDULE="5 * * * *"', 'JOB_SCHEDULE="9 * * * *"')
+        self.assertNotEqual(edited, old)
+        self.copy.write_text(edited)
+        result = self.run_script("update", "cron", "--apply")
+        out = result.stdout
+        self.assertIn(f"  DIFFERS {self.copy} — edited here", out, out + result.stderr)
+        self.assertEqual(self.copy.read_text(), edited)
+
+    def test_a_schedule_edited_copy_of_the_current_multiline_command_is_quiet(self):
+        _, new = self.commit_multiline()
+        edited = new.replace('JOB_SCHEDULE="5 * * * *"', 'JOB_SCHEDULE="9 * * * *"')
+        self.copy.write_text(edited)
+        result = self.run_script("update", "cron", "--apply")
+        out = result.stdout
+        self.assertNotIn(str(self.copy), out, out + result.stderr)
+
+    def test_a_hand_adapted_multiline_line_stays_quiet(self):
+        old, _ = self.commit_multiline()
+        edited = old.replace("retries=1", "retries=7 # mine")
+        self.copy.write_text(edited)
+        result = self.run_script("update", "cron", "--apply")
+        out = result.stdout
+        self.assertNotIn(str(self.copy), out, out + result.stderr)
+
+    def test_a_local_timeout_edit_does_not_hide_an_old_command(self):
+        """Review of sd:11978: a line of the copy's own (a JOB_TIMEOUT
+        set here) ended the check before it reached the old command."""
+        edited = self.old + "JOB_TIMEOUT=60\n"
+        self.copy.write_text(edited)
+        result = self.run_script("update", "cron", "--apply")
+        out = result.stdout
+        self.assertIn(f"  DIFFERS {self.copy} — edited here", out, out + result.stderr)
+        self.assertEqual(self.copy.read_text(), edited)
+
+    def test_an_own_line_before_an_old_multiline_line_does_not_hide_it(self):
+        old, _ = self.commit_multiline()
+        edited = old.replace("  sd shadow sync --strict\n",
+                             "  env X=1 sd shadow sync --strict\n")
+        self.assertNotEqual(edited, old)
+        self.copy.write_text(edited)
+        result = self.run_script("update", "cron", "--apply")
+        out = result.stdout
+        self.assertIn(f"  DIFFERS {self.copy} — edited here", out, out + result.stderr)
+
+    def test_git_that_cannot_answer_reads_a_multiline_body_differs(self):
+        old, _ = self.commit_multiline()
+        write_exec(self.stubs / "git", "#!/bin/sh\nexit 1\n")
+        self.copy.write_text(old)
+        result = self.run_script("update", "cron", "--apply")
+        out = result.stdout
+        self.assertIn(f"  DIFFERS {self.copy} — git cannot tell", out, out + result.stderr)
+        self.assertEqual(self.copy.read_text(), old)
 
     def test_an_untouched_older_copy_is_refreshed_from_the_example(self):
         self.copy.write_text(self.old)

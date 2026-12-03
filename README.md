@@ -64,8 +64,10 @@ Many tools and cron jobs call the `sd` workflow commands from
 [platypeeps/sd-workflow](https://github.com/platypeeps/sd-workflow).
 Clone it to `~/repos/platypeeps/sd-workflow`, or set `SD_PACK_ROOT` to
 its checkout, and run its installer, before you install any cron job.
-Only `machine-health-hourly` checks for the pack: without it, that job
-says so and exits 0. Every other job that calls `sd` fails without it.
+Two jobs check for the pack. Without it, `machine-health-hourly` says so
+and exits 0, and `build-dispatch` on a satellite (a machine with
+`~/.config/sd/hub.json`) logs `skipped` and exits 0. Every other job that
+calls `sd` fails without it, `build-dispatch` on the hub too.
 
 ### Personal and optional tools
 
