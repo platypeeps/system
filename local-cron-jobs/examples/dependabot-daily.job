@@ -49,6 +49,8 @@
 # from an unmerged branch produces one that breaks the moment you switch away.
 JOB_SCHEDULE="20 6 * * *"
 JOB_DIR="$HOME/repos"
-JOB_PROMPT="You are an unattended scheduled run of the 'dependabot-daily' routine. Run \`sd store get sys.routine dependabot-daily --field body\` and carry out its output exactly as written. If that command fails or prints nothing, print its error, merge nothing and stop. It is a contract, not a suggestion: the four merge conditions are all required, both repository gates are required, and anything failing one of them is reported rather than merged. You are running with permissions skipped and nobody is watching, so do not widen any rule to cover a case it does not name."
+JOB_PROMPT="You are an unattended scheduled run of the 'dependabot-daily' routine. Run \`sd store get sys.routine dependabot-daily --field body\` and carry out its output exactly as written. If that command fails or prints nothing, merge nothing, and end your reply with the line \`RESULT: failed: <its error>\`. When the sweep has run, end your reply with the line \`RESULT: swept\`. It is a contract, not a suggestion: the four merge conditions are all required, both repository gates are required, and anything failing one of them is reported rather than merged. You are running with permissions skipped and nobody is watching, so do not widen any rule to cover a case it does not name."
+# claude -p exits 0 whatever the run concluded: only a sweep that ran passes.
+JOB_RESULT_OK="^RESULT: swept$"
 JOB_MODEL=""
 JOB_CLAUDE_ARGS=""

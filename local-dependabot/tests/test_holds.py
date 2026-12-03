@@ -809,6 +809,20 @@ class RoutineLivesInSd(unittest.TestCase):
         self.assertIn(self.SD_LINE, text)
         self.assertNotIn("ROUTINE.md", text)
 
+    def test_a_failed_routine_lookup_fails_the_cron_run(self):
+        # Lead review of sd:11247: `claude -p` exits 0 whatever it concluded,
+        # so a run that printed the lookup's error and stopped was logged done.
+        # The reply's last RESULT line must name a sweep (cron-jobs.sh).
+        job = (FOLDER.parent / "local-cron-jobs" / "examples" / "dependabot-daily.job")
+        out = subprocess.run(["sh", "-c", '. "$1"; printf "%s\\n%s\\n" "$JOB_RESULT_OK" "$JOB_PROMPT"', "sh", str(job)],
+                             capture_output=True, text=True, check=True).stdout
+        pattern, prompt = out.split("\n", 1)
+        self.assertTrue(pattern)
+        self.assertRegex("RESULT: swept", pattern)
+        self.assertNotRegex("RESULT: failed: sd: the db store driver cannot open the database", pattern)
+        self.assertIn("RESULT: swept", prompt)
+        self.assertIn("RESULT: failed:", prompt)
+
     def test_nothing_that_runs_reads_the_old_file(self):
         # Code and jobs are the readers; the README may name the redirect.
         paths = [p for p in FOLDER.rglob("*") if p.is_file() and p.suffix in {".py", ".sh"}]
