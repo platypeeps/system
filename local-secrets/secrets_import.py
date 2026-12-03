@@ -33,6 +33,8 @@ ASSIGN = re.compile(r"^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 # A value whose shell reading is its text: single quotes, double quotes
 # with nothing that expands or escapes, or plain safe characters.
 LITERAL = re.compile(r"""^(?:'([^']*)'|"([^"$`\\]*)"|([A-Za-z0-9_./:@+,%=-]+))(\s+#.*|\s*)$""")
+# A later assignment on the same line: `A=1 B_TOKEN=x`, `A=1; B_TOKEN=x`.
+LATER = re.compile(r"[\s;&|]+(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=")
 CASE = re.compile(r"^\s*case\s.*\sin\s*$")
 LABEL = re.compile(r"^\s*\(?([^()\s]+)\)\s*$")
 ESAC = re.compile(r"^\s*esac\s*(;.*)?$")
@@ -145,6 +147,14 @@ def parse(path: Path, tool: str, in_scope: bool, text: str, out) -> list[Entry]:
             label = None
             continue
         match = ASSIGN.match(line)
+        # The dry run names a secret a later assignment on the line holds,
+        # which ASSIGN alone missed (sd:11502); --write keeps such a file
+        # whole (not_plain).
+        if not line.lstrip().startswith("#"):
+            for later in LATER.finditer(match.group(3) if match else line):
+                if SECRET_VAR.search(later.group(1)):
+                    print(f"{path}:{number} {later.group(1)} skipped: not the first"
+                          " assignment on its line", file=out)
         if not match or not SECRET_VAR.search(match.group(2)):
             continue
         prefix, var, raw = match.groups()
