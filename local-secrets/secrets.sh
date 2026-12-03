@@ -96,15 +96,17 @@ doctor() {
     # An unattended read takes this Keychain token; one op rejects fails
     # every such read, registry or not. A token cut short on entry read
     # "unexpected end of JSON input" here and nowhere else (sd:11824).
-    if sa=$(security find-generic-password -s system-tools/op-service-account -w 2>/dev/null) &&
-        [ -n "$sa" ]; then
-        why=$(OP_SERVICE_ACCOUNT_TOKEN=$sa op whoami </dev/null 2>&1 >/dev/null) || {
-            echo "TOKEN   Keychain item system-tools/op-service-account: op rejects it" \
-                "(${#sa} characters): $(printf '%s\n' "$why" | head -n 1)"
-            bad=1
-        }
+    # The token lives only in this subshell, tracing off: `sh -x` printed
+    # it from an assignment and an assignment prefix (sd:11824 review).
+    if ! why=$( { set +x; } 2>/dev/null
+        sa=$(security find-generic-password -s system-tools/op-service-account -w 2>/dev/null) &&
+            [ -n "$sa" ] || exit 0
+        err=$(OP_SERVICE_ACCOUNT_TOKEN=$sa op whoami </dev/null 2>&1 >/dev/null) && exit 0
+        printf '(%s characters): %s\n' "${#sa}" "$(printf '%s\n' "$err" | head -n 1)"
+        exit 1); then
+        echo "TOKEN   Keychain item system-tools/op-service-account: op rejects it $why"
+        bad=1
     fi
-    unset sa
     [ -f "$REGISTRY" ] || {
         echo "no registry at $REGISTRY: nothing to check"
         [ "$bad" = 0 ] && return 3

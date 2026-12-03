@@ -49,14 +49,15 @@ from the Keychain item `system-tools/op-service-account` and passes it to
 1Password, then run
 
 ```sh
-printf 'add-generic-password -U -a %s -s system-tools/op-service-account -w %s\n' \
-    "$(id -un)" "$(pbpaste)" | security -i
+{ printf 'add-generic-password -U -a %s -s system-tools/op-service-account -w ' "$(id -un)"
+  pbpaste; echo; } | security -i
 pbcopy </dev/null
 ```
 
 The `-w` prompt of `security add-generic-password` keeps 128
 characters and a token is longer; `security -i` reads it on stdin, so it
-never reaches an argument list. `doctor` and `status` run `op whoami`
+never reaches an argument list. `pbpaste` writes it to the pipe itself:
+no shell expands it, so a shell's trace never prints it. `doctor` and `status` run `op whoami`
 under the stored token and report `TOKEN` when `op` rejects it.
 
 Scope that service account to the one vault the registry names.
