@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import re
 import secrets
+import shlex
 import subprocess
 import sys
 import time
@@ -253,9 +254,16 @@ def problems(env, now: float | None = None) -> list[str]:
     text = crypt(path.read_bytes(), secret, env, decrypt=True) if secret else None
     if text is None or not text.startswith(MARK.encode()):
         return [f"CACHE   unreadable: {path} does not open with Keychain item {ITEM}; run secrets.sh cache"]
-    found = dict(re.findall(rb"^(__st_[A-Za-z0-9_]+)=([0-9]*)", text, re.M))
+    # Shell words, as env.sh's eval reads them: a line inside a quoted
+    # multiline value is part of that value, not metadata (sd:11697).
+    try:
+        words = shlex.split(text.decode("latin-1"))
+    except ValueError:
+        return [f"CACHE   unreadable: {path} does not parse as shell assignments; run secrets.sh cache"]
+    found = {n.encode(): v.encode("latin-1") for n, _, v in (w.partition("=") for w in words)}
     report = []
     stamp = found.get(b"__st_stamp", b"")
+    stamp = stamp if stamp.isdigit() else b""
     age = (time.time() if now is None else now) - int(stamp or 0)
     if not stamp or age > STALE:
         report.append(f"CACHE   stale: filled {int(age // 86400)} day(s) ago; run secrets.sh cache")
