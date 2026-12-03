@@ -167,12 +167,11 @@ class ConfigClone(base.SyntheticHome):
         self.assertNotIn("DIFFERS", out)
         self.assertNotIn("ok      config root", out)
 
-    # sd:11815 review: the cron stage pushes a job file it seeds, so a
-    # machine that seeded the same example before the push arrived holds
-    # an untracked copy, and that copy stopped every later pull. A seed
-    # (cron-jobs/jobs/<job>.job equal to its repo example) steps aside
-    # for the fast-forward and comes back only if the pull did not bring
-    # the path.
+    # sd:11815: a job file the cron stage seeds is byte for byte its
+    # repository example, so it is no config of the operator's to
+    # commit: untracked, it is not DIFFERS and blocks no pull. Nothing
+    # publishes, moves or removes it (review rounds 2 and 3): a file
+    # origin/main also holds reads as any other untracked file does.
     SEED_JOB = "demo-hourly"
     SEED_BODY = 'JOB_SCHEDULE="5 * * * *"\nJOB_COMMAND="true"\n'
 
@@ -194,59 +193,87 @@ class ConfigClone(base.SyntheticHome):
         self.git(other, "push", "-q", "origin", "main")
         return other
 
-    def test_a_seed_another_machine_pushed_no_longer_blocks_the_pull(self):
+    def test_an_untracked_seed_is_not_differs(self):
         self.committed_root()
         seed = self.seed_example()
         seed.write_text(self.SEED_BODY)
-        other = self.push_seed_from_elsewhere()
 
-        out = self.run_repos("--apply")
-        self.assertIn(f"PULLED  config root {self.config_root} to {self.head(other)[:7]}", out)
-        self.assertEqual((self.config_root / "new.txt").read_text(), "other\n")
-        self.assertEqual(seed.read_text(), self.SEED_BODY)
-        self.assertIn(f"ok      config root {self.config_root} committed", out)
-        self.assertNotIn("STALE", out)
+        out = self.run_repos()
+        self.assertNotIn("DIFFERS", out)
+        self.assertIn(f"ok      config root {self.config_root} committed"
+                      " (1 seeded job file(s) untracked)", out)
 
-    def test_a_seed_origin_lacks_stays_after_the_pull(self):
+    def test_an_untracked_seed_blocks_no_pull_and_is_not_touched(self):
         self.committed_root()
         seed = self.seed_example()
         seed.write_text(self.SEED_BODY)
+        seed.chmod(0o600)
+        before = seed.stat()
         other = self.push_from_elsewhere("other")
 
         out = self.run_repos("--apply")
         self.assertIn(f"PULLED  config root {self.config_root} to {self.head(other)[:7]}", out)
-        self.assertEqual(seed.read_text(), self.SEED_BODY)
-        self.assertIn("1 uncommitted change(s)", out)
+        self.assertEqual((self.config_root / "new.txt").read_text(), "other\n")
+        after = seed.stat()
+        self.assertEqual((after.st_ino, after.st_mode, after.st_mtime_ns),
+                         (before.st_ino, before.st_mode, before.st_mtime_ns))
+        self.assertNotIn("DIFFERS", out)
+        self.assertFalse((self.config_root / ".git/seed-aside").exists())
 
-    def test_a_failed_pull_puts_the_seed_back(self):
+    def test_a_seed_origin_also_holds_is_kept_whole_and_named(self):
+        """Review round 3: the pull dropped the local file for origin's,
+        and with it a mode, an xattr or an ACL git cannot restore."""
         self.committed_root()
         seed = self.seed_example()
         seed.write_text(self.SEED_BODY)
-        self.push_from_elsewhere("other")
-        self.git(self.config_root, "remote", "set-url", "origin", str(self.home.parent / "gone.git"))
+        seed.chmod(0o600)
+        before = seed.stat()
+        self.push_seed_from_elsewhere()
+        head = self.head(self.config_root)
 
-        out = self.run_repos("--apply", remote=False)
+        out = self.run_repos("--apply")
+        after = seed.stat()
+        self.assertEqual((after.st_ino, after.st_mode, after.st_mtime_ns),
+                         (before.st_ino, before.st_mode, before.st_mtime_ns))
+        self.assertEqual(self.head(self.config_root), head)
         self.assertNotIn("PULLED", out)
-        self.assertEqual(seed.read_text(), self.SEED_BODY)
+        self.assertNotIn("FAILED", out)
+        self.assertIn("1 uncommitted change(s)", out)
         self.assertFalse((self.config_root / ".git/seed-aside").exists())
 
-    def test_an_edited_seed_or_other_dirt_keeps_the_root_as_it_is(self):
+        seed.chmod(0o644)
+        out = self.run_repos("--apply")
+        self.assertIn(f"STALE   config root {seed} is identical to origin/main's", out)
+        self.assertEqual(self.head(self.config_root), head)
+
+    def test_an_edited_or_linked_seed_is_differs(self):
         self.committed_root()
         seed = self.seed_example()
+        seed.write_text(self.SEED_BODY + "# mine\n")
+        self.assertIn("1 uncommitted change(s)", self.run_repos())
+        seed.unlink()
+        target = self.config_root.parent / "target.job"
+        target.write_text(self.SEED_BODY)
+        seed.symlink_to(target)
+        self.assertIn("1 uncommitted change(s)", self.run_repos())
+        seed.unlink()
+        host = seed.parent / "fixturehost"
+        host.mkdir()
+        (host / seed.name).write_text(self.SEED_BODY)
+        self.assertIn("1 uncommitted change(s)", self.run_repos())
+
+    def test_a_seed_beside_other_dirt_is_not_counted(self):
+        self.committed_root()
+        seed = self.seed_example()
+        seed.write_text(self.SEED_BODY)
+        (self.config_root / "notes.txt").write_text("mine\n")
         self.push_from_elsewhere("other")
-        for name, body, extra in (("edited", self.SEED_BODY + "# mine\n", None),
-                                  ("dirt", self.SEED_BODY, "notes.txt")):
-            with self.subTest(name):
-                seed.write_text(body)
-                if extra:
-                    (self.config_root / extra).write_text("mine\n")
-                before = self.head(self.config_root)
-                out = self.run_repos("--apply")
-                self.assertNotIn("PULLED", out)
-                self.assertEqual(self.head(self.config_root), before)
-                self.assertEqual(seed.read_text(), body)
-                if extra:
-                    (self.config_root / extra).unlink()
+        before = self.head(self.config_root)
+
+        out = self.run_repos("--apply")
+        self.assertIn("1 uncommitted change(s)", out)
+        self.assertNotIn("PULLED", out)
+        self.assertEqual(self.head(self.config_root), before)
 
     def test_an_untracked_file_unlike_origin_main_is_no_copy(self):
         self.committed_root()

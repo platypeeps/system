@@ -2415,72 +2415,27 @@ cc_copy() {
 }
 
 # cc_is_seed REL: an untracked cron-jobs/jobs/<job>.job that is byte for
-# byte its repository example, as the cron stage seeds it.
+# byte its repository example, as the cron stage seeds it, and that
+# origin/main does not hold. Such a file is no config of the operator's
+# to commit, and no pull writes its path (sd:11815). Any failed probe
+# means no seed, so the file counts as uncommitted.
 cc_is_seed() {
-  case $1 in cron-jobs/jobs/*/* | \"*) return 1 ;; cron-jobs/jobs/*.job) ;; *) return 1 ;; esac
-  cis_job=${1#cron-jobs/jobs/}
-  [ ! -L "$cc_root/$1" ] && cmp -s "$ROOT/local-cron-jobs/examples/$cis_job" "$cc_root/$1"
+  case $1 in cron-jobs/jobs/*/* | \"*) return 1 ;; cron-jobs/jobs/?*.job) ;; *) return 1 ;; esac
+  [ -f "$cc_root/$1" ] && [ ! -L "$cc_root/$1" ] || return 1
+  cmp -s "$ROOT/local-cron-jobs/examples/${1#cron-jobs/jobs/}" "$cc_root/$1" || return 1
+  cis_entry=$(GIT_LITERAL_PATHSPECS=1 git -C "$cc_root" ls-tree origin/main -- "$1" 2>/dev/null) || return 1
+  [ -z "$cis_entry" ]
 }
 
-# The cron stage pushes what it seeds (sd:11815), so a machine that
-# seeded the same example before the push arrived holds an untracked
-# copy, and the pull below never ran again (review of sd:11815). With
-# --apply, on main, no unpushed commit, and nothing dirty but seeds:
-# each seed steps aside into .git/seed-aside, the root fast-forwards,
-# and a seed comes back only where the pull brought no file; a failed
-# pull puts every one back. A kill in between leaves the file in
-# .git/seed-aside and the job file missing, so the cron stage seeds it
-# again. Updates cc_dirty; exits 1 when git status then fails.
-cc_seed_pull() {
-  [ "$APPLY" -eq 1 ] && [ -n "$cc_dirty" ] || return 0
-  csp_seeds=
-  while IFS= read -r csp_l; do
-    case $csp_l in "?? "*) ;; *) return 0 ;; esac
-    cc_is_seed "${csp_l#?? }" || return 0
-    csp_seeds="$csp_seeds${csp_l#?? }
-"
-  done <<CSP_EOF
-$cc_dirty
-CSP_EOF
-  [ "$(git -C "$cc_root" symbolic-ref -q --short HEAD 2>/dev/null)" = main ] || return 0
-  [ "$(git -C "$cc_root" rev-list --count '@{u}..HEAD' 2>/dev/null)" = 0 ] || return 0
-  csp_aside=$cc_root/.git/seed-aside
-  rm -rf "$csp_aside" && mkdir -p "$csp_aside" || return 0
-  csp_moved=
-  while IFS= read -r csp_p; do
-    [ -n "$csp_p" ] || continue
-    csp_b=${csp_p#cron-jobs/jobs/}
-    mv -- "$cc_root/$csp_p" "$csp_aside/$csp_b" || break
-    csp_moved="$csp_moved$csp_p
-"
-  done <<CSP_EOF
-$csp_seeds
-CSP_EOF
-  csp_ok=0
-  if [ "$csp_moved" = "$csp_seeds" ] \
-     && run_ok bound_step 120 git -C "$cc_root" fetch -q origin \
-     && run_ok git -C "$cc_root" merge -q --ff-only origin/main; then
-    csp_ok=1
-  fi
-  while IFS= read -r csp_p; do
-    [ -n "$csp_p" ] || continue
-    csp_b=${csp_p#cron-jobs/jobs/}
-    if [ "$csp_ok" -eq 1 ] && [ -e "$cc_root/$csp_p" ]; then
-      rm -f -- "$csp_aside/$csp_b"
-    else
-      mkdir -p "$cc_root/cron-jobs/jobs" && mv -- "$csp_aside/$csp_b" "$cc_root/$csp_p" ||
-        echo "  FAILED  config root seed $csp_p: left in $csp_aside"
-    fi
-  done <<CSP_EOF
-$csp_moved
-CSP_EOF
-  rmdir "$csp_aside" 2>/dev/null || :
-  [ "$csp_ok" -eq 1 ] || return 0
-  echo "  PULLED  config root $cc_root to $(git -C "$cc_root" rev-parse --short HEAD) (seeded job file(s) kept)"
-  cc_dirty=$(git -c core.quotepath=off -C "$cc_root" status --porcelain -uall 2>/dev/null) || {
-    echo "  FAILED  git status in config root $cc_root"
-    return 1
-  }
+# cc_seed_count: how many of cc_untracked's files are seeds now.
+cc_seed_count() {
+  csc_n=0
+  while IFS= read -r csc_p; do
+    [ -z "$csc_p" ] || ! cc_is_seed "$csc_p" || csc_n=$((csc_n + 1))
+  done <<CSC_EOF
+$cc_untracked
+CSC_EOF
+  printf '%s\n' "$csc_n"
 }
 
 config_clone() {
@@ -2511,7 +2466,6 @@ config_clone() {
     echo "  FAILED  git status in config root $cc_root"
     return 0
   fi
-  cc_seed_pull || return 0
   cc_n=$(printf '%s' "$cc_dirty" | grep -c . || :)
   # An untracked file identical to origin/main's still blocks the pull,
   # but committing it is the wrong advice, so it is named STALE instead
@@ -2521,6 +2475,7 @@ config_clone() {
   # is named only while the cached origin/main is the remote's tip, and
   # --apply fetches first. A name git quotes (") never counts as a copy.
   cc_new=$(printf '%s\n' "$cc_dirty" | sed -n 's/^?? //p')
+  cc_untracked=$cc_new
   cc_copies=0
   if [ -n "$cc_new" ]; then
     [ "$APPLY" -ne 1 ] || run_ok bound_step 120 git -C "$cc_root" fetch -q origin || :
@@ -2538,21 +2493,38 @@ config_clone() {
 $cc_new
 CC_EOF
   cc_ahead=$(git -C "$cc_root" rev-list --count '@{u}..HEAD' 2>/dev/null) || cc_ahead=0
+  # A seeded job file is not uncommitted config (sd:11815): it is not
+  # DIFFERS and blocks no pull. Nothing publishes, moves or removes it:
+  # a pushed seed met untracked copies on other machines, and a removal
+  # loses a mode, an xattr or an ACL (review rounds 2 and 3). Counted
+  # after --apply's fetch above, and again after the pull's own fetch.
+  cc_seeds=$(cc_seed_count)
   # --apply fast-forwards a clean root on main that is only behind (sd:9125);
   # anything else stays as it is. Pushing stays by hand: the scan comes first.
-  if [ "$APPLY" -eq 1 ] && [ "$cc_n$cc_ahead" = 00 ]; then
+  # The merge writes no seed's path: a fetch that brings one ends the pull,
+  # and the file then reads as any untracked file origin/main holds.
+  if [ "$APPLY" -eq 1 ] && [ "$((cc_n - cc_seeds))$cc_ahead" = 00 ]; then
     cc_branch=$(git -C "$cc_root" symbolic-ref -q --short HEAD) || cc_branch=
     if [ "$cc_branch" != main ]; then
       echo "  SKIP    config root $cc_root is on ${cc_branch:-a detached HEAD}, not main; no pull"
     elif run_ok bound_step 120 git -C "$cc_root" fetch -q origin \
          && [ "$(git -C "$cc_root" rev-list --count HEAD..origin/main)" -gt 0 ] \
+         && [ "$(cc_seed_count)" -eq "$cc_seeds" ] \
          && run_ok git -C "$cc_root" merge -q --ff-only origin/main; then
       echo "  PULLED  config root $cc_root to $(git -C "$cc_root" rev-parse --short HEAD)"
     fi
+    cc_seeds=$(cc_seed_count)
   fi
-  [ "$cc_n" -eq "$cc_copies" ] || echo "  DIFFERS config root $cc_root has $((cc_n - cc_copies)) uncommitted change(s); commit them there"
+  cc_open=$((cc_n - cc_copies - cc_seeds))
+  [ "$cc_open" -le 0 ] || echo "  DIFFERS config root $cc_root has $cc_open uncommitted change(s); commit them there"
   [ "$cc_ahead" -eq 0 ] || echo "  DIFFERS config root $cc_root has $cc_ahead unpushed commit(s); push them"
-  [ "$cc_n$cc_ahead" != 00 ] || echo "  ok      config root $cc_root committed"
+  if [ "$((cc_n - cc_seeds))$cc_ahead" = 00 ]; then
+    if [ "$cc_seeds" -eq 0 ]; then
+      echo "  ok      config root $cc_root committed"
+    else
+      echo "  ok      config root $cc_root committed ($cc_seeds seeded job file(s) untracked)"
+    fi
+  fi
 }
 
 local_blocks() {
@@ -2710,39 +2682,6 @@ cron_copy_old_command() { # job file, job
 $(job_body_lines "$1")
 EOF
   return "$cco_old"
-}
-
-# A job file seeded into the config root's clone is committed and pushed
-# alone: left untracked, it read as DIFFERS on every machine until a
-# session committed it (sd:11815). It holds the public example's bytes,
-# so no secret scan is owed. Only on main, level with origin/main, and
-# only an untracked file equal to the example; else it stays as it was
-# and config_clone's DIFFERS names it. A failed commit or push takes the
-# commit back, so the file reads as before; a kill between the two
-# leaves an unpushed commit, which config_clone reports.
-cron_seed_commit() { # file, job
-  [ "$APPLY" -eq 1 ] || return 0
-  csc_root=$SYSTEM_TOOLS_CONFIG
-  [ -e "$csc_root/.git" ] || return 0
-  case $1 in "$csc_root"/*) csc_rel=${1#"$csc_root"/} ;; *) return 0 ;; esac
-  cmp -s "$ROOT/local-cron-jobs/examples/$2.job" "$1" || return 0
-  [ "$(git -C "$csc_root" symbolic-ref -q --short HEAD 2>/dev/null)" = main ] || return 0
-  [ "$(git -C "$csc_root" rev-list --count '@{u}..HEAD' 2>/dev/null)" = 0 ] || return 0
-  csc_st=$(git -c core.quotepath=off -C "$csc_root" status --porcelain -uall -- "$csc_rel" 2>/dev/null) || return 0
-  [ "$csc_st" = "?? $csc_rel" ] || return 0
-  csc_head=$(git -C "$csc_root" rev-parse -q --verify HEAD 2>/dev/null) || return 0
-  if git -C "$csc_root" add -- "$csc_rel" </dev/null >/dev/null 2>&1 &&
-      git -C "$csc_root" commit -q -m "cron-jobs: seed $2 from local-cron-jobs/examples" \
-        -- "$csc_rel" </dev/null >/dev/null 2>&1 &&
-      bound_step 120 env GIT_TERMINAL_PROMPT=0 git -C "$csc_root" push -q origin HEAD:main >/dev/null 2>&1; then
-    echo "  SEEDED  $1 — committed and pushed in the config root"
-  else
-    # Soft, then this path alone: what the operator staged stays staged.
-    [ "$(git -C "$csc_root" rev-parse -q --verify HEAD 2>/dev/null)" = "$csc_head" ] ||
-      git -C "$csc_root" reset -q --soft "$csc_head" </dev/null >/dev/null 2>&1 || :
-    git -C "$csc_root" reset -q -- "$csc_rel" </dev/null >/dev/null 2>&1 || :
-    echo "  DIFFERS $1 — seeded, but its commit or push failed; commit it in the config root"
-  fi
 }
 
 # A config-folder copy of an example job, checked against the example. An
@@ -2933,7 +2872,6 @@ stage_cron() {
       run_ok mkdir -p "$seed_dir" &&
         run_ok install -m 644 "$ROOT/local-cron-jobs/examples/$j.job" "$seed_dir/$j.job" ||
         continue
-      cron_seed_commit "$seed_dir/$j.job" "$j"
     elif [ -n "$seed_dir" ] && [ -f "$ROOT/local-cron-jobs/examples/$j.job" ]; then
       if ! cf=$(cron_job_file "$j"); then
         echo "  DIFFERS $j — cron-jobs.sh cannot say which file defines it; not compared with local-cron-jobs/examples/$j.job"
