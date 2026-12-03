@@ -143,29 +143,86 @@ class ConfigClone(base.SyntheticHome):
         self.assertIn("is on join/host, not main", out)
         self.assertEqual(self.head(self.config_root), before)
 
-    def test_an_untracked_copy_of_an_origin_file_is_named_and_kept(self):
+    def status(self):
+        return subprocess.run(["git", "-C", str(self.config_root), "status", "--porcelain", "-uall"],
+                              check=True, capture_output=True, text=True).stdout
+
+    def test_an_untracked_copy_of_an_origin_file_is_named_and_pulled_past(self):
+        """sd:11815 lead ruling: a file byte for byte origin/main's is
+        no reason to stop the pull, and the pull leaves it in place."""
         self.committed_root()
-        self.push_from_elsewhere("other")
+        other = self.push_from_elsewhere("other")
         self.git(self.config_root, "fetch", "-q", "origin")
         copy = self.config_root / "new.txt"
         copy.write_text("other\n")
+        copy.chmod(0o600)
         (self.config_root / "notes.txt").write_text("mine\n")
         before = self.head(self.config_root)
 
         out = self.run_repos("--apply")
         self.assertIn(f"STALE   config root {copy} is identical to origin/main's;"
-                      " move it out of the root, then --apply", out)
+                      " --apply pulls past it once nothing else is uncommitted", out)
         self.assertIn(f"DIFFERS config root {self.config_root} has 1 uncommitted", out)
         self.assertNotIn("notes.txt", out)
         self.assertNotIn("PULLED", out)
-        self.assertEqual(copy.read_text(), "other\n")
         self.assertEqual(self.head(self.config_root), before)
+        self.assertIn("?? new.txt\n", self.status())
 
         (self.config_root / "notes.txt").unlink()
         out = self.run_repos()
         self.assertIn(f"STALE   config root {copy}", out)
         self.assertNotIn("DIFFERS", out)
         self.assertNotIn("ok      config root", out)
+
+        stat = copy.stat()
+        out = self.run_repos("--apply")
+        self.assertIn(f"PULLED  config root {self.config_root} to {self.head(other)[:7]}", out)
+        self.assertEqual(self.head(self.config_root), self.head(other))
+        self.assertEqual(self.status(), "")
+        self.assertIn(f"ok      config root {self.config_root} committed", out)
+        self.assertNotIn("STALE   config root", out)
+        after = copy.stat()
+        self.assertEqual((after.st_ino, after.st_mode, after.st_mtime_ns),
+                         (stat.st_ino, stat.st_mode, stat.st_mtime_ns))
+
+    def test_an_edit_that_matches_origin_main_is_pulled_past(self):
+        self.committed_root()
+        other = self.home.parent / "other"
+        self.git(None, "clone", "-q", str(self.remote), str(other))
+        (other / "remote-only.txt").write_text("changed\n")
+        self.git(other, "commit", "-q", "-am", "change")
+        self.git(other, "push", "-q", "origin", "main")
+        (self.config_root / "remote-only.txt").write_text("changed\n")
+
+        out = self.run_repos("--apply")
+        self.assertIn(f"PULLED  config root {self.config_root} to {self.head(other)[:7]}", out)
+        self.assertEqual(self.status(), "")
+
+    def test_a_failed_pull_past_a_copy_leaves_it_untracked(self):
+        self.committed_root()
+        self.push_from_elsewhere("other")
+        copy = self.config_root / "new.txt"
+        copy.write_text("other\n")
+        before = self.head(self.config_root)
+        base.write_exec(self.stubs / "git", "#!/bin/sh\n"
+                        'case " $* " in *" merge "*) exit 1 ;; esac\n'
+                        'exec /usr/bin/git "$@"\n')
+
+        out = self.run_repos("--apply")
+        self.assertNotIn("PULLED", out)
+        self.assertEqual(self.head(self.config_root), before)
+        self.assertEqual(self.status(), "?? new.txt\n")
+        self.assertIn(f"STALE   config root {copy}", out)
+
+    def test_a_copy_an_interrupted_run_left_staged_is_pulled_past(self):
+        self.committed_root()
+        other = self.push_from_elsewhere("other")
+        (self.config_root / "new.txt").write_text("other\n")
+        self.git(self.config_root, "add", "new.txt")
+
+        out = self.run_repos("--apply")
+        self.assertIn(f"PULLED  config root {self.config_root} to {self.head(other)[:7]}", out)
+        self.assertEqual(self.status(), "")
 
     # sd:11815: a job file the cron stage seeds is byte for byte its
     # repository example, so it is no config of the operator's to
@@ -220,31 +277,26 @@ class ConfigClone(base.SyntheticHome):
         self.assertNotIn("DIFFERS", out)
         self.assertFalse((self.config_root / ".git/seed-aside").exists())
 
-    def test_a_seed_origin_also_holds_is_kept_whole_and_named(self):
+    def test_a_seed_origin_also_holds_is_kept_whole_and_pulled_past(self):
         """Review round 3: the pull dropped the local file for origin's,
-        and with it a mode, an xattr or an ACL git cannot restore."""
+        and with it a mode, an xattr or an ACL git cannot restore. The
+        lead ruling: such a copy must not stop the pull either."""
         self.committed_root()
         seed = self.seed_example()
         seed.write_text(self.SEED_BODY)
         seed.chmod(0o600)
         before = seed.stat()
-        self.push_seed_from_elsewhere()
-        head = self.head(self.config_root)
+        other = self.push_seed_from_elsewhere()
 
         out = self.run_repos("--apply")
         after = seed.stat()
         self.assertEqual((after.st_ino, after.st_mode, after.st_mtime_ns),
                          (before.st_ino, before.st_mode, before.st_mtime_ns))
-        self.assertEqual(self.head(self.config_root), head)
-        self.assertNotIn("PULLED", out)
-        self.assertNotIn("FAILED", out)
-        self.assertIn("1 uncommitted change(s)", out)
+        self.assertIn(f"PULLED  config root {self.config_root} to {self.head(other)[:7]}", out)
+        self.assertEqual(self.head(self.config_root), self.head(other))
+        self.assertEqual(self.status(), "")
+        self.assertNotIn("DIFFERS", out)
         self.assertFalse((self.config_root / ".git/seed-aside").exists())
-
-        seed.chmod(0o644)
-        out = self.run_repos("--apply")
-        self.assertIn(f"STALE   config root {seed} is identical to origin/main's", out)
-        self.assertEqual(self.head(self.config_root), head)
 
     def test_an_edited_or_linked_seed_is_differs(self):
         self.committed_root()
@@ -326,28 +378,11 @@ class ConfigClone(base.SyntheticHome):
         self.assertNotIn("STALE   config root", out)
         self.assertIn("1 uncommitted change(s)", out)
 
-    def test_a_private_copy_is_no_copy(self):
-        self.a_copy().chmod(0o600)
-
-        self.assert_no_copy(self.run_repos())
-
-    def test_a_copy_with_an_xattr_is_no_copy(self):
-        self.a_copy()
-        base.write_exec(self.stubs / "xattr",
-                        "#!/bin/sh\necho com.apple.provenance\necho com.example.tag\n")
-
-        self.assert_no_copy(self.run_repos())
-
-    def test_a_copy_with_an_acl_is_no_copy(self):
-        self.a_copy()
-        base.write_exec(self.stubs / "ls", "#!/bin/sh\n/bin/ls \"$@\"\n"
-                        'case "$1" in -lde) echo " 0: user:operator allow read" ;; esac\n')
-
-        self.assert_no_copy(self.run_repos())
-
-    def test_only_the_provenance_xattr_is_ignored(self):
+    def test_a_private_copy_is_a_copy(self):
+        """git keeps no mode but the exec bit, and the pull rewrites no
+        copy, so a 0600 copy is one; an exec bit origin lacks is not."""
         copy = self.a_copy()
-        base.write_exec(self.stubs / "xattr", "#!/bin/sh\necho com.apple.provenance\n")
+        copy.chmod(0o600)
 
         self.assertIn(f"STALE   config root {copy}", self.run_repos())
 
@@ -360,11 +395,13 @@ class ConfigClone(base.SyntheticHome):
 
         self.assert_no_copy(self.run_repos())
 
-    def test_apply_fetches_before_it_names_a_copy(self):
+    def test_apply_fetches_then_pulls_past_a_copy(self):
         self.committed_root()
         self.push_from_elsewhere("other")
         copy = self.config_root / "new.txt"
         copy.write_text("other\n")
 
         self.assertNotIn("STALE   config root", self.run_repos())
-        self.assertIn(f"STALE   config root {copy}", self.run_repos("--apply"))
+        out = self.run_repos("--apply")
+        self.assertIn("PULLED  config root", out)
+        self.assertEqual(copy.read_text(), "other\n")
