@@ -61,7 +61,12 @@ RC_PENDING="$ROOT/state/rc-pending"
 # so a killed sync leaves no stale lock.
 RC_LOCK="$ROOT/state/rc-lock"
 RC_LISTED="$ROOT/state/rc-listed"
-RC_OWED_FOR=1800
+# A switch stays current this long. An idle Claude keeps the old active
+# banner and prints its drop only later, hours after the switch: a
+# 30-minute window dropped the row first, and no /rc went (sd:11814).
+# A /rc still needs the drop as the latest banner, so a longer window
+# sends nothing more; it costs one screen read per owed idle pane a sync.
+RC_OWED_FOR=86400
 # One reconnect pass may spend this many seconds: each herdr call is
 # bounded by what is left of it, and a pane not reached stays owed
 # (sd:9282 lane review, sd:9427). Tests set CSWAP_RC_BUDGET.
