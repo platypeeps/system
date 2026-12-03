@@ -197,7 +197,7 @@ class MeterRun(unittest.TestCase):
         try:
             return [tuple(row) for row in connection.execute(
                 "SELECT provider, bill, window_minutes, used_percent, timestamp, source, "
-                "usd, tokens_in, tokens_out, assignment, pass, call_id "
+                "usd, tokens_in, tokens_out, build, pass, call_id "
                 "FROM cost ORDER BY id"
             ).fetchall()]
         finally:
