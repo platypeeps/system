@@ -187,7 +187,9 @@ def run():
         # the block carried an overlay (record_hash), and a body whose
         # boundary cannot be found is refused, never captured whole.
         body = target.read_bytes()
-        text = overlay_text()
+        # rest is compared with LF line ends; a CRLF local.md is the same
+        # overlay (sd:11488).
+        text = overlay_text().replace(b"\r\n", b"\n")
         at = body.find(MARK)
         if at < 0:
             if (pathlib.Path(state_dir) / (label + ".overlay")).exists():

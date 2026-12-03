@@ -110,6 +110,19 @@ class PromptDistribution(unittest.TestCase):
         self.assertNotIn(b"private rule", source)
         self.assertIn("ok", self.run_script("status").stdout)
 
+    def test_capture_takes_a_shared_edit_beside_a_crlf_overlay(self):
+        # sd:11488: a local.md with CRLF line ends, unchanged since the
+        # refresh, must not make capture refuse a shared edit.
+        self.overlay.parent.mkdir(parents=True)
+        self.overlay.write_bytes(b"# Operator\r\n\r\nprivate rule\r\n")
+        self.run_script("refresh", "--apply")
+        claude = self.targets["claude"]
+        claude.write_bytes(claude.read_bytes().replace(b"# Writing style", b"# Writing rules", 1))
+        self.run_script("capture", "--apply")
+        source = self.source.read_bytes()
+        self.assertIn(b"# Writing rules", source)
+        self.assertNotIn(b"private rule", source)
+
     def test_capture_refuses_an_edit_inside_the_overlay(self):
         self.overlay.parent.mkdir(parents=True)
         self.overlay.write_bytes(b"# Operator\n\nprivate rule\n")
