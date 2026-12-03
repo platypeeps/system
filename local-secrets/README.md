@@ -45,11 +45,20 @@ backend.
 A launchd job cannot answer the 1Password app's unlock prompt. With no
 terminal and no `OP_SERVICE_ACCOUNT_TOKEN`, `st_secret` reads that token
 from the Keychain item `system-tools/op-service-account` and passes it to
-`op` alone. Store it once, from a terminal:
+`op` alone. Store it once, from a terminal: copy the token from
+1Password, then run
 
 ```sh
-security add-generic-password -s system-tools/op-service-account -a "$(id -un)" -w
+{ printf 'add-generic-password -U -a %s -s system-tools/op-service-account -w ' "$(id -un)"
+  pbpaste; echo; } | security -i
+pbcopy </dev/null
 ```
+
+The `-w` prompt of `security add-generic-password` keeps 128
+characters and a token is longer; `security -i` reads it on stdin, so it
+never reaches an argument list. `pbpaste` writes it to the pipe itself:
+no shell expands it, so a shell's trace never prints it. `doctor` and `status` run `op whoami`
+under the stored token and report `TOKEN` when `op` rejects it.
 
 Scope that service account to the one vault the registry names.
 
@@ -57,7 +66,7 @@ Scope that service account to the one vault the registry names.
 
 ```sh
 ./secrets.sh get <name>   # the value, to stdout only
-./secrets.sh doctor       # DUPLICATE, MISSING, OVERDUE, UNREGISTERED, UNUSED
+./secrets.sh doctor       # TOKEN, DUPLICATE, MISSING, OVERDUE, UNREGISTERED, UNUSED
 ./secrets.sh status       # one line; exit 0, 3 or 1
 ./secrets.sh import       # dry run: plaintext secrets by file, line and name
 ./secrets.sh import --write <tool>...  # move them; leave references

@@ -39,6 +39,11 @@ if args[:1] == ["read"]:
         sys.exit(1)
     sys.stdout.write(open(path).read())
     sys.exit(0)
+if args[:1] == ["whoami"]:
+    if os.environ.get("OP_SERVICE_ACCOUNT_TOKEN") == "revoked":
+        print("[ERROR] failed to DecodeSACredentials: unexpected end of JSON input", file=sys.stderr)
+        sys.exit(1)
+    sys.exit(0)
 if args[:1] == ["inject"]:
     import re
     if os.environ.get("FAKE_OP_READ_FAIL"):
@@ -147,6 +152,38 @@ class Secrets(Fixture):
         (self.config / "secrets").rmdir()
         self.assertEqual(self.run_verb("status").returncode, 3)
         self.assertEqual(self.run_verb("doctor").returncode, 3)
+
+    def test_a_keychain_token_op_rejects_fails_with_no_registry(self):
+        # sd:11824: a token cut to 128 characters on entry failed every
+        # unattended read, and status said "no registry", exit 3.
+        (self.config / "secrets").rmdir()
+        self.env.update(FAKE_SECURITY_RC="0", FAKE_SECURITY_TOKEN="revoked")
+        done = self.run_verb("doctor")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("TOKEN   Keychain item system-tools/op-service-account: op rejects it"
+                      " (7 characters): [ERROR] failed to DecodeSACredentials", done.stdout)
+        self.assertNotIn("revoked", done.stdout)
+        self.assertEqual(self.run_verb("status").returncode, 1)
+
+    def test_a_traced_doctor_never_prints_the_keychain_token(self):
+        # Review of sd:11824, class pass: a secret expanded where `sh -x`
+        # prints it. The token check held it in a variable and an
+        # assignment prefix; both traced it.
+        (self.config / "secrets").rmdir()
+        for token, rc in (("ops_secret_never_traced", 3), ("revoked", 1)):
+            self.env.update(FAKE_SECURITY_RC="0", FAKE_SECURITY_TOKEN=token)
+            done = subprocess.run(["sh", "-x", str(ENTRYPOINT), "doctor"], env=self.env,
+                                  capture_output=True, text=True, timeout=60,
+                                  stdin=subprocess.DEVNULL)
+            self.assertEqual(done.returncode, rc, done.stdout)
+            self.assertNotIn(token, done.stderr + done.stdout)
+
+    def test_a_keychain_token_op_accepts_changes_nothing(self):
+        (self.config / "secrets").rmdir()
+        self.env.update(FAKE_SECURITY_RC="0", FAKE_SECURITY_TOKEN="good")
+        done = self.run_verb("doctor")
+        self.assertEqual(done.returncode, 3)
+        self.assertNotIn("TOKEN", done.stdout)
 
     def test_doctor_reads_through_the_terminal_with_no_service_token(self):
         # The signed-in 1Password app answers `op read` from a terminal; an
@@ -818,6 +855,24 @@ export NOW_SET=$(printf set)
 class ShellCache(Fixture):
     """Slice 4 (sd:11683): `import --write shell`, `cache`, and the env.sh
     that loads it; one test per failure table row of the design."""
+
+    def test_the_readme_stores_a_long_token_whole_and_untraced(self):
+        # sd:11824: the README's -w prompt kept 128 characters. Its class
+        # pass: the snippet must not expand the token where `sh -x` or a
+        # shell's xtrace prints it.
+        text = (FOLDER / "README.md").read_text()
+        snippet = text.split("Store it once", 1)[1].split("```sh\n", 1)[1].split("```", 1)[0]
+        token = "ops_" + "x" * 900
+        bin_ = self.tmp / "bin"
+        (bin_ / "pbpaste").write_text(f"#!/bin/sh\nprintf %s '{token}'\n")
+        (bin_ / "pbcopy").write_text("#!/bin/sh\ncat >/dev/null\n")
+        for name in ("pbpaste", "pbcopy"):
+            (bin_ / name).chmod(0o755)
+        done = subprocess.run(["sh", "-x", "-c", snippet], env=self.env, capture_output=True,
+                              text=True, timeout=60, stdin=subprocess.DEVNULL)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((self.keys / "system-tools%op-service-account").read_text(), token)
+        self.assertNotIn(token, done.stderr + done.stdout)
 
     def setUp(self):
         super().setUp()
