@@ -352,7 +352,11 @@ def _reply(text):
             start = text.find("{", start + 1)
             continue
         if isinstance(value, dict) and isinstance(value.get("alerts"), list):
-            return {entry.get("id"): entry for entry in value["alerts"] if isinstance(entry, dict)}
+            # An id that is no int or text keys nothing, and true would key
+            # alert 1: either answers no alert.
+            return {entry["id"]: entry for entry in value["alerts"]
+                    if isinstance(entry, dict) and isinstance(entry.get("id"), (int, str))
+                    and not isinstance(entry["id"], bool)}
         start = text.find("{", start + 1)
     raise Refused("the reply holds no object with an `alerts` list")
 
@@ -387,8 +391,10 @@ def verdict(alert, entry, host):
         return (f"{WHO} on {host}: waits until {on.isoformat()} on {_text(entry['run'])}: {summary}; "
                 f"parked until then (runs: {alert.get('runs', 1)})."), PARK
     if outcome == "fixed":
-        evidence = [_text(line) for line in entry.get("evidence") or [] if _text(line)]
-        followups = entry.get("followups") or {}
+        # The reply is the model's: a field of another type is no answer.
+        evidence = entry.get("evidence") if isinstance(entry.get("evidence"), list) else []
+        evidence = [_text(line) for line in evidence if _text(line)]
+        followups = entry.get("followups") if isinstance(entry.get("followups"), dict) else {}
         if people:
             return (f"{WHO} on {host}: not acknowledged: followups a person wrote need a fix or "
                     f"check they accept: {', '.join(people)}. Reported: {summary or '(none)'}"), False

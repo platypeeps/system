@@ -671,6 +671,41 @@ class NightTriage(unittest.TestCase):
         self.assertEqual((item["status"], self.comments("1")), ("planning", []))
         self.assertFalse((self.folder / "state/claims").exists())
 
+    def test_a_reply_field_of_the_wrong_shape_settles_that_alert_alone(self):
+        # The model's reply is outside input: a field of the wrong type is
+        # no answer for its alert, and the rest of the batch still settles.
+        good = {"id": 2, "outcome": "fixed", "summary": "cleared", "evidence": ["exit 0"],
+                "followups": {"42": "the rerun passed"}}
+        cases = {"followups as a list": ({"followups": ["the rerun passed"]}, "open followups without evidence"),
+                 "followups as text": ({"followups": "the rerun passed"}, "open followups without evidence"),
+                 "evidence as a number": ({"evidence": 7}, "a fix needs a summary and evidence"),
+                 "evidence as text": ({"evidence": "exit 0"}, "a fix needs a summary and evidence")}
+        for kind in ("followup", "action"):
+            for name, (bad, why) in cases.items():
+                with self.subTest(kind=kind, case=name):
+                    first = {"id": 1, "outcome": "fixed", "summary": "cleared", "evidence": ["exit 0"],
+                             "followups": {"41": "the rerun passed"}, **bad}
+                    self.given({"1": report("node1", followups=[41], kind=kind),
+                                "2": report("node1", followups=[42], kind=kind)}, [first, good])
+                    result = self.run_job(FAKE_SD_RENAMED="1" if kind == "action" else "")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(self.items()["1"]["status"], "planning")
+                    self.assertIn(why, self.comments("1")[0])
+                    self.assertEqual(self.items()["2"]["status"], "done")
+
+    def test_an_answer_whose_id_is_not_a_key_is_no_answer(self):
+        # A list or object id cannot key the answers, and true equals 1 as
+        # a key: each answers nothing.
+        for bad in ([1], {"id": 1}, True):
+            with self.subTest(id=bad):
+                self.given({"1": report("node1"), "2": report("node1")}, [
+                    {"id": bad, "outcome": "fixed", "summary": "cleared", "evidence": ["exit 0"]},
+                    {"id": 2, "outcome": "fixed", "summary": "cleared", "evidence": ["exit 0"]}])
+                result = self.run_job()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("the run gave no answer", self.comments("1")[0])
+                self.assertEqual(self.items()["2"]["status"], "done")
+
     def test_an_unreadable_reply_leaves_the_alerts_as_they_were(self):
         self.given({"1": report("node1")})
         (self.tmp / "reply").write_text("I could not finish.")
