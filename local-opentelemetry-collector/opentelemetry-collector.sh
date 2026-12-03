@@ -75,8 +75,9 @@ case "$1" in
     # that is up and actually broken. The config folder comes first: a shared
     # env.sh exports the variables on machines that never run it (sd:11883).
     # A start marker or a running container proves this machine runs it,
-    # folder or not, so exported values alone still get checked.
-    if [ ! -d "$(st_config_dir opentelemetry-collector)" ] && [ ! -f "$STARTED" ] &&
+    # folder or not, and a machine with no config root configures by exports
+    # alone: both are checked.
+    if st_not_here opentelemetry-collector && [ ! -f "$STARTED" ] &&
       [ -z "$(docker ps -q -f 'name=^local-opentelemetry-collector$' 2>/dev/null)" ]; then
       echo "local-opentelemetry-collector: SKIP — not configured on this machine: no $(st_config_dir opentelemetry-collector); make it to check here"
       exit 3

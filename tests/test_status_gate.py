@@ -54,6 +54,23 @@ class StatusAsksForItsConfigFolder(unittest.TestCase):
                 # names the remedy for a machine that does run the tool.
                 self.assertIn(f"no {self.root / 'config' / folder}; make it to check here", done.stdout)
 
+    def test_a_machine_with_no_config_root_is_checked_from_its_exports(self):
+        # Review of build 2878, round 3: convention 3 lets a machine keep
+        # no config folder at all and export every value. The folder gate
+        # read that machine as not configured and silenced its failures.
+        # Only a machine that keeps a config root says, by a missing tool
+        # folder, that it does not run the tool.
+        (self.root / "config").rmdir()
+        want = {"mezmo-pipeline": (1, "FAIL"), "ha-mcp": (1, "HA_MCP_NODE"),
+                "opentelemetry-collector": (3, "container is not running")}
+        for entry, folder, exported in GATED:
+            with self.subTest(entry=entry):
+                done = self.status(entry, exported)
+                code, text = want[folder]
+                self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+                self.assertIn(text, done.stdout + done.stderr)
+                self.assertNotIn("make it to check here", done.stdout)
+
     def test_the_folder_alone_keeps_the_variable_check(self):
         for entry, folder, _ in GATED:
             with self.subTest(entry=entry):

@@ -356,11 +356,13 @@ check() {
 }
 
 # Convention 6 for the nightly sweep: a machine with no config folder, no
-# endpoint or no token has nothing to check. The folder comes first: a shared
-# env.sh exports HA_TOKEN on machines that never run this tool (sd:11883).
+# endpoint or no token has nothing to check. The folder comes first, on a
+# machine that keeps a config root: a shared env.sh exports HA_TOKEN on
+# machines that never run this tool (sd:11883). With no config root the
+# machine configures by exports alone, and the variables are checked.
 # 20 seconds of probe leave the sweep's 30-second bound room for npx to start.
 status() {
-  if [ ! -d "$(st_config_dir ha-mcp)" ]; then
+  if st_not_here ha-mcp; then
     echo "ha-mcp: nothing to check: no $(st_config_dir ha-mcp); make it to check here"
     exit 3
   fi

@@ -148,6 +148,15 @@ st_config_dir() {
     printf '%s/%s\n' "$SYSTEM_TOOLS_CONFIG" "$1"
 }
 
+# st_not_here <tool>: true when this machine keeps a config root and the
+# tool has no folder in it: the machine's own word that it does not run
+# the tool, whatever a shared env.sh exports (sd:11883). A machine with no
+# config root at all configures by exports alone (convention 3), so its
+# answer is false and the caller checks the variables.
+st_not_here() {
+    [ -d "$SYSTEM_TOOLS_CONFIG" ] && [ ! -d "$SYSTEM_TOOLS_CONFIG/$1" ]
+}
+
 # st_state_dir <tool>: where the tool keeps what its runs write and nobody
 # edits (a last-run marker, a lock, a push hash): the XDG state folder, never
 # the config folder, which holds values only (sd:3990). It may not exist.

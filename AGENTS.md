@@ -82,7 +82,7 @@ Area rules load from `.claude/rules/` when you touch matching files (index at th
    - Declare it with one sentence in the tool's `help`, next to its `status` line: "local-health-check reads these codes".
    - The sweep probes each folder's entrypoint `help` output, bounded by `HELP_BOUND`; there is no tool list to edit.
    - Do not list the declaring tools in prose; lists go stale.
-   - A status gated on credentials exits 3 first when `<config>/<tool>/` is absent and nothing local (a start marker, a running container) shows the machine runs it: a shared env.sh exports them on every machine (sd:11883).
+   - A status gated on credentials exits 3 first when `st_not_here <tool>` (a config root with no `<tool>/` folder) and nothing local (a start marker, a running container) shows the machine runs it: a shared env.sh exports them on every machine (sd:11883).
 7. **launchd labels** use the prefix in `SYSTEM_TOOLS_LABEL_PREFIX` (default `local.system-tools`); never hardcode a personal prefix.
 
 Deliberate deviations: each ends with its reason (`Why:`); conform a tool once that reason goes.
