@@ -102,8 +102,25 @@ doctor() {
             echo "DUPLICATE $name (lines $lines)"
         done
     fi
+    # Read every secret first, 8 at a time: one `op read` each, one after
+    # another, took the hub past the health sweep's 30 s bound (sd:11836).
+    # A failed read leaves its message in <dir>/<registry line>; the file is
+    # named by line number, never by the name the registry holds.
+    # stdin stays the caller's: from a terminal the signed-in 1Password app
+    # answers; an unattended run has none and takes the token path.
+    reads=$(mktemp -d "${TMPDIR:-/tmp}/secrets-doctor.XXXXXX")
+    running=0
+    for line in $(registry_lines | awk '{ print $1 "|" $2 }'); do
+        # An async list reads /dev/null unless told: fd 3 is the caller's stdin.
+        (st_secret "${line#*|}" >/dev/null 2>"$reads/${line%%|*}" && rm -f "$reads/${line%%|*}") <&3 &
+        running=$((running + 1))
+        [ "$running" -lt 8 ] || { wait; running=0; }
+    done 3<&0
+    wait
     seen=
-    for line in $(registry_lines | awk '{ print $2 "|" $6 "|" $4 }'); do
+    for line in $(registry_lines | awk '{ print $2 "|" $6 "|" $4 "|" $1 }'); do
+        at=${line##*|}
+        line=${line%|*}
         name=${line%%|*}
         users=${line##*|}
         rotate=${line#*|}
@@ -111,10 +128,8 @@ doctor() {
         case " $seen " in *" $name "*) continue ;; esac
         seen="$seen $name"
         problem=
-        # stdin stays the caller's: from a terminal the signed-in 1Password
-        # app answers; an unattended run has none and takes the token path.
-        if ! st_secret "$name" >/dev/null 2>&1; then
-            echo "MISSING $name: $(st_secret "$name" 2>&1 >/dev/null | head -n 1)"
+        if [ -e "$reads/$at" ]; then
+            echo "MISSING $name: $(head -n 1 "$reads/$at")"
             problem=1
         fi
         case "$rotate" in
@@ -137,6 +152,7 @@ doctor() {
     for name in $refs; do
         case " $seen " in *" $name "*) ;; *) echo "UNREGISTERED $name: add a line to $REGISTRY"; bad=1 ;; esac
     done
+    rm -rf "$reads"
     "${PYTHON:-python3}" "$DIR/secrets_cache.py" check || bad=1
     return "$bad"
 }

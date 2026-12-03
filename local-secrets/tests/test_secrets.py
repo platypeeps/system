@@ -27,6 +27,8 @@ with open(os.path.join(os.path.dirname(root), "op-argv.log"), "a") as log:
     log.write(" ".join(sys.argv[1:]) + "\\n")
 args = sys.argv[1:]
 if args[:1] == ["read"]:
+    import time
+    time.sleep(float(os.environ.get("FAKE_OP_DELAY", "0")))
     if os.environ.get("OP_SERVICE_ACCOUNT_TOKEN") == "revoked":
         sys.exit(1)
     if os.environ.get("FAKE_OP_READ_FAIL"):
@@ -163,6 +165,27 @@ class Secrets(Fixture):
             os.close(tty)
         self.assertIn("ok      alpha-token", done.stdout)
         self.assertEqual(done.returncode, 0)
+
+    def test_doctor_reads_the_secrets_side_by_side(self):
+        # sd:11836: one `op read` per secret, one after another, took the
+        # hub's status past the health sweep's 30 s bound. Eight reads of
+        # 1 s each must not take 8 s; each line keeps registry order, and
+        # a missing one still says why.
+        names = [f"name-{i}" for i in range(8)]
+        self.registry("".join(f"{n} - shell personal 2099-01-01\n" for n in names)
+                      + "gone-token - shell personal 2099-01-01\n")
+        for n in names:
+            self.store(n)
+        self.env["FAKE_OP_DELAY"] = "1"
+        import time
+        start = time.monotonic()
+        done = self.run_verb("doctor")
+        took = time.monotonic() - start
+        self.assertLess(took, 5, done.stdout)
+        lines = [l for l in done.stdout.splitlines() if l.startswith(("ok", "MISSING"))]
+        self.assertEqual([l.split()[1].rstrip(":") for l in lines], names + ["gone-token"])
+        self.assertIn("MISSING gone-token: st_secret: secret gone-token did not resolve", done.stdout)
+        self.assertEqual(done.returncode, 1)
 
     def test_a_healthy_registry_passes(self):
         self.registry("# name ref used-by scope rotate-by\n"
