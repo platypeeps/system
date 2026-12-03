@@ -25,9 +25,9 @@ HUB = "hub.example.test"
 
 def utc_today():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-ROLE_AGENTS = [f"{PREFIX}.sd-dashboard", f"{PREFIX}.sd-serve", f"{PREFIX}.google-workspace-mcp"]
+ROLE_AGENTS = [f"{PREFIX}.sd-dashboard", f"{PREFIX}.sd-serve"]
 ROLE_JOBS = ["sd-db-backup", "sd-db-backup-hourly", "offsite-verify", "shadow-sync-nightly",
-             "night-build", "build-dispatch", "workspace-mcp-watch", "needs-sweep-nightly"]
+             "night-build", "build-dispatch", "needs-sweep-nightly"]
 # The logins the role needs and no machine copies (sd:5986, #31094): promote
 # lists each login, the hand-back each sign-out.
 ACCOUNTS = ("work Google account", "personal Google account", "Slack", "Notion")
@@ -463,14 +463,18 @@ class Promote(PromoteCase):
 
     # The full role (sd:5986): the account agent, the builder jobs and the logins.
 
-    def test_the_role_moves_the_account_agent_and_the_builder_jobs(self):
+    def test_the_role_moves_the_builder_jobs_not_workspace_mcp(self):
+        """sd:11919: the work satellite runs workspace-mcp and its watch job
+        from its own profile, so the role neither adds nor stops them."""
         self.run_promote("--apply")
-        for label in ("google-workspace-mcp", "cron.night-build", "cron.build-dispatch", "cron.workspace-mcp-watch"):
+        for label in ("cron.night-build", "cron.build-dispatch"):
             self.assertIn(f"{PREFIX}.{label}", self.installed())
+        for label in ("google-workspace-mcp", "cron.workspace-mcp-watch"):
+            self.assertNotIn(f"{PREFIX}.{label}", self.installed())
 
-    def test_a_standby_without_the_account_agents_plist_is_not_ready(self):
+    def test_a_standby_without_the_workspace_mcp_plist_is_ready(self):
         (self.config / f"machine-setup/launchagents/{PREFIX}.google-workspace-mcp.plist").unlink()
-        self.assertIn(f"NOT-READY no plist for {PREFIX}.google-workspace-mcp", self.run_promote().stdout)
+        self.assertNotIn("NOT-READY no plist", self.run_promote().stdout)
 
     def test_a_standby_from_before_the_sweep_job_is_ready_and_promotes(self):
         """Review: needs-sweep-nightly joined the role after standbys were

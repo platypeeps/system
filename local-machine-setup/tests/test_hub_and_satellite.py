@@ -294,6 +294,17 @@ class TheSatellite(Case):
         self.assertEqual(drift, [f"  EXTRA   {self.agents}/{prefix}.cron.sd-db-backup.plist — hub only, "
                                  "and this machine is a satellite; remove it by hand"])
 
+    def test_workspace_mcp_on_a_satellite_is_not_extra(self):
+        """sd:11919: the work satellite runs workspace-mcp and its watch
+        job too; a profile that names them installs them."""
+        self.name_hub_by_hand()
+        self.agents.mkdir(parents=True)
+        prefix = fixture_config.LABEL_PREFIX
+        for label in ("google-workspace-mcp", "cron.workspace-mcp-watch"):
+            self.assertNotIn(f"{prefix}.{label}", HUB_ONLY)
+            (self.agents / f"{prefix}.{label}.plist").write_text("<plist/>\n")
+        self.assertEqual(markers(self.satellite("--apply")), [])
+
     def test_a_loaded_hub_agent_with_no_plist_is_extra(self):
         (self.profiles / "work.satellite").write_text("hub.example.test\n")
         agent = f"{fixture_config.LABEL_PREFIX}.sd-serve"

@@ -3744,12 +3744,13 @@ SD_HUB_CONFIG="$HOME/.config/sd/hub.json"
 # database; the cron stage installs them under `<prefix>.cron.`.
 # The satellite stage reports each one present as EXTRA; the agents and cron
 # stages skip each one on a satellite.
-# The full role (sd:5986) adds the account agent that holds the mail and
-# Drive logins, its watch job, and the nightly builder, which writes the
-# database, as needs-sweep-nightly does. The hub's other host jobs stay
+# The full role (sd:5986) adds the nightly builder, which writes the
+# database, as needs-sweep-nightly does. workspace-mcp and its watch job
+# left the list: the work satellite runs them too, from its own profile,
+# so the role no longer moves them (sd:11919). The hub's other host jobs stay
 # off the list: they pause until the hub returns (#31095). build-dispatch is off it too: each lane host
 # runs its own tick for its own lanes (sd:7932); the role still moves it.
-SD_HUB_ONLY_AGENTS="sd-dashboard sd-serve google-workspace-mcp cron.sd-db-backup cron.sd-db-backup-hourly cron.offsite-verify cron.mirror-sync-nightly cron.mirror-sync-nas cron.shadow-sync-nightly cron.workspace-mcp-watch cron.night-build cron.needs-sweep-nightly"
+SD_HUB_ONLY_AGENTS="sd-dashboard sd-serve cron.sd-db-backup cron.sd-db-backup-hourly cron.offsite-verify cron.mirror-sync-nightly cron.mirror-sync-nas cron.shadow-sync-nightly cron.night-build cron.needs-sweep-nightly"
 # Hub jobs whose bundled example runs as it is: a plain hub installs them
 # with no profile line, seeded from local-cron-jobs/examples. A role job
 # here also reads ready on a standby with no job file, since step 8's cron

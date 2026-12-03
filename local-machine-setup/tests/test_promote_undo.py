@@ -248,6 +248,17 @@ class Undo(PromoteCase):
         self.assertEqual([], self.installed())
         self.assertNotIn("build-dispatch:", result.stdout)
 
+    def test_a_hand_back_leaves_workspace_mcp_running(self):
+        """sd:11919: the work satellite runs workspace-mcp from its own
+        profile; the hand-back stops only the role's labels."""
+        self.handed_back()
+        mcp = f"{PREFIX}.google-workspace-mcp"
+        with self.loaded.open("a") as loaded:
+            loaded.write(f"{mcp}\n")
+        self.run_undo("--apply")
+        self.assertIsNone(self.marker_step())
+        self.assertIn(mcp, self.still_loaded())
+
     def test_undo_lists_each_account_to_sign_out(self):
         """sd:5986, #31094: the logins promote listed are signed out of by
         hand; the report names each one, and the hand-back still ends."""
@@ -257,8 +268,6 @@ class Undo(PromoteCase):
         for name in ACCOUNTS:
             self.assertRegex(result.stdout, rf"\n    {name}[^\n]*: [^\n]*(credentials|Clear authentication)")
         self.assertIsNone(self.marker_step())
-        # The account agent stopped with the rest of the role.
-        self.assertNotIn(f"{PREFIX}.google-workspace-mcp", self.still_loaded())
 
     def test_a_hand_back_deletes_a_drill_folder_left_here(self):
         drill = self.fixture.home / ".local/state/sd/promote-drill/home/.local/share/sd"

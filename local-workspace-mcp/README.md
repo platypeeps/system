@@ -64,7 +64,8 @@ startup age, wait, poll, state directory, notifier).
 
 ## Install
 
-Install the cron job on the machine that runs the server:
+Install the cron job on the machine that runs the server: the hub, and the
+work satellite, whose profile names the agent and this job (sd:11919).
 
 ```sh
 ../local-cron-jobs/cron-jobs.sh install workspace-mcp-watch
