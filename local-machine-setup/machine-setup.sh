@@ -3861,10 +3861,10 @@ hub_role_labels() { # agent|cron
 # The logins the hub role needs (sd:5986). No machine copies a login or a
 # secret, and readiness tests none (#31094): the operator logs in on the
 # promoted standby and signs out at the hand-back. One per line:
-# name|login|sign-out.
-ROLE_ACCOUNTS="work Google account, in workspace-mcp|in a Claude session here, call workspace-mcp's start_google_auth with it as user_google_email, then open the link it returns|delete its <address>.json in ~/.google_workspace_mcp/credentials
-personal Google account, in workspace-mcp|in a Claude session here, call workspace-mcp's start_google_auth with it as user_google_email, then open the link it returns|delete its <address>.json in ~/.google_workspace_mcp/credentials
-Slack, the Slack plugin's MCP server|in Claude Code, run /mcp, pick the Slack plugin's server, then Authenticate|in Claude Code, run /mcp, pick the Slack plugin's server, then Clear authentication
+# name|login|sign-out. The Google accounts are not role logins: the work
+# satellite's own workspace-mcp holds them, so a hand-back that signed
+# them out would break it (sd:11919).
+ROLE_ACCOUNTS="Slack, the Slack plugin's MCP server|in Claude Code, run /mcp, pick the Slack plugin's server, then Authenticate|in Claude Code, run /mcp, pick the Slack plugin's server, then Clear authentication
 Notion, the notion MCP server|in Claude Code, run /mcp, pick notion, then Authenticate|in Claude Code, run /mcp, pick notion, then Clear authentication"
 role_accounts() { # login|drill|signout
   case "$1" in
