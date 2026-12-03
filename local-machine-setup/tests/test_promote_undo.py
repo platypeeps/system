@@ -15,7 +15,7 @@ import sys
 
 from tests import fixture_config
 from tests.test_backbone import write_stub
-from tests.test_promote import (ACCOUNTS, HUB, NOT_ROLE_ACCOUNTS, PREFIX, ROLE_AGENTS, ROLE_JOBS, SATELLITE_CASE, PromoteCase,
+from tests.test_promote import (ACCOUNTS, HUB, PREFIX, ROLE_AGENTS, ROLE_JOBS, SATELLITE_CASE, PromoteCase,
                                 run_stalled, stall_steps)
 
 # test_backbone puts the pinned pack's lib/ on the path.
@@ -267,9 +267,11 @@ class Undo(PromoteCase):
         self.assertIn("  accounts    : sign out of each here by hand; the hand-back does not", result.stdout)
         for name in ACCOUNTS:
             self.assertRegex(result.stdout, rf"\n    {name}[^\n]*: [^\n]*(credentials|Clear authentication)")
-        # sd:11919: the work satellite's workspace-mcp keeps its logins.
-        for name in NOT_ROLE_ACCOUNTS:
-            self.assertNotIn(name, result.stdout)
+        # sd:11928: a Google login the work satellite's own workspace-mcp
+        # held before the promotion stays (sd:11919).
+        for name in ("work Google account", "personal Google account"):
+            self.assertRegex(result.stdout, rf"\n    {name}[^\n]*: [^\n]*credentials[^\n]*"
+                                            r"unless this machine's own workspace-mcp")
         self.assertIsNone(self.marker_step())
 
     def test_a_hand_back_deletes_a_drill_folder_left_here(self):
