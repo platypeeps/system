@@ -121,7 +121,9 @@ evaluate() {
         # stdin stays the caller's, as in secrets.sh doctor (sd:11312).
         st_source_env "$cc_tool" >/dev/null 2>"$cc_tmp" || cc_rc=$?
         if [ "$cc_rc" -ne 0 ]; then
-            cc_refs=$(sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\): secret .* did not resolve from .*/\1/p' "$cc_tmp" | sort -u)
+            cc_refs=$(sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\): secret .* did not resolve from .*/\1/p' "$cc_tmp" | sort -u | tr '\n' ' ')
+            # Space-separated: the `case " $cc_refs "` match below missed
+            # each name of a newline-separated list (sd:11502).
             # The loader failed and named no variable: still not healthy.
             [ -n "$cc_refs" ] || cc_refs="?"
             for cc_v in $cc_refs; do echo "secret $cc_v"; done

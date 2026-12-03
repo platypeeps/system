@@ -33,6 +33,8 @@ Usage: secrets.sh <command>
               MISSING (does not resolve), OVERDUE (rotate-by passed),
               TOKEN (op rejects the Keychain item
               system-tools/op-service-account; checked with no registry too),
+              BAD (a rotate-by that is no date, or a line of more than
+              five fields: a ref with a space),
               UNREGISTERED (a `@secret:<name>` in a config file with no
               line), UNUSED (a line no config file names; a warning).
               CACHE (the shell cache is missing, unreadable, filled
@@ -122,6 +124,12 @@ doctor() {
             echo "DUPLICATE $name (lines $lines)"
         done
     fi
+    # Fields split on blanks, so every reader cut a ref with a space at it
+    # and read another item (sd:11502).
+    for name in $(awk '!/^[[:space:]]*(#|$)/ && NF > 5 && $6 !~ /^#/ { print $1 }' "$REGISTRY"); do
+        echo "BAD     $name: more than five fields; a ref with a space is cut, so name the 1Password item by its ID"
+        bad=1
+    done
     # Read every secret first, 8 at a time: one `op read` each, one after
     # another, took the hub past the health sweep's 30 s bound (sd:11836).
     # A good read leaves <dir>/<registry line>.ok, a failed one its message
