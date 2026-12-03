@@ -791,7 +791,7 @@ class HelpNeedsNoPython(unittest.TestCase):
 
 
 class RoutineLivesInSd(unittest.TestCase):
-    """sd:11247. The daily sweep's contract is the sd `sys.routine` row, not a file here."""
+    """sd:11247. The daily sweep's contract is the sd `sys.routine` row; the file here only redirects to it."""
 
     SD_LINE = "sd store get sys.routine dependabot-daily --field body"
 
@@ -810,13 +810,20 @@ class RoutineLivesInSd(unittest.TestCase):
         self.assertIn(self.SD_LINE, text)
         self.assertNotIn("ROUTINE.md", text)
 
-    def test_no_file_in_the_folder_or_the_jobs_names_the_old_file(self):
-        paths = [p for p in FOLDER.rglob("*") if p.is_file() and p.suffix in {".md", ".py", ".sh"}]
+    def test_nothing_that_runs_reads_the_old_file(self):
+        # Code and jobs are the readers; the README may name the redirect.
+        paths = [p for p in FOLDER.rglob("*") if p.is_file() and p.suffix in {".py", ".sh"}]
         paths += list((FOLDER.parent / "local-cron-jobs" / "examples").glob("dependabot-*.job"))
+        self.assertGreater(len(paths), 3)
         stale = [str(p) for p in paths if p != Path(__file__)
-                 and "ROUTINE.md" in p.read_text(encoding="utf-8")
-                 and p.name != "ROUTINE.md"]
+                 and "ROUTINE.md" in p.read_text(encoding="utf-8")]
         self.assertEqual(stale, [])
+
+    def test_the_readme_names_the_file_only_as_the_redirect(self):
+        text = " ".join((FOLDER / "README.md").read_text(encoding="utf-8").split())
+        self.assertEqual(text.count("ROUTINE.md"), 1)
+        self.assertIn("`ROUTINE.md` is now a short redirect to that row", text)
+        self.assertIn(self.SD_LINE, text)
 
 
 if __name__ == "__main__":
