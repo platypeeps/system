@@ -5,5 +5,6 @@ paths:
 
 # A fix to an example job names its installed port
 
-- A PR that changes `local-cron-jobs/examples/<job>.job` names, in its body, the commit that ports the change to the installed `<config>/cron-jobs/jobs/` copy, or says why none needs it: nothing installs examples, so the fix never ran (system sd:9112).
+- The cron stage replaces an untouched config-folder copy of an older example and reads an edited one `DIFFERS` when its `JOB_COMMAND` differs (system sd:11520).
+- A PR that changes `local-cron-jobs/examples/<job>.job` names, in its body, the port for an edited or `CRON_JOBS_EXTRA_DIRS` copy, or says why none needs it: those copies keep the old text (system sd:9112).
 - The lane review blocks a PR that changes an example job and names neither.

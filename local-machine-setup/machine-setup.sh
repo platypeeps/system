@@ -2592,6 +2592,84 @@ cron_job_file() { # job
   done
 }
 
+# Is this job file an untouched copy of an older version of its example?
+# The cron stage once seeded a copy and never looked at it again, so a fix
+# to the example's JOB_COMMAND reached no machine that held one (sd:11520).
+# git answers with no record of our own, for copies made before this
+# check too: the copy's blob is one the example's history holds. Exits 0
+# for such a copy, 1 for one git does not know (a local edit), and 2 when
+# git cannot answer: no git, no repository, or an example with no history.
+cron_copy_from_example() { # job file, job
+  cce_blob=$(git -C "$ROOT" hash-object --no-filters -- "$1" </dev/null 2>/dev/null) || return 2
+  cce_hist=$(git -C "$ROOT" log --no-abbrev --raw --format= \
+    -- "local-cron-jobs/examples/$2.job" </dev/null 2>/dev/null) || return 2
+  [ -n "$cce_hist" ] || return 2
+  printf '%s\n' "$cce_hist" | awk '{print $4}' | grep -qxF "$cce_blob"
+}
+
+# The lines of a job file that assign JOB_COMMAND, comments left out: what a
+# local edit of the schedule alone leaves as the example has it.
+job_command_lines() { # job file
+  sed -e '/^[[:space:]]*#/d' -e '/JOB_COMMAND=/!d' "$1" 2>/dev/null
+}
+
+# Does an edited copy still carry a JOB_COMMAND line its example dropped?
+# Exits 0 when each of its JOB_COMMAND lines the example no longer has is
+# one an older version held; 1 when one is a line of its own, a local
+# command edit, or none differs; 2 when git cannot answer. Most copies on
+# a machine adapt the command by hand (a path written out, an env prefix):
+# only a line the history holds says the copy missed a fix.
+cron_copy_old_command() { # job file, job
+  cco_log=$(git -C "$ROOT" log -p --no-color --no-ext-diff --format= \
+    -- "local-cron-jobs/examples/$2.job" </dev/null 2>/dev/null) || return 2
+  cco_hist=$(printf '%s\n' "$cco_log" | sed -n -e '/^+++/d' -e 's/^+//p' |
+    sed -e '/^[[:space:]]*#/d' -e '/JOB_COMMAND=/!d')
+  [ -n "$cco_hist" ] || return 2
+  cco_cur=$(job_command_lines "$ROOT/local-cron-jobs/examples/$2.job")
+  cco_old=1
+  while IFS= read -r cco_l; do
+    [ -n "$cco_l" ] || continue
+    ! printf '%s\n' "$cco_cur" | grep -qxF -- "$cco_l" || continue
+    printf '%s\n' "$cco_hist" | grep -qxF -- "$cco_l" || return 1
+    cco_old=0
+  done <<EOF
+$(job_command_lines "$1")
+EOF
+  return "$cco_old"
+}
+
+# A config-folder copy of an example job, checked against the example. An
+# untouched older copy is replaced (backup kept). An edited one stays; it
+# is DIFFERS with the one-line fix only when it still runs a JOB_COMMAND
+# line the example dropped, so a hand-adapted command or a changed
+# schedule reads ok. Unknown, when git cannot answer, is no license to
+# write: DIFFERS when its JOB_COMMAND lines are not the example's.
+cron_copy_refresh() { # job file, job
+  ccr_ex="$ROOT/local-cron-jobs/examples/$2.job"
+  ! cmp -s "$ccr_ex" "$1" || return 0
+  ccr_rc=0
+  cron_copy_from_example "$1" "$2" || ccr_rc=$?
+  if [ "$ccr_rc" = 0 ]; then
+    echo "  STALE   $1 — an untouched copy of an older local-cron-jobs/examples/$2.job; the example replaces it (backup kept)"
+    run_ok backup_file "$1" && run install -m 644 "$ccr_ex" "$1"
+    return 0
+  fi
+  if [ "$ccr_rc" = 1 ]; then
+    ccr_old=0
+    cron_copy_old_command "$1" "$2" || ccr_old=$?
+    case "$ccr_old" in
+      0) ccr_why="edited here, so it stays; it still runs a JOB_COMMAND line the example dropped" ;;
+      2) ccr_rc=2 ;;
+      *) return 0 ;;
+    esac
+  fi
+  if [ "$ccr_rc" = 2 ]; then
+    [ "$(job_command_lines "$1")" != "$(job_command_lines "$ccr_ex")" ] || return 0
+    ccr_why="git cannot tell an older copy from a local edit, and its JOB_COMMAND is not the example's"
+  fi
+  echo "  DIFFERS $1 — $ccr_why; to take local-cron-jobs/examples/$2.job: install -m 644 $ccr_ex $1"
+}
+
 # Did local-cron-jobs write this plist? The <prefix>.cron.<name> label does not
 # say: another repository's installer used the same label shape, and the sweep
 # below uninstalled its agent as an orphan (sd:2321). write_plist in
@@ -2736,8 +2814,10 @@ stage_cron() {
     # runs took a file copied by hand on each of them, and the stage reported
     # `cron-jobs.sh: ERROR: no such job` until someone did. A copy in a
     # cron-jobs folder wins, since a machine may hold a changed schedule, and
-    # a name the examples do not hold is reported as before. Seeded once and
-    # never refreshed: the machine owns its copy from here on.
+    # a name the examples do not hold is reported as before. A copy in the
+    # config folder that git knows as an older example is refreshed; an
+    # edited one stays (sd:11520, cron_copy_refresh). A copy in a
+    # CRON_JOBS_EXTRA_DIRS folder belongs to another checkout: never written.
     if [ -n "$seed_dir" ] && [ -f "$ROOT/local-cron-jobs/examples/$j.job" ] &&
         ! printf '%s\n' "$defined_jobs" | grep -qxF "$j"; then
       echo "  MISSING $seed_dir/$j.job — no cron-jobs folder holds it; from local-cron-jobs/examples/$j.job"
@@ -2746,6 +2826,14 @@ stage_cron() {
       run_ok mkdir -p "$seed_dir" &&
         run_ok install -m 644 "$ROOT/local-cron-jobs/examples/$j.job" "$seed_dir/$j.job" ||
         continue
+    elif [ -n "$seed_dir" ] && [ -f "$ROOT/local-cron-jobs/examples/$j.job" ]; then
+      if ! cf=$(cron_job_file "$j"); then
+        echo "  DIFFERS $j — cron-jobs.sh cannot say which file defines it; not compared with local-cron-jobs/examples/$j.job"
+      else
+        case "$cf" in
+          "$seed_dir"/*) cron_copy_refresh "$cf" "$j" ;;
+        esac
+      fi
     fi
     # A deferred reinstall (sd:9826) fails after the night's report; its
     # record is a FAILED line, so the next status --fail-on-drift alerts.
