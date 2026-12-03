@@ -58,13 +58,16 @@ RULES = {
         {},
     ),
     "profile list": (
-        # personal and work are the generic fixture profiles; a list that
-        # adds the third machine's name is this operator's fleet.
-        re.compile(r"\b(?:personal|work)\W{1,4}terra\b|\bterra\W{1,4}(?:personal|work)\b"),
+        # personal and work are the generic fixture profiles; a line that
+        # names the third machine beside either is this operator's fleet,
+        # however it is joined: "and", a file suffix, quotes (sd:11917).
+        re.compile(r"^(?=.*\bterra\b)(?=.*\b(?:personal|work)\b)", re.I),
         {
             "local-machine-setup/tests/test_hub_and_satellite.py":
                 "a fixture's two satellite profiles, declared in its own config",
             "local-repo-sync/tests/test_hygiene.py": "a fixture's refused profile spellings",
+            "local-repo-sync/tests/test_repo_sync.py":
+                "a fixture's profiles; repo-sync.sh still names the standalone one",
         },
     ),
     "opt-in vendor": (
@@ -163,6 +166,19 @@ class TheScan(unittest.TestCase):
             [("time zone", 1), ("zone label", 2), ("voice id", 3), ("profile list", 4),
              ("opt-in vendor", 5), ("person handle", 6), ("person handle", 7)],
             [(r, n) for r, _, n in found])
+
+    def test_recorded_spellings_of_the_profile_list_are_caught(self):
+        # sd:11917: spellings the operator's own files used, a word or a
+        # file suffix apart.
+        lines = [
+            "the list was personal, work and terra",
+            "a profile with this file (`work.satellite`, `terra.satellite`)",
+            "for name in (\"work.brew\", \"terra.brew\")",
+            "Terra or Work",
+        ]
+        found = self.scan({"local-x/README.md": "\n".join(lines)})
+        self.assertEqual([("profile list", n) for n in range(1, 5)],
+                         [(r, n) for r, _, n in found])
 
     def test_generic_text_passes(self):
         self.assertEqual([], self.scan({"local-x/README.md": "\n".join([

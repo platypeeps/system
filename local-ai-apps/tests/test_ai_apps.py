@@ -174,9 +174,9 @@ class ConfigDirTest(Fixture):
         self.assertTrue((self.folder / "profiles" / "work.inv").is_file())
 
     def test_the_profiles_are_the_config_files(self):
-        """REGRESSION (sd:11270): the list was personal, work and terra,
-        fixed in the script; a machine's profile is a name its config
-        declares in machine-setup's profiles folder."""
+        """REGRESSION (sd:11270): the profile list was fixed in the
+        script; a machine's profile is a name its config declares in
+        machine-setup's profiles folder."""
         profiles = self.tmp / "machine-setup-profiles"
         profiles.mkdir()
         for name in ("alpha.brew", "beta.agent", "common.brew"):
