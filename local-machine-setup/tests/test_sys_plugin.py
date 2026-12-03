@@ -243,7 +243,7 @@ class RoutineKind(unittest.TestCase):
         sys_row = next(row for row in json.loads(self.listing) if row["prefix"] == "sys")
         self.assertEqual(sys_row.get("kinds"), ["routine"], self.listing)
         self.assertNotIn("sections", sys_row["rules"]["routine"], self.listing)
-        self.assertEqual(sys_row["store"]["bases"], {"routine": "System/Databases/Routines"})
+        self.assertEqual(sys_row["store"], {"driver": "db"}, self.listing)
         self.assertEqual(sys_row["workflow"]["routine"]["status"],
                          {"active": "done", "paused": "done"})
 
