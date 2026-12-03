@@ -202,6 +202,20 @@ class Secrets(Fixture):
         self.assertNotIn("ok      gone-token", done.stdout)
         self.assertNotEqual(done.returncode, 0)
 
+    def test_doctor_fails_a_read_that_could_not_write_its_result(self):
+        # Review of sd:11836, class pass: any read that leaves no result
+        # (a full disk, a folder it cannot write) is a missing secret, not
+        # a good one. A mktemp whose folder refuses writes stands in.
+        self.registry("alpha-token - tool personal 2099-01-01\n")
+        self.store("alpha-token")
+        self.dotenv("tool", "TOKEN=@secret:alpha-token\n")
+        fake = Path(self.env["PATH"].split(":")[0]) / "mktemp"
+        fake.write_text(f"#!/bin/sh\nd={self.tmp}/ro.$$\nmkdir \"$d\" && chmod 500 \"$d\" && echo \"$d\"\n")
+        fake.chmod(0o755)
+        self.addCleanup(lambda: [d.chmod(0o700) for d in self.tmp.glob("ro.*")])
+        status = self.run_verb("status")
+        self.assertEqual(status.returncode, 1, status.stdout + status.stderr)
+
     def test_a_healthy_registry_passes(self):
         self.registry("# name ref used-by scope rotate-by\n"
                       "alpha-token - tool personal 2099-01-01\n")
