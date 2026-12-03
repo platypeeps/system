@@ -3744,12 +3744,13 @@ SD_HUB_CONFIG="$HOME/.config/sd/hub.json"
 # database; the cron stage installs them under `<prefix>.cron.`.
 # The satellite stage reports each one present as EXTRA; the agents and cron
 # stages skip each one on a satellite.
-# The full role (sd:5986) adds the account agent that holds the mail and
-# Drive logins, its watch job, and the nightly builder, which writes the
-# database, as needs-sweep-nightly does. The hub's other host jobs stay
+# The full role (sd:5986) adds the nightly builder, which writes the
+# database, as needs-sweep-nightly does. workspace-mcp and its watch job
+# left the list: the work satellite runs them too, from its own profile,
+# so the role no longer moves them (sd:11919). The hub's other host jobs stay
 # off the list: they pause until the hub returns (#31095). build-dispatch is off it too: each lane host
 # runs its own tick for its own lanes (sd:7932); the role still moves it.
-SD_HUB_ONLY_AGENTS="sd-dashboard sd-serve google-workspace-mcp cron.sd-db-backup cron.sd-db-backup-hourly cron.offsite-verify cron.mirror-sync-nightly cron.mirror-sync-nas cron.shadow-sync-nightly cron.workspace-mcp-watch cron.night-build cron.needs-sweep-nightly"
+SD_HUB_ONLY_AGENTS="sd-dashboard sd-serve cron.sd-db-backup cron.sd-db-backup-hourly cron.offsite-verify cron.mirror-sync-nightly cron.mirror-sync-nas cron.shadow-sync-nightly cron.night-build cron.needs-sweep-nightly"
 # Hub jobs whose bundled example runs as it is: a plain hub installs them
 # with no profile line, seeded from local-cron-jobs/examples. A role job
 # here also reads ready on a standby with no job file, since step 8's cron
@@ -3860,10 +3861,10 @@ hub_role_labels() { # agent|cron
 # The logins the hub role needs (sd:5986). No machine copies a login or a
 # secret, and readiness tests none (#31094): the operator logs in on the
 # promoted standby and signs out at the hand-back. One per line:
-# name|login|sign-out.
-ROLE_ACCOUNTS="work Google account, in workspace-mcp|in a Claude session here, call workspace-mcp's start_google_auth with it as user_google_email, then open the link it returns|delete its <address>.json in ~/.google_workspace_mcp/credentials
-personal Google account, in workspace-mcp|in a Claude session here, call workspace-mcp's start_google_auth with it as user_google_email, then open the link it returns|delete its <address>.json in ~/.google_workspace_mcp/credentials
-Slack, the Slack plugin's MCP server|in Claude Code, run /mcp, pick the Slack plugin's server, then Authenticate|in Claude Code, run /mcp, pick the Slack plugin's server, then Clear authentication
+# name|login|sign-out. The Google accounts are not role logins: the work
+# satellite's own workspace-mcp holds them, so a hand-back that signed
+# them out would break it (sd:11919).
+ROLE_ACCOUNTS="Slack, the Slack plugin's MCP server|in Claude Code, run /mcp, pick the Slack plugin's server, then Authenticate|in Claude Code, run /mcp, pick the Slack plugin's server, then Clear authentication
 Notion, the notion MCP server|in Claude Code, run /mcp, pick notion, then Authenticate|in Claude Code, run /mcp, pick notion, then Clear authentication"
 role_accounts() { # login|drill|signout
   case "$1" in

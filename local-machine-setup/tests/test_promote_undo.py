@@ -15,7 +15,7 @@ import sys
 
 from tests import fixture_config
 from tests.test_backbone import write_stub
-from tests.test_promote import (ACCOUNTS, HUB, PREFIX, ROLE_AGENTS, ROLE_JOBS, SATELLITE_CASE, PromoteCase,
+from tests.test_promote import (ACCOUNTS, HUB, NOT_ROLE_ACCOUNTS, PREFIX, ROLE_AGENTS, ROLE_JOBS, SATELLITE_CASE, PromoteCase,
                                 run_stalled, stall_steps)
 
 # test_backbone puts the pinned pack's lib/ on the path.
@@ -248,6 +248,17 @@ class Undo(PromoteCase):
         self.assertEqual([], self.installed())
         self.assertNotIn("build-dispatch:", result.stdout)
 
+    def test_a_hand_back_leaves_workspace_mcp_running(self):
+        """sd:11919: the work satellite runs workspace-mcp from its own
+        profile; the hand-back stops only the role's labels."""
+        self.handed_back()
+        mcp = f"{PREFIX}.google-workspace-mcp"
+        with self.loaded.open("a") as loaded:
+            loaded.write(f"{mcp}\n")
+        self.run_undo("--apply")
+        self.assertIsNone(self.marker_step())
+        self.assertIn(mcp, self.still_loaded())
+
     def test_undo_lists_each_account_to_sign_out(self):
         """sd:5986, #31094: the logins promote listed are signed out of by
         hand; the report names each one, and the hand-back still ends."""
@@ -256,9 +267,10 @@ class Undo(PromoteCase):
         self.assertIn("  accounts    : sign out of each here by hand; the hand-back does not", result.stdout)
         for name in ACCOUNTS:
             self.assertRegex(result.stdout, rf"\n    {name}[^\n]*: [^\n]*(credentials|Clear authentication)")
+        # sd:11919: the work satellite's workspace-mcp keeps its logins.
+        for name in NOT_ROLE_ACCOUNTS:
+            self.assertNotIn(name, result.stdout)
         self.assertIsNone(self.marker_step())
-        # The account agent stopped with the rest of the role.
-        self.assertNotIn(f"{PREFIX}.google-workspace-mcp", self.still_loaded())
 
     def test_a_hand_back_deletes_a_drill_folder_left_here(self):
         drill = self.fixture.home / ".local/state/sd/promote-drill/home/.local/share/sd"

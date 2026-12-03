@@ -25,12 +25,15 @@ HUB = "hub.example.test"
 
 def utc_today():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-ROLE_AGENTS = [f"{PREFIX}.sd-dashboard", f"{PREFIX}.sd-serve", f"{PREFIX}.google-workspace-mcp"]
+ROLE_AGENTS = [f"{PREFIX}.sd-dashboard", f"{PREFIX}.sd-serve"]
 ROLE_JOBS = ["sd-db-backup", "sd-db-backup-hourly", "offsite-verify", "shadow-sync-nightly",
-             "night-build", "build-dispatch", "workspace-mcp-watch", "needs-sweep-nightly"]
+             "night-build", "build-dispatch", "needs-sweep-nightly"]
 # The logins the role needs and no machine copies (sd:5986, #31094): promote
 # lists each login, the hand-back each sign-out.
-ACCOUNTS = ("work Google account", "personal Google account", "Slack", "Notion")
+ACCOUNTS = ("Slack", "Notion")
+# workspace-mcp left the role (sd:11919): the work satellite keeps its
+# Google logins, so no role block names them.
+NOT_ROLE_ACCOUNTS = ("Google account", "workspace-mcp", "google_workspace_mcp")
 # The jobs the repository's own common.cron names: the cron stage installs them
 # on every machine, whoever holds the hub role (sd:8607). Read them from that
 # file, so a job added there needs no edit here.
@@ -461,16 +464,21 @@ class Promote(PromoteCase):
         self.assertIn("leases released: run-7", result.stdout)
         self.assertIsNone(self.marker_step())
 
-    # The full role (sd:5986): the account agent, the builder jobs and the logins.
+    # The full role (sd:5986): the builder jobs and the logins; workspace-mcp
+    # left it (sd:11919).
 
-    def test_the_role_moves_the_account_agent_and_the_builder_jobs(self):
+    def test_the_role_moves_the_builder_jobs_not_workspace_mcp(self):
+        """sd:11919: the work satellite runs workspace-mcp and its watch job
+        from its own profile, so the role neither adds nor stops them."""
         self.run_promote("--apply")
-        for label in ("google-workspace-mcp", "cron.night-build", "cron.build-dispatch", "cron.workspace-mcp-watch"):
+        for label in ("cron.night-build", "cron.build-dispatch"):
             self.assertIn(f"{PREFIX}.{label}", self.installed())
+        for label in ("google-workspace-mcp", "cron.workspace-mcp-watch"):
+            self.assertNotIn(f"{PREFIX}.{label}", self.installed())
 
-    def test_a_standby_without_the_account_agents_plist_is_not_ready(self):
+    def test_a_standby_without_the_workspace_mcp_plist_is_ready(self):
         (self.config / f"machine-setup/launchagents/{PREFIX}.google-workspace-mcp.plist").unlink()
-        self.assertIn(f"NOT-READY no plist for {PREFIX}.google-workspace-mcp", self.run_promote().stdout)
+        self.assertNotIn("NOT-READY no plist", self.run_promote().stdout)
 
     def test_a_standby_from_before_the_sweep_job_is_ready_and_promotes(self):
         """Review: needs-sweep-nightly joined the role after standbys were
@@ -601,6 +609,8 @@ class Promote(PromoteCase):
                           result.stdout)
             for name in ACCOUNTS:
                 self.assertRegex(result.stdout, rf"\n    {name}[^\n]*: [^\n]*(start_google_auth|Authenticate)")
+            for name in NOT_ROLE_ACCOUNTS:
+                self.assertNotIn(name, result.stdout)
         self.assertFalse((self.fixture.home / ".google_workspace_mcp").exists())
 
     def test_an_apply_holds_the_lanes_first(self):
