@@ -6,6 +6,7 @@ report's slice was gone and the failure died unreported.
 """
 
 import fcntl
+import threading
 
 from tests.test_report import Harness
 
@@ -54,9 +55,23 @@ class LogRotationTest(Harness):
         lock = self.logs / ".demo.flock"
         with lock.open("ab") as held:
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            run = self.rotate()
+            run = self.maintenance(f"logs|{self.logs}|1\n", MAINTENANCE_LOCK_WAIT="1")
         self.assertEqual(self.body, self.log.read_bytes())
         self.assertIn(f"- rotation of {self.log} deferred: its job", run.stdout)
+
+    def test_a_lock_freed_within_the_wait_rotates(self):
+        # sd:11861: a per-minute job held its lock at the one probe, every
+        # night, so its log never rotated. The probe retries for a while.
+        lock = self.logs / ".demo.flock"
+        held = lock.open("ab")
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        timer = threading.Timer(1.0, held.close)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        self.addCleanup(held.close)
+        run = self.maintenance(f"logs|{self.logs}|1\n", MAINTENANCE_LOCK_WAIT="10")
+        self.assertIn(f"- rotated {self.log}", run.stdout)
+        self.assertEqual(b"", self.log.read_bytes())
 
 
 if __name__ == "__main__":

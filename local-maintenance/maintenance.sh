@@ -471,10 +471,15 @@ check_logs() { # dir-or-file max-mb
       job_lock="$(dirname "$f")/.$(basename "$f" .log).flock"
       pending="$(dirname "$f")/.$(basename "$f" .log).unreported"
       inflight="$(dirname "$f")/.$(basename "$f" .log).reporting"
+      # A job that runs every minute holds its lock at 03:45:00 too: one
+      # attempt deferred its log every night (sd:11861). Retry for up to
+      # MAINTENANCE_LOCK_WAIT seconds (default 10; the tests shorten it).
+      lock_wait=${MAINTENANCE_LOCK_WAIT:-10}
+      case "$lock_wait" in ''|*[!0-9]*) lock_wait=10 ;; esac
       rot_rc=0
       ( if [ -f "$job_lock" ]; then
           exec 8>>"$job_lock" || exit 9
-          perl -e 'use Fcntl ":flock"; open(my $fh, ">&=", 8) or exit 2; flock($fh, LOCK_EX|LOCK_NB) or exit 1; exit 0' || exit 9
+          perl -e 'use Fcntl ":flock"; use Time::HiRes qw(sleep time); open(my $fh, ">&=", 8) or exit 2; my $end = time + $ARGV[0]; while (1) { flock($fh, LOCK_EX|LOCK_NB) and exit 0; time < $end or exit 1; sleep 0.5 }' "$lock_wait" || exit 9
         fi
         [ ! -e "$pending" ] || exit 9
         # A whole run id only: a job named `<job>.reporting.x` has files
