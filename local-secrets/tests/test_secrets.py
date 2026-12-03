@@ -224,6 +224,18 @@ class Secrets(Fixture):
         self.assertIn("MISSING gone-token: st_secret: secret gone-token did not resolve", done.stdout)
         self.assertEqual(done.returncode, 1)
 
+    def test_a_ref_with_a_space_is_bad(self):
+        # sd:11502: the registry splits on blanks, so a ref with a space
+        # was cut and read another item; doctor names the line instead.
+        self.registry("spaced op://vault/My Item/credential tool personal -\n"
+                      "# a comment line has words too\n"
+                      "alpha-token - tool personal - # trailing comment\n")
+        self.store("alpha-token")
+        done = self.run_verb("doctor")
+        self.assertIn("BAD     spaced: more than five fields", done.stdout)
+        self.assertNotIn("BAD     alpha-token", done.stdout)
+        self.assertEqual(done.returncode, 1)
+
     def test_doctor_fails_when_it_cannot_make_its_temp_folder(self):
         # Review of sd:11836: a failed mktemp left no result files, so a
         # missing secret read as ok and the health sweep saw a pass.
@@ -318,6 +330,20 @@ class Secrets(Fixture):
         self.assertIn("nothing written", out)
         self.assertEqual((self.config / "pager/.env").read_text().count(VALUE), 1)
 
+
+    def test_import_names_a_secret_later_on_a_line(self):
+        # sd:11502: ASSIGN read only a line's first assignment, so the
+        # dry run never named a secret a second one held.
+        self.dotenv("pager", f"NTFY_TOPIC=alerts NTFY_TOKEN={VALUE}\n"
+                              f"NTFY_USER=me; export PAGER_KEY={VALUE}\n"
+                              "# NOTE=x OLD_TOKEN=y\n")
+        done = self.run_verb("import")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn(VALUE, done.stdout + done.stderr)
+        out = done.stdout + done.stderr
+        self.assertIn(f"{self.config}/pager/.env:1 NTFY_TOKEN skipped: not the first", out)
+        self.assertIn(f"{self.config}/pager/.env:2 PAGER_KEY skipped: not the first", out)
+        self.assertNotIn("OLD_TOKEN", out)
 
 class ImportWrite(Fixture):
     """`import --write` (sd:11641), one test per failure table row of

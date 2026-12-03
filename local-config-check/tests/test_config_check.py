@@ -132,6 +132,21 @@ class ConfigCheckTest(unittest.TestCase):
         proc = self.run_cc("check", sd=True, extra={**extra, "ALPHA_OPT": "x", "ALPHA_EXTRA": ""})
         self.assertEqual(proc.returncode, 0, proc.stdout)
 
+    def test_several_failed_references_add_no_missing_finding(self):
+        # sd:11502: two required variables whose references both fail are
+        # named once each as unresolved, never also as missing.
+        (self.bin / "op").write_text("#!/bin/sh\nexit 1\n")
+        (self.bin / "op").chmod(0o755)
+        (self.bin / "security").write_text("#!/bin/sh\nexit 44\n")
+        (self.bin / "security").chmod(0o755)
+        extra = {"OP_SERVICE_ACCOUNT_TOKEN": "sa", "TMPDIR": str(self.tmp)}
+        self.folder("local-alpha", {".env.example": "ALPHA_USER=change-me\nALPHA_PASS=change-me\n"})
+        self.conf("alpha", ".env", "ALPHA_USER=@secret:one\nALPHA_PASS=@secret:two\n")
+        proc = self.run_cc("check", sd=True, extra=extra)
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertNotIn("missing", proc.stdout)
+        self.assertEqual(proc.stdout.count("secret did not resolve"), 2, proc.stdout)
+
     def test_other_placeholders_count(self):
         self.folder("local-alpha", {".env.example": "A_URL=x\nB_HOST=x\n"})
         self.conf("alpha", ".env", "A_URL=/path/to/thing\nB_HOST=box.example.test\n")
