@@ -173,6 +173,8 @@ class Bridge(unittest.TestCase):
         write_exec(self.stubs / "npx", NPX)
         write_exec(self.base / "curl", CURL)
         self.log = self.base / "npx.log"
+        # status asks for the config folder before anything (sd:11883).
+        (self.base / "config" / "ha-mcp").mkdir(parents=True)
         self.ha = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.ha.serve_forever, daemon=True).start()
         self.addCleanup(self.ha.server_close)

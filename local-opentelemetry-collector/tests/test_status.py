@@ -88,6 +88,8 @@ class StatusCase(unittest.TestCase):
             # Never read the operator's real config directory.
             SYSTEM_TOOLS_CONFIG=str(self.root / "config"),
         )
+        # status asks for the config folder before anything (sd:11883).
+        (self.root / "config" / "opentelemetry-collector").mkdir(parents=True)
 
     def health(self, code, truncate=False):
         server = http.server.HTTPServer(("127.0.0.1", 0), HealthCheck)
@@ -194,7 +196,7 @@ class TheExportSettings(StatusCase):
     def test_start_reads_the_setting_from_the_config_dir(self):
         del self.env["OTLP_EXPORT_AUTH"]
         conf = self.root / "config" / "opentelemetry-collector"
-        conf.mkdir(parents=True)
+        conf.mkdir(parents=True, exist_ok=True)
         (conf / ".env").write_text("OTLP_EXPORT_AUTH=k\n", encoding="utf-8")
         done = self.run_verb("start", expect=0)
         self.assertNotIn("OTLP_EXPORT_AUTH", done.stderr)

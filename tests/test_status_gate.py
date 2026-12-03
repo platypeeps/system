@@ -1,0 +1,65 @@
+"""A credential-gated `status` asks for its config folder first (sd:11883).
+
+A shared env.sh exports every tool's credentials on every machine, so a
+variable that resolves no longer means the machine runs the tool. Each
+`status` below exits 3 when `<config>/<tool>/` is absent, before it reads a
+variable or reaches the network. Stdlib only, so it runs in the
+`tests/ci-native.sh` preflight.
+"""
+
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+#: A closed loopback port: a status that reaches for it fails fast, not 3.
+CLOSED = "http://127.0.0.1:9"
+
+#: (entrypoint, config folder, the variables a shared env.sh exports)
+GATED = [
+    ("mezmo-pipeline/pipeline.sh", "mezmo-pipeline", {
+        "MEZMO_SERVICE_KEY": "sts_exampletoken", "MEZMO_PIPELINE_ID": "pipe-1",
+        "MEZMO_PIPELINE_STATE_ID": "state-1", "MEZMO_API_BASE": CLOSED}),
+    ("local-ha-mcp/ha-mcp.sh", "ha-mcp", {
+        "HA_MCP_URL": CLOSED, "HA_TOKEN": "example-token",
+        "HA_MCP_NODE": "/nonexistent/node"}),
+    ("local-opentelemetry-collector/opentelemetry-collector.sh", "opentelemetry-collector", {
+        "OTLP_EXPORT_URL": CLOSED, "OTLP_EXPORT_AUTH": "Bearer example"}),
+]
+
+
+class StatusAsksForItsConfigFolder(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "config").mkdir()
+        # No docker on PATH: the collector's status must not need one.
+        self.base = {"PATH": "/usr/bin:/bin", "HOME": str(self.root),
+                     "SYSTEM_TOOLS_CONFIG": str(self.root / "config")}
+
+    def status(self, entry, extra):
+        return subprocess.run(["/bin/sh", str(ROOT / entry), "status"],
+                              env={**self.base, **extra}, capture_output=True,
+                              text=True, timeout=60, stdin=subprocess.DEVNULL)
+
+    def test_exported_credentials_without_the_folder_are_nothing_to_check(self):
+        for entry, folder, exported in GATED:
+            with self.subTest(entry=entry):
+                done = self.status(entry, exported)
+                self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+                self.assertIn(str(self.root / "config" / folder), done.stdout)
+
+    def test_the_folder_alone_keeps_the_variable_check(self):
+        for entry, folder, _ in GATED:
+            with self.subTest(entry=entry):
+                (self.root / "config" / folder).mkdir()
+                done = self.status(entry, {})
+                self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+                self.assertNotIn("no " + str(self.root / "config" / folder), done.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

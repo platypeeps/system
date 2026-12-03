@@ -72,7 +72,12 @@ case "$1" in
   status)
     # Exit 3 means "nothing to check" — not configured, or simply not running.
     # local-health-check reads these codes, so 1 stays reserved for a collector
-    # that is up and actually broken.
+    # that is up and actually broken. The config folder comes first: a shared
+    # env.sh exports the variables on machines that never run it (sd:11883).
+    if [ ! -d "$(st_config_dir opentelemetry-collector)" ]; then
+      echo "local-opentelemetry-collector: SKIP — not configured on this machine: no $(st_config_dir opentelemetry-collector)"
+      exit 3
+    fi
     missing=""
     for v in OTLP_EXPORT_URL OTLP_EXPORT_AUTH; do
       eval "val=\${$v:-}"
