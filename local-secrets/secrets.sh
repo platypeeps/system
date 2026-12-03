@@ -108,7 +108,9 @@ doctor() {
     # named by line number, never by the name the registry holds.
     # stdin stays the caller's: from a terminal the signed-in 1Password app
     # answers; an unattended run has none and takes the token path.
-    reads=$(mktemp -d "${TMPDIR:-/tmp}/secrets-doctor.XXXXXX")
+    # No folder, no verdict: a missing result file reads as a good secret.
+    reads=$(mktemp -d "${TMPDIR:-/tmp}/secrets-doctor.XXXXXX") && [ -d "$reads" ] ||
+        { echo "FAILED  no temp folder for the reads under ${TMPDIR:-/tmp}"; return 1; }
     running=0
     for line in $(registry_lines | awk '{ print $1 "|" $2 }'); do
         # An async list reads /dev/null unless told: fd 3 is the caller's stdin.

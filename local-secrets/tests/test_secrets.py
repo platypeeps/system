@@ -187,6 +187,21 @@ class Secrets(Fixture):
         self.assertIn("MISSING gone-token: st_secret: secret gone-token did not resolve", done.stdout)
         self.assertEqual(done.returncode, 1)
 
+    def test_doctor_fails_when_it_cannot_make_its_temp_folder(self):
+        # Review of sd:11836: a failed mktemp left no result files, so a
+        # missing secret read as ok and the health sweep saw a pass.
+        self.registry("gone-token - tool personal 2099-01-01\n")
+        # A mktemp that fails, so only the doctor's own folder is missing.
+        fake = Path(self.env["PATH"].split(":")[0]) / "mktemp"
+        fake.write_text("#!/bin/sh\nexit 1\n")
+        fake.chmod(0o755)
+        self.dotenv("tool", "TOKEN=@secret:gone-token\n")
+        status = self.run_verb("status")
+        self.assertEqual(status.returncode, 1, status.stdout + status.stderr)
+        done = self.run_verb("doctor")
+        self.assertNotIn("ok      gone-token", done.stdout)
+        self.assertNotEqual(done.returncode, 0)
+
     def test_a_healthy_registry_passes(self):
         self.registry("# name ref used-by scope rotate-by\n"
                       "alpha-token - tool personal 2099-01-01\n")
