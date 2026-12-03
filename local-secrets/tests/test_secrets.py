@@ -1126,6 +1126,7 @@ done
     def test_a_stale_cache_or_a_missing_name_reports(self):
         import time
         self.registry_shell({"alpha-token": "a1"})
+        self.shell.write_text('export A="${__st_s_alpha_token-}"\n')
         self.assertIn("CACHE   missing", self.run_verb("doctor").stdout)
         self.assertEqual(self.run_verb("status").returncode, 1)
         self.assertEqual(self.run_verb("cache").returncode, 0)
@@ -1137,10 +1138,22 @@ done
         with (self.config / "secrets/secrets.list").open("a") as f:
             f.write("beta-token - shell personal -\n")
         self.store("beta-token", "b1")
+        # sd:11834: another machine's shell name, one this env.sh never
+        # reads, leaves this machine healthy until the daily refill.
+        self.assertEqual(self.run_verb("status").returncode, 0, self.run_verb("doctor").stdout)
+        with self.shell.open("a") as f:
+            f.write('export B="${__st_s_beta_token-$__st_miss}"\n')
         done = self.run_verb("doctor")
         self.assertEqual(done.returncode, 1)
         self.assertIn("CACHE   lacks beta-token", done.stdout)
         self.assertNotIn("UNUSED", done.stdout)
+        # A name only a longer variable starts with is not read.
+        self.shell.write_text('export A="${__st_s_alpha_token-}" B="${__st_s_beta_token_x-}"\n')
+        self.assertEqual(cache.problems(self.env), [])
+        # An env.sh that reads no cached name needs no cache.
+        self.cache.unlink()
+        self.shell.write_text("export PLAIN=1\n")
+        self.assertEqual(self.run_verb("status").returncode, 0)
 
     # Row 5, switch: a rewrite that exports otherwise stops with the file
     # unchanged, naming variables only. A joined line is the case here.

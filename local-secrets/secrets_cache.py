@@ -65,6 +65,17 @@ def shell_names(env) -> list[tuple[str, str]]:
     return found
 
 
+def read_here(env) -> set[str]:
+    """The cache variables this machine's env.sh reads. The registry is
+    shared, so another machine's shell name is not this cache's to hold
+    (sd:11834); a missing or unreadable env.sh reads none."""
+    try:
+        text = (Path(env.get("HOME") or os.path.expanduser("~")) / ".config/shell/env.sh").read_text(errors="replace")
+    except OSError:
+        return set()
+    return set(re.findall(r"\$\{(__st_s_[A-Za-z0-9_]+)(?![A-Za-z0-9_])", text))
+
+
 def ref_for(name: str, ref: str, env) -> str:
     """st_secret's rule (lib/config.sh): `-` takes SECRETS_BACKEND."""
     if ref not in ("", "-"):
@@ -242,8 +253,10 @@ def fill(env, out) -> int:
 
 def problems(env, now: float | None = None) -> list[str]:
     """What status and doctor report: no cache, an unreadable one, a stale
-    one, or a `used-by shell` name it lacks. Never a value."""
-    names = shell_names(env)
+    one, or a `used-by shell` name it lacks. Never a value. Only names
+    this machine's env.sh reads count."""
+    wanted = read_here(env)
+    names = [(n, r) for n, r in shell_names(env) if var(n) in wanted]
     if not names:
         return []
     path = cache_file(env)
