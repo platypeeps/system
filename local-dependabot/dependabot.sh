@@ -1,7 +1,8 @@
 #!/bin/sh
 # The Dependabot sweep's one entrypoint: the held-bump watcher's mechanical
 # pass, and this folder's suite. The daily sweep itself stays prompt-driven
-# (`ROUTINE.md`, run by local-cron-jobs); nothing here merges.
+# (the sd routine row `dependabot-daily`, run by local-cron-jobs); nothing
+# here merges.
 # Usage: dependabot.sh holds [--dry-run] [--repo OWNER/NAME]...|allowed|test|help
 set -e
 
@@ -13,7 +14,7 @@ dependabot.sh — the Dependabot sweep's held bumps, watched.
 
 Usage: dependabot.sh <command>
 
-  holds       The watcher's mechanical pass, as the contract in ROUTINE.md
+  holds       The watcher's mechanical pass, as the routine's contract
               states it: enumerate the fleet through the daily sweep's two
               gates, find every `sd-hold:` record on a Dependabot pull
               request, evaluate its probes, and on a lift edit the record,
@@ -32,8 +33,8 @@ Usage: dependabot.sh <command>
   test        Run this folder's tests.
   help        This text.
 
-The daily sweep is not here: it is prompt-driven, and `ROUTINE.md` is its
-contract. `holds` is the part of the watcher a test can pin; writing a hold
+The daily sweep is not here: it is prompt-driven, and its contract is
+`sd store get sys.routine dependabot-daily --field body`. `holds` is the part of the watcher a test can pin; writing a hold
 in the first place is still the agent's judgement.
 USAGE
 }

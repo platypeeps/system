@@ -1,6 +1,7 @@
 # Daily Dependabot sweep across the repo fleet: merge the bumps that can be
-# justified, report the ones that cannot. The contract is
-# `local-dependabot/ROUTINE.md`; this file only says when and how to start it.
+# justified, report the ones that cannot. The contract is the sd routine
+# row, read with `sd store get sys.routine dependabot-daily --field body`;
+# this file only says when and how to start it.
 #
 # Prompt-driven rather than a shell script because the work needs judgement a
 # script cannot supply. Classifying a grouped bump by its widest member means
@@ -48,6 +49,6 @@
 # from an unmerged branch produces one that breaks the moment you switch away.
 JOB_SCHEDULE="20 6 * * *"
 JOB_DIR="$HOME/repos"
-JOB_PROMPT="You are an unattended scheduled run of the 'dependabot-daily' routine. Read '$ROOT/../local-dependabot/ROUTINE.md' and carry it out exactly as written. It is a contract, not a suggestion: the four merge conditions are all required, both repository gates are required, and anything failing one of them is reported rather than merged. You are running with permissions skipped and nobody is watching, so do not widen any rule to cover a case it does not name."
+JOB_PROMPT="You are an unattended scheduled run of the 'dependabot-daily' routine. Run \`sd store get sys.routine dependabot-daily --field body\` and carry out its output exactly as written. If that command fails or prints nothing, print its error, merge nothing and stop. It is a contract, not a suggestion: the four merge conditions are all required, both repository gates are required, and anything failing one of them is reported rather than merged. You are running with permissions skipped and nobody is watching, so do not widen any rule to cover a case it does not name."
 JOB_MODEL=""
 JOB_CLAUDE_ARGS=""

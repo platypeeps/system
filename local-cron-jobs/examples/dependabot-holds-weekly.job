@@ -1,8 +1,9 @@
 # Weekly held-bump watcher across the repo fleet: evaluate every `sd-hold:`
 # record on a Dependabot pull request and say on the pull request when its
 # blocker has lifted. The daily sweep *holds*; this *watches*. It never
-# merges. The contract is the second half of `local-dependabot/ROUTINE.md`
-# (`# dependabot-holds-weekly`); this file only says when and how to start it.
+# merges. The contract is the second half of the sd routine row
+# `dependabot-daily` (`# dependabot-holds-weekly`); this file only says when
+# and how to start it.
 #
 # JOB_COMMAND rather than JOB_PROMPT, unlike dependabot-daily, because this
 # verb needs no judgement: discovery through the two gates, the writer check,
