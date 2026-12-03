@@ -604,6 +604,33 @@ class HourlyBackupJobTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual([call.split()[0] for call in calls], ["sd-db", "python"])
 
+    def test_a_running_nas_full_copy_skips_the_nas_copy(self):
+        """REGRESSION (sd:12009). On 2026-12-03 the hub's first run of this
+        example started at 03:48 while nas-full-copy (from 23:00) held the
+        share, and its NAS copy ran into the 2700 s bound. While
+        nas-full-copy's lock names a live pid, the snapshot is taken, the
+        NAS copy and prune are skipped, and the run passes."""
+        state = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, state)
+        lock = state / "system/mirror-sync/nas-full-copy/lock"
+        lock.mkdir(parents=True)
+        (lock / "pid").write_text(str(os.getpid()))
+        result, calls = self.run_job(XDG_STATE_HOME=str(state))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([call.split()[0] for call in calls], ["sd-db"])
+        log = result.stdout + result.stderr + "".join(p.read_text() for p in (self.fx.folder / "logs").glob("*.log"))
+        self.assertIn("NAS copy skipped: nas-full-copy is writing to the share", log)
+
+    def test_a_dead_nas_full_copy_lock_still_copies(self):
+        state = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, state)
+        lock = state / "system/mirror-sync/nas-full-copy/lock"
+        lock.mkdir(parents=True)
+        (lock / "pid").write_text("999999")
+        result, calls = self.run_job(XDG_STATE_HOME=str(state))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(calls), 5, calls)
+
     def test_a_named_destination_still_copies_to_the_nas(self):
         # A promoted satellite names its own local root (design, "Bulk storage
         # and paths"); its hourly copy is the recovery point all the same.

@@ -115,8 +115,11 @@ SD_DB_BACKUP_HOURLY_NAS="\"\${SD_DB_PYTHON:-python3}\" \"$ROOT/../local-mirror-s
 # A share that does not answer is the one exception (sd:8549): mirror-sync
 # exits 75, and the run passes with one warning line. offsite-verify still
 # fails once the newest NAS copy is more than 3 hours old.
-JOB_COMMAND="$SD_DB_BACKUP_HOURLY_SNAPSHOT && { $SD_DB_BACKUP_HOURLY_NAS || { rc=\$?; [ \$rc -ne 75 ] || { echo 'warning: NAS copy skipped: the share did not answer'; exit 0; }; echo 'SD_REPORT_ATTENTION: data safe, one step failed: NAS copy'; exit \$rc; }; }"
+# While nas-full-copy writes to the share (its lock names a live pid) the
+# copy stalls into its bound: skip it; the next hour copies (sd:12009).
+SD_DB_BACKUP_HOURLY_BUSY="nfc_pid=\$(cat \"${XDG_STATE_HOME:-$HOME/.local/state}/system/mirror-sync/nas-full-copy/lock/pid\" 2>/dev/null) && [ -n \"\$nfc_pid\" ] && kill -0 \"\$nfc_pid\" 2>/dev/null"
+JOB_COMMAND="$SD_DB_BACKUP_HOURLY_SNAPSHOT && { if $SD_DB_BACKUP_HOURLY_BUSY; then echo 'warning: NAS copy skipped: nas-full-copy is writing to the share'; else $SD_DB_BACKUP_HOURLY_NAS || { rc=\$?; [ \$rc -ne 75 ] || { echo 'warning: NAS copy skipped: the share did not answer'; exit 0; }; echo 'SD_REPORT_ATTENTION: data safe, one step failed: NAS copy'; exit \$rc; }; fi; }"
 [ -n "$SD_DB_BACKUP_HOURLY_NAS_FOLDER" ] || JOB_COMMAND="$SD_DB_BACKUP_HOURLY_SNAPSHOT"
 [ -z "$SD_DB_BACKUP_HOURLY_REFUSE" ] || JOB_COMMAND="$SD_DB_BACKUP_HOURLY_REFUSE"
 unset SD_DB_BACKUP_HOURLY_ROOT SD_DB_BACKUP_HOURLY_DISK SD_DB_BACKUP_HOURLY_REFUSE SD_DB_BACKUP_HOURLY_MOUNT SD_DB_BACKUP_HOURLY_SNAPSHOT SD_DB_BACKUP_HOURLY_NAS SD_DB_BACKUP_HOURLY_NAS_FOLDER \
-  SD_DB_BACKUP_HOURLY_PUBLISH
+  SD_DB_BACKUP_HOURLY_PUBLISH SD_DB_BACKUP_HOURLY_BUSY
