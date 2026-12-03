@@ -31,13 +31,15 @@ Usage: secrets.sh <command>
   doctor      Check <config>/secrets/secrets.list, one
               `name ref used-by scope rotate-by` line each: DUPLICATE name,
               MISSING (does not resolve), OVERDUE (rotate-by passed),
+              TOKEN (op rejects the Keychain item
+              system-tools/op-service-account; checked with no registry too),
               UNREGISTERED (a `@secret:<name>` in a config file with no
               line), UNUSED (a line no config file names; a warning).
               CACHE (the shell cache is missing, unreadable, filled
               over two days ago, or lacks a `used-by shell` name).
               Exits 1 on any but UNUSED.
   status      doctor's verdict in one line. Exits 0 when healthy, 3 when
-              there is no registry, 1 when broken;
+              there is no registry and no rejected token, 1 when broken;
               local-health-check reads these codes.
   cache       Read every `used-by shell` name in one `op inject` call and
               write the lines env.sh loads, encrypted, to
@@ -90,8 +92,24 @@ referenced() {
 }
 
 doctor() {
-    [ -f "$REGISTRY" ] || { echo "no registry at $REGISTRY: nothing to check"; return 3; }
     bad=0
+    # An unattended read takes this Keychain token; one op rejects fails
+    # every such read, registry or not. A token cut short on entry read
+    # "unexpected end of JSON input" here and nowhere else (sd:11824).
+    if sa=$(security find-generic-password -s system-tools/op-service-account -w 2>/dev/null) &&
+        [ -n "$sa" ]; then
+        why=$(OP_SERVICE_ACCOUNT_TOKEN=$sa op whoami </dev/null 2>&1 >/dev/null) || {
+            echo "TOKEN   Keychain item system-tools/op-service-account: op rejects it" \
+                "(${#sa} characters): $(printf '%s\n' "$why" | head -n 1)"
+            bad=1
+        }
+    fi
+    unset sa
+    [ -f "$REGISTRY" ] || {
+        echo "no registry at $REGISTRY: nothing to check"
+        [ "$bad" = 0 ] && return 3
+        return 1
+    }
     refs=$(referenced)
     today=$(date +%Y-%m-%d)
     dups=$(registry_lines | awk '{ at[$2] = at[$2] " " $1; n[$2]++ }

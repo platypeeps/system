@@ -39,6 +39,11 @@ if args[:1] == ["read"]:
         sys.exit(1)
     sys.stdout.write(open(path).read())
     sys.exit(0)
+if args[:1] == ["whoami"]:
+    if os.environ.get("OP_SERVICE_ACCOUNT_TOKEN") == "revoked":
+        print("[ERROR] failed to DecodeSACredentials: unexpected end of JSON input", file=sys.stderr)
+        sys.exit(1)
+    sys.exit(0)
 if args[:1] == ["inject"]:
     import re
     if os.environ.get("FAKE_OP_READ_FAIL"):
@@ -147,6 +152,25 @@ class Secrets(Fixture):
         (self.config / "secrets").rmdir()
         self.assertEqual(self.run_verb("status").returncode, 3)
         self.assertEqual(self.run_verb("doctor").returncode, 3)
+
+    def test_a_keychain_token_op_rejects_fails_with_no_registry(self):
+        # sd:11824: a token cut to 128 characters on entry failed every
+        # unattended read, and status said "no registry", exit 3.
+        (self.config / "secrets").rmdir()
+        self.env.update(FAKE_SECURITY_RC="0", FAKE_SECURITY_TOKEN="revoked")
+        done = self.run_verb("doctor")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("TOKEN   Keychain item system-tools/op-service-account: op rejects it"
+                      " (7 characters): [ERROR] failed to DecodeSACredentials", done.stdout)
+        self.assertNotIn("revoked", done.stdout)
+        self.assertEqual(self.run_verb("status").returncode, 1)
+
+    def test_a_keychain_token_op_accepts_changes_nothing(self):
+        (self.config / "secrets").rmdir()
+        self.env.update(FAKE_SECURITY_RC="0", FAKE_SECURITY_TOKEN="good")
+        done = self.run_verb("doctor")
+        self.assertEqual(done.returncode, 3)
+        self.assertNotIn("TOKEN", done.stdout)
 
     def test_doctor_reads_through_the_terminal_with_no_service_token(self):
         # The signed-in 1Password app answers `op read` from a terminal; an
