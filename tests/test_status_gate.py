@@ -50,7 +50,9 @@ class StatusAsksForItsConfigFolder(unittest.TestCase):
             with self.subTest(entry=entry):
                 done = self.status(entry, exported)
                 self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
-                self.assertIn(str(self.root / "config" / folder), done.stdout)
+                # Exported values alone count for nothing here, so the line
+                # names the remedy for a machine that does run the tool.
+                self.assertIn(f"no {self.root / 'config' / folder}; make it to check here", done.stdout)
 
     def test_the_folder_alone_keeps_the_variable_check(self):
         for entry, folder, _ in GATED:

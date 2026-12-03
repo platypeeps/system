@@ -173,7 +173,7 @@ source_webhook() {
 # tool (sd:11883).
 status_cmd() {
   if [ ! -d "$(st_config_dir mezmo-pipeline)" ]; then
-    echo "mezmo-pipeline: SKIP — not configured on this machine: no $(st_config_dir mezmo-pipeline)"
+    echo "mezmo-pipeline: SKIP — not configured on this machine: no $(st_config_dir mezmo-pipeline); make it to check here"
     exit 3
   fi
   if ! mz_require MEZMO_SERVICE_KEY MEZMO_PIPELINE_ID \

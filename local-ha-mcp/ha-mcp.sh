@@ -361,7 +361,7 @@ check() {
 # 20 seconds of probe leave the sweep's 30-second bound room for npx to start.
 status() {
   if [ ! -d "$(st_config_dir ha-mcp)" ]; then
-    echo "ha-mcp: nothing to check: no $(st_config_dir ha-mcp)"
+    echo "ha-mcp: nothing to check: no $(st_config_dir ha-mcp); make it to check here"
     exit 3
   fi
   case "${HA_MCP_URL:-}" in
