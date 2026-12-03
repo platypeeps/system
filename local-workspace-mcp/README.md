@@ -67,6 +67,12 @@ startup age, wait, poll, state directory, notifier).
 Install the cron job on the machine that runs the server: the hub, and the
 work satellite, whose profile names the agent and this job (sd:11919).
 
+A second machine runs its own server: the same checkout and agent, its
+OAuth client (the client id and secret in the server's `service.env`)
+copied by hand from the hub once, and each Google account logged in on
+that machine. Copy no `credentials/<address>.json` between machines
+(sd:11933).
+
 ```sh
 ../local-cron-jobs/cron-jobs.sh install workspace-mcp-watch
 ```

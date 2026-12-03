@@ -522,6 +522,7 @@ Get the standby ready, once:
    Never pair a parent folder with the NAS share: a pass with `--delete` trims the share to the source and deletes its other folders. `hub-ready` reads `NOT-READY` for a NAS pair whose destination holds a folder its source lacks.
    Write the rest of the role's job files too: `night-build`, `needs-sweep-nightly` and `build-dispatch`.
    Copy no login or secret from the hub: the logins wait for a promotion, and `hub-ready` does not test them.
+   The work satellite's own workspace-mcp is no hub login: its profile runs it with both Google accounts, logged in there (sd:11933).
 3. Set `OFFSITE_VERIFY_ROOT` in `<config>/mirror-sync/.env`: promote restores from its `sd-backups-hourly` and `sd-backups` folders.
 4. Copy `local-cron-jobs/examples/doctor-gate-weekly.job` into the job folder of each machine that runs `lane-run`; it runs nightly.
    A copy made before sd:11314 runs weekly: copy it again.
