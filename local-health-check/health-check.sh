@@ -315,7 +315,7 @@ for d in "$HOME/Library/Logs/DiagnosticReports" "$SYSTEM_REPORTS"; do
   # not a crash, and an ExcUserFault_ report names the process it faulted.
   # A pid before the extension (.claude-mem-<pid>.tmp) is no part of the name (sd:5253).
   # A codex child that dyld aborted because the codex sandbox blocked its
-  # library is that defect, not an app crash (sd:6729): it gets its own line.
+  # library is that defect, not an app crash (sd:6729): a note of its own (sd:12006).
   # A test binary that aborts under cargo-nextest or cargo is a failed test
   # the test run reports (sd:8767): a note with its count, no finding.
   # Its parent may have exited first ("Exited process"): a <crate>-<16 hex>
@@ -341,13 +341,10 @@ if [ -s "$TMPD/crashes" ]; then
     "app crash report(s) in the last day: $(wc -l < "$TMPD/crashes" | tr -d ' ') report(s) from $(sort -u "$TMPD/crashes" | wc -l | tr -d ' ') app(s)" \
     "$(sort -u "$TMPD/crashes" | sed 's/^/app crash report(s) in the last day: /')"
 fi
-if [ -s "$TMPD/codex-sandbox" ]; then
-  apps=$(sort "$TMPD/codex-sandbox" | uniq -c | sort -rn | awk '{ n = $1; sub(/^ *[0-9]+ /, ""); printf "%s(%s) ", $0, n }')
-  finding "codex sandbox blocked a child's library load in the last day: $apps" \
-    "the codex seatbelt denied a Homebrew dylib, so the child died at launch (sd:6729); give codex a shell without Homebrew libraries or allow the path" \
-    "codex sandbox blocked a child's library load in the last day: $(wc -l < "$TMPD/codex-sandbox" | tr -d ' ') report(s)" \
-    "$(sort -u "$TMPD/codex-sandbox" | sed "s/^/codex sandbox blocked a child's library load in the last day: /")"
-fi
+# An upstream codex defect nothing here can fix: a note with the names and
+# counts, no finding, so it raises no nightly alert (sd:12006).
+[ ! -s "$TMPD/codex-sandbox" ] ||
+  info "codex sandbox blocked a child's library load in the last day: $(sort "$TMPD/codex-sandbox" | uniq -c | sort -rn | awk '{ n = $1; sub(/^ *[0-9]+ /, ""); printf "%s(%s) ", $0, n }')"
 
 [ ! -s "$TMPD/cargo-tests" ] ||
   info "test binary abort(s) under cargo in the last day: $(wc -l < "$TMPD/cargo-tests" | tr -d ' ')"

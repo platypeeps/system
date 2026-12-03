@@ -34,12 +34,12 @@ nothing is mailed (sd:3454). A clean run prints no such line.
   as a weekly usage-analytics batch (58), and so is a simulated fault
   (`"is_simulated":1`, as an `ExcUserFault_` report), whose process ran on
   - a codex child that dyld aborted because the codex sandbox blocked its
-    library (`parentProc` codex, `blocked by sandbox`) is its own finding,
-    not an app crash
+    library (`parentProc` codex, `blocked by sandbox`) is a counted note,
+    not an app crash nor a finding: an upstream codex defect (sd:12006)
   - a `gtimeout` or `timeout` report whose signal came from its own pid
     is left out only beside the report that carries the finding: one
     from the same day that names that pid as its parent and is itself an
-    app crash or codex sandbox finding (GNU timeout raises its crashed
+    app crash or codex sandbox note (GNU timeout raises its crashed
     child's signal on itself); beside no child report, or one this check
     leaves out, counts in the cargo note, or that is a timeout's own, the
     timeout report counts

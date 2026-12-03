@@ -692,10 +692,12 @@ esac
         self.assertNotIn("Real-Timeout", crashes[0])
         self.assertIn("Real-Child(1) ", crashes[0])
 
-    def test_codex_sandbox_library_block_is_its_own_finding(self):
+    def test_codex_sandbox_library_block_is_a_note_not_a_finding(self):
         """sd:6729: a codex child that dyld aborts at launch because the codex
-        sandbox blocked its library is that defect, not an app crash. The same
-        abort under another parent, or another dyld reason, still counts."""
+        sandbox blocked its library is that defect, not an app crash. It is
+        an upstream codex defect, so it is a counted note, no finding
+        (operator 2026-12-03, sd:12006). The same abort under another
+        parent, or another dyld reason, still counts as a crash."""
         reports = self.tmp / "reports-codex-sandbox"
         reports.mkdir()
         head = '{"app_name":"bash","bug_type":"309"}\n'
@@ -711,7 +713,9 @@ esac
                              verb="run")["out"]
         crashes = [l for l in out.splitlines() if l.startswith("- app crash report(s)")]
         self.assertNotIn("bash(1) ", crashes[0])
-        self.assertIn("codex sandbox blocked a child's library load in the last day: bash(1) ", out)
+        findings, notes = out.split("notes:", 1)
+        self.assertNotIn("codex sandbox", findings, out)
+        self.assertIn("- codex sandbox blocked a child's library load in the last day: bash(1)", notes)
         self.assertIn("Sbx-Other(1) ", out)
         self.assertIn("node(1) ", out)
 
