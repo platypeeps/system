@@ -2414,6 +2414,75 @@ cc_copy() {
   [ "$cc_blob" = "${cc_entry#* }" ]
 }
 
+# cc_is_seed REL: an untracked cron-jobs/jobs/<job>.job that is byte for
+# byte its repository example, as the cron stage seeds it.
+cc_is_seed() {
+  case $1 in cron-jobs/jobs/*/* | \"*) return 1 ;; cron-jobs/jobs/*.job) ;; *) return 1 ;; esac
+  cis_job=${1#cron-jobs/jobs/}
+  [ ! -L "$cc_root/$1" ] && cmp -s "$ROOT/local-cron-jobs/examples/$cis_job" "$cc_root/$1"
+}
+
+# The cron stage pushes what it seeds (sd:11815), so a machine that
+# seeded the same example before the push arrived holds an untracked
+# copy, and the pull below never ran again (review of sd:11815). With
+# --apply, on main, no unpushed commit, and nothing dirty but seeds:
+# each seed steps aside into .git/seed-aside, the root fast-forwards,
+# and a seed comes back only where the pull brought no file; a failed
+# pull puts every one back. A kill in between leaves the file in
+# .git/seed-aside and the job file missing, so the cron stage seeds it
+# again. Updates cc_dirty; exits 1 when git status then fails.
+cc_seed_pull() {
+  [ "$APPLY" -eq 1 ] && [ -n "$cc_dirty" ] || return 0
+  csp_seeds=
+  while IFS= read -r csp_l; do
+    case $csp_l in "?? "*) ;; *) return 0 ;; esac
+    cc_is_seed "${csp_l#?? }" || return 0
+    csp_seeds="$csp_seeds${csp_l#?? }
+"
+  done <<CSP_EOF
+$cc_dirty
+CSP_EOF
+  [ "$(git -C "$cc_root" symbolic-ref -q --short HEAD 2>/dev/null)" = main ] || return 0
+  [ "$(git -C "$cc_root" rev-list --count '@{u}..HEAD' 2>/dev/null)" = 0 ] || return 0
+  csp_aside=$cc_root/.git/seed-aside
+  rm -rf "$csp_aside" && mkdir -p "$csp_aside" || return 0
+  csp_moved=
+  while IFS= read -r csp_p; do
+    [ -n "$csp_p" ] || continue
+    csp_b=${csp_p#cron-jobs/jobs/}
+    mv -- "$cc_root/$csp_p" "$csp_aside/$csp_b" || break
+    csp_moved="$csp_moved$csp_p
+"
+  done <<CSP_EOF
+$csp_seeds
+CSP_EOF
+  csp_ok=0
+  if [ "$csp_moved" = "$csp_seeds" ] \
+     && run_ok bound_step 120 git -C "$cc_root" fetch -q origin \
+     && run_ok git -C "$cc_root" merge -q --ff-only origin/main; then
+    csp_ok=1
+  fi
+  while IFS= read -r csp_p; do
+    [ -n "$csp_p" ] || continue
+    csp_b=${csp_p#cron-jobs/jobs/}
+    if [ "$csp_ok" -eq 1 ] && [ -e "$cc_root/$csp_p" ]; then
+      rm -f -- "$csp_aside/$csp_b"
+    else
+      mkdir -p "$cc_root/cron-jobs/jobs" && mv -- "$csp_aside/$csp_b" "$cc_root/$csp_p" ||
+        echo "  FAILED  config root seed $csp_p: left in $csp_aside"
+    fi
+  done <<CSP_EOF
+$csp_moved
+CSP_EOF
+  rmdir "$csp_aside" 2>/dev/null || :
+  [ "$csp_ok" -eq 1 ] || return 0
+  echo "  PULLED  config root $cc_root to $(git -C "$cc_root" rev-parse --short HEAD) (seeded job file(s) kept)"
+  cc_dirty=$(git -c core.quotepath=off -C "$cc_root" status --porcelain -uall 2>/dev/null) || {
+    echo "  FAILED  git status in config root $cc_root"
+    return 1
+  }
+}
+
 config_clone() {
   cc_root=$SYSTEM_TOOLS_CONFIG
   cc_remote=${MACHINE_SETUP_CONFIG_REMOTE:-}
@@ -2442,6 +2511,7 @@ config_clone() {
     echo "  FAILED  git status in config root $cc_root"
     return 0
   fi
+  cc_seed_pull || return 0
   cc_n=$(printf '%s' "$cc_dirty" | grep -c . || :)
   # An untracked file identical to origin/main's still blocks the pull,
   # but committing it is the wrong advice, so it is named STALE instead
