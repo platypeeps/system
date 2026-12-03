@@ -1,4 +1,6 @@
-"""`dependabot.sh holds` -- the watcher's mechanical pass, as `ROUTINE.md` states it.
+"""`dependabot.sh holds` -- the watcher's mechanical pass, as the routine states it.
+
+The routine is the sd row `sys.routine dependabot-daily`.
 
 The contract is the thing under review; this module is its executable
 reference for the half that a test can pin: discovery through the two gates,
@@ -28,11 +30,10 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-#: The owner gate, as `ROUTINE.md` writes it. The denied list is recited there
+#: The owner gate, as the routine writes it. The denied list is recited there
 #: on purpose (authorization cannot be enumerated from a filesystem) and copied
-#: here because a runtime parse of prose is a second thing to get wrong; the
-#: suite asserts these two agree with the document, so they cannot drift
-#: silently. Repositories allowed outside ALLOWED_OWNERS are the operator's
+#: here because a runtime parse of prose is a second thing to get wrong; an
+#: edit to one list needs the same edit to the other. Repositories allowed outside ALLOWED_OWNERS are the operator's
 #: own consent, so they live in the workflow database, as the `repo` rows
 #: with `dependabot` set (sd:3984), not in the checkout.
 DENIED = (
@@ -429,7 +430,7 @@ class Record:
 
     @property
     def problems(self) -> list[str]:
-        """What the block lacks of the three fields ROUTINE.md requires."""
+        """What the block lacks of the three fields the routine requires."""
         missing = [f"missing {key}" for key in ("since", "reason") if not self.fields.get(key)]
         if not self.lists_probes:
             missing.append("missing lifts-when")
@@ -511,7 +512,7 @@ def owner_gate(slug: str) -> str | None:
 def fleet(root: Path) -> list[str]:
     """Every checkout one or two levels under `root`, as its origin's slug.
 
-    The same corpus as ROUTINE.md's `find "$HOME/repos" -mindepth 2 -maxdepth 3 -name .git`.
+    The same corpus as the routine's `find "$HOME/repos" -mindepth 2 -maxdepth 3 -name .git`.
     """
     slugs: list[str] = []
     for git_dir in sorted(list(root.glob("*/.git")) + list(root.glob("*/*/.git"))):
