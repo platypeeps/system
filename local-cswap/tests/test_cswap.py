@@ -1267,7 +1267,7 @@ class RemoteControlReconnects(Machine):
         # a session that stopped, made each sync list herdr's sessions;
         # no pass of that session ever ran to drop it. With no current
         # switch every unsent row is stale: it goes, and nothing lists.
-        old = int(time.time()) - 3600
+        old = int(time.time()) - 2 * 86400
         owed = self.owe("stopped w1:p1 s1 %d\nsd w2:p1 s2 %d sent\n" % (old, old), old)
         self.publish(ONE)
         self.panes()
@@ -1275,6 +1275,22 @@ class RemoteControlReconnects(Machine):
             self.sync("elsewhere")
             self.assertNotIn("herdr session list --json", self.calls.read_text())
         self.assertEqual(owed.read_text(), "sd w2:p1 s2 %d sent\n" % old)
+
+    def test_a_drop_banner_printed_hours_after_the_switch_gets_rc(self):
+        # sd:11814: an idle pane kept the old active banner for hours and
+        # printed its drop only later; the 30-minute window had dropped
+        # its row by then, so no /rc went. The row stays owed for a day.
+        old = int(time.time()) - 3 * 3600
+        self.owe("sd w1:p1 s1 %d\n" % old, old)
+        self.publish(ONE)
+        self.panes(["w1:p1", "claude", "idle", "s1", CONNECTED])
+        result = self.sync("elsewhere")
+        self.assertEqual(self.prompts(), [], result.stdout)
+        self.assertEqual(self.owed(), ["w1:p1"], result.stdout)
+        self.panes(["w1:p1", "claude", "idle", "s1", DROPPED])
+        result = self.sync("elsewhere")
+        self.assertEqual(self.prompts(), ["herdr agent send-keys w1:p1 enter"],
+                         result.stdout)
 
     def test_session_names_compare_as_text(self):
         # sd:10687 review: awk compared session names as numbers, so a
