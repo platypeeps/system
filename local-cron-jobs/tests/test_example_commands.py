@@ -190,9 +190,6 @@ PINNED_PACK = pathlib.Path(os.environ.get("SD_ACCEPTANCE_PACK")
 # as a loaded gate delays the tick's start.
 FAKE_DISPATCH = """#!{python}
 import os, pathlib, sys, time
-if sys.argv[-1] == "--help":
-    # PACK_OLD=1 is a pack before `sd builds` (pack sd:11274).
-    sys.exit(2 if os.environ.get("PACK_OLD") and sys.argv[1] == "builds" else 0)
 with open(os.environ["PACK_MARKER"], "a") as out:
     out.write(" ".join(sys.argv[1:]) + "\\n")
 if os.environ.get("SPAWN_PID"):
@@ -218,8 +215,6 @@ def alive(pid):
 
 class BuildDispatchJobTest(unittest.TestCase):
     """The build-dispatch tick of each lane host: `sd builds dispatch` every two minutes (sd:6098).
-
-    A pack before `sd builds` (pack sd:11274) runs `sd assignments dispatch`.
 
     The tick spawns each supervisor in a session of its own, so the job's
     90 s limit and its lock must not reach one (design, Dispatcher).
@@ -324,16 +319,8 @@ class BuildDispatchJobTest(unittest.TestCase):
     def test_the_job_is_the_tick_alone(self):
         """The guard is the runner's, so no job file needs one."""
         command = re.search(r'^JOB_COMMAND="(.*)"$', self.JOB.read_text(), re.M).group(1)
-        self.assertEqual(command, r'sd=\"\${SD_PACK_ROOT:-\$HOME/repos/platypeeps/sd-workflow}/bin/sd\"; '
-                                  r'if \"\$sd\" builds --help >/dev/null 2>&1; '
-                                  r'then exec \"\$sd\" builds dispatch; fi; '
-                                  r'exec \"\$sd\" assignments dispatch')
-
-    def test_a_pack_before_sd_builds_runs_the_old_group(self):
-        """Either pack dispatches while pack sd:11274 rolls out (sd:11401)."""
-        result = self.run_job(PACK_OLD="1")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.ran(), ["assignments dispatch"])
+        self.assertEqual(command, r'\"\${SD_PACK_ROOT:-\$HOME/repos/platypeeps/sd-workflow}/bin/sd\" '
+                                  r'builds dispatch')
 
     def test_the_pack_fixture_ignores_a_hostile_global_git_config(self):
         """A global hook that exits 1 and a failing signer must not reach it (system sd:7972)."""

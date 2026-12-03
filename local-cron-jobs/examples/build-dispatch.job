@@ -33,10 +33,9 @@
 # env.sh also exports CUSTOM_CLAUDE_CODE_OAUTH_TOKEN, which a supervisor
 # hands to its builder's environment alone.
 #
-# Pack sd:11274 renames `sd assignments` to `sd builds` with no alias, so
-# the tick runs `sd builds dispatch` when the pack has that group and the
-# old group otherwise (sd:11401). The probe costs one more Python start
-# a tick. Drop the old branch once that pack is on every machine.
+# Pack sd:11274 renamed `sd assignments` to `sd builds` with no alias;
+# every lane host runs that pack now, so the tick calls the new group
+# alone (sd:11415). A pack before it fails the tick loudly.
 JOB_SCHEDULE="*/2 * * * *"
 JOB_TIMEOUT="90s"
-JOB_COMMAND="sd=\"\${SD_PACK_ROOT:-\$HOME/repos/platypeeps/sd-workflow}/bin/sd\"; if \"\$sd\" builds --help >/dev/null 2>&1; then exec \"\$sd\" builds dispatch; fi; exec \"\$sd\" assignments dispatch"
+JOB_COMMAND="\"\${SD_PACK_ROOT:-\$HOME/repos/platypeeps/sd-workflow}/bin/sd\" builds dispatch"
