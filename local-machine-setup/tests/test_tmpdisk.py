@@ -740,10 +740,43 @@ exec /bin/mv "$@"
         self.assertEqual(value.read_text(), str(self.mount))
         self.assertNotIn("config unset", log.read_text())
 
-    def test_off_leaves_the_key_alone(self):
-        _, log, extra = self.sd_pack()
+    # Review of build 2878, last round: the stage returned before the key
+    # on "off" and on a bad size, so the gate kept a disk the operator had
+    # turned off. Every exit of the stage now settles the key.
+    def test_off_unsets_a_key_that_names_the_stages_disk(self):
+        self.add_image(mount=self.mount)
+        self.ready_markers()
+        value, log, extra = self.sd_pack(have=str(self.mount))
+        lines = self.run_stage(mb=None, extra=extra)
+        self.assertIn(f"  DIFFERS sd setting sd.tmp_disk is {self.mount}, want unset: "
+                      "the gate keeps $TMPDIR until the disk is right", lines)
+        self.assertEqual(value.read_text(), str(self.mount), "a dry run unset the key")
         self.run_stage("--apply", mb=None, extra=extra)
-        self.assertFalse(log.exists())
+        self.assertFalse(value.exists())
+        lines = self.run_stage("--apply", mb=None, extra=extra)
+        self.assertEqual(lines, ["  --      off: MACHINE_SETUP_TMPDISK_MB is unset"])
+        self.assertEqual(log.read_text().splitlines().count("config unset sd.tmp_disk"), 1)
+        self.assertEqual(self.calls(), [])
+
+    def test_off_leaves_a_key_that_names_another_disk(self):
+        # Off, the stage owns no disk: a path the operator named stays.
+        value, log, extra = self.sd_pack(have="/Volumes/elsewhere")
+        lines = self.run_stage("--apply", mb=None, extra=extra)
+        self.assertEqual(lines, ["  --      off: MACHINE_SETUP_TMPDISK_MB is unset"])
+        self.assertEqual(value.read_text(), "/Volumes/elsewhere")
+        self.assertNotIn("config unset", log.read_text() if log.exists() else "")
+
+    def test_off_with_a_failed_read_fails_and_writes_nothing(self):
+        value, log, extra = self.sd_pack(have=str(self.mount), get_error="sd: database is locked")
+        lines = self.run_stage("--apply", mb=None, code=1, extra=extra)
+        self.assertIn("  FAILED  sd config get sd.tmp_disk: sd: database is locked (exit 1)", lines)
+        self.assertEqual(value.read_text(), str(self.mount))
+
+    def test_a_size_that_is_not_a_number_unsets_the_key(self):
+        self.assert_rejected_unsets(mb="4g")
+
+    def test_a_size_of_zero_unsets_the_key(self):
+        self.assert_rejected_unsets(mb="0")
 
     def no_volume(self, dev):
         return (f"  DIFFERS {self.mount}: hdiutil info lists no APFS volume on {dev}, so its "
