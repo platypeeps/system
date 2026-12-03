@@ -795,8 +795,14 @@ class RoutineLivesInSd(unittest.TestCase):
 
     SD_LINE = "sd store get sys.routine dependabot-daily --field body"
 
-    def test_the_folder_holds_no_routine_file(self):
-        self.assertFalse((FOLDER / "ROUTINE.md").exists())
+    def test_an_edited_job_copy_that_reads_the_old_path_is_sent_to_sd(self):
+        # The cron stage keeps an edited config copy of the job, and every
+        # older example's prompt reads this path; a missing file would leave
+        # such a run with no contract. The redirect holds none of its own.
+        stub = (FOLDER / "ROUTINE.md").read_text(encoding="utf-8")
+        self.assertIn(self.SD_LINE, stub)
+        self.assertLess(len(stub.splitlines()), 15)
+        self.assertNotIn("gh pr merge", stub)
 
     def test_the_example_job_reads_the_contract_from_sd(self):
         job = (FOLDER.parent / "local-cron-jobs" / "examples" / "dependabot-daily.job")
@@ -808,7 +814,8 @@ class RoutineLivesInSd(unittest.TestCase):
         paths = [p for p in FOLDER.rglob("*") if p.is_file() and p.suffix in {".md", ".py", ".sh"}]
         paths += list((FOLDER.parent / "local-cron-jobs" / "examples").glob("dependabot-*.job"))
         stale = [str(p) for p in paths if p != Path(__file__)
-                 and "ROUTINE.md" in p.read_text(encoding="utf-8")]
+                 and "ROUTINE.md" in p.read_text(encoding="utf-8")
+                 and p.name != "ROUTINE.md"]
         self.assertEqual(stale, [])
 
 
