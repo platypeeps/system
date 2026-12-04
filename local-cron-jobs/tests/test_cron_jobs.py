@@ -1314,10 +1314,15 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         self.assertIn("SD_PACK_ROOT:-", command)
         self.assertNotIn("Window: the last 7 days", command)
         self.assertIn("exit 1", command)
+        # Every command the reference runs, enumerated from its text at
+        # pack 8dc66829a; the gate's pack pin predates the file, so the
+        # list is pinned here. `sd task show` reads the grill item's body
+        # for step 5 (sd:12083 review).
         tools = command[command.index("--allowedTools"):]
-        for verb in ("sd store items", "sd note list", "sd task add",
-                     "sd task note", "sd task status", "sd skill list",
-                     "sd-db repo list", "sd today", "git -C"):
+        for verb in ("git -C", "sd note list", "sd skill list",
+                     "sd store items", "sd task add", "sd task note",
+                     "sd task show", "sd task status", "sd today",
+                     "sd-db repo list"):
             with self.subTest(verb=verb):
                 self.assertIn(f"Bash({verb}:*)", tools)
 
