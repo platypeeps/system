@@ -62,7 +62,9 @@ into `<config>/cron-jobs/jobs/`, list `night-triage` in the machine's
    person who wrote on the alert during the run gets it left to them.
    - `fixed` with evidence for every followup open at settle time (read
      again, so one a rerun added counts), each one the ingest's own:
-     acknowledged with `sd reports acknowledge N --resolve-followups`;
+     acknowledged with `sd reports acknowledge N --resolve-followups`
+     (`--resolve-actions` once pack sd:11276 renames the note kind
+     `followup` to `action`; the job reads both kinds);
    - `fixed`, but a person wrote an open followup: stays open for that
      person, since only they accept a fix or check of their followup;
    - `filed`: stays open and cites the item;
