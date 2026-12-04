@@ -2480,8 +2480,11 @@ cc_is_held() {
   [ "$cih_blob" != "${cih_entry#* }" ]
 }
 
-# cc_held_list: cc_untracked's held seeds now, one per line.
+# cc_held_list: cc_untracked's held seeds now, one per line. None while
+# cc_tip_ok is unset, as for copies: a cached origin/main that is not
+# the remote's tip may promise bytes the remote dropped (review round 3).
 cc_held_list() {
+  [ -n "$cc_tip_ok" ] || return 0
   while IFS= read -r chl_p; do
     [ -z "$chl_p" ] || ! cc_is_held "$chl_p" || printf '%s\n' "$chl_p"
   done <<CHL_EOF
@@ -2490,21 +2493,24 @@ CHL_EOF
 }
 
 # cc_fill_held: give each of cc_held_paths origin/main's bytes. The new
-# file is a cp -p clone beside the job file (mode, owner, xattrs and
-# ACLs kept), named .<job>.job.cc-held so cron reads it as no job. It
-# is filled, synced to disk and put in place by rename(2) alone: mv
-# copies across filesystems, and an unsynced rename can surface empty
-# after a power loss (review round 2). Cron reads the old file or the
-# new one, never a partial one. A failed step leaves the job file as it
-# was; cc_clear_scratch removes what an interrupted run left.
+# file is a cp -p clone in the git folder (mode, owner, xattrs and ACLs
+# kept), a place that holds no file of the operator's: beside the job
+# file, a scratch name could be theirs (review round 3). It is filled,
+# synced to disk and put in place by rename(2) alone: mv copies across
+# filesystems, and an unsynced rename can surface empty after a power
+# loss (review round 2). Cron reads the old file or the new one, never
+# a partial one. A failed step, a git folder on another filesystem too,
+# leaves the job file as it was; an interrupted run leaves at most the
+# scratch file, which the next fill overwrites.
 cc_fill_held() {
+  cfh_new=$(git -C "$cc_root" rev-parse --absolute-git-dir 2>/dev/null)/cc-held.new || return 1
   printf '%s\n' "$cc_held_paths" | while IFS= read -r cfh_p; do
     [ -n "$cfh_p" ] || continue
-    cfh_new="$cc_root/$(dirname "$cfh_p")/.$(basename "$cfh_p").cc-held"
     rm -f "$cfh_new"
     cp -p "$cc_root/$cfh_p" "$cfh_new" \
       && python3 -c 'import os, subprocess, sys
 root, rel, new = sys.argv[1:]
+dst = os.path.join(root, rel)
 data = subprocess.run(["git", "-C", root, "cat-file", "blob", "origin/main:" + rel],
                       check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout
 with open(new, "r+b") as f:
@@ -2512,20 +2518,14 @@ with open(new, "r+b") as f:
     f.truncate()
     f.flush()
     os.fsync(f.fileno())
-os.replace(new, os.path.join(root, rel))
-d = os.open(os.path.dirname(new), os.O_RDONLY)
+os.replace(new, dst)
+d = os.open(os.path.dirname(dst), os.O_RDONLY)
 try:
     os.fsync(d)
 finally:
     os.close(d)' "$cc_root" "$cfh_p" "$cfh_new" </dev/null 2>/dev/null \
       || { rm -f "$cfh_new"; exit 1; }
   done
-}
-
-# cc_clear_scratch: remove the scratch files an interrupted cc_fill_held
-# left. Untracked, one would count as uncommitted and stop every pull.
-cc_clear_scratch() {
-  rm -f "$cc_root"/cron-jobs/jobs/.?*.job.cc-held 2>/dev/null || :
 }
 
 # cc_seed_count: how many of cc_untracked's files are seeds now.
@@ -2562,7 +2562,6 @@ config_clone() {
       return 0
     fi
   fi
-  [ "$APPLY" -ne 1 ] || cc_clear_scratch
   # -uall lists each untracked file, so a copy inside a new folder counts.
   cc_tip_ok=
   if ! cc_scan; then

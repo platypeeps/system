@@ -383,9 +383,6 @@ class ConfigClone(base.SyntheticHome):
         self.push_job_from_elsewhere(self.SEED_BODY + "# operator\n")
         return seed
 
-    def scratch(self, seed):
-        return seed.parent / f".{seed.name}.cc-held"
-
     def test_an_interrupted_fill_leaves_the_job_file_whole(self):
         """Review round 1: the fill truncated the live job file, so a
         write that died halfway left cron an empty or partial job."""
@@ -402,7 +399,6 @@ class ConfigClone(base.SyntheticHome):
         out = self.run_repos("--apply")
         self.assertIn("PULLED", out)
         self.assertEqual(seed.read_text(), self.SEED_BODY + "# operator\n")
-        self.assertFalse(self.scratch(seed).exists())
         self.assertEqual(self.status(), "")
 
     def test_a_copying_mv_cannot_leave_the_job_file_partial(self):
@@ -421,13 +417,39 @@ class ConfigClone(base.SyntheticHome):
 
     def test_a_leftover_scratch_file_blocks_no_pull(self):
         seed = self.held_seed()
-        self.scratch(seed).write_text("JOB_S")
+        (self.config_root / ".git/cc-held.new").write_text("JOB_S")
 
         out = self.run_repos("--apply")
         self.assertIn("PULLED", out)
         self.assertEqual(seed.read_text(), self.SEED_BODY + "# operator\n")
-        self.assertFalse(self.scratch(seed).exists())
         self.assertEqual(self.status(), "")
+
+    def test_no_file_of_the_operators_beside_a_seed_is_removed(self):
+        """Review round 3: the scratch file sat beside the job file, and
+        --apply removed any file of that name, the operator's too."""
+        seed = self.held_seed()
+        mine = seed.parent / f".{seed.name}.cc-held"
+        mine.write_text("mine\n")
+
+        out = self.run_repos("--apply")
+        self.assertEqual(mine.read_text(), "mine\n")
+        self.assertIn("1 uncommitted change(s)", out)
+        self.assertNotIn("PULLED", out)
+        self.assertEqual(seed.read_text(), self.SEED_BODY)
+
+    def test_a_held_seed_is_named_only_at_the_remotes_tip(self):
+        """Review round 3: the remote dropped the job after the last
+        fetch, and the cached origin/main still promised its bytes."""
+        seed = self.held_seed()
+        self.git(self.config_root, "fetch", "-q", "origin")
+        other = self.home.parent / "other"
+        self.git(other, "rm", "-q", f"cron-jobs/jobs/{seed.name}")
+        self.git(other, "commit", "-q", "-m", "drop the job")
+        self.git(other, "push", "-q", "origin", "main")
+
+        out = self.run_repos()
+        self.assertNotIn("is a seeded job file", out)
+        self.assertIn("1 uncommitted change(s)", out)
 
     def test_a_seed_of_an_older_example_origin_holds_is_pulled_past(self):
         self.committed_root()
