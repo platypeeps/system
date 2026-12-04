@@ -368,14 +368,34 @@ class ConfigClone(base.SyntheticHome):
         out = self.run_repos("--apply")
         self.assertIn(f"PULLED  config root {self.config_root} to {self.head(other)[:7]}", out)
         self.assertEqual(seed.read_text(), published)
-        after = seed.stat()
-        self.assertEqual((after.st_ino, after.st_mode), (before.st_ino, before.st_mode))
+        self.assertEqual(seed.stat().st_mode, before.st_mode)
         self.assertEqual(self.status(), "")
         self.assertNotIn("DIFFERS", out)
 
         again = self.run_repos("--apply")
         self.assertNotIn("PULLED", again)
         self.assertIn(f"ok      config root {self.config_root} committed", again)
+
+    def test_an_interrupted_fill_leaves_the_job_file_whole(self):
+        """Review round 1: the fill truncated the live job file, so a
+        write that died halfway left cron an empty or partial job."""
+        self.committed_root()
+        seed = self.seed_example()
+        seed.write_text(self.SEED_BODY)
+        self.push_job_from_elsewhere(self.SEED_BODY + "# operator\n")
+        # cat dies after a few bytes when it copies the fetched blob.
+        base.write_exec(self.stubs / "cat", "#!/bin/sh\n"
+                        'case "$*" in *cc-held*) head -c 5 "$1"; kill -9 $$ ;; esac\n'
+                        'exec /bin/cat "$@"\n')
+
+        self.run_repos("--apply")
+        self.assertEqual(seed.read_text(), self.SEED_BODY)
+
+        (self.stubs / "cat").unlink()
+        out = self.run_repos("--apply")
+        self.assertIn("PULLED", out)
+        self.assertEqual(seed.read_text(), self.SEED_BODY + "# operator\n")
+        self.assertEqual(self.status(), "")
 
     def test_a_seed_of_an_older_example_origin_holds_is_pulled_past(self):
         self.committed_root()

@@ -2464,9 +2464,9 @@ cc_example_bytes() {
 # cc_is_held REL: an untracked seed (cc_example_bytes) whose path
 # origin/main holds with other bytes and the same exec bit: another
 # machine published the job file. Untracked, it stopped every pull
-# (sd:12078). It is no config of the operator's, so --apply writes
-# origin/main's bytes into it in place (cc_fill_held), keeping its
-# mode, xattrs and ACLs; it is then a copy the pull stages past.
+# (sd:12078). It is no config of the operator's, so --apply gives it
+# origin/main's bytes (cc_fill_held), keeping its mode, xattrs and
+# ACLs; it is then a copy the pull stages past.
 cc_is_held() {
   cc_example_bytes "$1" || return 1
   cih_entry=$(GIT_LITERAL_PATHSPECS=1 git -C "$cc_root" ls-tree --format='%(objectmode) %(objectname)' origin/main -- "$1" 2>/dev/null) || return 1
@@ -2489,16 +2489,21 @@ $cc_untracked
 CHL_EOF
 }
 
-# cc_fill_held: write origin/main's bytes into each of cc_held_paths, in
-# place. The blob is read whole into .git first, so a failed read writes
-# nothing. An interrupted write leaves a file that is neither seed nor
-# copy: DIFFERS, which a checkout of the path ends.
+# cc_fill_held: give each of cc_held_paths origin/main's bytes. The new
+# file is a cp -p clone in .git (mode, owner, xattrs and ACLs kept),
+# filled there and renamed over the job file, so cron reads the old file
+# or the new one, never a partial one. An interrupted run leaves at most
+# a scratch file in .git, which the next run overwrites.
 cc_fill_held() {
   cfh_tmp="$cc_root/.git/cc-held.tmp"
+  cfh_new="$cc_root/.git/cc-held.new"
   printf '%s\n' "$cc_held_paths" | while IFS= read -r cfh_p; do
     [ -n "$cfh_p" ] || continue
+    rm -f "$cfh_new"
     git -C "$cc_root" cat-file blob "origin/main:$cfh_p" >"$cfh_tmp" </dev/null 2>/dev/null \
-      && cat "$cfh_tmp" >"$cc_root/$cfh_p" || { rm -f "$cfh_tmp"; exit 1; }
+      && cp -p "$cc_root/$cfh_p" "$cfh_new" \
+      && cat "$cfh_tmp" >"$cfh_new" \
+      && mv -f "$cfh_new" "$cc_root/$cfh_p" || { rm -f "$cfh_tmp" "$cfh_new"; exit 1; }
   done || return 1
   rm -f "$cfh_tmp"
 }
