@@ -93,7 +93,7 @@ RTK_GUARD = '[ -n "$SD_BUILD_RUN" ] || '
 #: settings.json expands no `~`; maintenance.sh's UV_PRUNE_SESSION_CACHE names the same.
 ENV = {"DISABLE_AUTOUPDATER": "1",
        "UV_CACHE_DIR": os.path.join(os.path.expanduser("~"), ".cache", "uv-claude")}
-#: The hub's sessions export metrics and logs to genai-traces (sd:6944); the stage passes
+#: The hub's sessions export metrics, logs and spans to genai-traces (sd:6944, sd:12284); the stage passes
 #: `--otel ENDPOINT PROTOCOL HOST` on the hub only. The source wins here: a key with another
 #: value is rewritten, so the endpoint follows genai-traces and prompts stay out of the logs.
 #: cron-jobs.sh adds sd.job to OTEL_RESOURCE_ATTRIBUTES through --settings: this env beats
@@ -103,6 +103,8 @@ def otel_env(endpoint, protocol, host):
         "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
         "OTEL_METRICS_EXPORTER": "otlp",
         "OTEL_LOGS_EXPORTER": "otlp",
+        "OTEL_TRACES_EXPORTER": "otlp",
+        "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA": "1",
         "OTEL_EXPORTER_OTLP_ENDPOINT": endpoint,
         "OTEL_EXPORTER_OTLP_PROTOCOL": protocol,
         "OTEL_RESOURCE_ATTRIBUTES": f"service.namespace=sd-workflow,host.name={host}",
