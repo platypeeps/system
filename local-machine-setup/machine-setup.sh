@@ -2446,11 +2446,61 @@ cc_unstage_copies() {
 # to commit, and no pull writes its path (sd:11815). Any failed probe
 # means no seed, so the file counts as uncommitted.
 cc_is_seed() {
-  case $1 in cron-jobs/jobs/*/* | \"*) return 1 ;; cron-jobs/jobs/?*.job) ;; *) return 1 ;; esac
-  [ -f "$cc_root/$1" ] && [ ! -L "$cc_root/$1" ] || return 1
-  cmp -s "$ROOT/local-cron-jobs/examples/${1#cron-jobs/jobs/}" "$cc_root/$1" || return 1
+  cc_example_bytes "$1" || return 1
   cis_entry=$(GIT_LITERAL_PATHSPECS=1 git -C "$cc_root" ls-tree origin/main -- "$1" 2>/dev/null) || return 1
   [ -z "$cis_entry" ]
+}
+
+# cc_example_bytes REL: REL is a regular cron-jobs/jobs/<job>.job that
+# holds its example's bytes, as the cron stage seeds it, now or as an
+# older version had them (cron_copy_from_example).
+cc_example_bytes() {
+  case $1 in cron-jobs/jobs/*/* | \"*) return 1 ;; cron-jobs/jobs/?*.job) ;; *) return 1 ;; esac
+  [ -f "$cc_root/$1" ] && [ ! -L "$cc_root/$1" ] || return 1
+  cmp -s "$ROOT/local-cron-jobs/examples/${1#cron-jobs/jobs/}" "$cc_root/$1" \
+    || cron_copy_from_example "$cc_root/$1" "$(basename "$1" .job)"
+}
+
+# cc_is_held REL: an untracked seed (cc_example_bytes) whose path
+# origin/main holds with other bytes and the same exec bit: another
+# machine published the job file. Untracked, it stopped every pull
+# (sd:12078). It is no config of the operator's, so --apply writes
+# origin/main's bytes into it in place (cc_fill_held), keeping its
+# mode, xattrs and ACLs; it is then a copy the pull stages past.
+cc_is_held() {
+  cc_example_bytes "$1" || return 1
+  cih_entry=$(GIT_LITERAL_PATHSPECS=1 git -C "$cc_root" ls-tree --format='%(objectmode) %(objectname)' origin/main -- "$1" 2>/dev/null) || return 1
+  cih_x=$(ls -ld "$cc_root/$1" 2>/dev/null | cut -c4) || return 1
+  case $cih_entry in
+    "100644 "*) [ "$cih_x" = - ] || return 1 ;;
+    "100755 "*) [ "$cih_x" = x ] || return 1 ;;
+    *) return 1 ;;
+  esac
+  cih_blob=$(git -C "$cc_root" hash-object --no-filters -- "$1" 2>/dev/null) || return 1
+  [ "$cih_blob" != "${cih_entry#* }" ]
+}
+
+# cc_held_list: cc_untracked's held seeds now, one per line.
+cc_held_list() {
+  while IFS= read -r chl_p; do
+    [ -z "$chl_p" ] || ! cc_is_held "$chl_p" || printf '%s\n' "$chl_p"
+  done <<CHL_EOF
+$cc_untracked
+CHL_EOF
+}
+
+# cc_fill_held: write origin/main's bytes into each of cc_held_paths, in
+# place. The blob is read whole into .git first, so a failed read writes
+# nothing. An interrupted write leaves a file that is neither seed nor
+# copy: DIFFERS, which a checkout of the path ends.
+cc_fill_held() {
+  cfh_tmp="$cc_root/.git/cc-held.tmp"
+  printf '%s\n' "$cc_held_paths" | while IFS= read -r cfh_p; do
+    [ -n "$cfh_p" ] || continue
+    git -C "$cc_root" cat-file blob "origin/main:$cfh_p" >"$cfh_tmp" </dev/null 2>/dev/null \
+      && cat "$cfh_tmp" >"$cc_root/$cfh_p" || { rm -f "$cfh_tmp"; exit 1; }
+  done || return 1
+  rm -f "$cfh_tmp"
 }
 
 # cc_seed_count: how many of cc_untracked's files are seeds now.
@@ -2509,13 +2559,17 @@ config_clone() {
   # A seeded job file is not uncommitted config (sd:11815): it is not
   # DIFFERS and blocks no pull. Nothing publishes, moves or removes it:
   # a pushed seed met untracked copies on other machines, and a removal
-  # loses a mode, an xattr or an ACL (review rounds 2 and 3).
+  # loses a mode, an xattr or an ACL (review rounds 2 and 3). A seed
+  # whose path origin/main now holds changed is held (cc_is_held): --apply
+  # writes origin/main's bytes into it so the pull goes on (sd:12078).
   cc_seeds=$(cc_seed_count)
+  cc_held_paths=$(cc_held_list)
+  cc_held=$(printf '%s\n' "$cc_held_paths" | grep -c . || :)
   # --apply fast-forwards a root on main that is only behind (sd:9125)
   # and holds nothing but copies and seeds; anything else stays as it
   # is. Pushing stays by hand: the scan comes first. After the pull's own
   # fetch the copies and seeds are counted again: a change ends the pull.
-  if [ "$APPLY" -eq 1 ] && [ "$((cc_n - cc_copies - cc_seeds))$cc_ahead" = 00 ]; then
+  if [ "$APPLY" -eq 1 ] && [ "$((cc_n - cc_copies - cc_seeds - cc_held))$cc_ahead" = 00 ]; then
     cc_branch=$(git -C "$cc_root" symbolic-ref -q --short HEAD) || cc_branch=
     cc_was=$cc_copies
     if [ "$cc_branch" != main ]; then
@@ -2524,7 +2578,10 @@ config_clone() {
          && [ "$(git -C "$cc_root" rev-list --count HEAD..origin/main)" -gt 0 ] \
          && cc_tip_ok=1 && cc_scan && [ "$cc_copies" -eq "$cc_was" ] \
          && [ "$(cc_seed_count)" -eq "$cc_seeds" ] \
-         && [ "$((cc_n - cc_copies - cc_seeds))" -eq 0 ]; then
+         && [ "$(cc_held_list)" = "$cc_held_paths" ] \
+         && [ "$((cc_n - cc_copies - cc_seeds - cc_held))" -eq 0 ] \
+         && cc_fill_held && cc_scan \
+         && [ "$cc_copies" -eq "$((cc_was + cc_held))" ]; then
       if cc_stage_copies && run_ok git -C "$cc_root" merge -q --ff-only origin/main; then
         echo "  PULLED  config root $cc_root to $(git -C "$cc_root" rev-parse --short HEAD)"
       fi
@@ -2535,11 +2592,17 @@ config_clone() {
       return 0
     fi
     cc_seeds=$(cc_seed_count)
+    cc_held_paths=$(cc_held_list)
+    cc_held=$(printf '%s\n' "$cc_held_paths" | grep -c . || :)
   fi
   printf '%s' "$cc_copy_paths" | while IFS= read -r cc_p; do
     echo "  STALE   config root $cc_root/$cc_p is identical to origin/main's; --apply pulls past it once nothing else is uncommitted"
   done
-  cc_open=$((cc_n - cc_copies - cc_seeds))
+  printf '%s\n' "$cc_held_paths" | while IFS= read -r cc_p; do
+    [ -n "$cc_p" ] || continue
+    echo "  STALE   config root $cc_root/$cc_p is a seeded job file origin/main holds changed; --apply takes origin/main's once nothing else is uncommitted"
+  done
+  cc_open=$((cc_n - cc_copies - cc_seeds - cc_held))
   [ "$cc_open" -le 0 ] || echo "  DIFFERS config root $cc_root has $cc_open uncommitted change(s); commit them there"
   [ "$cc_ahead" -eq 0 ] || echo "  DIFFERS config root $cc_root has $cc_ahead unpushed commit(s); push them"
   if [ "$((cc_n - cc_seeds))$cc_ahead" = 00 ]; then

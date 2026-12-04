@@ -338,6 +338,85 @@ class ConfigClone(base.SyntheticHome):
         self.assertNotIn("DIFFERS", out)
         self.assertFalse((self.config_root / ".git/seed-aside").exists())
 
+    def push_job_from_elsewhere(self, body):
+        other = self.push_from_elsewhere("other")
+        job = other / "cron-jobs/jobs" / f"{self.SEED_JOB}.job"
+        job.parent.mkdir(parents=True, exist_ok=True)
+        job.write_text(body)
+        self.git(other, "add", "-A")
+        self.git(other, "commit", "-q", "-m", "published")
+        self.git(other, "push", "-q", "origin", "main")
+        return other
+
+    def test_a_seed_origin_holds_changed_takes_origins_in_place(self):
+        """sd:12078: another machine published the job file with other
+        bytes; the untracked seed here then blocked every pull."""
+        self.committed_root()
+        seed = self.seed_example()
+        seed.write_text(self.SEED_BODY)
+        seed.chmod(0o600)
+        before = seed.stat()
+        published = self.SEED_BODY + "# operator\n"
+        other = self.push_job_from_elsewhere(published)
+        self.git(self.config_root, "fetch", "-q", "origin")
+
+        dry = self.run_repos()
+        self.assertIn(f"STALE   config root {seed} is a seeded job file", dry)
+        self.assertNotIn("DIFFERS", dry)
+        self.assertEqual(seed.read_text(), self.SEED_BODY)
+
+        out = self.run_repos("--apply")
+        self.assertIn(f"PULLED  config root {self.config_root} to {self.head(other)[:7]}", out)
+        self.assertEqual(seed.read_text(), published)
+        after = seed.stat()
+        self.assertEqual((after.st_ino, after.st_mode), (before.st_ino, before.st_mode))
+        self.assertEqual(self.status(), "")
+        self.assertNotIn("DIFFERS", out)
+
+        again = self.run_repos("--apply")
+        self.assertNotIn("PULLED", again)
+        self.assertIn(f"ok      config root {self.config_root} committed", again)
+
+    def test_a_seed_of_an_older_example_origin_holds_is_pulled_past(self):
+        self.committed_root()
+        seed = self.seed_example()
+        seed.write_text(self.SEED_BODY)
+        self.git(None, "init", "-q", "-b", "main", str(self.repo))
+        self.git(self.repo, "add", "local-cron-jobs/examples")
+        self.git(self.repo, "commit", "-q", "-m", "example v1")
+        example = self.repo / "local-cron-jobs/examples" / f"{self.SEED_JOB}.job"
+        example.write_text(self.SEED_BODY + "JOB_TIMEOUT=60\n")
+        self.git(self.repo, "commit", "-qam", "example v2")
+        other = self.push_job_from_elsewhere(self.SEED_BODY + "JOB_TIMEOUT=60\n")
+
+        out = self.run_repos("--apply")
+        self.assertIn(f"PULLED  config root {self.config_root} to {self.head(other)[:7]}", out)
+        self.assertEqual(seed.read_text(), self.SEED_BODY + "JOB_TIMEOUT=60\n")
+        self.assertEqual(self.status(), "")
+
+    def test_a_seed_beside_other_dirt_is_not_rewritten(self):
+        self.committed_root()
+        seed = self.seed_example()
+        seed.write_text(self.SEED_BODY)
+        (self.config_root / "notes.txt").write_text("mine\n")
+        self.push_job_from_elsewhere(self.SEED_BODY + "# operator\n")
+
+        out = self.run_repos("--apply")
+        self.assertNotIn("PULLED", out)
+        self.assertIn("1 uncommitted change(s)", out)
+        self.assertEqual(seed.read_text(), self.SEED_BODY)
+
+    def test_an_edited_seed_origin_holds_is_differs_and_kept(self):
+        self.committed_root()
+        seed = self.seed_example()
+        seed.write_text(self.SEED_BODY + "# mine\n")
+        self.push_job_from_elsewhere(self.SEED_BODY + "# operator\n")
+
+        out = self.run_repos("--apply")
+        self.assertNotIn("PULLED", out)
+        self.assertIn("1 uncommitted change(s)", out)
+        self.assertEqual(seed.read_text(), self.SEED_BODY + "# mine\n")
+
     def test_an_edited_or_linked_seed_is_differs(self):
         self.committed_root()
         seed = self.seed_example()
