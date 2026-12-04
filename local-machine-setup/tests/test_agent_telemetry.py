@@ -49,6 +49,7 @@ OTEL_ENV = {
     "OTEL_RESOURCE_ATTRIBUTES": f"service.namespace=sd-workflow,host.name={HOST}",
     "OTEL_LOG_USER_PROMPTS": "0",
     "OTEL_LOG_TOOL_DETAILS": "0",
+    "OTEL_LOG_TOOL_CONTENT": "0",
 }
 # genai-traces' collector with the pipelines sd:6942 adds, and without them.
 COLLECTOR = ("service:\n  pipelines:\n    traces:\n      receivers: [otlp]\n"

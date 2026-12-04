@@ -110,6 +110,7 @@ def otel_env(endpoint, protocol, host):
         "OTEL_RESOURCE_ATTRIBUTES": f"service.namespace=sd-workflow,host.name={host}",
         "OTEL_LOG_USER_PROMPTS": "0",
         "OTEL_LOG_TOOL_DETAILS": "0",
+        "OTEL_LOG_TOOL_CONTENT": "0",
     }
 
 
