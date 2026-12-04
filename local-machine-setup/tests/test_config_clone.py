@@ -376,25 +376,57 @@ class ConfigClone(base.SyntheticHome):
         self.assertNotIn("PULLED", again)
         self.assertIn(f"ok      config root {self.config_root} committed", again)
 
-    def test_an_interrupted_fill_leaves_the_job_file_whole(self):
-        """Review round 1: the fill truncated the live job file, so a
-        write that died halfway left cron an empty or partial job."""
+    def held_seed(self):
         self.committed_root()
         seed = self.seed_example()
         seed.write_text(self.SEED_BODY)
         self.push_job_from_elsewhere(self.SEED_BODY + "# operator\n")
-        # cat dies after a few bytes when it copies the fetched blob.
-        base.write_exec(self.stubs / "cat", "#!/bin/sh\n"
-                        'case "$*" in *cc-held*) head -c 5 "$1"; kill -9 $$ ;; esac\n'
-                        'exec /bin/cat "$@"\n')
+        return seed
+
+    def scratch(self, seed):
+        return seed.parent / f".{seed.name}.cc-held"
+
+    def test_an_interrupted_fill_leaves_the_job_file_whole(self):
+        """Review round 1: the fill truncated the live job file, so a
+        write that died halfway left cron an empty or partial job."""
+        seed = self.held_seed()
+        # The writer dies after a few bytes of the new file.
+        base.write_exec(self.stubs / "python3", "#!/bin/sh\n"
+                        'case "$*" in *cc-held*) printf JOB_S >"$5"; kill -9 $$ ;; esac\n'
+                        'exec /usr/bin/python3 "$@"\n')
 
         self.run_repos("--apply")
         self.assertEqual(seed.read_text(), self.SEED_BODY)
 
-        (self.stubs / "cat").unlink()
+        (self.stubs / "python3").unlink()
         out = self.run_repos("--apply")
         self.assertIn("PULLED", out)
         self.assertEqual(seed.read_text(), self.SEED_BODY + "# operator\n")
+        self.assertFalse(self.scratch(seed).exists())
+        self.assertEqual(self.status(), "")
+
+    def test_a_copying_mv_cannot_leave_the_job_file_partial(self):
+        """Review round 2: mv copies when its source is on another
+        filesystem, so the job file is replaced by rename(2) alone."""
+        seed = self.held_seed()
+        # mv as it acts across filesystems, dying mid-copy.
+        base.write_exec(self.stubs / "mv", "#!/bin/sh\n"
+                        'for a; do d=$a; done\n'
+                        'case "$*" in *cc-held*) printf JOB_S >"$d"; kill -9 $$ ;; esac\n'
+                        'exec /bin/mv "$@"\n')
+
+        self.run_repos("--apply")
+        self.assertIn(seed.read_text(),
+                      (self.SEED_BODY, self.SEED_BODY + "# operator\n"))
+
+    def test_a_leftover_scratch_file_blocks_no_pull(self):
+        seed = self.held_seed()
+        self.scratch(seed).write_text("JOB_S")
+
+        out = self.run_repos("--apply")
+        self.assertIn("PULLED", out)
+        self.assertEqual(seed.read_text(), self.SEED_BODY + "# operator\n")
+        self.assertFalse(self.scratch(seed).exists())
         self.assertEqual(self.status(), "")
 
     def test_a_seed_of_an_older_example_origin_holds_is_pulled_past(self):
