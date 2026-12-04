@@ -564,7 +564,7 @@ This is the second guard: an old hub cut from the control plane already refuses,
    That rerun stays paused while an hourly snapshot taken here has a name the NAS holds for another snapshot; it names the folder to move aside.
 6. Read the report. Enqueue each NULL-host repository's open pull requests again, then run `sd restore resume`.
 7. Log in to each account its `accounts` block names, by hand on the standby: the work and personal Google accounts in workspace-mcp and Notion (sd:11928).
-   Slack is not one: the work satellite keeps its own login (sd:12227).
+   Slack is not one: the work satellite keeps its own login (sd:12227); the block still names it, as this hub takes the Slack requests of a satellite with no login.
    The block repeats on every run until the marker goes.
 
 A run that stops leaves `~/.local/state/sd/promote-intent`, which names the next step; `promote --apply` goes on from there.

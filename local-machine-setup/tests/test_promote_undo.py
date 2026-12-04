@@ -267,6 +267,8 @@ class Undo(PromoteCase):
         self.assertIn("  accounts    : sign out of each here by hand; the hand-back does not", result.stdout)
         for name in ACCOUNTS:
             self.assertRegex(result.stdout, rf"\n    {name}[^\n]*: [^\n]*(credentials|Clear authentication)")
+        # sd:12227: the Slack login promote names is the satellite's own too.
+        self.assertNotIn("Slack", result.stdout)
         # sd:11928: a Google login the work satellite's own workspace-mcp
         # held before the promotion stays (sd:11919).
         for name in ("work Google account", "personal Google account"):
