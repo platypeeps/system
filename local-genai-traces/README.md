@@ -103,8 +103,10 @@ file go on. Clear the endpoint and run `start` to turn it off.
 
 ## What exports here
 
-- The Aura helper, kept in its own repository: `aura.sh server`, `server-repo` and `experiment` set
-  `OTEL_EXPORTER_OTLP_ENDPOINT` to this service unless one is already exported.
+- The Aura helper, kept in its own repository (set `GENAI_TRACES_HOME`
+  in its `.env` to this folder): `aura.sh server`, `server-repo` and
+  `experiment` set `OTEL_EXPORTER_OTLP_ENDPOINT` to this service unless
+  one is already exported.
 - `local-jev`: with `JEV_TRACES_URL=http://127.0.0.1:4338/v1/traces` in
   `<config>/jev/.env`, each call sends one metadata-only span.
 - Anything else: export the lines `endpoint` prints: the standard

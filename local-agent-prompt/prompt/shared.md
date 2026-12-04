@@ -173,7 +173,7 @@ Send every Gen-AI experiment's traces to `~/repos/system/local-genai-traces`: on
 Run `genai-traces.sh status` first and start the collector unless it exits 0.
 Set `openinference.project.name` on a new source so Phoenix gives it its own project.
 Run Aura experiments only through its helper's `aura.sh experiment start|run|inspect`: it runs the local `aura-local:instrumented` image, labelled with its source commit.
-Rebuild that image with `aura.sh image` after changing the Aura checkout; `AURA_REPO` in the helper's `.env` names it.
+Rebuild that image with `aura.sh image` after changing the Aura checkout; `AURA_REPO` in the helper's `.env` names it, and `GENAI_TRACES_HOME` there names this `local-genai-traces` folder.
 Keep Aura changes local: never push the Aura checkout or open an upstream PR unasked.
 
 # Generated HTML and UI

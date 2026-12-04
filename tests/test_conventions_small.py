@@ -100,6 +100,14 @@ class ConventionText(unittest.TestCase):
         line = next(l for l in text.splitlines() if l.startswith("4. **Data and log folders**"))
         self.assertTrue(re.search(r"`state/`", line), line)
 
+    def test_the_aura_handoff_names_the_collector_setting(self):
+        # sd:11400 review: the Aura helper left this repository, so it finds
+        # local-genai-traces only through GENAI_TRACES_HOME in its .env. Each
+        # line that hands Aura's traces to the collector names that setting.
+        for path in ("local-agent-prompt/prompt/shared.md", "local-genai-traces/README.md"):
+            with self.subTest(path=path):
+                self.assertIn("GENAI_TRACES_HOME", (REPO_ROOT / path).read_text())
+
 
 if __name__ == "__main__":
     unittest.main()
