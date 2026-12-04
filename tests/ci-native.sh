@@ -156,6 +156,11 @@ python3 tests/test_conventions_small.py
 # the venv, and the guard below demands this line.
 python3 tests/test_env_precedence.py
 
+# A credential-gated status exits 3 with no <config>/<tool>/ folder, whatever
+# a shared env.sh exports (sd:11883). Stdlib only, so it runs here before the
+# venv, and the guard below demands this line.
+python3 tests/test_status_gate.py
+
 # tests/check.sh itself against stub suites (sd:2719, sd:2720): how many
 # jobs it runs at once and where it fetches the pinned pack from. Stdlib
 # and git only, so it runs here before the venv, and the guard below

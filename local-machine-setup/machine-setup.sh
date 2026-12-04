@@ -3533,6 +3533,7 @@ for k in sorted(set(sd_lib.CORE_CONFIG) - set(sd_lib.FLEET_KEYS)):
       sd.bulk_storage_root) ss_owner="the bulkmove stage's" ;;
       sys.cswap_account) ss_owner="local-cswap's" ;;
       sd.hub_name) ss_owner="the hub role's" ;;
+      sd.tmp_disk) ss_owner="the tmpdisk stage's" ;;
     esac
     if [ -n "$ss_owner" ]; then
       note_failure "$ss_from.sdconfig: $ss_key is $ss_owner to set" 1
@@ -5250,18 +5251,70 @@ stage_tmpdisk() {
   echo "== tmpdisk"
   if [ -z "$TMPDISK_MB" ]; then
     echo "  --      off: MACHINE_SETUP_TMPDISK_MB is unset"
+    # Off, the stage owns no disk: it takes back only its own mount
+    # point, or the gate keeps a disk no run checks any more.
+    tmpdisk_sd_key "" "$TMPDISK_VOLUMES/$TMPDISK_NAME" || :
     return 0
   fi
   case $TMPDISK_MB in
     *[!0-9]*|0*)
       echo "  DIFFERS MACHINE_SETUP_TMPDISK_MB='$TMPDISK_MB' is not a size in MiB; set a whole number such as 16384"
+      tmpdisk_sd_key "" "$TMPDISK_VOLUMES/$TMPDISK_NAME" || :
       return 0 ;;
   esac
   # Dry runs too: a read while another run sits between two steps sees
   # its device as no one's.
   tmpdisk_lock || return 0
+  TMPDISK_ACCEPTED=
   tmpdisk_locked || :
   rm -f "$TMPDISK_LOCK"
+  if [ -n "$TMPDISK_ACCEPTED" ]; then
+    tmpdisk_sd_key "$TMPDISK_VOLUMES/$TMPDISK_NAME" || :
+  else
+    # A rejected disk takes back only its own mount point: a path the
+    # operator named for another disk stays (lead review of build 2878).
+    tmpdisk_sd_key "" "$TMPDISK_VOLUMES/$TMPDISK_NAME" || :
+  fi
+}
+
+# The pack's gate takes the disk only at the path sd.tmp_disk names, and
+# only while it is mounted with .tmpdisk-ready (pack sd:11263): unset, the
+# gate runs without it. The stage names its mount point there only when
+# this run accepted the disk (ok, or made, mounted or recycled), and
+# unsets it otherwise: a disk of another size, unknown file system or
+# unreadable state may still hold an old ready mark (sd:11637). An empty
+# mount point means unset. Only a read that answers "not set" counts as
+# unset. Every exit of the stage but a held lock settles the key: the
+# run that holds the lock does. With a second argument the key is unset
+# only when it names that path; a path for another disk is left without
+# a line.
+tmpdisk_sd_key() { # mount point, or "" for unset; [only this value]
+  tk_sd="$SD_PACK_ROOT/bin/sd"
+  # No pack, no gate to tell: the repos stage clones it.
+  [ -x "$tk_sd" ] || return 0
+  tk_err=$(mktemp) || { note_failure "mktemp for sd config get sd.tmp_disk" 1; return 1; }
+  tk_rc=0
+  tk_have=$(bound_step 30 "$tk_sd" config get sd.tmp_disk 2>"$tk_err" </dev/null) || tk_rc=$?
+  if [ "$tk_rc" -ne 0 ]; then
+    if grep -qF "sd.tmp_disk is not set" "$tk_err"; then
+      tk_have=
+    else
+      note_failure "sd config get sd.tmp_disk: $(head -1 "$tk_err")" "$tk_rc"
+      rm -f "$tk_err"
+      return 1
+    fi
+  fi
+  rm -f "$tk_err"
+  [ -z "${2:-}" ] || [ -z "$tk_have" ] || [ "$tk_have" = "$2" ] || return 0
+  if [ "$tk_have" = "$1" ]; then
+    echo "  ok      sd setting sd.tmp_disk=${1:-unset}"
+  elif [ -z "$1" ]; then
+    echo "  DIFFERS sd setting sd.tmp_disk is $tk_have, want unset: the gate keeps \$TMPDIR until the disk is right"
+    run bound_step 30 "$tk_sd" config unset sd.tmp_disk
+  else
+    echo "  DIFFERS sd setting sd.tmp_disk is ${tk_have:-unset}, want $1"
+    run bound_step 30 "$tk_sd" config set sd.tmp_disk "$1"
+  fi
 }
 
 # Everything below runs under the lock.
@@ -5345,6 +5398,7 @@ tmpdisk_locked() {
       remount) say "write the markers in $td_mnt; diskutil unmount and mount it again" ;;
       recycle) say "while no consumer folder is on it: remove $td_mnt/.tmpdisk-ready; hdiutil detach $td_dev; make it again" ;;
     esac
+    TMPDISK_ACCEPTED=1
     return 0
   fi
   case $td_action in
@@ -5354,6 +5408,9 @@ tmpdisk_locked() {
       echo "  mounted $td_mnt again with its markers" ;;
     recycle) tmpdisk_recycle "$td_mnt" "$td_dev" "$td_sectors" || return 1 ;;
   esac
+  # Only a disk of the configured size, on APFS, that this run left
+  # mounted or ready reaches here; every other path returned above.
+  TMPDISK_ACCEPTED=1
 }
 
 # The one-shot move of a satellite's bulk storage from a local folder to
