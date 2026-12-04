@@ -53,7 +53,7 @@ Usage: night-triage.sh <command>
             `sd task add`; it replies with one answer per alert. 1680 s bound.
          4. settle: each alert gets one note, which releases the claim; a
             fix with evidence for every open followup is then acknowledged
-            with `sd reports acknowledge N --resolve-followups`. Both writes
+            with `sd reports acknowledge N` and the resolve flag. Both writes
             carry --if-revision, so another writer's change is judged again.
          Exits 0 when every alert is settled, non-zero when any step fails;
          a failure before step 4 leaves every alert as it was.

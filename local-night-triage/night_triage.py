@@ -284,9 +284,15 @@ def claim(binary, host, claims, context):
     print(len(found))
 
 
+# The note kinds that block an acknowledge, each with the flag that resolves
+# it: pack sd:11276 renames followup to action, with no alias; both are read
+# so the job works on either side of that change.
+RESOLVE = {"followup": "--resolve-followups", "action": "--resolve-actions"}
+
+
 def _open_followups(notes):
-    return [{"id": n["id"], "body": n["body"][:2000], "session": n.get("session")} for n in notes
-            if n["kind"] == "followup" and not n.get("resolved_at")]
+    return [{"id": n["id"], "kind": n["kind"], "body": n["body"][:2000], "session": n.get("session")}
+            for n in notes if n["kind"] in RESOLVE and not n.get("resolved_at")]
 
 
 def _history(notes, host):
@@ -346,7 +352,11 @@ def _reply(text):
             start = text.find("{", start + 1)
             continue
         if isinstance(value, dict) and isinstance(value.get("alerts"), list):
-            return {entry.get("id"): entry for entry in value["alerts"] if isinstance(entry, dict)}
+            # An id that is no int or text keys nothing, and true would key
+            # alert 1: either answers no alert.
+            return {entry["id"]: entry for entry in value["alerts"]
+                    if isinstance(entry, dict) and isinstance(entry.get("id"), (int, str))
+                    and not isinstance(entry["id"], bool)}
         start = text.find("{", start + 1)
     raise Refused("the reply holds no object with an `alerts` list")
 
@@ -381,8 +391,10 @@ def verdict(alert, entry, host):
         return (f"{WHO} on {host}: waits until {on.isoformat()} on {_text(entry['run'])}: {summary}; "
                 f"parked until then (runs: {alert.get('runs', 1)})."), PARK
     if outcome == "fixed":
-        evidence = [_text(line) for line in entry.get("evidence") or [] if _text(line)]
-        followups = entry.get("followups") or {}
+        # The reply is the model's: a field of another type is no answer.
+        evidence = entry.get("evidence") if isinstance(entry.get("evidence"), list) else []
+        evidence = [_text(line) for line in evidence if _text(line)]
+        followups = entry.get("followups") if isinstance(entry.get("followups"), dict) else {}
         if people:
             return (f"{WHO} on {host}: not acknowledged: followups a person wrote need a fix or "
                     f"check they accept: {', '.join(people)}. Reported: {summary or '(none)'}"), False
@@ -435,9 +447,9 @@ def apply(binary, host, claims, context, reply):
                                      "the run; left to them; claim released."), False
             else:
                 # Judge against the followups open now: a rerun that failed
-                # again adds one, and --resolve-followups would close it.
-                note, acknowledge = verdict(dict(alert, followups=_open_followups(current["notes"])),
-                                            entry, host)
+                # again adds one, and the resolve flag would close it.
+                opened = _open_followups(current["notes"])
+                note, acknowledge = verdict(dict(alert, followups=opened), entry, host)
                 if current["item"]["status"] != "planning":
                     acknowledge = False
             try:
@@ -464,8 +476,11 @@ def apply(binary, host, claims, context, reply):
         if not acknowledge:
             return
         try:
+            # Only the flag the open notes' kind needs: no pack parses both,
+            # and with none open, none is needed. Mixed kinds pass both, and
+            # the pack refuses the call.
             sd(binary, "reports", "acknowledge", item, "--if-revision", noted["revision"],
-               "--resolve-followups")
+               *sorted({RESOLVE[f["kind"]] for f in opened}))
         except RuntimeError:
             if unchanged_since(item, noted["revision"]):
                 raise
