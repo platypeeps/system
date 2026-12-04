@@ -1207,6 +1207,9 @@ done
         self.assertEqual(cache.problems(self.env), [])
         with (self.config / "secrets/secrets.list").open("a") as f:
             f.write("beta-token - shell personal -\n")
+        # Only a name this machine's env.sh reads counts (#815).
+        with self.shell.open("a") as f:
+            f.write('export B="${__st_s_beta_token-$__st_miss}"\n')
         self.assertEqual(cache.problems(self.env), ["CACHE   lacks beta-token; run secrets.sh cache"])
 
     # Row 5, switch: a rewrite that exports otherwise stops with the file
