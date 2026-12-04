@@ -56,9 +56,12 @@ fi
 # machine failed 2026-11-28 (sd:11058); a local unpushed commit beside one
 # from elsewhere failed 12-01 and 12-02 (sd:11552). A fast-forward when it
 # can, else a merge of the upstream, as a session would make by hand; the
-# job pushes nothing. A merge that conflicts is aborted, so HEAD and the
-# tree stay as found, and git refuses one that would overwrite a local
-# edit. Capture's own refusal then names the fix. The fetch is bounded.
+# job pushes nothing. It destroys nothing it does not own: git refuses an
+# update that would overwrite a local edit; one that would write over an
+# ignored file is not started (git's 3-way merge overwrites those even
+# with --no-overwrite-ignore); merge-tree checks first that the merge
+# cannot conflict; and the job aborts no merge, so one a person opens
+# meanwhile stays theirs. Capture's refusal then names the fix.
 repo=$(git -C "$PROFILE_DIR" rev-parse --show-toplevel 2>/dev/null || :)
 if [ -n "$repo" ] && git -C "$repo" rev-parse --verify --quiet '@{u}' >/dev/null 2>&1; then
   . "$DIR/../lib/bounded.sh"
@@ -68,10 +71,13 @@ if [ -n "$repo" ] && git -C "$repo" rev-parse --verify --quiet '@{u}' >/dev/null
     # Someone's merge is open here; it is theirs to finish.
     echo "profile-autocapture: a merge is open in $repo; left as it is." >&2
   elif ! { st_step 120 env GIT_SSH_COMMAND="ssh -o ConnectTimeout=5" git -C "$repo" fetch --quiet \
-           && { git -C "$repo" merge --ff-only --quiet '@{u}' 2>/dev/null \
-                || git -C "$repo" merge --no-edit --quiet '@{u}'; }; }; then
-    # Only the merge this run started can be open now.
-    [ ! -e "$mhead" ] || git -C "$repo" merge --abort || :
+           && up=$(git -C "$repo" rev-parse --verify '@{u}^{commit}') \
+           && tree=$(git -C "$repo" merge-tree --write-tree HEAD "$up") \
+           && [ -z "$(git -C "$repo" diff --name-only -z HEAD "$tree" \
+                | xargs -0 sh -c '[ "$#" -eq 0 ] || exec git -C "$0" --literal-pathspecs \
+                    ls-files --others --ignored --exclude-standard -- "$@"' "$repo")" ] \
+           && { git -C "$repo" merge --ff-only --no-overwrite-ignore --quiet "$up" 2>/dev/null \
+                || git -C "$repo" merge --no-edit --no-overwrite-ignore --quiet "$up"; }; }; then
     echo "profile-autocapture: could not bring $repo up to its upstream; capture decides." >&2
   fi
 fi

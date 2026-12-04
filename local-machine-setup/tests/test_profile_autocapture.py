@@ -280,8 +280,8 @@ class FastForward(Fixture):
                          "the job pushed")
         self.assertTrue((self.config / "stub-args").exists(), "capture did not run")
 
-    def test_a_conflicting_merge_is_aborted_and_named(self):
-        """PIN: a merge that conflicts leaves HEAD and the tree as found."""
+    def test_a_conflicting_merge_is_not_started(self):
+        """PIN: a merge that would conflict leaves HEAD and the tree as found."""
         head = self.commit_local("shared.env", "local line\n")
         result = self.run_isolated()
         self.assertEqual(git(self.config, "rev-parse", "HEAD").strip(), head)
@@ -289,6 +289,59 @@ class FastForward(Fixture):
         self.assertEqual((self.config / "shared.env").read_text(), "local line\n")
         self.assertIn("could not bring", result.stderr)
         self.assertTrue((self.config / "stub-args").exists(), "capture did not run")
+
+    def ignore_local(self, name, text):
+        with open(self.config / ".git" / "info" / "exclude", "a") as fh:
+            fh.write(name + "\n")
+        (self.config / name).write_text(text)
+
+    def test_an_ignored_local_file_survives_a_fast_forward(self):
+        """REGRESSION (sd:11552): git overwrites an ignored file the
+        upstream adds; a local roster kept ignored was lost that way."""
+        self.ignore_local("shared.env", "ignored local\n")
+        result = self.run_isolated()
+        self.assertEqual((self.config / "shared.env").read_text(), "ignored local\n")
+        self.assertIn("could not bring", result.stderr)
+        self.assertTrue((self.config / "stub-args").exists(), "capture did not run")
+
+    def test_an_ignored_local_file_survives_a_merge(self):
+        """REGRESSION (sd:11552): the same, on the diverged merge path."""
+        head = self.commit_local("local-only", "x\n")
+        self.ignore_local("shared.env", "ignored local\n")
+        result = self.run_isolated()
+        self.assertEqual((self.config / "shared.env").read_text(), "ignored local\n")
+        self.assertEqual(git(self.config, "rev-parse", "HEAD").strip(), head)
+        self.assertIn("could not bring", result.stderr)
+
+    def test_an_unrelated_ignored_file_does_not_block_the_update(self):
+        """PIN: only an ignored file the update would write blocks it."""
+        self.ignore_local("local-cache", "kept\n")
+        result = self.run_isolated()
+        self.assertEqual(git(self.config, "rev-parse", "HEAD").strip(), self.upstream,
+                         result.stdout + result.stderr)
+        self.assertEqual((self.config / "local-cache").read_text(), "kept\n")
+        self.assertNotIn("could not bring", result.stderr)
+        # Up to date now: an empty change list blocks nothing either.
+        result = self.run_isolated()
+        self.assertNotIn("could not bring", result.stderr)
+
+    def test_a_merge_opened_during_the_run_is_not_aborted(self):
+        """REGRESSION (sd:11552): a merge someone opens while the fetch
+        runs failed the job's own merge, and the job aborted theirs."""
+        self.commit_local("shared.env", "local line\n")
+        real = shutil.which("git")
+        shim = pathlib.Path(self.tmp) / "shim"
+        shim.mkdir()
+        (shim / "git").write_text(f"""#!/bin/sh
+"{real}" "$@"; rc=$?
+case " $* " in *" fetch "*) "{real}" -C "{self.config}" merge -q '@{{u}}' >/dev/null 2>&1 ;; esac
+exit $rc
+""")
+        (shim / "git").chmod(0o755)
+        result = self.run_job(env={**fixture_config.GIT_ISOLATION,
+                                   "PATH": f"{shim}:{os.environ['PATH']}"})
+        self.assertTrue((self.config / ".git" / "MERGE_HEAD").exists(),
+                        result.stdout + result.stderr)
 
     def test_an_open_merge_is_left_to_its_owner(self):
         """PIN: a merge someone left open is neither finished nor aborted."""
