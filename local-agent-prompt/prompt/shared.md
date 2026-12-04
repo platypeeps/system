@@ -159,8 +159,8 @@ Split the PR if the table shows it does too much; a deferred advisory filed as i
 
 # Tools
 
-Run `codex exec` as `timeout N codex exec -s read-only -o <out> "<prompt>" < /dev/null > <log> 2>&1`: without `< /dev/null` it waits on stdin forever.
-No new `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` within a minute means it hung: stop it and fix stdin.
+Run `codex exec` as `timeout N codex exec -s read-only -o <out> "<prompt>" < /dev/null > <log> 2>&1`: without `< /dev/null` it waits on stdin forever, and no new `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` within a minute means it hung.
+When a check needs an additional or independent reviewer or labeler (a third grader, a check on a grader that shares a model with what it grades), use MiniMax-M3 (the registry's `minimax` entry, token plan): it is neither Claude nor codex; keep each raw reply and re-run one that breaks the JSON shape (it drifted on 29% of runs, pack sd:1821); the live reviewer order stays as the registry sets it.
 Claude Code strips `CLAUDE_CODE_OAUTH_TOKEN` from Bash, and env.sh exports it as `CUSTOM_CLAUDE_CODE_OAUTH_TOKEN` so day-to-day claude keeps its own login: set it on the line that starts `claude`: `. "$HOME/.config/shell/env.sh" >/dev/null 2>&1; CLAUDE_CODE_OAUTH_TOKEN="$CUSTOM_CLAUDE_CODE_OAUTH_TOKEN" <cmd>`.
 Never copy that token into `settings.json`, a script or a log.
 Rotate no key or token exposed only in local files; rotate one exposed where others can read it (public GitHub, a shared cloud drive): local exposure stays on the operator's machines.
