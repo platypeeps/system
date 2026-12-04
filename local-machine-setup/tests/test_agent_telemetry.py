@@ -42,11 +42,14 @@ OTEL_ENV = {
     "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
     "OTEL_METRICS_EXPORTER": "otlp",
     "OTEL_LOGS_EXPORTER": "otlp",
+    "OTEL_TRACES_EXPORTER": "otlp",
+    "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA": "1",
     "OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:4337",
     "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc",
     "OTEL_RESOURCE_ATTRIBUTES": f"service.namespace=sd-workflow,host.name={HOST}",
     "OTEL_LOG_USER_PROMPTS": "0",
     "OTEL_LOG_TOOL_DETAILS": "0",
+    "OTEL_LOG_TOOL_CONTENT": "0",
 }
 # genai-traces' collector with the pipelines sd:6942 adds, and without them.
 COLLECTOR = ("service:\n  pipelines:\n    traces:\n      receivers: [otlp]\n"
