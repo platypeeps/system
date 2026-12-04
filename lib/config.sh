@@ -11,7 +11,7 @@
 #   ${SYSTEM_TOOLS_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/system}/<tool>/
 #
 # <tool> is the folder name minus `local-` (`repo-sync`, `notify`); a
-# `mezmo-*` folder keeps its full name (`mezmo-pipeline`). The repository
+# `mezmo-*` folder keeps its full name. The repository
 # keeps only the committed `.example` files.
 
 SYSTEM_TOOLS_CONFIG="${SYSTEM_TOOLS_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/system}"

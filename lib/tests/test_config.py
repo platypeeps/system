@@ -562,8 +562,8 @@ class EnvFile(unittest.TestCase):
 
     def test_a_script_default_that_is_not_exported_loses_to_the_file(self):
         # sd:3553 review. Only the environment is the operator's override. A
-        # default the script assigned itself (mezmo-pipeline/lib.sh sets
-        # MEZMO_API_BASE before it loads the file) must not beat the file.
+        # default the script assigned itself before it loads the file must
+        # not beat the file.
         done = shell('A=default; B=also; st_source_env notify; sh -c \'printf "%s|%s" "$A" "$B"\'', self.envv)
         self.assertEqual(done.stdout, "1|two words")
 

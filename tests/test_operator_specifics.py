@@ -79,7 +79,6 @@ RULES = {
             "local-machine-setup/REFERENCE.md": "documents the opt-in helper",
             "local-machine-setup/machine-setup.sh": "names the opt-in helper as an example",
             "local-machine-setup/tests/test_sdm_login.py": "tests the opt-in helper",
-            "mezmo-jenkins/": "the work helper reaches Jenkins through it",
             "tests/test_help_forms.py": "lists the opt-in helper's help form",
         },
     ),
@@ -193,7 +192,7 @@ class TheScan(unittest.TestCase):
     def test_an_allowed_path_and_a_dated_record_are_skipped(self):
         self.assertEqual([], self.scan({
             "docs/work/2026-01-01-x/design.md": "/Volumes/local at 09:00 MDT\n",
-            "mezmo-jenkins/README.md": "through StrongDM\n",
+            "local-machine-setup/REFERENCE.md": "through StrongDM\n",
         }))
 
 

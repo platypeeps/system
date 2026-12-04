@@ -49,7 +49,7 @@ Area rules load from `.claude/rules/` when you touch matching files (index at th
 - The workflow dashboard is the pack's, at `$SD_PACK_ROOT/dashboard/` (pack sd:5987); read its `RUNTIME.md` before changing the service.
   - A change to what a Help page section describes (Machines, The system repo, Hub and satellites, Load and capacity) updates that section in the pack's `dashboard/sd_dashboard/v2/help.md`, or files a pack item for it: Help is the operator's map (operator 2026-11-30).
 - `local-*` folders run local services or tools; `network-testing` is iperf3/ping tooling.
-- `mezmo-*` folders are helpers for the Mezmo API and its test data; only they may name that product.
+- The `mezmo-*` helpers moved to their own repository (sd:11400); no tracked file here names that product.
   - `tests/test_product_name.py` enforces it in the `make check` preflight; its `ALLOWED` entries carry their reasons.
 - `lib/` holds the shared config resolver (`lib/config.sh` for shell, `lib/system_tools_config.py` for Python), `lib/bounded.sh`, the bounded step for unattended jobs (`st_bounded`, `st_step`), and `lib/claude_quarantine.sh`, the claude and codex casks' verify-then-clear.
   - Code a cron job runs calls brew, mas, softwareupdate and remote git only through `st_step`, and curl with `--max-time`; `lib/tests/test_bounded.py` fails a bare call (sd:3536).
@@ -89,11 +89,11 @@ Deliberate deviations: each ends with its reason (`Why:`); conform a tool once t
 
 - No-arg runs the action: `local-ha-mcp` serves; `local-agent-meter` records a reading; `local-scan-for-secrets` scans the cwd. Why: MCP clients, installed cron job copies and the operator's shell aliases run the bare command from their own config.
 - Bash, not POSIX sh: `local-cswap` and `tests/ci-native.sh`. Why: both need arrays and `pipefail`.
-- Compose, not `--rm` and `docker run`: `local-genai-traces`, `local-graphiti-mcp` and `mezmo-aura`. Why: genai-traces needs `restart: unless-stopped`; the other two run upstream's multi-container stacks.
+- Compose, not `--rm` and `docker run`: `local-genai-traces` and `local-graphiti-mcp`. Why: genai-traces needs `restart: unless-stopped`; graphiti runs upstream's multi-container stack.
 - Config outside `<root>/<tool>/`: `local-gito` sources `~/.gito/.env`; `local-prism` reads `~/.prism/.env`. Why: each wrapped tool reads its own documented file.
 - `local-cswap` reads the tracked `cswap-auto.conf`. Why: it holds defaults only, and the environment overrides each.
 - `local-cron-jobs` uses `local`. Why: every `sh` it runs under has it, and its helpers recurse.
-- Not a shell entrypoint: `local-agent-meter` runs `agent-meter.py`, `mezmo-webhook` runs `mezmo-webhook.js`, `mezmo-langchain` runs `main.py`. Why: each runs under its own runtime; a wrapper adds nothing.
+- Not a shell entrypoint: `local-agent-meter` runs `agent-meter.py`. Why: it runs under its own runtime; a wrapper adds nothing.
 - `status` reports state and exits 0, so it declares nothing: `local-agent-prompt`, `local-ai-apps`, `local-bin-links`. Why: each is a report a person or machine-setup reads, with no service to be broken.
 
 ## Planned work lives in `docs/work/`
