@@ -4111,9 +4111,9 @@ hub_role_labels() { # agent|cron
 # name|login|sign-out. The Google logins are listed again (sd:11928):
 # the promoted hub serves mail and Drive with them. A login the machine's
 # own workspace-mcp held before stays at the hand-back (sd:11919).
+# Slack is none: the work satellite keeps its own Slack login (sd:12227).
 ROLE_ACCOUNTS="work Google account, in workspace-mcp|in a Claude session here, call workspace-mcp's start_google_auth with it as user_google_email, then open the link it returns|delete its <address>.json in ~/.google_workspace_mcp/credentials, unless this machine's own workspace-mcp used it before the promotion
 personal Google account, in workspace-mcp|in a Claude session here, call workspace-mcp's start_google_auth with it as user_google_email, then open the link it returns|delete its <address>.json in ~/.google_workspace_mcp/credentials, unless this machine's own workspace-mcp used it before the promotion
-Slack, the Slack plugin's MCP server|in Claude Code, run /mcp, pick the Slack plugin's server, then Authenticate|in Claude Code, run /mcp, pick the Slack plugin's server, then Clear authentication
 Notion, the notion MCP server|in Claude Code, run /mcp, pick notion, then Authenticate|in Claude Code, run /mcp, pick notion, then Clear authentication"
 role_accounts() { # login|drill|signout
   case "$1" in

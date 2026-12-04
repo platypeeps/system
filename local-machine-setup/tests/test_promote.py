@@ -32,7 +32,9 @@ ROLE_JOBS = ["sd-db-backup", "sd-db-backup-hourly", "offsite-verify", "shadow-sy
 # lists each login, the hand-back each sign-out.
 # The Google logins are listed again (sd:11928): the promoted hub serves
 # mail and Drive with them.
-ACCOUNTS = ("work Google account", "personal Google account", "Slack", "Notion")
+# Slack is not one (sd:12227): the work satellite keeps its own Slack login,
+# so promote asks for none and the hand-back clears none.
+ACCOUNTS = ("work Google account", "personal Google account", "Notion")
 # The jobs the repository's own common.cron names: the cron stage installs them
 # on every machine, whoever holds the hub role (sd:8607). Read them from that
 # file, so a job added there needs no edit here.
@@ -608,6 +610,7 @@ class Promote(PromoteCase):
                           result.stdout)
             for name in ACCOUNTS:
                 self.assertRegex(result.stdout, rf"\n    {name}[^\n]*: [^\n]*(start_google_auth|Authenticate)")
+            self.assertNotIn("Slack", result.stdout)
         self.assertFalse((self.fixture.home / ".google_workspace_mcp").exists())
 
     def test_an_apply_holds_the_lanes_first(self):
