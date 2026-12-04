@@ -7,7 +7,6 @@ variable or reaches the network. Stdlib only, so it runs in the
 `tests/ci-native.sh` preflight.
 """
 
-import os
 import subprocess
 import tempfile
 import unittest
