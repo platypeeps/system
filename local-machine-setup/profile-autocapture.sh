@@ -56,12 +56,38 @@ fi
 # machine failed 2026-11-28 (sd:11058); a local unpushed commit beside one
 # from elsewhere failed 12-01 and 12-02 (sd:11552). A fast-forward when it
 # can, else a merge of the upstream, as a session would make by hand; the
-# job pushes nothing. It destroys nothing it does not own: git refuses an
-# update that would overwrite a local edit; one that would write over an
-# ignored file is not started (git's 3-way merge overwrites those even
-# with --no-overwrite-ignore); merge-tree checks first that the merge
-# cannot conflict; and the job aborts no merge, so one a person opens
-# meanwhile stays theirs. Capture's refusal then names the fix.
+# job pushes nothing. It destroys nothing it does not own: merge-tree
+# checks first that the merge cannot conflict, update_is_safe that it
+# writes only over plainly tracked files, and the job aborts no merge, so
+# one a person opens meanwhile stays theirs. Capture's refusal then names
+# the fix.
+
+# update_is_safe <repo> <tree>: 0 only when moving the checkout to <tree>
+# writes over nothing git would not protect. Git merges overwrite an
+# ignored file, and remove one where a folder goes, without asking; so
+# each path the update writes, and each folder above it, that exists on
+# disk must be exactly a plain index entry (`H`: tracked, not
+# assume-unchanged, not skip-worktree). It fails closed: a git call that
+# fails, or a name git has to quote, is "not safe".
+update_is_safe() {
+  _paths=$(git -C "$1" -c core.quotePath=false diff --name-only --no-renames \
+             --diff-filter=d HEAD "$2") || return 1
+  [ -n "$_paths" ] || return 0
+  printf '%s\n' "$_paths" | while IFS= read -r _p; do
+    case $_p in '"'*) exit 1 ;; esac
+    _q=$_p
+    while :; do
+      # A real folder above the path is fine; anything else in the way
+      # must be the tracked file itself.
+      if [ -L "$1/$_q" ] || { [ -e "$1/$_q" ] && { [ "$_q" = "$_p" ] || [ ! -d "$1/$_q" ]; }; }; then
+        _have=$(git -C "$1" --literal-pathspecs -c core.quotePath=false ls-files -v -- "$_q") || exit 1
+        [ "$_have" = "H $_q" ] || exit 1
+      fi
+      case $_q in */*) _q=${_q%/*} ;; *) break ;; esac
+    done
+  done
+}
+
 repo=$(git -C "$PROFILE_DIR" rev-parse --show-toplevel 2>/dev/null || :)
 if [ -n "$repo" ] && git -C "$repo" rev-parse --verify --quiet '@{u}' >/dev/null 2>&1; then
   . "$DIR/../lib/bounded.sh"
@@ -73,9 +99,7 @@ if [ -n "$repo" ] && git -C "$repo" rev-parse --verify --quiet '@{u}' >/dev/null
   elif ! { st_step 120 env GIT_SSH_COMMAND="ssh -o ConnectTimeout=5" git -C "$repo" fetch --quiet \
            && up=$(git -C "$repo" rev-parse --verify '@{u}^{commit}') \
            && tree=$(git -C "$repo" merge-tree --write-tree HEAD "$up") \
-           && [ -z "$(git -C "$repo" diff --name-only -z HEAD "$tree" \
-                | xargs -0 sh -c '[ "$#" -eq 0 ] || exec git -C "$0" --literal-pathspecs \
-                    ls-files --others --ignored --exclude-standard -- "$@"' "$repo")" ] \
+           && update_is_safe "$repo" "$tree" \
            && { git -C "$repo" merge --ff-only --no-overwrite-ignore --quiet "$up" 2>/dev/null \
                 || git -C "$repo" merge --no-edit --no-overwrite-ignore --quiet "$up"; }; }; then
     echo "profile-autocapture: could not bring $repo up to its upstream; capture decides." >&2

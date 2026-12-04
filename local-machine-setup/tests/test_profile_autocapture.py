@@ -325,6 +325,75 @@ class FastForward(Fixture):
         result = self.run_isolated()
         self.assertNotIn("could not bring", result.stderr)
 
+    def push_from_other(self, name, text):
+        other = pathlib.Path(self.tmp) / "other"
+        (other / name).parent.mkdir(parents=True, exist_ok=True)
+        (other / name).write_text(text)
+        git(other, "add", "-A")
+        git(other, "commit", "-qm", "more from another machine")
+        git(other, "push", "-q")
+
+    def run_with_failing_git(self, verb):
+        """The job with a git whose <verb> exits 1 and prints nothing."""
+        real = shutil.which("git")
+        shim = pathlib.Path(self.tmp) / "shim"
+        shim.mkdir()
+        (shim / "git").write_text(f"""#!/bin/sh
+case " $* " in *" {verb} "*) exit 1 ;; esac
+exec "{real}" "$@"
+""")
+        (shim / "git").chmod(0o755)
+        return self.run_job(env={**fixture_config.GIT_ISOLATION,
+                                 "PATH": f"{shim}:{os.environ['PATH']}"})
+
+    def test_a_check_that_cannot_run_blocks_the_update(self):
+        """REGRESSION (sd:11552): a failed `git diff` or `git ls-files`
+        printed nothing, which read as "no ignored file in the way"."""
+        for verb in ("diff", "ls-files"):
+            with self.subTest(verb=verb):
+                shutil.rmtree(pathlib.Path(self.tmp) / "shim", ignore_errors=True)
+                head = git(self.config, "rev-parse", "HEAD").strip()
+                if not (self.config / "local-only").exists():
+                    head = self.commit_local("local-only", "x\n")
+                    self.ignore_local("shared.env", "ignored local\n")
+                result = self.run_with_failing_git(verb)
+                self.assertEqual((self.config / "shared.env").read_text(), "ignored local\n")
+                self.assertEqual(git(self.config, "rev-parse", "HEAD").strip(), head)
+                self.assertIn("could not bring", result.stderr)
+
+    def test_an_ignored_file_where_the_upstream_puts_a_folder_survives(self):
+        """REGRESSION (sd:11552): the upstream adds nest/file; an ignored
+        local file named nest matched no checked path and was removed."""
+        self.push_from_other("nest/file", "from upstream\n")
+        for diverged in (False, True):
+            with self.subTest(diverged=diverged):
+                if diverged:
+                    self.commit_local("local-only", "x\n")
+                else:
+                    self.ignore_local("nest", "ignored local\n")
+                result = self.run_isolated()
+                self.assertTrue((self.config / "nest").is_file(), result.stderr)
+                self.assertEqual((self.config / "nest").read_text(), "ignored local\n")
+                self.assertIn("could not bring", result.stderr)
+
+    def test_a_file_git_assumes_unchanged_survives(self):
+        """PIN: a tracked file marked assume-unchanged, which git may
+        write over without looking, blocks the update."""
+        self.push_from_other(ROSTER, "seed-entry\nfrom-upstream\n")
+        git(self.config, "update-index", "--assume-unchanged", ROSTER)
+        (self.config / ROSTER).write_text("seed-entry\nlocal-edit\n")
+        result = self.run_isolated()
+        self.assertIn("local-edit", self.roster())
+        self.assertIn("could not bring", result.stderr)
+
+    def test_an_odd_path_name_blocks_the_update(self):
+        """PIN: a path the check cannot read plainly is not guessed at."""
+        self.push_from_other("odd\tname", "x\n")
+        head = git(self.config, "rev-parse", "HEAD").strip()
+        result = self.run_isolated()
+        self.assertEqual(git(self.config, "rev-parse", "HEAD").strip(), head)
+        self.assertIn("could not bring", result.stderr)
+
     def test_a_merge_opened_during_the_run_is_not_aborted(self):
         """REGRESSION (sd:11552): a merge someone opens while the fetch
         runs failed the job's own merge, and the job aborted theirs."""
