@@ -7,6 +7,7 @@ variable or reaches the network. Stdlib only, so it runs in the
 `tests/ci-native.sh` preflight.
 """
 
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -45,9 +46,16 @@ class StatusAsksForItsConfigFolder(unittest.TestCase):
         (stubs / "docker").chmod(0o755)
         self.base = {"PATH": f"{stubs}:/usr/bin:/bin", "HOME": str(self.root),
                      "SYSTEM_TOOLS_CONFIG": str(self.root / "config")}
+        # Each tool runs from a copy with no state/: a collector started
+        # from this checkout leaves state/started, which the status reads
+        # (lead review of build 2878).
+        self.tree = self.root / "tree"
+        for folder in {"lib", *(entry.split("/")[0] for entry, _, _ in GATED)}:
+            shutil.copytree(ROOT / folder, self.tree / folder,
+                            ignore=shutil.ignore_patterns("state", "logs"))
 
     def status(self, entry, extra):
-        return subprocess.run(["/bin/sh", str(ROOT / entry), "status"],
+        return subprocess.run(["/bin/sh", str(self.tree / entry), "status"],
                               env={**self.base, **extra}, capture_output=True,
                               text=True, timeout=60, stdin=subprocess.DEVNULL)
 
