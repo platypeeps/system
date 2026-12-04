@@ -817,3 +817,52 @@ class MachineHealthJob(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SeededJobIsNotPublished(Case):
+    """sd:11815, review rounds 2 and 3: a seed pushed from one machine
+    met an untracked copy on the next and stopped its pulls. The cron
+    stage writes the job file and nothing in the config root's git."""
+
+    def setUp(self):
+        super().setUp()
+        (self.profiles / "personal.cron").write_text(f"{OTHER_JOB}\n")
+        self.remote = self.base / "config.git"
+        self.cfg_git("init", "-q", "--bare", "-b", "main", str(self.remote), cwd=None)
+        self.cfg_git("init", "-q", "-b", "main")
+        self.cfg_git("add", "-A")
+        self.cfg_git("commit", "-qm", "config")
+        self.cfg_git("remote", "add", "origin", str(self.remote))
+        self.cfg_git("push", "-q", "-u", "origin", "main")
+        write_exec(self.stubs / "git",
+                   "#!/bin/sh\nGIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "
+                   f"exec '{REAL_GIT}' \"$@\"\n")
+        self.seeded = self.jobs / f"{OTHER_JOB}.job"
+        self.rel = f"cron-jobs/jobs/{OTHER_JOB}.job"
+
+    def cfg_git(self, *args, cwd=True):
+        prefix = [REAL_GIT, "-C", str(self.config)] if cwd else [REAL_GIT]
+        identity = {"GIT_AUTHOR_NAME": "operator", "GIT_AUTHOR_EMAIL": "operator@example.test",
+                    "GIT_COMMITTER_NAME": "operator", "GIT_COMMITTER_EMAIL": "operator@example.test"}
+        return subprocess.run([*prefix, "-c", "commit.gpgsign=false", *args],
+                              env={**fixture_config.git_env(), **identity},
+                              check=True, capture_output=True, text=True).stdout
+
+    def remote_head(self):
+        return subprocess.run([REAL_GIT, "--git-dir", str(self.remote), "rev-parse", "main"],
+                              capture_output=True, text=True, check=True).stdout
+
+    def test_the_seed_stays_untracked_and_nothing_is_pushed(self):
+        (self.config / "staged.txt").write_text("staged\n")
+        self.cfg_git("add", "staged.txt")
+        head, remote = self.cfg_git("rev-parse", "HEAD"), self.remote_head()
+        result = self.run_script("update", "cron", "--apply")
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, out)
+        self.assertTrue(self.seeded.is_file())
+        self.assertNotIn("SEEDED", out)
+        self.assertEqual(self.cfg_git("rev-parse", "HEAD"), head)
+        self.assertEqual(self.remote_head(), remote)
+        status = self.cfg_git("status", "--porcelain", "-uall")
+        self.assertIn(f"?? {self.rel}\n", status)
+        self.assertIn("A  staged.txt\n", status)
