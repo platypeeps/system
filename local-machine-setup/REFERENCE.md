@@ -563,7 +563,8 @@ This is the second guard: an old hub cut from the control plane already refuses,
    If a NAS root still cannot be listed, the hub serves but the promotion pauses: the NAS copies refuse until `promote --apply` runs again with the NAS back.
    That rerun stays paused while an hourly snapshot taken here has a name the NAS holds for another snapshot; it names the folder to move aside.
 6. Read the report. Enqueue each NULL-host repository's open pull requests again, then run `sd restore resume`.
-7. Log in to each account its `accounts` block names, by hand on the standby: the work and personal Google accounts in workspace-mcp, Slack and Notion (sd:11928).
+7. Log in to each account its `accounts` block names, by hand on the standby: the work and personal Google accounts in workspace-mcp and Notion (sd:11928).
+   Slack is not one: the work satellite keeps its own login (sd:12227); the block still names it, as this hub takes the Slack requests of a satellite with no login.
    The block repeats on every run until the marker goes.
 
 A run that stops leaves `~/.local/state/sd/promote-intent`, which names the next step; `promote --apply` goes on from there.
@@ -587,7 +588,7 @@ Hand the role back to a personal machine:
 3. On the standby, run `promote --undo --apply` again. It deletes nothing until the local fence reads `elsewhere`, a session on the hub's name answers, and that hub's newest restore names the hand-back snapshot and holds its checkpoint.
 4. It then deletes the database files in `~/.local/share/sd/` and the snapshot folders `sd-db backup` wrote (they hold its `backup-manifest.json`) in the hub-role backup roots under `$HOME`, then each root left empty. It keeps anything else and lists it. It runs `update satellite --apply` and checks the stage's dry run.
 5. Sign out of each account its report's `accounts` block names. The hand-back ends without them, so do it then:
-   delete each Google account's `<address>.json` in `~/.google_workspace_mcp/credentials`, and clear Slack's and Notion's authentication in Claude Code's `/mcp`.
+   delete each Google account's `<address>.json` in `~/.google_workspace_mcp/credentials`, and clear Notion's authentication in Claude Code's `/mcp`.
    Keep a Google login this machine's own workspace-mcp used before the promotion: deleting it breaks that server (sd:11919).
 
 A run that stops leaves `~/.local/state/sd/promote-undo`, which names the next step; `status` names it in its `hub-ready` block.
