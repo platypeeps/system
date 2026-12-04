@@ -5105,7 +5105,7 @@ stage_tmpdisk() {
   case $TMPDISK_MB in
     *[!0-9]*|0*)
       echo "  DIFFERS MACHINE_SETUP_TMPDISK_MB='$TMPDISK_MB' is not a size in MiB; set a whole number such as 16384"
-      tmpdisk_sd_key "" || :
+      tmpdisk_sd_key "" "$TMPDISK_VOLUMES/$TMPDISK_NAME" || :
       return 0 ;;
   esac
   # Dry runs too: a read while another run sits between two steps sees
@@ -5117,7 +5117,9 @@ stage_tmpdisk() {
   if [ -n "$TMPDISK_ACCEPTED" ]; then
     tmpdisk_sd_key "$TMPDISK_VOLUMES/$TMPDISK_NAME" || :
   else
-    tmpdisk_sd_key "" || :
+    # A rejected disk takes back only its own mount point: a path the
+    # operator named for another disk stays (lead review of build 2878).
+    tmpdisk_sd_key "" "$TMPDISK_VOLUMES/$TMPDISK_NAME" || :
   fi
 }
 
@@ -5130,7 +5132,8 @@ stage_tmpdisk() {
 # mount point means unset. Only a read that answers "not set" counts as
 # unset. Every exit of the stage but a held lock settles the key: the
 # run that holds the lock does. With a second argument the key is unset
-# only when it names that path, and is else left without a line.
+# only when it names that path; a path for another disk is left without
+# a line.
 tmpdisk_sd_key() { # mount point, or "" for unset; [only this value]
   tk_sd="$SD_PACK_ROOT/bin/sd"
   # No pack, no gate to tell: the repos stage clones it.
@@ -5148,7 +5151,7 @@ tmpdisk_sd_key() { # mount point, or "" for unset; [only this value]
     fi
   fi
   rm -f "$tk_err"
-  [ -z "${2:-}" ] || [ "$tk_have" = "$2" ] || return 0
+  [ -z "${2:-}" ] || [ -z "$tk_have" ] || [ "$tk_have" = "$2" ] || return 0
   if [ "$tk_have" = "$1" ]; then
     echo "  ok      sd setting sd.tmp_disk=${1:-unset}"
   elif [ -z "$1" ]; then

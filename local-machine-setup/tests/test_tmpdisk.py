@@ -754,7 +754,8 @@ exec /bin/mv "$@"
         self.run_stage("--apply", mb=None, extra=extra)
         self.assertFalse(value.exists())
         lines = self.run_stage("--apply", mb=None, extra=extra)
-        self.assertEqual(lines, ["  --      off: MACHINE_SETUP_TMPDISK_MB is unset"])
+        self.assertEqual(lines, ["  --      off: MACHINE_SETUP_TMPDISK_MB is unset",
+                                 "  ok      sd setting sd.tmp_disk=unset"])
         self.assertEqual(log.read_text().splitlines().count("config unset sd.tmp_disk"), 1)
         self.assertEqual(self.calls(), [])
 
@@ -765,6 +766,20 @@ exec /bin/mv "$@"
         self.assertEqual(lines, ["  --      off: MACHINE_SETUP_TMPDISK_MB is unset"])
         self.assertEqual(value.read_text(), "/Volumes/elsewhere")
         self.assertNotIn("config unset", log.read_text() if log.exists() else "")
+
+    # Lead review of build 2878: a bad size or a failed hdiutil read
+    # unset a path the operator named for another disk.
+    def assert_rejected_leaves_another_disk(self, mb, code=0, fail=""):
+        value, log, extra = self.sd_pack(have="/Volumes/elsewhere")
+        self.run_stage("--apply", mb=mb, code=code, fail=fail, extra=extra)
+        self.assertEqual(value.read_text(), "/Volumes/elsewhere")
+        self.assertNotIn("config unset", log.read_text() if log.exists() else "")
+
+    def test_a_bad_size_leaves_a_key_that_names_another_disk(self):
+        self.assert_rejected_leaves_another_disk("4g")
+
+    def test_a_failed_read_leaves_a_key_that_names_another_disk(self):
+        self.assert_rejected_leaves_another_disk(str(MB), code=1, fail="info")
 
     def test_off_with_a_failed_read_fails_and_writes_nothing(self):
         value, log, extra = self.sd_pack(have=str(self.mount), get_error="sd: database is locked")
