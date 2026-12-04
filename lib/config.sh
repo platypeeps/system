@@ -11,7 +11,7 @@
 #   ${SYSTEM_TOOLS_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/system}/<tool>/
 #
 # <tool> is the folder name minus `local-` (`repo-sync`, `notify`); a
-# `mezmo-*` folder keeps its full name (`mezmo-pipeline`). The repository
+# `mezmo-*` folder keeps its full name. The repository
 # keeps only the committed `.example` files.
 
 SYSTEM_TOOLS_CONFIG="${SYSTEM_TOOLS_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/system}"
@@ -146,6 +146,15 @@ st_shell_env() {
 # st_config_dir <tool>: the tool's config directory. It may not exist.
 st_config_dir() {
     printf '%s/%s\n' "$SYSTEM_TOOLS_CONFIG" "$1"
+}
+
+# st_not_here <tool>: true when this machine keeps a config root and the
+# tool has no folder in it: the machine's own word that it does not run
+# the tool, whatever a shared env.sh exports (sd:11883). A machine with no
+# config root at all configures by exports alone (convention 3), so its
+# answer is false and the caller checks the variables.
+st_not_here() {
+    [ -d "$SYSTEM_TOOLS_CONFIG" ] && [ ! -d "$SYSTEM_TOOLS_CONFIG/$1" ]
 }
 
 # st_state_dir <tool>: where the tool keeps what its runs write and nobody

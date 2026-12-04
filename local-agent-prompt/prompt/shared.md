@@ -159,8 +159,8 @@ Split the PR if the table shows it does too much; a deferred advisory filed as i
 
 # Tools
 
-Run `codex exec` as `timeout N codex exec -s read-only -o <out> "<prompt>" < /dev/null > <log> 2>&1`: without `< /dev/null` it waits on stdin forever.
-No new `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` within a minute means it hung: stop it and fix stdin.
+Run `codex exec` as `timeout N codex exec -s read-only -o <out> "<prompt>" < /dev/null > <log> 2>&1`: without `< /dev/null` it waits on stdin forever, and no new `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` within a minute means it hung: stop it and fix stdin.
+When a check needs an additional or independent reviewer or labeler (a third grader, a check on a grader that shares a model with what it grades), use MiniMax-M3 (the registry's `minimax` entry, token plan), but only where `sd-review`'s consent would send it that material (the machine's `external_reviews` and the repo's `reviewers` line both allow `minimax`) or the operator OKs that case; else ask: it is neither Claude nor codex; keep each raw reply and re-run one that breaks the JSON shape (it drifted on 29% of runs, pack sd:1821); the live reviewer order stays as the registry sets it.
 Claude Code strips `CLAUDE_CODE_OAUTH_TOKEN` from Bash, and env.sh exports it as `CUSTOM_CLAUDE_CODE_OAUTH_TOKEN` so day-to-day claude keeps its own login: set it on the line that starts `claude`: `. "$HOME/.config/shell/env.sh" >/dev/null 2>&1; CLAUDE_CODE_OAUTH_TOKEN="$CUSTOM_CLAUDE_CODE_OAUTH_TOKEN" <cmd>`.
 Never copy that token into `settings.json`, a script or a log.
 Rotate no key or token exposed only in local files; rotate one exposed where others can read it (public GitHub, a shared cloud drive): local exposure stays on the operator's machines.
@@ -172,8 +172,8 @@ Before moving a Jira ticket, read its assignee and, when empty, assign your own 
 Send every Gen-AI experiment's traces to `~/repos/system/local-genai-traces`: one collector keeps runs comparable; `genai-traces.sh endpoint` prints its endpoints.
 Run `genai-traces.sh status` first and start the collector unless it exits 0.
 Set `openinference.project.name` on a new source so Phoenix gives it its own project.
-Run Aura experiments only through `mezmo-aura/aura.sh experiment start|run|inspect`: it runs the local `aura-local:instrumented` image, labelled with its source commit.
-Rebuild that image with `aura.sh image` after changing the Aura checkout; `AURA_REPO` in `<config>/mezmo-aura/.env` names it.
+Run Aura experiments only through its helper's `aura.sh experiment start|run|inspect`: it runs the local `aura-local:instrumented` image, labelled with its source commit.
+Rebuild that image with `aura.sh image` after changing the Aura checkout; `AURA_REPO` in the helper's `.env` names it, and `GENAI_TRACES_HOME` there names this `local-genai-traces` folder.
 Keep Aura changes local: never push the Aura checkout or open an upstream PR unasked.
 
 # Generated HTML and UI
@@ -189,7 +189,7 @@ Make every personal web design look made for its content, not generated from a t
 Reach another machine through the database (an item, a note, a setting row or a plugin key its jobs or sessions read), never SSH or a remote session: a remote session gave no reply path and refused persistence edits (sd:7324).
 One exception: ask a live satellite session for a read-only diagnosis (logs, versions, a read command); it posts the answer as a note on the item, never the record itself, and changes nothing (sd:7430).
 The session that builds an item enqueues and watches it on its lane host; a hub session does not enqueue a satellite-hosted lane.
-A satellite needing mail, Slack, Notion or Drive work files `sd task add "<request>" --kind followup --ref hub:<host>-<slug>`; a hub session claims it with `sd task status N in_progress`, does it, writes the answer as a note and closes it; the satellite reads it with `sd task show N`: only the hub holds those credentials.
+A satellite needing mail, Notion or Drive work, or Slack only where it has no Slack plugin login, files `sd task add "<request>" --kind followup --ref hub:<host>-<slug>`; a hub session claims it with `sd task status N in_progress`, does it, writes the answer as a note and closes it; the satellite reads it with `sd task show N`: only the hub holds those credentials.
 A satellite session that finds system or pack work files the item `--belongs-to` the system or pack checkout and does not implement it: that work happens on the hub.
 Run a one-off step on a satellite as a machine-setup stage or job that `refresh.request` runs, its result in the job's report: never by hand through a session there.
 

@@ -790,18 +790,14 @@ class HelpNeedsNoPython(unittest.TestCase):
 
 
 class RoutineLivesInSd(unittest.TestCase):
-    """sd:11247. The daily sweep's contract is the sd `sys.routine` row; the file here only redirects to it."""
+    """sd:11247, sd:12019. The daily sweep's contract is the sd `sys.routine` row alone."""
 
     SD_LINE = "sd store get sys.routine dependabot-daily --field body"
 
-    def test_an_edited_job_copy_that_reads_the_old_path_is_sent_to_sd(self):
-        # The cron stage keeps an edited config copy of the job, and every
-        # older example's prompt reads this path; a missing file would leave
-        # such a run with no contract. The redirect holds none of its own.
-        stub = (FOLDER / "ROUTINE.md").read_text(encoding="utf-8")
-        self.assertIn(self.SD_LINE, stub)
-        self.assertLess(len(stub.splitlines()), 15)
-        self.assertNotIn("gh pr merge", stub)
+    def test_the_redirect_stub_is_gone(self):
+        # sd:12019: the one edited job copy (the hub's) is ported to the sd
+        # row, so nothing reads the old path and the stub goes.
+        self.assertFalse((FOLDER / "ROUTINE.md").exists())
 
     def test_the_example_job_reads_the_contract_from_sd(self):
         job = (FOLDER.parent / "local-cron-jobs" / "examples" / "dependabot-daily.job")
@@ -832,12 +828,10 @@ class RoutineLivesInSd(unittest.TestCase):
                  and "ROUTINE.md" in p.read_text(encoding="utf-8")]
         self.assertEqual(stale, [])
 
-    def test_the_readme_names_the_file_only_as_the_redirect(self):
+    def test_the_readme_names_no_old_file(self):
         text = " ".join((FOLDER / "README.md").read_text(encoding="utf-8").split())
-        self.assertEqual(text.count("ROUTINE.md"), 1)
-        self.assertIn("`ROUTINE.md` is now a short redirect to that row", text)
+        self.assertNotIn("ROUTINE.md", text)
         self.assertIn(self.SD_LINE, text)
-
 
 if __name__ == "__main__":
     unittest.main()

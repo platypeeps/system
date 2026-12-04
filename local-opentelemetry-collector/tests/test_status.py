@@ -88,6 +88,8 @@ class StatusCase(unittest.TestCase):
             # Never read the operator's real config directory.
             SYSTEM_TOOLS_CONFIG=str(self.root / "config"),
         )
+        # status asks for the config folder before anything (sd:11883).
+        (self.root / "config" / "opentelemetry-collector").mkdir(parents=True)
 
     def health(self, code, truncate=False):
         server = http.server.HTTPServer(("127.0.0.1", 0), HealthCheck)
@@ -194,7 +196,7 @@ class TheExportSettings(StatusCase):
     def test_start_reads_the_setting_from_the_config_dir(self):
         del self.env["OTLP_EXPORT_AUTH"]
         conf = self.root / "config" / "opentelemetry-collector"
-        conf.mkdir(parents=True)
+        conf.mkdir(parents=True, exist_ok=True)
         (conf / ".env").write_text("OTLP_EXPORT_AUTH=k\n", encoding="utf-8")
         done = self.run_verb("start", expect=0)
         self.assertNotIn("OTLP_EXPORT_AUTH", done.stderr)
@@ -218,6 +220,33 @@ class TheExportSettings(StatusCase):
         self.env["OTLP_EXPORT_URL"] = "https://undefined/v1/abc"
         done = self.run_verb("start", expect=1)
         self.assertIn("placeholder", done.stderr)
+
+
+class ConfiguredByExportsAlone(StatusCase):
+    """Review of build 2878: with no config folder, status skipped a
+    collector this machine started from exported values (sd:11883). A
+    start marker or a running container proves the machine runs it."""
+
+    def setUp(self):
+        super().setUp()
+        (self.root / "config" / "opentelemetry-collector").rmdir()
+
+    def test_started_and_crashed_is_broken(self):
+        self.run_verb("start", expect=0)
+        self.running.unlink()
+        done = self.run_verb("status", expect=1)
+        self.assertIn("gone", done.stdout)
+
+    def test_a_running_collector_is_probed(self):
+        self.running.touch()
+        self.closed_port()
+        self.run_verb("status", expect=1)
+        self.health(200)
+        self.run_verb("status", expect=0)
+
+    def test_never_started_is_nothing_to_check(self):
+        done = self.run_verb("status", expect=3)
+        self.assertIn(str(self.root / "config" / "opentelemetry-collector"), done.stdout)
 
 
 class AContainerThatIsGone(StatusCase):

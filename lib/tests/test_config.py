@@ -66,6 +66,38 @@ class Location(unittest.TestCase):
                          str(self.home / "c/privacy-patterns"))
 
 
+class NotConfiguredHere(unittest.TestCase):
+    """st_not_here: a machine that keeps a config root says, by a missing
+    tool folder, that it does not run the tool (sd:11883)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "c"
+        self.env = {"PATH": os.environ["PATH"], "HOME": tmp.name, "SYSTEM_TOOLS_CONFIG": str(self.root)}
+
+    def answer(self, tool="tool"):
+        return shell(f'st_not_here "{tool}"', self.env).returncode
+
+    def test_no_config_root_is_not_an_answer(self):
+        self.assertEqual(self.answer(), 1)
+
+    def test_a_root_without_the_tool_folder_is_not_here(self):
+        self.root.mkdir()
+        self.assertEqual(self.answer(), 0)
+
+    def test_a_tool_folder_is_here_and_a_file_of_that_name_is_not(self):
+        (self.root / "tool").mkdir(parents=True)
+        self.assertEqual(self.answer(), 1)
+        (self.root / "other").write_text("")
+        self.assertEqual(self.answer("other"), 0)
+
+    def test_a_root_that_is_a_link_to_a_folder_counts(self):
+        (self.root.parent / "real").mkdir()
+        self.root.symlink_to(self.root.parent / "real")
+        self.assertEqual(self.answer(), 0)
+
+
 class LabelPrefix(unittest.TestCase):
     """The launchd label prefix default lives in one place per language (sd:3574)."""
 
@@ -530,8 +562,8 @@ class EnvFile(unittest.TestCase):
 
     def test_a_script_default_that_is_not_exported_loses_to_the_file(self):
         # sd:3553 review. Only the environment is the operator's override. A
-        # default the script assigned itself (mezmo-pipeline/lib.sh sets
-        # MEZMO_API_BASE before it loads the file) must not beat the file.
+        # default the script assigned itself before it loads the file must
+        # not beat the file.
         done = shell('A=default; B=also; st_source_env notify; sh -c \'printf "%s|%s" "$A" "$B"\'', self.envv)
         self.assertEqual(done.stdout, "1|two words")
 

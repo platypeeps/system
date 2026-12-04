@@ -180,6 +180,22 @@ def write_stub(directory, name, body):
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
+# `sd config get|set sd.tmp_disk` over one file, as the pack answers:
+# an unset key is "<key> is not set" on stderr and exit 1.
+SD_FAKE = r'''#!/bin/sh
+echo "$*" >> "$FAKE_SD_LOG"
+case "$1 $2 $3" in
+  "config get sd.tmp_disk")
+    if [ -n "$FAKE_SD_GET_ERROR" ]; then echo "$FAKE_SD_GET_ERROR" >&2; exit 1; fi
+    [ -f "$FAKE_SD_VALUE" ] && { cat "$FAKE_SD_VALUE"; exit 0; }
+    echo "sd: sd.tmp_disk is not set" >&2; exit 1 ;;
+  "config set sd.tmp_disk") printf '%s' "$4" > "$FAKE_SD_VALUE" ;;
+  "config unset sd.tmp_disk") rm -f "$FAKE_SD_VALUE" ;;
+  *) echo "fake sd: unexpected $*" >&2; exit 2 ;;
+esac
+'''
+
+
 class TmpdiskTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -210,7 +226,8 @@ class TmpdiskTest(unittest.TestCase):
         self.record = self.state / "tmpdisk.device"
         fixture_config.seal(self, self.stubs)
 
-    def run_stage(self, *flags, mb=str(MB), fail="", fail_nth="", hide_volume="", code=0, rss="", used="", late=""):
+    def run_stage(self, *flags, mb=str(MB), fail="", fail_nth="", hide_volume="", code=0, rss="", used="", late="",
+                  extra=None):
         env = {
             "HOME": str(self.home),
             "MACHINE_SETUP_STATE": str(self.state),
@@ -227,6 +244,7 @@ class TmpdiskTest(unittest.TestCase):
             "FAKE_USED": used,
             "FAKE_LATE": late,
             "MACHINE_SETUP_TMPDISK_GRACE": "0",
+            **(extra or {}),
         }
         if mb is not None:
             env["MACHINE_SETUP_TMPDISK_MB"] = mb
@@ -625,6 +643,155 @@ exec /bin/mv "$@"
         self.run_stage("--apply")
         self.assertEqual(self.mutations(), [])
         self.assert_ready()
+
+    def sd_pack(self, have=None, get_error=""):
+        """A pack whose `sd config` keeps sd.tmp_disk in a file; `get_error` fails every read."""
+        pack = pathlib.Path(self.tmp.name) / "pack"
+        (pack / "bin").mkdir(parents=True)
+        write_stub(pack / "bin", "sd", SD_FAKE)
+        value = pathlib.Path(self.tmp.name) / "sd-tmp-disk"
+        if have is not None:
+            value.write_text(have)
+        log = pathlib.Path(self.tmp.name) / "sd.log"
+        return value, log, {"SD_PACK_ROOT": str(pack), "FAKE_SD_VALUE": str(value),
+                            "FAKE_SD_LOG": str(log), "FAKE_SD_GET_ERROR": get_error}
+
+    def test_the_stage_names_its_disk_in_sd_tmp_disk(self):
+        # Pack sd:11263: the gate takes the disk only at the path sd.tmp_disk
+        # names; unset, it runs without one (sd:11637).
+        self.add_image(mount=self.mount)
+        for name in (".fseventsd/no_log", ".metadata_never_index", ".tmpdisk-ready"):
+            (self.mount / name).touch()
+        value, log, extra = self.sd_pack()
+        lines = self.run_stage(extra=extra)
+        self.assertIn(f"  DIFFERS sd setting sd.tmp_disk is unset, want {self.mount}", lines)
+        self.assertFalse(value.exists(), "a dry run set the key")
+        lines = self.run_stage("--apply", extra=extra)
+        self.assertEqual(value.read_text(), str(self.mount))
+        lines = self.run_stage("--apply", extra=extra)
+        self.assertIn(f"  ok      sd setting sd.tmp_disk={self.mount}", lines)
+        self.assertEqual(log.read_text().splitlines().count(f"config set sd.tmp_disk {self.mount}"), 1)
+
+    def test_another_value_is_replaced(self):
+        value, _, extra = self.sd_pack(have="/Volumes/elsewhere")
+        lines = self.run_stage("--apply", extra=extra)
+        self.assertIn(f"  DIFFERS sd setting sd.tmp_disk is /Volumes/elsewhere, want {self.mount}", lines)
+        self.assertEqual(value.read_text(), str(self.mount))
+
+    def test_a_failed_read_writes_nothing(self):
+        value, log, extra = self.sd_pack(get_error="sd: database is locked")
+        lines = self.run_stage("--apply", code=1, extra=extra)
+        self.assertIn("  FAILED  sd config get sd.tmp_disk: sd: database is locked (exit 1)", lines)
+        self.assertNotIn("config set", log.read_text())
+        self.assertFalse(value.exists())
+
+    # Review of build 2878: the stage set the key whatever it found, so a
+    # resize pointed the gate at the old, undersized disk, still marked
+    # ready. Each path that does not accept the disk unsets the key.
+    def assert_rejected_unsets(self, **run):
+        value, _, extra = self.sd_pack(have=str(self.mount))
+        lines = self.run_stage("--apply", extra=extra, **run)
+        self.assertIn(f"  DIFFERS sd setting sd.tmp_disk is {self.mount}, want unset: "
+                      "the gate keeps $TMPDIR until the disk is right", lines)
+        self.assertFalse(value.exists(), lines)
+        lines = self.run_stage("--apply", extra=extra, **run)
+        self.assertIn("  ok      sd setting sd.tmp_disk=unset", lines)
+
+    def ready_markers(self):
+        for name in (".fseventsd/no_log", ".metadata_never_index", ".tmpdisk-ready"):
+            (self.mount / name).touch()
+
+    def test_a_ready_disk_of_another_size_unsets_the_key(self):
+        self.add_image(sectors=SECTORS * 2, mount=self.mount)
+        self.ready_markers()
+        self.assert_rejected_unsets()
+
+    def test_a_disk_of_unknown_file_system_unsets_the_key(self):
+        self.add_image(mount=self.mount, fs="hfs")
+        self.ready_markers()
+        self.assert_rejected_unsets()
+
+    def test_a_folder_or_image_at_the_mount_point_unsets_the_key(self):
+        self.add_image(mount=self.mount, path="/Users/example/disk.dmg")
+        (self.mount / ".tmpdisk-ready").touch()
+        self.assert_rejected_unsets()
+
+    def test_a_plain_folder_at_the_mount_point_unsets_the_key(self):
+        self.mount.mkdir()
+        self.assert_rejected_unsets()
+
+    def test_an_unmounted_disk_that_blocks_a_new_one_unsets_the_key(self):
+        self.add_image()
+        self.assert_rejected_unsets()
+
+    def test_an_unreadable_disk_list_unsets_the_key(self):
+        self.assert_rejected_unsets(fail="info", code=1)
+
+    def test_a_failed_create_unsets_the_key(self):
+        self.assert_rejected_unsets(fail="attach", code=1)
+
+    def test_a_dry_run_names_the_unset_and_changes_nothing(self):
+        self.add_image(sectors=SECTORS * 2, mount=self.mount)
+        self.ready_markers()
+        value, log, extra = self.sd_pack(have=str(self.mount))
+        lines = self.run_stage(extra=extra)
+        self.assertIn(f"  DIFFERS sd setting sd.tmp_disk is {self.mount}, want unset: "
+                      "the gate keeps $TMPDIR until the disk is right", lines)
+        self.assertEqual(value.read_text(), str(self.mount))
+        self.assertNotIn("config unset", log.read_text())
+
+    # Review of build 2878, last round: the stage returned before the key
+    # on "off" and on a bad size, so the gate kept a disk the operator had
+    # turned off. Every exit of the stage now settles the key.
+    def test_off_unsets_a_key_that_names_the_stages_disk(self):
+        self.add_image(mount=self.mount)
+        self.ready_markers()
+        value, log, extra = self.sd_pack(have=str(self.mount))
+        lines = self.run_stage(mb=None, extra=extra)
+        self.assertIn(f"  DIFFERS sd setting sd.tmp_disk is {self.mount}, want unset: "
+                      "the gate keeps $TMPDIR until the disk is right", lines)
+        self.assertEqual(value.read_text(), str(self.mount), "a dry run unset the key")
+        self.run_stage("--apply", mb=None, extra=extra)
+        self.assertFalse(value.exists())
+        lines = self.run_stage("--apply", mb=None, extra=extra)
+        self.assertEqual(lines, ["  --      off: MACHINE_SETUP_TMPDISK_MB is unset",
+                                 "  ok      sd setting sd.tmp_disk=unset"])
+        self.assertEqual(log.read_text().splitlines().count("config unset sd.tmp_disk"), 1)
+        self.assertEqual(self.calls(), [])
+
+    def test_off_leaves_a_key_that_names_another_disk(self):
+        # Off, the stage owns no disk: a path the operator named stays.
+        value, log, extra = self.sd_pack(have="/Volumes/elsewhere")
+        lines = self.run_stage("--apply", mb=None, extra=extra)
+        self.assertEqual(lines, ["  --      off: MACHINE_SETUP_TMPDISK_MB is unset"])
+        self.assertEqual(value.read_text(), "/Volumes/elsewhere")
+        self.assertNotIn("config unset", log.read_text() if log.exists() else "")
+
+    # Lead review of build 2878: a bad size or a failed hdiutil read
+    # unset a path the operator named for another disk.
+    def assert_rejected_leaves_another_disk(self, mb, code=0, fail=""):
+        value, log, extra = self.sd_pack(have="/Volumes/elsewhere")
+        self.run_stage("--apply", mb=mb, code=code, fail=fail, extra=extra)
+        self.assertEqual(value.read_text(), "/Volumes/elsewhere")
+        self.assertNotIn("config unset", log.read_text() if log.exists() else "")
+
+    def test_a_bad_size_leaves_a_key_that_names_another_disk(self):
+        self.assert_rejected_leaves_another_disk("4g")
+
+    def test_a_failed_read_leaves_a_key_that_names_another_disk(self):
+        self.assert_rejected_leaves_another_disk(str(MB), code=1, fail="info")
+
+    def test_off_with_a_failed_read_fails_and_writes_nothing(self):
+        value, log, extra = self.sd_pack(have=str(self.mount), get_error="sd: database is locked")
+        lines = self.run_stage("--apply", mb=None, code=1, extra=extra)
+        self.assertIn("  FAILED  sd config get sd.tmp_disk: sd: database is locked (exit 1)", lines)
+        self.assertEqual(value.read_text(), str(self.mount))
+
+    def test_a_size_that_is_not_a_number_unsets_the_key(self):
+        self.assert_rejected_unsets(mb="4g")
+
+    def test_a_size_of_zero_unsets_the_key(self):
+        self.assert_rejected_unsets(mb="0")
 
     def no_volume(self, dev):
         return (f"  DIFFERS {self.mount}: hdiutil info lists no APFS volume on {dev}, so its "

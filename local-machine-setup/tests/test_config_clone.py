@@ -338,6 +338,159 @@ class ConfigClone(base.SyntheticHome):
         self.assertNotIn("DIFFERS", out)
         self.assertFalse((self.config_root / ".git/seed-aside").exists())
 
+    def push_job_from_elsewhere(self, body):
+        other = self.push_from_elsewhere("other")
+        job = other / "cron-jobs/jobs" / f"{self.SEED_JOB}.job"
+        job.parent.mkdir(parents=True, exist_ok=True)
+        job.write_text(body)
+        self.git(other, "add", "-A")
+        self.git(other, "commit", "-q", "-m", "published")
+        self.git(other, "push", "-q", "origin", "main")
+        return other
+
+    def test_a_seed_origin_holds_changed_takes_origins_in_place(self):
+        """sd:12078: another machine published the job file with other
+        bytes; the untracked seed here then blocked every pull."""
+        self.committed_root()
+        seed = self.seed_example()
+        seed.write_text(self.SEED_BODY)
+        seed.chmod(0o600)
+        before = seed.stat()
+        published = self.SEED_BODY + "# operator\n"
+        other = self.push_job_from_elsewhere(published)
+        self.git(self.config_root, "fetch", "-q", "origin")
+
+        dry = self.run_repos()
+        self.assertIn(f"STALE   config root {seed} is a seeded job file", dry)
+        self.assertNotIn("DIFFERS", dry)
+        self.assertEqual(seed.read_text(), self.SEED_BODY)
+
+        out = self.run_repos("--apply")
+        self.assertIn(f"PULLED  config root {self.config_root} to {self.head(other)[:7]}", out)
+        self.assertEqual(seed.read_text(), published)
+        self.assertEqual(seed.stat().st_mode, before.st_mode)
+        self.assertEqual(self.status(), "")
+        self.assertNotIn("DIFFERS", out)
+
+        again = self.run_repos("--apply")
+        self.assertNotIn("PULLED", again)
+        self.assertIn(f"ok      config root {self.config_root} committed", again)
+
+    def held_seed(self):
+        self.committed_root()
+        seed = self.seed_example()
+        seed.write_text(self.SEED_BODY)
+        self.push_job_from_elsewhere(self.SEED_BODY + "# operator\n")
+        return seed
+
+    def test_an_interrupted_fill_leaves_the_job_file_whole(self):
+        """Review round 1: the fill truncated the live job file, so a
+        write that died halfway left cron an empty or partial job."""
+        seed = self.held_seed()
+        # The writer dies after a few bytes of the new file.
+        base.write_exec(self.stubs / "python3", "#!/bin/sh\n"
+                        'case "$*" in *cc-held*) printf JOB_S >"$5"; kill -9 $$ ;; esac\n'
+                        'exec /usr/bin/python3 "$@"\n')
+
+        self.run_repos("--apply")
+        self.assertEqual(seed.read_text(), self.SEED_BODY)
+
+        (self.stubs / "python3").unlink()
+        out = self.run_repos("--apply")
+        self.assertIn("PULLED", out)
+        self.assertEqual(seed.read_text(), self.SEED_BODY + "# operator\n")
+        self.assertEqual(self.status(), "")
+
+    def test_a_copying_mv_cannot_leave_the_job_file_partial(self):
+        """Review round 2: mv copies when its source is on another
+        filesystem, so the job file is replaced by rename(2) alone."""
+        seed = self.held_seed()
+        # mv as it acts across filesystems, dying mid-copy.
+        base.write_exec(self.stubs / "mv", "#!/bin/sh\n"
+                        'for a; do d=$a; done\n'
+                        'case "$*" in *cc-held*) printf JOB_S >"$d"; kill -9 $$ ;; esac\n'
+                        'exec /bin/mv "$@"\n')
+
+        self.run_repos("--apply")
+        self.assertIn(seed.read_text(),
+                      (self.SEED_BODY, self.SEED_BODY + "# operator\n"))
+
+    def test_a_leftover_scratch_file_blocks_no_pull(self):
+        seed = self.held_seed()
+        (self.config_root / ".git/cc-held.new").write_text("JOB_S")
+
+        out = self.run_repos("--apply")
+        self.assertIn("PULLED", out)
+        self.assertEqual(seed.read_text(), self.SEED_BODY + "# operator\n")
+        self.assertEqual(self.status(), "")
+
+    def test_no_file_of_the_operators_beside_a_seed_is_removed(self):
+        """Review round 3: the scratch file sat beside the job file, and
+        --apply removed any file of that name, the operator's too."""
+        seed = self.held_seed()
+        mine = seed.parent / f".{seed.name}.cc-held"
+        mine.write_text("mine\n")
+
+        out = self.run_repos("--apply")
+        self.assertEqual(mine.read_text(), "mine\n")
+        self.assertIn("1 uncommitted change(s)", out)
+        self.assertNotIn("PULLED", out)
+        self.assertEqual(seed.read_text(), self.SEED_BODY)
+
+    def test_a_held_seed_is_named_only_at_the_remotes_tip(self):
+        """Review round 3: the remote dropped the job after the last
+        fetch, and the cached origin/main still promised its bytes."""
+        seed = self.held_seed()
+        self.git(self.config_root, "fetch", "-q", "origin")
+        other = self.home.parent / "other"
+        self.git(other, "rm", "-q", f"cron-jobs/jobs/{seed.name}")
+        self.git(other, "commit", "-q", "-m", "drop the job")
+        self.git(other, "push", "-q", "origin", "main")
+
+        out = self.run_repos()
+        self.assertNotIn("is a seeded job file", out)
+        self.assertIn("1 uncommitted change(s)", out)
+
+    def test_a_seed_of_an_older_example_origin_holds_is_pulled_past(self):
+        self.committed_root()
+        seed = self.seed_example()
+        seed.write_text(self.SEED_BODY)
+        self.git(None, "init", "-q", "-b", "main", str(self.repo))
+        self.git(self.repo, "add", "local-cron-jobs/examples")
+        self.git(self.repo, "commit", "-q", "-m", "example v1")
+        example = self.repo / "local-cron-jobs/examples" / f"{self.SEED_JOB}.job"
+        example.write_text(self.SEED_BODY + "JOB_TIMEOUT=60\n")
+        self.git(self.repo, "commit", "-qam", "example v2")
+        other = self.push_job_from_elsewhere(self.SEED_BODY + "JOB_TIMEOUT=60\n")
+
+        out = self.run_repos("--apply")
+        self.assertIn(f"PULLED  config root {self.config_root} to {self.head(other)[:7]}", out)
+        self.assertEqual(seed.read_text(), self.SEED_BODY + "JOB_TIMEOUT=60\n")
+        self.assertEqual(self.status(), "")
+
+    def test_a_seed_beside_other_dirt_is_not_rewritten(self):
+        self.committed_root()
+        seed = self.seed_example()
+        seed.write_text(self.SEED_BODY)
+        (self.config_root / "notes.txt").write_text("mine\n")
+        self.push_job_from_elsewhere(self.SEED_BODY + "# operator\n")
+
+        out = self.run_repos("--apply")
+        self.assertNotIn("PULLED", out)
+        self.assertIn("1 uncommitted change(s)", out)
+        self.assertEqual(seed.read_text(), self.SEED_BODY)
+
+    def test_an_edited_seed_origin_holds_is_differs_and_kept(self):
+        self.committed_root()
+        seed = self.seed_example()
+        seed.write_text(self.SEED_BODY + "# mine\n")
+        self.push_job_from_elsewhere(self.SEED_BODY + "# operator\n")
+
+        out = self.run_repos("--apply")
+        self.assertNotIn("PULLED", out)
+        self.assertIn("1 uncommitted change(s)", out)
+        self.assertEqual(seed.read_text(), self.SEED_BODY + "# mine\n")
+
     def test_an_edited_or_linked_seed_is_differs(self):
         self.committed_root()
         seed = self.seed_example()

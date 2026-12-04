@@ -9,7 +9,6 @@ own README. There is no repository-wide build.
 | Prefix | Meaning |
 |---|---|
 | `local-*` | Run a service or tool locally (mostly docker or launchd) |
-| `mezmo-*` | Helpers and test data for the Mezmo pipeline API |
 | `network-testing` | iperf3/ping testing between machines on a LAN |
 | `lib` | The shared config resolver the tools source |
 | `docs` | Design documents and planned work (`docs/work/`) |
@@ -143,7 +142,6 @@ the second column; the third column is free text.
 | local-opentelemetry-demo | `8080`, `18080`, `18081` | demo frontend, Kubernetes and Prometheus MCP forwards |
 | local-postgres | `5434` | PostgreSQL (`POSTGRES_HOST_PORT`) |
 | local-redis | `6379`, `8001` | Redis Stack, RedisInsight |
-| mezmo-aura | `3033`, `3101`, `3102` | Aura, experiment orchestrator, single-agent |
 
 ## Tests
 

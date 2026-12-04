@@ -2446,11 +2446,86 @@ cc_unstage_copies() {
 # to commit, and no pull writes its path (sd:11815). Any failed probe
 # means no seed, so the file counts as uncommitted.
 cc_is_seed() {
-  case $1 in cron-jobs/jobs/*/* | \"*) return 1 ;; cron-jobs/jobs/?*.job) ;; *) return 1 ;; esac
-  [ -f "$cc_root/$1" ] && [ ! -L "$cc_root/$1" ] || return 1
-  cmp -s "$ROOT/local-cron-jobs/examples/${1#cron-jobs/jobs/}" "$cc_root/$1" || return 1
+  cc_example_bytes "$1" || return 1
   cis_entry=$(GIT_LITERAL_PATHSPECS=1 git -C "$cc_root" ls-tree origin/main -- "$1" 2>/dev/null) || return 1
   [ -z "$cis_entry" ]
+}
+
+# cc_example_bytes REL: REL is a regular cron-jobs/jobs/<job>.job that
+# holds its example's bytes, as the cron stage seeds it, now or as an
+# older version had them (cron_copy_from_example).
+cc_example_bytes() {
+  case $1 in cron-jobs/jobs/*/* | \"*) return 1 ;; cron-jobs/jobs/?*.job) ;; *) return 1 ;; esac
+  [ -f "$cc_root/$1" ] && [ ! -L "$cc_root/$1" ] || return 1
+  cmp -s "$ROOT/local-cron-jobs/examples/${1#cron-jobs/jobs/}" "$cc_root/$1" \
+    || cron_copy_from_example "$cc_root/$1" "$(basename "$1" .job)"
+}
+
+# cc_is_held REL: an untracked seed (cc_example_bytes) whose path
+# origin/main holds with other bytes and the same exec bit: another
+# machine published the job file. Untracked, it stopped every pull
+# (sd:12078). It is no config of the operator's, so --apply gives it
+# origin/main's bytes (cc_fill_held), keeping its mode, xattrs and
+# ACLs; it is then a copy the pull stages past.
+cc_is_held() {
+  cc_example_bytes "$1" || return 1
+  cih_entry=$(GIT_LITERAL_PATHSPECS=1 git -C "$cc_root" ls-tree --format='%(objectmode) %(objectname)' origin/main -- "$1" 2>/dev/null) || return 1
+  cih_x=$(ls -ld "$cc_root/$1" 2>/dev/null | cut -c4) || return 1
+  case $cih_entry in
+    "100644 "*) [ "$cih_x" = - ] || return 1 ;;
+    "100755 "*) [ "$cih_x" = x ] || return 1 ;;
+    *) return 1 ;;
+  esac
+  cih_blob=$(git -C "$cc_root" hash-object --no-filters -- "$1" 2>/dev/null) || return 1
+  [ "$cih_blob" != "${cih_entry#* }" ]
+}
+
+# cc_held_list: cc_untracked's held seeds now, one per line. None while
+# cc_tip_ok is unset, as for copies: a cached origin/main that is not
+# the remote's tip may promise bytes the remote dropped (review round 3).
+cc_held_list() {
+  [ -n "$cc_tip_ok" ] || return 0
+  while IFS= read -r chl_p; do
+    [ -z "$chl_p" ] || ! cc_is_held "$chl_p" || printf '%s\n' "$chl_p"
+  done <<CHL_EOF
+$cc_untracked
+CHL_EOF
+}
+
+# cc_fill_held: give each of cc_held_paths origin/main's bytes. The new
+# file is a cp -p clone in the git folder (mode, owner, xattrs and ACLs
+# kept), a place that holds no file of the operator's: beside the job
+# file, a scratch name could be theirs (review round 3). It is filled,
+# synced to disk and put in place by rename(2) alone: mv copies across
+# filesystems, and an unsynced rename can surface empty after a power
+# loss (review round 2). Cron reads the old file or the new one, never
+# a partial one. A failed step, a git folder on another filesystem too,
+# leaves the job file as it was; an interrupted run leaves at most the
+# scratch file, which the next fill overwrites.
+cc_fill_held() {
+  cfh_new=$(git -C "$cc_root" rev-parse --absolute-git-dir 2>/dev/null)/cc-held.new || return 1
+  printf '%s\n' "$cc_held_paths" | while IFS= read -r cfh_p; do
+    [ -n "$cfh_p" ] || continue
+    rm -f "$cfh_new"
+    cp -p "$cc_root/$cfh_p" "$cfh_new" \
+      && python3 -c 'import os, subprocess, sys
+root, rel, new = sys.argv[1:]
+dst = os.path.join(root, rel)
+data = subprocess.run(["git", "-C", root, "cat-file", "blob", "origin/main:" + rel],
+                      check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout
+with open(new, "r+b") as f:
+    f.write(data)
+    f.truncate()
+    f.flush()
+    os.fsync(f.fileno())
+os.replace(new, dst)
+d = os.open(os.path.dirname(dst), os.O_RDONLY)
+try:
+    os.fsync(d)
+finally:
+    os.close(d)' "$cc_root" "$cfh_p" "$cfh_new" </dev/null 2>/dev/null \
+      || { rm -f "$cfh_new"; exit 1; }
+  done
 }
 
 # cc_seed_count: how many of cc_untracked's files are seeds now.
@@ -2509,13 +2584,17 @@ config_clone() {
   # A seeded job file is not uncommitted config (sd:11815): it is not
   # DIFFERS and blocks no pull. Nothing publishes, moves or removes it:
   # a pushed seed met untracked copies on other machines, and a removal
-  # loses a mode, an xattr or an ACL (review rounds 2 and 3).
+  # loses a mode, an xattr or an ACL (review rounds 2 and 3). A seed
+  # whose path origin/main now holds changed is held (cc_is_held): --apply
+  # writes origin/main's bytes into it so the pull goes on (sd:12078).
   cc_seeds=$(cc_seed_count)
+  cc_held_paths=$(cc_held_list)
+  cc_held=$(printf '%s\n' "$cc_held_paths" | grep -c . || :)
   # --apply fast-forwards a root on main that is only behind (sd:9125)
   # and holds nothing but copies and seeds; anything else stays as it
   # is. Pushing stays by hand: the scan comes first. After the pull's own
   # fetch the copies and seeds are counted again: a change ends the pull.
-  if [ "$APPLY" -eq 1 ] && [ "$((cc_n - cc_copies - cc_seeds))$cc_ahead" = 00 ]; then
+  if [ "$APPLY" -eq 1 ] && [ "$((cc_n - cc_copies - cc_seeds - cc_held))$cc_ahead" = 00 ]; then
     cc_branch=$(git -C "$cc_root" symbolic-ref -q --short HEAD) || cc_branch=
     cc_was=$cc_copies
     if [ "$cc_branch" != main ]; then
@@ -2524,7 +2603,10 @@ config_clone() {
          && [ "$(git -C "$cc_root" rev-list --count HEAD..origin/main)" -gt 0 ] \
          && cc_tip_ok=1 && cc_scan && [ "$cc_copies" -eq "$cc_was" ] \
          && [ "$(cc_seed_count)" -eq "$cc_seeds" ] \
-         && [ "$((cc_n - cc_copies - cc_seeds))" -eq 0 ]; then
+         && [ "$(cc_held_list)" = "$cc_held_paths" ] \
+         && [ "$((cc_n - cc_copies - cc_seeds - cc_held))" -eq 0 ] \
+         && cc_fill_held && cc_scan \
+         && [ "$cc_copies" -eq "$((cc_was + cc_held))" ]; then
       if cc_stage_copies && run_ok git -C "$cc_root" merge -q --ff-only origin/main; then
         echo "  PULLED  config root $cc_root to $(git -C "$cc_root" rev-parse --short HEAD)"
       fi
@@ -2535,11 +2617,17 @@ config_clone() {
       return 0
     fi
     cc_seeds=$(cc_seed_count)
+    cc_held_paths=$(cc_held_list)
+    cc_held=$(printf '%s\n' "$cc_held_paths" | grep -c . || :)
   fi
   printf '%s' "$cc_copy_paths" | while IFS= read -r cc_p; do
     echo "  STALE   config root $cc_root/$cc_p is identical to origin/main's; --apply pulls past it once nothing else is uncommitted"
   done
-  cc_open=$((cc_n - cc_copies - cc_seeds))
+  printf '%s\n' "$cc_held_paths" | while IFS= read -r cc_p; do
+    [ -n "$cc_p" ] || continue
+    echo "  STALE   config root $cc_root/$cc_p is a seeded job file origin/main holds changed; --apply takes origin/main's once nothing else is uncommitted"
+  done
+  cc_open=$((cc_n - cc_copies - cc_seeds - cc_held))
   [ "$cc_open" -le 0 ] || echo "  DIFFERS config root $cc_root has $cc_open uncommitted change(s); commit them there"
   [ "$cc_ahead" -eq 0 ] || echo "  DIFFERS config root $cc_root has $cc_ahead unpushed commit(s); push them"
   if [ "$((cc_n - cc_seeds))$cc_ahead" = 00 ]; then
@@ -3445,6 +3533,7 @@ for k in sorted(set(sd_lib.CORE_CONFIG) - set(sd_lib.FLEET_KEYS)):
       sd.bulk_storage_root) ss_owner="the bulkmove stage's" ;;
       sys.cswap_account) ss_owner="local-cswap's" ;;
       sd.hub_name) ss_owner="the hub role's" ;;
+      sd.tmp_disk) ss_owner="the tmpdisk stage's" ;;
     esac
     if [ -n "$ss_owner" ]; then
       note_failure "$ss_from.sdconfig: $ss_key is $ss_owner to set" 1
@@ -4022,9 +4111,11 @@ hub_role_labels() { # agent|cron
 # name|login|sign-out. The Google logins are listed again (sd:11928):
 # the promoted hub serves mail and Drive with them. A login the machine's
 # own workspace-mcp held before stays at the hand-back (sd:11919).
+# Slack is none: the work satellite keeps its own Slack login, so the
+# hand-back clears none; promote and the drill still name it, as a hub
+# takes the Slack followups of a satellite with no login (sd:12227).
 ROLE_ACCOUNTS="work Google account, in workspace-mcp|in a Claude session here, call workspace-mcp's start_google_auth with it as user_google_email, then open the link it returns|delete its <address>.json in ~/.google_workspace_mcp/credentials, unless this machine's own workspace-mcp used it before the promotion
 personal Google account, in workspace-mcp|in a Claude session here, call workspace-mcp's start_google_auth with it as user_google_email, then open the link it returns|delete its <address>.json in ~/.google_workspace_mcp/credentials, unless this machine's own workspace-mcp used it before the promotion
-Slack, the Slack plugin's MCP server|in Claude Code, run /mcp, pick the Slack plugin's server, then Authenticate|in Claude Code, run /mcp, pick the Slack plugin's server, then Clear authentication
 Notion, the notion MCP server|in Claude Code, run /mcp, pick notion, then Authenticate|in Claude Code, run /mcp, pick notion, then Clear authentication"
 role_accounts() { # login|drill|signout
   case "$1" in
@@ -4033,6 +4124,7 @@ role_accounts() { # login|drill|signout
     *) echo "  accounts    : sign out of each here by hand; the hand-back does not"; ra_field=3 ;;
   esac
   printf '%s\n' "$ROLE_ACCOUNTS" | awk -F'|' -v f="$ra_field" '{ print "    " $1 ": " $f }'
+  [ "$ra_field" = 3 ] || echo "    Slack: log in to the Slack plugin MCP (needed for satellites without one)"
 }
 # The agents this machine runs: its profile's, plus the hub role's while it
 # holds it.
@@ -5162,18 +5254,70 @@ stage_tmpdisk() {
   echo "== tmpdisk"
   if [ -z "$TMPDISK_MB" ]; then
     echo "  --      off: MACHINE_SETUP_TMPDISK_MB is unset"
+    # Off, the stage owns no disk: it takes back only its own mount
+    # point, or the gate keeps a disk no run checks any more.
+    tmpdisk_sd_key "" "$TMPDISK_VOLUMES/$TMPDISK_NAME" || :
     return 0
   fi
   case $TMPDISK_MB in
     *[!0-9]*|0*)
       echo "  DIFFERS MACHINE_SETUP_TMPDISK_MB='$TMPDISK_MB' is not a size in MiB; set a whole number such as 16384"
+      tmpdisk_sd_key "" "$TMPDISK_VOLUMES/$TMPDISK_NAME" || :
       return 0 ;;
   esac
   # Dry runs too: a read while another run sits between two steps sees
   # its device as no one's.
   tmpdisk_lock || return 0
+  TMPDISK_ACCEPTED=
   tmpdisk_locked || :
   rm -f "$TMPDISK_LOCK"
+  if [ -n "$TMPDISK_ACCEPTED" ]; then
+    tmpdisk_sd_key "$TMPDISK_VOLUMES/$TMPDISK_NAME" || :
+  else
+    # A rejected disk takes back only its own mount point: a path the
+    # operator named for another disk stays (lead review of build 2878).
+    tmpdisk_sd_key "" "$TMPDISK_VOLUMES/$TMPDISK_NAME" || :
+  fi
+}
+
+# The pack's gate takes the disk only at the path sd.tmp_disk names, and
+# only while it is mounted with .tmpdisk-ready (pack sd:11263): unset, the
+# gate runs without it. The stage names its mount point there only when
+# this run accepted the disk (ok, or made, mounted or recycled), and
+# unsets it otherwise: a disk of another size, unknown file system or
+# unreadable state may still hold an old ready mark (sd:11637). An empty
+# mount point means unset. Only a read that answers "not set" counts as
+# unset. Every exit of the stage but a held lock settles the key: the
+# run that holds the lock does. With a second argument the key is unset
+# only when it names that path; a path for another disk is left without
+# a line.
+tmpdisk_sd_key() { # mount point, or "" for unset; [only this value]
+  tk_sd="$SD_PACK_ROOT/bin/sd"
+  # No pack, no gate to tell: the repos stage clones it.
+  [ -x "$tk_sd" ] || return 0
+  tk_err=$(mktemp) || { note_failure "mktemp for sd config get sd.tmp_disk" 1; return 1; }
+  tk_rc=0
+  tk_have=$(bound_step 30 "$tk_sd" config get sd.tmp_disk 2>"$tk_err" </dev/null) || tk_rc=$?
+  if [ "$tk_rc" -ne 0 ]; then
+    if grep -qF "sd.tmp_disk is not set" "$tk_err"; then
+      tk_have=
+    else
+      note_failure "sd config get sd.tmp_disk: $(head -1 "$tk_err")" "$tk_rc"
+      rm -f "$tk_err"
+      return 1
+    fi
+  fi
+  rm -f "$tk_err"
+  [ -z "${2:-}" ] || [ -z "$tk_have" ] || [ "$tk_have" = "$2" ] || return 0
+  if [ "$tk_have" = "$1" ]; then
+    echo "  ok      sd setting sd.tmp_disk=${1:-unset}"
+  elif [ -z "$1" ]; then
+    echo "  DIFFERS sd setting sd.tmp_disk is $tk_have, want unset: the gate keeps \$TMPDIR until the disk is right"
+    run bound_step 30 "$tk_sd" config unset sd.tmp_disk
+  else
+    echo "  DIFFERS sd setting sd.tmp_disk is ${tk_have:-unset}, want $1"
+    run bound_step 30 "$tk_sd" config set sd.tmp_disk "$1"
+  fi
 }
 
 # Everything below runs under the lock.
@@ -5257,6 +5401,7 @@ tmpdisk_locked() {
       remount) say "write the markers in $td_mnt; diskutil unmount and mount it again" ;;
       recycle) say "while no consumer folder is on it: remove $td_mnt/.tmpdisk-ready; hdiutil detach $td_dev; make it again" ;;
     esac
+    TMPDISK_ACCEPTED=1
     return 0
   fi
   case $td_action in
@@ -5266,6 +5411,9 @@ tmpdisk_locked() {
       echo "  mounted $td_mnt again with its markers" ;;
     recycle) tmpdisk_recycle "$td_mnt" "$td_dev" "$td_sectors" || return 1 ;;
   esac
+  # Only a disk of the configured size, on APFS, that this run left
+  # mounted or ready reaches here; every other path returned above.
+  TMPDISK_ACCEPTED=1
 }
 
 # The one-shot move of a satellite's bulk storage from a local folder to

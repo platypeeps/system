@@ -8,7 +8,7 @@ the pinned pack's own, so the drill's one session is real.
 import sys
 
 from tests.test_backbone import write_stub
-from tests.test_promote import ACCOUNTS, SATELLITE_CASE, PromoteCase, run_stalled, stall_steps
+from tests.test_promote import ACCOUNTS, SATELLITE_CASE, SLACK_LOGIN, PromoteCase, run_stalled, stall_steps
 
 NEWEST = "2026-10-14.5"
 
@@ -41,6 +41,7 @@ class Drill(PromoteCase):
         self.assertIn("  accounts    : a promotion needs each login, made here by hand then; the drill makes none", out)
         for name in ACCOUNTS:
             self.assertRegex(out, rf"\n    {name}[^\n]*: [^\n]*(start_google_auth|Authenticate)")
+        self.assertIn(SLACK_LOGIN, out)
         self.assertFalse((self.fixture.home / ".google_workspace_mcp").exists())
 
     def test_a_drill_passes_on_a_usb_root_while_the_nas_cannot_be_read(self):

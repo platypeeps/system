@@ -94,9 +94,9 @@ python3 tests/test_gate_venv.py
 # SD_ACCEPTANCE_PACK. Stdlib only, so it runs here before the venv.
 python3 tests/test_gap_vocabulary.py
 
-# Only the vendor helper folders, mezmo-*, name the product they help
-# with (sd:2535): a tracked line outside them that does fails here
-# naming its path and line, unless the file's ALLOWED entry gives a
+# No tracked line names the vendor product the mezmo-* helpers served
+# (sd:2535; they moved to their own repo, sd:11400): one that does fails
+# here naming its path and line, unless its ALLOWED entry gives a
 # reason. Stdlib and git only, so it runs here before the venv, and
 # the guard below demands this line.
 python3 tests/test_product_name.py
@@ -146,15 +146,20 @@ python3 tests/test_milvus_bind.py
 # only, so it runs here before the venv, and the guard below demands this line.
 python3 tests/test_help_forms.py
 
-# Small convention gaps: the graphiti password placeholder, LLAMA_DIR, the
-# webhook signer's mode, the langchain smoke test's help (sd:3555). Stdlib and
-# git only, so it runs here before the venv, and the guard below demands it.
+# Small convention gaps: the graphiti password placeholder and LLAMA_DIR
+# (sd:3555). Stdlib and git only, so it runs here before the venv, and the
+# guard below demands it.
 python3 tests/test_conventions_small.py
 
 # An exported value beats the config .env in the docker wrappers that lost their
 # own snapshots to st_source_env (sd:3553). Stdlib only, so it runs here before
 # the venv, and the guard below demands this line.
 python3 tests/test_env_precedence.py
+
+# A credential-gated status exits 3 with no <config>/<tool>/ folder, whatever
+# a shared env.sh exports (sd:11883). Stdlib only, so it runs here before the
+# venv, and the guard below demands this line.
+python3 tests/test_status_gate.py
 
 # tests/check.sh itself against stub suites (sd:2719, sd:2720): how many
 # jobs it runs at once and where it fetches the pinned pack from. Stdlib
@@ -362,8 +367,6 @@ case "$SUITE_LEG" in
     run_suite maintenance sh local-maintenance/maintenance.sh test -v
     run_suite opentelemetry-collector sh local-opentelemetry-collector/opentelemetry-collector.sh test -v
     run_suite genai-traces sh local-genai-traces/genai-traces.sh test -v
-    run_suite aura sh mezmo-aura/aura.sh test -v
-    run_suite mezmo-jenkins sh mezmo-jenkins/jenkins.sh test -v
     # local-mirror-sync has no test verb of its own: mirror-sync.sh
     # takes sync|plan|list and adding a fourth would change what a
     # pair list means. The suite is named directly, like notify
@@ -432,14 +435,6 @@ case "$SUITE_LEG" in
     run_suite nightly-review sh local-nightly-review/nightly-review.sh test -v
     run_suite night-triage sh local-night-triage/night-triage.sh test -v
     run_suite home-prep sh local-home-prep/home-prep.sh test -v
-    # mezmo-pipeline's suite is shell with its own tally, not
-    # unittest, so run_suite's summary check cannot read it. It
-    # stubs curl and makes no network call; the gate is a nonzero
-    # pass count and zero failures on its last line.
-    if mine && wanted mezmo-pipeline && suite_in_scope mezmo-pipeline/; then
-      sh mezmo-pipeline/pipeline.sh test 2>&1 | tee "$CI_WORK_ROOT/mezmo-pipeline.log"
-      grep -Eq '^[1-9][0-9]* passed, 0 failed$' "$CI_WORK_ROOT/mezmo-pipeline.log"
-    fi
     ;;
   *)
     echo "ci-native.sh: no suites are wired for leg '$SUITE_LEG'" >&2
