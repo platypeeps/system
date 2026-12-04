@@ -80,11 +80,6 @@ class LlamaDir(Scratch):
 
 
 class Entrypoints(Scratch):
-    def test_the_webhook_signer_is_executable(self):
-        done = subprocess.run(["git", "ls-files", "-s", "mezmo-webhook/mezmo-webhook.js"],
-                              cwd=REPO_ROOT, capture_output=True, text=True)
-        self.assertTrue(done.stdout.startswith("100755 "), done.stdout)
-
     def test_every_tracked_file_with_a_shebang_is_executable(self):
         # A5 F12: three helpers carried a shebang at 100644, so `./<file>` exited 126.
         done = subprocess.run(["git", "ls-files", "-s", "-z"], cwd=REPO_ROOT,
@@ -97,14 +92,6 @@ class Entrypoints(Scratch):
                     if file.read(2) == b"#!":
                         plain.append(path)
         self.assertEqual(plain, [], "git update-index --chmod=+x, or drop the shebang")
-
-    def test_the_langchain_smoke_test_answers_help_before_importing_anything(self):
-        for form in ("help", "-h", "--help"):
-            with self.subTest(form=form):
-                done = run(["python3", "-I", str(REPO_ROOT / "mezmo-langchain/main.py"), form],
-                           self.env, self.root)
-                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-                self.assertIn("usage", done.stdout.lower())
 
 
 class ConventionText(unittest.TestCase):

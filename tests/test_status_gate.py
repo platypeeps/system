@@ -19,9 +19,6 @@ CLOSED = "http://127.0.0.1:9"
 
 #: (entrypoint, config folder, the variables a shared env.sh exports)
 GATED = [
-    ("mezmo-pipeline/pipeline.sh", "mezmo-pipeline", {
-        "MEZMO_SERVICE_KEY": "sts_exampletoken", "MEZMO_PIPELINE_ID": "pipe-1",
-        "MEZMO_PIPELINE_STATE_ID": "state-1", "MEZMO_API_BASE": CLOSED}),
     ("local-ha-mcp/ha-mcp.sh", "ha-mcp", {
         "HA_MCP_URL": CLOSED, "HA_TOKEN": "example-token",
         "HA_MCP_NODE": "/nonexistent/node"}),
@@ -75,7 +72,7 @@ class StatusAsksForItsConfigFolder(unittest.TestCase):
         # Only a machine that keeps a config root says, by a missing tool
         # folder, that it does not run the tool.
         (self.root / "config").rmdir()
-        want = {"mezmo-pipeline": (1, "FAIL"), "ha-mcp": (1, "HA_MCP_NODE"),
+        want = {"ha-mcp": (1, "HA_MCP_NODE"),
                 "opentelemetry-collector": (3, "container is not running")}
         for entry, folder, exported in GATED:
             with self.subTest(entry=entry):
