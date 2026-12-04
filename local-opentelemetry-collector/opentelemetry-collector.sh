@@ -72,7 +72,16 @@ case "$1" in
   status)
     # Exit 3 means "nothing to check" — not configured, or simply not running.
     # local-health-check reads these codes, so 1 stays reserved for a collector
-    # that is up and actually broken.
+    # that is up and actually broken. The config folder comes first: a shared
+    # env.sh exports the variables on machines that never run it (sd:11883).
+    # A start marker or a running container proves this machine runs it,
+    # folder or not, and a machine with no config root configures by exports
+    # alone: both are checked.
+    if st_not_here opentelemetry-collector && [ ! -f "$STARTED" ] &&
+      [ -z "$(docker ps -q -f 'name=^local-opentelemetry-collector$' 2>/dev/null)" ]; then
+      echo "local-opentelemetry-collector: SKIP — not configured on this machine: no $(st_config_dir opentelemetry-collector); make it to check here"
+      exit 3
+    fi
     missing=""
     for v in OTLP_EXPORT_URL OTLP_EXPORT_AUTH; do
       eval "val=\${$v:-}"

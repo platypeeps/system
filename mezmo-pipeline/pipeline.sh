@@ -168,8 +168,15 @@ source_webhook() {
 
 # Exit 3 = not configured. local-health-check treats it as "skip", so a
 # machine that has no Mezmo credentials does not report a nightly finding it
-# could never act on.
+# could never act on. On a machine that keeps a config root, the tool's
+# folder says "configured here", not the variables: a shared env.sh exports
+# them on machines that never run this tool (sd:11883). With no config root
+# the machine configures by exports alone, and the variables are checked.
 status_cmd() {
+  if st_not_here mezmo-pipeline; then
+    echo "mezmo-pipeline: SKIP — not configured on this machine: no $(st_config_dir mezmo-pipeline); make it to check here"
+    exit 3
+  fi
   if ! mz_require MEZMO_SERVICE_KEY MEZMO_PIPELINE_ID \
                   MEZMO_PIPELINE_STATE_ID 2>/dev/null; then
     echo "mezmo-pipeline: SKIP — not configured on this machine"

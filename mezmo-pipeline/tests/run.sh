@@ -21,6 +21,8 @@ BIN="$TMP/bin"
 mkdir -p "$BIN"
 cp "$DIR/curl-stub" "$BIN/curl"
 chmod +x "$BIN/curl"
+# status asks for the config folder before anything (sd:11883).
+mkdir -p "$TMP/pconf/mezmo-pipeline"
 
 PASS=0
 FAIL=0
@@ -47,7 +49,7 @@ runp() {
   sd=$1
   shift
   env -i PATH="$BIN:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$TMP" TMPDIR="$TMP" \
-    MZ_SKIP_ENV_FILE=1 MZ_STUB_DIR="$sd" \
+    MZ_SKIP_ENV_FILE=1 MZ_STUB_DIR="$sd" SYSTEM_TOOLS_CONFIG="$TMP/pconf" \
     MZ_STUB_DEFAULT_CODE="${E_CODE:-200}" \
     MEZMO_SERVICE_KEY="${E_KEY-sts_realkey}" \
     MEZMO_PIPELINE_ID="${E_PID-11111111-1111-1111-1111-111111111111}" \

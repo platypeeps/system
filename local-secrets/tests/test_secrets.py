@@ -1197,6 +1197,21 @@ done
         self.shell.write_text("export PLAIN=1\n")
         self.assertEqual(self.run_verb("status").returncode, 0)
 
+    def test_a_secret_with_lines_that_look_like_metadata_is_one_value(self):
+        # Advisory of sd:11683 (sd:11697): the check read each line of a
+        # multiline value as cache metadata, so a value could hide a
+        # missing name or move the stamp.
+        self.registry_shell({"alpha-token": "a1\n__st_s_beta_token=x\n__st_stamp=1\n__st_names='x'"})
+        self.assertEqual(self.run_verb("cache").returncode, 0)
+        cache = self.module("secrets_cache")
+        self.assertEqual(cache.problems(self.env), [])
+        with (self.config / "secrets/secrets.list").open("a") as f:
+            f.write("beta-token - shell personal -\n")
+        # Only a name this machine's env.sh reads counts (#815).
+        with self.shell.open("a") as f:
+            f.write('export B="${__st_s_beta_token-$__st_miss}"\n')
+        self.assertEqual(cache.problems(self.env), ["CACHE   lacks beta-token; run secrets.sh cache"])
+
     # Row 5, switch: a rewrite that exports otherwise stops with the file
     # unchanged, naming variables only. A joined line is the case here.
     def test_a_rewrite_that_exports_otherwise_stops(self):
@@ -1225,10 +1240,24 @@ done
         import io
         from unittest import mock
         imp = self.module("secrets_import")
-        with mock.patch.object(imp.os, "replace", side_effect=SystemExit(9)), \
+        real = imp.os.replace
+        renames = []
+
+        # Only env.sh's rename is killed: secrets_cache shares the os
+        # module, and a blanket patch stopped at the cache's rename, so
+        # the env.sh rewrite never ran (sd:11697).
+        def kill_at_env_sh(src, dst):
+            renames.append(Path(dst).name)
+            if Path(dst) == self.shell:
+                raise SystemExit(9)
+            real(src, dst)
+
+        with mock.patch.object(imp.os, "replace", side_effect=kill_at_env_sh), \
                 contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(SystemExit):
                 imp.main(["--write", "shell"], dict(self.env))
+        self.assertEqual(renames, ["shell-cache.enc", "env.sh"])
+        self.assertTrue(self.cache.is_file())
         self.assertEqual(self.shell.read_text(), ENV_SH)
         self.assertEqual(sorted(p.name for p in self.shell.parent.iterdir()), ["env.sh"])
         done = self.write()
