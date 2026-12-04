@@ -258,23 +258,55 @@ class FastForward(Fixture):
         self.assertIn("captured-entry", self.roster())
         self.assertEqual(git(self.bare, "rev-parse", "main").strip(), self.upstream)
 
-    def test_a_diverged_checkout_is_left_alone_and_named(self):
-        """PIN: only a fast-forward; capture's own refusal handles the rest."""
-        (self.config / "local-only").write_text("x\n")
+    def commit_local(self, name, text):
+        (self.config / name).write_text(text)
         git(self.config, "add", "-A")
         git(self.config, "commit", "-qm", "local")
-        head = git(self.config, "rev-parse", "HEAD").strip()
+        return git(self.config, "rev-parse", "HEAD").strip()
+
+    def test_a_diverged_checkout_merges_its_upstream_first(self):
+        """REGRESSION (sd:11552): a local unpushed commit plus one from
+        another machine failed the night on 12-01 and 12-02: capture
+        refused the checkout as behind. The job merges the upstream in."""
+        local = self.commit_local("local-only", "x\n")
+        result = self.run_isolated()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for want in (local, self.upstream):
+            self.assertEqual(subprocess.run(
+                ["git", "merge-base", "--is-ancestor", want, "HEAD"], cwd=self.config,
+                env=fixture_config.git_env()).returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.config / "local-only").read_text(), "x\n")
+        self.assertEqual(git(self.bare, "rev-parse", "main").strip(), self.upstream,
+                         "the job pushed")
+        self.assertTrue((self.config / "stub-args").exists(), "capture did not run")
+
+    def test_a_conflicting_merge_is_aborted_and_named(self):
+        """PIN: a merge that conflicts leaves HEAD and the tree as found."""
+        head = self.commit_local("shared.env", "local line\n")
         result = self.run_isolated()
         self.assertEqual(git(self.config, "rev-parse", "HEAD").strip(), head)
-        self.assertIn("could not fast-forward", result.stderr)
+        self.assertFalse((self.config / ".git" / "MERGE_HEAD").exists())
+        self.assertEqual((self.config / "shared.env").read_text(), "local line\n")
+        self.assertIn("could not bring", result.stderr)
         self.assertTrue((self.config / "stub-args").exists(), "capture did not run")
+
+    def test_an_open_merge_is_left_to_its_owner(self):
+        """PIN: a merge someone left open is neither finished nor aborted."""
+        self.commit_local("shared.env", "local line\n")
+        subprocess.run(["git", "fetch", "-q"], cwd=self.config, env=fixture_config.git_env())
+        subprocess.run(["git", "merge", "-q", "@{u}"], cwd=self.config,
+                       env=fixture_config.git_env(), capture_output=True)
+        self.assertTrue((self.config / ".git" / "MERGE_HEAD").exists())
+        result = self.run_isolated()
+        self.assertTrue((self.config / ".git" / "MERGE_HEAD").exists(), result.stderr)
+        self.assertIn("a merge is open", result.stderr)
 
     def test_a_local_edit_the_upstream_touches_is_kept(self):
         """PIN: an uncommitted edit is never overwritten by the update."""
         (self.config / "shared.env").write_text("local edit\n")
         result = self.run_isolated()
         self.assertEqual((self.config / "shared.env").read_text(), "local edit\n")
-        self.assertIn("could not fast-forward", result.stderr)
+        self.assertIn("could not bring", result.stderr)
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@
 #
 # So this runs `capture --additive`, which writes additions and refuses
 # removals. The rosters live in the config folder and keep no git history:
-# the job writes them and commits nothing. Exit is capture's own: 0 when it
+# the job writes them and commits none of them. Exit is capture's own: 0 when it
 # wrote or had nothing to do, 3 when a removal was held. Removals are rare,
 # which is exactly what makes them worth a notification -- the reverse of the
 # daily drift banner this replaces. Any other exit is a failed capture.
@@ -51,17 +51,28 @@ if [ ! -d "$PROFILE_DIR" ]; then
   exit 1
 fi
 
-# Fast-forward the checkout that holds the profiles first: capture --apply
-# refuses one behind its upstream, and on 2026-11-28 one commit pushed from
-# another machine failed the night that way (sd:11058). Only a fast-forward:
-# a diverged checkout, or a local edit the new commits touch, is left as it
-# is, and capture's own refusal then names the fix. The fetch is bounded.
+# Bring the checkout that holds the profiles up to its upstream first:
+# capture --apply refuses one behind it. One commit pushed from another
+# machine failed 2026-11-28 (sd:11058); a local unpushed commit beside one
+# from elsewhere failed 12-01 and 12-02 (sd:11552). A fast-forward when it
+# can, else a merge of the upstream, as a session would make by hand; the
+# job pushes nothing. A merge that conflicts is aborted, so HEAD and the
+# tree stay as found, and git refuses one that would overwrite a local
+# edit. Capture's own refusal then names the fix. The fetch is bounded.
 repo=$(git -C "$PROFILE_DIR" rev-parse --show-toplevel 2>/dev/null || :)
 if [ -n "$repo" ] && git -C "$repo" rev-parse --verify --quiet '@{u}' >/dev/null 2>&1; then
   . "$DIR/../lib/bounded.sh"
-  if ! { st_step 120 env GIT_SSH_COMMAND="ssh -o ConnectTimeout=5" git -C "$repo" fetch --quiet \
-         && git -C "$repo" merge --ff-only --quiet '@{u}'; }; then
-    echo "profile-autocapture: could not fast-forward $repo to its upstream; capture decides." >&2
+  mhead=$(git -C "$repo" rev-parse --git-path MERGE_HEAD)
+  case $mhead in /*) ;; *) mhead="$repo/$mhead" ;; esac
+  if [ -e "$mhead" ]; then
+    # Someone's merge is open here; it is theirs to finish.
+    echo "profile-autocapture: a merge is open in $repo; left as it is." >&2
+  elif ! { st_step 120 env GIT_SSH_COMMAND="ssh -o ConnectTimeout=5" git -C "$repo" fetch --quiet \
+           && { git -C "$repo" merge --ff-only --quiet '@{u}' 2>/dev/null \
+                || git -C "$repo" merge --no-edit --quiet '@{u}'; }; }; then
+    # Only the merge this run started can be open now.
+    [ ! -e "$mhead" ] || git -C "$repo" merge --abort || :
+    echo "profile-autocapture: could not bring $repo up to its upstream; capture decides." >&2
   fi
 fi
 
