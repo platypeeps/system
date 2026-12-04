@@ -38,7 +38,8 @@ Usage: secrets.sh <command>
               UNREGISTERED (a `@secret:<name>` in a config file with no
               line), UNUSED (a line no config file names; a warning).
               CACHE (the shell cache is missing, unreadable, filled
-              over two days ago, or lacks a `used-by shell` name).
+              over two days ago, or lacks a `used-by shell` name
+              ~/.config/shell/env.sh reads).
               Exits 1 on any but UNUSED.
   status      doctor's verdict in one line. Exits 0 when healthy, 3 when
               there is no registry and no rejected token, 1 when broken;

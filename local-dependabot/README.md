@@ -40,8 +40,6 @@ tail -f ../local-cron-jobs/logs/dependabot-daily.log       # watch it work
 ../local-cron-jobs/cron-jobs.sh run dependabot-holds-weekly      # one pass over the fleet, now
 ```
 
-`ROUTINE.md` is now a short redirect to that row, kept for edited job
-copies that still read its path; sd:12019 deletes it once they are ported.
 Edit the contract in the sd store (`sys.routine`, title `dependabot-daily`);
 an edit to its deny list needs the same edit to `DENIED` in `holds.py`.
 Schedule and prompt live in `<config>/cron-jobs/jobs/dependabot-daily.job`

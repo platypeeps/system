@@ -140,7 +140,8 @@ short for the lines themselves. A failed or short read writes nothing.
 The job `local-cron-jobs/examples/secrets-cache-daily.job` runs it
 daily on every machine: `local-machine-setup/examples/profiles/common.cron`
 names it, so the cron stage installs it; `doctor` reports a cache that is missing, unreadable, over two
-days old, or lacks a `used-by shell` name.
+days old, or lacks a `used-by shell` name that this machine's `env.sh`
+reads; another machine's shell names in the shared registry do not count.
 
 A missing cache or a locked Keychain loads nothing and prints nothing:
 the variables stay unset, never empty. Any process running as you can
