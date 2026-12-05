@@ -1024,6 +1024,70 @@ class InterruptedOpen(FakeTools):
         self.assertEqual(len(self.rsync_runs()), 1)
 
 
+class ReplacedLink(FakeTools):
+    """openrsync with --backup-dir dies when a destination symlink turns
+    into a regular file: it moves the link into the backup directory, then
+    fails to back it up again, and the receiver exits mid-pass. The
+    2026-12-05 repos pass stopped that way at an AGENTS.md that had been a
+    link (sd:12450). The link is already in the backup, so the pair is tried
+    once more, into its own backup directory; any other error keeps it failed."""
+
+    LINK = ("rsync(27574): error: research/AGENTS.md: {step}: {keep}/research/AGENTS.md:"
+            " No such file or directory")
+
+    def link_errors(self, keep: str) -> list[str]:
+        return [self.LINK.format(step="backup_file", keep=keep),
+                self.LINK.format(step="backup_to_dir", keep=keep),
+                "rsync(27571): error: unexpected end of file"]
+
+    def test_a_replaced_link_is_retried_once_into_a_fresh_backup_dir(self) -> None:
+        replaced = self.work / "replaced"
+        self.state_file("stderr", self.link_errors(str(replaced)))
+        self.state_file("rc", ["1"])
+        self.state_file("once", ["yes"])
+
+        result = self.sync(MIRROR_SYNC_BACKUP_ROOT=str(replaced), MIRROR_SYNC_ADDITIVE="1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        runs = self.rsync_runs()
+        self.assertEqual(len(runs), 2)
+        self.assertIn(f"/{self.mirror.name}.relinked ", runs[1])
+        self.assertIn(f"--- retrying after a replaced link: {self.source}", result.stdout)
+
+    def test_a_link_failure_again_fails_the_pair(self) -> None:
+        replaced = self.work / "replaced"
+        self.state_file("stderr", self.link_errors(str(replaced)))
+        self.state_file("rc", ["1"])
+
+        result = self.sync(MIRROR_SYNC_BACKUP_ROOT=str(replaced), MIRROR_SYNC_ADDITIVE="1")
+
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(len(self.rsync_runs()), 2)
+        self.assertIn(f"{self.source} (rsync error)", result.stdout)
+
+    def test_a_link_failure_beside_another_error_is_not_retried(self) -> None:
+        replaced = self.work / "replaced"
+        self.state_file("stderr", ["rsync(9): error: hoa/downloads: unlinkat: Directory not empty",
+                                   *self.link_errors(str(replaced))])
+        self.state_file("rc", ["1"])
+        self.state_file("once", ["yes"])
+
+        result = self.sync(MIRROR_SYNC_BACKUP_ROOT=str(replaced), MIRROR_SYNC_ADDITIVE="1")
+
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(len(self.rsync_runs()), 1)
+
+    def test_without_a_backup_root_the_pair_is_not_retried(self) -> None:
+        self.state_file("stderr", self.link_errors(str(self.work / "elsewhere")))
+        self.state_file("rc", ["1"])
+        self.state_file("once", ["yes"])
+
+        result = self.sync()
+
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(len(self.rsync_runs()), 1)
+
+
 class IdleBound(FakeTools):
     """A pair whose share stops moving data must not hang the pass: the
     11-10 NAS copy sat two hours on a stalled smbfs write (sd:8436).

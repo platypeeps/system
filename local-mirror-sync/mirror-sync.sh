@@ -115,6 +115,8 @@ excludes it, and the pass prints an SD_REPORT_ATTENTION line naming the
 count per destination; the next pass asks for it again. A pair whose only errors are source files that vanished mid-pass
 counts as mirrored. A pair whose only errors are opens that failed with
 "Interrupted system call" is tried once more.
+With a backup root, a pair whose rsync died backing up a destination link
+that became a file is tried once more, into a fresh backup directory.
 
 Safety rails before each pair runs:
   - source must exist and be non-empty (an empty directory would wipe the
@@ -713,6 +715,20 @@ only_interrupted() {
   ! grep 'error:' "$ERRS" | grep -v -q ': open (2) in .*: Interrupted system call$'
 }
 
+# openrsync with --backup-dir dies when a destination symlink becomes a
+# regular file: it moves the link into the backup directory, fails to back
+# it up a second time with ENOENT, and the receiver exits mid-pass ("unexpected
+# end of file"). An AGENTS.md that stopped being a link stopped the repos pass
+# that way (sd:12450). The link is already kept, so the pair is tried once
+# more. Any other error line keeps it a failure.
+only_replaced_link() {
+  grep -q 'error:' "$ERRS" || return 1
+  grep -q ': backup_file: .*: No such file or directory$' "$ERRS" || return 1
+  ! grep 'error:' "$ERRS" | grep -v -q -E \
+    -e ': (backup_file|backup_to_dir): .*: No such file or directory$' \
+    -e '^rsync\([0-9]+\): error: unexpected end of file$'
+}
+
 # A pair whose rsync moved no data for --timeout hit a share that does not
 # answer (sd:8549). GNU rsync then exits 30 with an "io timeout" line and a
 # "timeout in data send/receive" summary; openrsync exits 1 with "poll:
@@ -897,6 +913,14 @@ pairs | while IFS='|' read -r src dst excl; do
     # Its own backup directory, as above: openrsync refuses one that exists.
     [ -z "$KEEP" ] || set -- --backup --backup-dir "$KEEP.interrupted"
     echo "--- retrying after an interrupted open: $src"
+    rc=0
+    pair_rsync "$@" || rc=$?
+  fi
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "$rc" -ne 125 ] \
+     && [ "$MODE" = sync ] && [ -n "$KEEP" ] && only_replaced_link; then
+    # Its own backup directory, as above: openrsync refuses one that exists.
+    set -- --backup --backup-dir "$KEEP.relinked"
+    echo "--- retrying after a replaced link: $src"
     rc=0
     pair_rsync "$@" || rc=$?
   fi
