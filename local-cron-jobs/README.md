@@ -120,6 +120,8 @@ a tick (sd:12279). Its routine is the one name its job file reads with
 `sd store get sys.routine <name>` or names as `the '<name>' routine`, as
 Health > Jobs finds it. No routine, no row or a failed read runs the job
 as before.
+A skip under the lock (paused, breaker open, the build-dispatch pack
+guard) still files the reports earlier runs could not (sd:12320).
 
 ## Examples
 
