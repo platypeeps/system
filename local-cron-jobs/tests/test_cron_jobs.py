@@ -4061,6 +4061,132 @@ class RunReportTest(unittest.TestCase):
         self.assertEqual(self.fx.notifications(), [])
 
 
+# The routine read: `sd store get sys.routine <job> --field status` prints
+# FAKE_SD_STATUS and exits FAKE_SD_STATUS_EXIT; any other call exits
+# FAKE_SD_INGEST_EXIT; every call is logged.
+ROUTINE_SD = """#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_SD_LOG"
+case "$1 $2 $3" in
+  "store get sys.routine") printf '%s\\n' "$FAKE_SD_STATUS"; exit "${FAKE_SD_STATUS_EXIT:-0}" ;;
+esac
+exit "${FAKE_SD_INGEST_EXIT:-0}"
+"""
+
+
+class PausedRoutineTest(unittest.TestCase):
+    """sd:12279: Pause on Health > Jobs writes only the routine row's
+    status; `exec` skips a run whose routine row says `paused`, logs it and
+    exits 0. The routine is the one the job file reads or names, as the
+    panel resolves it (pack sd:11887). Any other answer, or none, runs the
+    job as before."""
+
+    def setUp(self):
+        self.fx = Fixture()
+        self.addCleanup(self.fx.destroy)
+        self.sd = self.fx.tmp / "sd"
+        self.sd.write_text(ROUTINE_SD)
+        self.sd.chmod(0o755)
+        self.sd_log = self.fx.tmp / "sd-calls"
+        self.ran = self.fx.tmp / "ran"
+        self.write("# Reads `sd store get sys.routine daily-sweep --field body`.\n")
+
+    def write(self, lines):
+        self.fx.write_job("demo", lines + 'JOB_SCHEDULE="0 3 * * *"\n'
+                                          f'JOB_COMMAND="touch {self.ran}"\n')
+
+    def exec_job(self, status, code="0"):
+        return self.fx.exec_job("demo", {"SD_REPORT_BIN": str(self.sd), "FAKE_SD_LOG": str(self.sd_log),
+                                         "FAKE_SD_STATUS": status, "FAKE_SD_STATUS_EXIT": code})
+
+    def calls(self):
+        return self.sd_log.read_text() if self.sd_log.exists() else ""
+
+    def log(self):
+        path = self.fx.folder / "logs" / "demo.log"
+        return path.read_text() if path.exists() else ""
+
+    def test_a_paused_routine_runs_nothing_and_logs_paused(self):
+        # REGRESSION: the run went ahead whatever the routine row said.
+        result = self.exec_job("paused")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.ran.exists(), "a paused routine's job ran")
+        self.assertRegex(result.stderr,
+                         r"(?m)^\[demo\] \S+ skipped: paused \(routine sys\.routine daily-sweep\)$")
+        self.assertIn("store get sys.routine daily-sweep --field status", self.calls())
+        # A skip writes no outcome and files no run report, as a lock skip.
+        self.assertNotIn("starting", self.log())
+        self.assertNotIn("reports ingest", self.calls())
+
+    def test_a_paused_skip_still_files_earlier_runs_reports(self):
+        # REGRESSION (review): the skip exited before the replay, so a
+        # report an earlier run could not file waited for as long as the
+        # routine stayed paused.
+        logs = self.fx.folder / "logs"
+        (logs / ".demo.unreported").write_text(
+            "0 20260101T000000Z-1 2026-01-01T00:00:00Z 2026-01-01T00:01:00Z 3\n")
+        (logs / ".demo.reporting.20260102T000000Z-2").write_text(
+            "10 20260102T000000Z-2 2026-01-02T00:00:00Z 2026-01-02T00:01:00Z 0\n")
+        result = self.exec_job("paused")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.ran.exists())
+        calls = self.calls()
+        self.assertIn("reports ingest demo --run-id 20260101T000000Z-1 ", calls)
+        self.assertIn("reports ingest demo --run-id 20260102T000000Z-2 ", calls)
+        self.assertFalse((logs / ".demo.unreported").exists())
+        self.assertFalse((logs / ".demo.reporting.20260102T000000Z-2").exists())
+
+    def test_a_paused_skip_keeps_a_report_that_still_fails(self):
+        logs = self.fx.folder / "logs"
+        record = "0 20260101T000000Z-1 2026-01-01T00:00:00Z 2026-01-01T00:01:00Z 3\n"
+        (logs / ".demo.unreported").write_text(record)
+        self.fx.exec_job("demo", {"SD_REPORT_BIN": str(self.sd), "FAKE_SD_LOG": str(self.sd_log),
+                                  "FAKE_SD_STATUS": "paused", "FAKE_SD_INGEST_EXIT": "1"})
+        self.assertFalse(self.ran.exists())
+        self.assertEqual((logs / ".demo.unreported").read_text(), record)
+
+    def test_the_intro_names_the_routine_too(self):
+        self.write("# You are a run of the 'daily-sweep' routine.\n")
+        self.exec_job("paused")
+        self.assertFalse(self.ran.exists())
+        self.assertIn("store get sys.routine daily-sweep --field status", self.calls())
+
+    def test_an_active_routine_runs(self):
+        result = self.exec_job("active")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.ran.exists())
+
+    def test_a_missing_row_runs(self):
+        result = self.exec_job("", code="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.ran.exists())
+        self.assertNotIn("paused", result.stderr)
+
+    def test_paused_is_matched_exactly(self):
+        for status in ("paused-later", "Paused", " paused", "not paused"):
+            with self.subTest(status=status):
+                self.ran.unlink(missing_ok=True)
+                self.assertEqual(self.exec_job(status).returncode, 0)
+                self.assertTrue(self.ran.exists(), status)
+
+    def test_a_failed_read_that_printed_paused_still_runs(self):
+        # Only a read that succeeded can pause a run.
+        self.exec_job("paused", code="2")
+        self.assertTrue(self.ran.exists())
+
+    def test_a_job_with_no_routine_reads_nothing(self):
+        self.write("")
+        self.exec_job("paused")
+        self.assertTrue(self.ran.exists())
+        self.assertNotIn("store get", self.calls())
+
+    def test_two_routines_that_disagree_read_nothing(self):
+        # The panel gives no answer for them, so it cannot have paused one.
+        self.write("# sd store get sys.routine one-sweep; the 'other-sweep' routine\n")
+        self.exec_job("paused")
+        self.assertTrue(self.ran.exists())
+        self.assertNotIn("store get", self.calls())
+
+
 class LaunchdLifetimeTest(unittest.TestCase):
     """The recorded count answers only for the launchd lifetime it came from.
 
@@ -5017,6 +5143,16 @@ class WatchdogTest(unittest.TestCase):
             f"[demo] {self.stamp(3600)} skipped: previous run still active\n")
         run = self.watchdog()
         self.assertIn("STALE   demo (last finished run 72h ago)", run.stdout)
+
+    def test_a_paused_skip_counts_as_a_tick(self):
+        """sd:12279: a paused routine's job logs `skipped: paused` at each
+        slot; the watchdog reads that as alive, not stale."""
+        self.install("demo", 5 * 86400)
+        (self.fx.folder / "logs" / "demo.log").write_text(
+            f"[demo] {self.stamp(3 * 86400)} done\n"
+            f"[demo] {self.stamp(3600)} skipped: paused (routine sys.routine demo)\n")
+        run = self.watchdog()
+        self.assertIn("ok      demo", run.stdout)
 
     def test_a_failed_run_counts_as_a_run(self):
         self.install("demo", 5 * 86400)

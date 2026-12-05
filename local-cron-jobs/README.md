@@ -114,6 +114,12 @@ one through `sd_db.records` (its import and the Jobs panel), and
 `set-section` and `get --section` refuse a routine by name.
 Its status is `active` or `paused`; both map to row status `done`, so a
 routine never shows as open work.
+A job whose routine is `paused` skips each run (`exec` and `run`): it
+logs `skipped: paused` and exits 0, and the watchdog counts that line as
+a tick (sd:12279). Its routine is the one name its job file reads with
+`sd store get sys.routine <name>` or names as `the '<name>' routine`, as
+Health > Jobs finds it. No routine, no row or a failed read runs the job
+as before.
 
 ## Examples
 
