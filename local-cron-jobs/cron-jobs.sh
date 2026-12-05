@@ -1525,6 +1525,37 @@ job_is_broken() { # job
   esac
 }
 
+# The one `sys.routine` row a job's file reads or names, or nothing: the
+# word after `sd store get sys.routine`, and the `the '<name>' routine`
+# intro, the two patterns Health > Jobs resolves a job's routine by (pack
+# sd:11887, ROUTINE_READ and ROUTINE_NAMED). Two names that disagree are no
+# answer there, so none here. The file is read as text, never sourced.
+routine_name() { # job
+  local file names
+  file="$(job_file "$1")"
+  [ -f "$file" ] || return 0
+  names="$( {
+    grep -oE "sd store get sys\.routine [^[:space:]'\"\`;|&<>()\\]+" "$file" |
+      sed 's/^sd store get sys\.routine //'
+    grep -oE "the '[a-z0-9][a-z0-9_-]{0,99}' routine" "$file" |
+      sed "s/^the '//; s/' routine\$//"
+  } 2>/dev/null | sort -u)"
+  [ -n "$names" ] && [ "$(printf '%s\n' "$names" | wc -l)" -eq 1 ] || return 0
+  printf '%s\n' "$names"
+}
+
+# That row's status, or nothing when it cannot be read: no sd, no row, a
+# failed or hung read (bounded at 30 s). SD_REPORT_BIN is the sd the run
+# report uses. The shell profile's environment reaches the database, as
+# for the report; a subshell keeps it out of the run's own.
+routine_status() { # routine
+  local sd status
+  sd="${SD_REPORT_BIN:-$(command -v sd 2>/dev/null || true)}"
+  [ -n "$sd" ] || return 0
+  status="$(st_shell_env; st_bounded 30 "$sd" store get sys.routine "$1" --field status 2>/dev/null)" || return 0
+  printf '%s\n' "$status"
+}
+
 cmd_exec() { # invoked by launchd (and by `run`)
   local job="$1"
 
@@ -1571,6 +1602,18 @@ cmd_exec() { # invoked by launchd (and by `run`)
       echo "[$job] $(date '+%Y-%m-%dT%H:%M:%S%z') skipped: the pack at $pack does not hold $SD_DISPATCH_PACK_MIN, or git could not read it (pack sd:7933); this tick dispatches nothing" >&2
       exit 0
     fi
+  fi
+  # A routine paused on Health > Jobs (sd:12279): Pause writes only the
+  # routine's row, as machine-setup would reinstall an uninstalled plist.
+  # Only a read that succeeded and printed exactly `paused` skips; no
+  # routine, no row or a failed read runs the job as before, so a database
+  # outage pauses nothing. Logged like the lock's skip, before the trap:
+  # no outcome, report or push; the watchdog counts the line as a tick.
+  local routine
+  routine="$(routine_name "$job")"
+  if [ -n "$routine" ] && [ "$(routine_status "$routine")" = paused ]; then
+    echo "[$job] $(date '+%Y-%m-%dT%H:%M:%S%z') skipped: paused (routine sys.routine $routine)" >&2
+    exit 0
   fi
   trap exec_exit EXIT
 
@@ -2486,7 +2529,8 @@ cmd_watchdog() {
     if [ "$dow" != "*" ]; then max=$((8 * 86400))
     elif [ "$dom" != "*" ]; then max=$((32 * 86400))
     else max=$((26 * 3600)); fi
-    last=$(last_log_line "$job" '(done|FAILED rc=[0-9]+)' | awk '{print $2}')
+    # A paused routine's skip is a tick: launchd still fires it (sd:12279).
+  last=$(last_log_line "$job" '(done|FAILED rc=[0-9]+|skipped: paused)' | awk '{print $2}')
     if [ -z "$last" ]; then
       at=$(stat -f %m "$(plist_for "$job")")
       ref="never finished a run, installed"
@@ -2604,7 +2648,9 @@ case "${1:-}" in
                and to the job's log, so a hand-run clears an outstanding
                failure the same way a scheduled run does; where launchd
                prints no coalition for the label, only the next passing
-               scheduled run clears it (sd:4920)
+               scheduled run clears it (sd:4920). A job whose routine (the
+               `sys.routine` row its file reads) is `paused` skips, run
+               or exec, logs `skipped: paused` and exits 0 (sd:12279)
   status       launchd state, last exit, log tail, recent failures. Exits 0
                healthy, 3 when no job asked about is installed here, 1 when
                the evidence says a job's last run failed and nothing has
