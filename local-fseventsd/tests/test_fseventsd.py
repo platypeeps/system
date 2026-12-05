@@ -432,7 +432,7 @@ printf '%8s\\n' "$size"
 
     def test_repair_sends_no_term_when_nothing_hurts(self):
         self.configure()
-        self.fake_ps(rss_kb=28770 * 1024)
+        self.fake_ps(rss_kb=12000 * 1024)
         self.fake_sysctl(pressure="1", swap="120.00M")
         done = self.run_fs("repair")
         self.assertEqual(0, done.returncode, done.stdout + done.stderr)
@@ -441,7 +441,7 @@ printf '%8s\\n' "$size"
 
     def test_repair_sends_no_term_on_an_unknown_verdict(self):
         self.configure()
-        self.fake_ps(rss_kb=28770 * 1024)
+        self.fake_ps(rss_kb=12000 * 1024)
         self.fake_sysctl(pressure=None, swap=None)
         done = self.run_fs("repair")
         self.assertEqual(1, done.returncode, done.stdout + done.stderr)
@@ -463,6 +463,47 @@ printf '%8s\\n' "$size"
         self.assertEqual(["-A /usr/bin/pkill -TERM -x fseventsd"], self.calls())
         self.assertIn("TERM sent to pid 400", done.stdout)
         self.assertRegex(self.marker.read_text().strip(), r"^\d+$")
+
+    def test_repair_terms_a_daemon_past_the_ceiling_on_a_quiet_machine(self):
+        """19 GB resident on a machine with memory to spare slowed builds and
+        gates under load (sd:12452): past FSEVENTSD_TERM_MB the size alone
+        earns the TERM, an unreadable pressure reading included."""
+        self.configure()
+        self.fake_ps(rss_kb=19429 * 1024)
+        for pressure, swap in (("1", "0.00M"), (None, None)):
+            with self.subTest(pressure=pressure):
+                self.marker.unlink(missing_ok=True)
+                self.sudo_calls.unlink(missing_ok=True)
+                self.fake_sysctl(pressure=pressure, swap=swap)
+                done = self.run_fs("repair")
+                self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+                self.assertEqual(["-A /usr/bin/pkill -TERM -x fseventsd"], self.calls())
+                self.assertIn("past the 16384 MB ceiling", done.stdout)
+
+    def test_the_ceiling_still_honours_the_rate_floor(self):
+        self.configure()
+        self.fake_ps(rss_kb=19429 * 1024)
+        self.write_marker(hours_ago=1)
+        done = self.run_fs("repair")
+        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+        self.assertEqual([], self.calls())
+        self.assertIn("under FSEVENTSD_MIN_HOURS", done.stdout)
+
+    def test_a_ceiling_of_zero_terms_nothing_by_size_alone(self):
+        self.configure(FSEVENTSD_TERM_MB="0")
+        self.fake_ps(rss_kb=28770 * 1024)
+        done = self.run_fs("repair")
+        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+        self.assertEqual([], self.calls())
+
+    def test_a_ceiling_that_is_not_megabytes_is_refused(self):
+        for value in ("16g", "016384", "-1"):
+            with self.subTest(value=value):
+                self.configure(FSEVENTSD_TERM_MB=value)
+                done = self.run_fs("repair")
+                self.assertEqual(1, done.returncode, done.stdout + done.stderr)
+                self.assertIn("FSEVENTSD_TERM_MB must be", done.stdout)
+                self.assertEqual([], self.calls())
 
     def test_the_attempt_is_recorded_before_the_term(self):
         """A TERM recorded only after it landed would be lost by a crash

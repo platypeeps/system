@@ -326,6 +326,13 @@ NAS pass lost one runner-journal lock that way, and its backup job read as
 failed (sd:6030). A pair whose only errors are those lines runs once more and
 logs `--- retrying after an interrupted open`; a second failure fails it.
 
+With `MIRROR_SYNC_BACKUP_ROOT` set, openrsync dies when a destination symlink
+has become a regular file: it moves the link into the backup directory, then
+fails a second backup of it with `backup_file: ... No such file or directory`
+and `unexpected end of file`. A pair whose only errors are those lines runs
+once more into `<destination>.relinked` and logs `--- retrying after a
+replaced link`; the link stays in the first backup directory (sd:12450).
+
 ## Known limits
 
 These overlap and prune checks do not cover the cases below. Each line names

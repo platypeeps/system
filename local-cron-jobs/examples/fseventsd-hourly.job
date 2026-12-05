@@ -1,5 +1,6 @@
 # Hourly check of fseventsd's resident size, with a TERM when the daemon is
-# both oversized and hurting the machine (local-fseventsd, sd:8579). On
+# both oversized and hurting the machine (local-fseventsd, sd:8579), or past
+# FSEVENTSD_TERM_MB whatever the machine is doing (sd:12452). On
 # 2026-11-11 fseventsd held 28.77 GB resident with swap at 19.70 of 20.48 GB
 # and memorystatus pressure level 2, against Apple's own footprint budget of
 # about 30 MB, and no vendor fix exists (fleet sd:8557). The nightly health
