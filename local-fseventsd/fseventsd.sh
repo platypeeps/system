@@ -20,7 +20,9 @@
 # repair reads the second answer, because the TERM drops the FSEvents history
 # that every backup and indexing tool reads: it signals when both say yes, and
 # FSEVENTSD_MIN_HOURS keeps an hourly job from thrashing a daemon that grows
-# back fast.
+# back fast. Past FSEVENTSD_TERM_MB the size alone earns the TERM: 19 GB on
+# a machine with memory to spare still slowed builds and gates under load
+# (sd:12452).
 #
 # A sysctl that does not answer leaves "is the machine hurting?" unknown. That
 # is neither a yes nor a no: the line says so and repair sends no TERM.
@@ -56,7 +58,8 @@ Usage: fseventsd.sh <command>
            never taken for nothing to check. Exits 0 otherwise --
            local-health-check reads these codes.
   repair   The same two answers, and a TERM to the daemon through sudo -A
-           only when both say yes; launchd respawns it. At most one TERM
+           only when both say yes, or when the daemon is past
+           FSEVENTSD_TERM_MB; launchd respawns it. At most one TERM
            every FSEVENTSD_MIN_HOURS. Exits 1 when the TERM failed, when
            a setting is broken, or when the daemon is oversized and the
            pressure readings did not answer. Exits 3 when there is nothing
@@ -76,6 +79,9 @@ Configuration: $SYSTEM_TOOLS_CONFIG/fseventsd/.env or exported (copy
                        default 8192 -- the number local-health-check
                        already uses, not a second one.
   FSEVENTSD_MIN_HOURS  hours between two TERMs, default 6; 0 for no floor.
+  FSEVENTSD_TERM_MB    resident megabytes past which repair TERMs the daemon
+                       however the machine is doing, default 16384; 0 for
+                       no such ceiling.
 Write each value in plain decimal: a leading zero is refused, because shell
 arithmetic reads 010 as eight.
 
@@ -187,6 +193,7 @@ fs_collect() {
   fs_limit=${FSEVENTSD_RSS_MB:-}
   fs_swap_limit=${FSEVENTSD_SWAP_MB:-8192}
   fs_min_hours=${FSEVENTSD_MIN_HOURS:-6}
+  fs_ceiling=${FSEVENTSD_TERM_MB:-16384}
   fs_pid=""; fs_rss_mb=""; fs_pressure=""; fs_swap_mb=""; fs_bad=""; fs_uname=""
   if [ -z "$fs_limit" ]; then
     fs_state=unconfigured
@@ -199,6 +206,8 @@ fs_collect() {
     fs_bad="${fs_bad:-FSEVENTSD_SWAP_MB must be whole megabytes from 0 to 1048576, $fs_zero}"
   whole "$fs_min_hours" 0 8760 ||
     fs_bad="${fs_bad:-FSEVENTSD_MIN_HOURS must be whole hours from 0 to 8760, $fs_zero}"
+  whole "$fs_ceiling" 0 1048576 ||
+    fs_bad="${fs_bad:-FSEVENTSD_TERM_MB must be whole megabytes from 0 to 1048576, $fs_zero}"
   if [ -n "$fs_bad" ]; then
     fs_state=bad-config
     return 0
@@ -463,12 +472,14 @@ run_repair() {
     echo "$TOOL: no TERM: the daemon is within its budget, whatever the machine is doing"
     return 0
   fi
-  if [ "$fs_hurting" = unknown ]; then
+  if [ "$fs_ceiling" -gt 0 ] && [ "$fs_rss_mb" -gt "$fs_ceiling" ]; then
+    # Past the ceiling the size alone decides; the machine readings do not.
+    echo "$TOOL: past the $fs_ceiling MB ceiling (FSEVENTSD_TERM_MB)"
+  elif [ "$fs_hurting" = unknown ]; then
     echo "$TOOL: FAIL: no TERM: the daemon is oversized and the pressure readings did not answer"
     fs_data_safe "a machine reading that did not answer"
     return 1
-  fi
-  if [ "$fs_hurting" = no ]; then
+  elif [ "$fs_hurting" = no ]; then
     echo "$TOOL: no TERM: the machine has memory to spare; status reports the size"
     return 0
   fi

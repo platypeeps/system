@@ -14,7 +14,7 @@ fix. launchd respawns the daemon, and System Integrity Protection refuses
 ```sh
 ./fseventsd.sh status   # one line, starting with the resident size; exit 0, 3 or 1
 ./fseventsd.sh check    # one line per reading, then the status line
-./fseventsd.sh repair   # the same two answers, and a TERM only when both say yes
+./fseventsd.sh repair   # a TERM when both say yes, or past the ceiling
 ./fseventsd.sh test -v  # this folder's portable suite
 ```
 
@@ -57,12 +57,14 @@ The two never fold into one answer. An oversized daemon is worth a nightly line
 before the machine starts swapping, and the sweep prints nothing for exit 0, so
 `status` reports the size on its own. A large fseventsd on a machine with memory
 to spare is still doing its job, and the TERM drops the FSEvents history that
-every backup and indexing tool reads, so `repair` signals only when both
-questions answer yes.
+every backup and indexing tool reads, so `repair` signals when both
+questions answer yes. One exception: past `FSEVENTSD_TERM_MB` the size alone
+earns the TERM. 19 GB on a machine with memory to spare still slowed builds
+and gates under load (sd:12452).
 
 A sysctl that does not answer leaves the second question unknown. Unknown is
 neither a yes nor a no: the line says so, and `repair` sends no TERM and exits 1
-when the daemon is oversized.
+when the daemon is oversized but below the ceiling.
 
 `status` reads the daemon with `pgrep -x fseventsd` and `ps -o rss= -p`, and
 asks for no `comm` column: `ps` cuts its output to the window width when it
@@ -79,6 +81,7 @@ matched in that field goes missing in a narrow window.
 | `FSEVENTSD_RSS_MB` | Resident megabytes the daemon may hold; 4096 in the example. Unset, there is nothing to check. |
 | `FSEVENTSD_SWAP_MB` | Swap megabytes in use that counts as hurting, default 8192 — the number local-health-check already uses, not a second one. |
 | `FSEVENTSD_MIN_HOURS` | Hours between two TERMs, default 6; 0 for no floor. |
+| `FSEVENTSD_TERM_MB` | Resident megabytes past which `repair` TERMs the daemon however the machine is doing, default 16384; 0 for no such ceiling. |
 
 Write each value in plain decimal. A leading zero is refused, because shell
 arithmetic reads it as octal: `08` is not a number at all there and `010` means
