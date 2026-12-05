@@ -560,6 +560,20 @@ exec /bin/mv "$@"
         # The grace, then 10 s polls up to the drain: no wait past it.
         self.assertEqual(count.read_text().split(), ["0", "10", "10", "5"])
 
+    def test_a_stop_in_the_drain_gives_the_mark_back(self):
+        # A caller's bound (the satellite refresh, a cron limit) sends TERM
+        # mid-drain: the disk keeps serving consumers (sd:12191).
+        self.bloated_disk()
+        (self.mount / "sd-local-gate-1-example").mkdir()
+        count = self.fake / "sleeps"
+        write_stub(self.stubs, "sleep", f'#!/bin/sh\necho x >> "{count}"\n'
+                   f'[ "$(wc -l < "{count}")" -lt 2 ] || kill -TERM $PPID\n')
+        self.run_stage("--apply", extra={"MACHINE_SETUP_TMPDISK_DRAIN": "60"}, code=143, **self.BLOATED)
+        self.assertTrue((self.mount / ".tmpdisk-ready").is_file(), "the stop left the disk unmarked")
+        self.assertTrue(os.access(self.mount, os.W_OK))
+        self.assertFalse(os.path.lexists(self.lock), "the lock outlived the run")
+        self.assertEqual(self.mutations(), [])
+
     @property
     def held(self):
         return f"  SKIP    {self.mount} holds an entry the stage did not write; the next run makes it again"

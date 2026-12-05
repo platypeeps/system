@@ -5213,6 +5213,12 @@ tmpdisk_in_use() { # mount
   return 1
 }
 
+# Puts back the traps tmpdisk_recycle found.
+tmpdisk_untrap() {
+  trap - HUP INT TERM
+  eval "$td_traps"
+}
+
 # Gives the root its write bits and the ready mark back.
 tmpdisk_reopen() { # mount
   chmod ug+w "$1" && : > "$1/.tmpdisk-ready" || { note_failure "mark $1 ready again" 1; return 1; }
@@ -5225,9 +5231,16 @@ tmpdisk_reopen() { # mount
 # A busy disk drains: with the mark gone, new consumers keep $TMPDIR,
 # and the stage polls up to TMPDISK_DRAIN seconds for the folders on it
 # to go; gates hold it at every nightly slot (sd:12191). A stop in the
-# drain leaves no mark, and the next run's remount writes it again.
+# drain gives the mark back and frees the lock: a caller's bound (a cron
+# limit, Ctrl-C) sends TERM, and the disk keeps serving consumers. A KILL
+# leaves no mark, and the next run's remount writes it again.
 tmpdisk_recycle() { # mount, device, sectors
-  rm -f "$1/.tmpdisk-ready" || { note_failure "remove $1/.tmpdisk-ready" 1; return 1; }
+  td_traps=$(trap)
+  td_stop_mnt=$1
+  trap 'tmpdisk_reopen "$td_stop_mnt"; rm -f "$TMPDISK_LOCK"; exit 129' HUP
+  trap 'tmpdisk_reopen "$td_stop_mnt"; rm -f "$TMPDISK_LOCK"; exit 130' INT
+  trap 'tmpdisk_reopen "$td_stop_mnt"; rm -f "$TMPDISK_LOCK"; exit 143' TERM
+  rm -f "$1/.tmpdisk-ready" || { note_failure "remove $1/.tmpdisk-ready" 1; tmpdisk_untrap; return 1; }
   sleep "$TMPDISK_GRACE"
   td_waited=0
   while tmpdisk_in_use "$1" && [ "$td_waited" -lt "$TMPDISK_DRAIN" ]; do
@@ -5236,6 +5249,7 @@ tmpdisk_recycle() { # mount, device, sectors
     sleep "$td_poll"
     td_waited=$((td_waited + td_poll))
   done
+  tmpdisk_untrap
   if tmpdisk_in_use "$1"; then
     tmpdisk_reopen "$1" || return 1
     echo "  SKIP    $1 holds an entry the stage did not write; the next run makes it again"
