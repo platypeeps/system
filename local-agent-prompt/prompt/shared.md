@@ -28,7 +28,7 @@ If Archify is unavailable, name the limitation and use a suitable available form
 
 # RTK
 
-In Claude Code a hook rewrites shell commands through `rtk`, a token-saving proxy (`git status` becomes `rtk git status`); Codex and opencode run them bare.
+In Claude Code a hook rewrites shell commands through `rtk`, a token-saving proxy (`git status` becomes `rtk git status`); write the `rtk` prefix yourself there: auto mode gives no verdict on a line the hook rewrote (sd:12397). Codex and opencode run them bare.
 Run meta commands such as `rtk gain` directly.
 If `rtk` output looks wrong, re-run through `rtk proxy <cmd>`; if that differs, use the bare command and say so.
 `rtk proxy` runs one program, not a shell: wrap pipes and loops as `rtk proxy sh -c '<cmd>'` (sd:1320).
