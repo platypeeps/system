@@ -1014,6 +1014,84 @@ def codex_fields(limits):
     return out
 
 
+#: `agy usage`'s rows that are the account's windows: the Gemini group's,
+#: by exact name, as (window name, minutes). Other groups are ignored.
+AGY_GROUP = "Gemini Models"
+AGY_WINDOWS = {"Weekly Limit Remaining": ("weekly", 10080),
+               "Five Hour Limit Remaining": ("five_hour", 300)}
+AGY_PERCENT = re.compile(r"(\d{1,3}(?:\.\d{1,6})?)%")
+#: A reset at or before this is agy's "unused": the window has no reset.
+AGY_UNSET = datetime.datetime(1970, 1, 2, tzinfo=datetime.timezone.utc)
+
+
+def agy_usage(binary):
+    """`binary usage`'s stdout within TIMEOUT seconds, or ReadFailed. It
+    runs in its own process group, so a timeout kills its children too;
+    no output text reaches the error."""
+    try:
+        proc = subprocess.Popen([binary, "usage"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+    except OSError as e:
+        raise ReadFailed(type(e).__name__) from None
+    try:
+        out, _ = proc.communicate(timeout=TIMEOUT)
+    except subprocess.TimeoutExpired:
+        # The whole group: a child left holding stdout kept the read open.
+        try:
+            os.killpg(proc.pid, 9)
+        except OSError:
+            pass  # the group ended on its own
+        proc.wait()
+        raise ReadFailed("no whole answer in %gs" % TIMEOUT) from None
+    if proc.returncode != 0:
+        raise ReadFailed("agy usage exited %d" % proc.returncode)
+    if len(out) > MAX_BODY:
+        raise ReadFailed("answer over %d bytes" % MAX_BODY)
+    try:
+        return out.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ReadFailed("answer is not UTF-8") from None
+
+
+def agy_fields(text):
+    """The Gemini group's windows of `agy usage`'s tab-separated lines,
+    `<group>\t<window>\t<remaining>%\t<ISO reset>`; used is 100 less
+    the remaining share. A Gemini line of another shape is ReadFailed."""
+    windows = {}
+    for line in text.splitlines():
+        cells = line.split("\t")
+        if cells[0] != AGY_GROUP:
+            continue
+        if len(cells) != 4 or cells[1] not in AGY_WINDOWS:
+            raise ReadFailed("a Gemini line of another shape")
+        name, minutes = AGY_WINDOWS[cells[1]]
+        if name in windows:
+            raise ReadFailed("the %s window twice" % name)
+        found = AGY_PERCENT.fullmatch(cells[2])
+        if not found or float(found.group(1)) > 100:
+            raise ReadFailed("%s remaining is not a percent" % name)
+        resets = when(cells[3], name + " reset")
+        if event_time(resets) <= AGY_UNSET:
+            resets = None
+        windows[name] = window(name, 100 - float(found.group(1)), minutes, resets)
+    if not windows:
+        raise ReadFailed("no Gemini window")
+    return {"windows": [windows[n] for n, _ in AGY_WINDOWS.values() if n in windows]}
+
+
+def agy_reading(binary, now):
+    """agy's Gemini 5-hour and weekly windows from `binary usage`, read
+    at now (sd:12532); unknown, never ok, when the read fails."""
+    if not binary:
+        return reading("agy", "unknown", "agy-usage", error="no agy binary")
+    try:
+        fields = agy_fields(agy_usage(binary))
+    except ReadFailed as e:
+        return reading("agy", "unknown", "agy-usage", error=str(e))
+    return settled("agy", "agy-usage", fields, now, read_at=iso(now))
+
+
 def parse_providers(text):
     """The list's (name, cap, fixed) entries in order, the first of a name
     only, and one problem per line that is not one. A line is a name and
@@ -1037,7 +1115,7 @@ def parse_providers(text):
             found = None
         # These never reach read_provider: a fee there would never show
         # (sd:9719 triage).
-        if found and kind == "fixed" and name in ("claude", "codex", *PASSED):
+        if found and kind == "fixed" and name in ("claude", "codex", "agy", *PASSED):
             problems.append("line %d: fixed=N is not for %s: its usage is read" % (number_, name))
             found = None
         if name not in [entry[0] for entry in entries]:

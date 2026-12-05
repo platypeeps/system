@@ -387,12 +387,15 @@ def write_rows(record, a) -> None:
 
 def read_one(provider, accounts, accounts_error, now, cap=None, fixed=None):
     """One provider's reading: claude from cswap's accounts, codex from its
-    app-server (its session logs when that fails), the rest from their own usage APIs."""
+    app-server (its session logs when that fails), agy from `agy usage`,
+    the rest from their own usage APIs."""
     if provider == "claude":
         return usage_sources.claude_reading(accounts, accounts_error, now)
     if provider == "codex":
         return usage_sources.codex_reading(
             now=now, binary=os.environ.get("CODEX_BIN") or find_bin("codex"))
+    if provider == "agy":
+        return usage_sources.agy_reading(os.environ.get("AGY_BIN") or find_bin("agy"), now)
     env = os.environ
     if provider == "twilio" and fixed is None:
         # The tool's .env under what is exported: it names TWILIO_ENV_FILE.

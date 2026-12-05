@@ -1127,6 +1127,104 @@ class CodexLive(unittest.TestCase):
                          ("codex-sessions", "no codex binary"))
 
 
+#: `agy usage` as it answered on 2026-12-05, resets moved past NOW: the
+#: Gemini group's two windows, and an unused group whose resets are 1970.
+AGY_OUT = (
+    "Gemini Models\tWeekly Limit Remaining\t100%\t2026-11-24T18:03:06Z\n"
+    "Gemini Models\tFive Hour Limit Remaining\t63%\t2026-11-17T23:03:06Z\n"
+    "Claude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z\n"
+    "Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n")
+
+FAKE_AGY = """#!%s
+import sys, time
+if sys.argv[1:] != ["usage"] or sys.stdin.read():
+    sys.exit(2)
+reply = %r
+if reply == "hang":
+    time.sleep(60)
+sys.stdout.write(reply)
+sys.exit(%d)
+"""
+
+
+class Agy(unittest.TestCase):
+    """sd:12532: agy's Gemini windows from `agy usage`; a failed read is
+    unknown, never ok."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.binary = Path(self.tmp.name) / "agy"
+
+    def answer(self, text, code=0):
+        self.binary.write_text(FAKE_AGY % (sys.executable, text, code), encoding="utf-8")
+        self.binary.chmod(0o755)
+        return usage_sources.agy_reading(str(self.binary), NOW)
+
+    def test_the_gemini_windows_are_the_reading(self):
+        got = self.answer(AGY_OUT)
+        self.assertEqual((got["status"], got["source"], got["read_at"]),
+                         ("ok", "agy-usage", "2026-11-17T20:00:00Z"))
+        self.assertEqual(got["windows"], [
+            {"name": "weekly", "used_percent": 0.0, "window_minutes": 10080,
+             "resets_at": "2026-11-24T18:03:06Z"},
+            {"name": "five_hour", "used_percent": 37.0, "window_minutes": 300,
+             "resets_at": "2026-11-17T23:03:06Z"}])
+
+    def test_an_unused_window_carries_no_reset(self):
+        got = self.answer("Gemini Models\tFive Hour Limit Remaining\t100%\t"
+                          "1970-01-01T00:00:00Z\n")
+        self.assertEqual((got["status"], got["windows"]), ("ok", [
+            {"name": "five_hour", "used_percent": 0.0, "window_minutes": 300,
+             "resets_at": None}]))
+
+    def test_a_failed_read_is_unknown(self):
+        bad = {
+            "no gemini group": AGY_OUT.replace("Gemini Models", "Gemini Modelsx"),
+            "a percent past 100": AGY_OUT.replace("63%", "163%"),
+            "a negative percent": AGY_OUT.replace("63%", "-3%"),
+            "no percent sign": AGY_OUT.replace("63%", "63"),
+            "a reset that is no time": AGY_OUT.replace("2026-11-17T23", "soon"),
+            "a naive reset": AGY_OUT.replace("23:03:06Z", "23:03:06"),
+            "a short line": "Gemini Models\tWeekly Limit Remaining\t5%\n",
+            "a window twice": AGY_OUT + AGY_OUT.splitlines(True)[0],
+            "an unknown window": "Gemini Models\tDaily Limit Remaining\t5%\t"
+                                 "2026-11-18T00:00:00Z\n",
+            "empty": "",
+            "markup": "<html>\u00e9</html>\n",
+        }
+        for why, text in bad.items():
+            with self.subTest(why=why):
+                got = self.answer(text)
+                self.assertEqual((got["status"], got["source"]), ("unknown", "agy-usage"))
+                self.assertTrue(got["error"])
+                # A fixed message: no answer text reaches the error.
+                self.assertNotRegex(got["error"], "Remaining|html|\\t")
+                self.assertEqual(got["windows"], [])
+
+    def test_a_failed_command_is_unknown(self):
+        got = self.answer(AGY_OUT, code=1)
+        self.assertEqual((got["status"], got["error"]), ("unknown", "agy usage exited 1"))
+        with mock.patch.object(usage_sources, "TIMEOUT", 2):
+            got = self.answer("hang")
+        self.assertEqual(got["status"], "unknown")
+        self.assertIn("2s", got["error"])
+        got = usage_sources.agy_reading(str(Path(self.tmp.name) / "absent"), NOW)
+        self.assertEqual((got["status"], got["error"]), ("unknown", "FileNotFoundError"))
+        got = usage_sources.agy_reading(None, NOW)
+        self.assertEqual((got["status"], got["error"]), ("unknown", "no agy binary"))
+
+    def test_a_reset_before_now_drops_its_window(self):
+        got = self.answer(AGY_OUT.replace("2026-11-17T23", "2026-11-17T19"))
+        self.assertEqual(([w["name"] for w in got["windows"]], got["stale"]),
+                         (["weekly"], 1))
+
+    def test_fixed_is_not_for_agy(self):
+        entries, problems = usage_sources.parse_providers("agy fixed=5\n")
+        self.assertEqual(entries, [("agy", None, None)])
+        self.assertEqual(problems, ["line 1: fixed=N is not for agy: its usage is read"])
+
+
 SUMMARY = {"page": {"url": "https://status.example.test"},
            "status": {"indicator": "minor", "description": "Minor"},
            "components": [{"name": "Copilot", "status": "degraded_performance"},
@@ -2134,6 +2232,19 @@ class Live(unittest.TestCase):
                                                error="OPENROUTER_API_KEY not set"))
         self.assertIn("SD_REPORT_ATTENTION: dashboard.usage_providers line 2: not a provider name",
                       done.stdout)
+
+    def test_usage_reads_agy_from_its_binary(self):
+        agy = Path(self.tmp.name) / "agy-bin"
+        agy.write_text(FAKE_AGY % (sys.executable, AGY_OUT.replace("2026-11-", "2100-11-"), 0),
+                       encoding="utf-8")
+        agy.chmod(0o755)
+        self.env["AGY_BIN"] = str(agy)
+        self.setting("dashboard.usage_providers", "agy\n")
+        done = self.run_live("usage")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        row = self.rows("usage:")["usage:agy"]
+        self.assertEqual((row["status"], row["source"]), ("ok", "agy-usage"))
+        self.assertEqual([w["used_percent"] for w in row["windows"]], [0.0, 37.0])
 
     def test_a_zerogpu_error_is_the_huggingface_row_until_the_next_one(self):
         # sd:9586: the caller passes the error; a live run leaves its row.

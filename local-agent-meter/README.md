@@ -35,7 +35,10 @@ the active cswap account's seven days. Codex's come live from `codex app-server`
 in 20 s, they are the `rate_limits` of the newest `token_count` event in
 `$CODEX_HOME/sessions` (default `~/.codex`), with that event's time as `read_at`, and
 the live failure in `live_error` (sd:9655). Only the limits are copied: the event's
-session text is not. The `meter` rows come from these windows. A window whose
+session text is not. `agy`'s come from `agy usage` (`AGY_BIN`, else `PATH` and
+Homebrew), its `Gemini Models` lines only: `weekly` and `five_hour`, used being
+100 less the remaining share; a 1970 reset means unused and gives no reset; a
+failed read is `unknown` (sd:12532). The `meter` rows come from these windows. A window whose
 reset is past is dropped from the reading and counted in its `stale`, on every
 path.
 
