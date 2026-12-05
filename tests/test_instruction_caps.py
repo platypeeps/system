@@ -12,6 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CAPS = {"AGENTS.md": 150, "local-agent-prompt/prompt/shared.md": 200}
+# Global rules the shared agent block already states; a repo copy drifts (sd:11322).
+GLOBAL_COPIES = ("the one required check", "Actions CI is off")
 
 
 class InstructionCaps(unittest.TestCase):
@@ -20,6 +22,12 @@ class InstructionCaps(unittest.TestCase):
             count = len((ROOT / name).read_text(encoding="utf-8").splitlines())
             with self.subTest(file=name):
                 self.assertLessEqual(count, cap, f"{name} has {count} lines; the cap is {cap}")
+
+    def test_agents_md_copies_no_global_rule(self):
+        text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        for phrase in GLOBAL_COPIES:
+            with self.subTest(phrase=phrase):
+                self.assertFalse(phrase in text, f"AGENTS.md copies a global rule: {phrase!r}")
 
     def test_claude_md_only_imports_agents_md(self):
         text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
