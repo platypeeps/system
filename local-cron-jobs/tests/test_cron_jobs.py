@@ -4054,13 +4054,14 @@ class RunReportTest(unittest.TestCase):
 
 
 # The routine read: `sd store get sys.routine <job> --field status` prints
-# FAKE_SD_STATUS and exits FAKE_SD_STATUS_EXIT; every call is logged.
+# FAKE_SD_STATUS and exits FAKE_SD_STATUS_EXIT; any other call exits
+# FAKE_SD_INGEST_EXIT; every call is logged.
 ROUTINE_SD = """#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_SD_LOG"
 case "$1 $2 $3" in
   "store get sys.routine") printf '%s\\n' "$FAKE_SD_STATUS"; exit "${FAKE_SD_STATUS_EXIT:-0}" ;;
 esac
-exit 0
+exit "${FAKE_SD_INGEST_EXIT:-0}"
 """
 
 
@@ -4107,6 +4108,33 @@ class PausedRoutineTest(unittest.TestCase):
         # A skip writes no outcome and files no run report, as a lock skip.
         self.assertNotIn("starting", self.log())
         self.assertNotIn("reports ingest", self.calls())
+
+    def test_a_paused_skip_still_files_earlier_runs_reports(self):
+        # REGRESSION (review): the skip exited before the replay, so a
+        # report an earlier run could not file waited for as long as the
+        # routine stayed paused.
+        logs = self.fx.folder / "logs"
+        (logs / ".demo.unreported").write_text(
+            "0 20260101T000000Z-1 2026-01-01T00:00:00Z 2026-01-01T00:01:00Z 3\n")
+        (logs / ".demo.reporting.20260102T000000Z-2").write_text(
+            "10 20260102T000000Z-2 2026-01-02T00:00:00Z 2026-01-02T00:01:00Z 0\n")
+        result = self.exec_job("paused")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.ran.exists())
+        calls = self.calls()
+        self.assertIn("reports ingest demo --run-id 20260101T000000Z-1 ", calls)
+        self.assertIn("reports ingest demo --run-id 20260102T000000Z-2 ", calls)
+        self.assertFalse((logs / ".demo.unreported").exists())
+        self.assertFalse((logs / ".demo.reporting.20260102T000000Z-2").exists())
+
+    def test_a_paused_skip_keeps_a_report_that_still_fails(self):
+        logs = self.fx.folder / "logs"
+        record = "0 20260101T000000Z-1 2026-01-01T00:00:00Z 2026-01-01T00:01:00Z 3\n"
+        (logs / ".demo.unreported").write_text(record)
+        self.fx.exec_job("demo", {"SD_REPORT_BIN": str(self.sd), "FAKE_SD_LOG": str(self.sd_log),
+                                  "FAKE_SD_STATUS": "paused", "FAKE_SD_INGEST_EXIT": "1"})
+        self.assertFalse(self.ran.exists())
+        self.assertEqual((logs / ".demo.unreported").read_text(), record)
 
     def test_the_intro_names_the_routine_too(self):
         self.write("# You are a run of the 'daily-sweep' routine.\n")

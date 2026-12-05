@@ -1609,9 +1609,13 @@ cmd_exec() { # invoked by launchd (and by `run`)
   # routine, no row or a failed read runs the job as before, so a database
   # outage pauses nothing. Logged like the lock's skip, before the trap:
   # no outcome, report or push; the watchdog counts the line as a tick.
+  # The reports earlier runs could not file still go, under the lock and
+  # before the skip line, as a run's replay goes before its first line: a
+  # pause must not hold them back. A bare offset stays for the next run.
   local routine
   routine="$(routine_name "$job")"
   if [ -n "$routine" ] && [ "$(routine_status "$routine")" = paused ]; then
+    replay_unrecorded "$job"
     echo "[$job] $(date '+%Y-%m-%dT%H:%M:%S%z') skipped: paused (routine sys.routine $routine)" >&2
     exit 0
   fi
