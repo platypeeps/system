@@ -4187,6 +4187,78 @@ class PausedRoutineTest(unittest.TestCase):
         self.assertNotIn("store get", self.calls())
 
 
+class SkipReplaysTest(unittest.TestCase):
+    """sd:12320: every skip taken under the lock files the reports earlier
+    runs could not, as the paused skip does (sd:12279). The breaker and the
+    build-dispatch pack guard skipped first, so a lost report waited for as
+    long as the skip lasted."""
+
+    RECORD = "0 20260101T000000Z-1 2026-01-01T00:00:00Z 2026-01-01T00:01:00Z 3\n"
+
+    def setUp(self):
+        self.fx = Fixture()
+        self.addCleanup(self.fx.destroy)
+        self.logs = self.fx.folder / "logs"
+        self.sd = self.fx.tmp / "sd"
+        self.sd.write_text(ROUTINE_SD)
+        self.sd.chmod(0o755)
+        self.sd_log = self.fx.tmp / "sd-calls"
+        self.ran = self.fx.tmp / "ran"
+
+    def exec_job(self, name, ingest="0", **env):
+        (self.logs / f".{name}.unreported").write_text(self.RECORD)
+        self.fx.write_job(name, f'JOB_SCHEDULE="*/2 * * * *"\nJOB_COMMAND="touch {self.ran}"\n')
+        return self.fx.exec_job(name, {"SD_REPORT_BIN": str(self.sd), "FAKE_SD_LOG": str(self.sd_log),
+                                       "FAKE_SD_STATUS": "", "FAKE_SD_INGEST_EXIT": ingest, **env})
+
+    def assert_replayed(self, name, result, reason):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"skipped: {reason}", result.stderr)
+        self.assertFalse(self.ran.exists())
+        calls = self.sd_log.read_text() if self.sd_log.exists() else ""
+        self.assertIn(f"reports ingest {name} --run-id 20260101T000000Z-1 ", calls,
+                      "the skip left an earlier run's report unfiled")
+        self.assertFalse((self.logs / f".{name}.unreported").exists())
+
+    def open_breaker(self, name):
+        (self.logs / f".{name}.timeouts").write_text(f"3 {int(time.time())}\n")
+
+    def test_a_breaker_skip_files_earlier_runs_reports(self):
+        # REGRESSION: the breaker skip exited before the replay.
+        self.open_breaker("demo")
+        self.assert_replayed("demo", self.exec_job("demo"), "breaker open")
+
+    def test_a_breaker_skip_keeps_a_report_that_still_fails(self):
+        self.open_breaker("demo")
+        result = self.exec_job("demo", ingest="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.logs / ".demo.unreported").read_text(), self.RECORD)
+
+    def test_a_dispatch_pack_skip_files_earlier_runs_reports(self):
+        # REGRESSION: the pack guard's skip exited before the replay.
+        shutil.copy(FOLDER.parent / "lib" / "dispatch_pack.sh", self.fx.tmp / "lib")
+        hub = self.fx.home / ".config" / "sd" / "hub.json"
+        hub.parent.mkdir(parents=True)
+        hub.write_text("{}\n")
+        result = self.exec_job("build-dispatch", SD_PACK_ROOT=str(self.fx.tmp / "no-pack"))
+        self.assert_replayed("build-dispatch", result, "the pack at")
+
+    def test_a_lock_skip_files_nothing(self):
+        # Another run holds the lock and owns the queue: the skip leaves it.
+        lock = self.logs / ".demo.flock"
+        holder = subprocess.Popen(
+            ["perl", "-MFcntl=:flock", "-e",
+             'open(my $f, ">>", $ARGV[0]) or die; flock($f, LOCK_EX) or die; print "held\\n"; '
+             '$| = 1; sleep 30', str(lock)], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline(), "held\n")
+        result = self.exec_job("demo")
+        self.assertIn("skipped: previous run still active", result.stderr)
+        self.assertFalse(self.sd_log.exists())
+        self.assertEqual((self.logs / ".demo.unreported").read_text(), self.RECORD)
+
+
 class LaunchdLifetimeTest(unittest.TestCase):
     """The recorded count answers only for the launchd lifetime it came from.
 

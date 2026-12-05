@@ -943,6 +943,16 @@ keep_grace_in_plist() { # job
   SHUTDOWN_GRACE="$cap"
 }
 
+# A skip taken under the lock: the run itself does not happen, but the
+# reports earlier runs could not file still go, before the skip line, as a
+# run's replay goes before its first line; no skip may hold them back
+# (sd:12279, sd:12320). A bare offset stays for the next run. Exits 0.
+skip_run() { # job, reason
+  replay_unrecorded "$1"
+  echo "[$1] $(date '+%Y-%m-%dT%H:%M:%S%z') skipped: $2" >&2
+  exit 0
+}
+
 # The outcome line every run that started owes its log. cmd_exec writes "done"
 # or "FAILED rc=N" itself on the paths that reach the end; an earlier exit
 # reaches none of them. An unreadable JOB_DIR under `set -e`, a sourced env.sh
@@ -1585,8 +1595,7 @@ cmd_exec() { # invoked by launchd (and by `run`)
     exit 1
   fi
   if ! breaker_allows "$job"; then
-    echo "[$job] $(date '+%Y-%m-%dT%H:%M:%S%z') skipped: breaker open after $BREAKER_COUNT timeouts in a row; next probe after ${BREAKER_PROBE_SECONDS}s" >&2
-    exit 0
+    skip_run "$job" "breaker open after $BREAKER_COUNT timeouts in a row; next probe after ${BREAKER_PROBE_SECONDS}s"
   fi
   # build-dispatch off the hub (a hub.json, as the pack reads it) ticks only
   # on a pack with host scoping, or it dispatches the hub's lanes a second
@@ -1599,8 +1608,7 @@ cmd_exec() { # invoked by launchd (and by `run`)
     pack="$(st_shell_env; printf '%s' "${SD_PACK_ROOT:-$HOME/repos/platypeeps/sd-workflow}")"
     command -v st_dispatch_pack_held >/dev/null 2>&1 || . "$ROOT/../lib/dispatch_pack.sh"
     if ! st_dispatch_pack_held "$pack"; then
-      echo "[$job] $(date '+%Y-%m-%dT%H:%M:%S%z') skipped: the pack at $pack does not hold $SD_DISPATCH_PACK_MIN, or git could not read it (pack sd:7933); this tick dispatches nothing" >&2
-      exit 0
+      skip_run "$job" "the pack at $pack does not hold $SD_DISPATCH_PACK_MIN, or git could not read it (pack sd:7933); this tick dispatches nothing"
     fi
   fi
   # A routine paused on Health > Jobs (sd:12279): Pause writes only the
@@ -1609,15 +1617,10 @@ cmd_exec() { # invoked by launchd (and by `run`)
   # routine, no row or a failed read runs the job as before, so a database
   # outage pauses nothing. Logged like the lock's skip, before the trap:
   # no outcome, report or push; the watchdog counts the line as a tick.
-  # The reports earlier runs could not file still go, under the lock and
-  # before the skip line, as a run's replay goes before its first line: a
-  # pause must not hold them back. A bare offset stays for the next run.
   local routine
   routine="$(routine_name "$job")"
   if [ -n "$routine" ] && [ "$(routine_status "$routine")" = paused ]; then
-    replay_unrecorded "$job"
-    echo "[$job] $(date '+%Y-%m-%dT%H:%M:%S%z') skipped: paused (routine sys.routine $routine)" >&2
-    exit 0
+    skip_run "$job" "paused (routine sys.routine $routine)"
   fi
   trap exec_exit EXIT
 
