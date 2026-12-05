@@ -1983,10 +1983,13 @@ refresh_answer() {
     # longer than theirs before its KILL: an inner bound ends its group
     # first, and no step outlives the update holding the drain's lane locks.
     # Still under cron-jobs' 30 s grace at the job's limit. The update runs
-    # with the default grace, not this one.
+    # with the default grace, not this one. The tmpdisk drain waits up to
+    # 45 min for gates to leave, past this bound: here it does not wait,
+    # and the nightly run drains the disk (sd:12191).
     # shellcheck disable=SC2034 # read by st_bounded in this subshell
     (ST_BOUNDED_GRACE=$((ST_BOUNDED_DEFAULT_GRACE + 3))
-     bound_step "$REFRESH_SETUP_BOUND" env -u ST_BOUNDED_GRACE sh "$r_ms" update --apply) \
+     bound_step "$REFRESH_SETUP_BOUND" env -u ST_BOUNDED_GRACE MACHINE_SETUP_TMPDISK_DRAIN=0 \
+       sh "$r_ms" update --apply) \
       < /dev/null > "$TMPD/setup" 2>&1 || r_code=$?
     cat "$TMPD/setup"
     r_line=$(grep -v '^\[step ' "$TMPD/setup" | sed '/^[[:space:]]*$/d' | tail -1 || :)

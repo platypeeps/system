@@ -273,6 +273,15 @@ class RefreshTest(unittest.TestCase):
         row = f.result()
         self.assertEqual(("done", 124, "machine-setup"), (row["state"], row["exit"], row["step"]))
 
+    def test_the_refresh_update_does_not_drain_the_ram_disk(self):
+        """NEW. The tmpdisk drain waits up to 45 min for gates to leave; the
+        refresh bound is 1200 s, so its update must not wait (sd:12191)."""
+        f = self.fixture()
+        f.ask()
+        hook = 'echo "drain=${MACHINE_SETUP_TMPDISK_DRAIN-unset}" >> "$UPDATE_LOG.drain"'
+        f.run("follow", expect=0, extra_env={"FULL_HOOK": hook})
+        self.assertEqual("drain=0\n", pathlib.Path(str(f.update_log) + ".drain").read_text())
+
     def test_a_new_request_while_one_was_answered_runs_again(self):
         """NEW. A request with a new id is pending again, whatever the last result said."""
         f = self.fixture()
