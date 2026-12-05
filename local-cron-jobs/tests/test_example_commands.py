@@ -47,6 +47,10 @@ class PackRootFromEnvShTest(unittest.TestCase):
                     program.parent.mkdir(parents=True, exist_ok=True)
                     program.write_text(RECORDER)
                     program.chmod(0o755)
+                # kiss-audit feeds this pack file to claude as its prompt.
+                prompt = pack / "skills/sd-next/references/kiss-audit.md"
+                prompt.parent.mkdir(parents=True, exist_ok=True)
+                prompt.write_text("pack kiss audit, 'quoted' `x` $(no)\n")
                 # The working folders the examples name beside the checkout.
                 for sibling in ("local-agent-meter",):
                     (fx.tmp / sibling).mkdir(exist_ok=True)
@@ -57,6 +61,12 @@ class PackRootFromEnvShTest(unittest.TestCase):
                 result = fx.exec_job(job.stem)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 ran = marker.read_text().splitlines() if marker.exists() else []
+                if job.stem == "kiss-audit-weekly":
+                    # It runs claude, not a pack program, on the pack's file.
+                    argv = pathlib.Path(f"{fx.claude_log}.argv").read_text()
+                    self.assertIn(prompt.read_text(), argv)
+                    self.assertEqual(ran, [])
+                    continue
                 # build-dispatch probes the pack first, so it runs two (sd:11401).
                 self.assertIn(len(ran), (1, 2) if job.stem == "build-dispatch" else (1,), ran)
                 for line in ran:
