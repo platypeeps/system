@@ -11117,6 +11117,8 @@ environment:
   MACHINE_SETUP_TMPDISK_VOLUMES  tests only: the folder that stands in for /Volumes
   MACHINE_SETUP_TMPDISK_GRACE  tests only: seconds the stage waits after it
                           unmarks the RAM disk to make it again (default 5)
+  MACHINE_SETUP_TMPDISK_DRAIN  tmpdisk: the most seconds it then waits for a
+                          busy RAM disk to empty (default 2700)
   MACHINE_SETUP_BULK_NAS  bulkmove: the NAS share's mount point; a satellite
                           moves its local bulk storage to repo-storage there
                           (sd:8242); unset turns the stage off
