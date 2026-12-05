@@ -666,6 +666,14 @@ class SharedPolicy(unittest.TestCase):
         self.assertIn("same head", rule)
         self.assertIn("fix commit", rule)
 
+    def test_the_rtk_rule_has_claude_code_write_the_prefix(self):
+        # sd:12397: auto mode gave no verdict on a line the rtk hook rewrote; a line
+        # that already starts with `rtk` is not rewritten, so the classifier judges it.
+        source = (FOLDER / "prompt/shared.md").read_text()
+        rule = next(line for line in source.splitlines() if line.startswith("In Claude Code a hook rewrites"))
+        self.assertIn("write the `rtk` prefix yourself", rule)
+        self.assertIn("(sd:12397)", rule)
+
     def test_the_second_pr_rule_names_the_p1_exception(self):
         # sd:10421: the pack lets a P1 item open its own branch beside the bundle
         # (sd:9700, `--reason p1`), but the prompt still named only two reasons.
