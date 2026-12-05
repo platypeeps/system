@@ -244,6 +244,7 @@ class TmpdiskTest(unittest.TestCase):
             "FAKE_USED": used,
             "FAKE_LATE": late,
             "MACHINE_SETUP_TMPDISK_GRACE": "0",
+            "MACHINE_SETUP_TMPDISK_DRAIN": "0",
             **(extra or {}),
         }
         if mb is not None:
@@ -532,6 +533,33 @@ exec /bin/mv "$@"
         self.assertEqual(self.mutations(), [])
         self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
 
+    def test_a_busy_disk_drains_then_is_made_again(self):
+        # Gates hold the disk every night at 03:15 (sd:12191): the stage
+        # takes the mark away and waits for them to leave. The sleep stub
+        # plays a gate that ends during the second wait.
+        dev = self.bloated_disk()
+        (self.mount / "sd-local-gate-1-example").mkdir()
+        count = self.fake / "sleeps"
+        write_stub(self.stubs, "sleep", f'#!/bin/sh\necho x >> "{count}"\n'
+                   f'[ "$(wc -l < "{count}")" -lt 2 ] || rm -rf "{self.mount}/sd-local-gate-1-example"\n')
+        lines = self.run_stage("--apply", extra={"MACHINE_SETUP_TMPDISK_DRAIN": "60"}, **self.BLOATED)
+        self.assertNotIn(self.held, lines)
+        self.assertEqual(self.mutations()[0], f"hdiutil detach {dev}")
+        self.assertEqual([image["dev"] for image in self.images()], ["/dev/disk11"])
+        self.assert_ready()
+
+    def test_a_disk_still_busy_after_the_drain_gets_its_mark_back(self):
+        self.bloated_disk()
+        (self.mount / "sd-local-gate-1-example").mkdir()
+        count = self.fake / "sleeps"
+        write_stub(self.stubs, "sleep", f'#!/bin/sh\necho "$1" >> "{count}"\n')
+        lines = self.run_stage("--apply", extra={"MACHINE_SETUP_TMPDISK_DRAIN": "25"}, **self.BLOATED)
+        self.assertIn(self.held, lines)
+        self.assertEqual(self.mutations(), [])
+        self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
+        # The grace, then 10 s polls up to the drain: no wait past it.
+        self.assertEqual(count.read_text().split(), ["0", "10", "10", "5"])
+
     @property
     def held(self):
         return f"  SKIP    {self.mount} holds an entry the stage did not write; the next run makes it again"
@@ -583,7 +611,7 @@ exec /bin/mv "$@"
         self.bloated_disk()
         write_stub(self.stubs, "sleep", f'#!/bin/sh\nmkdir "{self.mount}/sd-tests-1-example"\n')
         lines = self.run_stage("--apply", **self.BLOATED)
-        self.assertIn(f"  SKIP    a consumer took {self.mount} during the wait; the next run makes it again", lines)
+        self.assertIn(self.held, lines)
         self.assertEqual(self.mutations(), [])
         self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
 
