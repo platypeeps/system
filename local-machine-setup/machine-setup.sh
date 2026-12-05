@@ -5051,16 +5051,19 @@ if not stat.S_ISREG(mode(os.path.join(sys.argv[1], "com.googlecode.iterm2.plist"
 # in use, and swap grew to 6 GB (sd:10992). When the helper holds more
 # than half the disk beyond what its files use, the stage makes the disk
 # again, the second detach: of the device it found at the mount point in
-# this run, read again just before. It does so only while the disk holds
-# no consumer folder (a name without a leading dot), takes the ready mark
-# away first, waits TMPDISK_GRACE seconds for a consumer that read the
-# mark, and looks again; a busy disk keeps its mark for the next run.
+# this run, read again just before. It takes the ready mark away first,
+# waits TMPDISK_GRACE seconds for a consumer that read the mark, then up
+# to TMPDISK_DRAIN seconds for the disk to hold no entry but its markers,
+# and looks again; a disk still busy gets its mark back for the next run.
 TMPDISK_NAME=sd-tmp
 TMPDISK_VOLUMES="${MACHINE_SETUP_TMPDISK_VOLUMES:-/Volumes}"
 TMPDISK_MB="${MACHINE_SETUP_TMPDISK_MB:-}"
 TMPDISK_MARKERS=".fseventsd/no_log .metadata_never_index"
 TMPDISK_GRACE="${MACHINE_SETUP_TMPDISK_GRACE:-5}"
 case $TMPDISK_GRACE in ''|*[!0-9]*) TMPDISK_GRACE=5 ;; esac
+# Up to 45 min: a lane gate ran about 40 (sd:12191); the job's limit is 2 h.
+TMPDISK_DRAIN="${MACHINE_SETUP_TMPDISK_DRAIN:-2700}"
+case $TMPDISK_DRAIN in ''|*[!0-9]*) TMPDISK_DRAIN=2700 ;; esac
 # A symlink whose target is the holder's pid: `ln -s` makes it with its
 # pid in one step, so no contender ever reads a lock with no pid.
 TMPDISK_LOCK="$STATE_DIR/tmpdisk.lock"
@@ -5210,6 +5213,12 @@ tmpdisk_in_use() { # mount
   return 1
 }
 
+# Puts back the traps tmpdisk_recycle found.
+tmpdisk_untrap() {
+  trap - HUP INT TERM
+  eval "$td_traps"
+}
+
 # Gives the root its write bits and the ready mark back.
 tmpdisk_reopen() { # mount
   chmod ug+w "$1" && : > "$1/.tmpdisk-ready" || { note_failure "mark $1 ready again" 1; return 1; }
@@ -5219,13 +5228,33 @@ tmpdisk_reopen() { # mount
 # wait the root loses its write bits, so a consumer that read the mark
 # but made no folder yet cannot make one on a disk about to go; one that
 # did is seen by the last look, just before the detach.
+# A busy disk drains: with the mark gone, new consumers keep $TMPDIR,
+# and the stage polls up to TMPDISK_DRAIN seconds for the folders on it
+# to go; gates hold it at every nightly slot (sd:12191). A stop in the
+# drain gives the mark back and frees the lock: a caller's bound (a cron
+# limit, Ctrl-C) sends TERM, and the disk keeps serving consumers. A KILL
+# leaves no mark, and the next run's remount writes it again.
 tmpdisk_recycle() { # mount, device, sectors
+  td_traps=$(trap)
+  td_stop_mnt=$1
+  trap 'tmpdisk_reopen "$td_stop_mnt"; rm -f "$TMPDISK_LOCK"; exit 129' HUP
+  trap 'tmpdisk_reopen "$td_stop_mnt"; rm -f "$TMPDISK_LOCK"; exit 130' INT
+  trap 'tmpdisk_reopen "$td_stop_mnt"; rm -f "$TMPDISK_LOCK"; exit 143' TERM
+  rm -f "$1/.tmpdisk-ready" || { note_failure "remove $1/.tmpdisk-ready" 1; tmpdisk_untrap; return 1; }
+  sleep "$TMPDISK_GRACE"
+  td_waited=0
+  while tmpdisk_in_use "$1" && [ "$td_waited" -lt "$TMPDISK_DRAIN" ]; do
+    td_poll=$((TMPDISK_DRAIN - td_waited))
+    [ "$td_poll" -le 10 ] || td_poll=10
+    sleep "$td_poll"
+    td_waited=$((td_waited + td_poll))
+  done
+  tmpdisk_untrap
   if tmpdisk_in_use "$1"; then
+    tmpdisk_reopen "$1" || return 1
     echo "  SKIP    $1 holds an entry the stage did not write; the next run makes it again"
     return 0
   fi
-  rm -f "$1/.tmpdisk-ready" || { note_failure "remove $1/.tmpdisk-ready" 1; return 1; }
-  sleep "$TMPDISK_GRACE"
   # Unmarked and closed from here: a stop leaves a disk the next run's
   # remount opens and marks again.
   chmod a-w "$1" || { note_failure "close $1 to new folders" 1; tmpdisk_reopen "$1" || :; return 1; }
@@ -5399,7 +5428,7 @@ tmpdisk_locked() {
     case $td_action in
       create)  say "hdiutil attach -nomount ram://$td_sectors; diskutil erasevolume APFS $TMPDISK_NAME <device>; markers; mount its volume again" ;;
       remount) say "write the markers in $td_mnt; diskutil unmount and mount it again" ;;
-      recycle) say "while no consumer folder is on it: remove $td_mnt/.tmpdisk-ready; hdiutil detach $td_dev; make it again" ;;
+      recycle) say "remove $td_mnt/.tmpdisk-ready; wait up to $TMPDISK_DRAIN s for no consumer folder on it; hdiutil detach $td_dev; make it again" ;;
     esac
     TMPDISK_ACCEPTED=1
     return 0
@@ -11088,6 +11117,8 @@ environment:
   MACHINE_SETUP_TMPDISK_VOLUMES  tests only: the folder that stands in for /Volumes
   MACHINE_SETUP_TMPDISK_GRACE  tests only: seconds the stage waits after it
                           unmarks the RAM disk to make it again (default 5)
+  MACHINE_SETUP_TMPDISK_DRAIN  tmpdisk: the most seconds it then waits for a
+                          busy RAM disk to empty (default 2700)
   MACHINE_SETUP_BULK_NAS  bulkmove: the NAS share's mount point; a satellite
                           moves its local bulk storage to repo-storage there
                           (sd:8242); unset turns the stage off
