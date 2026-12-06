@@ -34,8 +34,12 @@ In `external`, the collector sends traces, metrics and logs to
 `GENAI_TRACES_OTLP_ENDPOINT` with `GENAI_TRACES_OTLP_HEADERS`, checked as
 in [A second destination](#a-second-destination); no Phoenix and no raw
 files. Clients read `endpoint`, so a mode change needs no client edit.
-`machine-setup.sh update services` starts only what the mode runs;
-switching to `off` needs `./genai-traces.sh stop` once.
+A mode change runs once `start` applies it (`stop` for `off`); until
+then `status` exits 1 and names the mode still running.
+`machine-setup.sh update services` starts what the mode runs, and stops
+or restarts a machine whose containers still run another mode.
+In `off`, it also takes the OTel export out of Claude Code's
+`settings.json` and codex's `config.toml`.
 
 ## Usage
 
@@ -104,11 +108,11 @@ the spans show in Phoenix.
 ## A second destination
 
 In `local` mode, off by default: nothing leaves the machine. To also send
-traces, metrics and logs to another OTLP/HTTP endpoint, set two values in `<config>/genai-traces/.env`
+traces to another OTLP/HTTP endpoint, set two values in `<config>/genai-traces/.env`
 (copy `.env.example`), then run `./genai-traces.sh start`:
 
 - `TRACES_FORWARD_OTLP_ENDPOINT`: the `https://` base URL; the collector
-  adds `/v1/traces`, `/v1/metrics` and `/v1/logs`.
+  adds `/v1/traces`.
 - `TRACES_FORWARD_OTLP_HEADERS`: `name=value` pairs, comma-separated, such
   as the destination's key.
 
@@ -118,6 +122,12 @@ header values stay in that file: not in the container's environment, its
 command or the output. The new exporter has its own queue and retries, so
 a slow or failing destination drops only its own copy; Phoenix and the raw
 file go on. Clear the endpoint and run `start` to turn it off.
+
+To send metrics and logs as well, set `GENAI_TRACES_OTLP_ENDPOINT` and
+`GENAI_TRACES_OTLP_HEADERS` instead, the same shape; the collector adds
+`/v1/traces`, `/v1/metrics` and `/v1/logs`. `TRACES_FORWARD_*` stays
+traces-only, so a config written for it sends no more than it did.
+`start` refuses both endpoints at once.
 
 ## What exports here
 

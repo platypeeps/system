@@ -9,6 +9,12 @@ GENAI_TRACES_OTLP_ENDPOINT. Same stubs as test_status.py.
 from .test_forward import ENDPOINT, OVERRIDE, SECRET, Forwarding
 from .test_status import COLLECTOR, PHOENIX
 
+# The forward an existing TRACES_FORWARD_* config had: traces alone. More
+# signals leave the machine only under the new names (review class A).
+FORWARD_TRACES = (
+    "    traces:\n      exporters: [otlp/phoenix, file/raw, otlphttp/forward]\n"
+    "    metrics:\n      exporters: [file/metrics]\n"
+    "    logs:\n      exporters: [file/logs]\n")
 FORWARD_ALL = (
     "    traces:\n      exporters: [otlp/phoenix, file/raw, otlphttp/forward]\n"
     "    metrics:\n      exporters: [file/metrics, otlphttp/forward]\n"
@@ -38,10 +44,43 @@ class Local(Mode):
     def test_mode_defaults_to_local(self):
         self.assertEqual(self.run_verb("mode", expect=0).stdout, "local\n")
 
-    def test_a_forward_sends_all_three_signals(self):
+    def test_an_existing_forward_still_sends_traces_alone(self):
         self.configure()
         self.run_verb("start", expect=0)
+        self.assertIn(FORWARD_TRACES, self.overlay().read_text(encoding="utf-8"))
+
+    def test_the_new_names_send_all_three_signals_beside_phoenix(self):
+        self.set_env(GENAI_TRACES_OTLP_ENDPOINT=ENDPOINT,
+                     GENAI_TRACES_OTLP_HEADERS=f"apikey={SECRET}")
+        self.run_verb("start", expect=0)
         self.assertIn(FORWARD_ALL, self.overlay().read_text(encoding="utf-8"))
+        self.assertTrue(self.up(PHOENIX))
+
+    def test_both_destinations_at_once_are_refused(self):
+        self.set_env(GENAI_TRACES_OTLP_ENDPOINT=ENDPOINT,
+                     TRACES_FORWARD_OTLP_ENDPOINT=ENDPOINT)
+        done = self.run_verb("start", expect=1)
+        self.assertIn("TRACES_FORWARD_OTLP_ENDPOINT", done.stderr)
+        self.assertFalse(self.overlay().exists())
+
+    def test_applied_mode_is_empty_until_start_and_after_stop(self):
+        self.assertEqual(self.run_verb("mode", "--applied", expect=0).stdout, "")
+        self.run_verb("start", expect=0)
+        self.assertEqual(self.run_verb("mode", "--applied", expect=0).stdout, "local\n")
+        self.run_verb("stop", expect=0)
+        self.assertEqual(self.run_verb("mode", "--applied", expect=0).stdout, "")
+
+    def test_a_record_from_before_modes_is_local(self):
+        self.marker().parent.mkdir(parents=True, exist_ok=True)
+        self.marker().write_text("2026-12-05T00:00:00+0000\n", encoding="utf-8")
+        self.assertEqual(self.run_verb("mode", "--applied", expect=0).stdout, "local\n")
+
+    def test_status_of_local_still_running_external_is_broken(self):
+        self.external()
+        self.run_verb("start", expect=0)
+        self.set_env()
+        done = self.run_verb("status", expect=1)
+        self.assertIn("start", done.stdout)
 
     def test_an_unknown_mode_is_refused_with_its_name(self):
         self.set_env(GENAI_TRACES_MODE="remote")
@@ -151,6 +190,18 @@ class External(Mode):
         (self.containers / "collector.log").unlink()
         (self.containers / "logs-fail").write_text("", encoding="utf-8")
         self.run_verb("status", expect=1)
+
+    def test_status_before_start_applies_the_mode_is_broken(self):
+        # Review class B: the config says external, the containers still
+        # run the local config; status must not call the export healthy.
+        self.run_verb("start", expect=0)
+        self.external()
+        self.serve("GENAI_TRACES_HEALTH_PORT", 200)
+        done = self.run_verb("status", expect=1)
+        self.assertIn("mode local", done.stdout)
+        self.assertIn("start", done.stdout)
+        self.run_verb("start", expect=0)
+        self.run_verb("status", expect=0)
 
     def test_status_of_a_gone_collector(self):
         self.external()

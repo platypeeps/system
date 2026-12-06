@@ -215,7 +215,7 @@ class DiskGrowth(Archive):
         self.run_verb("start", expect=0)
         self.run_verb("archive", expect=0)
         state = sorted(p.name for p in (self.folder / "state").iterdir())
-        self.assertEqual(state, ["started"])
+        self.assertEqual(state, ["mode", "started"])
 
 
 class RotationAndDocs(unittest.TestCase):
