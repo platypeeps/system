@@ -34,8 +34,17 @@ case "$1" in
             echo OTEL_EXPORTER_OTLP_PROTOCOL=grpc
             echo PHOENIX_UI=http://127.0.0.1:6016 ;;
   status) exit "${TRACES_STATUS:-0}" ;;
+  mode) echo local ;;
 esac
 """ % TAILNET
+# GENAI_TRACES_MODE=off (sd:12651): endpoint prints nothing.
+TRACES_OFF_STUB = """#!/bin/sh
+case "$1" in
+  mode) echo off ;;
+  status) exit 3 ;;
+esac
+exit 0
+"""
 #: The stubbed `hostname -s`, mixed case to prove the stage lower-cases it.
 HOST = "satellite-one"
 OTEL_ENV = {
@@ -142,6 +151,37 @@ class HubTelemetry(SyntheticHome):
         self.assertNotIn("CLAUDE_CODE_ENABLE_TELEMETRY", self.settings.read_text())
         self.assertIn('exporter = "none"', self.codex.read_text())
 
+
+    def turn_off(self):
+        self.run_tooling("--apply")
+        self.settings_before = json.loads(self.settings.read_text())
+        write_exec(self.repo / "local-genai-traces/genai-traces.sh", TRACES_OFF_STUB)
+
+    def test_mode_off_takes_the_export_out_of_both_agents(self):
+        """Review class C: off must undo what an earlier run applied."""
+        self.turn_off()
+        out = self.run_tooling()
+        self.assertIn("STALE   settings.json env.CLAUDE_CODE_ENABLE_TELEMETRY (telemetry off)", out)
+        self.assertIn("STALE   codex config.toml [otel] (telemetry off)", out)
+        self.run_tooling("--apply")
+        settings = json.loads(self.settings.read_text())
+        for key in OTEL_ENV:
+            self.assertNotIn(key, settings["env"])
+        self.assertEqual(settings["env"]["DISABLE_AUTOUPDATER"], "1")
+        config = tomllib.loads(self.codex.read_text())
+        self.assertNotIn("otel", config)
+        self.assertEqual(config["model"], "gpt-5")
+        self.assertEqual(config["tui"], {"notifications": True})
+        out = self.run_tooling("--apply")
+        self.assertIn("ok      settings.json baseline", out)
+        self.assertIn("ok      codex config.toml [otel] (telemetry off)", out)
+
+    def test_mode_off_on_a_satellite_takes_it_out_too(self):
+        self.satellite()
+        self.turn_off()
+        self.run_tooling("--apply")
+        self.assertNotIn("CLAUDE_CODE_ENABLE_TELEMETRY", self.settings.read_text())
+        self.assertNotIn("[otel]", self.codex.read_text())
 
     def test_a_collector_without_metrics_and_logs_pipelines_gets_no_telemetry(self):
         """Claude exports metrics and logs, codex logs: a traces-only collector drops them."""

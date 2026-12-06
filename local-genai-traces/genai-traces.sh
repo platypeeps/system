@@ -4,7 +4,7 @@
 # OTLP on 127.0.0.1:4337 (grpc) / :4338 (http), Phoenix UI on :6016.
 # Optional values, such as a second OTLP destination, come from
 # $SYSTEM_TOOLS_CONFIG/genai-traces/.env — see .env.example.
-# Usage: genai-traces.sh start|stop|status|update|archive|endpoint|tail|test
+# Usage: genai-traces.sh start|stop|status|update|archive|endpoint|mode|tail|test
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 . "$DIR/../lib/config.sh"
@@ -26,6 +26,15 @@ GENAI_TRACES_RETENTION_DAYS="${GENAI_TRACES_RETENTION_DAYS:-30}"
 export GENAI_TRACES_GRPC_PORT GENAI_TRACES_HTTP_PORT GENAI_TRACES_UI_PORT GENAI_TRACES_HEALTH_PORT
 export GENAI_TRACES_RETENTION_DAYS
 
+# What runs on this machine (sd:12651): local, the collector and Phoenix;
+# off, nothing; external, the collector alone, sending every signal to
+# GENAI_TRACES_OTLP_ENDPOINT. Unset or empty is local.
+MODE="${GENAI_TRACES_MODE:-local}"
+# Exported for docker-compose.yml: the collector carries it as a label,
+# and applied_mode reads the label back.
+GENAI_TRACES_MODE="$MODE"
+export GENAI_TRACES_MODE
+
 COLLECTOR=local-genai-collector
 PHOENIX=local-genai-phoenix
 
@@ -33,6 +42,18 @@ PHOENIX=local-genai-phoenix
 # with Docker (`restart: unless-stopped`), so a missing container while the
 # marker exists is a failure, not a service nobody started.
 STARTED="$DIR/state/started"
+
+# applied_mode: the mode the collector container was created under, read
+# off the container, not a record: start, update and a hand-run compose
+# all leave the label of what they ran. Nothing when there is no
+# collector or Docker does not answer; a collector from before the label
+# is local. status and machine-setup compare it with GENAI_TRACES_MODE: a
+# changed config is not a running one until start.
+MODE_LABEL=local.genai-traces.mode
+applied_mode() {
+  am=$(docker inspect -f "{{index .Config.Labels \"$MODE_LABEL\"}}" "$COLLECTOR" 2>/dev/null) || return 0
+  echo "${am:-local}"
+}
 
 # The collector overlay that adds the second OTLP destination. start writes
 # it from TRACES_FORWARD_OTLP_ENDPOINT and _HEADERS; it holds the header
@@ -72,19 +93,24 @@ refuse() {
   exit 1
 }
 
-# render_forward: check the values and write the overlay through a private
-# temporary file, so a stopped run leaves the old overlay or the new one.
+# render_forward <endpoint name> <endpoint> <headers name> <headers> <how>:
+# check the values and write the overlay through a private temporary file,
+# so a stopped run leaves the old overlay or the new one. Errors name the
+# variable, never its value. <how>: traces adds the destination to traces
+# alone, as TRACES_FORWARD_* always did; all adds it to every signal;
+# external makes it every signal's only exporter.
 render_forward() {
-  plain_value "$TRACES_FORWARD_OTLP_ENDPOINT" ||
-    refuse "TRACES_FORWARD_OTLP_ENDPOINT is a placeholder or holds a quote, backslash, \$ or control character"
+  ep_name=$1 ep=$2 hd_name=$3
+  plain_value "$ep" ||
+    refuse "$ep_name is a placeholder or holds a quote, backslash, \$ or control character"
   # https://host[:port][/path] only: the collector does not start with an
   # endpoint its exporter cannot parse, and then Phoenix gets nothing too.
-  url_shape="TRACES_FORWARD_OTLP_ENDPOINT must be https://host[:port][/path], a host name or IPv4 address"
-  case "$TRACES_FORWARD_OTLP_ENDPOINT" in
+  url_shape="$ep_name must be https://host[:port][/path], a host name or IPv4 address"
+  case "$ep" in
     https://*) ;;
     *) refuse "$url_shape" ;;
   esac
-  url_rest="${TRACES_FORWARD_OTLP_ENDPOINT#https://}"
+  url_rest="${ep#https://}"
   hostport="${url_rest%%/*}"
   host="${hostport%%:*}"
   case "$host" in
@@ -103,7 +129,7 @@ render_forward() {
     *[!A-Za-z0-9._~/%-]*) refuse "$url_shape" ;;
   esac
   headers=""
-  rest="${TRACES_FORWARD_OTLP_HEADERS:-}"
+  rest=$4
   # name=value pairs separated by commas, as OTEL_EXPORTER_OTLP_HEADERS.
   while [ -n "$rest" ]; do
     pair="${rest%%,*}"
@@ -112,17 +138,23 @@ render_forward() {
     value="${pair#*=}"
     case "$pair" in
       *=*) ;;
-      *) refuse "TRACES_FORWARD_OTLP_HEADERS needs name=value pairs separated by commas" ;;
+      *) refuse "$hd_name needs name=value pairs separated by commas" ;;
     esac
     case "$name" in
-      ''|*[!A-Za-z0-9-]*) refuse "a header name in TRACES_FORWARD_OTLP_HEADERS is not letters, digits and dashes" ;;
+      ''|*[!A-Za-z0-9-]*) refuse "a header name in $hd_name is not letters, digits and dashes" ;;
     esac
     plain_value "$value" ||
-      refuse "a header value in TRACES_FORWARD_OTLP_HEADERS is empty, a placeholder, or holds a quote, backslash, \$ or control character"
+      refuse "a header value in $hd_name is empty, a placeholder, or holds a quote, backslash, \$ or control character"
     headers="$headers
       \"$name\": \"$value\""
   done
   [ -n "$headers" ] && headers="headers:$headers" || headers="headers: {}"
+  traces="otlp/phoenix, file/raw, otlphttp/forward"
+  case "$5" in
+    external) traces="otlphttp/forward" metrics="otlphttp/forward" logs="otlphttp/forward" ;;
+    all) metrics="file/metrics, otlphttp/forward" logs="file/logs, otlphttp/forward" ;;
+    *) metrics="file/metrics" logs="file/logs" ;;
+  esac
   mkdir -p "$DIR/state"
   # Docker makes a directory of a bind source that is missing.
   [ -d "$FORWARD" ] && rmdir "$FORWARD"
@@ -130,11 +162,11 @@ render_forward() {
   (
     umask 077
     cat > "$FORWARD.tmp" <<EOF
-# Written by genai-traces.sh start from TRACES_FORWARD_OTLP_*; do not edit.
-# The second OTLP destination, next to Phoenix and the raw file.
+# Written by genai-traces.sh start from $ep_name; do not edit.
+# The OTLP destination for traces, metrics and logs ($5 mode).
 exporters:
   otlphttp/forward:
-    endpoint: "$TRACES_FORWARD_OTLP_ENDPOINT"
+    endpoint: "$ep"
     $headers
     # Its own queue and retries: a slow or failing destination fills and
     # drops from this queue alone, and the other exporters go on.
@@ -145,7 +177,11 @@ exporters:
 service:
   pipelines:
     traces:
-      exporters: [otlp/phoenix, file/raw, otlphttp/forward]
+      exporters: [$traces]
+    metrics:
+      exporters: [$metrics]
+    logs:
+      exporters: [$logs]
 EOF
   )
   mv -f "$FORWARD.tmp" "$FORWARD"
@@ -268,14 +304,35 @@ archive() {
   echo "local-genai-traces: OK — archived $moved rotated file(s) to $dest"
 }
 
-# up: create or update both containers, with the second destination when
-# TRACES_FORWARD_OTLP_ENDPOINT is set and exactly as before when it is not.
-# The collector is recreated every time: compose sees no change inside the
-# bind-mounted collector.yaml or the overlay, and would keep the collector
-# running on the old config.
+# up: create or update what the mode runs. local: both containers, with a
+# second destination when one is set and exactly as before when not:
+# TRACES_FORWARD_OTLP_ENDPOINT takes traces alone, as it always did, and
+# GENAI_TRACES_OTLP_ENDPOINT, a name a config sets on purpose, every
+# signal; both at once is refused. external: the collector alone, then Phoenix goes;
+# a rerun after a stop between the two finishes it. The collector is
+# recreated every time: compose sees no change inside the bind-mounted
+# collector.yaml or the overlay, and would keep the old config running.
 up() {
-  if [ -n "${TRACES_FORWARD_OTLP_ENDPOINT:-}" ]; then
-    render_forward
+  if [ "$MODE" = off ]; then
+    refuse "GENAI_TRACES_MODE is off: nothing runs on this machine (set local or external to run it; stop removes containers left running)"
+  fi
+  if [ "$MODE" = external ]; then
+    [ -n "${GENAI_TRACES_OTLP_ENDPOINT:-}" ] ||
+      refuse "GENAI_TRACES_MODE is external and GENAI_TRACES_OTLP_ENDPOINT is not set"
+    render_forward GENAI_TRACES_OTLP_ENDPOINT "$GENAI_TRACES_OTLP_ENDPOINT" \
+      GENAI_TRACES_OTLP_HEADERS "${GENAI_TRACES_OTLP_HEADERS:-}" external
+    compose_forward up -d --force-recreate --no-deps collector
+    compose_forward rm -s -f phoenix
+  elif [ -n "${TRACES_FORWARD_OTLP_ENDPOINT:-}" ] && [ -n "${GENAI_TRACES_OTLP_ENDPOINT:-}" ]; then
+    refuse "set TRACES_FORWARD_OTLP_ENDPOINT (traces) or GENAI_TRACES_OTLP_ENDPOINT (every signal), not both"
+  elif [ -n "${GENAI_TRACES_OTLP_ENDPOINT:-}" ]; then
+    render_forward GENAI_TRACES_OTLP_ENDPOINT "$GENAI_TRACES_OTLP_ENDPOINT" \
+      GENAI_TRACES_OTLP_HEADERS "${GENAI_TRACES_OTLP_HEADERS:-}" all
+    compose_forward up -d
+    compose_forward up -d --force-recreate --no-deps collector
+  elif [ -n "${TRACES_FORWARD_OTLP_ENDPOINT:-}" ]; then
+    render_forward TRACES_FORWARD_OTLP_ENDPOINT "$TRACES_FORWARD_OTLP_ENDPOINT" \
+      TRACES_FORWARD_OTLP_HEADERS "${TRACES_FORWARD_OTLP_HEADERS:-}" traces
     compose_forward up -d
     compose_forward up -d --force-recreate --no-deps collector
   else
@@ -304,6 +361,33 @@ probe() {
   return 1
 }
 
+# exported: 0 when the collector logged no failed export in the last 15
+# minutes, else 1 with the reason on stdout. In external mode its only
+# exporter is the destination, so a failure there is a failed export.
+exported() {
+  logs=$(docker logs --since 15m "$COLLECTOR" 2>&1) || {
+    echo "could not read the $COLLECTOR log (is Docker up?)"
+    return 1
+  }
+  failed=$(printf '%s\n' "$logs" | grep -c 'Exporting failed') || :
+  [ "${failed:-0}" -eq 0 ] && return 0
+  echo "$failed failed export(s) to GENAI_TRACES_OTLP_ENDPOINT in 15 minutes; see: docker logs $COLLECTOR"
+  return 1
+}
+
+# An unknown mode: every verb that acts on it refuses, before it acts.
+case "$MODE" in
+  local|off|external) ;;
+  *)
+    case "$1" in
+      start|update|status|endpoint|mode)
+        echo "local-genai-traces: GENAI_TRACES_MODE must be local, off or external; fix it in $(st_config_file genai-traces .env) or the environment" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+esac
+
 case "$1" in
   start)
     mkdir -p "$DIR/storage/raw" "$DIR/storage/phoenix" "$DIR/state"
@@ -330,16 +414,38 @@ case "$1" in
       echo "local-genai-traces: FAIL — archive behind: $why"
       exit 1
     fi
+    if [ "$MODE" = off ]; then
+      left=""
+      running "$COLLECTOR" && left="$left $COLLECTOR"
+      running "$PHOENIX" && left="$left $PHOENIX"
+      if [ -n "$left" ]; then
+        echo "local-genai-traces: FAIL — GENAI_TRACES_MODE is off and still running:$left; run stop"
+        exit 1
+      fi
+      echo "local-genai-traces: SKIP — GENAI_TRACES_MODE is off on this machine"
+      exit 3
+    fi
+    # A config changed since the collector was created: what runs is
+    # the old mode's, whatever the record says.
+    have=$(applied_mode)
+    if [ -n "$have" ] && [ "$have" != "$MODE" ]; then
+      echo "local-genai-traces: FAIL — runs mode $have, GENAI_TRACES_MODE is $MODE; run start to apply it"
+      exit 1
+    fi
+    want=" $COLLECTOR"
+    [ "$MODE" = local ] && want="$want $PHOENIX"
     missing=""
     running "$COLLECTOR" || missing="$missing $COLLECTOR"
-    running "$PHOENIX" || missing="$missing $PHOENIX"
+    if [ "$MODE" = local ]; then
+      running "$PHOENIX" || missing="$missing $PHOENIX"
+    fi
     if [ -n "$missing" ]; then
       if [ -f "$STARTED" ]; then
         echo "local-genai-traces: FAIL — started $(cat "$STARTED") and not running:$missing"
         echo "  check Docker is up, then run start again, or stop to clear this"
         exit 1
       fi
-      if [ "$missing" = " $COLLECTOR $PHOENIX" ]; then
+      if [ "$missing" = "$want" ]; then
         echo "local-genai-traces: SKIP — not started on this machine"
         exit 3
       fi
@@ -349,6 +455,14 @@ case "$1" in
     if ! why=$(probe collector "http://127.0.0.1:$GENAI_TRACES_HEALTH_PORT/"); then
       echo "local-genai-traces: FAIL — $why"
       exit 1
+    fi
+    if [ "$MODE" = external ]; then
+      if ! why=$(exported); then
+        echo "local-genai-traces: FAIL — $why"
+        exit 1
+      fi
+      echo "local-genai-traces: OK — OTLP on $GENAI_TRACES_GRPC_PORT/$GENAI_TRACES_HTTP_PORT, sent to GENAI_TRACES_OTLP_ENDPOINT"
+      exit 0
     fi
     if ! why=$(probe phoenix "http://127.0.0.1:$GENAI_TRACES_UI_PORT/healthz"); then
       echo "local-genai-traces: FAIL — $why"
@@ -360,6 +474,10 @@ case "$1" in
     # Pull, not `docker rmi`: local-opentelemetry-collector runs the same
     # collector image, so deleting it by ID fails or breaks that service.
     # A started service is recreated on the new images; the record stays.
+    if [ "$MODE" = off ]; then
+      echo "local-genai-traces: SKIP — GENAI_TRACES_MODE is off; nothing to update"
+      exit 0
+    fi
     if ! compose pull; then
       echo "local-genai-traces: update failed; pull did not complete (is Docker up?)" >&2
       exit 1
@@ -399,9 +517,21 @@ print(hub)' "$HOME/.config/sd/hub.json" 2>/dev/null) || hub=
         exit 1
         ;;
     esac
+    # Off prints nothing, so a client that reads this sends nothing.
+    if [ "$MODE" = off ]; then
+      echo "local-genai-traces: GENAI_TRACES_MODE is off; no endpoint" >&2
+      exit 0
+    fi
     echo "OTEL_EXPORTER_OTLP_ENDPOINT=$url"
     echo "OTEL_EXPORTER_OTLP_PROTOCOL=$proto"
-    echo "PHOENIX_UI=http://127.0.0.1:$GENAI_TRACES_UI_PORT"
+    [ "$MODE" = external ] || echo "PHOENIX_UI=http://127.0.0.1:$GENAI_TRACES_UI_PORT"
+    ;;
+  mode)
+    case "${2:-}" in
+      '') echo "$MODE" ;;
+      --applied) applied_mode ;;
+      *) echo "usage: $(basename "$0") mode [--applied]" >&2; exit 1 ;;
+    esac
     ;;
   tail)
     exec tail -n "${2:-5}" -F "$DIR/storage/raw/traces.jsonl"
@@ -412,18 +542,24 @@ print(hub)' "$HOME/.config/sd/hub.json" 2>/dev/null) || hub=
     ;;
   -h|--help|help)
     cat <<'HELPEOF'
-usage: genai-traces.sh start|stop|status|update|archive|endpoint|tail|test
+usage: genai-traces.sh start|stop|status|update|archive|endpoint|mode|tail|test
 
-  start        run the collector and Phoenix (docker compose, restart
+  start        run what GENAI_TRACES_MODE names (docker compose, restart
                unless-stopped, so they come back with Docker) and record
-               that they were started (state/started); with
-               TRACES_FORWARD_OTLP_ENDPOINT set, the collector also sends
-               every span to that second OTLP destination
+               that they were started (state/started). local: the
+               collector and Phoenix; the collector also sends traces to
+               TRACES_FORWARD_OTLP_ENDPOINT, or traces, metrics and logs
+               to GENAI_TRACES_OTLP_ENDPOINT, when one is set. external: the collector
+               alone, sending everything to GENAI_TRACES_OTLP_ENDPOINT.
+               off: refuses; nothing runs
   stop         stop and remove both containers, and clear that record
-  status       report whether both containers are up, the collector health
-               check answers and Phoenix /healthz answers with HTTP 2xx.
+  status       report whether the mode's containers are up, the collector
+               health check answers, and Phoenix /healthz answers with HTTP
+               2xx (local) or the collector logged no failed export in 15
+               minutes (external).
                Exits 0 healthy, 3 when there is nothing to check (never
-               started), 1 when started and since gone or failing, or
+               started, or mode off), 1 when started and since gone or
+               failing, containers run in mode off, or
                when 20 rotated files wait unarchived on the system disk —
                local-health-check reads those codes.
   update       pull the latest images, and recreate the containers on them
@@ -441,7 +577,11 @@ usage: genai-traces.sh start|stop|status|update|archive|endpoint|tail|test
                print OTEL_EXPORTER_OTLP_ENDPOINT and _PROTOCOL for an
                experiment (grpc by default), and the Phoenix URL;
                tailnet is a satellite's: the hub its ~/.config/sd/hub.json
-               names, over the hub's tailscale serve route
+               names, over the hub's tailscale serve route; prints
+               nothing in mode off, and no Phoenix URL in mode external
+  mode [--applied]
+               print the mode: local, off or external; --applied, the one
+               the collector container runs (nothing without one)
   tail [n]     follow the raw OTLP JSON file (storage/raw/traces.jsonl)
   test         run this folder's tests
 
@@ -452,8 +592,14 @@ environment: GENAI_TRACES_GRPC_PORT (4337), GENAI_TRACES_HTTP_PORT (4338),
              GENAI_TRACES_RETENTION_DAYS (30; Phoenix reads it on a new store)
 
 config:      <config>/genai-traces/.env, or the environment; see .env.example
-  TRACES_FORWARD_OTLP_ENDPOINT  https:// base URL of a second OTLP/HTTP
-                                destination; the collector adds /v1/traces.
+  GENAI_TRACES_MODE             local (default), off or external
+  GENAI_TRACES_OTLP_ENDPOINT    https:// base URL of an OTLP/HTTP destination
+                                for traces, metrics and logs: external's
+                                only one, or local's second
+  GENAI_TRACES_OTLP_HEADERS     name=value pairs for it, as below
+  TRACES_FORWARD_OTLP_ENDPOINT  local: https:// base URL of a second
+                                OTLP/HTTP destination for traces alone;
+                                the collector adds /v1/traces.
                                 Unset sends nothing anywhere but Phoenix.
   GENAI_TRACES_ARCHIVE_DIR      the permanent home of the raw traces, for
                                 archive; it must exist, archive never makes it
@@ -464,7 +610,7 @@ HELPEOF
     exit 0
     ;;
   *)
-    echo "usage: $(basename "$0") start|stop|status|update|archive|endpoint|tail|test" >&2
+    echo "usage: $(basename "$0") start|stop|status|update|archive|endpoint|mode|tail|test" >&2
     exit 1
     ;;
 esac

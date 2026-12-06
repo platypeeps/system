@@ -154,3 +154,102 @@ class InstallTool(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# genai-traces as a stub: `mode` prints FAKE_MODE, `mode --applied`
+# FAKE_APPLIED; start and stop are logged. docker ps lists FAKE_RUNNING.
+GENAI_STUB = """#!/bin/sh
+case "$1 $2" in
+  "mode --applied") [ -z "$FAKE_APPLIED" ] || echo "$FAKE_APPLIED"; exit 0 ;;
+  "mode ") echo "$FAKE_MODE"; exit 0 ;;
+esac
+case "$1" in
+  start) : docker; echo start >> "$FAKE_LOG" ;;
+  *) echo "$1" >> "$FAKE_LOG" ;;
+esac
+"""
+
+
+class GenaiMode(unittest.TestCase):
+    """sd:12651: the stage runs what GENAI_TRACES_MODE names, and a
+    machine whose containers still run another mode is drift, not ok
+    (review class B: the configured mode is not the applied one)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = pathlib.Path(self.tmp.name)
+        repo = base / "repo"
+        shutil.copytree(FOLDER, repo / "local-machine-setup",
+                        ignore=shutil.ignore_patterns("tests", "__pycache__"))
+        shutil.copytree(LIB, repo / "lib", ignore=shutil.ignore_patterns("tests", "__pycache__"))
+        self.script = repo / "local-machine-setup/machine-setup.sh"
+        tool = repo / "local-genai-traces/genai-traces.sh"
+        tool.parent.mkdir()
+        tool.write_text(GENAI_STUB)
+        tool.chmod(0o755)
+        self.config = fixture_config.copy_config(base)
+        (self.config / "machine-setup/profiles/personal.service").write_text("local-genai-traces\n")
+        self.home = base / "home"
+        self.state = self.home / ".config/machine-setup"
+        self.state.mkdir(parents=True)
+        (self.state / "profile").write_text("personal\n")
+        self.log = base / "genai.log"
+        self.stubs = base / "stubs"
+        self.stubs.mkdir()
+        docker = self.stubs / "docker"
+        docker.write_text('#!/bin/sh\n[ -z "$FAKE_DOCKER_DOWN" ] || exit 1\n'
+                          '[ "$1" = ps ] && [ -n "$FAKE_RUNNING" ] && '
+                          'printf "%s\\n" $FAKE_RUNNING\nexit 0\n')
+        docker.chmod(0o755)
+        fixture_config.seal(self, self.stubs)
+
+    def run_script(self, *args, mode="local", applied="", running="", down=""):
+        env = {"HOME": str(self.home), "MACHINE_SETUP_STATE": str(self.state),
+               "PATH": f"{self.stubs}:/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8",
+               "FAKE_LOG": str(self.log), "FAKE_MODE": mode, "FAKE_APPLIED": applied,
+               "FAKE_RUNNING": running, "FAKE_DOCKER_DOWN": down, **fixture_config.env(self.config)}
+        result = subprocess.run([str(self.script), *args], env=env,
+                                capture_output=True, text=True, cwd=self.tmp.name)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def stage(self, **kw):
+        return self.run_script("update", "services", "--apply", **kw)
+
+    def ran(self):
+        return self.log.read_text().split() if self.log.exists() else []
+
+    def test_off_with_nothing_running_is_ok(self):
+        out = self.stage(mode="off")
+        self.assertIn("  ok      local-genai-traces off on this machine", out)
+        self.assertEqual(self.ran(), [])
+
+    def test_off_with_containers_left_running_stops_them(self):
+        out = self.stage(mode="off", applied="local",
+                         running="local-genai-collector local-genai-phoenix")
+        self.assertIn("DIFFERS local-genai-traces", out)
+        self.assertEqual(self.ran(), ["stop"])
+
+    def test_external_running_the_local_config_is_started_again(self):
+        out = self.stage(mode="external", applied="local",
+                         running="local-genai-collector local-genai-phoenix")
+        self.assertIn("DIFFERS local-genai-traces runs mode local", out)
+        self.assertEqual(self.ran(), ["start"])
+
+    def test_external_applied_with_the_collector_alone_is_ok(self):
+        out = self.stage(mode="external", applied="external", running="local-genai-collector")
+        self.assertIn("  ok      local-genai-traces running", out)
+        self.assertEqual(self.ran(), [])
+
+    def test_a_stopped_docker_daemon_does_not_abort_the_stage(self):
+        # Round 3: `docker ps` failing ended the whole run under set -e,
+        # so no later stage ran. It reads as nothing running, as before.
+        out = self.run_script("update", "services", down="1")
+        self.assertIn("  MISSING local-genai-traces", out)
+
+    def test_candidates_name_a_mode_drift(self):
+        out = self.run_script("candidates", "service", mode="external", applied="local",
+                              running="local-genai-collector local-genai-phoenix")
+        line = next(l for l in out.splitlines() if "local-genai-traces" in l)
+        self.assertTrue(line.rstrip().endswith("differs"), line)

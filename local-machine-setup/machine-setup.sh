@@ -3261,18 +3261,47 @@ container_for() {
     local-milvus)                  echo zilliz ;;
     local-opentelemetry-collector) echo local-opentelemetry-collector ;;
     local-graphiti-mcp)            echo local-graphiti-mcp-graphiti-falkordb-1 ;;
-    local-genai-traces)            echo local-genai-collector local-genai-phoenix ;;
+    # Its GENAI_TRACES_MODE picks them (sd:12651): off runs none. A mode
+    # it refuses keeps both, so the stage's start shows the refusal.
+    local-genai-traces)
+      case "$(sh "$ROOT/local-genai-traces/genai-traces.sh" mode 2>/dev/null </dev/null)" in
+        off) ;;
+        external) echo local-genai-collector ;;
+        *) echo local-genai-collector local-genai-phoenix ;;
+      esac ;;
     *)                             echo "${1#local-}" ;;
   esac
 }
 
 # Whether service $1 runs: every one of its containers is in $2, the running
 # names one per line. One stopped container of several is a stopped service
-# (sd:2852).
+# (sd:2852). A service that runs nothing here is not running.
 service_running() {
+  [ -n "$(container_for "$1")" ] || return 1
   for sr_name in $(container_for "$1"); do
     printf '%s\n' "$2" | grep -qx "$sr_name" || return 1
   done
+}
+
+# service_drift SVC RUNNING: for a service whose config can change what
+# runs, `<verb> <why>` when its containers run other than the config says
+# (the verb fixes it), else nothing. genai-traces (sd:12651): a mode set
+# and not yet applied, or containers left running in mode off; RUNNING is
+# the running names, one per line. A tool that does not answer is no
+# drift: its own start or status reports that.
+service_drift() {
+  [ "$1" = local-genai-traces ] || return 0
+  sdr_tool="$ROOT/local-genai-traces/genai-traces.sh"
+  sdr_want=$(sh "$sdr_tool" mode 2>/dev/null </dev/null) || return 0
+  sdr_have=$(sh "$sdr_tool" mode --applied 2>/dev/null </dev/null) || return 0
+  if [ "$sdr_want" = off ]; then
+    if [ -n "$sdr_have" ] ||
+        printf '%s\n' "$2" | grep -qxE 'local-genai-(collector|phoenix)'; then
+      echo "stop runs while GENAI_TRACES_MODE is off"
+    fi
+  elif [ -n "$sdr_have" ] && [ "$sdr_have" != "$sdr_want" ]; then
+    echo "start runs mode $sdr_have, GENAI_TRACES_MODE is $sdr_want"
+  fi
 }
 
 # A .service line is a docker service folder, or `<folder> install` for a
@@ -3324,12 +3353,22 @@ stage_services() {
     return 0
   fi
   command -v docker >/dev/null 2>&1 || { echo "  docker MISSING"; return 0; }
+  # A daemon that is down lists nothing, as before; it must not end the
+  # run under set -e, or no later stage runs.
+  svc_running=$(docker ps --format '{{.Names}}' 2>/dev/null) || svc_running=""
   echo "$svcs" | while read -r svc; do
     name=$(echo "$svc" | sed 's/^local-//')
     entry="$ROOT/$svc/$name.sh"
+    svc_drift=""
+    [ ! -x "$entry" ] || svc_drift=$(service_drift "$svc" "$svc_running")
     if [ ! -x "$entry" ]; then
       echo "  SKIP    $svc (no entrypoint at $svc/$name.sh)"
-    elif service_running "$svc" "$(docker ps --format '{{.Names}}' 2>/dev/null)"; then
+    elif [ -n "$svc_drift" ]; then
+      echo "  DIFFERS $svc ${svc_drift#* }"
+      run "$entry" "${svc_drift%% *}"
+    elif [ -z "$(container_for "$svc")" ]; then
+      echo "  ok      $svc off on this machine"
+    elif service_running "$svc" "$svc_running"; then
       echo "  ok      $svc running"
     else
       echo "  MISSING $svc — not running"
@@ -3412,15 +3451,21 @@ node_link_one() { # target, link
 # loopback one, on a satellite (hub.json) the hub's tailnet route
 # (sd:6945). Sets TELEMETRY_ENDPOINT, TELEMETRY_PROTOCOL and
 # TELEMETRY_OTEL (the claude_settings.py arguments); all three are empty
-# on a machine that is neither. A hub that is down drops the export; the
+# on a machine that is neither. GENAI_TRACES_MODE=off (sd:12651) sets
+# TELEMETRY_OFF=1 and TELEMETRY_OTEL=--otel-off: the stage then takes the
+# export it added out of both agents, as `endpoint` prints nothing. A hub that is down drops the export; the
 # OTel exporters send in the background, so no session waits on it.
 telemetry_endpoint() {
-  TELEMETRY_ENDPOINT="" TELEMETRY_PROTOCOL="" TELEMETRY_OTEL=""
+  TELEMETRY_ENDPOINT="" TELEMETRY_PROTOCOL="" TELEMETRY_OTEL="" TELEMETRY_OFF=""
   if plain_hub || hub_holder; then
     te_kind=
   elif [ -e "$SD_HUB_CONFIG" ]; then
     te_kind=tailnet
   else
+    return 0
+  fi
+  if [ "$(sh "$ROOT/local-genai-traces/genai-traces.sh" mode 2>/dev/null </dev/null)" = off ]; then
+    TELEMETRY_OFF=1 TELEMETRY_OTEL=--otel-off
     return 0
   fi
   # Claude exports metrics and logs, codex logs: a collector with a traces
@@ -3872,7 +3917,7 @@ open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")' "$hud_config"
     # telemetry_endpoint reads the one endpoint codex gets too.
     telemetry_endpoint
     if [ -f "$HOME/.claude/settings.json" ]; then
-      # shellcheck disable=SC2086 # TELEMETRY_OTEL is empty or three words
+      # shellcheck disable=SC2086 # TELEMETRY_OTEL is empty, --otel-off or --otel and three words
       if gaps=$(python3 "$DIR/claude_settings.py" missing "$HOME/.claude/settings.json" $TELEMETRY_OTEL 2>/dev/null); then
         if [ -z "$gaps" ]; then
           echo "  ok      settings.json baseline"
@@ -3907,7 +3952,20 @@ open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")' "$hud_config"
   # Codex on the hub exports its logs to the same endpoint, prompts left out
   # (sd:6944). The [otel] table is the source's: another one is replaced.
   codex_toml="$HOME/.codex/config.toml"
-  if [ -n "$TELEMETRY_ENDPOINT" ] && command -v codex >/dev/null 2>&1 && [ -f "$codex_toml" ]; then
+  if [ -n "$TELEMETRY_OFF" ] && command -v codex >/dev/null 2>&1 && [ -f "$codex_toml" ]; then
+    gap=$(python3 "$DIR/claude_settings.py" codex-missing "$codex_toml" --off 2>/dev/null) \
+      || gap="DIFFERS codex config.toml does not read; [otel] not checked"
+    case $gap in
+      '') echo "  ok      codex config.toml [otel] (telemetry off)" ;;
+      DIFFERS*) echo "  $gap" ;;
+      *)
+        echo "  STALE   codex config.toml [otel] (telemetry off)"
+        if run_ok backup_file "$codex_toml"; then
+          run python3 "$DIR/claude_settings.py" codex-merge "$codex_toml" --off
+        fi
+        ;;
+    esac
+  elif [ -n "$TELEMETRY_ENDPOINT" ] && command -v codex >/dev/null 2>&1 && [ -f "$codex_toml" ]; then
     gap=$(python3 "$DIR/claude_settings.py" codex-missing "$codex_toml" "$TELEMETRY_ENDPOINT" "$TELEMETRY_PROTOCOL" 2>/dev/null) \
       || gap="DIFFERS codex config.toml does not read; [otel] not checked"
     case $gap in
@@ -7079,6 +7137,8 @@ candidates_service() {
     fi
     if [ "$cand_docker_observed" -eq 0 ]; then
       cand_state="unknown"
+    elif [ -n "$(service_drift "$cand_svc" "$cand_running")" ]; then
+      cand_state="differs"
     elif service_running "$cand_svc" "$cand_running"; then
       cand_state="running"
     else
