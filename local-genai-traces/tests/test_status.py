@@ -29,7 +29,9 @@ echo "$*" >> "$STUB_LOG"
 case "$1" in
   compose)
     case "$*" in
-      *" up "*|*" up") : > "$STUB_DIR/%(c)s"; : > "$STUB_DIR/%(p)s" ;;
+      *" up "*|*" up") : > "$STUB_DIR/%(c)s"
+                       case "$*" in *"--no-deps collector"*) ;; *) : > "$STUB_DIR/%(p)s" ;; esac ;;
+      *" rm "*) rm -f "$STUB_DIR/%(p)s" ;;
       *" down"*) [ -f "$STUB_DIR/docker-down" ] && exit 1
                  rm -f "$STUB_DIR/%(c)s" "$STUB_DIR/%(p)s" ;;
       *" pull"*) [ -f "$STUB_DIR/pull-fails" ] && exit 1 ;;
@@ -38,6 +40,9 @@ case "$1" in
     # docker ps -q -f name=^NAME$
     name=$(echo "$*" | sed -n 's/.*name=\\^\\([^$]*\\)\\$.*/\\1/p')
     [ -n "$name" ] && [ -f "$STUB_DIR/$name" ] && echo 0123456789ab ;;
+  logs)
+    [ -f "$STUB_DIR/logs-fail" ] && exit 1
+    [ -f "$STUB_DIR/collector.log" ] && cat "$STUB_DIR/collector.log" ;;
 esac
 exit 0
 """ % {"c": COLLECTOR, "p": PHOENIX}

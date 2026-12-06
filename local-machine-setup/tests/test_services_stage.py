@@ -76,6 +76,28 @@ class ServicesStage(unittest.TestCase):
         self.assertIn("[dry-run]", result.stdout)
         self.assertIn("genai-traces.sh start", result.stdout)
 
+    def mode(self, mode):
+        folder = self.config / "genai-traces"
+        folder.mkdir(exist_ok=True)
+        (folder / ".env").write_text(f"GENAI_TRACES_MODE={mode}\n")
+
+    def test_mode_off_starts_nothing(self):
+        # sd:12651: the stage reads the machine's mode; off runs nothing.
+        self.mode("off")
+        self.running()
+        result = self.stage()
+        self.assertIn("local-genai-traces off on this machine", result.stdout)
+        self.assertNotIn("[dry-run]", result.stdout)
+
+    def test_mode_external_needs_the_collector_alone(self):
+        self.mode("external")
+        self.running("local-genai-collector")
+        result = self.stage()
+        self.assertIn("  ok      local-genai-traces running", result.stdout)
+        self.running()
+        result = self.stage()
+        self.assertIn("genai-traces.sh start", result.stdout)
+
 
 class InstallTool(unittest.TestCase):
     """A `.service` line `<folder> install` (sd:9000): the stage reads the

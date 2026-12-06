@@ -3261,15 +3261,23 @@ container_for() {
     local-milvus)                  echo zilliz ;;
     local-opentelemetry-collector) echo local-opentelemetry-collector ;;
     local-graphiti-mcp)            echo local-graphiti-mcp-graphiti-falkordb-1 ;;
-    local-genai-traces)            echo local-genai-collector local-genai-phoenix ;;
+    # Its GENAI_TRACES_MODE picks them (sd:12651): off runs none. A mode
+    # it refuses keeps both, so the stage's start shows the refusal.
+    local-genai-traces)
+      case "$(sh "$ROOT/local-genai-traces/genai-traces.sh" mode 2>/dev/null </dev/null)" in
+        off) ;;
+        external) echo local-genai-collector ;;
+        *) echo local-genai-collector local-genai-phoenix ;;
+      esac ;;
     *)                             echo "${1#local-}" ;;
   esac
 }
 
 # Whether service $1 runs: every one of its containers is in $2, the running
 # names one per line. One stopped container of several is a stopped service
-# (sd:2852).
+# (sd:2852). A service that runs nothing here is not running.
 service_running() {
+  [ -n "$(container_for "$1")" ] || return 1
   for sr_name in $(container_for "$1"); do
     printf '%s\n' "$2" | grep -qx "$sr_name" || return 1
   done
@@ -3329,6 +3337,8 @@ stage_services() {
     entry="$ROOT/$svc/$name.sh"
     if [ ! -x "$entry" ]; then
       echo "  SKIP    $svc (no entrypoint at $svc/$name.sh)"
+    elif [ -z "$(container_for "$svc")" ]; then
+      echo "  ok      $svc off on this machine"
     elif service_running "$svc" "$(docker ps --format '{{.Names}}' 2>/dev/null)"; then
       echo "  ok      $svc running"
     else
