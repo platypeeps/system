@@ -15,11 +15,11 @@ set -eu
 
 usage() {
   cat <<EOF
-usage: $(basename "$0") [scan|critical|mask|prune|refresh] [-a|--all] [--apply]
+usage: ${0##*/} [scan|critical|mask|prune|refresh] [-a|--all] [--apply]
        [--no-prune]
        [--here] [-h|--help]
 
-Scan for leaked tokens/keys. Default (a bare call, or `scan`): the current
+Scan for leaked tokens/keys. Default (a bare call, or \`scan\`): the current
 directory, recursively.
 Findings that are YOUR keys (values exported in ~/.config/shell/env.sh,
 or ~/.bash_profile on a machine not split yet) are

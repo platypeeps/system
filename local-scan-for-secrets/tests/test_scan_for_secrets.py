@@ -1376,5 +1376,30 @@ class RefreshTargetsDropCodexbar(unittest.TestCase):
         self.assertEqual([t for t in targets if "codexbar" in t.lower()], [])
 
 
+class HelpRunsNoCommand(unittest.TestCase):
+    """sd:12700: `--help` printed an unquoted heredoc whose backticked
+    `scan` ran as a command substitution; a `scan` on PATH ran."""
+
+    def test_help_calls_no_stub(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            stubs = root / "bin"
+            stubs.mkdir()
+            marker = root / "called"
+            stub = stubs / "scan"
+            stub.write_text(f"#!/bin/sh\necho called > '{marker}'\n", encoding="utf-8")
+            stub.chmod(0o755)
+            env = dict(os.environ, HOME=str(root), SYSTEM_TOOLS_CONFIG=str(root / "config"),
+                       PATH=f"{stubs}:/usr/bin:/bin")
+            isolate_jev(env)
+            result = subprocess.run(["sh", str(SCRIPT), "--help"], env=env,
+                                    capture_output=True, text=True, timeout=60)
+            ran = marker.exists()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(ran, "help ran the `scan` stub")
+        self.assertIn("a bare call, or `scan`", result.stdout)
+        self.assertIn("usage: scan-for-secrets.sh ", result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
