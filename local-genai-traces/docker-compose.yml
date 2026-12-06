@@ -6,6 +6,10 @@ services:
   collector:
     image: otel/opentelemetry-collector-contrib:latest
     container_name: local-genai-collector
+    # The mode this container was created under; genai-traces.sh reads it
+    # back to tell a changed config from a running one.
+    labels:
+      local.genai-traces.mode: ${GENAI_TRACES_MODE:-local}
     command: ["--config=/etc/otelcol-contrib/config.yaml"]
     # The file exporter writes as the container user; root keeps the bind
     # mount writable without a chown on the host.

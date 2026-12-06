@@ -198,16 +198,17 @@ class GenaiMode(unittest.TestCase):
         self.stubs = base / "stubs"
         self.stubs.mkdir()
         docker = self.stubs / "docker"
-        docker.write_text('#!/bin/sh\n[ "$1" = ps ] && [ -n "$FAKE_RUNNING" ] && '
+        docker.write_text('#!/bin/sh\n[ -z "$FAKE_DOCKER_DOWN" ] || exit 1\n'
+                          '[ "$1" = ps ] && [ -n "$FAKE_RUNNING" ] && '
                           'printf "%s\\n" $FAKE_RUNNING\nexit 0\n')
         docker.chmod(0o755)
         fixture_config.seal(self, self.stubs)
 
-    def run_script(self, *args, mode="local", applied="", running=""):
+    def run_script(self, *args, mode="local", applied="", running="", down=""):
         env = {"HOME": str(self.home), "MACHINE_SETUP_STATE": str(self.state),
                "PATH": f"{self.stubs}:/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8",
                "FAKE_LOG": str(self.log), "FAKE_MODE": mode, "FAKE_APPLIED": applied,
-               "FAKE_RUNNING": running, **fixture_config.env(self.config)}
+               "FAKE_RUNNING": running, "FAKE_DOCKER_DOWN": down, **fixture_config.env(self.config)}
         result = subprocess.run([str(self.script), *args], env=env,
                                 capture_output=True, text=True, cwd=self.tmp.name)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -240,6 +241,12 @@ class GenaiMode(unittest.TestCase):
         out = self.stage(mode="external", applied="external", running="local-genai-collector")
         self.assertIn("  ok      local-genai-traces running", out)
         self.assertEqual(self.ran(), [])
+
+    def test_a_stopped_docker_daemon_does_not_abort_the_stage(self):
+        # Round 3: `docker ps` failing ended the whole run under set -e,
+        # so no later stage ran. It reads as nothing running, as before.
+        out = self.run_script("update", "services", down="1")
+        self.assertIn("  MISSING local-genai-traces", out)
 
     def test_candidates_name_a_mode_drift(self):
         out = self.run_script("candidates", "service", mode="external", applied="local",

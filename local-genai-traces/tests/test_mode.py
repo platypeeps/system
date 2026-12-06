@@ -70,10 +70,24 @@ class Local(Mode):
         self.run_verb("stop", expect=0)
         self.assertEqual(self.run_verb("mode", "--applied", expect=0).stdout, "")
 
-    def test_a_record_from_before_modes_is_local(self):
-        self.marker().parent.mkdir(parents=True, exist_ok=True)
-        self.marker().write_text("2026-12-05T00:00:00+0000\n", encoding="utf-8")
+    def test_a_collector_from_before_the_label_is_local(self):
+        (self.containers / COLLECTOR).write_text("", encoding="utf-8")
         self.assertEqual(self.run_verb("mode", "--applied", expect=0).stdout, "local\n")
+
+    def test_applied_mode_is_the_containers_not_a_record(self):
+        # Round 3, class: running state observed, not inferred. update
+        # applies a mode too; no file may say otherwise afterwards.
+        self.run_verb("start", expect=0)
+        self.external()
+        self.run_verb("update", expect=0)
+        self.assertEqual(self.run_verb("mode", "--applied", expect=0).stdout, "external\n")
+        self.assertEqual(sorted(p.name for p in (self.folder / "state").iterdir()),
+                         ["forward.yaml", "started"])
+
+    def test_docker_down_applies_nothing_and_does_not_fail(self):
+        self.run_verb("start", expect=0)
+        (self.containers / "docker-down").write_text("", encoding="utf-8")
+        self.assertEqual(self.run_verb("mode", "--applied", expect=0).stdout, "")
 
     def test_status_of_local_still_running_external_is_broken(self):
         self.external()
@@ -202,6 +216,24 @@ class External(Mode):
         self.assertIn("start", done.stdout)
         self.run_verb("start", expect=0)
         self.run_verb("status", expect=0)
+
+    def test_a_local_collector_without_a_record_is_not_called_external(self):
+        # No start here: the containers came up some other way, on the
+        # local config. The mode is read off the collector itself.
+        (self.containers / COLLECTOR).write_text("local", encoding="utf-8")
+        self.external()
+        self.serve("GENAI_TRACES_HEALTH_PORT", 200)
+        done = self.run_verb("status", expect=1)
+        self.assertIn("mode local", done.stdout)
+
+    def test_a_local_start_that_stopped_halfway_is_not_called_external(self):
+        # external ran; a start in local recreated the collector, then the
+        # run stopped. Back on external, status must not report success.
+        self.external()
+        self.run_verb("start", expect=0)
+        (self.containers / COLLECTOR).write_text("local", encoding="utf-8")
+        self.serve("GENAI_TRACES_HEALTH_PORT", 200)
+        self.run_verb("status", expect=1)
 
     def test_status_of_a_gone_collector(self):
         self.external()

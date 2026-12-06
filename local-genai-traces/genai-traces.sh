@@ -30,6 +30,10 @@ export GENAI_TRACES_RETENTION_DAYS
 # off, nothing; external, the collector alone, sending every signal to
 # GENAI_TRACES_OTLP_ENDPOINT. Unset or empty is local.
 MODE="${GENAI_TRACES_MODE:-local}"
+# Exported for docker-compose.yml: the collector carries it as a label,
+# and applied_mode reads the label back.
+GENAI_TRACES_MODE="$MODE"
+export GENAI_TRACES_MODE
 
 COLLECTOR=local-genai-collector
 PHOENIX=local-genai-phoenix
@@ -38,15 +42,17 @@ PHOENIX=local-genai-phoenix
 # with Docker (`restart: unless-stopped`), so a missing container while the
 # marker exists is a failure, not a service nobody started.
 STARTED="$DIR/state/started"
-# The mode start applied, written before the marker; a record without it
-# predates modes and is local. status and machine-setup compare it with
-# GENAI_TRACES_MODE: a changed config is not a running one until start.
-APPLIED="$DIR/state/mode"
 
-# applied_mode: the mode the containers run, or nothing when not started.
+# applied_mode: the mode the collector container was created under, read
+# off the container, not a record: start, update and a hand-run compose
+# all leave the label of what they ran. Nothing when there is no
+# collector or Docker does not answer; a collector from before the label
+# is local. status and machine-setup compare it with GENAI_TRACES_MODE: a
+# changed config is not a running one until start.
+MODE_LABEL=local.genai-traces.mode
 applied_mode() {
-  [ -f "$STARTED" ] || return 0
-  if [ -f "$APPLIED" ]; then cat "$APPLIED"; else echo local; fi
+  am=$(docker inspect -f "{{index .Config.Labels \"$MODE_LABEL\"}}" "$COLLECTOR" 2>/dev/null) || return 0
+  echo "${am:-local}"
 }
 
 # The collector overlay that adds the second OTLP destination. start writes
@@ -386,8 +392,6 @@ case "$1" in
   start)
     mkdir -p "$DIR/storage/raw" "$DIR/storage/phoenix" "$DIR/state"
     up
-    printf '%s\n' "$MODE" > "$APPLIED.tmp"
-    mv -f "$APPLIED.tmp" "$APPLIED"
     date '+%Y-%m-%dT%H:%M:%S%z' > "$STARTED"
     ;;
   stop)
@@ -398,7 +402,7 @@ case "$1" in
       echo "local-genai-traces: stop failed; the containers may still run (is Docker up?)" >&2
       exit 1
     fi
-    rm -f "$STARTED" "$APPLIED"
+    rm -f "$STARTED"
     ;;
   status)
     # Exit 3 means nothing to check: never started here. 1 means started and
@@ -421,7 +425,8 @@ case "$1" in
       echo "local-genai-traces: SKIP — GENAI_TRACES_MODE is off on this machine"
       exit 3
     fi
-    # A config changed since start: what runs is the old mode's.
+    # A config changed since the collector was created: what runs is
+    # the old mode's, whatever the record says.
     have=$(applied_mode)
     if [ -n "$have" ] && [ "$have" != "$MODE" ]; then
       echo "local-genai-traces: FAIL — runs mode $have, GENAI_TRACES_MODE is $MODE; run start to apply it"
@@ -576,7 +581,7 @@ usage: genai-traces.sh start|stop|status|update|archive|endpoint|mode|tail|test
                nothing in mode off, and no Phoenix URL in mode external
   mode [--applied]
                print the mode: local, off or external; --applied, the one
-               start applied (nothing when not started)
+               the collector container runs (nothing without one)
   tail [n]     follow the raw OTLP JSON file (storage/raw/traces.jsonl)
   test         run this folder's tests
 

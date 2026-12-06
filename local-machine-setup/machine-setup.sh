@@ -3353,7 +3353,9 @@ stage_services() {
     return 0
   fi
   command -v docker >/dev/null 2>&1 || { echo "  docker MISSING"; return 0; }
-  svc_running=$(docker ps --format '{{.Names}}' 2>/dev/null)
+  # A daemon that is down lists nothing, as before; it must not end the
+  # run under set -e, or no later stage runs.
+  svc_running=$(docker ps --format '{{.Names}}' 2>/dev/null) || svc_running=""
   echo "$svcs" | while read -r svc; do
     name=$(echo "$svc" | sed 's/^local-//')
     entry="$ROOT/$svc/$name.sh"

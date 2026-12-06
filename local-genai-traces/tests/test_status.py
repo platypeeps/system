@@ -4,7 +4,7 @@ The script runs from a copy in a temporary folder, so `state/started` and
 `storage/` land there and never in this checkout. The config folder is an
 empty temporary one, so the operator's own values never reach a test. `docker` is a stub: one
 file per running container, which `compose up` creates and `compose down`
-removes. Deleting one file is that container crashing. `curl` is the real
+removes; the collector's holds the mode label compose gave it. Deleting one file is that container crashing. `curl` is the real
 one, pointed at local HTTP servers that answer with the code a test asks for.
 """
 
@@ -29,7 +29,7 @@ echo "$*" >> "$STUB_LOG"
 case "$1" in
   compose)
     case "$*" in
-      *" up "*|*" up") : > "$STUB_DIR/%(c)s"
+      *" up "*|*" up") printf '%%s' "$GENAI_TRACES_MODE" > "$STUB_DIR/%(c)s"
                        case "$*" in *"--no-deps collector"*) ;; *) : > "$STUB_DIR/%(p)s" ;; esac ;;
       *" rm "*) rm -f "$STUB_DIR/%(p)s" ;;
       *" down"*) [ -f "$STUB_DIR/docker-down" ] && exit 1
@@ -40,6 +40,12 @@ case "$1" in
     # docker ps -q -f name=^NAME$
     name=$(echo "$*" | sed -n 's/.*name=\\^\\([^$]*\\)\\$.*/\\1/p')
     [ -n "$name" ] && [ -f "$STUB_DIR/$name" ] && echo 0123456789ab ;;
+  inspect)
+    # The collector's mode label: what `up` created it under; a container
+    # from before the label has none. Docker down answers nothing.
+    [ -f "$STUB_DIR/docker-down" ] && exit 1
+    [ -f "$STUB_DIR/%(c)s" ] || exit 1
+    cat "$STUB_DIR/%(c)s"; echo ;;
   logs)
     [ -f "$STUB_DIR/logs-fail" ] && exit 1
     [ -f "$STUB_DIR/collector.log" ] && cat "$STUB_DIR/collector.log" ;;
