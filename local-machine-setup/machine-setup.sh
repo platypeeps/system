@@ -3357,13 +3357,13 @@ stage_services() {
   echo "$svcs" | while read -r svc; do
     name=$(echo "$svc" | sed 's/^local-//')
     entry="$ROOT/$svc/$name.sh"
-    drift=""
-    [ ! -x "$entry" ] || drift=$(service_drift "$svc" "$svc_running")
+    svc_drift=""
+    [ ! -x "$entry" ] || svc_drift=$(service_drift "$svc" "$svc_running")
     if [ ! -x "$entry" ]; then
       echo "  SKIP    $svc (no entrypoint at $svc/$name.sh)"
-    elif [ -n "$drift" ]; then
-      echo "  DIFFERS $svc ${drift#* }"
-      run "$entry" "${drift%% *}"
+    elif [ -n "$svc_drift" ]; then
+      echo "  DIFFERS $svc ${svc_drift#* }"
+      run "$entry" "${svc_drift%% *}"
     elif [ -z "$(container_for "$svc")" ]; then
       echo "  ok      $svc off on this machine"
     elif service_running "$svc" "$svc_running"; then
