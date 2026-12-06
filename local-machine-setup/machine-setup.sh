@@ -3449,15 +3449,21 @@ node_link_one() { # target, link
 # loopback one, on a satellite (hub.json) the hub's tailnet route
 # (sd:6945). Sets TELEMETRY_ENDPOINT, TELEMETRY_PROTOCOL and
 # TELEMETRY_OTEL (the claude_settings.py arguments); all three are empty
-# on a machine that is neither. A hub that is down drops the export; the
+# on a machine that is neither. GENAI_TRACES_MODE=off (sd:12651) sets
+# TELEMETRY_OFF=1 and TELEMETRY_OTEL=--otel-off: the stage then takes the
+# export it added out of both agents, as `endpoint` prints nothing. A hub that is down drops the export; the
 # OTel exporters send in the background, so no session waits on it.
 telemetry_endpoint() {
-  TELEMETRY_ENDPOINT="" TELEMETRY_PROTOCOL="" TELEMETRY_OTEL=""
+  TELEMETRY_ENDPOINT="" TELEMETRY_PROTOCOL="" TELEMETRY_OTEL="" TELEMETRY_OFF=""
   if plain_hub || hub_holder; then
     te_kind=
   elif [ -e "$SD_HUB_CONFIG" ]; then
     te_kind=tailnet
   else
+    return 0
+  fi
+  if [ "$(sh "$ROOT/local-genai-traces/genai-traces.sh" mode 2>/dev/null </dev/null)" = off ]; then
+    TELEMETRY_OFF=1 TELEMETRY_OTEL=--otel-off
     return 0
   fi
   # Claude exports metrics and logs, codex logs: a collector with a traces
@@ -3909,7 +3915,7 @@ open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")' "$hud_config"
     # telemetry_endpoint reads the one endpoint codex gets too.
     telemetry_endpoint
     if [ -f "$HOME/.claude/settings.json" ]; then
-      # shellcheck disable=SC2086 # TELEMETRY_OTEL is empty or three words
+      # shellcheck disable=SC2086 # TELEMETRY_OTEL is empty, --otel-off or --otel and three words
       if gaps=$(python3 "$DIR/claude_settings.py" missing "$HOME/.claude/settings.json" $TELEMETRY_OTEL 2>/dev/null); then
         if [ -z "$gaps" ]; then
           echo "  ok      settings.json baseline"
@@ -3944,7 +3950,20 @@ open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")' "$hud_config"
   # Codex on the hub exports its logs to the same endpoint, prompts left out
   # (sd:6944). The [otel] table is the source's: another one is replaced.
   codex_toml="$HOME/.codex/config.toml"
-  if [ -n "$TELEMETRY_ENDPOINT" ] && command -v codex >/dev/null 2>&1 && [ -f "$codex_toml" ]; then
+  if [ -n "$TELEMETRY_OFF" ] && command -v codex >/dev/null 2>&1 && [ -f "$codex_toml" ]; then
+    gap=$(python3 "$DIR/claude_settings.py" codex-missing "$codex_toml" --off 2>/dev/null) \
+      || gap="DIFFERS codex config.toml does not read; [otel] not checked"
+    case $gap in
+      '') echo "  ok      codex config.toml [otel] (telemetry off)" ;;
+      DIFFERS*) echo "  $gap" ;;
+      *)
+        echo "  STALE   codex config.toml [otel] (telemetry off)"
+        if run_ok backup_file "$codex_toml"; then
+          run python3 "$DIR/claude_settings.py" codex-merge "$codex_toml" --off
+        fi
+        ;;
+    esac
+  elif [ -n "$TELEMETRY_ENDPOINT" ] && command -v codex >/dev/null 2>&1 && [ -f "$codex_toml" ]; then
     gap=$(python3 "$DIR/claude_settings.py" codex-missing "$codex_toml" "$TELEMETRY_ENDPOINT" "$TELEMETRY_PROTOCOL" 2>/dev/null) \
       || gap="DIFFERS codex config.toml does not read; [otel] not checked"
     case $gap in

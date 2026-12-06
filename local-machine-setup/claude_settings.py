@@ -114,6 +114,11 @@ def otel_env(endpoint, protocol, host):
     }
 
 
+#: The keys otel_env owns: `--otel-off` (GENAI_TRACES_MODE=off, sd:12651) takes each
+#: out, so a machine turned off stops exporting instead of keeping an old endpoint.
+OTEL_KEYS = tuple(otel_env("", "", ""))
+
+
 #: The same paths for opencode's read permission, whose `*` also matches `/`.
 OPENCODE_READ_DENY = ["*" + rule[5:-1].removeprefix("//**/").removeprefix("~/").replace("**", "*").lstrip("*")
                       for rule in SECRET_READ_DENY]
@@ -148,7 +153,7 @@ def hook_commands(settings, event):
     return [hook.get("command") for group in groups for hook in group.get("hooks", [])]
 
 
-def missing(settings, otel=None):
+def missing(settings, otel=None, off=False):
     deny = settings.get("permissions", {}).get("deny", [])
     gaps = [f"permissions.deny {rule}" for rule in SECRET_READ_DENY + TOOL_DENY if rule not in deny]
     gaps += [f"attribution.{key}" for key in ("commit", "pr") if key not in settings.get("attribution", {})]
@@ -157,6 +162,8 @@ def missing(settings, otel=None):
     gaps += [f"env.{key}" for key in ENV if key not in settings.get("env", {})]
     gaps += [("env." if key not in settings.get("env", {}) else "STALE env.") + f"{key}={value}"
              for key, value in (otel or {}).items() if settings.get("env", {}).get(key) != value]
+    if off:
+        gaps += [f"STALE env.{key} (telemetry off)" for key in OTEL_KEYS if key in settings.get("env", {})]
     if SESSION_START not in hook_commands(settings, "SessionStart"):
         gaps.append(f"hooks.SessionStart {SESSION_START}")
     if GUARD not in hook_commands(settings, "PreToolUse"):
@@ -167,7 +174,7 @@ def missing(settings, otel=None):
     return gaps
 
 
-def merge(settings, otel=None):
+def merge(settings, otel=None, off=False):
     deny = settings.setdefault("permissions", {}).setdefault("deny", [])
     deny += [rule for rule in SECRET_READ_DENY + TOOL_DENY if rule not in deny]
     attribution = settings.setdefault("attribution", {})
@@ -178,6 +185,8 @@ def merge(settings, otel=None):
     for key, value in ENV.items():
         env.setdefault(key, value)
     env.update(otel or {})
+    for key in OTEL_KEYS if off else ():
+        env.pop(key, None)
     if SESSION_START not in hook_commands(settings, "SessionStart"):
         hook = {"hooks": [{"type": "command", "command": SESSION_START}]}
         settings.setdefault("hooks", {}).setdefault("SessionStart", []).append(hook)
@@ -340,6 +349,34 @@ def codex_merge(text, block):
     before, after = "".join(rest[:at]), "".join(rest[at:])
     separator = "" if not before or before.endswith("\n\n") else "\n" if before.endswith("\n") else "\n\n"
     return before + separator + block + ("\n" + after if after else "")
+
+
+def codex_off_gap(text):
+    """'' when config.toml holds no otel; else STALE, or DIFFERS when the scan cannot cut it."""
+    why = codex_unsupported(text)
+    _, _, at = codex_split(text)
+    if at is None and "root key" not in why:
+        return ""
+    if why:
+        return f"DIFFERS codex config.toml {why}; remove [otel] by hand"
+    if tomllib is None:
+        return "DIFFERS codex config.toml [otel] needs Python 3.11+ (tomllib) to check the cut; remove it by hand"
+    return "STALE [otel]"
+
+
+def codex_off_merge(text):
+    """TEXT without its otel tables; exits unless the rest parses as before."""
+    rest, _, _ = codex_split(text)
+    cut = "".join(rest)
+    old = tomllib.loads(text)
+    old.pop("otel", None)
+    try:
+        holds = tomllib.loads(cut) == old
+    except tomllib.TOMLDecodeError:
+        holds = False
+    if not holds:
+        sys.exit("claude_settings.py: config.toml without [otel] does not hold the rest; remove it by hand")
+    return cut
 
 
 def toml_holds(before, text, block):
@@ -517,6 +554,17 @@ def main(argv):
                 with open(path, "w", encoding="utf-8") as fh:
                     fh.write(merged)
         return
+    if argv[:1] in (["codex-missing"], ["codex-merge"]) and argv[2:] == ["--off"]:
+        verb, path = argv[:2]
+        text = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+        gap = codex_off_gap(text)
+        if verb == "codex-missing":
+            print(gap)
+        elif gap.startswith("DIFFERS"):
+            sys.exit(f"claude_settings.py: {gap}")
+        elif gap:
+            write(path, codex_off_merge(text))
+        return
     if argv[:1] in (["codex-missing"], ["codex-merge"]):
         verb, path, endpoint, protocol = argv
         text = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
@@ -581,13 +629,14 @@ def main(argv):
         return
     settings = json.loads(text)
     otel = otel_env(*extra[1:]) if extra[:1] == ["--otel"] and len(extra) == 4 else None
-    if extra and otel is None:
-        sys.exit("usage: claude_settings.py missing|merge FILE [--otel ENDPOINT PROTOCOL HOST]")
+    off = extra == ["--otel-off"]
+    if extra and otel is None and not off:
+        sys.exit("usage: claude_settings.py missing|merge FILE [--otel ENDPOINT PROTOCOL HOST | --otel-off]")
     if verb == "missing":
-        for gap in missing(settings, otel):
+        for gap in missing(settings, otel, off):
             print(gap)
-    elif verb == "merge" and missing(settings, otel):
-        write(path, json.dumps(merge(settings, otel), indent=2, ensure_ascii=False) + "\n")
+    elif verb == "merge" and missing(settings, otel, off):
+        write(path, json.dumps(merge(settings, otel, off), indent=2, ensure_ascii=False) + "\n")
     elif verb != "merge":
         sys.exit("usage: claude_settings.py missing|merge|opencode-missing|opencode-merge|local-missing|local-merge FILE"
                  f" | pref-missing|pref-merge FILE KEY VALUE (got {verb})")
