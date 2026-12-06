@@ -1364,5 +1364,17 @@ class ManualMask(unittest.TestCase):
         self.assertIn(self.TOKEN, (self.home / ".gemini/jetski-standalone-oauth-token").read_text())
         self.assertNotIn(self.TOKEN, (self.home / ".gemini/tmp/session.jsonl").read_text())
 
+class RefreshTargetsDropCodexbar(unittest.TestCase):
+    """sd:12611: codexbar is gone, so refresh names no codexbar config."""
+
+    def test_no_target_names_codexbar(self):
+        text = SCRIPT.read_text(encoding="utf-8")
+        match = re.search(r"^REFRESH_JSON_TARGETS='([^']*)'", text, re.M)
+        self.assertIsNotNone(match)
+        targets = match.group(1).splitlines()
+        self.assertIn("~/.claude.json", targets)
+        self.assertEqual([t for t in targets if "codexbar" in t.lower()], [])
+
+
 if __name__ == "__main__":
     unittest.main()
