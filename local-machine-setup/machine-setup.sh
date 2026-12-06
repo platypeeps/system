@@ -3283,6 +3283,27 @@ service_running() {
   done
 }
 
+# service_drift SVC RUNNING: for a service whose config can change what
+# runs, `<verb> <why>` when its containers run other than the config says
+# (the verb fixes it), else nothing. genai-traces (sd:12651): a mode set
+# and not yet applied, or containers left running in mode off; RUNNING is
+# the running names, one per line. A tool that does not answer is no
+# drift: its own start or status reports that.
+service_drift() {
+  [ "$1" = local-genai-traces ] || return 0
+  sdr_tool="$ROOT/local-genai-traces/genai-traces.sh"
+  sdr_want=$(sh "$sdr_tool" mode 2>/dev/null </dev/null) || return 0
+  sdr_have=$(sh "$sdr_tool" mode --applied 2>/dev/null </dev/null) || return 0
+  if [ "$sdr_want" = off ]; then
+    if [ -n "$sdr_have" ] ||
+        printf '%s\n' "$2" | grep -qxE 'local-genai-(collector|phoenix)'; then
+      echo "stop runs while GENAI_TRACES_MODE is off"
+    fi
+  elif [ -n "$sdr_have" ] && [ "$sdr_have" != "$sdr_want" ]; then
+    echo "start runs mode $sdr_have, GENAI_TRACES_MODE is $sdr_want"
+  fi
+}
+
 # A .service line is a docker service folder, or `<folder> install` for a
 # tool that installs rather than runs a container (local-trellis, sd:9000):
 # the stage reads that folder's `status` and --apply runs its `install`.
@@ -3332,14 +3353,20 @@ stage_services() {
     return 0
   fi
   command -v docker >/dev/null 2>&1 || { echo "  docker MISSING"; return 0; }
+  svc_running=$(docker ps --format '{{.Names}}' 2>/dev/null)
   echo "$svcs" | while read -r svc; do
     name=$(echo "$svc" | sed 's/^local-//')
     entry="$ROOT/$svc/$name.sh"
+    drift=""
+    [ ! -x "$entry" ] || drift=$(service_drift "$svc" "$svc_running")
     if [ ! -x "$entry" ]; then
       echo "  SKIP    $svc (no entrypoint at $svc/$name.sh)"
+    elif [ -n "$drift" ]; then
+      echo "  DIFFERS $svc ${drift#* }"
+      run "$entry" "${drift%% *}"
     elif [ -z "$(container_for "$svc")" ]; then
       echo "  ok      $svc off on this machine"
-    elif service_running "$svc" "$(docker ps --format '{{.Names}}' 2>/dev/null)"; then
+    elif service_running "$svc" "$svc_running"; then
       echo "  ok      $svc running"
     else
       echo "  MISSING $svc — not running"
@@ -7089,6 +7116,8 @@ candidates_service() {
     fi
     if [ "$cand_docker_observed" -eq 0 ]; then
       cand_state="unknown"
+    elif [ -n "$(service_drift "$cand_svc" "$cand_running")" ]; then
+      cand_state="differs"
     elif service_running "$cand_svc" "$cand_running"; then
       cand_state="running"
     else
