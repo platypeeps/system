@@ -81,10 +81,10 @@ with the provider they identify.
   refresh      the inverse of mask: push the CURRENT shell env
                values into the files that are ALLOWED to hold keys
                (.env, .env.*, *.env, .envrc) under ~/repos, plus the
-               named JSON configs of launched services (codexbar, Zed,
-               opencode, Claude Desktop — REFRESH_JSON_TARGETS in this
-               script), so a rotated key propagates in one step. In JSON,
-               a key named after the variable is matched automatically
+               named JSON configs of launched services (Zed, opencode,
+               Claude Desktop — REFRESH_JSON_TARGETS in this script),
+               so a rotated key propagates in one step. In JSON, a key
+               named after the variable is matched automatically
                and anything else needs a REFRESH_JSON_MAP path; the swap
                is byte-level, so formatting and JSONC comments survive.
                A name exported twice is reported with the last 4 chars of
@@ -706,8 +706,7 @@ GOOGLE_GENAI_API_KEY=GEMINI_API_KEY'
 # explicitly. Missing files are skipped silently, ~ is expanded.
 # A symlink to one of these files needs no entry of its own.
 # shellcheck disable=SC2088 # literal ~ paths, expanded where read
-REFRESH_JSON_TARGETS='~/.config/codexbar/config.json
-~/.config/zed/settings.json
+REFRESH_JSON_TARGETS='~/.config/zed/settings.json
 ~/.config/opencode/opencode.json
 ~/Library/Application Support/Claude/claude_desktop_config.json
 ~/.claude.json'

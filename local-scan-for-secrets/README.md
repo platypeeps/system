@@ -161,8 +161,8 @@ key differently (`GOOGLE_API_KEY`/`GOOGLE_GENAI_API_KEY` → `GEMINI_API_KEY`,
 ### Service JSON configs
 
 Env files are not the only place a launched service keeps a key. `refresh`
-also visits a named list of JSON configs (`REFRESH_JSON_TARGETS`) — codexbar,
-Zed, opencode and Claude Desktop today. They cannot be globbed for, so
+also visits a named list of JSON configs (`REFRESH_JSON_TARGETS`) — Zed,
+opencode and Claude Desktop today. They cannot be globbed for, so
 adding a service means adding a line. Missing files are skipped silently, and
 `--here` leaves them alone (they are outside any `$PWD` scope). A symlink to
 one of these files needs no entry of its own.
