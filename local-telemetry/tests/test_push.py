@@ -1,0 +1,288 @@
+"""`push` (sd:12652): host, sd lane and plan-window readings as OTLP metrics.
+
+push.py runs against a temporary HOME with a workflow database the pinned
+pack's `sd_db` makes (`SD_ACCEPTANCE_PACK`, else `.ci/pack`: run this with
+`make test SUITE=telemetry`), a stub `sd` for the gate, and a local HTTP
+server in the collector's place that keeps each request it takes.
+"""
+
+import http.server
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+import sd_db
+from sd_db import reads
+from sd_db.migrate import initialise
+
+FOLDER = Path(__file__).resolve().parent.parent
+PACK = Path(os.environ.get("SD_ACCEPTANCE_PACK") or FOLDER.parent / ".ci/pack")
+REGISTRY = """\
+bills:
+  openai: { cost: subscription }
+providers:
+  codex: { start: "codex exec", vendor: openai, bill: openai, roles: [author], reader: codex-json }
+roles:
+  author: [codex]
+"""
+
+SD = """#!/bin/sh
+[ -f "$SD_FAIL" ] && exit 1
+echo '{"holders": [{"pid": 1}], "waiters": [{"pid": 2}, {"pid": 3}]}'
+"""
+
+
+class Collector(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        self.server.got.append((self.path, json.loads(body)))
+        self.send_response(self.server.code)
+        for name, value in self.server.headers:
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(self.server.answer)
+
+    def do_GET(self):
+        # Where a followed redirect lands: an answer that reads as a delivery.
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+    def log_message(self, *args):
+        pass
+
+
+class Push(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.home = self.root / "home"
+        db = self.home / ".local/share/sd/sd.db"
+        db.parent.mkdir(parents=True)
+        (db.parent / "providers.yaml").write_text(REGISTRY, encoding="utf-8")
+        initialise(db)
+        self.db = sd_db.connect(db)
+        self.addCleanup(self.db.close)
+        self.db.execute("PRAGMA foreign_keys = OFF")
+        now = "2026-12-01T00:00:00+00:00"
+        self.db.execute("INSERT INTO item (id, kind, title, status, created_at, updated_at, repo, shipped_at) "
+                        "VALUES (10, 'task', 'shipped', 'done', ?, ?, '~/repos/example', "
+                        "'2026-12-01T12:00:00+00:00')", (now, now))
+        self.db.execute("INSERT INTO item (id, kind, title, status, created_at, updated_at, repo) "
+                        "VALUES (11, 'task', 'building', 'in_progress', ?, ?, '~/repos/example')", (now, now))
+        self.db.execute("INSERT INTO build (id, item, role, scope, status, started, ended) VALUES "
+                        "(1, 10, 'author', 'build', 'done', '2026-12-01T10:00:00+00:00', "
+                        "'2026-12-01T10:30:00+00:00')")
+        self.db.execute("INSERT INTO build (id, item, role, scope, status, started) VALUES "
+                        "(2, 11, 'author', 'build', 'running', '2026-12-01T11:00:00+00:00')")
+        self.db.execute("INSERT INTO cost (id, timestamp, provider, bill, window_minutes, used_percent, source) "
+                        "VALUES (1, '2026-12-01T09:00:00+00:00', 'codex', 'openai', 10080, 47.0, 'meter')")
+        self.db.execute("INSERT INTO cost (id, timestamp, provider, bill, tokens_in, usd, source) "
+                        "VALUES (2, '2026-12-01T09:00:00+00:00', 'codex', 'openai', 1, 0.01, 'run')")
+        # One build run that left two blocking review rounds.
+        self.db.execute("INSERT INTO runner_run (id, build, run, branch, owner, work_path, retained_path, "
+                        "created_at, updated_at, review_round, released_at) VALUES "
+                        "('run-1', 1, 1, 'build/example', 'operator', '/w', '/r', ?, ?, 2, ?)", (now, now, now))
+        self.db.commit()
+        self.rounds = reads.review_costs(self.db, [10])[10]
+        self.assertGreater(self.rounds["rounds"], 0, self.rounds)
+        stubs = self.root / "bin"
+        stubs.mkdir()
+        (stubs / "sd").write_text(SD, encoding="utf-8")
+        (stubs / "sd").chmod(0o755)
+        self.state = self.root / "state"
+        self.server = http.server.HTTPServer(("127.0.0.1", 0), Collector)
+        self.server.got, self.server.code, self.server.answer = [], 200, b"{}"
+        self.server.headers = []
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.env = {key: value for key, value in os.environ.items()
+                    if not key.startswith(("GENAI_TRACES_", "TRACES_FORWARD_"))}
+        self.env.update(HOME=str(self.home), SD_PACK_ROOT=str(PACK),
+                        PATH=f"{stubs}:{os.environ['PATH']}", SD_FAIL=str(self.root / "sd-fails"))
+
+    def push(self, expect=0):
+        done = subprocess.run(
+            [sys.executable, "-I", str(FOLDER / "push.py"), "--state", str(self.state),
+             "--endpoint", f"http://127.0.0.1:{self.server.server_address[1]}"],
+            capture_output=True, text=True, env=self.env, timeout=60)
+        self.assertEqual(done.returncode, expect, done.stdout + done.stderr)
+        return done
+
+    def metrics(self, request=-1):
+        path, body = self.server.got[request]
+        self.assertEqual(path, "/v1/metrics")
+        out = {}
+        for resource in body["resourceMetrics"]:
+            service = next(a["value"]["stringValue"] for a in resource["resource"]["attributes"]
+                           if a["key"] == "service.name")
+            for scope in resource["scopeMetrics"]:
+                for metric in scope["metrics"]:
+                    out[(service, metric["name"])] = metric["gauge"]["dataPoints"]
+        return out
+
+    def test_each_source_reaches_the_metrics_endpoint(self):
+        self.push()
+        got = self.metrics()
+        self.assertIn(("host", "system.cpu.load_average.5m"), got)
+        self.assertIn(("host", "system.filesystem.free"), got)
+        self.assertEqual(got[("sd-workflow", "sd.build.duration")][0]["asDouble"], 1800.0)
+        self.assertEqual(got[("sd-workflow", "sd.item.lane_wait")][0]["asDouble"], 5400.0)
+        # The pack's own count and cost for the item, whatever they are.
+        self.assertEqual(got[("sd-workflow", "sd.item.review_rounds")][0]["asDouble"],
+                         float(self.rounds["rounds"]))
+        self.assertEqual(got[("sd-workflow", "sd.item.cost")][0]["asDouble"], float(self.rounds["usd"]))
+        self.assertEqual(got[("sd-workflow", "sd.gate.waiters")][0]["asDouble"], 2.0)
+        self.assertEqual(got[("agent-meter", "agent.plan.used_percent")][0]["asDouble"], 47.0)
+        self.assertEqual(len(got[("agent-meter", "agent.plan.used_percent")]), 1)
+
+    def test_a_second_run_sends_no_event_twice(self):
+        self.push()
+        self.push()
+        got = self.metrics()
+        self.assertNotIn(("sd-workflow", "sd.build.duration"), got)
+        self.assertNotIn(("agent-meter", "agent.plan.used_percent"), got)
+        self.assertIn(("host", "system.cpu.load_average.1m"), got)
+        self.db.execute("UPDATE build SET status = 'done', ended = '2026-12-01T11:10:00+00:00' WHERE id = 2")
+        self.db.commit()
+        self.push()
+        points = self.metrics()[("sd-workflow", "sd.build.duration")]
+        self.assertEqual([p["asDouble"] for p in points], [600.0])
+
+    def test_a_refused_request_keeps_the_cursor(self):
+        self.server.code = 500
+        done = self.push(expect=1)
+        self.assertIn("did not take", done.stdout)
+        self.assertFalse((self.state / "push-cursor.json").exists())
+        self.server.code = 200
+        self.push()
+        self.assertIn(("sd-workflow", "sd.build.duration"), self.metrics())
+
+    def test_a_partial_rejection_keeps_the_cursor(self):
+        # Class: the collector's answer trusted before its body is read
+        # (review round 1): 200 with rejected points is not a delivery.
+        self.server.answer = b'{"partialSuccess": {"rejectedDataPoints": "2", "errorMessage": "bad"}}'
+        done = self.push(expect=1)
+        self.assertIn("rejected 2", done.stdout)
+        self.assertFalse((self.state / "push-cursor.json").exists())
+
+    def test_an_answer_of_another_shape_keeps_the_cursor(self):
+        for answer in (b"<html>", b"[]", b'{"partialSuccess": []}',
+                       b'{"partialSuccess": {"rejectedDataPoints": "x"}}'):
+            with self.subTest(answer=answer):
+                self.server.answer = answer
+                self.push(expect=1)
+                self.assertFalse((self.state / "push-cursor.json").exists())
+
+    # Class (review round 3): the cursor moves on an answer that does not
+    # prove the collector took every point. Each case below is an answer
+    # that proves nothing, or says some points went; the cursor stays.
+    REJECTION = b'{"partialSuccess": {"rejectedDataPoints": "2", "errorMessage": "bad"}}'
+
+    def assert_unproven(self, answer=b"{}", code=200, headers=()):
+        self.server.answer, self.server.code, self.server.headers = answer, code, list(headers)
+        done = self.push(expect=1)
+        self.assertIn("FAIL", done.stdout)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertFalse((self.state / "push-cursor.json").exists())
+
+    def test_a_rejection_behind_a_megabyte_of_whitespace_keeps_the_cursor(self):
+        self.assert_unproven(b" " * (1 << 20) + self.REJECTION)
+
+    def test_an_answer_over_the_size_limit_keeps_the_cursor(self):
+        self.assert_unproven(b'{"partialSuccess": {"errorMessage": "' + b"x" * (1 << 20) + b'"}}')
+
+    def test_an_empty_answer_keeps_the_cursor(self):
+        for answer in (b"", b" \n"):
+            with self.subTest(answer=answer):
+                self.assert_unproven(answer)
+
+    def test_a_repeated_key_keeps_the_cursor(self):
+        self.assert_unproven(b'{"partialSuccess": {"rejectedDataPoints": "2"}, "partialSuccess": {}}')
+        self.assert_unproven(b'{"partialSuccess": {"rejectedDataPoints": "2", "rejectedDataPoints": "0"}}')
+
+    def test_a_rejection_in_the_proto_field_names_keeps_the_cursor(self):
+        self.assert_unproven(b'{"partial_success": {"rejected_data_points": "2"}}')
+        self.assert_unproven(b'{"partialSuccess": {"rejected_data_points": 2}}')
+        self.assert_unproven(b'{"partialSuccess": {}, "partial_success": {"rejectedDataPoints": 1}}')
+
+    def test_a_count_in_another_number_form_keeps_the_cursor(self):
+        for count in (b"2.0", b'"2.0"', b'"2e0"', b"-1", b"true", b"null", b'" 2"', b"[2]"):
+            with self.subTest(count=count):
+                self.assert_unproven(b'{"partialSuccess": {"rejectedDataPoints": ' + count + b"}}")
+
+    def test_a_status_other_than_200_keeps_the_cursor(self):
+        for code in (201, 202, 204, 206):
+            with self.subTest(code=code):
+                self.assert_unproven(code=code)
+
+    def test_a_redirect_is_not_followed_to_a_delivery(self):
+        for code in (301, 302, 303, 307, 308):
+            with self.subTest(code=code):
+                self.assert_unproven(code=code, headers=[("Location", "/elsewhere")])
+
+    def test_an_answer_cut_short_keeps_the_cursor(self):
+        self.assert_unproven(b'{"partialSuccess"', headers=[("Content-Length", "4096")])
+
+    def test_a_zero_count_with_a_warning_is_a_delivery(self):
+        for answer in (b'{"partialSuccess": {"rejectedDataPoints": "0", "errorMessage": "note"}}',
+                       b'{"partialSuccess": {"rejectedDataPoints": 0}}', b"{}"):
+            with self.subTest(answer=answer):
+                self.server.answer = answer
+                self.push()
+        self.assertTrue((self.state / "push-cursor.json").exists())
+
+    def test_an_empty_partial_success_is_a_delivery(self):
+        self.server.answer = b'{"partialSuccess": {}}'
+        self.push()
+        self.assertTrue((self.state / "push-cursor.json").exists())
+
+    def test_a_failed_source_fails_the_run_and_keeps_the_cursor(self):
+        (self.root / "sd-fails").write_text("", encoding="utf-8")
+        done = self.push(expect=1)
+        self.assertIn("FAIL — sd gate status", done.stdout)
+        self.assertNotIn("OK", done.stdout)
+        self.assertFalse((self.state / "push-cursor.json").exists())
+
+    def test_a_satellite_sends_host_readings_alone(self):
+        (self.home / ".config/sd").mkdir(parents=True)
+        (self.home / ".config/sd/hub.json").write_text('{"hub": "hub.example.test"}', encoding="utf-8")
+        self.push()
+        self.assertEqual({service for service, _ in self.metrics()}, {"host"})
+
+    def test_a_bad_timestamp_is_skipped_not_sent(self):
+        self.db.execute("UPDATE build SET ended = 'yesterday' WHERE id = 1")
+        self.db.commit()
+        self.push()
+        self.assertNotIn(("sd-workflow", "sd.build.duration"), self.metrics())
+
+    def test_a_cursor_of_another_shape_is_refused(self):
+        self.state.mkdir()
+        (self.state / "push-cursor.json").write_text('{"build": "x"}', encoding="utf-8")
+        done = self.push(expect=1)
+        self.assertIn("not [time, id]", done.stderr)
+        self.assertEqual(self.server.got, [])
+
+    def test_the_wrapper_sends_nothing_in_mode_off(self):
+        config = self.root / "config" / "telemetry"
+        config.mkdir(parents=True)
+        (config / ".env").write_text("GENAI_TRACES_MODE=off\n", encoding="utf-8")
+        # The test server in the collector's place: a wrong answer reaches no real one.
+        env = dict(self.env, SYSTEM_TOOLS_CONFIG=str(self.root / "config"),
+                   GENAI_TRACES_HTTP_PORT=str(self.server.server_address[1]))
+        done = subprocess.run(["/bin/sh", str(FOLDER / "telemetry.sh"), "push"], capture_output=True,
+                              text=True, env=env,
+                              timeout=60)
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        self.assertEqual(self.server.got, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -18,7 +18,7 @@ import unittest
 from pathlib import Path
 
 FOLDER = Path(__file__).resolve().parent.parent
-ENTRYPOINT = FOLDER / "genai-traces.sh"
+ENTRYPOINT = FOLDER / "telemetry.sh"
 LIBS = [FOLDER.parent / "lib" / name for name in ("config.sh", "bounded.sh")]
 COLLECTOR = "local-genai-collector"
 PHOENIX = "local-genai-phoenix"
@@ -69,7 +69,7 @@ class StatusCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.folder = self.root / "local-genai-traces"
+        self.folder = self.root / "local-telemetry"
         self.folder.mkdir()
         shutil.copy(ENTRYPOINT, self.folder / ENTRYPOINT.name)
         shutil.copy(FOLDER / "collector.yaml", self.folder / "collector.yaml")

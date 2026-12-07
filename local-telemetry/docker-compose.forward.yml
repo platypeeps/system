@@ -1,4 +1,4 @@
-# Adds the second OTLP destination: genai-traces.sh start uses this file
+# Adds the second OTLP destination: telemetry.sh start uses this file
 # with docker-compose.yml when TRACES_FORWARD_OTLP_ENDPOINT is set. The
 # collector merges the overlay that start writes over its base config. The
 # header values stay in that file, out of the environment and the command.

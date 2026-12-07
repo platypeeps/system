@@ -1,12 +1,14 @@
-# Always-on Gen-AI trace collection: OTLP in, Phoenix and a raw JSONL file out.
-# genai-traces.sh drives this file; the ports come from its environment.
+# Always-on local telemetry: OTLP in, Phoenix and a raw JSONL file out.
+# telemetry.sh drives this file; the ports come from its environment.
+# The name before the rename to local-telemetry (sd:12652), kept: start
+# stops and replaces the containers that already run under it.
 name: local-genai-traces
 
 services:
   collector:
     image: otel/opentelemetry-collector-contrib:latest
     container_name: local-genai-collector
-    # The mode this container was created under; genai-traces.sh reads it
+    # The mode this container was created under; telemetry.sh reads it
     # back to tell a changed config from a running one.
     labels:
       local.genai-traces.mode: ${GENAI_TRACES_MODE:-local}
@@ -30,7 +32,7 @@ services:
     restart: unless-stopped
     environment:
       PHOENIX_WORKING_DIR: /data
-      # Phoenix keeps traces forever by default; genai-traces.sh sets this.
+      # Phoenix keeps traces forever by default; telemetry.sh sets this.
       PHOENIX_DEFAULT_RETENTION_POLICY_DAYS: ${GENAI_TRACES_RETENTION_DAYS:-30}
     volumes:
       - ./storage/phoenix:/data

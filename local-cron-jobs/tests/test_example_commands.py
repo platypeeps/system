@@ -924,7 +924,7 @@ class GenaiTracesArchiveTest(unittest.TestCase):
             with self.subTest(archive=archive_rc):
                 fx = Fixture()
                 self.addCleanup(fx.destroy)
-                script = fx.tmp / "local-genai-traces" / "genai-traces.sh"
+                script = fx.tmp / "local-telemetry" / "telemetry.sh"
                 script.parent.mkdir()
                 script.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$ARCHIVE_MARKER"\n'
                                   'exit "$ARCHIVE_RC"\n')
@@ -935,6 +935,28 @@ class GenaiTracesArchiveTest(unittest.TestCase):
                     "ARCHIVE_MARKER": str(marker), "ARCHIVE_RC": str(archive_rc)})
                 self.assertEqual(result.returncode, job_rc, result.stdout + result.stderr)
                 self.assertEqual(marker.read_text().splitlines(), ["archive"])
+
+
+class TelemetryPushTest(unittest.TestCase):
+    """The five-minute push (sd:12652) passes `push`'s exit 3, mode off,
+    as 0; a collector that did not take the points, exit 1, fails it."""
+
+    def test_the_job_runs_push_and_passes_only_exit_3(self):
+        for push_rc, job_rc in ((0, 0), (3, 0), (1, 1)):
+            with self.subTest(push=push_rc):
+                fx = Fixture()
+                self.addCleanup(fx.destroy)
+                script = fx.tmp / "local-telemetry" / "telemetry.sh"
+                script.parent.mkdir()
+                script.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$PUSH_MARKER"\n'
+                                  'exit "$PUSH_RC"\n')
+                marker = fx.tmp / "push-calls"
+                job = EXAMPLES / "telemetry-push.job"
+                fx.write_job(job.stem, job.read_text())
+                result = fx.exec_job(job.stem, extra_env={
+                    "PUSH_MARKER": str(marker), "PUSH_RC": str(push_rc)})
+                self.assertEqual(result.returncode, job_rc, result.stdout + result.stderr)
+                self.assertEqual(marker.read_text().splitlines(), ["push"])
 
 
 if __name__ == "__main__":

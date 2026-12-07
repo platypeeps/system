@@ -1,0 +1,182 @@
+"""The rename from local-genai-traces (sd:12652): the old config folder,
+the alias, and the one move of the old folder's data and records."""
+
+import gzip
+import shutil
+
+from .test_status import COLLECTOR, FOLDER, PHOENIX, StatusCase
+
+ALIAS = FOLDER.parent / "local-genai-traces" / "genai-traces.sh"
+
+
+class Base(StatusCase):
+    def setUp(self):
+        super().setUp()
+        self.old = self.root / "local-genai-traces"
+        self.old.mkdir()
+        shutil.copy(ALIAS, self.old / ALIAS.name)
+
+    def old_data(self):
+        """What a hub's old folder holds after the checkout moved past the rename."""
+        files = {
+            "storage/raw/traces.jsonl": b'{"span": 1}\n',
+            "storage/raw/metrics-2026-12-01T00-00-00.000-size.jsonl": b"{}\n",
+            "storage/phoenix/phoenix.db": b"sqlite",
+            "storage/phoenix/.hidden": b"x",
+            "state/started": b"2026-12-01T00:00:00+0000\n",
+        }
+        for rel, data in files.items():
+            path = self.old / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        (self.old / "storage" / ".gitkeep").write_bytes(b"")
+        (self.old / "state" / ".gitkeep").write_bytes(b"")
+        return files
+
+    def docker_calls(self):
+        return (self.root / "docker.log").read_text(encoding="utf-8").splitlines()
+
+
+class Rename(Base):
+
+    def test_the_old_config_folder_is_read_until_the_new_one_exists(self):
+        old = self.config / "genai-traces"
+        old.mkdir()
+        (old / ".env").write_text("GENAI_TRACES_MODE=off\n", encoding="utf-8")
+        self.assertEqual(self.run_verb("mode", expect=0).stdout, "off\n")
+        (self.config / "telemetry").mkdir()
+        self.assertEqual(self.run_verb("mode", expect=0).stdout, "local\n")
+
+    def test_the_alias_runs_the_new_tool(self):
+        done = self.run_alias("help")
+        self.assertIn("usage: telemetry.sh", done.stdout)
+
+    def run_alias(self, *args):
+        import subprocess
+        done = subprocess.run(["/bin/sh", str(self.old / ALIAS.name), *args], capture_output=True,
+                              text=True, input="", env=self.env, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return done
+
+    def test_start_moves_the_old_data_with_the_containers_stopped(self):
+        files = self.old_data()
+        (self.containers / COLLECTOR).write_text("local", encoding="utf-8")
+        (self.containers / PHOENIX).write_text("", encoding="utf-8")
+        self.run_verb("start", expect=0)
+        for rel, data in files.items():
+            self.assertFalse((self.old / rel).exists(), rel)
+            if rel != "state/started":
+                self.assertEqual((self.folder / rel).read_bytes(), data, rel)
+        calls = self.docker_calls()
+        down = next(i for i, c in enumerate(calls) if c.startswith("compose") and " down" in c)
+        up = next(i for i, c in enumerate(calls) if " up " in c)
+        self.assertLess(down, up, calls)
+        self.assertTrue((self.old / "storage" / ".gitkeep").exists())
+        # A second start has nothing left to move and stops nothing.
+        before = len(self.docker_calls())
+        self.run_verb("start", expect=0)
+        self.assertFalse(any(" down" in c for c in self.docker_calls()[before:]))
+
+    def test_an_entry_in_both_places_is_refused_and_kept(self):
+        self.old_data()
+        clash = self.folder / "storage" / "phoenix" / "phoenix.db"
+        clash.parent.mkdir(parents=True)
+        clash.write_bytes(b"new")
+        done = self.run_verb("start", expect=1)
+        self.assertIn("in both", done.stderr)
+        self.assertEqual(clash.read_bytes(), b"new")
+        self.assertEqual((self.old / "storage/phoenix/phoenix.db").read_bytes(), b"sqlite")
+        self.assertFalse(any(" up " in c for c in self.docker_calls()))
+
+    def test_nothing_moves_when_the_containers_do_not_stop(self):
+        files = self.old_data()
+        (self.containers / "docker-down").write_text("", encoding="utf-8")
+        done = self.run_verb("start", expect=1)
+        self.assertIn("nothing moved", done.stderr)
+        for rel in files:
+            self.assertTrue((self.old / rel).exists(), rel)
+
+    def test_a_bad_config_stops_and_moves_nothing(self):
+        """start and update refuse a config up would refuse before adopt stops the old collector."""
+        configs = {"no endpoint": "GENAI_TRACES_MODE=external\n",
+                   "bad header": "GENAI_TRACES_MODE=external\nGENAI_TRACES_OTLP_ENDPOINT=https://otlp.example.test\n"
+                                 "GENAI_TRACES_OTLP_HEADERS=apikey=change-me\n"}
+        for verb in ("start", "update"):
+            for name, env in configs.items():
+                with self.subTest(verb=verb, config=name):
+                    files = self.old_data()
+                    (self.containers / COLLECTOR).write_text("local", encoding="utf-8")
+                    folder = self.config / "telemetry"
+                    folder.mkdir(exist_ok=True)
+                    (folder / ".env").write_text(env, encoding="utf-8")
+                    log = self.root / "docker.log"
+                    before = len(self.docker_calls()) if log.exists() else 0
+                    self.run_verb(verb, expect=1)
+                    calls = self.docker_calls()[before:] if log.exists() else []
+                    self.assertFalse(any(" down" in c for c in calls), calls)
+                    for rel in files:
+                        self.assertTrue((self.old / rel).exists(), rel)
+
+    def test_update_moves_the_record_and_recreates_a_started_service(self):
+        self.old_data()
+        self.run_verb("update", expect=0)
+        self.assertTrue(self.marker().exists())
+        self.assertTrue(any(" up " in c for c in self.docker_calls()))
+
+
+class BeforeAdopt(Base):
+    """Class: a reader or writer of this tool's data or start record that
+    looks in the new folder alone while a collector started before the
+    rename still writes the old one (review round 1)."""
+
+    def rotated_in_old(self, count=1):
+        raw = self.old / "storage" / "raw"
+        raw.mkdir(parents=True, exist_ok=True)
+        names = [f"traces-2026-12-01T00-00-{n:02d}.000-size.jsonl" for n in range(count)]
+        for name in names:
+            (raw / name).write_bytes(b'{"old": 1}\n')
+        return raw, names
+
+    def configure_archive(self):
+        archive = self.root / "share"
+        archive.mkdir()
+        folder = self.config / "telemetry"
+        folder.mkdir(exist_ok=True)
+        (folder / ".env").write_text(f"GENAI_TRACES_ARCHIVE_DIR={archive}\n", encoding="utf-8")
+        return archive
+
+    def test_archive_moves_rotated_files_the_old_folder_holds(self):
+        raw, names = self.rotated_in_old()
+        archive = self.configure_archive()
+        self.run_verb("archive", expect=0)
+        self.assertEqual(gzip.decompress((archive / (names[0] + ".gz")).read_bytes()), b'{"old": 1}\n')
+        self.assertFalse((raw / names[0]).exists())
+
+    def test_the_backlog_counts_the_old_folder(self):
+        self.rotated_in_old(20)
+        done = self.run_verb("status", expect=1)
+        self.assertIn("archive behind", done.stdout)
+
+    def test_tail_follows_the_old_live_file_until_it_moves(self):
+        raw = self.old / "storage" / "raw"
+        raw.mkdir(parents=True)
+        (raw / "traces.jsonl").write_bytes(b"")
+        stub = self.root / "bin" / "tail"
+        stub.write_text('#!/bin/sh\necho "$*"\n', encoding="utf-8")
+        stub.chmod(0o755)
+        done = self.run_verb("tail", expect=0)
+        self.assertIn(str(raw / "traces.jsonl"), done.stdout)
+
+    def test_stop_clears_the_old_record_so_update_starts_nothing(self):
+        self.old_data()
+        self.run_verb("stop", expect=0)
+        self.assertFalse((self.old / "state" / "started").exists())
+        before = len(self.docker_calls())
+        self.run_verb("update", expect=0)
+        self.assertFalse(any(" up " in c for c in self.docker_calls()[before:]))
+        self.assertFalse(self.marker().exists())
+
+    def test_status_reads_the_old_record(self):
+        self.old_data()
+        done = self.run_verb("status", expect=1)
+        self.assertIn("started 2026-12-01", done.stdout)

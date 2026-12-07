@@ -170,11 +170,11 @@ Before moving a Jira ticket, read its assignee and, when empty, assign your own 
 
 # Gen-AI experiments
 
-Send every Gen-AI experiment's traces to `~/repos/system/local-genai-traces`: one collector keeps runs comparable; `genai-traces.sh endpoint` prints its endpoints.
-Run `genai-traces.sh status` first and start the collector unless it exits 0.
+Send every Gen-AI experiment's traces to `~/repos/system/local-telemetry`: one collector keeps runs comparable; `telemetry.sh endpoint` prints its endpoints.
+Run `telemetry.sh status` first and start the collector unless it exits 0.
 Set `openinference.project.name` on a new source so Phoenix gives it its own project.
 Run Aura experiments only through its helper's `aura.sh experiment start|run|inspect`: it runs the local `aura-local:instrumented` image, labelled with its source commit.
-Rebuild that image with `aura.sh image` after changing the Aura checkout; `AURA_REPO` in the helper's `.env` names it, and `GENAI_TRACES_HOME` there names this `local-genai-traces` folder.
+Rebuild that image with `aura.sh image` after changing the Aura checkout; `AURA_REPO` in the helper's `.env` names it, and `GENAI_TRACES_HOME` there names the `local-genai-traces` alias folder, whose `genai-traces.sh` runs `local-telemetry`.
 Keep Aura changes local: never push the Aura checkout or open an upstream PR unasked.
 
 # Generated HTML and UI

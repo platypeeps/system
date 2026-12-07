@@ -3263,8 +3263,8 @@ container_for() {
     local-graphiti-mcp)            echo local-graphiti-mcp-graphiti-falkordb-1 ;;
     # Its GENAI_TRACES_MODE picks them (sd:12651): off runs none. A mode
     # it refuses keeps both, so the stage's start shows the refusal.
-    local-genai-traces)
-      case "$(sh "$ROOT/local-genai-traces/genai-traces.sh" mode 2>/dev/null </dev/null)" in
+    local-telemetry|local-genai-traces)
+      case "$(sh "$ROOT/local-telemetry/telemetry.sh" mode 2>/dev/null </dev/null)" in
         off) ;;
         external) echo local-genai-collector ;;
         *) echo local-genai-collector local-genai-phoenix ;;
@@ -3290,8 +3290,8 @@ service_running() {
 # the running names, one per line. A tool that does not answer is no
 # drift: its own start or status reports that.
 service_drift() {
-  [ "$1" = local-genai-traces ] || return 0
-  sdr_tool="$ROOT/local-genai-traces/genai-traces.sh"
+  case "$1" in local-telemetry|local-genai-traces) ;; *) return 0 ;; esac
+  sdr_tool="$ROOT/local-telemetry/telemetry.sh"
   sdr_want=$(sh "$sdr_tool" mode 2>/dev/null </dev/null) || return 0
   sdr_have=$(sh "$sdr_tool" mode --applied 2>/dev/null </dev/null) || return 0
   if [ "$sdr_want" = off ]; then
@@ -3464,20 +3464,20 @@ telemetry_endpoint() {
   else
     return 0
   fi
-  if [ "$(sh "$ROOT/local-genai-traces/genai-traces.sh" mode 2>/dev/null </dev/null)" = off ]; then
+  if [ "$(sh "$ROOT/local-telemetry/telemetry.sh" mode 2>/dev/null </dev/null)" = off ]; then
     TELEMETRY_OFF=1 TELEMETRY_OTEL=--otel-off
     return 0
   fi
   # Claude exports metrics and logs, codex logs: a collector with a traces
   # pipeline alone drops both (sd:6942 adds the other two).
   if ! awk '/^  pipelines:/ { p = 1; next } p && /^    metrics:/ { m = 1 } p && /^    logs:/ { l = 1 }
-            END { exit !(m && l) }' "$ROOT/local-genai-traces/collector.yaml" 2>/dev/null; then
-    echo "  SKIP    agent telemetry: genai-traces has no metrics and logs pipelines (sd:6942)"
+            END { exit !(m && l) }' "$ROOT/local-telemetry/collector.yaml" 2>/dev/null; then
+    echo "  SKIP    agent telemetry: local-telemetry has no metrics and logs pipelines (sd:6942)"
     return 0
   fi
   # shellcheck disable=SC2086 # te_kind is empty or one word
-  te_out=$(sh "$ROOT/local-genai-traces/genai-traces.sh" endpoint $te_kind 2>/dev/null </dev/null) || {
-    echo "  SKIP    agent telemetry: genai-traces.sh endpoint${te_kind:+ $te_kind} did not answer"
+  te_out=$(sh "$ROOT/local-telemetry/telemetry.sh" endpoint $te_kind 2>/dev/null </dev/null) || {
+    echo "  SKIP    agent telemetry: telemetry.sh endpoint${te_kind:+ $te_kind} did not answer"
     return 0
   }
   TELEMETRY_ENDPOINT=$(printf '%s\n' "$te_out" | sed -n 's/^OTEL_EXPORTER_OTLP_ENDPOINT=//p')
@@ -4372,10 +4372,10 @@ stage_sd() {
       # The satellites' OTLP/HTTP front door to genai-traces (sd:6945): the
       # collector stays on loopback. It follows the hub role as the
       # dashboard's route does.
-      tr_target=$(sh "$ROOT/local-genai-traces/genai-traces.sh" endpoint http 2>/dev/null </dev/null |
+      tr_target=$(sh "$ROOT/local-telemetry/telemetry.sh" endpoint http 2>/dev/null </dev/null |
         sed -n 's/^OTEL_EXPORTER_OTLP_ENDPOINT=//p') || tr_target=
       if [ -z "$tr_target" ]; then
-        echo "  SKIP    telemetry route: genai-traces.sh endpoint http did not answer"
+        echo "  SKIP    telemetry route: telemetry.sh endpoint http did not answer"
       else
         tr_origin=$(printf '%s\n' "$serve" | sd_route_origin "$GENAI_TRACES_TAILNET_PORT" "$tr_target")
         tr_held=$(printf '%s\n' "$serve" | sd_route_holder "$GENAI_TRACES_TAILNET_PORT" "$tr_target")
@@ -7881,10 +7881,10 @@ doctor_telemetry() {
     fi
     return 0
   fi
-  if sh "$ROOT/local-genai-traces/genai-traces.sh" status >/dev/null 2>&1 </dev/null; then
-    echo "  ok      agent telemetry: genai-traces answers"
+  if sh "$ROOT/local-telemetry/telemetry.sh" status >/dev/null 2>&1 </dev/null; then
+    echo "  ok      agent telemetry: local-telemetry answers"
   else
-    echo "  WARN    agent telemetry is on but genai-traces status is not 0 — run: local-genai-traces/genai-traces.sh start"
+    echo "  WARN    agent telemetry is on but local-telemetry status is not 0 — run: local-telemetry/telemetry.sh start"
   fi
 }
 

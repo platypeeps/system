@@ -184,10 +184,14 @@ class GenaiMode(unittest.TestCase):
                         ignore=shutil.ignore_patterns("tests", "__pycache__"))
         shutil.copytree(LIB, repo / "lib", ignore=shutil.ignore_patterns("tests", "__pycache__"))
         self.script = repo / "local-machine-setup/machine-setup.sh"
-        tool = repo / "local-genai-traces/genai-traces.sh"
+        tool = repo / "local-telemetry/telemetry.sh"
         tool.parent.mkdir()
         tool.write_text(GENAI_STUB)
         tool.chmod(0o755)
+        # The profile still names the old folder: its alias runs the tool.
+        alias = repo / "local-genai-traces/genai-traces.sh"
+        alias.parent.mkdir()
+        shutil.copy(FOLDER.parent / "local-genai-traces/genai-traces.sh", alias)
         self.config = fixture_config.copy_config(base)
         (self.config / "machine-setup/profiles/personal.service").write_text("local-genai-traces\n")
         self.home = base / "home"
@@ -251,5 +255,5 @@ class GenaiMode(unittest.TestCase):
     def test_candidates_name_a_mode_drift(self):
         out = self.run_script("candidates", "service", mode="external", applied="local",
                               running="local-genai-collector local-genai-phoenix")
-        line = next(l for l in out.splitlines() if "local-genai-traces" in l)
+        line = next(l for l in out.splitlines() if "local-telemetry" in l)
         self.assertTrue(line.rstrip().endswith("differs"), line)

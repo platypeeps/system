@@ -66,6 +66,8 @@ COLLECTOR = ("service:\n  pipelines:\n    traces:\n      receivers: [otlp]\n"
 TRACES_ONLY = "service:\n  pipelines:\n    traces:\n      receivers: [otlp]\n"
 CODEX_OTEL = ('[otel]\nenvironment = "sd-workflow"\n'
               'exporter = { otlp-grpc = { endpoint = "http://127.0.0.1:4337" } }\n'
+              'trace_exporter = { otlp-grpc = { endpoint = "http://127.0.0.1:4337" } }\n'
+              'metrics_exporter = { otlp-grpc = { endpoint = "http://127.0.0.1:4337" } }\n'
               'log_user_prompt = false\n')
 
 
@@ -74,8 +76,8 @@ class HubTelemetry(SyntheticHome):
 
     def setUp(self):
         super().setUp()
-        write_exec(self.repo / "local-genai-traces/genai-traces.sh", TRACES_STUB)
-        self.collector = self.repo / "local-genai-traces/collector.yaml"
+        write_exec(self.repo / "local-telemetry/telemetry.sh", TRACES_STUB)
+        self.collector = self.repo / "local-telemetry/collector.yaml"
         self.collector.write_text(COLLECTOR)
         write_exec(self.stubs / "codex", "#!/bin/sh\nexit 0\n")
         write_exec(self.stubs / "hostname", "#!/bin/sh\necho Satellite-One\n")
@@ -141,13 +143,16 @@ class HubTelemetry(SyntheticHome):
         self.assertEqual({key: env.get(key) for key in want}, want)
         otel = tomllib.loads(self.codex.read_text())["otel"]
         self.assertEqual(otel["exporter"]["otlp-http"]["endpoint"], TAILNET + "/v1/logs")
+        # sd:12652: codex's traces and metrics go where Claude Code's do.
+        self.assertEqual(otel["trace_exporter"]["otlp-http"]["endpoint"], TAILNET + "/v1/traces")
+        self.assertEqual(otel["metrics_exporter"]["otlp-http"]["endpoint"], TAILNET + "/v1/metrics")
 
     def test_a_satellite_whose_hub_has_no_name_gets_no_telemetry(self):
         self.satellite()
-        write_exec(self.repo / "local-genai-traces/genai-traces.sh",
+        write_exec(self.repo / "local-telemetry/telemetry.sh",
                    TRACES_STUB.replace("${TRACES_TAILNET:-0}", "1"))
         out = self.run_tooling("--apply")
-        self.assertIn("SKIP    agent telemetry: genai-traces.sh endpoint tailnet did not answer", out)
+        self.assertIn("SKIP    agent telemetry: telemetry.sh endpoint tailnet did not answer", out)
         self.assertNotIn("CLAUDE_CODE_ENABLE_TELEMETRY", self.settings.read_text())
         self.assertIn('exporter = "none"', self.codex.read_text())
 
@@ -155,7 +160,7 @@ class HubTelemetry(SyntheticHome):
     def turn_off(self):
         self.run_tooling("--apply")
         self.settings_before = json.loads(self.settings.read_text())
-        write_exec(self.repo / "local-genai-traces/genai-traces.sh", TRACES_OFF_STUB)
+        write_exec(self.repo / "local-telemetry/telemetry.sh", TRACES_OFF_STUB)
 
     def test_mode_off_takes_the_export_out_of_both_agents(self):
         """Review class C: off must undo what an earlier run applied."""
@@ -187,7 +192,7 @@ class HubTelemetry(SyntheticHome):
         """Claude exports metrics and logs, codex logs: a traces-only collector drops them."""
         self.collector.write_text(TRACES_ONLY)
         out = self.run_tooling("--apply")
-        self.assertIn("SKIP    agent telemetry: genai-traces has no metrics and logs pipelines", out)
+        self.assertIn("SKIP    agent telemetry: local-telemetry has no metrics and logs pipelines", out)
         self.assertNotIn("CLAUDE_CODE_ENABLE_TELEMETRY", self.settings.read_text())
         self.assertIn('exporter = "none"', self.codex.read_text())
 
@@ -283,7 +288,7 @@ class DoctorSatelliteTelemetry(Case):
     """sd:6945: a satellite's doctor asks the hub's endpoint, not genai-traces here."""
 
     def doctor(self, endpoint):
-        write_exec(self.folder.parent / "local-genai-traces/genai-traces.sh", TRACES_STUB)
+        write_exec(self.folder.parent / "local-telemetry/telemetry.sh", TRACES_STUB)
         hub_json = self.home / ".config/sd/hub.json"
         hub_json.parent.mkdir(parents=True)
         hub_json.write_text('{"hub": "hub.example.test", "port": 8769}\n')
@@ -312,18 +317,18 @@ class DoctorSatelliteTelemetry(Case):
 
 class DoctorTelemetry(Case):
     def doctor(self, status):
-        write_exec(self.folder.parent / "local-genai-traces/genai-traces.sh", TRACES_STUB)
+        write_exec(self.folder.parent / "local-telemetry/telemetry.sh", TRACES_STUB)
         settings = self.home / ".claude/settings.json"
         settings.parent.mkdir(parents=True)
         settings.write_text(json.dumps({"env": {"CLAUDE_CODE_ENABLE_TELEMETRY": "1"}}, indent=2))
         return self.run_script("doctor", TRACES_STATUS=str(status)).stdout
 
     def test_telemetry_on_and_genai_traces_down_warns(self):
-        self.assertIn("  WARN    agent telemetry is on but genai-traces status is not 0", self.doctor(3))
+        self.assertIn("  WARN    agent telemetry is on but local-telemetry status is not 0", self.doctor(3))
 
     def test_telemetry_on_and_genai_traces_up_is_ok(self):
         out = self.doctor(0)
-        self.assertIn("  ok      agent telemetry: genai-traces answers", out)
+        self.assertIn("  ok      agent telemetry: local-telemetry answers", out)
         self.assertNotIn("WARN    agent telemetry", out)
 
 

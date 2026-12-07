@@ -1,0 +1,388 @@
+"""Push host, sd lane and plan-window readings to the collector as OTLP metrics.
+
+`telemetry.sh push` runs this (sd:12652). One run sends one OTLP/HTTP JSON
+request to <endpoint>/v1/metrics; the collector's metrics pipeline writes it
+to storage/raw/metrics.jsonl. Sources, each its own resource (service.name):
+
+- host: load1/5/15, memory, disk free, read here on the Mac. The collector's
+  hostmetrics receiver would read Docker Desktop's VM, not the load the
+  builder cap and the gate's start limit read.
+- sd-workflow: from the workflow database, no new store. Per build that
+  ended, its duration; per item that shipped, its review rounds, cost and
+  lane wait (build end to ship); now, the gate's holders and waiters.
+- agent-meter: each plan-window reading (`cost` rows of source `meter`).
+
+The database sources run on the hub alone (no ~/.config/sd/hub.json): a
+satellite reads the hub's rows, and both sending them would count twice.
+
+state/push-cursor.json holds how far each event source got. It moves only
+after the collector took every point and no source failed, so a failed or stopped run sends the
+same points again; a point is the same point twice (same time, same
+attributes), so a reader keeps one. A lock keeps two runs from both sending.
+Exit 0 sent, 1 failed. Stdlib only, as agent-meter: the cron job runs
+`python3 -I`.
+"""
+
+import argparse
+import datetime
+import fcntl
+import http.client
+import json
+import math
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+PACK_LIB = Path(os.environ.get("SD_PACK_ROOT") or Path.home() / "repos/platypeeps/sd-workflow").expanduser() / "lib"
+DB = Path.home() / ".local/share/sd/sd.db"
+HUB_JSON = Path.home() / ".config/sd/hub.json"
+SCOPE = {"name": "local-telemetry"}
+
+
+def ns(stamp):
+    """The ISO time STAMP as an OTLP timeUnixNano string; None when it is not one."""
+    if not isinstance(stamp, str):
+        return None
+    try:
+        moment = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=datetime.timezone.utc)
+    return str(int(moment.timestamp()) * 10**9 + moment.microsecond * 1000)
+
+
+def now_ns():
+    return str(int(datetime.datetime.now(datetime.timezone.utc).timestamp() * 10**9))
+
+
+def attrs(**values):
+    out = []
+    for key, value in values.items():
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int):
+            out.append({"key": key, "value": {"stringValue": str(value)}})
+        else:
+            out.append({"key": key, "value": {"intValue": str(value)}})
+    return out
+
+
+class Source:
+    """One resource's gauges: name -> (unit, data points)."""
+
+    def __init__(self, service):
+        self.service = service
+        self.metrics = {}
+
+    def point(self, name, unit, value, stamp, **labels):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            return
+        self.metrics.setdefault(name, (unit, []))[1].append(
+            {"timeUnixNano": stamp, "asDouble": float(value), "attributes": attrs(**labels)})
+
+    def otlp(self, host):
+        return {
+            "resource": {"attributes": attrs(**{"service.name": self.service, "host.name": host})},
+            "scopeMetrics": [{"scope": SCOPE, "metrics": [
+                {"name": name, "unit": unit, "gauge": {"dataPoints": points}}
+                for name, (unit, points) in sorted(self.metrics.items())]}],
+        }
+
+
+def available_memory():
+    """Free plus inactive pages from vm_stat, in bytes; None when it does not answer."""
+    try:
+        out = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=10, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    page, pages = None, 0
+    for line in out.splitlines():
+        if "page size of" in line:
+            words = [w for w in line.split() if w.isdigit()]
+            page = int(words[0]) if words else None
+        elif line.startswith(("Pages free:", "Pages inactive:")):
+            count = line.split(":", 1)[1].strip().rstrip(".")
+            if count.isdigit():
+                pages += int(count)
+    return page * pages if page else None
+
+
+def host_source(errors):
+    source = Source("host")
+    stamp = now_ns()
+    try:
+        for minutes, value in zip((1, 5, 15), os.getloadavg()):
+            source.point(f"system.cpu.load_average.{minutes}m", "1", value, stamp)
+    except OSError as err:
+        errors.append(f"host load: {err}")
+    try:
+        source.point("system.memory.total", "By",
+                     os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"), stamp)
+    except (OSError, ValueError) as err:
+        errors.append(f"host memory: {err}")
+    free = available_memory()
+    if free is None:
+        errors.append("host memory: vm_stat gave no free and inactive pages")
+    source.point("system.memory.available", "By", free, stamp)
+    try:
+        disk = shutil.disk_usage("/")
+        source.point("system.filesystem.free", "By", disk.free, stamp, mountpoint="/")
+        source.point("system.filesystem.total", "By", disk.total, stamp, mountpoint="/")
+    except OSError as err:
+        errors.append(f"host disk: {err}")
+    return source
+
+
+def after(key, mark):
+    """True when the event KEY, a (time ns, id) pair, comes after MARK."""
+    return mark is None or (int(key[0]), key[1]) > (int(mark[0]), mark[1])
+
+
+def pack_library():
+    """The pack's `sd_db`, from SD_PACK_ROOT's lib/ (else the home clone), as agent-meter loads it.
+
+    This repository opens no database of its own (tests/test_one_store.py):
+    the pack's library opens it, read-only, and computes the review rounds."""
+    sys.path.insert(0, str(PACK_LIB))
+    import sd_db
+    from sd_db import reads
+    return sd_db, reads
+
+
+def sd_sources(cursor, errors):
+    """The sd-workflow and agent-meter sources, and the cursor they move to."""
+    lane, meter = Source("sd-workflow"), Source("agent-meter")
+    moved = dict(cursor)
+    sd_db, reads = pack_library()
+    conn = sd_db.connect(DB, write=False)
+    try:
+        mark = cursor.get("build")
+        last = mark
+        for row in conn.execute(
+                "SELECT build.id, build.item, build.status, build.started, build.ended, item.repo "
+                "FROM build LEFT JOIN item ON item.id = build.item "
+                "WHERE build.scope = 'build' AND build.ended IS NOT NULL"):
+            start, end = ns(row["started"]), ns(row["ended"])
+            if end is None or not after((end, row["id"]), mark):
+                continue
+            if start is not None:
+                lane.point("sd.build.duration", "s", (int(end) - int(start)) / 1e9, end,
+                           build=row["id"], item=row["item"], status=row["status"], repo=row["repo"])
+            if last is None or after((end, row["id"]), last):
+                last = [end, row["id"]]
+        if last is not None:
+            moved["build"] = last
+
+        mark = cursor.get("shipped")
+        last = mark
+        shipped = {}
+        for row in conn.execute(
+                "SELECT item.id, item.repo, item.shipped_at, MAX(build.ended) AS built FROM item "
+                "LEFT JOIN build ON build.item = item.id AND build.scope = 'build' AND build.status = 'done' "
+                "WHERE item.shipped_at IS NOT NULL GROUP BY item.id"):
+            at = ns(row["shipped_at"])
+            if at is None or not after((at, row["id"]), mark):
+                continue
+            shipped[row["id"]] = (at, row)
+            if last is None or after((at, row["id"]), last):
+                last = [at, row["id"]]
+        # An item the pack holds no run or pass for had no round and cost nothing.
+        costs = reads.review_costs(conn, list(shipped)) if shipped else {}
+        for item, (at, row) in shipped.items():
+            built = ns(row["built"])
+            if built is not None:
+                lane.point("sd.item.lane_wait", "s", (int(at) - int(built)) / 1e9, at, item=item, repo=row["repo"])
+            cost = costs.get(item) or {"rounds": 0, "blocking": 0, "lane": 0, "usd": 0.0}
+            for key in ("rounds", "blocking", "lane"):
+                lane.point(f"sd.item.review_rounds.{key}" if key != "rounds" else "sd.item.review_rounds", "1",
+                           cost.get(key), at, item=item, repo=row["repo"])
+            lane.point("sd.item.cost", "USD", cost.get("usd"), at, item=item, repo=row["repo"])
+        if last is not None:
+            moved["shipped"] = last
+
+        mark = cursor.get("meter")
+        for row in conn.execute(
+                "SELECT id, timestamp, provider, bill, window_minutes, used_percent FROM cost "
+                "WHERE source = 'meter' AND id > ? ORDER BY id", (int(mark or 0),)):
+            at = ns(row["timestamp"])
+            if at is not None:
+                meter.point("agent.plan.used_percent", "%", row["used_percent"], at,
+                            provider=row["provider"], bill=row["bill"], window_minutes=row["window_minutes"])
+            moved["meter"] = row["id"]
+    finally:
+        conn.close()
+    gate(lane, errors)
+    return [lane, meter], moved
+
+
+def gate(source, errors):
+    """Now: the gate's holders and waiters, from `sd gate status --json`."""
+    try:
+        out = subprocess.run(["sd", "gate", "status", "--json"], capture_output=True, text=True,
+                             timeout=30, check=True).stdout
+        status = json.loads(out)
+    except (OSError, subprocess.SubprocessError, ValueError) as err:
+        errors.append(f"sd gate status: {type(err).__name__}")
+        return
+    if not isinstance(status, dict):
+        errors.append("sd gate status: not a JSON object")
+        return
+    stamp = now_ns()
+    for key in ("holders", "waiters"):
+        if isinstance(status.get(key), list):
+            source.point(f"sd.gate.{key}", "1", len(status[key]), stamp)
+        else:
+            errors.append(f"sd gate status: no {key} list")
+
+
+def read_cursor(path):
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as err:
+        sys.exit(f"local-telemetry: FAIL — {path} does not read ({type(err).__name__}); fix or remove it")
+    if not isinstance(value, dict):
+        sys.exit(f"local-telemetry: FAIL — {path} is not a JSON object; fix or remove it")
+    for key in ("build", "shipped"):
+        mark = value.get(key)
+        if mark is not None and not (isinstance(mark, list) and len(mark) == 2
+                                     and str(mark[0]).isdigit() and type(mark[1]) is int):
+            sys.exit(f"local-telemetry: FAIL — {path} {key} is not [time, id]; fix or remove it")
+    if value.get("meter") is not None and type(value["meter"]) is not int:
+        sys.exit(f"local-telemetry: FAIL — {path} meter is not an id; fix or remove it")
+    return value
+
+
+def write_cursor(path, value):
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(value) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+#: The most of an answer that is read. A whole delivery's answer is a few
+#: bytes; one longer than this is not judged by its first part.
+ANSWER_LIMIT = 1 << 16
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is an answer from somewhere else: urllib would follow a POST as a GET."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def send(endpoint, body):
+    """POST BODY; the HTTP status and the answer's body, one byte past the limit at most."""
+    request = urllib.request.Request(endpoint.rstrip("/") + "/v1/metrics", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.build_opener(NoRedirect).open(request, timeout=30) as answer:
+        return answer.status, answer.read(ANSWER_LIMIT + 1)
+
+
+def unique(pairs):
+    """An object's pairs as a dict; a key given twice is refused, not the last one kept."""
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"key {key!r} twice")
+        out[key] = value
+    return out
+
+
+def unproven(status, answer):
+    """Why STATUS and ANSWER do not prove the collector took every point; None when they do.
+
+    The cursor moves on None alone, so every other answer is a reason.
+    OTLP/HTTP's whole delivery is HTTP 200 with an
+    ExportMetricsServiceResponse: a JSON object whose `partialSuccess`, when
+    it has one, rejects no point. `rejectedDataPoints` is an int64, a number
+    or a string of digits in JSON; proto JSON also allows the field names
+    `partial_success` and `rejected_data_points`, so both spellings count
+    and each must be zero."""
+    if status != 200:
+        return f"answered HTTP {status}, not 200"
+    if len(answer) > ANSWER_LIMIT:
+        return f"gave an answer over {ANSWER_LIMIT} bytes"
+    try:
+        value = json.loads(answer, object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        return "gave an answer that is not one JSON object with each key once"
+    if not isinstance(value, dict):
+        return "gave an answer that is not a JSON object"
+    for name in ("partialSuccess", "partial_success"):
+        partial = value.get(name, {})
+        if not isinstance(partial, dict):
+            return f"gave a {name} that is not an object"
+        for field in ("rejectedDataPoints", "rejected_data_points"):
+            count = partial.get(field, 0)
+            if isinstance(count, str) and count.isascii() and count.isdigit():
+                count = int(count)
+            if type(count) is not int or count < 0:
+                return f"gave a {field} that is not a count"
+            if count:
+                message = "".join(c if c.isprintable() else " " for c in str(partial.get("errorMessage", "")))
+                return f"rejected {count} point(s): {message[:200]}"
+    return None
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--endpoint", required=True, help="the collector's OTLP/HTTP base URL")
+    parser.add_argument("--state", required=True, type=Path, help="the folder for the cursor and lock")
+    args = parser.parse_args(argv)
+    args.state.mkdir(parents=True, exist_ok=True)
+    lock = open(args.state / "push.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("local-telemetry: SKIP — another push runs")
+        return 0
+    path = args.state / "push-cursor.json"
+    cursor = read_cursor(path)
+    errors = []
+    sources = [host_source(errors)]
+    moved = cursor
+    if HUB_JSON.exists():
+        print("local-telemetry: sd sources skipped: a satellite; the hub sends them")
+    elif not DB.exists():
+        print(f"local-telemetry: sd sources skipped: no database at {DB}")
+    else:
+        try:
+            more, moved = sd_sources(cursor, errors)
+            sources += more
+        except Exception as err:  # the pack's library and the database: any failure is this source's
+            errors.append(f"sd database: {type(err).__name__}: {err}")
+    host = socket.gethostname()
+    body = {"resourceMetrics": [s.otlp(host) for s in sources if s.metrics]}
+    points = sum(len(p) for s in sources for _, p in s.metrics.values())
+    try:
+        status, answer = send(args.endpoint, body)
+    except (OSError, http.client.HTTPException) as err:
+        # A refused request, a redirect, a 4xx or 5xx, an answer cut short.
+        print(f"local-telemetry: FAIL — the collector at {args.endpoint} did not take {points} point(s): "
+              f"{type(err).__name__}: {err}")
+        return 1
+    why = unproven(status, answer)
+    if why:
+        print(f"local-telemetry: FAIL — the collector at {args.endpoint} {why}; the cursor stays")
+        return 1
+    # A source that failed keeps the cursor where it was: the next run
+    # sends its points again rather than skip them for good.
+    if moved != cursor and not errors:
+        write_cursor(path, moved)
+    for err in errors:
+        print(f"local-telemetry: FAIL — {err}")
+    if errors:
+        return 1
+    print(f"local-telemetry: OK — sent {points} point(s) to {args.endpoint}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

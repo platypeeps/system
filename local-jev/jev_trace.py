@@ -2,7 +2,7 @@
 
 This is the ledger row from `jev_meter`, in a second place: the same event,
 the same fields, posted as OTLP/HTTP JSON to a local collector such as
-`local-genai-traces`. Stdlib only, for the reason `jev.py` is.
+`local-telemetry`. Stdlib only, for the reason `jev.py` is.
 
 **Off unless pointed somewhere.** `JEV_TRACES_URL` names the collector's
 traces endpoint, for example `http://127.0.0.1:4338/v1/traces`. Unset, empty
