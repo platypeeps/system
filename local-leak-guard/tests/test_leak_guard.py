@@ -229,6 +229,40 @@ class LeakGuardTest(unittest.TestCase):
         self.assertNotIn("multibyte", result.stderr)
         self.assertRefused(result, sha)
 
+    # A tracked .gitattributes or a textconv driver turns added text into
+    # "Binary files differ" or converted text (sd:12876).
+    HIDERS = {
+        "-diff": "a.txt -diff\n",
+        "binary": "a.txt binary\n",
+        "textconv": "a.txt diff=conv\n",
+    }
+
+    def hide_from_diff(self, cwd: pathlib.Path, how: str) -> None:
+        (cwd / ".gitattributes").write_text(self.HIDERS[how])
+        # A driver that prints nothing: the added line vanishes from diffs.
+        self.git(cwd, "config", "diff.conv.textconv", "true")
+
+    def test_attributes_do_not_hide_an_added_line_from_check(self) -> None:
+        for how in self.HIDERS:
+            with self.subTest(how=how):
+                self.tearDown()
+                self.setUp()
+                self.write_patterns()
+                self.hide_from_diff(self.repo, how)
+                sha = self.commit("a.txt", f"host is {SECRET}\n", "add")
+                result = self.run_guard("check")
+                self.assertRefused(result, sha)
+                self.assertIn("added line a.txt", result.stderr)
+
+    def test_a_nul_byte_does_not_hide_an_added_line(self) -> None:
+        self.write_patterns()
+        (self.repo / "a.bin").write_bytes(
+            b"\x00\x01head\nhost is " + SECRET.encode() + b"\n")
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-q", "--no-verify", "-m", "add")
+        sha = self.git(self.repo, "rev-parse", "HEAD").strip()
+        self.assertRefused(self.run_guard("check"), sha)
+
     def test_pushed_commits_are_not_checked_again(self) -> None:
         self.commit("a.txt", f"{SECRET}\n", "add")
         self.git(self.repo, "push", "-q", "origin", "HEAD:main")
@@ -425,6 +459,21 @@ class LeakGuardTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("path withheld", result.stderr)
         self.assertNotIn(SECRET, result.stderr)
+
+    def test_attributes_do_not_hide_an_added_line_from_commit_hook(self) -> None:
+        for how in self.HIDERS:
+            with self.subTest(how=how):
+                self.tearDown()
+                self.setUp()
+                self.write_patterns()
+                self.run_guard("install")
+                self.hide_from_diff(self.repo, how)
+                before = self.head(self.repo)
+                result = self.try_commit(self.repo, "a.txt", f"host {SECRET}\n", "add")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("added line a.txt", result.stderr)
+                self.assertNotIn(SECRET, result.stderr)
+                self.assertEqual(self.head(self.repo), before)
 
     def test_commit_hook_skips_the_diff_of_a_merge(self) -> None:
         # A merge stages the other branch's lines, already published or

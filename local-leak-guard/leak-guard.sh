@@ -11,7 +11,9 @@
 # so a machine without the file can still push.
 #
 # What is checked, per commit being pushed: every added line of its diff, the
-# path of every file it touches, and its message. Author and committer fields
+# path of every file it touches, and its message. Diffs are read with --text
+# and --no-textconv, and grep with -a: a .gitattributes -diff, binary or
+# textconv driver would otherwise hide the added lines (sd:12876). Author and committer fields
 # are not checked; they carry the copyright holder's name by design.
 #
 # A hit prints the commit, the file and the kind of line, never the line
@@ -133,7 +135,7 @@ check_revs() {
     git log -1 --format=%B "$sha" |
       LC_ALL=C awk -v s="$sha" -v t="$work/text" -v w="$work/where" '
         { print >> t; print s "\037\037message" >> w }'
-    git show --no-color --no-ext-diff --no-renames --format= -p "$sha" |
+    git show --no-color --no-ext-diff --no-textconv --text --no-renames --format= -p "$sha" |
       collect_diff "$sha"
   done <"$work/commits"
   report_hits push
@@ -160,7 +162,7 @@ report_hits() {
   # Exit 2 is a pattern grep cannot compile: fail closed, not clean
   # (sd:8803). grep's own message can quote the pattern, so drop it.
   code=0
-  grep -n -E -f "$work/patterns" "$work/text" >"$work/matches" 2>/dev/null || code=$?
+  grep -a -n -E -f "$work/patterns" "$work/text" >"$work/matches" 2>/dev/null || code=$?
   [ "$code" -le 1 ] ||
     die "grep could not apply $PATTERNS (exit $code); fix the file"
   [ -s "$work/matches" ] || return 0
@@ -172,7 +174,7 @@ report_hits() {
   us="$(printf '\037')"
   while IFS="$us" read -r sha path kind; do
     # A path that matches is itself the leak; name the commit, not the path.
-    if [ -n "$path" ] && printf '%s\n' "$path" | grep -qE -f "$work/patterns"; then
+    if [ -n "$path" ] && printf '%s\n' "$path" | grep -aqE -f "$work/patterns"; then
       path="(path withheld: it matches)"
     fi
     printf '  %s %s %s\n' "$sha" "$kind" "$path" >&2
@@ -271,7 +273,7 @@ cmd_commit_hook() {
   : >"$work/where"
   LC_ALL=C awk -v t="$work/text" -v w="$work/where" '
     { print >> t; print "(new commit)\037\037message" >> w }' "$1"
-  git diff --cached --no-color --no-ext-diff --no-renames -p >"$work/diff" ||
+  git diff --cached --no-color --no-ext-diff --no-textconv --text --no-renames -p >"$work/diff" ||
     die "git diff --cached failed"
   collect_diff "(new commit)" <"$work/diff"
   # A merge stages each side's lines, checked at their own commit or
@@ -281,7 +283,7 @@ cmd_commit_hook() {
   if [ -f "$merge" ]; then
     while read -r parent _; do
       [ -n "$parent" ] || continue
-      git diff --cached --no-color --no-ext-diff --no-renames -p "$parent" -- >"$work/diff" ||
+      git diff --cached --no-color --no-ext-diff --no-textconv --text --no-renames -p "$parent" -- >"$work/diff" ||
         die "git diff --cached $parent failed"
       mv "$work/text" "$work/all.text"
       mv "$work/where" "$work/all.where"
