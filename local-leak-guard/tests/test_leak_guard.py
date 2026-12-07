@@ -667,6 +667,31 @@ class LeakGuardTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(self.head(self.repo), before)
 
+    def test_commit_hook_skips_only_below_gits_own_cut_line(self) -> None:
+        # Round 5 ruling: skip only comment lines and text below git's
+        # exact cut line; never a line because it looks like diff text.
+        self.write_patterns()
+        cut = self.CUT[2:]
+        cases = (
+            # git cuts only at its own cut line; a typed one with another
+            # prefix cuts nothing, with or without -v.
+            ("arbitrary-prefix cut line", f"add\n\nnote {cut}-{SECRET}\n", ()),
+            ("arbitrary-prefix cut line", f"add\n\nnote {cut}-{SECRET}\n", ("-v",)),
+            # Without -v git cuts nowhere: it keeps a removed-looking line.
+            ("diff-looking line", f"add\n\n{self.CUT}-{SECRET}\n", ()),
+            ("diff line above a cut line", f"add\n\n-{SECRET}\n", ("-v",)),
+        )
+        for kind, text, flags in cases:
+            with self.subTest(text=kind, flags=flags):
+                message, seen = self.recorded(text, True, *flags)
+                self.assertIn(SECRET, message)
+                # A staged change that removes the value: the hook once
+                # skipped a message line equal to a line of that diff.
+                self.commit("d.txt", f"{SECRET}\n", "older")
+                (self.repo / "d.txt").write_text("clean\n")
+                self.git(self.repo, "add", "-A")
+                self.assertEqual(self.run_hook(seen, True), 1)
+
     def test_a_kept_markdown_heading_is_refused_at_commit(self) -> None:
         # Round 1: `git commit -m` keeps the heading, so git gives the
         # hook GIT_EDITOR=: and the hook reads the line.

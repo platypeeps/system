@@ -169,7 +169,7 @@ collect_diff() {
 }
 
 # message_text <file>: the lines of <file> git may record (sd:12871, review
-# rounds 1 to 3). The hook cannot ask git for its cleanup: a --cleanup flag
+# rounds 1 to 5). The hook cannot ask git for its cleanup: a --cleanup flag
 # beats commit.cleanup and no hook sees it. So it reads what git itself
 # wrote, and takes every line it cannot prove dropped as kept:
 #   not edited (git exports GIT_EDITOR=: to the hook): every line is read;
@@ -178,21 +178,17 @@ collect_diff() {
 #     "will be ignored": those lines are skipped. The template names the
 #     string, so core.commentChar=auto needs no guess. No such template
 #     line (another cleanup, another language, a deleted line): all read.
-#   edited, below a cut line: a line of the staged or unstaged diff is
-#     skipped, as `commit -v` wrote it there, removed lines and all. Any
-#     other line there is read: a typed cut line cuts nothing, and a patch
-#     pasted below one is kept.
-# $work/verbose holds the diff lines; a failed diff leaves it short, and
-# then more is read, not less.
+#   edited, from git's own cut line on: every line is skipped, as
+#     `commit -v` or scissors cleanup cuts there. git's line is its comment
+#     string, then the cut text, then its two fixed explanation lines; a
+#     cut line with another prefix, or with no explanation below, cuts
+#     nothing. No line is skipped for looking like diff text (round 5).
 message_text() {
   if [ "${GIT_EDITOR-}" = ":" ]; then
     cat "$1"
     return
   fi
-  { git diff --cached --no-color --no-ext-diff
-    git diff --no-color --no-ext-diff; } >"$work/verbose" 2>/dev/null || true
-  LC_ALL=C awk -v d="$work/verbose" '
-    BEGIN { while ((getline l < d) > 0) verbose[l] = 1 }
+  LC_ALL=C awk '
     { line[NR] = $0 }
     END {
       mark = "\047 will be ignored, and an empty message aborts"
@@ -207,15 +203,17 @@ message_text() {
         if (q && c != "" && index(line[i], c) == 1) cc = c
       }
       cut = " ------------------------ >8 ------------------------"
-      below = 0
-      for (i = 1; i <= NR; i++) {
-        if (below && (line[i] in verbose)) continue
-        if (cc != "" && index(line[i], cc) == 1) {
-          if (line[i] == cc cut) below = 1
-          continue
-        }
+      end = NR + 1
+      for (i = 1; i + 2 <= NR && end > NR; i++) {
         n = length(line[i]) - length(cut)
-        if (n > 0 && substr(line[i], n + 1) == cut) below = 1
+        if (n <= 0 || substr(line[i], n + 1) != cut) continue
+        c = substr(line[i], 1, n)
+        if (cc != "" && c != cc) continue
+        if (line[i + 1] == c " Do not modify or remove the line above." &&
+            line[i + 2] == c " Everything below it will be ignored.") end = i
+      }
+      for (i = 1; i < end; i++) {
+        if (cc != "" && index(line[i], cc) == 1) continue
         print line[i]
       }
     }' "$1"
