@@ -109,6 +109,30 @@ class LeakGuardTest(unittest.TestCase):
             errors="replace",
         )
 
+    def test_a_skipped_line_with_invalid_utf8_is_still_removed(self) -> None:
+        # Merge of sd:12871 and sd:12876: the skipped-line grep read only
+        # in the locale, where a line with invalid bytes never matches, so
+        # a forged cut block kept the value in the message git records.
+        self.write_patterns()
+        self.run_guard("install")
+        self.env["LC_ALL"] = utf8_locale()
+        (self.tmp / "top").write_text("add\n")
+        (self.tmp / "bottom").write_bytes(
+            (self.CUT + "# Do not modify or remove the line above.\n"
+             "# Everything below it will be ignored.\nkept tail\n").encode()
+            + b"\xff " + SECRET.encode() + b"\n")
+        editor = self.editor(
+            f"cat '{self.tmp}/top' \"$1\" '{self.tmp}/bottom' > \"$1.new\""
+            " && mv \"$1.new\" \"$1\"\n")
+        result = subprocess.run(["git", "commit", "-q", "--allow-empty"], cwd=self.repo,
+                                env={**self.env, "GIT_EDITOR": editor},
+                                capture_output=True, timeout=60)
+        message = subprocess.run(["git", "log", "-1", "--format=%B"], cwd=self.repo,
+                                 env=self.env, capture_output=True, check=True).stdout
+        self.assertIn(b"kept tail", message, result.stderr)
+        self.assertNotIn(SECRET.encode(), message)
+        self.assertIn(b"removed 1 message line", result.stderr)
+
     def push(self) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["git", "push", "origin", "HEAD:main"], cwd=self.repo,
@@ -1118,6 +1142,21 @@ class LeakGuardTest(unittest.TestCase):
                 self.assertNotIn(SECRET, result.stderr)
                 self.git(self.repo, "reset", "-q")
                 (self.repo / name).unlink()
+
+    def test_a_mode_only_change_of_a_non_ascii_path_is_withheld(self) -> None:
+        # Merge of sd:12871 and sd:12876: a mode-only change has its path
+        # only in the diff --git header, which git quotes as octal escapes
+        # unless core.quotepath=off reaches that read too.
+        self.write_patterns("z\u00e9bra-[0-9]+\n")
+        name = "z\u00e9bra-42.sh"
+        self.commit(name, "fine\n", "add")
+        self.git(self.repo, "push", "-q", "origin", "HEAD:main")
+        (self.repo / name).chmod(0o755)
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-q", "--no-verify", "-m", "mode")
+        result = self.run_guard("check")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"{self.head(self.repo)} path (path withheld", result.stderr)
 
     def test_push_refuses_the_path_of_a_binary_file(self) -> None:
         self.write_patterns()

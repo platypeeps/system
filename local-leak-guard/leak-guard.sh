@@ -439,12 +439,10 @@ cmd_commit_hook() {
   # removed from the file, and said so: git cleans the file after this
   # hook and can only drop more. No other line is touched, so a forged
   # marker costs no text git keeps (review at 2d7964f3, last round).
-  code=0
-  grep -n -E -f "$work/patterns" "$work/skip.text" >"$work/skip.matches" 2>/dev/null || code=$?
-  [ "$code" -le 1 ] ||
-    die "grep could not apply $PATTERNS (exit $code); fix the file"
-  [ -s "$work/skip.matches" ] || return 0
-  cut -d: -f1 "$work/skip.matches" >"$work/skip.hits"
+  # match_lines reads them as bytes too: an invalid byte must not hide one.
+  match_lines "$work/skip.text" >"$work/skip.hits" ||
+    die "grep could not apply $PATTERNS; fix the file"
+  [ -s "$work/skip.hits" ] || return 0
   LC_ALL=C awk 'NR == FNR { hit[$1] = 1; next } FNR in hit' \
     "$work/skip.hits" "$work/skip.nr" >"$work/skip.drop"
   # A rename beside the file: a crash leaves the typed message whole.
