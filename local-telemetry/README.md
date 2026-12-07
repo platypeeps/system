@@ -72,7 +72,16 @@ so a running service and its clients need no edit.
 ## Modes
 
 `GENAI_TRACES_MODE` in `<config>/telemetry/.env` picks what runs on
-this machine (copy `.env.example`), then run `./telemetry.sh start`:
+this machine (copy `.env.example`), then run `./telemetry.sh start`.
+machine-setup's `envs` stage installs it from the profile's
+`envs/<profile>/local-telemetry.env`, so a satellite's template can send
+it to the hub in `external` mode; with no template it installs nothing,
+as `.env.example` sets no value. A template holds no secret: give it
+the mode and endpoint, and keep any `*_HEADERS` value in the live
+`<config>/telemetry/.env` alone, which the stage never overwrites. A
+machine that already reads `<config>/genai-traces/.env` copies that
+file to `<config>/telemetry/.env` before its template installs: the new
+file wins over the old one.
 
 | Mode | Runs | `endpoint` | `status` checks |
 | --- | --- | --- | --- |
