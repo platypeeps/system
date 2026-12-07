@@ -242,16 +242,16 @@ class LeakGuardHooks(base.SyntheticHome):
         self.assertNotIn("ok      ~/repos/open", out)
         self.assertEqual(self.hook(self.public).read_text(), installed)
 
-    def test_a_relative_hooks_path_is_stale_and_made_absolute(self):
+    def test_a_relative_hooks_path_gets_config_hooks(self):
         # sd:12871: git reads a relative core.hooksPath from each worktree's
-        # root, so linked worktrees ran none of the main checkout's hooks.
+        # root, so linked worktrees ran none of the main checkout's hooks,
+        # and an absolute pin broke once the clone moved. A guard file in
+        # the relative folder is stale; git's config hooks are the fix.
         git = ["git", "-C", str(self.public), "config"]
         subprocess.run([*git, "core.hooksPath", "githooks"], check=True,
                        env=self.git_env(), capture_output=True, stdin=subprocess.DEVNULL)
-        subprocess.run(["sh", str(self.script), "install", str(self.public)], check=True,
-                       env=self.git_env(), capture_output=True, stdin=subprocess.DEVNULL)
-        subprocess.run([*git, "core.hooksPath", "githooks"], check=True,
-                       env=self.git_env(), capture_output=True, stdin=subprocess.DEVNULL)
+        base.write_exec(self.public / "githooks/pre-push",
+                        "#!/bin/sh\n# installed by local-leak-guard\nexit 0\n")
 
         out = self.run_repos("--apply")
 
@@ -259,7 +259,7 @@ class LeakGuardHooks(base.SyntheticHome):
         self.assertNotIn("ok      ~/repos/open", out)
         hooks = subprocess.run([*git, "core.hooksPath"], env=self.git_env(), text=True,
                                capture_output=True, stdin=subprocess.DEVNULL).stdout.strip()
-        self.assertEqual(hooks, f"{self.public.resolve()}/githooks")
+        self.assertEqual(hooks, "githooks")
         self.assertIn("ok      ~/repos/open leak guard", self.run_repos("--apply"))
 
     def test_the_operators_global_git_config_is_never_read(self):

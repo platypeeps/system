@@ -71,12 +71,12 @@ Verbs:
            parent: each side's were checked or published already.
   install  Write REPO's pre-push and commit-msg hooks (default: the
            current repository), or the HOOKs named. They honour
-           core.hooksPath, made absolute when relative, and cover every
-           linked worktree. A hook another
+           core.hooksPath and cover every linked worktree; with a
+           relative core.hooksPath they are git config hooks. A hook another
            tool wrote is kept and the rest written, then exit 2;
            commit-msg is skipped while the main checkout's guard lacks
            commit-hook.
-  remove   Delete the hooks that install wrote.
+  remove   Delete the hooks and config hooks that install wrote.
   test     Run the unittest suite.
 
 Patterns:
@@ -454,13 +454,14 @@ cmd_install() {
       *) die "unknown hook: $name (pre-push or commit-msg)" ;;
     esac
   done
-  # A relative core.hooksPath is pinned to the main checkout's folder,
-  # which moves every worktree there: write both hooks into it first, or
-  # a worktree whose own folder held one loses it (review round 6).
-  pin="$(relative_hooks_target "$repo")"
-  if [ -n "$pin" ]; then
-    names="pre-push commit-msg"
-    dir="$pin"
+  # A relative core.hooksPath resolves in each worktree's own root, so a
+  # hook file there misses linked worktrees, and an absolute path breaks
+  # once the clone moves. git's config hooks run in every worktree from
+  # the shared config, wherever the clone sits (sd:12871).
+  relative=0
+  dir=""
+  if hooks_path_is_relative "$repo"; then
+    relative=1
   else
     dir="$(hooks_dir "$repo")"
     case "$dir" in /*) ;; *) dir="$(cd "$repo" && pwd)/$dir" ;; esac
@@ -468,7 +469,7 @@ cmd_install() {
   # Each hook on its own: another tool's commit-msg hook must not leave the
   # push unguarded, nor its pre-push hook the commit (review round 1).
   status=0
-  mkdir -p "$dir"
+  [ -z "$dir" ] || mkdir -p "$dir"
   for name in $names; do
     hook="$dir/$name"
     verb=hook
@@ -481,6 +482,10 @@ cmd_install() {
         continue
       fi
     fi
+    if [ "$relative" -eq 1 ]; then
+      config_hook "$repo" "$name" "$guard" "$verb" || status=2
+      continue
+    fi
     if [ -f "$hook" ] && ! grep -qF "$MARKER" "$hook"; then
       printf '%s: %s exists and was not written by %s; add `%s %s "$@"` to it by hand\n' \
         "$ME" "$hook" "$ME" "$guard" "$verb" >&2
@@ -491,41 +496,33 @@ cmd_install() {
     chmod +x "$hook"
     printf '%s: installed %s\n' "$ME" "$hook"
   done
-  [ -z "$pin" ] || pin_hooks_path "$repo" "$pin" || status=2
   [ -f "$PATTERNS" ] || printf '%s: warning: no pattern file at %s yet.\n' "$ME" "$PATTERNS" >&2
   return "$status"
 }
 
-# relative_hooks_target <repo>: git reads a relative core.hooksPath from
-# each worktree's own root, so a linked worktree runs none of the hooks
-# install writes in the main checkout's folder. Prints that folder, the
-# one to pin the setting to; nothing when it is unset or absolute (sd:12871).
-relative_hooks_target() {
-  hp="$(git -C "$1" config --get core.hooksPath)" || return 0
-  case "$hp" in "" | /* | "~"*) return 0 ;; esac
-  top="$(git -C "$1" rev-parse --show-toplevel)" ||
-    die "git cannot name the top level of $1"
-  main="$(st_main_checkout "$top")" ||
-    die "git cannot name the main checkout of $1"
-  printf '%s\n' "$main/$hp"
+# hooks_path_is_relative <repo>: whether core.hooksPath is set and
+# relative, which git resolves in each worktree's own root.
+hooks_path_is_relative() {
+  hp="$(git -C "$1" config --get core.hooksPath)" || return 1
+  case "$hp" in "" | /* | "~"*) return 1 ;; esac
 }
 
-# pin_hooks_path <repo> <dir>: set core.hooksPath to <dir>, but only once
-# <dir> holds the guard's pre-push hook. The pin is the last step: until
-# then each worktree keeps the hooks of its own folder, so another tool's
-# pre-push hook or a failed write disables no push check (round 7). The
-# commit-msg hook does not hold the pin back: with it missing, a pinned
-# worktree still scans every push, and an unpinned one may scan none
-# (round 8).
-pin_hooks_path() {
-  if ! { [ -x "$2/pre-push" ] && grep -qF "$MARKER" "$2/pre-push"; }; then
-    printf '%s: core.hooksPath stays relative: %s is not the guard\047s hook, and pinning would move every worktree to it. Fix that, then install again.\n' \
-      "$ME" "$2/pre-push" >&2
-    return 1
+# config_hook <repo> <event> <guard> <verb>: register the guard as git's
+# config hook leak-guard-<event>, then check git lists it; a git that
+# runs no config hooks gets the keys removed and a failure.
+config_hook() {
+  key="hook.$ME-$2"
+  git -C "$1" config --local "$key.event" "$2" &&
+    git -C "$1" config --local "$key.command" "sh '$3' $4" ||
+    die "could not set $key in $1"
+  if git -C "$1" hook list "$2" 2>/dev/null | grep -qxF "$ME-$2"; then
+    printf '%s: installed %s as a config hook in %s\n' "$ME" "$2" "$1"
+    return 0
   fi
-  git -C "$1" config --local core.hooksPath "$2" ||
-    die "could not set core.hooksPath in $1"
-  printf '%s: core.hooksPath is now %s, so linked worktrees run its hooks\n' "$ME" "$2"
+  git -C "$1" config --local --remove-section "$key" 2>/dev/null || :
+  printf '%s: this git runs no config hooks, and core.hooksPath is relative; %s not installed. Update git, then install again.\n' \
+    "$ME" "$2" >&2
+  return 1
 }
 
 # guard_has_commit_hook <guard>: whether that copy of this script knows the
@@ -541,6 +538,9 @@ cmd_remove() {
   # Each hook on its own: a foreign one stays, ours still goes; exit 2 then.
   status=0
   for name in pre-push commit-msg; do
+    if git -C "$repo" config --local --remove-section "hook.$ME-$name" 2>/dev/null; then
+      printf '%s: removed config hook %s\n' "$ME" "$name"
+    fi
     hook="$dir/$name"
     if [ ! -f "$hook" ]; then
       printf '%s: no %s hook in %s\n' "$ME" "$name" "$dir"

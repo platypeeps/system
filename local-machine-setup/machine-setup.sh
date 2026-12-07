@@ -2324,7 +2324,8 @@ leak_guards() {
     fi
     case $hooks in /*) ;; *) hooks="$dir/$hooks" ;; esac
     # git reads a relative core.hooksPath from each worktree's root, so
-    # linked worktrees skip these hooks; install pins it (sd:12871).
+    # hook files there miss linked worktrees; install registers git's
+    # config hooks instead (sd:12871).
     relative=0
     case $(git -C "$dir" config --get core.hooksPath 2>/dev/null </dev/null) in
       "" | /* | "~"*) ;;
@@ -2343,15 +2344,24 @@ leak_guards() {
       want=$((want + 1))
       name=${pair%%:*}
       hook="$hooks/$name"
-      if [ -f "$hook" ] && [ -x "$hook" ] &&
-        printf '#!/bin/sh\n# installed by local-leak-guard\nexec sh '\''%s'\'' %s "$@"\n' "$guard" "${pair#*:}" |
-          cmp -s - "$hook"; then
-        if [ "$relative" -eq 1 ]; then
+      if [ "$relative" -eq 1 ]; then
+        # config_hook in leak-guard.sh: git's config hook leak-guard-<name>.
+        cmd=$(git -C "$dir" config --get "hook.leak-guard-$name.command" 2>/dev/null </dev/null) || cmd=""
+        event=$(git -C "$dir" config --get "hook.leak-guard-$name.event" 2>/dev/null </dev/null) || event=""
+        if [ "$event" = "$name" ] && [ "$cmd" = "sh '$guard' ${pair#*:}" ]; then
+          exact=$((exact + 1))
+        elif [ -n "$cmd$event" ] || { [ -f "$hook" ] && grep -qF "# installed by local-leak-guard" "$hook"; }; then
           mine=1
           todo="$todo RELATIVE:$name"
         else
-          exact=$((exact + 1))
+          todo="$todo MISSING:$name"
         fi
+        continue
+      fi
+      if [ -f "$hook" ] && [ -x "$hook" ] &&
+        printf '#!/bin/sh\n# installed by local-leak-guard\nexec sh '\''%s'\'' %s "$@"\n' "$guard" "${pair#*:}" |
+          cmp -s - "$hook"; then
+        exact=$((exact + 1))
       elif [ -f "$hook" ] && grep -qF "# installed by local-leak-guard" "$hook"; then
         mine=1
         todo="$todo STALE:$name"
@@ -2401,7 +2411,7 @@ leak_guards() {
       names="$names ${item#*:}"
       case $item in
         STALE:*) echo "  STALE   $repo leak guard ${item#STALE:} hook: not the executable hook leak-guard.sh install writes" ;;
-        RELATIVE:*) echo "  STALE   $repo leak guard ${item#RELATIVE:} hook: core.hooksPath is relative, so linked worktrees skip it" ;;
+        RELATIVE:*) echo "  STALE   $repo leak guard ${item#RELATIVE:} hook: core.hooksPath is relative, and git's config hook for it is not the guard's" ;;
         *) echo "  MISSING $repo leak guard ${item#MISSING:} hook" ;;
       esac
     done

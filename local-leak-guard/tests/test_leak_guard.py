@@ -349,10 +349,11 @@ class LeakGuardTest(unittest.TestCase):
         self.assertIn(sha, pushed.stderr)
 
     def test_install_honours_core_hooks_path(self) -> None:
-        self.git(self.repo, "config", "core.hooksPath", "githooks")
+        hooks = self.tmp / "githooks"
+        self.git(self.repo, "config", "core.hooksPath", str(hooks))
         result = self.run_guard("install")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((self.repo / "githooks" / "pre-push").exists())
+        self.assertTrue((hooks / "pre-push").exists())
         self.assertFalse((self.repo / ".git" / "hooks" / "pre-push").exists())
 
     def test_install_takes_a_repository_argument(self) -> None:
@@ -881,93 +882,87 @@ class LeakGuardTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.run_guard("check").returncode, 0)
 
-    def test_install_makes_a_relative_hooks_path_absolute_for_worktrees(self) -> None:
+    def test_the_guard_stays_on_after_the_clone_moves(self) -> None:
+        # Lead review at d8001ce2: install pinned an absolute
+        # core.hooksPath, so once the clone moved git ran no hook at all.
+        self.write_patterns()
+        for hooks_path in (None, "githooks"):
+            with self.subTest(hooks_path=hooks_path):
+                old = self.tmp / f"old-{hooks_path}"
+                self.git(self.tmp, "clone", "-q", str(self.remote), str(old))
+                if hooks_path:
+                    self.git(old, "config", "core.hooksPath", hooks_path)
+                self.assertEqual(self.run_guard("install", str(old)).returncode, 0)
+                moved = self.tmp / f"moved-{hooks_path}"
+                old.rename(moved)
+                linked = self.tmp / f"wt-{hooks_path}"
+                self.git(moved, "worktree", "add", "-q", "-b", f"t-{hooks_path}",
+                         str(linked))
+                for cwd in (moved, linked):
+                    before = self.head(cwd)
+                    result = self.try_commit(cwd, "a.txt", f"{SECRET}\n", "add")
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(self.head(cwd), before)
+                    self.git(cwd, "commit", "-q", "--no-verify", "-m", "add")
+                    pushed = subprocess.run(
+                        ["git", "push", "origin", f"HEAD:refs/heads/p-{cwd.name}"],
+                        cwd=cwd, env=self.env, capture_output=True, text=True,
+                        timeout=60)
+                    self.assertEqual(pushed.returncode, 1, pushed.stderr)
+                    self.assertIn("push refused", pushed.stderr)
+
+    def test_a_relative_hooks_path_gets_config_hooks_in_every_worktree(self) -> None:
         # git resolves a relative core.hooksPath against each worktree's
-        # root, so a linked worktree ran none of the main checkout's hooks.
+        # root, so a linked worktree ran none of the main checkout's hook
+        # files. Config hooks run everywhere; the path and another tool's
+        # hooks there stay as they are.
         self.write_patterns()
-        self.git(self.repo, "config", "core.hooksPath", "githooks")
-        linked = self.tmp / "wt"
-        self.git(self.repo, "worktree", "add", "-q", "-b", "topic", str(linked))
-        result = self.run_guard("install", cwd=linked)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        hooks = self.git(self.repo, "config", "core.hooksPath").strip()
-        self.assertEqual(pathlib.Path(hooks), (self.repo / "githooks").resolve())
-        self.assertTrue((self.repo / "githooks" / "commit-msg").exists())
-        refused = self.try_commit(linked, "a.txt", f"{SECRET}\n", "add")
-        self.assertEqual(refused.returncode, 1, refused.stderr)
-
-    def test_pinning_hooks_path_keeps_a_worktrees_pre_push_guard(self) -> None:
-        # Review round 6: pinning core.hooksPath moves every worktree to
-        # the main checkout's hooks folder; `install REPO commit-msg` alone
-        # left a linked worktree whose own folder held the pre-push guard
-        # with no pre-push hook at all.
-        self.write_patterns()
-        linked = self.tmp / "wt"
-        self.git(self.repo, "worktree", "add", "-q", "-b", "topic", str(linked))
-        own = linked / "githooks"
-        self.git(self.repo, "config", "core.hooksPath", str(own))
-        self.assertEqual(self.run_guard("install", str(linked), "pre-push").returncode, 0)
-        self.git(self.repo, "config", "core.hooksPath", "githooks")
-        result = self.run_guard("install", str(self.repo), "commit-msg")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.commit("b.txt", "clean\n", "clean")
-        self.git(linked, "commit", "-q", "--no-verify", "--allow-empty",
-                 "-m", f"fix {SECRET}")
-        pushed = subprocess.run(["git", "push", "origin", "topic"], cwd=linked,
-                                env=self.env, capture_output=True, text=True, timeout=60)
-        self.assertEqual(pushed.returncode, 1, pushed.stderr)
-        self.assertIn("push refused", pushed.stderr)
-
-    def test_a_foreign_hook_stops_the_pin_not_a_worktrees_guard(self) -> None:
-        # Round 7: the main folder holds another tool's pre-push hook, so
-        # install cannot put the guard there; pinning anyway moved a
-        # linked worktree off its own guard onto that hook.
-        self.write_patterns()
-        linked = self.tmp / "wt"
-        self.git(self.repo, "worktree", "add", "-q", "-b", "topic", str(linked))
-        own = linked / "githooks"
-        self.git(self.repo, "config", "core.hooksPath", str(own))
-        self.assertEqual(self.run_guard("install", str(linked), "pre-push").returncode, 0)
         self.git(self.repo, "config", "core.hooksPath", "githooks")
         foreign = self.repo / "githooks" / "pre-push"
         foreign.parent.mkdir()
         foreign.write_text("#!/bin/sh\nexit 0\n")
         foreign.chmod(0o755)
-        result = self.run_guard("install", str(self.repo), "commit-msg")
-        self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertEqual(self.git(self.repo, "config", "core.hooksPath").strip(), "githooks")
-        self.assertIn("core.hooksPath stays relative", result.stderr)
-        self.git(linked, "commit", "-q", "--no-verify", "--allow-empty",
-                 "-m", f"fix {SECRET}")
-        pushed = subprocess.run(["git", "push", "origin", "topic"], cwd=linked,
-                                env=self.env, capture_output=True, text=True, timeout=60)
-        self.assertEqual(pushed.returncode, 1, pushed.stderr)
-        self.assertIn("push refused", pushed.stderr)
-
-    def test_a_foreign_commit_msg_hook_does_not_stop_the_pin(self) -> None:
-        # Round 8: the pin waited for both hooks, so another tool's
-        # commit-msg hook left a linked worktree, which has no hooks
-        # folder of its own, pushing with no scan. The push hook is the
-        # guard: the pin needs that one only.
-        self.write_patterns()
-        self.git(self.repo, "config", "core.hooksPath", "githooks")
-        foreign = self.repo / "githooks" / "commit-msg"
-        foreign.parent.mkdir()
-        foreign.write_text("#!/bin/sh\nexit 0\n")
-        foreign.chmod(0o755)
         linked = self.tmp / "wt"
         self.git(self.repo, "worktree", "add", "-q", "-b", "topic", str(linked))
-        result = self.run_guard("install", str(self.repo), "pre-push")
-        self.assertEqual(result.returncode, 2, result.stderr)
-        hooks = self.git(self.repo, "config", "core.hooksPath").strip()
-        self.assertEqual(pathlib.Path(hooks), (self.repo / "githooks").resolve())
+        result = self.run_guard("install", cwd=linked)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git(self.repo, "config", "core.hooksPath").strip(), "githooks")
         self.assertEqual(foreign.read_text(), "#!/bin/sh\nexit 0\n")
-        self.git(linked, "commit", "-q", "--no-verify", "--allow-empty",
-                 "-m", f"fix {SECRET}")
+        self.assertFalse((self.repo / "githooks" / "commit-msg").exists())
+        refused = self.try_commit(linked, "a.txt", f"{SECRET}\n", "add")
+        self.assertEqual(refused.returncode, 1, refused.stderr)
+        self.git(linked, "commit", "-q", "--no-verify", "-m", "add")
         pushed = subprocess.run(["git", "push", "origin", "topic"], cwd=linked,
                                 env=self.env, capture_output=True, text=True, timeout=60)
         self.assertEqual(pushed.returncode, 1, pushed.stderr)
         self.assertIn("push refused", pushed.stderr)
+        self.assertEqual(self.run_guard("install", cwd=linked).returncode, 0)
+        # The foreign hook stays, and remove says so with exit 2.
+        self.assertEqual(self.run_guard("remove").returncode, 2)
+        listed = subprocess.run(["git", "config", "--get-regexp", "^hook[.]"],
+                                cwd=self.repo, env=self.env, capture_output=True, text=True)
+        self.assertEqual(listed.stdout, "")
+        self.assertEqual(foreign.read_text(), "#!/bin/sh\nexit 0\n")
+
+    def test_a_git_without_config_hooks_fails_the_install(self) -> None:
+        # With a relative core.hooksPath the guard needs config hooks; a
+        # git that runs none must not report the guard installed.
+        self.git(self.repo, "config", "core.hooksPath", "githooks")
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        real = shutil.which("git", path=self.env["PATH"])
+        fake = bin_dir / "git"
+        fake.write_text(
+            "#!/bin/sh\nfor a; do [ \"$a\" = hook ] && exit 129; done\n"
+            f"exec '{real}' \"$@\"\n")
+        fake.chmod(0o755)
+        self.env["PATH"] = f"{bin_dir}:{self.env['PATH']}"
+        result = self.run_guard("install")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("runs no config hooks", result.stderr)
+        listed = subprocess.run(["git", "config", "--get-regexp", "^hook[.]"],
+                                cwd=self.repo, env=self.env, capture_output=True, text=True)
+        self.assertEqual(listed.stdout, "")
 
     def test_commit_hook_with_no_pattern_file_passes(self) -> None:
         self.run_guard("install")
