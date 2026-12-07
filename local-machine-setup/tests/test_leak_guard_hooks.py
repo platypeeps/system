@@ -252,7 +252,7 @@ class LeakGuardHooks(base.SyntheticHome):
                        env=self.git_env(), capture_output=True, stdin=subprocess.DEVNULL)
         base.write_exec(self.public / "githooks/pre-push",
                         "#!/bin/sh\n# installed by local-leak-guard\n"
-                        "exec sh '/gone/leak-guard.sh' hook \"$@\"\n")
+                        "exec sh '/gone/local-leak-guard/leak-guard.sh' hook \"$@\"\n")
 
         out = self.run_repos("--apply")
 
@@ -274,7 +274,7 @@ class LeakGuardHooks(base.SyntheticHome):
         subprocess.run(["sh", str(self.script), "install", str(self.public)], **run)
         old = self.public / "githooks/pre-push"
         base.write_exec(old, "#!/bin/sh\n# installed by local-leak-guard\n"
-                        "exec sh '/gone/leak-guard.sh' hook \"$@\"\n")
+                        "exec sh '/gone/local-leak-guard/leak-guard.sh' hook \"$@\"\n")
 
         out = self.run_repos("--apply")
 
@@ -285,7 +285,7 @@ class LeakGuardHooks(base.SyntheticHome):
         subprocess.run([*git, "--unset", "core.hooksPath"], **run)
         subprocess.run(["sh", str(self.script), "install", str(self.public)], **run)
         subprocess.run([*git, "hook.leak-guard-pre-push.event", "pre-push"], **run)
-        subprocess.run([*git, "hook.leak-guard-pre-push.command", "sh '/gone' hook"], **run)
+        subprocess.run([*git, "hook.leak-guard-pre-push.command", "sh '/gone/local-leak-guard/leak-guard.sh' hook"], **run)
 
         out = self.run_repos("--apply")
 
@@ -330,7 +330,7 @@ class LeakGuardHooks(base.SyntheticHome):
         self.assertTrue(self.hook(late).exists())
 
     def test_a_guard_from_another_checkout_or_not_executable_is_stale_and_rewritten(self):
-        self.write_hook(self.private, f"#!/bin/sh\n{MARKER}\nexec sh '/gone/leak-guard.sh' hook \"$@\"\n")
+        self.write_hook(self.private, f"#!/bin/sh\n{MARKER}\nexec sh '/gone/local-leak-guard/leak-guard.sh' hook \"$@\"\n")
         self.install(self.public)
         self.hook(self.public).chmod(0o644)
         probed = len(self.probes())

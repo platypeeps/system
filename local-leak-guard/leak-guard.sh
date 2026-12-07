@@ -243,7 +243,10 @@ message_text() {
       }
       # Each skipped line goes to st, its line number to sn.
       for (i = 1; i <= NR; i++) {
-        if (i >= end || (cc != "" && index(line[i], cc) == 1)) {
+        # The three lines of the cut block are fixed text from git and
+        # are never removed: without them git records what follows.
+        if (i >= end && i <= end + 2) continue
+        if (i > end || (cc != "" && index(line[i], cc) == 1)) {
           print line[i] > st; print i > sn
           continue
         }
@@ -566,13 +569,13 @@ config_hook() {
 }
 
 # guard_wrote <file>: whether <file> is exactly what hook_text writes,
-# for any guard path. The marker alone does not say so: a file someone
+# for a guard in any checkout (.../local-leak-guard/leak-guard.sh). The marker alone does not say so: a file someone
 # added lines to keeps it, and deleting that file loses their lines.
 guard_wrote() {
   LC_ALL=C awk -v m="$MARKER" '
     NR == 1 && $0 != "#!/bin/sh" { bad = 1 }
     NR == 2 && $0 != m { bad = 1 }
-    NR == 3 && $0 !~ /^exec sh \047.*\047 (hook|commit-hook) "\$@"$/ { bad = 1 }
+    NR == 3 && $0 !~ /^exec sh \047[^\047]*\/local-leak-guard\/leak-guard\.sh\047 (hook|commit-hook) "\$@"$/ { bad = 1 }
     END { exit (bad || NR != 3) }' "$1"
 }
 
@@ -583,7 +586,7 @@ owns_config_hook() {
     LC_ALL=C awk -v k="hook.$ME-$2." -v n="$2" '
       { val = substr($0, length($1) + 2) }
       $1 == k "event" && val == n { next }
-      $1 == k "command" && val ~ /^sh \047.*\047 (hook|commit-hook)$/ { next }
+      $1 == k "command" && val ~ /^sh \047[^\047]*\/local-leak-guard\/leak-guard\.sh\047 (hook|commit-hook)$/ { next }
       { bad = 1 }
       END { exit bad }'
 }
@@ -642,9 +645,12 @@ cmd_remove() {
     hook="$dir/$name"
     if [ ! -f "$hook" ]; then
       printf '%s: no %s hook in %s\n' "$ME" "$name" "$dir"
-    elif grep -qF "$MARKER" "$hook"; then
+    elif guard_wrote "$hook"; then
       rm -f "$hook"
       printf '%s: removed %s\n' "$ME" "$hook"
+    elif grep -qF "$MARKER" "$hook"; then
+      printf '%s: %s was edited; left in place. Remove its guard line by hand.\n' "$ME" "$hook" >&2
+      status=2
     else
       printf '%s: %s was not written by %s; left in place\n' "$ME" "$hook" "$ME" >&2
       status=2

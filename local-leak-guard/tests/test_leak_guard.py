@@ -834,6 +834,20 @@ class LeakGuardTest(unittest.TestCase):
         self.assertNotIn("removed", result.stderr)
         self.assertIn("# kept heading", self.git(self.repo, "log", "-1", "--format=%B"))
 
+    def test_a_pattern_that_matches_gits_cut_line_keeps_the_cut(self) -> None:
+        # Ruling round, blocker 1: the write-back removed git's own cut
+        # line when a pattern matched it, so `commit -v` recorded the
+        # diff below it as message text.
+        self.write_patterns(">8\n")
+        self.run_guard("install")
+        (self.repo / "a.txt").write_text("clean line\n")
+        self.git(self.repo, "add", "a.txt")
+        result = self.edited_commit(self.repo, "-v")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        message = self.git(self.repo, "log", "-1", "--format=%B")
+        self.assertNotIn("clean line", message)
+        self.assertNotIn("diff --git", message)
+
     def test_a_failed_write_back_keeps_the_typed_message(self) -> None:
         # The write-back replaces the file by a rename, so a failure
         # leaves the typed message whole and the commit aborted.
@@ -1066,7 +1080,7 @@ class LeakGuardTest(unittest.TestCase):
         linked = self.tmp / "wt"
         self.git(self.repo, "worktree", "add", "-q", "-b", "topic", str(linked))
         marker = ("#!/bin/sh\n# installed by local-leak-guard\n"
-                  "exec sh '/gone/leak-guard.sh' hook \"$@\"\n")
+                  "exec sh '/gone/local-leak-guard/leak-guard.sh' hook \"$@\"\n")
         old = []
         for top in (self.repo, linked):
             for name in ("pre-push", "commit-msg"):
@@ -1093,7 +1107,7 @@ class LeakGuardTest(unittest.TestCase):
         # guard wrote the whole file, nor the key name the whole section.
         # An edited one stays as it is, and install and remove exit 2.
         edited = ("#!/bin/sh\n# installed by local-leak-guard\nrun-my-linter\n"
-                  "exec sh '/gone/leak-guard.sh' hook \"$@\"\n")
+                  "exec sh '/gone/local-leak-guard/leak-guard.sh' hook \"$@\"\n")
         path = self.repo / "githooks" / "pre-push"
         path.parent.mkdir()
         path.write_text(edited)
@@ -1116,6 +1130,36 @@ class LeakGuardTest(unittest.TestCase):
                 self.assertIn("was edited", result.stderr)
                 self.assertEqual(
                     self.git(self.repo, "config", f"{key}.command").strip(), "my-own-check")
+
+    def test_only_a_hook_naming_the_guard_is_the_guards(self) -> None:
+        # Ruling round, blockers 2 and 3: a three-line hook that keeps the
+        # marker but runs another script is not the guard's, and remove
+        # went by the marker alone.
+        wrapper = ("#!/bin/sh\n# installed by local-leak-guard\n"
+                   "exec sh '/local/pre-push-wrapper.sh' hook \"$@\"\n")
+        edited = "#!/bin/sh\n# installed by local-leak-guard\nrun-my-linter\n"
+        for kind, text in (("wrapper", wrapper), ("edited", edited)):
+            with self.subTest(verb="remove", hook=kind):
+                path = self.repo / ".git" / "hooks" / "pre-push"
+                path.write_text(text)
+                result = self.run_guard("remove")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(path.read_text(), text)
+                path.unlink()
+        self.git(self.repo, "config", "core.hooksPath", "githooks")
+        path = self.repo / "githooks" / "pre-push"
+        path.parent.mkdir()
+        path.write_text(wrapper)
+        with self.subTest(verb="install", hook="wrapper"):
+            result = self.run_guard("install")
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertEqual(path.read_text(), wrapper)
+        key = "hook.leak-guard-commit-msg"
+        self.git(self.repo, "config", f"{key}.command", "sh '/local/wrapper.sh' commit-hook")
+        with self.subTest(verb="remove", hook="config wrapper"):
+            result = self.run_guard("remove")
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("wrapper.sh", self.git(self.repo, "config", f"{key}.command"))
 
     def test_a_git_without_config_hooks_fails_the_install(self) -> None:
         # With a relative core.hooksPath the guard needs config hooks; a
