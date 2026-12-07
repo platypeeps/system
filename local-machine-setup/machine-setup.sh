@@ -2353,6 +2353,8 @@ leak_guards() {
         # install retires it (retire_hook_files).
         old=$(git -C "$dir" worktree list --porcelain 2>/dev/null </dev/null | sed -n 's/^worktree //p' |
           while IFS= read -r wt; do
+            # A link is another tool's, whatever it points at (round 2).
+            [ ! -L "$wt/$hp/$name" ] || continue
             grep -lF "# installed by local-leak-guard" "$wt/$hp/$name" 2>/dev/null </dev/null || :
           done)
         if [ "$event" = "$name" ] && [ "$cmd" = "sh '$guard' ${pair#*:}" ]; then
@@ -2362,7 +2364,7 @@ leak_guards() {
             mine=1
             todo="$todo DOUBLE:$name"
           fi
-        elif [ -n "$cmd$event" ] || { [ -f "$hook" ] && grep -qF "# installed by local-leak-guard" "$hook"; }; then
+        elif [ -n "$cmd$event" ] || { [ -f "$hook" ] && [ ! -L "$hook" ] && grep -qF "# installed by local-leak-guard" "$hook"; }; then
           mine=1
           todo="$todo RELATIVE:$name"
         else
@@ -2370,7 +2372,27 @@ leak_guards() {
         fi
         continue
       fi
-      if [ -f "$hook" ] && [ -x "$hook" ] &&
+      # Another tool's commit-msg hook stays where its installer looks
+      # (the pack's `make hooks` refuses any other file there); the guard
+      # runs beside it as git's config hook (sd:12935).
+      if [ "$name" = commit-msg ] && { [ -L "$hook" ] ||
+        { [ -e "$hook" ] && ! grep -qF "# installed by local-leak-guard" "$hook"; }; }; then
+        cmd=$(git -C "$dir" config --get "hook.leak-guard-$name.command" 2>/dev/null </dev/null) || cmd=""
+        event=$(git -C "$dir" config --get "hook.leak-guard-$name.event" 2>/dev/null </dev/null) || event=""
+        if [ "$event" = "$name" ] && [ "$cmd" = "sh '$guard' ${pair#*:}" ]; then
+          exact=$((exact + 1))
+        elif [ -n "$cmd$event" ]; then
+          mine=1
+          todo="$todo BESIDE:$name"
+        else
+          todo="$todo MISSING:$name"
+        fi
+        continue
+      fi
+      # A link at the hook path is another tool's, even one to a file
+      # the guard wrote for another clone: install writes a file, and
+      # writing through a link changes what other clones run (round 2).
+      if [ -f "$hook" ] && [ ! -L "$hook" ] && [ -x "$hook" ] &&
         printf '#!/bin/sh\n# installed by local-leak-guard\nexec sh '\''%s'\'' %s "$@"\n' "$guard" "${pair#*:}" |
           cmp -s - "$hook"; then
         # A config hook left from a relative path runs beside the file;
@@ -2381,10 +2403,10 @@ leak_guards() {
         else
           exact=$((exact + 1))
         fi
-      elif [ -f "$hook" ] && grep -qF "# installed by local-leak-guard" "$hook"; then
+      elif [ -f "$hook" ] && [ ! -L "$hook" ] && grep -qF "# installed by local-leak-guard" "$hook"; then
         mine=1
         todo="$todo STALE:$name"
-      elif [ -e "$hook" ]; then
+      elif [ -e "$hook" ] || [ -L "$hook" ]; then
         foreign="$foreign $pair"
       else
         todo="$todo MISSING:$name"
@@ -2432,6 +2454,7 @@ leak_guards() {
         STALE:*) echo "  STALE   $repo leak guard ${item#STALE:} hook: not the executable hook leak-guard.sh install writes" ;;
         DOUBLE:*) echo "  STALE   $repo leak guard ${item#DOUBLE:} hook: the guard runs both as a hook file and as git's config hook" ;;
         RELATIVE:*) echo "  STALE   $repo leak guard ${item#RELATIVE:} hook: core.hooksPath is relative, and git's config hook for it is not the guard's" ;;
+        BESIDE:*) echo "  STALE   $repo leak guard ${item#BESIDE:} hook: git's config hook beside another tool's hook is not the guard's" ;;
         *) echo "  MISSING $repo leak guard ${item#MISSING:} hook" ;;
       esac
     done

@@ -72,8 +72,10 @@ Verbs:
   install  Write REPO's pre-push and commit-msg hooks (default: the
            current repository), or the HOOKs named. They honour
            core.hooksPath and cover every linked worktree; with a
-           relative core.hooksPath they are git config hooks. A hook another
-           tool wrote is kept and the rest written, then exit 2;
+           relative core.hooksPath they are git config hooks. Another
+           tool's commit-msg hook stays, and the guard runs beside it as a
+           config hook; its pre-push hook is kept and the rest written,
+           then exit 2;
            commit-msg is skipped while the main checkout's guard lacks
            commit-hook.
   remove   Delete the hooks and config hooks that install wrote.
@@ -523,7 +525,19 @@ cmd_install() {
       fi
       continue
     fi
-    if [ -f "$hook" ] && ! grep -qF "$MARKER" "$hook"; then
+    # Another tool's commit-msg hook (the pack's `make hooks` links its
+    # own and refuses any other file there) stays as it is: the guard
+    # runs beside it as git's config hook (sd:12935). A file it wrote
+    # earlier there is the guard's own and gets replaced below.
+    if [ "$name" = commit-msg ] && { [ -L "$hook" ] ||
+      { [ -e "$hook" ] && ! grep -qF "$MARKER" "$hook"; }; }; then
+      config_hook "$repo" "$name" "$guard" "$verb" || status=2
+      continue
+    fi
+    # A link there is another tool's, whatever it points at, a file the
+    # guard wrote for another clone or nothing: writing would go
+    # through it (review round 2).
+    if [ -L "$hook" ] || { [ -e "$hook" ] && ! grep -qF "$MARKER" "$hook"; }; then
       printf '%s: %s exists and was not written by %s; add `%s %s "$@"` to it by hand\n' \
         "$ME" "$hook" "$ME" "$guard" "$verb" >&2
       status=2
@@ -563,7 +577,7 @@ config_hook() {
     return 0
   fi
   git -C "$1" config --local --remove-section "$key" 2>/dev/null || :
-  printf '%s: this git runs no config hooks, and core.hooksPath is relative; %s not installed. Update git, then install again.\n' \
+  printf '%s: this git runs no config hooks; %s not installed. Update git, then install again.\n' \
     "$ME" "$2" >&2
   return 1
 }
@@ -572,6 +586,8 @@ config_hook() {
 # for a guard in any checkout (.../local-leak-guard/leak-guard.sh). The marker alone does not say so: a file someone
 # added lines to keeps it, and deleting that file loses their lines.
 guard_wrote() {
+  # install writes a file, never a link: a link is not the guard's.
+  [ ! -L "$1" ] || return 1
   LC_ALL=C awk -v m="$MARKER" '
     NR == 1 && $0 != "#!/bin/sh" { bad = 1 }
     NR == 2 && $0 != m { bad = 1 }
@@ -615,7 +631,7 @@ retire_hook_files() {
   kept="$(git -C "$1" worktree list --porcelain | sed -n 's/^worktree //p' |
     while IFS= read -r wt; do
       f="$wt/$hp/$2"
-      [ -f "$f" ] && grep -qF "$MARKER" "$f" || continue
+      [ -f "$f" ] && [ ! -L "$f" ] && grep -qF "$MARKER" "$f" || continue
       if guard_wrote "$f"; then
         rm -f "$f"
         printf '%s: removed %s; the config hook replaces it\n' "$ME" "$f" >&2
@@ -643,12 +659,12 @@ cmd_remove() {
   for name in pre-push commit-msg; do
     drop_config_hook "$repo" "$name" || status=2
     hook="$dir/$name"
-    if [ ! -f "$hook" ]; then
+    if [ ! -e "$hook" ] && [ ! -L "$hook" ]; then
       printf '%s: no %s hook in %s\n' "$ME" "$name" "$dir"
     elif guard_wrote "$hook"; then
       rm -f "$hook"
       printf '%s: removed %s\n' "$ME" "$hook"
-    elif grep -qF "$MARKER" "$hook"; then
+    elif [ ! -L "$hook" ] && grep -qF "$MARKER" "$hook" 2>/dev/null; then
       printf '%s: %s was edited; left in place. Remove its guard line by hand.\n' "$ME" "$hook" >&2
       status=2
     else

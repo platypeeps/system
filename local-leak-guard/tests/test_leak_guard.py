@@ -1191,16 +1191,177 @@ class LeakGuardTest(unittest.TestCase):
         result = self.run_guard("commit-hook")
         self.assertEqual(result.returncode, 2)
 
-    def test_a_foreign_commit_msg_hook_keeps_but_does_not_block_pre_push(self) -> None:
-        # Review round 1: each hook guards on its own; another tool's
-        # commit-msg hook must not leave the push unguarded.
-        hooks = self.repo / ".git" / "hooks"
-        (hooks / "commit-msg").write_text("#!/bin/sh\nexit 0\n")
+    # sd:12935: another tool's commit-msg hook (the pack links its own)
+    # stays where its installer looks; the guard runs beside it.
+
+    STUB = "#!/bin/sh\n! grep -q BAD \"$1\"\n"
+    # The pack's `make hooks` check: the path holds its link or nothing.
+    MAKE_HOOKS = ('link="$1/commit-msg"; target="$2"; '
+                  'if [ -e "$link" ] && [ "$(readlink "$link")" != "$target" ]; then exit 1; fi; '
+                  'ln -sfn "$target" "$link"')
+
+    def foreign_hook(self, link: bool = True) -> pathlib.Path:
+        """A commit-msg hook another tool wrote; it refuses a message 'BAD'."""
+        stub = self.tmp / "other-tool" / "commit-msg"
+        stub.parent.mkdir(exist_ok=True)
+        stub.write_text(self.STUB)
+        stub.chmod(0o755)
+        hook = self.repo / ".git" / "hooks" / "commit-msg"
+        if link:
+            hook.symlink_to(stub)
+        else:
+            shutil.copy(stub, hook)
+        return hook
+
+    def config_hooks(self) -> str:
+        return subprocess.run(["git", "config", "--get-regexp", "^hook[.]"], cwd=self.repo,
+                              env=self.env, capture_output=True, text=True).stdout
+
+    def make_hooks(self) -> int:
+        return subprocess.run(
+            ["sh", "-c", self.MAKE_HOOKS, "sh", str(self.repo / ".git" / "hooks"),
+             str(self.tmp / "other-tool" / "commit-msg")],
+            env=self.env, capture_output=True, timeout=60).returncode
+
+    def test_a_foreign_commit_msg_hook_stays_and_the_guard_runs_beside_it(self) -> None:
+        self.write_patterns()
+        for link in (True, False):
+            with self.subTest(link=link):
+                hook = self.foreign_hook(link)
+                result = self.run_guard("install")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(hook.is_symlink(), link)
+                self.assertEqual(hook.read_text(), self.STUB)
+                self.assertIn(" hook ", (hook.parent / "pre-push").read_text())
+                before = self.head(self.repo)
+                leak = self.try_commit(self.repo, "a.txt", f"host {SECRET}\n", "add")
+                self.assertEqual(leak.returncode, 1, leak.stderr)
+                self.assertIn("commit refused", leak.stderr)
+                bad = self.try_commit(self.repo, "a.txt", "clean\n", "BAD")
+                self.assertNotEqual(bad.returncode, 0, bad.stderr)
+                self.assertEqual(self.head(self.repo), before)
+                ok = self.try_commit(self.repo, "a.txt", f"clean {link}\n", "add")
+                self.assertEqual(ok.returncode, 0, ok.stderr)
+                self.assertEqual(self.run_guard("install").returncode, 0)
+                self.assertEqual(hook.read_text(), self.STUB)
+                self.run_guard("remove")
+                self.assertEqual(hook.read_text(), self.STUB)
+                self.assertEqual(self.config_hooks(), "")
+                hook.unlink()
+
+    def test_the_packs_make_hooks_still_runs_after_install(self) -> None:
+        # Review round 1: `make hooks` refuses a commit-msg path that is
+        # not its link, so the guard must not take that path over.
+        self.write_patterns()
+        self.foreign_hook()
+        self.assertEqual(self.run_guard("install").returncode, 0)
+        self.assertEqual(self.make_hooks(), 0)
+        # A relink after install leaves the guard on.
+        leak = self.try_commit(self.repo, "a.txt", f"host {SECRET}\n", "add")
+        self.assertEqual(leak.returncode, 1, leak.stderr)
+
+    def test_a_dangling_commit_msg_link_stays_for_its_installer(self) -> None:
+        # The pack's `make hooks` replaces a dangling link of its own; the
+        # guard neither moves it nor writes through it.
+        hook = self.foreign_hook()
+        shutil.rmtree(self.tmp / "other-tool")
+        self.assertEqual(self.run_guard("install").returncode, 0)
+        self.assertTrue(hook.is_symlink())
+        self.assertFalse(hook.exists())
+        self.assertFalse((self.tmp / "other-tool").exists())
+        self.assertIn("commit-hook", self.config_hooks())
+
+    def test_a_git_without_config_hooks_keeps_the_foreign_hook(self) -> None:
+        # The failure names its cause, not the relative-path case.
+        hook = self.foreign_hook()
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        real = shutil.which("git", path=self.env["PATH"])
+        fake = bin_dir / "git"
+        fake.write_text(
+            "#!/bin/sh\nfor a; do [ \"$a\" = hook ] && exit 129; done\n"
+            f"exec '{real}' \"$@\"\n")
+        fake.chmod(0o755)
+        self.env["PATH"] = f"{bin_dir}:{self.env['PATH']}"
         result = self.run_guard("install")
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("commit-msg exists and was not written", result.stderr)
-        self.assertEqual((hooks / "commit-msg").read_text(), "#!/bin/sh\nexit 0\n")
-        self.assertIn(" hook ", (hooks / "pre-push").read_text())
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("runs no config hooks", result.stderr)
+        self.assertNotIn("relative", result.stderr)
+        self.assertEqual(hook.read_text(), self.STUB)
+        self.assertEqual(self.config_hooks(), "")
+        self.assertIn(" hook ", (hook.parent / "pre-push").read_text())
+
+    # Review round 2: a hook path that is a link is another tool's, even
+    # one to a file the guard wrote in another clone. The guard never
+    # writes, makes executable or deletes through or at a link.
+
+    SHARED = ("#!/bin/sh\n# installed by local-leak-guard\n"
+              "exec sh '/elsewhere/local-leak-guard/leak-guard.sh' {} \"$@\"\n")
+
+    def shared_hook(self, hooks: pathlib.Path, name: str) -> tuple[pathlib.Path, pathlib.Path, str]:
+        """A link at hooks/<name> to a guard-written file other clones share."""
+        text = self.SHARED.format("hook" if name == "pre-push" else "commit-hook")
+        shared = self.tmp / "shared" / name
+        shared.parent.mkdir(exist_ok=True)
+        shared.write_text(text)
+        shared.chmod(0o644)
+        hooks.mkdir(exist_ok=True)
+        link = hooks / name
+        link.symlink_to(shared)
+        return link, shared, text
+
+    def test_install_never_writes_through_a_linked_hook(self) -> None:
+        hooks = self.repo / ".git" / "hooks"
+        for name in ("pre-push", "commit-msg"):
+            with self.subTest(name=name):
+                link, shared, text = self.shared_hook(hooks, name)
+                result = self.run_guard("install", str(self.repo), name)
+                # commit-msg runs beside it as a config hook; pre-push is
+                # the operator's to merge.
+                self.assertEqual(result.returncode, 2 if name == "pre-push" else 0, result.stderr)
+                self.assertTrue(link.is_symlink())
+                self.assertEqual(shared.read_text(), text)
+                self.assertFalse(os.access(shared, os.X_OK))
+
+    def test_install_never_creates_the_target_of_a_dangling_link(self) -> None:
+        hooks = self.repo / ".git" / "hooks"
+        for name in ("pre-push", "commit-msg"):
+            with self.subTest(name=name):
+                link, shared, _ = self.shared_hook(hooks, name)
+                shared.unlink()
+                result = self.run_guard("install", str(self.repo), name)
+                self.assertEqual(result.returncode, 2 if name == "pre-push" else 0, result.stderr)
+                self.assertTrue(link.is_symlink())
+                self.assertFalse(shared.exists())
+
+    def test_remove_keeps_a_linked_hook(self) -> None:
+        hooks = self.repo / ".git" / "hooks"
+        kept = [self.shared_hook(hooks, name) for name in ("pre-push", "commit-msg")]
+        result = self.run_guard("remove")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        for link, shared, text in kept:
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(shared.read_text(), text)
+        # A dangling one is not the guard's either.
+        kept[0][1].unlink()
+        self.assertEqual(self.run_guard("remove").returncode, 2)
+        self.assertTrue(kept[0][0].is_symlink())
+
+    def test_a_relative_hooks_path_keeps_a_linked_hook(self) -> None:
+        kept = [self.shared_hook(self.repo / "githooks", name)
+                for name in ("pre-push", "commit-msg")]
+        self.git(self.repo, "config", "core.hooksPath", "githooks")
+        result = self.run_guard("install")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for link, shared, text in kept:
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(shared.read_text(), text)
+
+    def test_the_guards_own_commit_msg_file_is_still_replaced_in_place(self) -> None:
+        self.assertEqual(self.run_guard("install").returncode, 0)
+        hook = self.repo / ".git" / "hooks" / "commit-msg"
+        self.assertIn(" commit-hook ", hook.read_text())
+        self.assertEqual(self.config_hooks(), "")
 
     def test_a_foreign_pre_push_hook_does_not_block_commit_msg(self) -> None:
         hooks = self.repo / ".git" / "hooks"

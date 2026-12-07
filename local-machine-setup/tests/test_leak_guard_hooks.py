@@ -157,18 +157,31 @@ class LeakGuardHooks(base.SyntheticHome):
         # A guarded repo needs no probe to be finished.
         self.assertEqual([p for p in self.probes()[probed:] if "example/open" in p], [])
 
-    def test_a_foreign_commit_msg_hook_is_differs_and_kept(self):
+    def test_a_foreign_commit_msg_hook_stays_and_the_guard_is_ok_beside_it(self):
+        # sd:12935: the pack links its own commit-msg hook, and its
+        # `make hooks` refuses any other file there; the guard runs
+        # beside it as git's config hook, and status reads ok.
+        other = self.home / "other-tool-commit-msg"
+        base.write_exec(other, FOREIGN)
         foreign = self.public / ".git/hooks/commit-msg"
-        base.write_exec(foreign, FOREIGN)
+        foreign.parent.mkdir(parents=True, exist_ok=True)
+        foreign.symlink_to(other)
+
+        dry = self.run_repos()
+        self.assertIn("MISSING ~/repos/open leak guard commit-msg hook", dry)
+        self.assertNotIn("DIFFERS ~/repos/open", dry)
 
         out = self.run_repos("--apply")
 
-        self.assertIn("DIFFERS ~/repos/open has a commit-msg hook local-leak-guard did not write", out)
-        self.assertEqual(foreign.read_text(), FOREIGN)
-        # Review round 1: the push guard installs regardless.
-        self.assertIn("MISSING ~/repos/open leak guard pre-push hook", out)
         self.assertNotIn("FAILED  ~/repos/open", out)
+        self.assertTrue(foreign.is_symlink())
+        self.assertEqual(os.readlink(foreign), str(other))
+        cmd = subprocess.run(["git", "-C", str(self.public), "config", "--get",
+                              "hook.leak-guard-commit-msg.command"], env=self.git_env(),
+                             capture_output=True, text=True).stdout
+        self.assertEqual(cmd, f"sh '{self.script}' commit-hook\n")
         self.assertIn(f"'{self.script}' hook", self.hook(self.public).read_text())
+        self.assertIn("ok      ~/repos/open leak guard", self.run_repos("--apply"))
 
     def test_a_main_guard_without_commit_hook_expects_pre_push_alone(self):
         # Review round 1: a commit-msg hook naming a verb the guard lacks
@@ -262,6 +275,55 @@ class LeakGuardHooks(base.SyntheticHome):
                                capture_output=True, stdin=subprocess.DEVNULL).stdout.strip()
         self.assertEqual(hooks, "githooks")
         self.assertIn("ok      ~/repos/open leak guard", self.run_repos("--apply"))
+
+    SHARED = ("#!/bin/sh\n# installed by local-leak-guard\n"
+              "exec sh '/elsewhere/local-leak-guard/leak-guard.sh' hook \"$@\"\n")
+
+    def test_a_linked_pre_push_hook_is_differs_and_never_written_through(self):
+        # Review round 2: a link is another tool's, even one to a file
+        # the guard wrote for another clone: STALE sent install through
+        # it, and an exact shared file read ok.
+        shared = self.home / "shared-pre-push"
+        link = self.hook(self.public)
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(shared)
+        exact = f"#!/bin/sh\n{MARKER}\nexec sh '{self.script}' hook \"$@\"\n"
+        for text in (self.SHARED, exact, None):
+            with self.subTest(text=text):
+                if text is None:
+                    shared.unlink()
+                else:
+                    base.write_exec(shared, text)
+
+                out = self.run_repos("--apply")
+
+                self.assertIn("DIFFERS ~/repos/open has a pre-push hook local-leak-guard did not write", out)
+                self.assertNotIn("STALE   ~/repos/open", out)
+                self.assertNotIn("FAILED  ~/repos/open", out)
+                self.assertNotIn("ok      ~/repos/open", out)
+                self.assertTrue(link.is_symlink())
+                if text is None:
+                    self.assertFalse(shared.exists())
+                else:
+                    self.assertEqual(shared.read_text(), text)
+
+    def test_a_linked_hook_under_a_relative_path_is_not_the_guards(self):
+        git = ["git", "-C", str(self.public), "config"]
+        subprocess.run([*git, "core.hooksPath", "githooks"], check=True,
+                       env=self.git_env(), capture_output=True, stdin=subprocess.DEVNULL)
+        shared = self.home / "shared-pre-push"
+        base.write_exec(shared, self.SHARED)
+        link = self.public / "githooks/pre-push"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(shared)
+
+        out = self.run_repos("--apply")
+
+        self.assertNotIn("FAILED  ~/repos/open", out)
+        again = self.run_repos("--apply")
+        self.assertIn("ok      ~/repos/open leak guard", again)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(shared.read_text(), self.SHARED)
 
     def test_a_retired_hook_mechanism_is_stale(self):
         # Review at 2d7964f3: a guard file under a relative path beside
@@ -454,7 +516,8 @@ esac
 
         out = self.run_repos("--apply")
 
-        self.assertIn("DIFFERS ~/repos/open has a commit-msg hook local-leak-guard did not write", out)
+        # sd:12935: the commit-msg hook stays; the guard runs beside it.
+        self.assertIn("MISSING ~/repos/open leak guard commit-msg hook", out)
         self.assertIn("MISSING ~/repos/open leak guard pre-push hook", out)
         self.assertNotIn("FAILED  ~/repos/open", out)
         self.assertEqual(foreign.read_text(), FOREIGN)
