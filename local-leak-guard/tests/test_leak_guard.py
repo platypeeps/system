@@ -22,6 +22,15 @@ SECRET = "zebra-canary-4711"
 PATTERNS = "# synthetic test patterns\n\nzebra-canary-[0-9]+\n"
 
 
+def strip_commit_hook(text: str) -> str:
+    """The guard as it was before the commit-hook verb (sd:12843)."""
+    for line in ('  commit-hook) cmd_commit_hook "$@" ;;\n',
+                 "  leak-guard.sh commit-hook MSGFILE    (git commit-msg)\n"):
+        assert line in text, line
+        text = text.replace(line, "")
+    return text
+
+
 class LeakGuardTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -430,6 +439,36 @@ class LeakGuardTest(unittest.TestCase):
                                 env=self.env, capture_output=True, text=True, timeout=60)
         self.assertEqual(merged.returncode, 0, merged.stderr)
 
+    def test_commit_hook_checks_a_merge_conflict_resolution(self) -> None:
+        # Review round 1: a line in neither parent, typed while resolving
+        # a conflict, is new in the merge commit.
+        self.write_patterns()
+        self.git(self.repo, "switch", "-q", "-c", "side")
+        self.commit("c.txt", "side\n", "side")
+        self.git(self.repo, "switch", "-q", "main")
+        self.commit("c.txt", "main\n", "main")
+        self.run_guard("install")
+        subprocess.run(["git", "merge", "-q", "side"], cwd=self.repo, env=self.env,
+                       capture_output=True, text=True, timeout=60)
+        before = self.head(self.repo)
+        result = self.try_commit(self.repo, "c.txt", f"main\n{SECRET}\n", "merge side")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("added line c.txt", result.stderr)
+        self.assertNotIn(SECRET, result.stderr)
+        self.assertEqual(self.head(self.repo), before)
+
+    def test_commit_hook_passes_a_resolution_that_keeps_one_side(self) -> None:
+        self.write_patterns()
+        self.git(self.repo, "switch", "-q", "-c", "side")
+        self.commit("c.txt", f"side {SECRET}\n", "side")
+        self.git(self.repo, "switch", "-q", "main")
+        self.commit("c.txt", "main\n", "main")
+        self.run_guard("install")
+        subprocess.run(["git", "merge", "-q", "side"], cwd=self.repo, env=self.env,
+                       capture_output=True, text=True, timeout=60)
+        result = self.try_commit(self.repo, "c.txt", f"side {SECRET}\n", "merge side")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_commit_hook_with_no_pattern_file_passes(self) -> None:
         self.run_guard("install")
         result = self.try_commit(self.repo, "a.txt", f"{SECRET}\n", "add")
@@ -440,13 +479,47 @@ class LeakGuardTest(unittest.TestCase):
         result = self.run_guard("commit-hook")
         self.assertEqual(result.returncode, 2)
 
-    def test_install_refuses_a_foreign_commit_msg_hook_and_writes_nothing(self) -> None:
+    def test_a_foreign_commit_msg_hook_keeps_but_does_not_block_pre_push(self) -> None:
+        # Review round 1: each hook guards on its own; another tool's
+        # commit-msg hook must not leave the push unguarded.
         hooks = self.repo / ".git" / "hooks"
         (hooks / "commit-msg").write_text("#!/bin/sh\nexit 0\n")
         result = self.run_guard("install")
         self.assertEqual(result.returncode, 2)
+        self.assertIn("commit-msg exists and was not written", result.stderr)
         self.assertEqual((hooks / "commit-msg").read_text(), "#!/bin/sh\nexit 0\n")
-        self.assertFalse((hooks / "pre-push").exists())
+        self.assertIn(" hook ", (hooks / "pre-push").read_text())
+
+    def test_a_foreign_pre_push_hook_does_not_block_commit_msg(self) -> None:
+        hooks = self.repo / ".git" / "hooks"
+        (hooks / "pre-push").write_text("#!/bin/sh\nexit 0\n")
+        result = self.run_guard("install")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual((hooks / "pre-push").read_text(), "#!/bin/sh\nexit 0\n")
+        self.assertIn(" commit-hook ", (hooks / "commit-msg").read_text())
+
+    def test_install_names_the_hooks_to_write(self) -> None:
+        hooks = self.repo / ".git" / "hooks"
+        self.assertEqual(self.run_guard("install", str(self.repo), "pre-push").returncode, 0)
+        self.assertTrue((hooks / "pre-push").exists())
+        self.assertFalse((hooks / "commit-msg").exists())
+        self.assertEqual(self.run_guard("install", str(self.repo), "post-commit").returncode, 2)
+
+    def test_install_skips_commit_msg_when_the_main_guard_lacks_the_verb(self) -> None:
+        # Review round 1: a hook naming a verb the main checkout's older
+        # guard lacks exits 1 and blocks every commit in the clone.
+        self.write_patterns()
+        main, linked = self.linked_worktree()
+        old = main / "local-leak-guard" / "leak-guard.sh"
+        old.write_text(strip_commit_hook(old.read_text()))
+        result = self.run_guard("install", str(self.repo),
+                                script=linked / "local-leak-guard" / "leak-guard.sh")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("no commit-hook verb", result.stderr)
+        hooks = self.repo / ".git" / "hooks"
+        self.assertFalse((hooks / "commit-msg").exists())
+        self.assertTrue((hooks / "pre-push").exists())
+        self.assertEqual(self.try_commit(self.repo, "a.txt", "clean\n", "add").returncode, 0)
 
     def test_remove_deletes_the_commit_msg_hook(self) -> None:
         self.run_guard("install")

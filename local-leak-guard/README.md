@@ -39,8 +39,10 @@ printf '%s\n' "$text" | sh local-leak-guard/leak-guard.sh scan   # one text on s
 to file (sd:5103). It prints the number of each matching line, never the line.
 
 `install` writes both hooks into `git rev-parse --git-path hooks`, so it
-honours `core.hooksPath`, and linked worktrees share them. It refuses to
-replace a hook it did not write, and then writes neither. The hooks name the
+honours `core.hooksPath`, and linked worktrees share them. It keeps a hook
+another tool wrote, writes the other, and exits 2. It skips `commit-msg`
+while the main checkout's guard lacks the `commit-hook` verb: that hook
+would refuse every commit. The hooks name the
 main checkout's script, even when `install` runs from a linked worktree: a
 worktree's path breaks every commit and push once it is removed.
 
@@ -57,7 +59,7 @@ no manual step. Private repositories stay without the hook.
   `SKIP` line: setup goes on and the next run asks again.
 - `status` reports each hook a public repository lacks as `MISSING`, and a
   `pre-push` or `commit-msg` hook another tool wrote as `DIFFERS`, for the
-  operator to review; install then waits for that review. Both count as
+  operator to review; the other hook still installs. Both count as
   drift. Only the exact executable hooks `install` writes read `ok`: a hook
   that merely names the guard may not run it.
 - A hook with this tool's marker that differs from that, or is not
@@ -66,8 +68,8 @@ no manual step. Private repositories stay without the hook.
 ## What it checks
 
 At commit time: the staged diff's added lines and paths, and the message. A
-merge checks its message only: its staged lines come from commits already
-checked or published.
+merge checks only the lines new against every parent, such as a conflict
+resolution: each side's lines were checked or published already.
 
 For each commit a push adds:
 

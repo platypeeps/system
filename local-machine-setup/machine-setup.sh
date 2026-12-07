@@ -2299,6 +2299,12 @@ leak_guards() {
     return 0
   fi
   offline=0
+  # commit-msg runs the guard's commit-hook verb; a main checkout older than
+  # that verb would refuse every commit, so expect pre-push alone (round 1).
+  pairs=pre-push:hook
+  if sh "$guard" help 2>/dev/null </dev/null | grep -qF 'leak-guard.sh commit-hook MSGFILE'; then
+    pairs="$pairs commit-msg:commit-hook"
+  fi
   # `sd-db: <path>  <remote>  ...`: two spaces between fields, and a path may
   # hold one.
   printf '%s\n' "$rows" | sed -n 's/^sd-db: //p' |
@@ -2325,7 +2331,9 @@ leak_guards() {
     mine=0
     foreign=""
     todo=""
-    for pair in pre-push:hook commit-msg:commit-hook; do
+    want=0
+    for pair in $pairs; do
+      want=$((want + 1))
       name=${pair%%:*}
       hook="$hooks/$name"
       if [ -f "$hook" ] && [ -x "$hook" ] &&
@@ -2341,7 +2349,7 @@ leak_guards() {
         todo="$todo MISSING:$name"
       fi
     done
-    if [ "$exact" -eq 2 ]; then
+    if [ "$exact" -eq "$want" ]; then
       echo "  ok      $repo leak guard"
       continue
     fi
@@ -2370,20 +2378,22 @@ leak_guards() {
           ;;
       esac
     fi
-    # install refuses while any hook is another tool's, so report and stop.
-    if [ -n "$foreign" ]; then
-      for pair in $foreign; do
-        echo "  DIFFERS $repo has a ${pair%%:*} hook local-leak-guard did not write; review it, then merge it with \`sh '$guard' ${pair#*:} \"\$@\"\` or remove it"
-      done
-      continue
-    fi
+    # Another tool's hook is the operator's to review; the other hook still
+    # installs, so one never leaves the other unguarded (round 1).
+    for pair in $foreign; do
+      echo "  DIFFERS $repo has a ${pair%%:*} hook local-leak-guard did not write; review it, then merge it with \`sh '$guard' ${pair#*:} \"\$@\"\` or remove it"
+    done
+    [ -n "$todo" ] || continue
+    names=""
     for item in $todo; do
+      names="$names ${item#*:}"
       case $item in
         STALE:*) echo "  STALE   $repo leak guard ${item#STALE:} hook: not the executable hook leak-guard.sh install writes" ;;
         *) echo "  MISSING $repo leak guard ${item#MISSING:} hook" ;;
       esac
     done
-    try_run sh "$guard" install "$dir" ||
+    # shellcheck disable=SC2086 # hook names, no spaces
+    try_run sh "$guard" install "$dir" $names ||
       echo "  FAILED  $repo leak guard: leak-guard.sh install did not finish"
   done
 }
