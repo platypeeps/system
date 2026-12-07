@@ -405,8 +405,12 @@ cmd_commit_hook() {
   # write back only the lines scanned: git cleans the file after this
   # hook, which can only drop more, never record an unscanned line.
   # On git's own markers git drops the same lines (review at 2d7964f3).
-  cmp -s "$work/message" "$1" || cat "$work/message" >"$1" ||
+  # A rename beside the file: a crash leaves the typed message whole.
+  cmp -s "$work/message" "$1" && return 0
+  cat "$work/message" >"$1.leak-guard" && mv -f "$1.leak-guard" "$1" || {
+    rm -f "$1.leak-guard"
     die "could not write $1"
+  }
 }
 
 # keep_new_lines: of $work/all.{text,where}, keep in $work/{text,where} the

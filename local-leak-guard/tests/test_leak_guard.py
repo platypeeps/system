@@ -790,6 +790,26 @@ class LeakGuardTest(unittest.TestCase):
                         else:
                             self.assertEqual(result.returncode, 1, result.stderr)
 
+    def test_a_failed_write_back_keeps_the_typed_message(self) -> None:
+        # The write-back replaces the file by a rename, so a failure
+        # leaves the typed message whole and the commit aborted.
+        self.write_patterns()
+        text = ("add\n# Please enter the commit message for your changes. Lines starting\n"
+                "# with '#' will be ignored, and an empty message aborts the commit.\n"
+                "# note\n")
+        path = pathlib.Path(self.message_file(text))
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "mv").write_text("#!/bin/sh\nexit 1\n")
+        (bin_dir / "mv").chmod(0o755)
+        env = {**self.hook_env(True), "PATH": f"{bin_dir}:{self.env['PATH']}"}
+        result = subprocess.run(["sh", str(self.script), "commit-hook", str(path)],
+                                cwd=self.repo, env=env, capture_output=True, text=True,
+                                timeout=60)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(path.read_text(), text)
+        self.assertFalse(path.with_name(path.name + ".leak-guard").exists())
+
     def test_commit_hook_reads_git_template_not_one_in_the_text(self) -> None:
         # Review round 6: the hook took the first "will be ignored" line,
         # and an amended or -F message above git's template can carry one.
