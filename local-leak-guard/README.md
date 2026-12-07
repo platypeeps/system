@@ -48,9 +48,11 @@ goes by what git wrote into the message file:
   are skipped, so an untracked file's name in the status comments is not
   refused. Without that template line (another cleanup mode, another
   language, a deleted line) comment lines are checked.
-- Edited, below a cut line: only lines of the staged or unstaged diff
-  are skipped, as `commit -v` writes them. A patch pasted there, or text
-  typed there, is checked, also where `scissors` would drop it.
+- Edited, from git's own cut line on: every line is skipped, as
+  `commit -v` and `scissors` cut there. git's cut line carries its
+  comment string and two fixed explanation lines below it. A cut line
+  with another prefix, or without them, cuts nothing; no line is skipped
+  for looking like diff text.
 
 A file's path is checked even when its change has no text (binary,
 empty, mode only); a deleted file's path is not. Diff settings (`diff.noprefix`, `diff.relative` and
