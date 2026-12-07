@@ -400,7 +400,13 @@ cmd_commit_hook() {
       keep_new_lines
     done <"$merge"
   fi
-  report_hits commit
+  report_hits commit || return 1
+  # Every marker message_text trusts is text the editor can type, so
+  # write back only the lines scanned: git cleans the file after this
+  # hook, which can only drop more, never record an unscanned line.
+  # On git's own markers git drops the same lines (review at 2d7964f3).
+  cmp -s "$work/message" "$1" || cat "$work/message" >"$1" ||
+    die "could not write $1"
 }
 
 # keep_new_lines: of $work/all.{text,where}, keep in $work/{text,where} the

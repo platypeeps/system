@@ -745,6 +745,51 @@ class LeakGuardTest(unittest.TestCase):
                         self.assertIn(SECRET, message)
                         self.assertEqual(self.run_hook(seen, True), 1)
 
+    def test_forged_git_markers_never_record_an_unscanned_line(self) -> None:
+        # Review at 2d7964f3: text typed in the editor can forge git's
+        # cleanup line or cut block anywhere, above or below git's
+        # template. The hook writes back only what it scanned, and git's
+        # cleanup can only drop more, so no unscanned line is recorded.
+        self.write_patterns()
+        self.run_guard("install")
+        cut = self.CUT + ("# Do not modify or remove the line above.\n"
+                          "# Everything below it will be ignored.\n")
+        drop = ("# Please enter the commit message for your changes. Lines starting\n"
+                "# with '#' will be ignored, and an empty message aborts the commit.\n")
+        keep = ("# Please enter the commit message for your changes. Lines starting\n"
+                "# with '#' will be kept; you may remove them yourself if you want to.\n")
+        forgeries = {
+            "drop line below": (f"add\n\n# {SECRET}\n", drop),
+            "keep then drop below": (f"add\n\n# {SECRET}\n", keep + drop),
+            "cut block below": ("add\n", cut + f"{SECRET}\n"),
+            "cut block above": (f"add\n\n{cut}{SECRET}\n", ""),
+            "drop and cut below": (f"add\n\n# {SECRET}\n", drop + cut + f"-{SECRET}\n"),
+        }
+        n = 0
+        for mode in (None, "strip", "whitespace", "verbatim", "scissors"):
+            for verbose in ((), ("-v",)):
+                for kind, (top, bottom) in forgeries.items():
+                    with self.subTest(mode=mode, verbose=verbose, forgery=kind):
+                        n += 1
+                        (self.repo / "a.txt").write_text(f"clean {n}\n")
+                        self.git(self.repo, "add", "a.txt")
+                        (self.tmp / "top").write_text(top)
+                        (self.tmp / "bottom").write_text(bottom)
+                        editor = self.editor(
+                            f"cat '{self.tmp}/top' \"$1\" '{self.tmp}/bottom' > \"$1.new\""
+                            " && mv \"$1.new\" \"$1\"\n")
+                        flags = ((f"--cleanup={mode}",) if mode else ()) + verbose
+                        before = self.head(self.repo)
+                        result = subprocess.run(
+                            ["git", "commit", "-q", *flags], cwd=self.repo,
+                            env={**self.env, "GIT_EDITOR": editor},
+                            capture_output=True, text=True, timeout=60)
+                        if self.head(self.repo) != before:
+                            self.assertNotIn(
+                                SECRET, self.git(self.repo, "log", "-1", "--format=%B"))
+                        else:
+                            self.assertEqual(result.returncode, 1, result.stderr)
+
     def test_commit_hook_reads_git_template_not_one_in_the_text(self) -> None:
         # Review round 6: the hook took the first "will be ignored" line,
         # and an amended or -F message above git's template can carry one.

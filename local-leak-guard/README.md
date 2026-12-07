@@ -58,6 +58,11 @@ goes by what git wrote into the message file:
   with another prefix, or without them, or above git's template line,
   cuts nothing; no line is skipped for looking like diff text.
 
+Every marker the hook goes by is text an editor can type, so when it
+passes a commit it writes back only the lines it checked. git cleans
+the message after the hook and can only drop more, so a forged
+template or cut line drops typed text rather than leaking it.
+
 A file's path is checked even when its change has no text (binary,
 empty, mode only); a deleted file's path is not. Diff settings (`diff.noprefix`, `diff.relative` and
 the like) do not change what either hook reads.
