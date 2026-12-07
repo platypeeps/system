@@ -75,11 +75,14 @@ Verbs:
            parent: each side's were checked or published already.
   install  Write REPO's pre-push and commit-msg hooks (default: the
            current repository), or the HOOKs named. They honour
-           core.hooksPath and cover every linked worktree. A hook another
-           tool wrote is kept and the rest written, then exit 2;
+           core.hooksPath and cover every linked worktree; with a
+           relative core.hooksPath they are git config hooks. Another
+           tool's commit-msg hook stays, and the guard runs beside it as a
+           config hook; its pre-push hook is kept and the rest written,
+           then exit 2;
            commit-msg is skipped while the main checkout's guard lacks
            commit-hook.
-  remove   Delete the hooks that install wrote.
+  remove   Delete the hooks and config hooks that install wrote.
   test     Run the unittest suite.
 
 Patterns:
@@ -137,7 +140,8 @@ check_revs() {
     git log -1 --format=%B "$sha" | LC_ALL=C tr -d '\000' |
       LC_ALL=C awk -v s="$sha" -v t="$work/text" -v w="$work/where" '
         { print >> t; print s "\037\037message" >> w }'
-    git -c core.quotepath=off show --no-color --no-ext-diff --no-textconv --text --no-renames --format= -p "$sha" |
+    # shellcheck disable=SC2086 # fixed options, no spaces
+    diff_git show $DIFF_OPTS --format= -p "$sha" |
       collect_diff "$sha"
   done <"$work/commits"
   report_hits push
@@ -145,21 +149,30 @@ check_revs() {
 
 # collect_diff <label>: append each added line and path of the diff on stdin
 # to $work/text, and where it came from to $work/where (see check_revs).
-# awk ends a record at a NUL byte, so drop each NUL first: the bytes after
-# one on its line are still read, and a value split by one still matches.
+# The path comes from the `diff --git` header: a binary, empty or mode-only
+# change has no `+++` line (sd:12871). --no-renames makes both halves the
+# same path; a quoted header keeps git's quoting. A deleted file's path is
+# not checked: removing a leak must pass. awk ends a record at a NUL
+# byte, so drop each NUL first: the bytes after one are still read.
 collect_diff() {
   LC_ALL=C tr -d '\000' | LC_ALL=C awk -v s="$1" -v t="$work/text" -v w="$work/where" '
-    /^diff --git / { hdr = 1; path = ""; next }
-    hdr && /^\+\+\+ / {
-      # git ends the header of a path with a space in a tab; a path that
-      # ends in one itself is quoted, so that tab is never part of the path.
-      path = substr($0, 5); sub(/^b\//, "", path); sub(/\t$/, "", path)
-      if (path == "/dev/null") path = ""
-      else { print path >> t; print s "\037" path "\037path" >> w }
+    function flush() {
+      if (pending && !deleted && path != "") {
+        print path >> t; print s "\037" path "\037path" >> w
+      }
+      pending = 0
+    }
+    /^diff --git / {
+      flush(); hdr = 1; pending = 1; deleted = 0
+      h = substr($0, 12)
+      if (substr(h, 1, 1) == "\"") path = substr(h, 4, (length(h) - 9) / 2)
+      else path = substr(h, 3, (length(h) - 5) / 2)
       next
     }
-    /^@@ / { hdr = 0; next }
-    !hdr && /^\+/ { print substr($0, 2) >> t; print s "\037" path "\037added line" >> w }'
+    hdr && /^deleted file mode / { deleted = 1; next }
+    /^@@ / { flush(); hdr = 0; next }
+    !hdr && /^\+/ { print substr($0, 2) >> t; print s "\037" path "\037added line" >> w }
+    END { flush() }'
 }
 
 # match_lines <file>: print the number of each line of <file> a pattern
@@ -177,6 +190,106 @@ match_lines() {
   [ "$ml" -le 1 ] || return 2
   LC_ALL=C cut -d: -f1 "$work/m.locale" "$work/m.bytes" | LC_ALL=C sort -n -u
 }
+
+# message_text <file>: the lines of <file> git may record (sd:12871, review
+# rounds 1 to 7). The hook cannot ask git for its cleanup: a --cleanup flag
+# beats commit.cleanup and no hook sees it. So it reads what git itself
+# wrote, and takes every line it cannot prove dropped as kept:
+#   not edited (git exports GIT_EDITOR=: to the hook): every line is read;
+#     `git commit -m` keeps a `#` line, a Markdown heading.
+#   edited, and git's template says lines starting with its comment string
+#     "will be ignored": those lines are skipped. The template names the
+#     string, so core.commentChar=auto needs no guess. No such template
+#     line (another cleanup, another language, a deleted line): all read.
+#     git appends its template below the text, so only the last such line
+#     counts; one in an amended or -F message decides nothing. A git cut
+#     line below it is `commit -v`, or scissors under a typed template
+#     line, and scissors keeps comment lines. They are skipped only in
+#     the -v shape: nothing but comment lines between the two, and no
+#     comment line right after the cut block (rounds 6 and 7).
+#   edited, from git's own cut line on: every line is skipped, as
+#     `commit -v` or scissors cleanup cuts there. git's line is its comment
+#     string, then the cut text, then its two fixed explanation lines; a
+#     cut line with another prefix, or with no explanation below, cuts
+#     nothing, nor does one above git's template line: without -v git
+#     keeps what follows it. No line is skipped for looking like diff
+#     text (round 5).
+message_text() {
+  if [ "${GIT_EDITOR-}" = ":" ]; then
+    cat "$1"
+    return
+  fi
+  LC_ALL=C awk -v st="${2:-/dev/null}" -v sn="${3:-/dev/null}" '
+    { line[NR] = $0 }
+    END {
+      # git appends its template below the text, so the last line that
+      # says what happens to comment lines is from git; an earlier one is
+      # text (an amended or -F message) and decides nothing (round 6).
+      drop = "\047 will be ignored, and an empty message aborts"
+      keep = "\047 will be kept; you may remove them"
+      # cs: the comment string git names in either template line; cc: the
+      # same, set only when git drops comment lines.
+      cs = ""; cc = ""; m = 0
+      for (i = 1; i <= NR; i++) {
+        p = index(line[i], drop); k = index(line[i], keep)
+        if (!p && !k) continue
+        m = i; cs = ""; cc = ""
+        head = substr(line[i], 1, (p ? p : k) - 1)
+        q = 0
+        for (j = 1; j <= length(head); j++) if (substr(head, j, 1) == "\047") q = j
+        c = substr(head, q + 1)
+        if (q && c != "" && index(line[i], c) == 1) cs = c
+        if (p) cc = cs
+      }
+      cut = " ------------------------ >8 ------------------------"
+      end = NR + 1
+      for (i = 1; i + 2 <= NR; i++) {
+        n = length(line[i]) - length(cut)
+        if (n <= 0 || substr(line[i], n + 1) != cut) continue
+        # git writes its cut line with its comment string; with none
+        # known, no line is from git (lead ruling past round 4).
+        c = substr(line[i], 1, n)
+        if (cs == "" || c != cs) continue
+        if (line[i + 1] != c " Do not modify or remove the line above." ||
+            line[i + 2] != c " Everything below it will be ignored.") continue
+        # git cuts at its first block, but one above its template line
+        # is text: without -v git keeps what follows it.
+        if (end > NR && i > m) end = i
+      }
+      # A cut block below the template line: commit -v, or scissors with
+      # that line typed above it, and scissors keeps comment lines. Under
+      # -v the block ends the comments git wrote, with the diff after it;
+      # under scissors it starts them. Any other shape: read them (round 7).
+      if (cc != "" && end <= NR) {
+        for (i = m + 1; i < end; i++) if (index(line[i], cc) != 1) cc = ""
+        if (end + 3 <= NR && index(line[end + 3], cc) == 1) cc = ""
+      }
+      # Each skipped line goes to st, its line number to sn.
+      for (i = 1; i <= NR; i++) {
+        # The three lines of the cut block are fixed text from git and
+        # are never removed: without them git records what follows.
+        if (i >= end && i <= end + 2) continue
+        if (i > end || (cc != "" && index(line[i], cc) == 1)) {
+          print line[i] > st; print i > sn
+          continue
+        }
+        print line[i]
+      }
+    }' "$1"
+}
+
+# diff_git <args>: git with the diff output collect_diff parses whatever the
+# config says: diff.noprefix, diff.mnemonicPrefix and diff.srcPrefix change
+# the header it reads the path from, and diff.relative (DIFF_OPTS
+# --no-relative) drops files outside the cwd (review round 1, sd:12871).
+diff_git() {
+  git -c diff.noprefix=false -c diff.mnemonicPrefix=false \
+    -c core.quotepath=off "$@"
+}
+
+# --text and --no-textconv: a .gitattributes -diff, binary or textconv
+# driver would hide the added lines (sd:12876).
+DIFF_OPTS="--no-color --no-ext-diff --no-textconv --text --no-renames --no-relative --src-prefix=a/ --dst-prefix=b/"
 
 # report_hits <push|commit>: grep $work/text against $work/patterns, name
 # each hit from $work/where, and return 1 on any hit.
@@ -289,9 +402,15 @@ cmd_commit_hook() {
   load_patterns "$work/patterns" || return 0
   : >"$work/text"
   : >"$work/where"
-  LC_ALL=C tr -d '\000' <"$1" | LC_ALL=C awk -v t="$work/text" -v w="$work/where" '
-    { print >> t; print "(new commit)\037\037message" >> w }'
-  git -c core.quotepath=off diff --cached --no-color --no-ext-diff --no-textconv --text --no-renames -p >"$work/diff" ||
+  : >"$work/skip.text"
+  : >"$work/skip.nr"
+  message_text "$1" "$work/skip.text" "$work/skip.nr" >"$work/message" ||
+    die "could not read $1"
+  LC_ALL=C tr -d '\000' <"$work/message" |
+    LC_ALL=C awk -v t="$work/text" -v w="$work/where" '
+      { print >> t; print "(new commit)\037\037message" >> w }'
+  # shellcheck disable=SC2086 # fixed options, no spaces
+  diff_git diff --cached $DIFF_OPTS -p >"$work/diff" ||
     die "git diff --cached failed"
   collect_diff "(new commit)" <"$work/diff"
   # A merge stages each side's lines, checked at their own commit or
@@ -301,7 +420,8 @@ cmd_commit_hook() {
   if [ -f "$merge" ]; then
     while read -r parent _; do
       [ -n "$parent" ] || continue
-      git -c core.quotepath=off diff --cached --no-color --no-ext-diff --no-textconv --text --no-renames -p "$parent" -- >"$work/diff" ||
+      # shellcheck disable=SC2086 # fixed options, no spaces
+      diff_git diff --cached $DIFF_OPTS -p "$parent" -- >"$work/diff" ||
         die "git diff --cached $parent failed"
       mv "$work/text" "$work/all.text"
       mv "$work/where" "$work/all.where"
@@ -313,7 +433,28 @@ cmd_commit_hook() {
       keep_new_lines
     done <"$merge"
   fi
-  report_hits commit
+  report_hits commit || return 1
+  # Every marker message_text trusts is text the editor can type, so a
+  # skipped line may be one git keeps. One that matches a pattern is
+  # removed from the file, and said so: git cleans the file after this
+  # hook and can only drop more. No other line is touched, so a forged
+  # marker costs no text git keeps (review at 2d7964f3, last round).
+  code=0
+  grep -n -E -f "$work/patterns" "$work/skip.text" >"$work/skip.matches" 2>/dev/null || code=$?
+  [ "$code" -le 1 ] ||
+    die "grep could not apply $PATTERNS (exit $code); fix the file"
+  [ -s "$work/skip.matches" ] || return 0
+  cut -d: -f1 "$work/skip.matches" >"$work/skip.hits"
+  LC_ALL=C awk 'NR == FNR { hit[$1] = 1; next } FNR in hit' \
+    "$work/skip.hits" "$work/skip.nr" >"$work/skip.drop"
+  # A rename beside the file: a crash leaves the typed message whole.
+  LC_ALL=C awk 'NR == FNR { drop[$1] = 1; next } !(FNR in drop)' \
+    "$work/skip.drop" "$1" >"$1.leak-guard" && mv -f "$1.leak-guard" "$1" || {
+    rm -f "$1.leak-guard"
+    die "could not write $1"
+  }
+  printf '%s: removed %s message line(s) that match a pattern, from the part git\047s template marks as dropped.\n' \
+    "$ME" "$(wc -l <"$work/skip.drop" | tr -d ' ')" >&2
 }
 
 # keep_new_lines: of $work/all.{text,where}, keep in $work/{text,where} the
@@ -367,12 +508,22 @@ cmd_install() {
       *) die "unknown hook: $name (pre-push or commit-msg)" ;;
     esac
   done
-  dir="$(hooks_dir "$repo")"
-  case "$dir" in /*) ;; *) dir="$(cd "$repo" && pwd)/$dir" ;; esac
+  # A relative core.hooksPath resolves in each worktree's own root, so a
+  # hook file there misses linked worktrees, and an absolute path breaks
+  # once the clone moves. git's config hooks run in every worktree from
+  # the shared config, wherever the clone sits (sd:12871).
+  relative=0
+  dir=""
+  if hooks_path_is_relative "$repo"; then
+    relative=1
+  else
+    dir="$(hooks_dir "$repo")"
+    case "$dir" in /*) ;; *) dir="$(cd "$repo" && pwd)/$dir" ;; esac
+  fi
   # Each hook on its own: another tool's commit-msg hook must not leave the
   # push unguarded, nor its pre-push hook the commit (review round 1).
   status=0
-  mkdir -p "$dir"
+  [ -z "$dir" ] || mkdir -p "$dir"
   for name in $names; do
     hook="$dir/$name"
     verb=hook
@@ -385,7 +536,29 @@ cmd_install() {
         continue
       fi
     fi
-    if [ -f "$hook" ] && ! grep -qF "$MARKER" "$hook"; then
+    # Each mechanism replaces the other: retire the old one only once
+    # the new one is in, so a crash between leaves both, not neither.
+    if [ "$relative" -eq 1 ]; then
+      if config_hook "$repo" "$name" "$guard" "$verb"; then
+        retire_hook_files "$repo" "$name" || status=2
+      else
+        status=2
+      fi
+      continue
+    fi
+    # Another tool's commit-msg hook (the pack's `make hooks` links its
+    # own and refuses any other file there) stays as it is: the guard
+    # runs beside it as git's config hook (sd:12935). A file it wrote
+    # earlier there is the guard's own and gets replaced below.
+    if [ "$name" = commit-msg ] && { [ -L "$hook" ] ||
+      { [ -e "$hook" ] && ! grep -qF "$MARKER" "$hook"; }; }; then
+      config_hook "$repo" "$name" "$guard" "$verb" || status=2
+      continue
+    fi
+    # A link there is another tool's, whatever it points at, a file the
+    # guard wrote for another clone or nothing: writing would go
+    # through it (review round 2).
+    if [ -L "$hook" ] || { [ -e "$hook" ] && ! grep -qF "$MARKER" "$hook"; }; then
       printf '%s: %s exists and was not written by %s; add `%s %s "$@"` to it by hand\n' \
         "$ME" "$hook" "$ME" "$guard" "$verb" >&2
       status=2
@@ -394,9 +567,102 @@ cmd_install() {
     hook_text "$guard" "$verb" >"$hook"
     chmod +x "$hook"
     printf '%s: installed %s\n' "$ME" "$hook"
+    drop_config_hook "$repo" "$name" || status=2
   done
   [ -f "$PATTERNS" ] || printf '%s: warning: no pattern file at %s yet.\n' "$ME" "$PATTERNS" >&2
   return "$status"
+}
+
+# hooks_path_is_relative <repo>: whether core.hooksPath is set and
+# relative, which git resolves in each worktree's own root.
+hooks_path_is_relative() {
+  hp="$(git -C "$1" config --get core.hooksPath)" || return 1
+  case "$hp" in "" | /* | "~"*) return 1 ;; esac
+}
+
+# config_hook <repo> <event> <guard> <verb>: register the guard as git's
+# config hook leak-guard-<event>, then check git lists it; a git that
+# runs no config hooks gets the keys removed and a failure.
+config_hook() {
+  key="hook.$ME-$2"
+  if ! owns_config_hook "$1" "$2"; then
+    printf '%s: config hook %s in %s was edited; left as it is. Remove that section or restore it, then install again.\n' \
+      "$ME" "$key" "$1" >&2
+    return 1
+  fi
+  git -C "$1" config --local "$key.event" "$2" &&
+    git -C "$1" config --local "$key.command" "sh '$3' $4" ||
+    die "could not set $key in $1"
+  if git -C "$1" hook list "$2" 2>/dev/null | grep -qxF "$ME-$2"; then
+    printf '%s: installed %s as a config hook in %s\n' "$ME" "$2" "$1"
+    return 0
+  fi
+  git -C "$1" config --local --remove-section "$key" 2>/dev/null || :
+  printf '%s: this git runs no config hooks; %s not installed. Update git, then install again.\n' \
+    "$ME" "$2" >&2
+  return 1
+}
+
+# guard_wrote <file>: whether <file> is exactly what hook_text writes,
+# for a guard in any checkout (.../local-leak-guard/leak-guard.sh). The marker alone does not say so: a file someone
+# added lines to keeps it, and deleting that file loses their lines.
+guard_wrote() {
+  # install writes a file, never a link: a link is not the guard's.
+  [ ! -L "$1" ] || return 1
+  LC_ALL=C awk -v m="$MARKER" '
+    NR == 1 && $0 != "#!/bin/sh" { bad = 1 }
+    NR == 2 && $0 != m { bad = 1 }
+    NR == 3 && $0 !~ /^exec sh \047[^\047]*\/local-leak-guard\/leak-guard\.sh\047 (hook|commit-hook) "\$@"$/ { bad = 1 }
+    END { exit (bad || NR != 3) }' "$1"
+}
+
+# owns_config_hook <repo> <hook>: whether the section hook.leak-guard-<hook>
+# is absent or holds only what config_hook writes, for any guard path.
+owns_config_hook() {
+  git -C "$1" config --local --get-regexp "^hook[.]$ME-$2[.]" 2>/dev/null |
+    LC_ALL=C awk -v k="hook.$ME-$2." -v n="$2" '
+      { val = substr($0, length($1) + 2) }
+      $1 == k "event" && val == n { next }
+      $1 == k "command" && val ~ /^sh \047[^\047]*\/local-leak-guard\/leak-guard\.sh\047 (hook|commit-hook)$/ { next }
+      { bad = 1 }
+      END { exit bad }'
+}
+
+# drop_config_hook <repo> <hook>: remove the guard's config hook; an
+# edited one stays, with a message and status 1.
+drop_config_hook() {
+  git -C "$1" config --local --get-regexp "^hook[.]$ME-$2[.]" >/dev/null 2>&1 || return 0
+  if ! owns_config_hook "$1" "$2"; then
+    printf '%s: config hook hook.%s-%s in %s was edited; left as it is. Remove that section by hand.\n' \
+      "$ME" "$ME" "$2" "$1" >&2
+    return 1
+  fi
+  git -C "$1" config --local --remove-section "hook.$ME-$2" ||
+    die "could not remove hook.$ME-$2 in $1"
+  printf '%s: removed config hook %s\n' "$ME" "$2"
+}
+
+# retire_hook_files <repo> <hook>: delete the guard's <hook> file from
+# the relative core.hooksPath folder of every worktree: the config hook
+# replaces it. Another tool's file stays; so does one the guard wrote
+# and someone edited, with a message and status 1.
+retire_hook_files() {
+  hp="$(git -C "$1" config --get core.hooksPath)" || return 0
+  # The loop runs in a subshell: it prints one line per file it kept.
+  kept="$(git -C "$1" worktree list --porcelain | sed -n 's/^worktree //p' |
+    while IFS= read -r wt; do
+      f="$wt/$hp/$2"
+      [ -f "$f" ] && [ ! -L "$f" ] && grep -qF "$MARKER" "$f" || continue
+      if guard_wrote "$f"; then
+        rm -f "$f"
+        printf '%s: removed %s; the config hook replaces it\n' "$ME" "$f" >&2
+      else
+        printf '%s: %s was edited; left as it is. It runs beside the config hook: remove its guard line by hand.\n' \
+          "$ME" "$f" >&2
+        echo kept
+      fi
+    done)"
+  [ -z "$kept" ]
 }
 
 # guard_has_commit_hook <guard>: whether that copy of this script knows the
@@ -412,12 +678,16 @@ cmd_remove() {
   # Each hook on its own: a foreign one stays, ours still goes; exit 2 then.
   status=0
   for name in pre-push commit-msg; do
+    drop_config_hook "$repo" "$name" || status=2
     hook="$dir/$name"
-    if [ ! -f "$hook" ]; then
+    if [ ! -e "$hook" ] && [ ! -L "$hook" ]; then
       printf '%s: no %s hook in %s\n' "$ME" "$name" "$dir"
-    elif grep -qF "$MARKER" "$hook"; then
+    elif guard_wrote "$hook"; then
       rm -f "$hook"
       printf '%s: removed %s\n' "$ME" "$hook"
+    elif [ ! -L "$hook" ] && grep -qF "$MARKER" "$hook" 2>/dev/null; then
+      printf '%s: %s was edited; left in place. Remove its guard line by hand.\n' "$ME" "$hook" >&2
+      status=2
     else
       printf '%s: %s was not written by %s; left in place\n' "$ME" "$hook" "$ME" >&2
       status=2

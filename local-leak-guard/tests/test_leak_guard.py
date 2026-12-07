@@ -456,10 +456,11 @@ class LeakGuardTest(unittest.TestCase):
         self.assertIn(sha, pushed.stderr)
 
     def test_install_honours_core_hooks_path(self) -> None:
-        self.git(self.repo, "config", "core.hooksPath", "githooks")
+        hooks = self.tmp / "githooks"
+        self.git(self.repo, "config", "core.hooksPath", str(hooks))
         result = self.run_guard("install")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((self.repo / "githooks" / "pre-push").exists())
+        self.assertTrue((hooks / "pre-push").exists())
         self.assertFalse((self.repo / ".git" / "hooks" / "pre-push").exists())
 
     def test_install_takes_a_repository_argument(self) -> None:
@@ -603,6 +604,717 @@ class LeakGuardTest(unittest.TestCase):
         result = self.try_commit(self.repo, "c.txt", f"side {SECRET}\n", "merge side")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    # sd:12871: git's own comment lines, no-text paths, relative hooksPath
+
+    def message_file(self, text: str) -> str:
+        path = self.tmp / "COMMIT_EDITMSG"
+        path.write_text(text)
+        return str(path)
+
+    # Review rounds 1 and 2 (sd:12871): the hook reads the message as git
+    # will record it. git tells a hook whether an editor runs
+    # (GIT_EDITOR=: when none does), which decides the default cleanup.
+
+    CUT = "# ------------------------ >8 ------------------------\n"
+
+    def editor(self, body: str) -> str:
+        """A GIT_EDITOR value running `body` with the message file as $1."""
+        path = self.tmp / "editor.sh"
+        path.write_text(body)
+        return f"sh '{path}'"
+
+    def hook_env(self, edited: bool) -> dict[str, str]:
+        env = {k: v for k, v in self.env.items() if k != "GIT_EDITOR"}
+        if not edited:
+            env["GIT_EDITOR"] = ":"
+        return env
+
+    def run_hook(self, text: str, edited: bool) -> int:
+        return subprocess.run(
+            ["sh", str(self.script), "commit-hook", self.message_file(text)],
+            cwd=self.repo, env=self.hook_env(edited), capture_output=True, text=True,
+            timeout=60).returncode
+
+    def recorded(self, text: str, edited: bool, *flags: str) -> tuple[str, str]:
+        """What git records for `text` with no hook in the way, and the
+        message file a commit-msg hook is given: an edited one keeps
+        git's template below the typed text."""
+        source = self.tmp / "source-message"
+        source.write_text(text)
+        seen = self.tmp / "seen-message"
+        args = ["git", "commit", "-q", "--no-verify", "--allow-empty", *flags]
+        env = dict(self.env)
+        if edited:
+            env["GIT_EDITOR"] = self.editor(
+                f"cat '{source}' \"$1\" > '{seen}' && cp '{seen}' \"$1\"\n")
+        else:
+            args += ["-F", str(source)]
+            seen = source
+        subprocess.run(args, cwd=self.repo, env=env, check=True, capture_output=True,
+                       timeout=60)
+        return self.git(self.repo, "log", "-1", "--format=%B"), seen.read_text()
+
+    TEXTS = {
+        "comment": f"add\n\n# Heading {SECRET}\n",
+        "typed below a cut line": f"add\n\n{CUT}{SECRET}\n",
+        "comment below a cut line": f"add\n\n{CUT}# {SECRET}\n",
+        "patch pasted below a cut line":
+            f"add\n\n{CUT}diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+{SECRET}\n",
+        "clean": f"add\n\n# note\n{CUT}more\n",
+    }
+    MODES = (None, "default", "strip", "whitespace", "verbatim", "scissors")
+
+    def refused_though_dropped(self, mode: str | None, edited: bool, kind: str) -> bool:
+        """The cells where the hook refuses a line git drops, on purpose:
+        the message file does not say so, and reading it is the safe side.
+        Each needs a matching value typed into the message."""
+        if kind == "clean":
+            return False
+        if not edited:
+            # No template says git strips; -F text is the author's own.
+            return mode == "strip" and "comment" in kind
+        # Nothing tells a typed cut line from git's own under scissors.
+        return mode == "scissors" and kind != "comment"
+
+    def check_cells(self, flag: bool) -> None:
+        for mode in self.MODES:
+            if flag and mode is None:
+                continue
+            if mode and not flag:
+                self.git(self.repo, "config", "commit.cleanup", mode)
+            flags = (f"--cleanup={mode}",) if flag else ()
+            for edited in (True, False):
+                for kind, text in self.TEXTS.items():
+                    with self.subTest(mode=mode, flag=flag, edited=edited, text=kind):
+                        message, seen = self.recorded(text, edited, *flags)
+                        kept = SECRET in message
+                        refused = self.run_hook(seen, edited) == 1
+                        if kept:
+                            # Never pass a line git keeps.
+                            self.assertTrue(refused)
+                        else:
+                            self.assertEqual(
+                                refused, self.refused_though_dropped(mode, edited, kind))
+
+    def test_commit_hook_refuses_what_git_records_by_config(self) -> None:
+        # Never pass a line git keeps (round 1); refuse a line git drops
+        # only in the cells refused_though_dropped names (round 2).
+        self.write_patterns()
+        self.check_cells(flag=False)
+
+    def test_commit_hook_refuses_what_git_records_by_cleanup_flag(self) -> None:
+        # Round 3: no hook sees `--cleanup=<mode>`; git's template in the
+        # message file says whether comment lines go.
+        self.write_patterns()
+        self.check_cells(flag=True)
+
+    def test_a_cleanup_flag_beats_the_config_either_way(self) -> None:
+        self.write_patterns()
+        for config, flag in (("strip", "whitespace"), ("whitespace", "strip"),
+                             ("scissors", "strip"), ("strip", "verbatim")):
+            self.git(self.repo, "config", "commit.cleanup", config)
+            for kind, text in self.TEXTS.items():
+                with self.subTest(config=config, flag=flag, text=kind):
+                    message, seen = self.recorded(text, True, f"--cleanup={flag}")
+                    if SECRET in message:
+                        self.assertEqual(self.run_hook(seen, True), 1)
+
+    def test_commit_hook_honours_the_comment_char(self) -> None:
+        self.write_patterns()
+        for char in (";", "auto"):
+            self.git(self.repo, "config", "core.commentChar", char)
+            dropped = f"add\n\n; {SECRET}\n" if char == ";" else f"add\n\n# {SECRET}\n"
+            with self.subTest(char=char):
+                message, seen = self.recorded(dropped, True)
+                self.assertNotIn(SECRET, message)
+                self.assertEqual(self.run_hook(seen, True), 0)
+        self.git(self.repo, "config", "core.commentChar", ";")
+        for edited in (True, False):
+            with self.subTest(edited=edited):
+                message, seen = self.recorded(f"add\n\n# {SECRET}\n", edited)
+                self.assertIn(SECRET, message)
+                self.assertEqual(self.run_hook(seen, edited), 1)
+
+    def test_an_edited_merge_message_drops_its_comment_lines(self) -> None:
+        self.write_patterns()
+        self.git(self.repo, "switch", "-q", "-c", "side")
+        self.commit("s.txt", "side\n", "side")
+        self.git(self.repo, "switch", "-q", "main")
+        self.commit("m.txt", "main\n", "main")
+        self.run_guard("install")
+        (self.repo / f"{SECRET}.txt").write_text("untracked\n")
+        editor = self.editor(
+            f"printf '# note {SECRET}\\n' >> \"$1\"\n")
+        merged = subprocess.run(["git", "merge", "-q", "--edit", "side"], cwd=self.repo,
+                                env={**self.env, "GIT_EDITOR": editor},
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(merged.returncode, 0, merged.stderr)
+        self.assertNotIn(SECRET, self.git(self.repo, "log", "-1", "--format=%B"))
+
+    def edited_commit(self, cwd: pathlib.Path, *args: str, line: str = "edited"):
+        # The editor keeps git's template and adds one line on top.
+        editor = self.editor(
+            f"{{ printf '%s\\n' '{line}'; cat \"$1\"; }} > \"$1.new\" && mv \"$1.new\" \"$1\"\n")
+        return subprocess.run(["git", "commit", "-q", *args], cwd=cwd,
+                              env={**self.env, "GIT_EDITOR": editor},
+                              capture_output=True, text=True, timeout=60)
+
+    def test_an_edited_commit_passes_with_an_untracked_file_that_matches(self) -> None:
+        # Round 2: git's status comments name the untracked file, and git
+        # strips them from the edited message.
+        self.write_patterns()
+        self.run_guard("install")
+        (self.repo / f"{SECRET}.txt").write_text("untracked\n")
+        (self.repo / "a.txt").write_text("clean\n")
+        self.git(self.repo, "add", "a.txt")
+        before = self.head(self.repo)
+        result = self.edited_commit(self.repo)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(self.head(self.repo), before)
+        self.assertNotIn(SECRET, self.git(self.repo, "log", "-1", "--format=%B"))
+
+    def test_an_edited_verbose_commit_that_removes_a_value_passes(self) -> None:
+        # Round 2: `commit -v` appends the diff, removed line and all,
+        # below the cut line; git records none of it.
+        self.write_patterns()
+        self.commit("a.txt", f"keep\n{SECRET}\nmore\n{SECRET}\n", "older")
+        self.git(self.repo, "push", "-q", "origin", "HEAD:main")
+        self.run_guard("install")
+        for cleanup, left in ((None, f"keep\nmore\n{SECRET}\n"), ("whitespace", "keep\n")):
+            with self.subTest(cleanup=cleanup):
+                if cleanup:
+                    self.git(self.repo, "config", "commit.cleanup", cleanup)
+                (self.repo / "a.txt").write_text(left)
+                self.git(self.repo, "add", "-A")
+                before = self.head(self.repo)
+                result = self.edited_commit(self.repo, "-v")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotEqual(self.head(self.repo), before)
+                self.assertNotIn(SECRET, self.git(self.repo, "log", "-1", "--format=%B"))
+
+    def test_an_edited_verbose_commit_passes_with_an_untracked_match(self) -> None:
+        # Round 7: under `commit -v` git still strips its status comments,
+        # which name the untracked file; the cut block sits right below
+        # them with the diff after it, unlike scissors, where git's
+        # comments follow the block.
+        self.write_patterns()
+        self.run_guard("install")
+        (self.repo / f"{SECRET}.txt").write_text("untracked\n")
+        for cleanup in (None, "strip"):
+            with self.subTest(cleanup=cleanup):
+                (self.repo / "a.txt").write_text(f"clean {cleanup}\n")
+                self.git(self.repo, "add", "a.txt")
+                before = self.head(self.repo)
+                flags = ("-v",) + ((f"--cleanup={cleanup}",) if cleanup else ())
+                result = self.edited_commit(self.repo, *flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotEqual(self.head(self.repo), before)
+                self.assertNotIn(SECRET, self.git(self.repo, "log", "-1", "--format=%B"))
+
+    def test_a_verbose_scissors_or_kept_commit_with_a_match_is_refused(self) -> None:
+        # The other side: where git keeps its status comments, -v or not,
+        # the untracked file's name is recorded, so the hook refuses.
+        self.write_patterns()
+        (self.repo / f"{SECRET}.txt").write_text("untracked\n")
+        (self.repo / "a.txt").write_text("clean\n")
+        self.git(self.repo, "add", "a.txt")
+        for mode in ("whitespace", "verbatim"):
+            for flags in ((), ("-v",)):
+                with self.subTest(mode=mode, flags=flags):
+                    (self.repo / "a.txt").write_text(f"clean {mode} {flags}\n")
+                    self.git(self.repo, "add", "a.txt")
+                    message, seen = self.recorded("add\n", True, f"--cleanup={mode}", *flags)
+                    self.assertIn(SECRET, message)
+                    self.assertEqual(self.run_hook(seen, True), 1)
+
+    def test_an_edited_commit_whose_typed_line_matches_is_refused(self) -> None:
+        self.write_patterns()
+        self.run_guard("install")
+        (self.repo / "a.txt").write_text("clean\n")
+        self.git(self.repo, "add", "-A")
+        before = self.head(self.repo)
+        result = self.edited_commit(self.repo, "-v", line=f"fix {SECRET}")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.head(self.repo), before)
+
+    def test_commit_hook_skips_only_below_gits_own_cut_line(self) -> None:
+        # Round 5 ruling: skip only comment lines and text below git's
+        # exact cut line; never a line because it looks like diff text.
+        self.write_patterns()
+        cut = self.CUT[2:]
+        cases = (
+            # git cuts only at its own cut line; a typed one with another
+            # prefix cuts nothing, with or without -v.
+            ("arbitrary-prefix cut line", f"add\n\nnote {cut}-{SECRET}\n", ()),
+            ("arbitrary-prefix cut line", f"add\n\nnote {cut}-{SECRET}\n", ("-v",)),
+            # Without -v git cuts nowhere: it keeps a removed-looking line.
+            ("diff-looking line", f"add\n\n{self.CUT}-{SECRET}\n", ()),
+            ("diff line above a cut line", f"add\n\n-{SECRET}\n", ("-v",)),
+        )
+        for kind, text, flags in cases:
+            with self.subTest(text=kind, flags=flags):
+                message, seen = self.recorded(text, True, *flags)
+                self.assertIn(SECRET, message)
+                # A staged change that removes the value: the hook once
+                # skipped a message line equal to a line of that diff.
+                self.commit("d.txt", f"{SECRET}\n", "older")
+                (self.repo / "d.txt").write_text("clean\n")
+                self.git(self.repo, "add", "-A")
+                self.assertEqual(self.run_hook(seen, True), 1)
+
+    def test_a_cut_block_with_another_prefix_cuts_nothing(self) -> None:
+        # Lead ruling past round 4: under scissors cleanup git's template
+        # says comment lines "will be kept", the hook learnt no comment
+        # string, and took a typed cut block with any prefix as git's.
+        self.write_patterns()
+        cut = self.CUT[1:]
+        for prefix in ("X", "//", "note"):
+            block = (f"{prefix}{cut}{prefix} Do not modify or remove the line"
+                     f" above.\n{prefix} Everything below it will be ignored.\n")
+            for tail in (f"{SECRET}\n", f"-{SECRET}\n+{SECRET}\n"):
+                for flags in ((), ("-v",)):
+                    with self.subTest(prefix=prefix, tail=tail, flags=flags):
+                        message, seen = self.recorded(
+                            f"add\n\n{block}{tail}", True, "--cleanup=scissors", *flags)
+                        self.assertIn(SECRET, message)
+                        self.assertEqual(self.run_hook(seen, True), 1)
+
+    def test_forged_git_markers_never_record_an_unscanned_line(self) -> None:
+        # Review at 2d7964f3: text typed in the editor can forge git's
+        # cleanup line or cut block anywhere, above or below git's
+        # template. The hook writes back only what it scanned, and git's
+        # cleanup can only drop more, so no unscanned line is recorded.
+        self.write_patterns()
+        self.run_guard("install")
+        cut = self.CUT + ("# Do not modify or remove the line above.\n"
+                          "# Everything below it will be ignored.\n")
+        drop = ("# Please enter the commit message for your changes. Lines starting\n"
+                "# with '#' will be ignored, and an empty message aborts the commit.\n")
+        keep = ("# Please enter the commit message for your changes. Lines starting\n"
+                "# with '#' will be kept; you may remove them yourself if you want to.\n")
+        forgeries = {
+            "drop line below": (f"add\n\n# {SECRET}\n", drop),
+            "keep then drop below": (f"add\n\n# {SECRET}\n", keep + drop),
+            "cut block below": ("add\n", cut + f"{SECRET}\n"),
+            "cut block above": (f"add\n\n{cut}{SECRET}\n", ""),
+            "drop and cut below": (f"add\n\n# {SECRET}\n", drop + cut + f"-{SECRET}\n"),
+        }
+        n = 0
+        for mode in (None, "strip", "whitespace", "verbatim", "scissors"):
+            for verbose in ((), ("-v",)):
+                for kind, (top, bottom) in forgeries.items():
+                    with self.subTest(mode=mode, verbose=verbose, forgery=kind):
+                        n += 1
+                        (self.repo / "a.txt").write_text(f"clean {n}\n")
+                        self.git(self.repo, "add", "a.txt")
+                        (self.tmp / "top").write_text(top)
+                        (self.tmp / "bottom").write_text(bottom)
+                        editor = self.editor(
+                            f"cat '{self.tmp}/top' \"$1\" '{self.tmp}/bottom' > \"$1.new\""
+                            " && mv \"$1.new\" \"$1\"\n")
+                        flags = ((f"--cleanup={mode}",) if mode else ()) + verbose
+                        before = self.head(self.repo)
+                        result = subprocess.run(
+                            ["git", "commit", "-q", *flags], cwd=self.repo,
+                            env={**self.env, "GIT_EDITOR": editor},
+                            capture_output=True, text=True, timeout=60)
+                        if self.head(self.repo) != before:
+                            self.assertNotIn(
+                                SECRET, self.git(self.repo, "log", "-1", "--format=%B"))
+                        else:
+                            self.assertEqual(result.returncode, 1, result.stderr)
+
+    def forged_commit(self, top: str, bottom: str, *flags: str):
+        (self.tmp / "top").write_text(top)
+        (self.tmp / "bottom").write_text(bottom)
+        editor = self.editor(
+            f"cat '{self.tmp}/top' \"$1\" '{self.tmp}/bottom' > \"$1.new\""
+            " && mv \"$1.new\" \"$1\"\n")
+        return subprocess.run(["git", "commit", "-q", *flags], cwd=self.repo,
+                              env={**self.env, "GIT_EDITOR": editor},
+                              capture_output=True, text=True, timeout=60)
+
+    def test_the_hook_drops_no_text_git_keeps_but_a_matching_line(self) -> None:
+        # Last-round class pass: the write-back dropped every line the
+        # hook skipped, so a forged marker cost text git keeps. It now
+        # removes only a skipped line that matches a pattern, and says so.
+        self.write_patterns()
+        self.run_guard("install")
+        drop = ("# Please enter the commit message for your changes. Lines starting\n"
+                "# with '#' will be ignored, and an empty message aborts the commit.\n")
+        cut = self.CUT + ("# Do not modify or remove the line above.\n"
+                          "# Everything below it will be ignored.\n")
+        cases = (
+            ("drop line", f"add\n\n# kept heading\n# {SECRET}\n", drop,
+             ("--cleanup=whitespace",), "# kept heading"),
+            ("cut block", "add\n", cut + f"kept tail\n{SECRET}\n", (), "kept tail"),
+        )
+        for n, (kind, top, bottom, flags, kept) in enumerate(cases):
+            with self.subTest(forgery=kind):
+                (self.repo / "a.txt").write_text(f"clean {n}\n")
+                self.git(self.repo, "add", "a.txt")
+                before = self.head(self.repo)
+                result = self.forged_commit(top, bottom, *flags)
+                self.assertNotEqual(self.head(self.repo), before, result.stderr)
+                message = self.git(self.repo, "log", "-1", "--format=%B")
+                self.assertIn(kept, message)
+                self.assertNotIn(SECRET, message)
+                self.assertIn("removed 1 message line", result.stderr)
+                self.assertNotIn(SECRET, result.stderr)
+        # No skipped line matches: the file is not touched at all.
+        (self.repo / "a.txt").write_text("clean again\n")
+        self.git(self.repo, "add", "a.txt")
+        result = self.forged_commit("add\n\n# kept heading\n", drop, "--cleanup=whitespace")
+        self.assertNotIn("removed", result.stderr)
+        self.assertIn("# kept heading", self.git(self.repo, "log", "-1", "--format=%B"))
+
+    def test_a_pattern_that_matches_gits_cut_line_keeps_the_cut(self) -> None:
+        # Ruling round, blocker 1: the write-back removed git's own cut
+        # line when a pattern matched it, so `commit -v` recorded the
+        # diff below it as message text.
+        self.write_patterns(">8\n")
+        self.run_guard("install")
+        (self.repo / "a.txt").write_text("clean line\n")
+        self.git(self.repo, "add", "a.txt")
+        result = self.edited_commit(self.repo, "-v")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        message = self.git(self.repo, "log", "-1", "--format=%B")
+        self.assertNotIn("clean line", message)
+        self.assertNotIn("diff --git", message)
+
+    def test_a_failed_write_back_keeps_the_typed_message(self) -> None:
+        # The write-back replaces the file by a rename, so a failure
+        # leaves the typed message whole and the commit aborted.
+        self.write_patterns()
+        text = ("add\n# Please enter the commit message for your changes. Lines starting\n"
+                "# with '#' will be ignored, and an empty message aborts the commit.\n"
+                f"# note {SECRET}\n")
+        path = pathlib.Path(self.message_file(text))
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "mv").write_text("#!/bin/sh\nexit 1\n")
+        (bin_dir / "mv").chmod(0o755)
+        env = {**self.hook_env(True), "PATH": f"{bin_dir}:{self.env['PATH']}"}
+        result = subprocess.run(["sh", str(self.script), "commit-hook", str(path)],
+                                cwd=self.repo, env=env, capture_output=True, text=True,
+                                timeout=60)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(path.read_text(), text)
+        self.assertFalse(path.with_name(path.name + ".leak-guard").exists())
+
+    def test_commit_hook_reads_git_template_not_one_in_the_text(self) -> None:
+        # Review round 6: the hook took the first "will be ignored" line,
+        # and an amended or -F message above git's template can carry one.
+        # git's template comes last, so its own line wins.
+        self.write_patterns()
+        old = ("add\n\n# Please enter the commit message for your changes."
+               " Lines starting\n# with '#' will be ignored, and an empty"
+               f" message aborts the commit.\n# {SECRET}\n")
+        for mode in ("whitespace", "verbatim", "scissors"):
+            with self.subTest(mode=mode):
+                message, seen = self.recorded(old, True, f"--cleanup={mode}")
+                self.assertIn(SECRET, message)
+                self.assertEqual(self.run_hook(seen, True), 1)
+        cut = self.CUT + ("# Do not modify or remove the line above.\n"
+                          "# Everything below it will be ignored.\n")
+        with self.subTest(text="typed cut block, strip, no -v"):
+            message, seen = self.recorded(f"add\n\n{cut}{SECRET}\n", True)
+            self.assertIn(SECRET, message)
+            self.assertEqual(self.run_hook(seen, True), 1)
+
+    def test_a_kept_markdown_heading_is_refused_at_commit(self) -> None:
+        # Round 1: `git commit -m` keeps the heading, so git gives the
+        # hook GIT_EDITOR=: and the hook reads the line.
+        self.write_patterns()
+        heading = f"# Heading {SECRET}"
+        self.commit("b.txt", "x\n", f"add\n\n{heading}")
+        self.assertIn(heading, self.git(self.repo, "log", "-1", "--format=%B"))
+        self.run_guard("install")
+        result = self.try_commit(self.repo, "a.txt", "clean\n", f"add\n\n{heading}")
+        self.assertEqual(result.returncode, 1, result.stderr)
+
+    # Review round 1 (sd:12871): diff config must not change what is read.
+    PREFIX_CONFIGS = (
+        (("diff.noprefix", "true"),),
+        (("diff.mnemonicPrefix", "true"),),
+        (("diff.srcPrefix", "x/"), ("diff.dstPrefix", "yy/")),
+    )
+
+    def set_config(self, pairs) -> None:
+        for key, value in pairs:
+            self.git(self.repo, "config", key, value)
+
+    def unset_config(self, pairs) -> None:
+        for key, _ in pairs:
+            self.git(self.repo, "config", "--unset", key)
+
+    def test_diff_prefix_config_cannot_hide_a_path_at_commit(self) -> None:
+        self.write_patterns()
+        self.run_guard("install")
+        (self.repo / f"{SECRET}.bin").write_bytes(b"\0")
+        self.git(self.repo, "add", "-A")
+        for pairs in self.PREFIX_CONFIGS:
+            with self.subTest(config=pairs):
+                self.set_config(pairs)
+                result = self.run_guard("commit-hook", self.message_file("add\n"))
+                self.unset_config(pairs)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("path withheld", result.stderr)
+
+    def test_diff_prefix_config_cannot_hide_a_path_at_push(self) -> None:
+        self.write_patterns()
+        (self.repo / f"{SECRET}.bin").write_bytes(b"\0")
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-q", "--no-verify", "-m", "add")
+        sha = self.head(self.repo)
+        for pairs in self.PREFIX_CONFIGS:
+            with self.subTest(config=pairs):
+                self.set_config(pairs)
+                result = self.run_guard("check")
+                self.unset_config(pairs)
+                self.assertRefused(result, sha)
+
+    def test_diff_relative_cannot_hide_a_file_outside_the_cwd(self) -> None:
+        self.write_patterns()
+        sub = self.repo / "sub"
+        sub.mkdir()
+        sha = self.commit("a.txt", f"{SECRET}\n", "add")
+        self.git(self.repo, "config", "diff.relative", "true")
+        self.assertRefused(self.run_guard("check", cwd=sub), sha)
+        (self.repo / "b.txt").write_text(f"{SECRET}\n")
+        self.git(self.repo, "add", "-A")
+        result = self.run_guard("commit-hook", self.message_file("add\n"), cwd=sub)
+        self.assertEqual(result.returncode, 1, result.stderr)
+
+    def test_diff_prefix_config_cannot_hide_a_path_in_a_merge(self) -> None:
+        self.write_patterns()
+        self.git(self.repo, "switch", "-q", "-c", "side")
+        self.commit("c.txt", "side\n", "side")
+        self.git(self.repo, "switch", "-q", "main")
+        self.commit("c.txt", "main\n", "main")
+        self.git(self.repo, "config", "diff.noprefix", "true")
+        subprocess.run(["git", "merge", "-q", "side"], cwd=self.repo, env=self.env,
+                       capture_output=True, text=True, timeout=60)
+        (self.repo / f"{SECRET}.bin").write_bytes(b"\0")
+        (self.repo / "c.txt").write_text("main\n")
+        self.git(self.repo, "add", "-A")
+        result = self.run_guard("commit-hook", self.message_file("merge side\n"))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("path withheld", result.stderr)
+
+    def test_commit_hook_refuses_the_path_of_a_binary_or_empty_file(self) -> None:
+        self.write_patterns()
+        self.run_guard("install")
+        for name, data in ((f"{SECRET}.bin", b"\0\1\2"), (f"{SECRET}.txt", b""),
+                           (f"a b {SECRET}.bin", b"\0"), (f"caf\u00e9 {SECRET}.bin", b"\0")):
+            with self.subTest(name=name):
+                (self.repo / name).write_bytes(data)
+                self.git(self.repo, "add", "-A")
+                result = subprocess.run(["git", "commit", "-q", "-m", "add"], cwd=self.repo,
+                                        env=self.env, capture_output=True, text=True,
+                                        timeout=60)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("path withheld", result.stderr)
+                self.assertNotIn(SECRET, result.stderr)
+                self.git(self.repo, "reset", "-q")
+                (self.repo / name).unlink()
+
+    def test_push_refuses_the_path_of_a_binary_file(self) -> None:
+        self.write_patterns()
+        (self.repo / f"{SECRET}.bin").write_bytes(b"\0\1\2")
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-q", "--no-verify", "-m", "add")
+        sha = self.head(self.repo)
+        self.assertRefused(self.run_guard("check"), sha)
+
+    def test_deleting_a_file_whose_path_matches_passes(self) -> None:
+        # Removing the leak must not be refused.
+        self.write_patterns()
+        self.commit(f"{SECRET}.txt", "x\n", "older")
+        self.git(self.repo, "push", "-q", "origin", "HEAD:main")
+        self.run_guard("install")
+        self.git(self.repo, "rm", "-q", f"{SECRET}.txt")
+        result = subprocess.run(["git", "commit", "-q", "-m", "drop"], cwd=self.repo,
+                                env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.run_guard("check").returncode, 0)
+
+    def test_the_guard_stays_on_after_the_clone_moves(self) -> None:
+        # Lead review at d8001ce2: install pinned an absolute
+        # core.hooksPath, so once the clone moved git ran no hook at all.
+        self.write_patterns()
+        for hooks_path in (None, "githooks"):
+            with self.subTest(hooks_path=hooks_path):
+                old = self.tmp / f"old-{hooks_path}"
+                self.git(self.tmp, "clone", "-q", str(self.remote), str(old))
+                if hooks_path:
+                    self.git(old, "config", "core.hooksPath", hooks_path)
+                self.assertEqual(self.run_guard("install", str(old)).returncode, 0)
+                moved = self.tmp / f"moved-{hooks_path}"
+                old.rename(moved)
+                linked = self.tmp / f"wt-{hooks_path}"
+                self.git(moved, "worktree", "add", "-q", "-b", f"t-{hooks_path}",
+                         str(linked))
+                for cwd in (moved, linked):
+                    before = self.head(cwd)
+                    result = self.try_commit(cwd, "a.txt", f"{SECRET}\n", "add")
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(self.head(cwd), before)
+                    self.git(cwd, "commit", "-q", "--no-verify", "-m", "add")
+                    pushed = subprocess.run(
+                        ["git", "push", "origin", f"HEAD:refs/heads/p-{cwd.name}"],
+                        cwd=cwd, env=self.env, capture_output=True, text=True,
+                        timeout=60)
+                    self.assertEqual(pushed.returncode, 1, pushed.stderr)
+                    self.assertIn("push refused", pushed.stderr)
+
+    def test_a_relative_hooks_path_gets_config_hooks_in_every_worktree(self) -> None:
+        # git resolves a relative core.hooksPath against each worktree's
+        # root, so a linked worktree ran none of the main checkout's hook
+        # files. Config hooks run everywhere; the path and another tool's
+        # hooks there stay as they are.
+        self.write_patterns()
+        self.git(self.repo, "config", "core.hooksPath", "githooks")
+        foreign = self.repo / "githooks" / "pre-push"
+        foreign.parent.mkdir()
+        foreign.write_text("#!/bin/sh\nexit 0\n")
+        foreign.chmod(0o755)
+        linked = self.tmp / "wt"
+        self.git(self.repo, "worktree", "add", "-q", "-b", "topic", str(linked))
+        result = self.run_guard("install", cwd=linked)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git(self.repo, "config", "core.hooksPath").strip(), "githooks")
+        self.assertEqual(foreign.read_text(), "#!/bin/sh\nexit 0\n")
+        self.assertFalse((self.repo / "githooks" / "commit-msg").exists())
+        refused = self.try_commit(linked, "a.txt", f"{SECRET}\n", "add")
+        self.assertEqual(refused.returncode, 1, refused.stderr)
+        self.git(linked, "commit", "-q", "--no-verify", "-m", "add")
+        pushed = subprocess.run(["git", "push", "origin", "topic"], cwd=linked,
+                                env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(pushed.returncode, 1, pushed.stderr)
+        self.assertIn("push refused", pushed.stderr)
+        self.assertEqual(self.run_guard("install", cwd=linked).returncode, 0)
+        # The foreign hook stays, and remove says so with exit 2.
+        self.assertEqual(self.run_guard("remove").returncode, 2)
+        listed = subprocess.run(["git", "config", "--get-regexp", "^hook[.]"],
+                                cwd=self.repo, env=self.env, capture_output=True, text=True)
+        self.assertEqual(listed.stdout, "")
+        self.assertEqual(foreign.read_text(), "#!/bin/sh\nexit 0\n")
+
+    def hook_sections(self) -> str:
+        return subprocess.run(["git", "config", "--get-regexp", "^hook[.]"],
+                              cwd=self.repo, env=self.env, capture_output=True,
+                              text=True).stdout
+
+    def test_install_retires_the_other_mechanism(self) -> None:
+        # Review at 2d7964f3: moving between hook files and config hooks
+        # left the old ones live: a guard file in a relative folder, in
+        # the main checkout or a linked worktree, or a config hook once
+        # the path is no longer relative. Another tool's file stays.
+        linked = self.tmp / "wt"
+        self.git(self.repo, "worktree", "add", "-q", "-b", "topic", str(linked))
+        marker = ("#!/bin/sh\n# installed by local-leak-guard\n"
+                  "exec sh '/gone/local-leak-guard/leak-guard.sh' hook \"$@\"\n")
+        old = []
+        for top in (self.repo, linked):
+            for name in ("pre-push", "commit-msg"):
+                path = top / "githooks" / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(marker)
+                path.chmod(0o755)
+                old.append(path)
+        foreign = self.repo / "githooks" / "post-commit"
+        foreign.write_text("#!/bin/sh\nexit 0\n")
+        self.git(self.repo, "config", "core.hooksPath", "githooks")
+        result = self.run_guard("install")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([p for p in old if p.exists()], [])
+        self.assertTrue(foreign.exists())
+        self.git(self.repo, "config", "--unset", "core.hooksPath")
+        result = self.run_guard("install")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.repo / ".git" / "hooks" / "pre-push").exists())
+        self.assertEqual(self.hook_sections(), "")
+
+    def test_install_keeps_an_edited_hook_or_config_hook(self) -> None:
+        # Last-round class pass: the marker alone does not prove the
+        # guard wrote the whole file, nor the key name the whole section.
+        # An edited one stays as it is, and install and remove exit 2.
+        edited = ("#!/bin/sh\n# installed by local-leak-guard\nrun-my-linter\n"
+                  "exec sh '/gone/local-leak-guard/leak-guard.sh' hook \"$@\"\n")
+        path = self.repo / "githooks" / "pre-push"
+        path.parent.mkdir()
+        path.write_text(edited)
+        path.chmod(0o755)
+        self.git(self.repo, "config", "core.hooksPath", "githooks")
+        result = self.run_guard("install")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(path.read_text(), edited)
+        self.assertIn("was edited", result.stderr)
+        # An edited config hook: under a relative path, then without one.
+        key = "hook.leak-guard-commit-msg"
+        for step in ("relative", "plain", "remove"):
+            with self.subTest(step=step):
+                self.git(self.repo, "config", f"{key}.command", "my-own-check")
+                self.git(self.repo, "config", f"{key}.event", "commit-msg")
+                if step == "plain":
+                    self.git(self.repo, "config", "--unset", "core.hooksPath")
+                result = self.run_guard("remove" if step == "remove" else "install")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("was edited", result.stderr)
+                self.assertEqual(
+                    self.git(self.repo, "config", f"{key}.command").strip(), "my-own-check")
+
+    def test_only_a_hook_naming_the_guard_is_the_guards(self) -> None:
+        # Ruling round, blockers 2 and 3: a three-line hook that keeps the
+        # marker but runs another script is not the guard's, and remove
+        # went by the marker alone.
+        wrapper = ("#!/bin/sh\n# installed by local-leak-guard\n"
+                   "exec sh '/local/pre-push-wrapper.sh' hook \"$@\"\n")
+        edited = "#!/bin/sh\n# installed by local-leak-guard\nrun-my-linter\n"
+        for kind, text in (("wrapper", wrapper), ("edited", edited)):
+            with self.subTest(verb="remove", hook=kind):
+                path = self.repo / ".git" / "hooks" / "pre-push"
+                path.write_text(text)
+                result = self.run_guard("remove")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(path.read_text(), text)
+                path.unlink()
+        self.git(self.repo, "config", "core.hooksPath", "githooks")
+        path = self.repo / "githooks" / "pre-push"
+        path.parent.mkdir()
+        path.write_text(wrapper)
+        with self.subTest(verb="install", hook="wrapper"):
+            result = self.run_guard("install")
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertEqual(path.read_text(), wrapper)
+        key = "hook.leak-guard-commit-msg"
+        self.git(self.repo, "config", f"{key}.command", "sh '/local/wrapper.sh' commit-hook")
+        with self.subTest(verb="remove", hook="config wrapper"):
+            result = self.run_guard("remove")
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("wrapper.sh", self.git(self.repo, "config", f"{key}.command"))
+
+    def test_a_git_without_config_hooks_fails_the_install(self) -> None:
+        # With a relative core.hooksPath the guard needs config hooks; a
+        # git that runs none must not report the guard installed.
+        self.git(self.repo, "config", "core.hooksPath", "githooks")
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        real = shutil.which("git", path=self.env["PATH"])
+        fake = bin_dir / "git"
+        fake.write_text(
+            "#!/bin/sh\nfor a; do [ \"$a\" = hook ] && exit 129; done\n"
+            f"exec '{real}' \"$@\"\n")
+        fake.chmod(0o755)
+        self.env["PATH"] = f"{bin_dir}:{self.env['PATH']}"
+        result = self.run_guard("install")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("runs no config hooks", result.stderr)
+        listed = subprocess.run(["git", "config", "--get-regexp", "^hook[.]"],
+                                cwd=self.repo, env=self.env, capture_output=True, text=True)
+        self.assertEqual(listed.stdout, "")
+
     def test_commit_hook_with_no_pattern_file_passes(self) -> None:
         self.run_guard("install")
         result = self.try_commit(self.repo, "a.txt", f"{SECRET}\n", "add")
@@ -613,16 +1325,177 @@ class LeakGuardTest(unittest.TestCase):
         result = self.run_guard("commit-hook")
         self.assertEqual(result.returncode, 2)
 
-    def test_a_foreign_commit_msg_hook_keeps_but_does_not_block_pre_push(self) -> None:
-        # Review round 1: each hook guards on its own; another tool's
-        # commit-msg hook must not leave the push unguarded.
-        hooks = self.repo / ".git" / "hooks"
-        (hooks / "commit-msg").write_text("#!/bin/sh\nexit 0\n")
+    # sd:12935: another tool's commit-msg hook (the pack links its own)
+    # stays where its installer looks; the guard runs beside it.
+
+    STUB = "#!/bin/sh\n! grep -q BAD \"$1\"\n"
+    # The pack's `make hooks` check: the path holds its link or nothing.
+    MAKE_HOOKS = ('link="$1/commit-msg"; target="$2"; '
+                  'if [ -e "$link" ] && [ "$(readlink "$link")" != "$target" ]; then exit 1; fi; '
+                  'ln -sfn "$target" "$link"')
+
+    def foreign_hook(self, link: bool = True) -> pathlib.Path:
+        """A commit-msg hook another tool wrote; it refuses a message 'BAD'."""
+        stub = self.tmp / "other-tool" / "commit-msg"
+        stub.parent.mkdir(exist_ok=True)
+        stub.write_text(self.STUB)
+        stub.chmod(0o755)
+        hook = self.repo / ".git" / "hooks" / "commit-msg"
+        if link:
+            hook.symlink_to(stub)
+        else:
+            shutil.copy(stub, hook)
+        return hook
+
+    def config_hooks(self) -> str:
+        return subprocess.run(["git", "config", "--get-regexp", "^hook[.]"], cwd=self.repo,
+                              env=self.env, capture_output=True, text=True).stdout
+
+    def make_hooks(self) -> int:
+        return subprocess.run(
+            ["sh", "-c", self.MAKE_HOOKS, "sh", str(self.repo / ".git" / "hooks"),
+             str(self.tmp / "other-tool" / "commit-msg")],
+            env=self.env, capture_output=True, timeout=60).returncode
+
+    def test_a_foreign_commit_msg_hook_stays_and_the_guard_runs_beside_it(self) -> None:
+        self.write_patterns()
+        for link in (True, False):
+            with self.subTest(link=link):
+                hook = self.foreign_hook(link)
+                result = self.run_guard("install")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(hook.is_symlink(), link)
+                self.assertEqual(hook.read_text(), self.STUB)
+                self.assertIn(" hook ", (hook.parent / "pre-push").read_text())
+                before = self.head(self.repo)
+                leak = self.try_commit(self.repo, "a.txt", f"host {SECRET}\n", "add")
+                self.assertEqual(leak.returncode, 1, leak.stderr)
+                self.assertIn("commit refused", leak.stderr)
+                bad = self.try_commit(self.repo, "a.txt", "clean\n", "BAD")
+                self.assertNotEqual(bad.returncode, 0, bad.stderr)
+                self.assertEqual(self.head(self.repo), before)
+                ok = self.try_commit(self.repo, "a.txt", f"clean {link}\n", "add")
+                self.assertEqual(ok.returncode, 0, ok.stderr)
+                self.assertEqual(self.run_guard("install").returncode, 0)
+                self.assertEqual(hook.read_text(), self.STUB)
+                self.run_guard("remove")
+                self.assertEqual(hook.read_text(), self.STUB)
+                self.assertEqual(self.config_hooks(), "")
+                hook.unlink()
+
+    def test_the_packs_make_hooks_still_runs_after_install(self) -> None:
+        # Review round 1: `make hooks` refuses a commit-msg path that is
+        # not its link, so the guard must not take that path over.
+        self.write_patterns()
+        self.foreign_hook()
+        self.assertEqual(self.run_guard("install").returncode, 0)
+        self.assertEqual(self.make_hooks(), 0)
+        # A relink after install leaves the guard on.
+        leak = self.try_commit(self.repo, "a.txt", f"host {SECRET}\n", "add")
+        self.assertEqual(leak.returncode, 1, leak.stderr)
+
+    def test_a_dangling_commit_msg_link_stays_for_its_installer(self) -> None:
+        # The pack's `make hooks` replaces a dangling link of its own; the
+        # guard neither moves it nor writes through it.
+        hook = self.foreign_hook()
+        shutil.rmtree(self.tmp / "other-tool")
+        self.assertEqual(self.run_guard("install").returncode, 0)
+        self.assertTrue(hook.is_symlink())
+        self.assertFalse(hook.exists())
+        self.assertFalse((self.tmp / "other-tool").exists())
+        self.assertIn("commit-hook", self.config_hooks())
+
+    def test_a_git_without_config_hooks_keeps_the_foreign_hook(self) -> None:
+        # The failure names its cause, not the relative-path case.
+        hook = self.foreign_hook()
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        real = shutil.which("git", path=self.env["PATH"])
+        fake = bin_dir / "git"
+        fake.write_text(
+            "#!/bin/sh\nfor a; do [ \"$a\" = hook ] && exit 129; done\n"
+            f"exec '{real}' \"$@\"\n")
+        fake.chmod(0o755)
+        self.env["PATH"] = f"{bin_dir}:{self.env['PATH']}"
         result = self.run_guard("install")
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("commit-msg exists and was not written", result.stderr)
-        self.assertEqual((hooks / "commit-msg").read_text(), "#!/bin/sh\nexit 0\n")
-        self.assertIn(" hook ", (hooks / "pre-push").read_text())
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("runs no config hooks", result.stderr)
+        self.assertNotIn("relative", result.stderr)
+        self.assertEqual(hook.read_text(), self.STUB)
+        self.assertEqual(self.config_hooks(), "")
+        self.assertIn(" hook ", (hook.parent / "pre-push").read_text())
+
+    # Review round 2: a hook path that is a link is another tool's, even
+    # one to a file the guard wrote in another clone. The guard never
+    # writes, makes executable or deletes through or at a link.
+
+    SHARED = ("#!/bin/sh\n# installed by local-leak-guard\n"
+              "exec sh '/elsewhere/local-leak-guard/leak-guard.sh' {} \"$@\"\n")
+
+    def shared_hook(self, hooks: pathlib.Path, name: str) -> tuple[pathlib.Path, pathlib.Path, str]:
+        """A link at hooks/<name> to a guard-written file other clones share."""
+        text = self.SHARED.format("hook" if name == "pre-push" else "commit-hook")
+        shared = self.tmp / "shared" / name
+        shared.parent.mkdir(exist_ok=True)
+        shared.write_text(text)
+        shared.chmod(0o644)
+        hooks.mkdir(exist_ok=True)
+        link = hooks / name
+        link.symlink_to(shared)
+        return link, shared, text
+
+    def test_install_never_writes_through_a_linked_hook(self) -> None:
+        hooks = self.repo / ".git" / "hooks"
+        for name in ("pre-push", "commit-msg"):
+            with self.subTest(name=name):
+                link, shared, text = self.shared_hook(hooks, name)
+                result = self.run_guard("install", str(self.repo), name)
+                # commit-msg runs beside it as a config hook; pre-push is
+                # the operator's to merge.
+                self.assertEqual(result.returncode, 2 if name == "pre-push" else 0, result.stderr)
+                self.assertTrue(link.is_symlink())
+                self.assertEqual(shared.read_text(), text)
+                self.assertFalse(os.access(shared, os.X_OK))
+
+    def test_install_never_creates_the_target_of_a_dangling_link(self) -> None:
+        hooks = self.repo / ".git" / "hooks"
+        for name in ("pre-push", "commit-msg"):
+            with self.subTest(name=name):
+                link, shared, _ = self.shared_hook(hooks, name)
+                shared.unlink()
+                result = self.run_guard("install", str(self.repo), name)
+                self.assertEqual(result.returncode, 2 if name == "pre-push" else 0, result.stderr)
+                self.assertTrue(link.is_symlink())
+                self.assertFalse(shared.exists())
+
+    def test_remove_keeps_a_linked_hook(self) -> None:
+        hooks = self.repo / ".git" / "hooks"
+        kept = [self.shared_hook(hooks, name) for name in ("pre-push", "commit-msg")]
+        result = self.run_guard("remove")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        for link, shared, text in kept:
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(shared.read_text(), text)
+        # A dangling one is not the guard's either.
+        kept[0][1].unlink()
+        self.assertEqual(self.run_guard("remove").returncode, 2)
+        self.assertTrue(kept[0][0].is_symlink())
+
+    def test_a_relative_hooks_path_keeps_a_linked_hook(self) -> None:
+        kept = [self.shared_hook(self.repo / "githooks", name)
+                for name in ("pre-push", "commit-msg")]
+        self.git(self.repo, "config", "core.hooksPath", "githooks")
+        result = self.run_guard("install")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for link, shared, text in kept:
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(shared.read_text(), text)
+
+    def test_the_guards_own_commit_msg_file_is_still_replaced_in_place(self) -> None:
+        self.assertEqual(self.run_guard("install").returncode, 0)
+        hook = self.repo / ".git" / "hooks" / "commit-msg"
+        self.assertIn(" commit-hook ", hook.read_text())
+        self.assertEqual(self.config_hooks(), "")
 
     def test_a_foreign_pre_push_hook_does_not_block_commit_msg(self) -> None:
         hooks = self.repo / ".git" / "hooks"
