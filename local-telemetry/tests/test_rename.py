@@ -48,8 +48,17 @@ class Rename(Base):
         self.assertEqual(self.run_verb("mode", expect=0).stdout, "local\n")
 
     def test_the_alias_runs_the_new_tool(self):
-        done = self.run_alias("help")
-        self.assertIn("usage: telemetry.sh", done.stdout)
+        self.assertEqual(self.run_alias("mode").stdout, "local\n")
+
+    def test_the_alias_declares_no_status_so_the_sweep_checks_one_tool(self):
+        # sd:12797: local-health-check asks each folder's `help` for the
+        # convention-6 phrase; a passed-through help made the sweep run the
+        # collector's status twice and report one fault twice.
+        for verb in ("help", "-h", "--help"):
+            with self.subTest(verb=verb):
+                done = self.run_alias(verb)
+                self.assertIn("local-telemetry/telemetry.sh", done.stdout)
+                self.assertNotIn("local-health-check", done.stdout + done.stderr)
 
     def run_alias(self, *args):
         import subprocess

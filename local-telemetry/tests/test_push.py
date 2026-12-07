@@ -36,6 +36,13 @@ SD = """#!/bin/sh
 echo '{"holders": [{"pid": 1}], "waiters": [{"pid": 2}, {"pid": 3}]}'
 """
 
+# Fixed pages, so no case reads this machine's memory (sd:12797).
+VM_STAT = """#!/bin/sh
+echo 'Mach Virtual Memory Statistics: (page size of 16384 bytes)'
+echo 'Pages free:                               10.'
+echo 'Pages inactive:                           5.'
+"""
+
 
 class Collector(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
@@ -96,6 +103,8 @@ class Push(unittest.TestCase):
         stubs.mkdir()
         (stubs / "sd").write_text(SD, encoding="utf-8")
         (stubs / "sd").chmod(0o755)
+        (stubs / "vm_stat").write_text(VM_STAT, encoding="utf-8")
+        (stubs / "vm_stat").chmod(0o755)
         self.state = self.root / "state"
         self.server = http.server.HTTPServer(("127.0.0.1", 0), Collector)
         self.server.got, self.server.code, self.server.answer = [], 200, b"{}"
@@ -133,6 +142,7 @@ class Push(unittest.TestCase):
         got = self.metrics()
         self.assertIn(("host", "system.cpu.load_average.5m"), got)
         self.assertIn(("host", "system.filesystem.free"), got)
+        self.assertEqual(got[("host", "system.memory.available")][0]["asDouble"], 15.0 * 16384)
         self.assertEqual(got[("sd-workflow", "sd.build.duration")][0]["asDouble"], 1800.0)
         self.assertEqual(got[("sd-workflow", "sd.item.lane_wait")][0]["asDouble"], 5400.0)
         # The pack's own count and cost for the item, whatever they are.
@@ -188,7 +198,7 @@ class Push(unittest.TestCase):
 
     def assert_unproven(self, answer=b"{}", code=200, headers=()):
         self.server.answer, self.server.code, self.server.headers = answer, code, list(headers)
-        done = self.push(expect=1)
+        done = self.done = self.push(expect=1)
         self.assertIn("FAIL", done.stdout)
         self.assertNotIn("Traceback", done.stderr)
         self.assertFalse((self.state / "push-cursor.json").exists())
@@ -217,6 +227,16 @@ class Push(unittest.TestCase):
         for count in (b"2.0", b'"2.0"', b'"2e0"', b"-1", b"true", b"null", b'" 2"', b"[2]"):
             with self.subTest(count=count):
                 self.assert_unproven(b'{"partialSuccess": {"rejectedDataPoints": ' + count + b"}}")
+
+    def test_a_count_too_long_for_an_int64_keeps_the_cursor(self):
+        # sd:12797: a 5000-digit string raised past int()'s digit limit
+        # and left a traceback, not the delivery error text.
+        for digits in (20, 40, 5000):
+            with self.subTest(digits=digits):
+                self.assert_unproven(b'{"partialSuccess": {"rejectedDataPoints": "'
+                                     + b"9" * digits + b'"}}')
+                self.assertIn("is not a count; the cursor stays", self.done.stdout)
+                self.assertLess(len(self.done.stdout), 1000)
 
     def test_a_status_other_than_200_keeps_the_cursor(self):
         for code in (201, 202, 204, 206):

@@ -268,6 +268,7 @@ def write_cursor(path, value):
 #: The most of an answer that is read. A whole delivery's answer is a few
 #: bytes; one longer than this is not judged by its first part.
 ANSWER_LIMIT = 1 << 16
+INT64_MAX = (1 << 63) - 1
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -321,9 +322,11 @@ def unproven(status, answer):
             return f"gave a {name} that is not an object"
         for field in ("rejectedDataPoints", "rejected_data_points"):
             count = partial.get(field, 0)
-            if isinstance(count, str) and count.isascii() and count.isdigit():
+            # Length first: int() refuses a string over 4300 digits with a
+            # ValueError, and a count past int64 is no count (sd:12797).
+            if isinstance(count, str) and count.isascii() and count.isdigit() and len(count) <= 19:
                 count = int(count)
-            if type(count) is not int or count < 0:
+            if type(count) is not int or not 0 <= count <= INT64_MAX:
                 return f"gave a {field} that is not a count"
             if count:
                 message = "".join(c if c.isprintable() else " " for c in str(partial.get("errorMessage", "")))
