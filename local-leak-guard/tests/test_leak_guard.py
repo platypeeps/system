@@ -22,6 +22,16 @@ SECRET = "zebra-canary-4711"
 PATTERNS = "# synthetic test patterns\n\nzebra-canary-[0-9]+\n"
 
 
+def utf8_locale() -> str:
+    """A UTF-8 locale this machine has; macOS names one, Linux images another."""
+    have = subprocess.run(["locale", "-a"], capture_output=True, text=True,
+                          errors="replace", check=False).stdout.split()
+    for name in ("en_US.UTF-8", "C.UTF-8", "C.utf8", "en_US.utf8"):
+        if name in have:
+            return name
+    return "en_US.UTF-8"
+
+
 def strip_commit_hook(text: str) -> str:
     """The guard as it was before the commit-hook verb (sd:12843)."""
     for line in ('  commit-hook) cmd_commit_hook "$@" ;;\n',
@@ -98,6 +108,43 @@ class LeakGuardTest(unittest.TestCase):
             input=stdin, capture_output=True, text=True, timeout=60,
             errors="replace",
         )
+
+    def test_a_skipped_line_with_invalid_utf8_is_still_removed(self) -> None:
+        # Merge of sd:12871 and sd:12876: the skipped-line grep read only
+        # in the locale, where a line with invalid bytes never matches, so
+        # a forged cut block kept the value in the message git records.
+        self.write_patterns()
+        self.run_guard("install")
+        self.env["LC_ALL"] = utf8_locale()
+        (self.tmp / "top").write_text("add\n")
+        (self.tmp / "bottom").write_bytes(
+            (self.CUT + "# Do not modify or remove the line above.\n"
+             "# Everything below it will be ignored.\nkept tail\n").encode()
+            + b"\xff " + SECRET.encode() + b"\n")
+        editor = self.editor(
+            f"cat '{self.tmp}/top' \"$1\" '{self.tmp}/bottom' > \"$1.new\""
+            " && mv \"$1.new\" \"$1\"\n")
+        result = subprocess.run(["git", "commit", "-q", "--allow-empty"], cwd=self.repo,
+                                env={**self.env, "GIT_EDITOR": editor},
+                                capture_output=True, timeout=60)
+        message = subprocess.run(["git", "log", "-1", "--format=%B"], cwd=self.repo,
+                                 env=self.env, capture_output=True, check=True).stdout
+        self.assertIn(b"kept tail", message, result.stderr)
+        self.assertNotIn(SECRET.encode(), message)
+        self.assertIn(b"removed 1 message line", result.stderr)
+
+    def test_a_skipped_line_only_the_byte_reading_matches_is_kept(self) -> None:
+        # Review 5: the byte reading removed valid UTF-8 text git keeps.
+        self.write_patterns(PATTERNS + self.BYTE_ONLY)
+        self.run_guard("install")
+        self.env["LC_ALL"] = utf8_locale()
+        cut = self.CUT + ("# Do not modify or remove the line above.\n"
+                          "# Everything below it will be ignored.\n")
+        result = self.forged_commit("add\n", cut + f"kept {self.BYTE_TEXT}\n",
+                                    "--allow-empty")
+        self.assertIn(f"kept {self.BYTE_TEXT}",
+                      self.git(self.repo, "log", "-1", "--format=%B"), result.stderr)
+        self.assertNotIn("removed", result.stderr)
 
     def push(self) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -228,6 +275,222 @@ class LeakGuardTest(unittest.TestCase):
         result = self.run_guard("check")
         self.assertNotIn("multibyte", result.stderr)
         self.assertRefused(result, sha)
+
+    # A tracked .gitattributes or a textconv driver turns added text into
+    # "Binary files differ" or converted text (sd:12876).
+    HIDERS = {
+        "-diff": "a.txt -diff\n",
+        "binary": "a.txt binary\n",
+        "textconv": "a.txt diff=conv\n",
+    }
+
+    def hide_from_diff(self, cwd: pathlib.Path, how: str) -> None:
+        (cwd / ".gitattributes").write_text(self.HIDERS[how])
+        # A driver that prints nothing: the added line vanishes from diffs.
+        self.git(cwd, "config", "diff.conv.textconv", "true")
+
+    def test_attributes_do_not_hide_an_added_line_from_check(self) -> None:
+        for how in self.HIDERS:
+            with self.subTest(how=how):
+                self.tearDown()
+                self.setUp()
+                self.write_patterns()
+                self.hide_from_diff(self.repo, how)
+                sha = self.commit("a.txt", f"host is {SECRET}\n", "add")
+                result = self.run_guard("check")
+                self.assertRefused(result, sha)
+                self.assertIn("added line a.txt", result.stderr)
+
+    # A textconv driver can decode what the raw blob hides; the raw read
+    # must add to the decoded one, not replace it (sd:12876 review 5).
+    def rot13_driver(self) -> None:
+        conv = self.tmp / "rot13.sh"
+        conv.write_text("tr 'A-Za-z' 'N-ZA-Mn-za-m' < \"$1\"\n")
+        (self.repo / ".gitattributes").write_text("*.r13 diff=rot\n")
+        self.git(self.repo, "config", "diff.rot.textconv", f"sh '{conv}'")
+        self.commit(".gitattributes", "*.r13 diff=rot\n", "attributes")
+        self.git(self.repo, "push", "-q", "origin", "HEAD:main")
+
+    ROT13 = SECRET.translate(str.maketrans(
+        "abcdefghijklmnopqrstuvwxyz", "nopqrstuvwxyzabcdefghijklm"))
+
+    def test_check_reads_what_a_textconv_driver_decodes(self) -> None:
+        self.write_patterns()
+        self.rot13_driver()
+        sha = self.commit("a.r13", f"host is {self.ROT13}\n", "add")
+        result = self.run_guard("check")
+        self.assertRefused(result, sha)
+        self.assertIn("added line a.r13", result.stderr)
+
+    def test_commit_hook_reads_what_a_textconv_driver_decodes(self) -> None:
+        self.write_patterns()
+        self.rot13_driver()
+        self.run_guard("install")
+        result = self.try_commit(self.repo, "a.r13", f"host is {self.ROT13}\n", "add")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("added line a.r13", result.stderr)
+
+    def test_a_merge_resolution_is_read_through_its_textconv_driver(self) -> None:
+        self.write_patterns()
+        self.rot13_driver()
+        self.git(self.repo, "switch", "-q", "-c", "side")
+        self.commit("c.r13", "side\n", "side")
+        self.git(self.repo, "switch", "-q", "main")
+        self.commit("c.r13", "main\n", "main")
+        self.run_guard("install")
+        subprocess.run(["git", "merge", "-q", "side"], cwd=self.repo, env=self.env,
+                       capture_output=True, text=True, timeout=60)
+        result = self.try_commit(self.repo, "c.r13", f"main\n{self.ROT13}\n", "merge side")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("added line c.r13", result.stderr)
+
+    def test_a_failing_textconv_driver_fails_closed(self) -> None:
+        # A diff git cannot produce is no proof of a clean commit.
+        self.write_patterns()
+        self.rot13_driver()
+        self.git(self.repo, "config", "diff.rot.textconv", "false")
+        self.commit("a.r13", f"host is {self.ROT13}\n", "add")
+        result = self.run_guard("check")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("git show", result.stderr)
+
+    # The byte reading is for lines the locale cannot read. On valid UTF-8
+    # it reads `..` as two bytes of one letter and matches what the
+    # operator's pattern does not (sd:12876 review 5).
+    BYTE_ONLY = "zebra..canary-[0-9]+\n"
+    BYTE_TEXT = "zebra\u00e9canary-42"
+
+    def test_valid_utf8_that_only_the_byte_reading_matches_passes(self) -> None:
+        self.write_patterns(PATTERNS + self.BYTE_ONLY)
+        self.env["LC_ALL"] = utf8_locale()
+        self.commit("a.txt", f"host {self.BYTE_TEXT}\n", "add")
+        result = self.run_guard("check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.run_guard("install")
+        result = self.try_commit(self.repo, "b.txt", f"host {self.BYTE_TEXT}\n", "add b")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_path_only_the_byte_reading_matches_is_named(self) -> None:
+        self.write_patterns(PATTERNS + self.BYTE_ONLY)
+        self.env["LC_ALL"] = utf8_locale()
+        name = f"{self.BYTE_TEXT}.txt"
+        sha = self.commit(name, f"host {SECRET}\n", "add")
+        result = self.run_guard("check")
+        self.assertRefused(result, sha)
+        self.assertIn(f"added line {name}", result.stderr)
+
+    # Bytes a forced-text diff carries must not stop the reader: awk ends a
+    # record at NUL, grep in a UTF-8 locale skips invalid bytes, and git
+    # quotes a non-ASCII path in octal (sd:12876 review round 1).
+    def commit_bytes(self, name: str, data: bytes) -> str:
+        (self.repo / name).write_bytes(data)
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-q", "--no-verify", "-m", "add")
+        return self.git(self.repo, "rev-parse", "HEAD").strip()
+
+    def test_a_nul_byte_before_a_value_on_its_line_does_not_hide_it(self) -> None:
+        self.write_patterns()
+        sha = self.commit_bytes("a.bin", b"\x00 host is " + SECRET.encode() + b"\n")
+        self.assertRefused(self.run_guard("check"), sha)
+
+    def test_a_nul_byte_a_pattern_dot_matches_is_still_matched(self) -> None:
+        # Last review round: deleting the NUL left nothing for `.` to match.
+        self.write_patterns("zebra.canary-[0-9]+\n")
+        sha = self.commit_bytes("a.bin", b"zebra\x00canary-42\n")
+        self.assertEqual(self.run_guard("check").returncode, 1)
+        self.run_guard("install")
+        (self.repo / "b.bin").write_bytes(b"zebra\x00canary-42\n")
+        self.git(self.repo, "add", "-A")
+        result = subprocess.run(["git", "commit", "-q", "-m", "add b"], cwd=self.repo,
+                                env=self.env, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.head(self.repo), sha)
+
+    def test_a_pattern_that_excludes_the_stand_in_still_matches_a_nul(self) -> None:
+        # Ruling round: `[^\x01]` matched neither the deleted NUL nor \001.
+        self.write_patterns("^a[^\x01]b$\n")
+        sha = self.commit_bytes("a.bin", b"a\x00b\n")
+        result = self.run_guard("check")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"{sha} added line a.bin", result.stderr)
+        self.run_guard("install")
+        (self.repo / "b.bin").write_bytes(b"a\x00b\n")
+        self.git(self.repo, "add", "-A")
+        result = subprocess.run(["git", "commit", "-q", "-m", "add b"], cwd=self.repo,
+                                env=self.env, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.head(self.repo), sha)
+
+    def test_a_nul_byte_inside_a_value_does_not_hide_it(self) -> None:
+        self.write_patterns()
+        half = len(SECRET) // 2
+        sha = self.commit_bytes(
+            "a.bin", SECRET[:half].encode() + b"\x00" + SECRET[half:].encode() + b"\n")
+        self.assertRefused(self.run_guard("check"), sha)
+
+    def test_a_nul_byte_does_not_hide_a_unicode_class_match(self) -> None:
+        self.write_patterns(self.UNICODE_CLASS)
+        self.commit_bytes("a.bin", b"x\x00 z\xc3\xa9bra-42\n")
+        self.env["LC_ALL"] = utf8_locale()
+        self.assertEqual(self.run_guard("check").returncode, 1)
+
+    def test_invalid_utf8_does_not_hide_a_value_in_a_utf8_locale(self) -> None:
+        self.write_patterns()
+        sha = self.commit_bytes("a.bin", b"\xff\xfe host is " + SECRET.encode() + b"\n")
+        self.env["LC_ALL"] = utf8_locale()
+        self.assertRefused(self.run_guard("check"), sha)
+
+    def test_a_non_ascii_path_is_matched_as_committed_and_withheld(self) -> None:
+        self.write_patterns("z\u00e9bra-[0-9]+\n")
+        sha = self.commit("z\u00e9bra-42.txt", "fine\n", "add")
+        result = self.run_guard("check")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(sha, result.stderr)
+        self.assertIn("path withheld", result.stderr)
+
+    # Patterns are read as the operator wrote them, in their locale, and
+    # the bytes are read too: neither reading may hide a hit or print a
+    # path the other would withhold (sd:12876 review round 2).
+    UNICODE_CLASS = "z[[:alpha:]]bra-[0-9]+\n"
+
+    def test_a_unicode_class_pattern_still_matches_in_a_utf8_locale(self) -> None:
+        self.write_patterns(self.UNICODE_CLASS)
+        sha = self.commit("a.txt", "host z\u00e9bra-42\n", "add")
+        self.env["LC_ALL"] = utf8_locale()
+        result = self.run_guard("check")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"{sha} added line a.txt", result.stderr)
+
+    def test_a_path_only_a_unicode_class_matches_is_withheld(self) -> None:
+        # The file's bytes hit in the C reading, its name in the locale's.
+        self.write_patterns(PATTERNS + self.UNICODE_CLASS)
+        sha = self.commit_bytes("z\u00e9bra-42.bin",
+                                b"\xff\xfe host " + SECRET.encode() + b"\n")
+        self.env["LC_ALL"] = utf8_locale()
+        result = self.run_guard("check")
+        self.assertRefused(result, sha)
+        self.assertNotIn("bra-42", result.stderr)
+        self.assertIn("added line (path withheld", result.stderr)
+
+    def test_an_anchored_pattern_withholds_a_path_with_a_space(self) -> None:
+        # git ends the +++ header of a path with a space in a tab; kept, it
+        # hid the path from `^...$` and the report printed it (round 3).
+        self.write_patterns("^zebra canary$\n")
+        sha = self.commit_bytes("zebra canary", b"\x00\nzebra canary\n")
+        result = self.run_guard("check")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"{sha} path (path withheld", result.stderr)
+        self.assertIn(f"{sha} added line (path withheld", result.stderr)
+        self.assertNotIn("zebra canary", result.stderr)
+
+    def test_a_nul_byte_does_not_hide_an_added_line(self) -> None:
+        self.write_patterns()
+        (self.repo / "a.bin").write_bytes(
+            b"\x00\x01head\nhost is " + SECRET.encode() + b"\n")
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-q", "--no-verify", "-m", "add")
+        sha = self.git(self.repo, "rev-parse", "HEAD").strip()
+        self.assertRefused(self.run_guard("check"), sha)
 
     def test_pushed_commits_are_not_checked_again(self) -> None:
         self.commit("a.txt", f"{SECRET}\n", "add")
@@ -426,6 +689,33 @@ class LeakGuardTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("path withheld", result.stderr)
         self.assertNotIn(SECRET, result.stderr)
+
+    def test_attributes_do_not_hide_an_added_line_from_commit_hook(self) -> None:
+        for how in self.HIDERS:
+            with self.subTest(how=how):
+                self.tearDown()
+                self.setUp()
+                self.write_patterns()
+                self.run_guard("install")
+                self.hide_from_diff(self.repo, how)
+                before = self.head(self.repo)
+                result = self.try_commit(self.repo, "a.txt", f"host {SECRET}\n", "add")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("added line a.txt", result.stderr)
+                self.assertNotIn(SECRET, result.stderr)
+                self.assertEqual(self.head(self.repo), before)
+
+    def test_commit_hook_sees_a_value_after_a_nul_byte(self) -> None:
+        self.write_patterns()
+        self.run_guard("install")
+        (self.repo / "a.bin").write_bytes(b"\x00 host " + SECRET.encode() + b"\n")
+        self.git(self.repo, "add", "-A")
+        before = self.head(self.repo)
+        result = subprocess.run(["git", "commit", "-q", "-m", "add"], cwd=self.repo,
+                                env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("added line a.bin", result.stderr)
+        self.assertEqual(self.head(self.repo), before)
 
     def test_commit_hook_skips_the_diff_of_a_merge(self) -> None:
         # A merge stages the other branch's lines, already published or
@@ -985,6 +1275,21 @@ class LeakGuardTest(unittest.TestCase):
                 self.git(self.repo, "reset", "-q")
                 (self.repo / name).unlink()
 
+    def test_a_mode_only_change_of_a_non_ascii_path_is_withheld(self) -> None:
+        # Merge of sd:12871 and sd:12876: a mode-only change has its path
+        # only in the diff --git header, which git quotes as octal escapes
+        # unless core.quotepath=off reaches that read too.
+        self.write_patterns("z\u00e9bra-[0-9]+\n")
+        name = "z\u00e9bra-42.sh"
+        self.commit(name, "fine\n", "add")
+        self.git(self.repo, "push", "-q", "origin", "HEAD:main")
+        (self.repo / name).chmod(0o755)
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-q", "--no-verify", "-m", "mode")
+        result = self.run_guard("check")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"{self.head(self.repo)} path (path withheld", result.stderr)
+
     def test_push_refuses_the_path_of_a_binary_file(self) -> None:
         self.write_patterns()
         (self.repo / f"{SECRET}.bin").write_bytes(b"\0\1\2")
@@ -1483,6 +1788,61 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(done.returncode, 1, done.stderr)
         self.assertEqual(done.stdout.split(), ["1", "3", "4"])
         self.assertNotIn(SECRET, done.stdout + done.stderr)
+
+    def test_invalid_utf8_does_not_hide_a_hit_in_a_utf8_locale(self) -> None:
+        (self.config / "privacy-patterns").write_text(PATTERNS)
+        env = dict(self.env, LC_ALL=utf8_locale())
+        result = subprocess.run(["sh", str(SCRIPT), "scan"], env=env, timeout=30,
+                                input=b"ok\n\xff\xfe " + SECRET.encode() + b"\n",
+                                capture_output=True, check=False)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, b"2\n")
+
+    def test_the_byte_reading_applies_only_to_lines_the_locale_cannot_read(self) -> None:
+        # Review 5: valid UTF-8 is read in the locale alone; a line with an
+        # invalid byte or a NUL is read as bytes too.
+        (self.config / "privacy-patterns").write_text("zebra..canary-[0-9]+\n")
+        env = dict(self.env, LC_ALL=utf8_locale())
+        result = subprocess.run(["sh", str(SCRIPT), "scan"], env=env, timeout=30,
+                                input="zebra\u00e9canary-42\n".encode()
+                                + b"\xff zebraXYcanary-42\n\x00 zebraXYcanary-42\n",
+                                capture_output=True, check=False)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, b"2\n3\n")
+
+    def test_a_nul_byte_hides_no_match_from_scan(self) -> None:
+        # Last review round: the NUL was replaced by an invalid byte, so
+        # the locale reading skipped the line and a split value no longer
+        # joined. The line is read with the NUL deleted, and with it kept
+        # as one character a `.` can match.
+        cases = (
+            ("z[[:alpha:]]bra-[0-9]+\n", b"x\x00 z\xc3\xa9bra-42\n"),
+            ("zebra-canary-[0-9]+\n", b"zebra-ca\x00nary-4711\n"),
+            ("zebra.canary-[0-9]+\n", b"zebra\x00canary-42\n"),
+            ("z[[:alpha:]]bra.canary-[0-9]+\n", b"z\xc3\xa9bra\x00canary-42\n"),
+            # Ruling round: no one stand-in for the NUL is safe from a
+            # pattern that excludes it, so a second one is read too.
+            ("^a[^\x01]b$\n", b"a\x00b\n"),
+            ("^a[[:cntrl:]]b$\n", b"a\x00b\n"),
+        )
+        env = dict(self.env, LC_ALL=utf8_locale())
+        for patterns, text in cases:
+            with self.subTest(patterns=patterns):
+                (self.config / "privacy-patterns").write_text(patterns)
+                result = subprocess.run(["sh", str(SCRIPT), "scan"], env=env, timeout=30,
+                                        input=b"clean\n" + text, capture_output=True,
+                                        check=False)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout, b"2\n")
+
+    def test_a_unicode_class_pattern_still_matches_in_a_utf8_locale(self) -> None:
+        (self.config / "privacy-patterns").write_text("z[[:alpha:]]bra-[0-9]+\n")
+        env = dict(self.env, LC_ALL=utf8_locale())
+        result = subprocess.run(["sh", str(SCRIPT), "scan"], env=env, timeout=30,
+                                input="ok\nz\u00e9bra-42\n".encode(),
+                                capture_output=True, check=False)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, b"2\n")
 
     def test_clean_text_exits_0_and_prints_nothing(self) -> None:
         (self.config / "privacy-patterns").write_text(PATTERNS)

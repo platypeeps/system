@@ -11,7 +11,12 @@
 # so a machine without the file can still push.
 #
 # What is checked, per commit being pushed: every added line of its diff, the
-# path of every file it touches, and its message. Author and committer fields
+# path of every file it touches, and its message. Diffs are read with
+# --text, through each textconv driver and raw, and grep with -a: a
+# .gitattributes -diff or binary, or a driver, would otherwise hide added
+# lines, and a driver can decode what the raw blob hides (sd:12876). Paths
+# are read unquoted (core.quotepath=off), so a pattern matches a non-ASCII
+# path as committed, not as git's octal escapes. Author and committer fields
 # are not checked; they carry the copyright holder's name by design.
 #
 # A hit prints the commit, the file and the kind of line, never the line
@@ -106,7 +111,7 @@ load_patterns() {
     printf '  Create it with one extended regular expression per line.\n' >&2
     return 1
   fi
-  grep -Ev '^[[:space:]]*(#|$)' "$PATTERNS" >"$1" || true
+  LC_ALL=C grep -Ev '^[[:space:]]*(#|$)' "$PATTERNS" >"$1" || true
   if [ ! -s "$1" ]; then
     printf '%s: warning: %s holds no pattern; push not checked.\n' "$ME" "$PATTERNS" >&2
     return 1
@@ -133,12 +138,12 @@ check_revs() {
   : >"$work/text"
   : >"$work/where"
   while read -r sha; do
-    git log -1 --format=%B "$sha" |
+    git log -1 --format=%B "$sha" | LC_ALL=C tr -d '\000' |
       LC_ALL=C awk -v s="$sha" -v t="$work/text" -v w="$work/where" '
         { print >> t; print s "\037\037message" >> w }'
-    # shellcheck disable=SC2086 # fixed options, no spaces
-    diff_git show $DIFF_OPTS --format= -p "$sha" |
-      collect_diff "$sha"
+    read_diff show --format= -p "$sha" >"$work/diff" ||
+      die "git show $sha failed"
+    collect_diff "$sha" <"$work/diff"
   done <"$work/commits"
   report_hits push
 }
@@ -148,13 +153,27 @@ check_revs() {
 # The path comes from the `diff --git` header: a binary, empty or mode-only
 # change has no `+++` line (sd:12871). --no-renames makes both halves the
 # same path; a quoted header keeps git's quoting. A deleted file's path is
-# not checked: removing a leak must pass.
+# not checked: removing a leak must pass. awk ends a record at a NUL
+# byte, so a diff that holds one is read in match_lines' three forms: the
+# NUL deleted, as \001 and as \377; emit drops the lines they share.
 collect_diff() {
-  LC_ALL=C awk -v s="$1" -v t="$work/text" -v w="$work/where" '
+  cat >"$work/cd.in"
+  {
+    LC_ALL=C tr -d '\000' <"$work/cd.in"
+    LC_ALL=C tr '\000' '\001' <"$work/cd.in" >"$work/cd.sub"
+    LC_ALL=C tr -d '\000' <"$work/cd.in" | cmp -s - "$work/cd.sub" || {
+      cat "$work/cd.sub"
+      LC_ALL=C tr '\000' '\377' <"$work/cd.in"
+    }
+  } | LC_ALL=C awk -v s="$1" -v t="$work/text" -v w="$work/where" '
+    # read_diff gives each line twice; keep the first.
+    function emit(x, kind) {
+      if ((path, kind, x) in seen) return
+      seen[path, kind, x] = 1
+      print x >> t; print s "\037" path "\037" kind >> w
+    }
     function flush() {
-      if (pending && !deleted && path != "") {
-        print path >> t; print s "\037" path "\037path" >> w
-      }
+      if (pending && !deleted && path != "") emit(path, "path")
       pending = 0
     }
     /^diff --git / {
@@ -166,8 +185,53 @@ collect_diff() {
     }
     hdr && /^deleted file mode / { deleted = 1; next }
     /^@@ / { flush(); hdr = 0; next }
-    !hdr && /^\+/ { print substr($0, 2) >> t; print s "\037" path "\037added line" >> w }
+    !hdr && /^\+/ { emit(substr($0, 2), "added line") }
     END { flush() }'
+}
+
+# match_lines <file>: print the number of each line of <file> a pattern
+# matches. Every line is read in the caller's locale, as the operator wrote
+# the patterns (a character class, a `.` for one non-ASCII letter). A line
+# that is not valid UTF-8 is read in the C locale too: grep in a UTF-8
+# locale can skip it, and a forced-text diff carries such lines (sd:12876).
+# A valid line is not: the C reading takes `..` for the two bytes of one
+# letter and matches what the pattern does not, which would refuse clean
+# text or drop a message line git keeps (review 5).
+# No tool here reads a NUL: awk ends a record at one, and grep reads a
+# whole file holding one as bytes, in any locale. So each line is read in
+# three forms, and a hit in any counts: the NUL deleted, so a value split
+# by one still joins; the NUL as \001, a valid character a `.` or a class
+# matches as it would the NUL; and the NUL as \377, for a pattern that
+# excludes \001 (ruling round). A line with a NUL counts as not valid.
+# Returns 2 when a grep fails; its own message can quote the pattern.
+match_lines() {
+  LC_ALL=C tr -d '\000' <"$1" >"$work/m.del" || return 2
+  LC_ALL=C tr '\000' '\001' <"$1" >"$work/m.sub" || return 2
+  LC_ALL=C tr '\000' '\377' <"$1" >"$work/m.ff" || return 2
+  : >"$work/m.locale"
+  : >"$work/m.bytes"
+  for ml_form in "$work/m.del" "$work/m.sub" "$work/m.ff"; do
+    ml=0
+    grep -a -n -E -f "$work/patterns" "$ml_form" >>"$work/m.locale" 2>/dev/null || ml=$?
+    [ "$ml" -le 1 ] || return 2
+    ml=0
+    LC_ALL=C grep -a -n -E -f "$work/patterns" "$ml_form" >>"$work/m.bytes" 2>/dev/null || ml=$?
+    [ "$ml" -le 1 ] || return 2
+    # The forms differ only where the text holds a NUL.
+    ! cmp -s "$work/m.del" "$work/m.sub" || break
+  done
+  LC_ALL=C awk '
+    BEGIN {
+      t = "[\200-\277]"
+      u = "([\001-\177]|[\302-\337]" t "|\340[\240-\277]" t \
+        "|[\341-\354\356\357]" t t "|\355[\200-\237]" t \
+        "|\360[\220-\277]" t t "|[\361-\363]" t t t "|\364[\200-\217]" t t ")"
+      re = "^" u "*$"
+    }
+    $0 !~ re { print NR }' "$work/m.ff" >"$work/m.invalid"
+  LC_ALL=C cut -d: -f1 "$work/m.bytes" |
+    LC_ALL=C awk 'NR == FNR { bad[$1] = 1; next } $1 in bad' "$work/m.invalid" - |
+    LC_ALL=C cat - "$work/m.locale" | LC_ALL=C cut -d: -f1 | LC_ALL=C sort -n -u
 }
 
 # message_text <file>: the lines of <file> git may record (sd:12871, review
@@ -262,31 +326,44 @@ message_text() {
 # the header it reads the path from, and diff.relative (DIFF_OPTS
 # --no-relative) drops files outside the cwd (review round 1, sd:12871).
 diff_git() {
-  git -c diff.noprefix=false -c diff.mnemonicPrefix=false "$@"
+  git -c diff.noprefix=false -c diff.mnemonicPrefix=false \
+    -c core.quotepath=off "$@"
 }
 
-DIFF_OPTS="--no-color --no-ext-diff --no-renames --no-relative --src-prefix=a/ --dst-prefix=b/"
+# --text: a .gitattributes -diff or binary would hide the added lines.
+DIFF_OPTS="--no-color --no-ext-diff --text --no-renames --no-relative --src-prefix=a/ --dst-prefix=b/"
+
+# read_diff <verb> <args>: the diff twice, through each file's textconv
+# driver and raw: a driver can print nothing for a line, or decode one the
+# raw blob hides (sd:12876, review 5). collect_diff drops the repeats.
+read_diff() {
+  rd_verb="$1"
+  shift
+  # shellcheck disable=SC2086 # fixed options, no spaces
+  diff_git "$rd_verb" --textconv $DIFF_OPTS "$@" &&
+    diff_git "$rd_verb" --no-textconv $DIFF_OPTS "$@"
+}
 
 # report_hits <push|commit>: grep $work/text against $work/patterns, name
 # each hit from $work/where, and return 1 on any hit.
 report_hits() {
-  # Exit 2 is a pattern grep cannot compile: fail closed, not clean
-  # (sd:8803). grep's own message can quote the pattern, so drop it.
-  code=0
-  grep -n -E -f "$work/patterns" "$work/text" >"$work/matches" 2>/dev/null || code=$?
-  [ "$code" -le 1 ] ||
-    die "grep could not apply $PATTERNS (exit $code); fix the file"
-  [ -s "$work/matches" ] || return 0
-  cut -d: -f1 "$work/matches" >"$work/hits"
+  # A pattern grep cannot compile: fail closed, not clean (sd:8803).
+  match_lines "$work/text" >"$work/hits" ||
+    die "grep could not apply $PATTERNS; fix the file"
+  [ -s "$work/hits" ] || return 0
   count="$(wc -l <"$work/hits" | tr -d ' ')"
   printf '%s: %s line(s) match a pattern in %s:\n' "$ME" "$count" "$PATTERNS" >&2
   LC_ALL=C awk 'NR == FNR { hit[$1] = 1; next } FNR in hit' "$work/hits" "$work/where" |
-    sort -u >"$work/report"
+    LC_ALL=C sort -u >"$work/report"
   us="$(printf '\037')"
   while IFS="$us" read -r sha path kind; do
     # A path that matches is itself the leak; name the commit, not the path.
-    if [ -n "$path" ] && printf '%s\n' "$path" | grep -qE -f "$work/patterns"; then
-      path="(path withheld: it matches)"
+    # Print it only when both readings ran and neither matched.
+    if [ -n "$path" ]; then
+      printf '%s\n' "$path" >"$work/path"
+      if ! match_lines "$work/path" >"$work/pathhit" || [ -s "$work/pathhit" ]; then
+        path="(path withheld: it matches)"
+      fi
     fi
     printf '  %s %s %s\n' "$sha" "$kind" "$path" >&2
   done <"$work/report"
@@ -329,15 +406,11 @@ cmd_scan() {
   trap "rm -rf '$work'" EXIT
   load_patterns "$work/patterns" || exit 3
   cat >"$work/text"
-  set +e
-  grep -a -n -E -f "$work/patterns" "$work/text" >"$work/matches" 2>/dev/null
-  code=$?
-  set -e
-  case "$code" in
-    0) cut -d: -f1 "$work/matches"; exit 1 ;;
-    1) exit 0 ;;
-    *) printf '%s: grep could not apply %s (exit %s); fix the file\n' "$ME" "$PATTERNS" "$code" >&2; exit 2 ;;
-  esac
+  match_lines "$work/text" >"$work/hits" ||
+    die "grep could not apply $PATTERNS; fix the file"
+  [ -s "$work/hits" ] || exit 0
+  cat "$work/hits"
+  exit 1
 }
 
 # git runs pre-push with the remote name and URL as arguments and one line per
@@ -386,10 +459,10 @@ cmd_commit_hook() {
   : >"$work/skip.nr"
   message_text "$1" "$work/skip.text" "$work/skip.nr" >"$work/message" ||
     die "could not read $1"
-  LC_ALL=C awk -v t="$work/text" -v w="$work/where" '
-    { print >> t; print "(new commit)\037\037message" >> w }' "$work/message"
-  # shellcheck disable=SC2086 # fixed options, no spaces
-  diff_git diff --cached $DIFF_OPTS -p >"$work/diff" ||
+  LC_ALL=C tr -d '\000' <"$work/message" |
+    LC_ALL=C awk -v t="$work/text" -v w="$work/where" '
+      { print >> t; print "(new commit)\037\037message" >> w }'
+  read_diff diff --cached -p >"$work/diff" ||
     die "git diff --cached failed"
   collect_diff "(new commit)" <"$work/diff"
   # A merge stages each side's lines, checked at their own commit or
@@ -399,8 +472,7 @@ cmd_commit_hook() {
   if [ -f "$merge" ]; then
     while read -r parent _; do
       [ -n "$parent" ] || continue
-      # shellcheck disable=SC2086 # fixed options, no spaces
-      diff_git diff --cached $DIFF_OPTS -p "$parent" -- >"$work/diff" ||
+      read_diff diff --cached -p "$parent" -- >"$work/diff" ||
         die "git diff --cached $parent failed"
       mv "$work/text" "$work/all.text"
       mv "$work/where" "$work/all.where"
@@ -418,12 +490,10 @@ cmd_commit_hook() {
   # removed from the file, and said so: git cleans the file after this
   # hook and can only drop more. No other line is touched, so a forged
   # marker costs no text git keeps (review at 2d7964f3, last round).
-  code=0
-  grep -n -E -f "$work/patterns" "$work/skip.text" >"$work/skip.matches" 2>/dev/null || code=$?
-  [ "$code" -le 1 ] ||
-    die "grep could not apply $PATTERNS (exit $code); fix the file"
-  [ -s "$work/skip.matches" ] || return 0
-  cut -d: -f1 "$work/skip.matches" >"$work/skip.hits"
+  # match_lines reads them as bytes too: an invalid byte must not hide one.
+  match_lines "$work/skip.text" >"$work/skip.hits" ||
+    die "grep could not apply $PATTERNS; fix the file"
+  [ -s "$work/skip.hits" ] || return 0
   LC_ALL=C awk 'NR == FNR { hit[$1] = 1; next } FNR in hit' \
     "$work/skip.hits" "$work/skip.nr" >"$work/skip.drop"
   # A rename beside the file: a crash leaves the typed message whole.
