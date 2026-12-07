@@ -73,9 +73,9 @@ Verbs:
            current repository), or the HOOKs named. They honour
            core.hooksPath and cover every linked worktree; with a
            relative core.hooksPath they are git config hooks. Another
-           tool's commit-msg hook moves to commit-msg.leak-guard-chained
-           and runs after the guard; its pre-push hook is kept and the
-           rest written, then exit 2;
+           tool's commit-msg hook stays, and the guard runs beside it as a
+           config hook; its pre-push hook is kept and the rest written,
+           then exit 2;
            commit-msg is skipped while the main checkout's guard lacks
            commit-hook.
   remove   Delete the hooks and config hooks that install wrote.
@@ -458,31 +458,10 @@ keep_new_lines() {
     }' "$work/all.text" "$work/all.where"
 }
 
-# hook_text <guard> <verb> [chain]: the hook file install writes; with
-# chain, it runs the guard, then the hook it moved aside (CHAINED), as git
-# would: a missing or non-executable one is skipped. machine-setup's
+# hook_text <guard> <verb>: the hook file install writes; machine-setup's
 # leak_guards compares against the same bytes.
-CHAINED="$ME-chained"
 hook_text() {
-  if [ -z "${3:-}" ]; then
-    printf '#!/bin/sh\n%s\nexec sh '\''%s'\'' %s "$@"\n' "$MARKER" "$1" "$2"
-    return
-  fi
-  printf '#!/bin/sh\n%s\nsh '\''%s'\'' %s "$@" || exit\n' "$MARKER" "$1" "$2"
-  # shellcheck disable=SC2016 # the hook expands it, not install
-  printf 'n="$(dirname "$0")/commit-msg.%s"; [ -x "$n" ] || exit 0; exec "$n" "$@"\n' "$CHAINED"
-}
-
-# present <path>: a file, a folder or a link, dangling too.
-present() { [ -e "$1" ] || [ -L "$1" ]; }
-
-# same_hook <a> <b>: two links to one target, or two files alike.
-same_hook() {
-  if [ -L "$1" ] || [ -L "$2" ]; then
-    [ -L "$1" ] && [ -L "$2" ] && [ "$(readlink "$1")" = "$(readlink "$2")" ]
-  else
-    cmp -s "$1" "$2"
-  fi
+  printf '#!/bin/sh\n%s\nexec sh '\''%s'\'' %s "$@"\n' "$MARKER" "$1" "$2"
 }
 
 hooks_dir() {
@@ -546,37 +525,23 @@ cmd_install() {
       fi
       continue
     fi
-    # Another tool's commit-msg hook (the pack links its own) moves to
-    # CHAINED, and the guard's hook runs it after the guard (sd:12935).
-    # A crash after the move leaves CHAINED and no hook: the next
-    # install writes the chaining hook. A pre-push hook reads its refs
-    # on stdin once, so it cannot be chained.
-    chain="$dir/$name.$CHAINED"
-    if present "$hook" && { [ -L "$hook" ] || ! grep -qF "$MARKER" "$hook"; }; then
-      if [ "$name" != commit-msg ]; then
-        printf '%s: %s exists and was not written by %s; add `%s %s "$@"` to it by hand\n' \
-          "$ME" "$hook" "$ME" "$guard" "$verb" >&2
-        status=2
-        continue
-      fi
-      if ! present "$chain"; then
-        mv "$hook" "$chain" || die "could not move $hook to $chain"
-        printf '%s: moved %s to %s; the guard runs it after its own check\n' "$ME" "$hook" "$chain"
-      elif ! same_hook "$hook" "$chain"; then
-        printf '%s: %s and %s are two different hooks; keep one as %s, then install again\n' \
-          "$ME" "$hook" "$chain" "$chain" >&2
-        status=2
-        continue
-      fi
+    # Another tool's commit-msg hook (the pack's `make hooks` links its
+    # own and refuses any other file there) stays as it is: the guard
+    # runs beside it as git's config hook (sd:12935). A file it wrote
+    # earlier there is the guard's own and gets replaced below.
+    if [ "$name" = commit-msg ] && { [ -L "$hook" ] ||
+      { [ -e "$hook" ] && ! grep -qF "$MARKER" "$hook"; }; }; then
+      config_hook "$repo" "$name" "$guard" "$verb" || status=2
+      continue
     fi
-    want=""
-    [ "$name" != commit-msg ] || ! present "$chain" || want=chain
-    # Write beside, then rename over: a link at $hook is replaced, never
-    # written through.
-    rm -f "$hook.$ME-new"
-    hook_text "$guard" "$verb" "$want" >"$hook.$ME-new"
-    chmod +x "$hook.$ME-new"
-    mv -f "$hook.$ME-new" "$hook" || die "could not write $hook"
+    if [ -f "$hook" ] && ! grep -qF "$MARKER" "$hook"; then
+      printf '%s: %s exists and was not written by %s; add `%s %s "$@"` to it by hand\n' \
+        "$ME" "$hook" "$ME" "$guard" "$verb" >&2
+      status=2
+      continue
+    fi
+    hook_text "$guard" "$verb" >"$hook"
+    chmod +x "$hook"
     printf '%s: installed %s\n' "$ME" "$hook"
     drop_config_hook "$repo" "$name" || status=2
   done
@@ -609,7 +574,7 @@ config_hook() {
     return 0
   fi
   git -C "$1" config --local --remove-section "$key" 2>/dev/null || :
-  printf '%s: this git runs no config hooks, and core.hooksPath is relative; %s not installed. Update git, then install again.\n' \
+  printf '%s: this git runs no config hooks; %s not installed. Update git, then install again.\n' \
     "$ME" "$2" >&2
   return 1
 }
@@ -618,13 +583,11 @@ config_hook() {
 # for a guard in any checkout (.../local-leak-guard/leak-guard.sh). The marker alone does not say so: a file someone
 # added lines to keeps it, and deleting that file loses their lines.
 guard_wrote() {
-  LC_ALL=C awk -v m="$MARKER" -v c="$(hook_text x x chain | sed -n 4p)" '
+  LC_ALL=C awk -v m="$MARKER" '
     NR == 1 && $0 != "#!/bin/sh" { bad = 1 }
     NR == 2 && $0 != m { bad = 1 }
-    NR == 3 && $0 ~ /^sh \047[^\047]*\/local-leak-guard\/leak-guard\.sh\047 commit-hook "\$@" \|\| exit$/ { chain = 1; next }
     NR == 3 && $0 !~ /^exec sh \047[^\047]*\/local-leak-guard\/leak-guard\.sh\047 (hook|commit-hook) "\$@"$/ { bad = 1 }
-    NR == 4 && $0 != c { bad = 1 }
-    END { exit (bad || NR != 3 + chain) }' "$1"
+    END { exit (bad || NR != 3) }' "$1"
 }
 
 # owns_config_hook <repo> <hook>: whether the section hook.leak-guard-<hook>
@@ -691,12 +654,7 @@ cmd_remove() {
   for name in pre-push commit-msg; do
     drop_config_hook "$repo" "$name" || status=2
     hook="$dir/$name"
-    chain="$dir/$name.$CHAINED"
-    # The hook install moved aside goes back in one rename (sd:12935).
-    if present "$chain" && { ! present "$hook" || guard_wrote "$hook"; }; then
-      mv -f "$chain" "$hook" || die "could not move $chain back to $hook"
-      printf '%s: restored %s\n' "$ME" "$hook"
-    elif [ ! -f "$hook" ]; then
+    if [ ! -f "$hook" ]; then
       printf '%s: no %s hook in %s\n' "$ME" "$name" "$dir"
     elif guard_wrote "$hook"; then
       rm -f "$hook"

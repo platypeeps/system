@@ -82,8 +82,8 @@ and removes the config hooks. It deletes only a file or config
 section that is exactly what it writes: one someone edited stays,
 and `install` or `remove` says so and exits 2. A git that runs no config hooks fails
 that install. Another tool's `commit-msg` hook, such as the
-command pack's link, moves to `commit-msg.leak-guard-chained`; the
-guard's hook runs it after its own check, and `remove` moves it back.
+command pack's link, stays as it is, so that tool's installer still
+finds it; the guard registers `hook.leak-guard-commit-msg` beside it.
 It keeps another tool's `pre-push` hook, writes the other, and exits 2. It skips `commit-msg`
 while the main checkout's guard lacks the `commit-hook` verb: that hook
 would refuse every commit. The hooks name the
@@ -103,8 +103,8 @@ no manual step. Private repositories stay without the hook.
   `SKIP` line: setup goes on and the next run asks again.
 - `status` reports each hook a public repository lacks as `MISSING`, and a
   `pre-push` hook another tool wrote as `DIFFERS`, for the operator to
-  review; the other hook still installs. Another tool's `commit-msg` hook
-  is `MISSING` until `install` chains it. Both count as
+  review; the other hook still installs. Beside another tool's
+  `commit-msg` hook, the guard's config hook reads `ok`. Both count as
   drift. Only the exact executable hooks `install` writes read `ok`: a hook
   that merely names the guard may not run it.
 - A hook with this tool's marker that differs from that, or is not
