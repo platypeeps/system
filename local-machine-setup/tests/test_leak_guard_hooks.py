@@ -262,6 +262,38 @@ class LeakGuardHooks(base.SyntheticHome):
         self.assertEqual(hooks, "githooks")
         self.assertIn("ok      ~/repos/open leak guard", self.run_repos("--apply"))
 
+    def test_a_retired_hook_mechanism_is_stale(self):
+        # Review at 2d7964f3: a guard file under a relative path beside
+        # the config hook, or a config hook beside the files once the path
+        # is no longer relative, still runs; the stage said ok.
+        git = ["git", "-C", str(self.public), "config"]
+        run = {"check": True, "env": self.git_env(), "capture_output": True,
+               "stdin": subprocess.DEVNULL}
+        subprocess.run([*git, "core.hooksPath", "githooks"], **run)
+        subprocess.run(["sh", str(self.script), "install", str(self.public)], **run)
+        old = self.public / "githooks/pre-push"
+        base.write_exec(old, "#!/bin/sh\n# installed by local-leak-guard\nexit 0\n")
+
+        out = self.run_repos("--apply")
+
+        self.assertNotIn("ok      ~/repos/open", out)
+        self.assertFalse(old.exists())
+        self.assertIn("ok      ~/repos/open leak guard", self.run_repos("--apply"))
+
+        subprocess.run([*git, "--unset", "core.hooksPath"], **run)
+        subprocess.run(["sh", str(self.script), "install", str(self.public)], **run)
+        subprocess.run([*git, "hook.leak-guard-pre-push.event", "pre-push"], **run)
+        subprocess.run([*git, "hook.leak-guard-pre-push.command", "sh /gone hook"], **run)
+
+        out = self.run_repos("--apply")
+
+        self.assertNotIn("ok      ~/repos/open", out)
+        sections = subprocess.run([*git, "--get-regexp", "^hook[.]"], env=self.git_env(),
+                                  capture_output=True, text=True,
+                                  stdin=subprocess.DEVNULL).stdout
+        self.assertEqual(sections, "")
+        self.assertIn("ok      ~/repos/open leak guard", self.run_repos("--apply"))
+
     def test_the_operators_global_git_config_is_never_read(self):
         # Review round 1: a fixture subprocess that inherited the operator's
         # global core.hooksPath wrote its hook into the operator's folder.

@@ -2327,7 +2327,8 @@ leak_guards() {
     # hook files there miss linked worktrees; install registers git's
     # config hooks instead (sd:12871).
     relative=0
-    case $(git -C "$dir" config --get core.hooksPath 2>/dev/null </dev/null) in
+    hp=$(git -C "$dir" config --get core.hooksPath 2>/dev/null </dev/null) || hp=""
+    case $hp in
       "" | /* | "~"*) ;;
       *) relative=1 ;;
     esac
@@ -2348,8 +2349,19 @@ leak_guards() {
         # config_hook in leak-guard.sh: git's config hook leak-guard-<name>.
         cmd=$(git -C "$dir" config --get "hook.leak-guard-$name.command" 2>/dev/null </dev/null) || cmd=""
         event=$(git -C "$dir" config --get "hook.leak-guard-$name.event" 2>/dev/null </dev/null) || event=""
+        # A guard file in any worktree's folder still runs beside it;
+        # install retires it (retire_hook_files).
+        old=$(git -C "$dir" worktree list --porcelain 2>/dev/null </dev/null | sed -n 's/^worktree //p' |
+          while IFS= read -r wt; do
+            grep -lF "# installed by local-leak-guard" "$wt/$hp/$name" 2>/dev/null </dev/null || :
+          done)
         if [ "$event" = "$name" ] && [ "$cmd" = "sh '$guard' ${pair#*:}" ]; then
-          exact=$((exact + 1))
+          if [ -z "$old" ]; then
+            exact=$((exact + 1))
+          else
+            mine=1
+            todo="$todo DOUBLE:$name"
+          fi
         elif [ -n "$cmd$event" ] || { [ -f "$hook" ] && grep -qF "# installed by local-leak-guard" "$hook"; }; then
           mine=1
           todo="$todo RELATIVE:$name"
@@ -2361,7 +2373,14 @@ leak_guards() {
       if [ -f "$hook" ] && [ -x "$hook" ] &&
         printf '#!/bin/sh\n# installed by local-leak-guard\nexec sh '\''%s'\'' %s "$@"\n' "$guard" "${pair#*:}" |
           cmp -s - "$hook"; then
-        exact=$((exact + 1))
+        # A config hook left from a relative path runs beside the file;
+        # install removes it.
+        if git -C "$dir" config --get-regexp "^hook[.]leak-guard-${name}[.]" >/dev/null 2>&1 </dev/null; then
+          mine=1
+          todo="$todo DOUBLE:$name"
+        else
+          exact=$((exact + 1))
+        fi
       elif [ -f "$hook" ] && grep -qF "# installed by local-leak-guard" "$hook"; then
         mine=1
         todo="$todo STALE:$name"
@@ -2411,6 +2430,7 @@ leak_guards() {
       names="$names ${item#*:}"
       case $item in
         STALE:*) echo "  STALE   $repo leak guard ${item#STALE:} hook: not the executable hook leak-guard.sh install writes" ;;
+        DOUBLE:*) echo "  STALE   $repo leak guard ${item#DOUBLE:} hook: the guard runs both as a hook file and as git's config hook" ;;
         RELATIVE:*) echo "  STALE   $repo leak guard ${item#RELATIVE:} hook: core.hooksPath is relative, and git's config hook for it is not the guard's" ;;
         *) echo "  MISSING $repo leak guard ${item#MISSING:} hook" ;;
       esac

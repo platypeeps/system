@@ -74,7 +74,10 @@ there misses linked worktrees. Then `install` writes no file: it
 registers git's config hooks `hook.leak-guard-pre-push` and
 `hook.leak-guard-commit-msg` in the repository's config, which run in
 every worktree, after the clone moves too, beside the other tool's
-hooks. A git that runs no config hooks fails that install. It keeps a hook
+hooks. It then deletes its own hook files from that folder in every
+worktree; with the path no longer relative, `install` writes the files
+and removes the config hooks. A git that runs no config hooks fails
+that install. It keeps a hook
 another tool wrote, writes the other, and exits 2. It skips `commit-msg`
 while the main checkout's guard lacks the `commit-hook` verb: that hook
 would refuse every commit. The hooks name the

@@ -488,8 +488,14 @@ cmd_install() {
         continue
       fi
     fi
+    # Each mechanism replaces the other: retire the old one only once
+    # the new one is in, so a crash between leaves both, not neither.
     if [ "$relative" -eq 1 ]; then
-      config_hook "$repo" "$name" "$guard" "$verb" || status=2
+      if config_hook "$repo" "$name" "$guard" "$verb"; then
+        retire_hook_files "$repo" "$name"
+      else
+        status=2
+      fi
       continue
     fi
     if [ -f "$hook" ] && ! grep -qF "$MARKER" "$hook"; then
@@ -501,6 +507,9 @@ cmd_install() {
     hook_text "$guard" "$verb" >"$hook"
     chmod +x "$hook"
     printf '%s: installed %s\n' "$ME" "$hook"
+    if git -C "$repo" config --local --remove-section "hook.$ME-$name" 2>/dev/null; then
+      printf '%s: removed config hook %s; %s runs it\n' "$ME" "$name" "$hook"
+    fi
   done
   [ -f "$PATTERNS" ] || printf '%s: warning: no pattern file at %s yet.\n' "$ME" "$PATTERNS" >&2
   return "$status"
@@ -529,6 +538,21 @@ config_hook() {
   printf '%s: this git runs no config hooks, and core.hooksPath is relative; %s not installed. Update git, then install again.\n' \
     "$ME" "$2" >&2
   return 1
+}
+
+# retire_hook_files <repo> <hook>: delete the guard's <hook> file from
+# the relative core.hooksPath folder of every worktree: the config hook
+# replaces it. Another tool's file stays.
+retire_hook_files() {
+  hp="$(git -C "$1" config --get core.hooksPath)" || return 0
+  git -C "$1" worktree list --porcelain | sed -n 's/^worktree //p' |
+    while IFS= read -r wt; do
+      f="$wt/$hp/$2"
+      if [ -f "$f" ] && grep -qF "$MARKER" "$f"; then
+        rm -f "$f"
+        printf '%s: removed %s; the config hook replaces it\n' "$ME" "$f"
+      fi
+    done
 }
 
 # guard_has_commit_hook <guard>: whether that copy of this script knows the

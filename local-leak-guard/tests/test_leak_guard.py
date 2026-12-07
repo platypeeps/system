@@ -989,6 +989,40 @@ class LeakGuardTest(unittest.TestCase):
         self.assertEqual(listed.stdout, "")
         self.assertEqual(foreign.read_text(), "#!/bin/sh\nexit 0\n")
 
+    def hook_sections(self) -> str:
+        return subprocess.run(["git", "config", "--get-regexp", "^hook[.]"],
+                              cwd=self.repo, env=self.env, capture_output=True,
+                              text=True).stdout
+
+    def test_install_retires_the_other_mechanism(self) -> None:
+        # Review at 2d7964f3: moving between hook files and config hooks
+        # left the old ones live: a guard file in a relative folder, in
+        # the main checkout or a linked worktree, or a config hook once
+        # the path is no longer relative. Another tool's file stays.
+        linked = self.tmp / "wt"
+        self.git(self.repo, "worktree", "add", "-q", "-b", "topic", str(linked))
+        marker = "#!/bin/sh\n# installed by local-leak-guard\nexit 0\n"
+        old = []
+        for top in (self.repo, linked):
+            for name in ("pre-push", "commit-msg"):
+                path = top / "githooks" / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(marker)
+                path.chmod(0o755)
+                old.append(path)
+        foreign = self.repo / "githooks" / "post-commit"
+        foreign.write_text("#!/bin/sh\nexit 0\n")
+        self.git(self.repo, "config", "core.hooksPath", "githooks")
+        result = self.run_guard("install")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([p for p in old if p.exists()], [])
+        self.assertTrue(foreign.exists())
+        self.git(self.repo, "config", "--unset", "core.hooksPath")
+        result = self.run_guard("install")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.repo / ".git" / "hooks" / "pre-push").exists())
+        self.assertEqual(self.hook_sections(), "")
+
     def test_a_git_without_config_hooks_fails_the_install(self) -> None:
         # With a relative core.hooksPath the guard needs config hooks; a
         # git that runs none must not report the guard installed.
