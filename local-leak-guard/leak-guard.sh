@@ -176,19 +176,36 @@ collect_diff() {
 }
 
 # match_lines <file>: print the number of each line of <file> a pattern
-# matches, read twice: in the caller's locale, as the operator wrote the
-# patterns (a character class, a `.` for one non-ASCII letter), and in the
-# C locale, since grep in a UTF-8 locale skips a line with invalid bytes,
-# which a forced-text diff carries (sd:12876). Returns 2 when either grep
-# fails; its own message can quote the pattern, so drop it.
+# matches. Every line is read in the caller's locale, as the operator wrote
+# the patterns (a character class, a `.` for one non-ASCII letter). A line
+# that is not valid UTF-8 (an invalid byte, a NUL) is read in the C locale
+# too: grep in a UTF-8 locale can skip it, and a forced-text diff carries
+# such lines (sd:12876). A valid line is not: the C reading takes `..` for
+# the two bytes of one letter and matches what the pattern does not, which
+# would refuse clean text or drop a message line git keeps (review 5).
+# Returns 2 when a grep fails; its own message can quote the pattern.
 match_lines() {
+  # Each NUL becomes an invalid byte first: awk ends a record at a NUL,
+  # and grep reads a whole file holding one as bytes, in any locale.
+  LC_ALL=C tr '\000' '\377' <"$1" >"$work/m.read" || return 2
   ml=0
-  grep -a -n -E -f "$work/patterns" "$1" >"$work/m.locale" 2>/dev/null || ml=$?
+  grep -a -n -E -f "$work/patterns" "$work/m.read" >"$work/m.locale" 2>/dev/null || ml=$?
   [ "$ml" -le 1 ] || return 2
   ml=0
-  LC_ALL=C grep -a -n -E -f "$work/patterns" "$1" >"$work/m.bytes" 2>/dev/null || ml=$?
+  LC_ALL=C grep -a -n -E -f "$work/patterns" "$work/m.read" >"$work/m.bytes" 2>/dev/null || ml=$?
   [ "$ml" -le 1 ] || return 2
-  LC_ALL=C cut -d: -f1 "$work/m.locale" "$work/m.bytes" | LC_ALL=C sort -n -u
+  LC_ALL=C awk '
+    BEGIN {
+      t = "[\200-\277]"
+      u = "([\001-\177]|[\302-\337]" t "|\340[\240-\277]" t \
+        "|[\341-\354\356\357]" t t "|\355[\200-\237]" t \
+        "|\360[\220-\277]" t t "|[\361-\363]" t t t "|\364[\200-\217]" t t ")"
+      re = "^" u "*$"
+    }
+    $0 !~ re { print NR }' "$work/m.read" >"$work/m.invalid"
+  LC_ALL=C cut -d: -f1 "$work/m.bytes" |
+    LC_ALL=C awk 'NR == FNR { bad[$1] = 1; next } $1 in bad' "$work/m.invalid" - |
+    LC_ALL=C cat - "$work/m.locale" | LC_ALL=C cut -d: -f1 | LC_ALL=C sort -n -u
 }
 
 # message_text <file>: the lines of <file> git may record (sd:12871, review

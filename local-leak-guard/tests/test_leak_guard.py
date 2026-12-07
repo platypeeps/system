@@ -133,6 +133,19 @@ class LeakGuardTest(unittest.TestCase):
         self.assertNotIn(SECRET.encode(), message)
         self.assertIn(b"removed 1 message line", result.stderr)
 
+    def test_a_skipped_line_only_the_byte_reading_matches_is_kept(self) -> None:
+        # Review 5: the byte reading removed valid UTF-8 text git keeps.
+        self.write_patterns(PATTERNS + self.BYTE_ONLY)
+        self.run_guard("install")
+        self.env["LC_ALL"] = utf8_locale()
+        cut = self.CUT + ("# Do not modify or remove the line above.\n"
+                          "# Everything below it will be ignored.\n")
+        result = self.forged_commit("add\n", cut + f"kept {self.BYTE_TEXT}\n",
+                                    "--allow-empty")
+        self.assertIn(f"kept {self.BYTE_TEXT}",
+                      self.git(self.repo, "log", "-1", "--format=%B"), result.stderr)
+        self.assertNotIn("removed", result.stderr)
+
     def push(self) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["git", "push", "origin", "HEAD:main"], cwd=self.repo,
@@ -287,6 +300,31 @@ class LeakGuardTest(unittest.TestCase):
                 result = self.run_guard("check")
                 self.assertRefused(result, sha)
                 self.assertIn("added line a.txt", result.stderr)
+
+    # The byte reading is for lines the locale cannot read. On valid UTF-8
+    # it reads `..` as two bytes of one letter and matches what the
+    # operator's pattern does not (sd:12876 review 5).
+    BYTE_ONLY = "zebra..canary-[0-9]+\n"
+    BYTE_TEXT = "zebra\u00e9canary-42"
+
+    def test_valid_utf8_that_only_the_byte_reading_matches_passes(self) -> None:
+        self.write_patterns(PATTERNS + self.BYTE_ONLY)
+        self.env["LC_ALL"] = utf8_locale()
+        self.commit("a.txt", f"host {self.BYTE_TEXT}\n", "add")
+        result = self.run_guard("check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.run_guard("install")
+        result = self.try_commit(self.repo, "b.txt", f"host {self.BYTE_TEXT}\n", "add b")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_path_only_the_byte_reading_matches_is_named(self) -> None:
+        self.write_patterns(PATTERNS + self.BYTE_ONLY)
+        self.env["LC_ALL"] = utf8_locale()
+        name = f"{self.BYTE_TEXT}.txt"
+        sha = self.commit(name, f"host {SECRET}\n", "add")
+        result = self.run_guard("check")
+        self.assertRefused(result, sha)
+        self.assertIn(f"added line {name}", result.stderr)
 
     # Bytes a forced-text diff carries must not stop the reader: awk ends a
     # record at NUL, grep in a UTF-8 locale skips invalid bytes, and git
@@ -1665,6 +1703,18 @@ class ScanTest(unittest.TestCase):
                                 capture_output=True, check=False)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(result.stdout, b"2\n")
+
+    def test_the_byte_reading_applies_only_to_lines_the_locale_cannot_read(self) -> None:
+        # Review 5: valid UTF-8 is read in the locale alone; a line with an
+        # invalid byte or a NUL is read as bytes too.
+        (self.config / "privacy-patterns").write_text("zebra..canary-[0-9]+\n")
+        env = dict(self.env, LC_ALL=utf8_locale())
+        result = subprocess.run(["sh", str(SCRIPT), "scan"], env=env, timeout=30,
+                                input="zebra\u00e9canary-42\n".encode()
+                                + b"\xff zebraXYcanary-42\n\x00 zebraXYcanary-42\n",
+                                capture_output=True, check=False)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, b"2\n3\n")
 
     def test_a_unicode_class_pattern_still_matches_in_a_utf8_locale(self) -> None:
         (self.config / "privacy-patterns").write_text("z[[:alpha:]]bra-[0-9]+\n")
