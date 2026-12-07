@@ -430,7 +430,7 @@ class LeakGuardTest(unittest.TestCase):
 
     def test_a_nul_byte_does_not_hide_a_unicode_class_match(self) -> None:
         self.write_patterns(self.UNICODE_CLASS)
-        sha = self.commit_bytes("a.bin", b"x\x00 z\xc3\xa9bra-42\n")
+        self.commit_bytes("a.bin", b"x\x00 z\xc3\xa9bra-42\n")
         self.env["LC_ALL"] = utf8_locale()
         self.assertEqual(self.run_guard("check").returncode, 1)
 
