@@ -177,7 +177,7 @@ DOTFILES_DENY=".bash_profile"
 # A folder here whose committed .env.example holds no placeholder needs no
 # per-machine template at all: env_src falls back to that example, so the
 # refresh every machine already answers installs it (sd:8607).
-ENVS="local-notify local-statusline local-fseventsd"
+ENVS="local-notify local-statusline local-fseventsd local-telemetry"
 
 # Folders whose .env is expected to hold placeholder values — see the
 # placeholder check in doctor for the rule about what belongs here. Set in
