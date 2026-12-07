@@ -1291,6 +1291,72 @@ class LeakGuardTest(unittest.TestCase):
         self.assertEqual(self.config_hooks(), "")
         self.assertIn(" hook ", (hook.parent / "pre-push").read_text())
 
+    # Review round 2: a hook path that is a link is another tool's, even
+    # one to a file the guard wrote in another clone. The guard never
+    # writes, makes executable or deletes through or at a link.
+
+    SHARED = ("#!/bin/sh\n# installed by local-leak-guard\n"
+              "exec sh '/elsewhere/local-leak-guard/leak-guard.sh' {} \"$@\"\n")
+
+    def shared_hook(self, hooks: pathlib.Path, name: str) -> tuple[pathlib.Path, pathlib.Path, str]:
+        """A link at hooks/<name> to a guard-written file other clones share."""
+        text = self.SHARED.format("hook" if name == "pre-push" else "commit-hook")
+        shared = self.tmp / "shared" / name
+        shared.parent.mkdir(exist_ok=True)
+        shared.write_text(text)
+        shared.chmod(0o644)
+        hooks.mkdir(exist_ok=True)
+        link = hooks / name
+        link.symlink_to(shared)
+        return link, shared, text
+
+    def test_install_never_writes_through_a_linked_hook(self) -> None:
+        hooks = self.repo / ".git" / "hooks"
+        for name in ("pre-push", "commit-msg"):
+            with self.subTest(name=name):
+                link, shared, text = self.shared_hook(hooks, name)
+                result = self.run_guard("install", str(self.repo), name)
+                # commit-msg runs beside it as a config hook; pre-push is
+                # the operator's to merge.
+                self.assertEqual(result.returncode, 2 if name == "pre-push" else 0, result.stderr)
+                self.assertTrue(link.is_symlink())
+                self.assertEqual(shared.read_text(), text)
+                self.assertFalse(os.access(shared, os.X_OK))
+
+    def test_install_never_creates_the_target_of_a_dangling_link(self) -> None:
+        hooks = self.repo / ".git" / "hooks"
+        for name in ("pre-push", "commit-msg"):
+            with self.subTest(name=name):
+                link, shared, _ = self.shared_hook(hooks, name)
+                shared.unlink()
+                result = self.run_guard("install", str(self.repo), name)
+                self.assertEqual(result.returncode, 2 if name == "pre-push" else 0, result.stderr)
+                self.assertTrue(link.is_symlink())
+                self.assertFalse(shared.exists())
+
+    def test_remove_keeps_a_linked_hook(self) -> None:
+        hooks = self.repo / ".git" / "hooks"
+        kept = [self.shared_hook(hooks, name) for name in ("pre-push", "commit-msg")]
+        result = self.run_guard("remove")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        for link, shared, text in kept:
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(shared.read_text(), text)
+        # A dangling one is not the guard's either.
+        kept[0][1].unlink()
+        self.assertEqual(self.run_guard("remove").returncode, 2)
+        self.assertTrue(kept[0][0].is_symlink())
+
+    def test_a_relative_hooks_path_keeps_a_linked_hook(self) -> None:
+        kept = [self.shared_hook(self.repo / "githooks", name)
+                for name in ("pre-push", "commit-msg")]
+        self.git(self.repo, "config", "core.hooksPath", "githooks")
+        result = self.run_guard("install")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for link, shared, text in kept:
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(shared.read_text(), text)
+
     def test_the_guards_own_commit_msg_file_is_still_replaced_in_place(self) -> None:
         self.assertEqual(self.run_guard("install").returncode, 0)
         hook = self.repo / ".git" / "hooks" / "commit-msg"

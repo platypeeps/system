@@ -276,6 +276,55 @@ class LeakGuardHooks(base.SyntheticHome):
         self.assertEqual(hooks, "githooks")
         self.assertIn("ok      ~/repos/open leak guard", self.run_repos("--apply"))
 
+    SHARED = ("#!/bin/sh\n# installed by local-leak-guard\n"
+              "exec sh '/elsewhere/local-leak-guard/leak-guard.sh' hook \"$@\"\n")
+
+    def test_a_linked_pre_push_hook_is_differs_and_never_written_through(self):
+        # Review round 2: a link is another tool's, even one to a file
+        # the guard wrote for another clone: STALE sent install through
+        # it, and an exact shared file read ok.
+        shared = self.home / "shared-pre-push"
+        link = self.hook(self.public)
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(shared)
+        exact = f"#!/bin/sh\n{MARKER}\nexec sh '{self.script}' hook \"$@\"\n"
+        for text in (self.SHARED, exact, None):
+            with self.subTest(text=text):
+                if text is None:
+                    shared.unlink()
+                else:
+                    base.write_exec(shared, text)
+
+                out = self.run_repos("--apply")
+
+                self.assertIn("DIFFERS ~/repos/open has a pre-push hook local-leak-guard did not write", out)
+                self.assertNotIn("STALE   ~/repos/open", out)
+                self.assertNotIn("FAILED  ~/repos/open", out)
+                self.assertNotIn("ok      ~/repos/open", out)
+                self.assertTrue(link.is_symlink())
+                if text is None:
+                    self.assertFalse(shared.exists())
+                else:
+                    self.assertEqual(shared.read_text(), text)
+
+    def test_a_linked_hook_under_a_relative_path_is_not_the_guards(self):
+        git = ["git", "-C", str(self.public), "config"]
+        subprocess.run([*git, "core.hooksPath", "githooks"], check=True,
+                       env=self.git_env(), capture_output=True, stdin=subprocess.DEVNULL)
+        shared = self.home / "shared-pre-push"
+        base.write_exec(shared, self.SHARED)
+        link = self.public / "githooks/pre-push"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(shared)
+
+        out = self.run_repos("--apply")
+
+        self.assertNotIn("FAILED  ~/repos/open", out)
+        again = self.run_repos("--apply")
+        self.assertIn("ok      ~/repos/open leak guard", again)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(shared.read_text(), self.SHARED)
+
     def test_a_retired_hook_mechanism_is_stale(self):
         # Review at 2d7964f3: a guard file under a relative path beside
         # the config hook, or a config hook beside the files once the path

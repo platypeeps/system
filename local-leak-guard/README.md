@@ -84,7 +84,9 @@ and `install` or `remove` says so and exits 2. A git that runs no config hooks f
 that install. Another tool's `commit-msg` hook, such as the
 command pack's link, stays as it is, so that tool's installer still
 finds it; the guard registers `hook.leak-guard-commit-msg` beside it.
-It keeps another tool's `pre-push` hook, writes the other, and exits 2. It skips `commit-msg`
+It keeps another tool's `pre-push` hook, writes the other, and exits 2.
+A link at a hook path is another tool's, whatever it points at:
+`install` and `remove` never write, delete or `chmod` through one. It skips `commit-msg`
 while the main checkout's guard lacks the `commit-hook` verb: that hook
 would refuse every commit. The hooks name the
 main checkout's script, even when `install` runs from a linked worktree: a
