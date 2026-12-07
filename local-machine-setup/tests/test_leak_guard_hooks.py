@@ -251,7 +251,8 @@ class LeakGuardHooks(base.SyntheticHome):
         subprocess.run([*git, "core.hooksPath", "githooks"], check=True,
                        env=self.git_env(), capture_output=True, stdin=subprocess.DEVNULL)
         base.write_exec(self.public / "githooks/pre-push",
-                        "#!/bin/sh\n# installed by local-leak-guard\nexit 0\n")
+                        "#!/bin/sh\n# installed by local-leak-guard\n"
+                        "exec sh '/gone/leak-guard.sh' hook \"$@\"\n")
 
         out = self.run_repos("--apply")
 
@@ -272,7 +273,8 @@ class LeakGuardHooks(base.SyntheticHome):
         subprocess.run([*git, "core.hooksPath", "githooks"], **run)
         subprocess.run(["sh", str(self.script), "install", str(self.public)], **run)
         old = self.public / "githooks/pre-push"
-        base.write_exec(old, "#!/bin/sh\n# installed by local-leak-guard\nexit 0\n")
+        base.write_exec(old, "#!/bin/sh\n# installed by local-leak-guard\n"
+                        "exec sh '/gone/leak-guard.sh' hook \"$@\"\n")
 
         out = self.run_repos("--apply")
 
@@ -283,7 +285,7 @@ class LeakGuardHooks(base.SyntheticHome):
         subprocess.run([*git, "--unset", "core.hooksPath"], **run)
         subprocess.run(["sh", str(self.script), "install", str(self.public)], **run)
         subprocess.run([*git, "hook.leak-guard-pre-push.event", "pre-push"], **run)
-        subprocess.run([*git, "hook.leak-guard-pre-push.command", "sh /gone hook"], **run)
+        subprocess.run([*git, "hook.leak-guard-pre-push.command", "sh '/gone' hook"], **run)
 
         out = self.run_repos("--apply")
 
@@ -293,6 +295,22 @@ class LeakGuardHooks(base.SyntheticHome):
                                   stdin=subprocess.DEVNULL).stdout
         self.assertEqual(sections, "")
         self.assertIn("ok      ~/repos/open leak guard", self.run_repos("--apply"))
+
+    def test_an_edited_guard_hook_is_kept_and_reported(self):
+        # Last-round class pass: a guard file someone added lines to keeps
+        # the marker; the stage must not delete it, and must not say ok.
+        git = ["git", "-C", str(self.public), "config"]
+        subprocess.run([*git, "core.hooksPath", "githooks"], check=True,
+                       env=self.git_env(), capture_output=True, stdin=subprocess.DEVNULL)
+        edited = "#!/bin/sh\n# installed by local-leak-guard\nrun-my-linter\n"
+        path = self.public / "githooks/pre-push"
+        base.write_exec(path, edited)
+
+        out = self.run_repos("--apply")
+
+        self.assertEqual(path.read_text(), edited)
+        self.assertNotIn("ok      ~/repos/open", out)
+        self.assertIn("FAILED  ~/repos/open leak guard", out)
 
     def test_the_operators_global_git_config_is_never_read(self):
         # Review round 1: a fixture subprocess that inherited the operator's

@@ -790,13 +790,57 @@ class LeakGuardTest(unittest.TestCase):
                         else:
                             self.assertEqual(result.returncode, 1, result.stderr)
 
+    def forged_commit(self, top: str, bottom: str, *flags: str):
+        (self.tmp / "top").write_text(top)
+        (self.tmp / "bottom").write_text(bottom)
+        editor = self.editor(
+            f"cat '{self.tmp}/top' \"$1\" '{self.tmp}/bottom' > \"$1.new\""
+            " && mv \"$1.new\" \"$1\"\n")
+        return subprocess.run(["git", "commit", "-q", *flags], cwd=self.repo,
+                              env={**self.env, "GIT_EDITOR": editor},
+                              capture_output=True, text=True, timeout=60)
+
+    def test_the_hook_drops_no_text_git_keeps_but_a_matching_line(self) -> None:
+        # Last-round class pass: the write-back dropped every line the
+        # hook skipped, so a forged marker cost text git keeps. It now
+        # removes only a skipped line that matches a pattern, and says so.
+        self.write_patterns()
+        self.run_guard("install")
+        drop = ("# Please enter the commit message for your changes. Lines starting\n"
+                "# with '#' will be ignored, and an empty message aborts the commit.\n")
+        cut = self.CUT + ("# Do not modify or remove the line above.\n"
+                          "# Everything below it will be ignored.\n")
+        cases = (
+            ("drop line", f"add\n\n# kept heading\n# {SECRET}\n", drop,
+             ("--cleanup=whitespace",), "# kept heading"),
+            ("cut block", "add\n", cut + f"kept tail\n{SECRET}\n", (), "kept tail"),
+        )
+        for n, (kind, top, bottom, flags, kept) in enumerate(cases):
+            with self.subTest(forgery=kind):
+                (self.repo / "a.txt").write_text(f"clean {n}\n")
+                self.git(self.repo, "add", "a.txt")
+                before = self.head(self.repo)
+                result = self.forged_commit(top, bottom, *flags)
+                self.assertNotEqual(self.head(self.repo), before, result.stderr)
+                message = self.git(self.repo, "log", "-1", "--format=%B")
+                self.assertIn(kept, message)
+                self.assertNotIn(SECRET, message)
+                self.assertIn("removed 1 message line", result.stderr)
+                self.assertNotIn(SECRET, result.stderr)
+        # No skipped line matches: the file is not touched at all.
+        (self.repo / "a.txt").write_text("clean again\n")
+        self.git(self.repo, "add", "a.txt")
+        result = self.forged_commit("add\n\n# kept heading\n", drop, "--cleanup=whitespace")
+        self.assertNotIn("removed", result.stderr)
+        self.assertIn("# kept heading", self.git(self.repo, "log", "-1", "--format=%B"))
+
     def test_a_failed_write_back_keeps_the_typed_message(self) -> None:
         # The write-back replaces the file by a rename, so a failure
         # leaves the typed message whole and the commit aborted.
         self.write_patterns()
         text = ("add\n# Please enter the commit message for your changes. Lines starting\n"
                 "# with '#' will be ignored, and an empty message aborts the commit.\n"
-                "# note\n")
+                f"# note {SECRET}\n")
         path = pathlib.Path(self.message_file(text))
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
@@ -1021,7 +1065,8 @@ class LeakGuardTest(unittest.TestCase):
         # the path is no longer relative. Another tool's file stays.
         linked = self.tmp / "wt"
         self.git(self.repo, "worktree", "add", "-q", "-b", "topic", str(linked))
-        marker = "#!/bin/sh\n# installed by local-leak-guard\nexit 0\n"
+        marker = ("#!/bin/sh\n# installed by local-leak-guard\n"
+                  "exec sh '/gone/leak-guard.sh' hook \"$@\"\n")
         old = []
         for top in (self.repo, linked):
             for name in ("pre-push", "commit-msg"):
@@ -1042,6 +1087,35 @@ class LeakGuardTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.repo / ".git" / "hooks" / "pre-push").exists())
         self.assertEqual(self.hook_sections(), "")
+
+    def test_install_keeps_an_edited_hook_or_config_hook(self) -> None:
+        # Last-round class pass: the marker alone does not prove the
+        # guard wrote the whole file, nor the key name the whole section.
+        # An edited one stays as it is, and install and remove exit 2.
+        edited = ("#!/bin/sh\n# installed by local-leak-guard\nrun-my-linter\n"
+                  "exec sh '/gone/leak-guard.sh' hook \"$@\"\n")
+        path = self.repo / "githooks" / "pre-push"
+        path.parent.mkdir()
+        path.write_text(edited)
+        path.chmod(0o755)
+        self.git(self.repo, "config", "core.hooksPath", "githooks")
+        result = self.run_guard("install")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(path.read_text(), edited)
+        self.assertIn("was edited", result.stderr)
+        # An edited config hook: under a relative path, then without one.
+        key = "hook.leak-guard-commit-msg"
+        for step in ("relative", "plain", "remove"):
+            with self.subTest(step=step):
+                self.git(self.repo, "config", f"{key}.command", "my-own-check")
+                self.git(self.repo, "config", f"{key}.event", "commit-msg")
+                if step == "plain":
+                    self.git(self.repo, "config", "--unset", "core.hooksPath")
+                result = self.run_guard("remove" if step == "remove" else "install")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("was edited", result.stderr)
+                self.assertEqual(
+                    self.git(self.repo, "config", f"{key}.command").strip(), "my-own-check")
 
     def test_a_git_without_config_hooks_fails_the_install(self) -> None:
         # With a relative core.hooksPath the guard needs config hooks; a

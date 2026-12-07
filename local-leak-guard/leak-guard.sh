@@ -196,7 +196,7 @@ message_text() {
     cat "$1"
     return
   fi
-  LC_ALL=C awk '
+  LC_ALL=C awk -v st="${2:-/dev/null}" -v sn="${3:-/dev/null}" '
     { line[NR] = $0 }
     END {
       # git appends its template below the text, so the last line that
@@ -241,8 +241,12 @@ message_text() {
         for (i = m + 1; i < end; i++) if (index(line[i], cc) != 1) cc = ""
         if (end + 3 <= NR && index(line[end + 3], cc) == 1) cc = ""
       }
-      for (i = 1; i < end; i++) {
-        if (cc != "" && index(line[i], cc) == 1) continue
+      # Each skipped line goes to st, its line number to sn.
+      for (i = 1; i <= NR; i++) {
+        if (i >= end || (cc != "" && index(line[i], cc) == 1)) {
+          print line[i] > st; print i > sn
+          continue
+        }
         print line[i]
       }
     }' "$1"
@@ -373,7 +377,10 @@ cmd_commit_hook() {
   load_patterns "$work/patterns" || return 0
   : >"$work/text"
   : >"$work/where"
-  message_text "$1" >"$work/message" || die "could not read $1"
+  : >"$work/skip.text"
+  : >"$work/skip.nr"
+  message_text "$1" "$work/skip.text" "$work/skip.nr" >"$work/message" ||
+    die "could not read $1"
   LC_ALL=C awk -v t="$work/text" -v w="$work/where" '
     { print >> t; print "(new commit)\037\037message" >> w }' "$work/message"
   # shellcheck disable=SC2086 # fixed options, no spaces
@@ -401,16 +408,27 @@ cmd_commit_hook() {
     done <"$merge"
   fi
   report_hits commit || return 1
-  # Every marker message_text trusts is text the editor can type, so
-  # write back only the lines scanned: git cleans the file after this
-  # hook, which can only drop more, never record an unscanned line.
-  # On git's own markers git drops the same lines (review at 2d7964f3).
+  # Every marker message_text trusts is text the editor can type, so a
+  # skipped line may be one git keeps. One that matches a pattern is
+  # removed from the file, and said so: git cleans the file after this
+  # hook and can only drop more. No other line is touched, so a forged
+  # marker costs no text git keeps (review at 2d7964f3, last round).
+  code=0
+  grep -n -E -f "$work/patterns" "$work/skip.text" >"$work/skip.matches" 2>/dev/null || code=$?
+  [ "$code" -le 1 ] ||
+    die "grep could not apply $PATTERNS (exit $code); fix the file"
+  [ -s "$work/skip.matches" ] || return 0
+  cut -d: -f1 "$work/skip.matches" >"$work/skip.hits"
+  LC_ALL=C awk 'NR == FNR { hit[$1] = 1; next } FNR in hit' \
+    "$work/skip.hits" "$work/skip.nr" >"$work/skip.drop"
   # A rename beside the file: a crash leaves the typed message whole.
-  cmp -s "$work/message" "$1" && return 0
-  cat "$work/message" >"$1.leak-guard" && mv -f "$1.leak-guard" "$1" || {
+  LC_ALL=C awk 'NR == FNR { drop[$1] = 1; next } !(FNR in drop)' \
+    "$work/skip.drop" "$1" >"$1.leak-guard" && mv -f "$1.leak-guard" "$1" || {
     rm -f "$1.leak-guard"
     die "could not write $1"
   }
+  printf '%s: removed %s message line(s) that match a pattern, from the part git\047s template marks as dropped.\n' \
+    "$ME" "$(wc -l <"$work/skip.drop" | tr -d ' ')" >&2
 }
 
 # keep_new_lines: of $work/all.{text,where}, keep in $work/{text,where} the
@@ -496,7 +514,7 @@ cmd_install() {
     # the new one is in, so a crash between leaves both, not neither.
     if [ "$relative" -eq 1 ]; then
       if config_hook "$repo" "$name" "$guard" "$verb"; then
-        retire_hook_files "$repo" "$name"
+        retire_hook_files "$repo" "$name" || status=2
       else
         status=2
       fi
@@ -511,9 +529,7 @@ cmd_install() {
     hook_text "$guard" "$verb" >"$hook"
     chmod +x "$hook"
     printf '%s: installed %s\n' "$ME" "$hook"
-    if git -C "$repo" config --local --remove-section "hook.$ME-$name" 2>/dev/null; then
-      printf '%s: removed config hook %s; %s runs it\n' "$ME" "$name" "$hook"
-    fi
+    drop_config_hook "$repo" "$name" || status=2
   done
   [ -f "$PATTERNS" ] || printf '%s: warning: no pattern file at %s yet.\n' "$ME" "$PATTERNS" >&2
   return "$status"
@@ -531,6 +547,11 @@ hooks_path_is_relative() {
 # runs no config hooks gets the keys removed and a failure.
 config_hook() {
   key="hook.$ME-$2"
+  if ! owns_config_hook "$1" "$2"; then
+    printf '%s: config hook %s in %s was edited; left as it is. Remove that section or restore it, then install again.\n' \
+      "$ME" "$key" "$1" >&2
+    return 1
+  fi
   git -C "$1" config --local "$key.event" "$2" &&
     git -C "$1" config --local "$key.command" "sh '$3' $4" ||
     die "could not set $key in $1"
@@ -544,19 +565,64 @@ config_hook() {
   return 1
 }
 
+# guard_wrote <file>: whether <file> is exactly what hook_text writes,
+# for any guard path. The marker alone does not say so: a file someone
+# added lines to keeps it, and deleting that file loses their lines.
+guard_wrote() {
+  LC_ALL=C awk -v m="$MARKER" '
+    NR == 1 && $0 != "#!/bin/sh" { bad = 1 }
+    NR == 2 && $0 != m { bad = 1 }
+    NR == 3 && $0 !~ /^exec sh \047.*\047 (hook|commit-hook) "\$@"$/ { bad = 1 }
+    END { exit (bad || NR != 3) }' "$1"
+}
+
+# owns_config_hook <repo> <hook>: whether the section hook.leak-guard-<hook>
+# is absent or holds only what config_hook writes, for any guard path.
+owns_config_hook() {
+  git -C "$1" config --local --get-regexp "^hook[.]$ME-$2[.]" 2>/dev/null |
+    LC_ALL=C awk -v k="hook.$ME-$2." -v n="$2" '
+      { val = substr($0, length($1) + 2) }
+      $1 == k "event" && val == n { next }
+      $1 == k "command" && val ~ /^sh \047.*\047 (hook|commit-hook)$/ { next }
+      { bad = 1 }
+      END { exit bad }'
+}
+
+# drop_config_hook <repo> <hook>: remove the guard's config hook; an
+# edited one stays, with a message and status 1.
+drop_config_hook() {
+  git -C "$1" config --local --get-regexp "^hook[.]$ME-$2[.]" >/dev/null 2>&1 || return 0
+  if ! owns_config_hook "$1" "$2"; then
+    printf '%s: config hook hook.%s-%s in %s was edited; left as it is. Remove that section by hand.\n' \
+      "$ME" "$ME" "$2" "$1" >&2
+    return 1
+  fi
+  git -C "$1" config --local --remove-section "hook.$ME-$2" ||
+    die "could not remove hook.$ME-$2 in $1"
+  printf '%s: removed config hook %s\n' "$ME" "$2"
+}
+
 # retire_hook_files <repo> <hook>: delete the guard's <hook> file from
 # the relative core.hooksPath folder of every worktree: the config hook
-# replaces it. Another tool's file stays.
+# replaces it. Another tool's file stays; so does one the guard wrote
+# and someone edited, with a message and status 1.
 retire_hook_files() {
   hp="$(git -C "$1" config --get core.hooksPath)" || return 0
-  git -C "$1" worktree list --porcelain | sed -n 's/^worktree //p' |
+  # The loop runs in a subshell: it prints one line per file it kept.
+  kept="$(git -C "$1" worktree list --porcelain | sed -n 's/^worktree //p' |
     while IFS= read -r wt; do
       f="$wt/$hp/$2"
-      if [ -f "$f" ] && grep -qF "$MARKER" "$f"; then
+      [ -f "$f" ] && grep -qF "$MARKER" "$f" || continue
+      if guard_wrote "$f"; then
         rm -f "$f"
-        printf '%s: removed %s; the config hook replaces it\n' "$ME" "$f"
+        printf '%s: removed %s; the config hook replaces it\n' "$ME" "$f" >&2
+      else
+        printf '%s: %s was edited; left as it is. It runs beside the config hook: remove its guard line by hand.\n' \
+          "$ME" "$f" >&2
+        echo kept
       fi
-    done
+    done)"
+  [ -z "$kept" ]
 }
 
 # guard_has_commit_hook <guard>: whether that copy of this script knows the
@@ -572,9 +638,7 @@ cmd_remove() {
   # Each hook on its own: a foreign one stays, ours still goes; exit 2 then.
   status=0
   for name in pre-push commit-msg; do
-    if git -C "$repo" config --local --remove-section "hook.$ME-$name" 2>/dev/null; then
-      printf '%s: removed config hook %s\n' "$ME" "$name"
-    fi
+    drop_config_hook "$repo" "$name" || status=2
     hook="$dir/$name"
     if [ ! -f "$hook" ]; then
       printf '%s: no %s hook in %s\n' "$ME" "$name" "$dir"

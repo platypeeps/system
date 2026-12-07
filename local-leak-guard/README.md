@@ -58,10 +58,12 @@ goes by what git wrote into the message file:
   with another prefix, or without them, or above git's template line,
   cuts nothing; no line is skipped for looking like diff text.
 
-Every marker the hook goes by is text an editor can type, so when it
-passes a commit it writes back only the lines it checked. git cleans
-the message after the hook and can only drop more, so a forged
-template or cut line drops typed text rather than leaking it.
+Every marker the hook goes by is text an editor can type, so a line
+it skips may be one git keeps. When it passes a commit, it removes
+each skipped line that matches a pattern from the message file and
+says how many; git cleans the message after the hook and can only
+drop more. It touches no other line, so a forged template or cut
+line costs no text git keeps and leaks none.
 
 A file's path is checked even when its change has no text (binary,
 empty, mode only); a deleted file's path is not. Diff settings (`diff.noprefix`, `diff.relative` and
@@ -76,7 +78,9 @@ registers git's config hooks `hook.leak-guard-pre-push` and
 every worktree, after the clone moves too, beside the other tool's
 hooks. It then deletes its own hook files from that folder in every
 worktree; with the path no longer relative, `install` writes the files
-and removes the config hooks. A git that runs no config hooks fails
+and removes the config hooks. It deletes only a file or config
+section that is exactly what it writes: one someone edited stays,
+and `install` or `remove` says so and exits 2. A git that runs no config hooks fails
 that install. It keeps a hook
 another tool wrote, writes the other, and exits 2. It skips `commit-msg`
 while the main checkout's guard lacks the `commit-hook` verb: that hook
