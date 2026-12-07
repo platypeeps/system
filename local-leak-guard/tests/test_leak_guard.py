@@ -406,6 +406,21 @@ class LeakGuardTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(self.head(self.repo), sha)
 
+    def test_a_pattern_that_excludes_the_stand_in_still_matches_a_nul(self) -> None:
+        # Ruling round: `[^\x01]` matched neither the deleted NUL nor \001.
+        self.write_patterns("^a[^\x01]b$\n")
+        sha = self.commit_bytes("a.bin", b"a\x00b\n")
+        result = self.run_guard("check")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"{sha} added line a.bin", result.stderr)
+        self.run_guard("install")
+        (self.repo / "b.bin").write_bytes(b"a\x00b\n")
+        self.git(self.repo, "add", "-A")
+        result = subprocess.run(["git", "commit", "-q", "-m", "add b"], cwd=self.repo,
+                                env=self.env, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.head(self.repo), sha)
+
     def test_a_nul_byte_inside_a_value_does_not_hide_it(self) -> None:
         self.write_patterns()
         half = len(SECRET) // 2
@@ -1805,6 +1820,10 @@ class ScanTest(unittest.TestCase):
             ("zebra-canary-[0-9]+\n", b"zebra-ca\x00nary-4711\n"),
             ("zebra.canary-[0-9]+\n", b"zebra\x00canary-42\n"),
             ("z[[:alpha:]]bra.canary-[0-9]+\n", b"z\xc3\xa9bra\x00canary-42\n"),
+            # Ruling round: no one stand-in for the NUL is safe from a
+            # pattern that excludes it, so a second one is read too.
+            ("^a[^\x01]b$\n", b"a\x00b\n"),
+            ("^a[[:cntrl:]]b$\n", b"a\x00b\n"),
         )
         env = dict(self.env, LC_ALL=utf8_locale())
         for patterns, text in cases:

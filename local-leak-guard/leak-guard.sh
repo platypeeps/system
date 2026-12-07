@@ -154,14 +154,17 @@ check_revs() {
 # change has no `+++` line (sd:12871). --no-renames makes both halves the
 # same path; a quoted header keeps git's quoting. A deleted file's path is
 # not checked: removing a leak must pass. awk ends a record at a NUL
-# byte, so a diff that holds one is read in match_lines' two forms, the
-# NUL deleted and the NUL as \001; emit drops the lines both share.
+# byte, so a diff that holds one is read in match_lines' three forms: the
+# NUL deleted, as \001 and as \377; emit drops the lines they share.
 collect_diff() {
   cat >"$work/cd.in"
   {
     LC_ALL=C tr -d '\000' <"$work/cd.in"
     LC_ALL=C tr '\000' '\001' <"$work/cd.in" >"$work/cd.sub"
-    LC_ALL=C tr -d '\000' <"$work/cd.in" | cmp -s - "$work/cd.sub" || cat "$work/cd.sub"
+    LC_ALL=C tr -d '\000' <"$work/cd.in" | cmp -s - "$work/cd.sub" || {
+      cat "$work/cd.sub"
+      LC_ALL=C tr '\000' '\377' <"$work/cd.in"
+    }
   } | LC_ALL=C awk -v s="$1" -v t="$work/text" -v w="$work/where" '
     # read_diff gives each line twice; keep the first.
     function emit(x, kind) {
@@ -196,23 +199,25 @@ collect_diff() {
 # text or drop a message line git keeps (review 5).
 # No tool here reads a NUL: awk ends a record at one, and grep reads a
 # whole file holding one as bytes, in any locale. So each line is read in
-# two forms, and a hit in either counts: the NUL deleted, so a value split
-# by one still joins, and the NUL as \001, a valid character a `.` or a
-# negated class matches as it would the NUL (last review round).
+# three forms, and a hit in any counts: the NUL deleted, so a value split
+# by one still joins; the NUL as \001, a valid character a `.` or a class
+# matches as it would the NUL; and the NUL as \377, for a pattern that
+# excludes \001 (ruling round). A line with a NUL counts as not valid.
 # Returns 2 when a grep fails; its own message can quote the pattern.
 match_lines() {
   LC_ALL=C tr -d '\000' <"$1" >"$work/m.del" || return 2
   LC_ALL=C tr '\000' '\001' <"$1" >"$work/m.sub" || return 2
+  LC_ALL=C tr '\000' '\377' <"$1" >"$work/m.ff" || return 2
   : >"$work/m.locale"
   : >"$work/m.bytes"
-  for ml_form in "$work/m.del" "$work/m.sub"; do
+  for ml_form in "$work/m.del" "$work/m.sub" "$work/m.ff"; do
     ml=0
     grep -a -n -E -f "$work/patterns" "$ml_form" >>"$work/m.locale" 2>/dev/null || ml=$?
     [ "$ml" -le 1 ] || return 2
     ml=0
     LC_ALL=C grep -a -n -E -f "$work/patterns" "$ml_form" >>"$work/m.bytes" 2>/dev/null || ml=$?
     [ "$ml" -le 1 ] || return 2
-    # The two forms differ only where the text holds a NUL.
+    # The forms differ only where the text holds a NUL.
     ! cmp -s "$work/m.del" "$work/m.sub" || break
   done
   LC_ALL=C awk '
@@ -223,7 +228,7 @@ match_lines() {
         "|\360[\220-\277]" t t "|[\361-\363]" t t t "|\364[\200-\217]" t t ")"
       re = "^" u "*$"
     }
-    $0 !~ re { print NR }' "$work/m.sub" >"$work/m.invalid"
+    $0 !~ re { print NR }' "$work/m.ff" >"$work/m.invalid"
   LC_ALL=C cut -d: -f1 "$work/m.bytes" |
     LC_ALL=C awk 'NR == FNR { bad[$1] = 1; next } $1 in bad' "$work/m.invalid" - |
     LC_ALL=C cat - "$work/m.locale" | LC_ALL=C cut -d: -f1 | LC_ALL=C sort -n -u
