@@ -134,7 +134,8 @@ check_revs() {
     git log -1 --format=%B "$sha" |
       LC_ALL=C awk -v s="$sha" -v t="$work/text" -v w="$work/where" '
         { print >> t; print s "\037\037message" >> w }'
-    git show --no-color --no-ext-diff --no-renames --format= -p "$sha" |
+    # shellcheck disable=SC2086 # fixed options, no spaces
+    diff_git show $DIFF_OPTS --format= -p "$sha" |
       collect_diff "$sha"
   done <"$work/commits"
   report_hits push
@@ -167,22 +168,31 @@ collect_diff() {
     END { flush() }'
 }
 
-# message_text <file>: the message git records from <file>. Unless
-# commit.cleanup keeps them, git drops its comment lines and, from the
-# scissors line on, the `commit -v` diff; those name untracked files and
-# removed lines, never part of the commit (sd:12871). `git commit -m` with
-# a typed comment line under the default cleanup keeps it; the pre-push
-# check still reads the recorded message.
+# message_text <file>: the lines of <file> git may record. Only
+# commit.cleanup=strip drops comment lines in every commit, so they are
+# skipped then alone: under the default, `git commit -m` keeps a `#` line
+# such as a Markdown heading, and the hook cannot tell -m from an editor
+# (review round 1, sd:12871). The scissors cut applies only to an edited
+# message, so the lines after it are read too.
 message_text() {
   case "$(git config --get commit.cleanup || true)" in
-    verbatim | whitespace) cat "$1"; return ;;
+    strip) ;;
+    *) cat "$1"; return ;;
   esac
   cc="$(git config --get core.commentString || git config --get core.commentChar || true)"
   case "$cc" in "" | auto) cc="#" ;; esac
-  LC_ALL=C awk -v c="$cc" '
-    $0 == c " ------------------------ >8 ------------------------" { exit }
-    index($0, c) != 1' "$1"
+  LC_ALL=C awk -v c="$cc" 'index($0, c) != 1' "$1"
 }
+
+# diff_git <args>: git with the diff output collect_diff parses whatever the
+# config says: diff.noprefix, diff.mnemonicPrefix and diff.srcPrefix change
+# the header it reads the path from, and diff.relative (DIFF_OPTS
+# --no-relative) drops files outside the cwd (review round 1, sd:12871).
+diff_git() {
+  git -c diff.noprefix=false -c diff.mnemonicPrefix=false "$@"
+}
+
+DIFF_OPTS="--no-color --no-ext-diff --no-renames --no-relative --src-prefix=a/ --dst-prefix=b/"
 
 # report_hits <push|commit>: grep $work/text against $work/patterns, name
 # each hit from $work/where, and return 1 on any hit.
@@ -302,7 +312,8 @@ cmd_commit_hook() {
   message_text "$1" >"$work/message" || die "could not read $1"
   LC_ALL=C awk -v t="$work/text" -v w="$work/where" '
     { print >> t; print "(new commit)\037\037message" >> w }' "$work/message"
-  git diff --cached --no-color --no-ext-diff --no-renames -p >"$work/diff" ||
+  # shellcheck disable=SC2086 # fixed options, no spaces
+  diff_git diff --cached $DIFF_OPTS -p >"$work/diff" ||
     die "git diff --cached failed"
   collect_diff "(new commit)" <"$work/diff"
   # A merge stages each side's lines, checked at their own commit or
@@ -312,7 +323,8 @@ cmd_commit_hook() {
   if [ -f "$merge" ]; then
     while read -r parent _; do
       [ -n "$parent" ] || continue
-      git diff --cached --no-color --no-ext-diff --no-renames -p "$parent" -- >"$work/diff" ||
+      # shellcheck disable=SC2086 # fixed options, no spaces
+      diff_git diff --cached $DIFF_OPTS -p "$parent" -- >"$work/diff" ||
         die "git diff --cached $parent failed"
       mv "$work/text" "$work/all.text"
       mv "$work/where" "$work/all.where"

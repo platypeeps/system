@@ -38,10 +38,14 @@ printf '%s\n' "$text" | sh local-leak-guard/leak-guard.sh scan   # one text on s
 `scan` checks text that is not a commit, such as an issue the dashboard is about
 to file (sd:5103). It prints the number of each matching line, never the line.
 
-The commit hook reads the message as git records it: comment lines and the
-`commit -v` diff are dropped unless `commit.cleanup` is `verbatim` or
-`whitespace`. A file's path is checked even when its change has no text
-(binary, empty, mode only); a deleted file's path is not.
+The commit hook checks every line of the message, comment lines too:
+`git commit -m` keeps a `#` line under the default cleanup, and the hook
+cannot tell `-m` from an editor. With `commit.cleanup=strip`, which drops
+them in every commit, it skips comment lines; then an untracked file's
+name in git's status comments is not refused. A file's path is checked
+even when its change has no text (binary, empty, mode only); a deleted
+file's path is not. Diff settings (`diff.noprefix`, `diff.relative` and
+the like) do not change what either hook reads.
 
 `install` writes both hooks into `git rev-parse --git-path hooks`, so it
 honours `core.hooksPath`, and linked worktrees share them. A relative

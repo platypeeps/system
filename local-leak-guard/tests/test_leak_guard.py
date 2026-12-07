@@ -476,19 +476,18 @@ class LeakGuardTest(unittest.TestCase):
         path.write_text(text)
         return str(path)
 
-    def test_commit_hook_skips_git_comment_lines_and_the_verbose_diff(self) -> None:
-        # git strips these before the commit exists: status lines name
-        # untracked files, and `commit -v` appends removed lines.
+    def test_commit_hook_skips_comment_lines_only_when_git_strips_them(self) -> None:
+        # commit.cleanup=strip drops comment lines in every commit, so
+        # git's status lines naming untracked files never reach it.
         self.write_patterns()
-        msg = self.message_file(
-            "add\n# Untracked files:\n#\t" + SECRET + ".txt\n"
-            "# ------------------------ >8 ------------------------\n"
-            "diff --git a/a.txt b/a.txt\n-" + SECRET + "\n")
+        self.git(self.repo, "config", "commit.cleanup", "strip")
+        msg = self.message_file("add\n# Untracked files:\n#\t" + SECRET + ".txt\n")
         result = self.run_guard("commit-hook", msg)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_commit_hook_honours_the_comment_char(self) -> None:
         self.write_patterns()
+        self.git(self.repo, "config", "commit.cleanup", "strip")
         self.git(self.repo, "config", "core.commentChar", ";")
         msg = self.message_file(f"add\n; {SECRET}\n# {SECRET}\n")
         result = self.run_guard("commit-hook", msg)
@@ -496,11 +495,109 @@ class LeakGuardTest(unittest.TestCase):
         self.assertIn("message", result.stderr)
 
     def test_commit_hook_checks_comment_lines_git_keeps(self) -> None:
-        # commit.cleanup=verbatim keeps them in the commit.
+        # Review round 1 (sd:12871): under the default cleanup, `git
+        # commit -m` keeps a `#` line, such as a Markdown heading; so do
+        # whitespace, verbatim and scissors. The hook cannot tell -m from
+        # an editor, so only strip skips them.
         self.write_patterns()
-        self.git(self.repo, "config", "commit.cleanup", "verbatim")
-        result = self.run_guard("commit-hook", self.message_file(f"add\n# {SECRET}\n"))
+        for cleanup in (None, "default", "whitespace", "verbatim", "scissors"):
+            with self.subTest(cleanup=cleanup):
+                if cleanup:
+                    self.git(self.repo, "config", "commit.cleanup", cleanup)
+                result = self.run_guard("commit-hook", self.message_file(
+                    f"add\n# Heading {SECRET}\n"))
+                self.assertEqual(result.returncode, 1, result.stderr)
+
+    def test_commit_hook_checks_lines_after_a_scissors_line(self) -> None:
+        # git cuts there only for an edited message; -m keeps the rest.
+        self.write_patterns()
+        for cleanup in (None, "strip", "scissors"):
+            with self.subTest(cleanup=cleanup):
+                if cleanup:
+                    self.git(self.repo, "config", "commit.cleanup", cleanup)
+                result = self.run_guard("commit-hook", self.message_file(
+                    "add\n# ------------------------ >8 ------------------------\n"
+                    f"{SECRET}\n"))
+                self.assertEqual(result.returncode, 1, result.stderr)
+
+    def test_a_kept_markdown_heading_is_refused_at_commit(self) -> None:
+        # git itself keeps the heading: the commit the hook lets through.
+        self.write_patterns()
+        heading = f"# Heading {SECRET}"
+        self.commit("b.txt", "x\n", f"add\n\n{heading}")
+        self.assertIn(heading, self.git(self.repo, "log", "-1", "--format=%B"))
+        self.run_guard("install")
+        result = self.try_commit(self.repo, "a.txt", "clean\n", f"add\n\n{heading}")
         self.assertEqual(result.returncode, 1, result.stderr)
+
+    # Review round 1 (sd:12871): diff config must not change what is read.
+    PREFIX_CONFIGS = (
+        (("diff.noprefix", "true"),),
+        (("diff.mnemonicPrefix", "true"),),
+        (("diff.srcPrefix", "x/"), ("diff.dstPrefix", "yy/")),
+    )
+
+    def set_config(self, pairs) -> None:
+        for key, value in pairs:
+            self.git(self.repo, "config", key, value)
+
+    def unset_config(self, pairs) -> None:
+        for key, _ in pairs:
+            self.git(self.repo, "config", "--unset", key)
+
+    def test_diff_prefix_config_cannot_hide_a_path_at_commit(self) -> None:
+        self.write_patterns()
+        self.run_guard("install")
+        (self.repo / f"{SECRET}.bin").write_bytes(b"\0")
+        self.git(self.repo, "add", "-A")
+        for pairs in self.PREFIX_CONFIGS:
+            with self.subTest(config=pairs):
+                self.set_config(pairs)
+                result = self.run_guard("commit-hook", self.message_file("add\n"))
+                self.unset_config(pairs)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("path withheld", result.stderr)
+
+    def test_diff_prefix_config_cannot_hide_a_path_at_push(self) -> None:
+        self.write_patterns()
+        (self.repo / f"{SECRET}.bin").write_bytes(b"\0")
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-q", "--no-verify", "-m", "add")
+        sha = self.head(self.repo)
+        for pairs in self.PREFIX_CONFIGS:
+            with self.subTest(config=pairs):
+                self.set_config(pairs)
+                result = self.run_guard("check")
+                self.unset_config(pairs)
+                self.assertRefused(result, sha)
+
+    def test_diff_relative_cannot_hide_a_file_outside_the_cwd(self) -> None:
+        self.write_patterns()
+        sub = self.repo / "sub"
+        sub.mkdir()
+        sha = self.commit("a.txt", f"{SECRET}\n", "add")
+        self.git(self.repo, "config", "diff.relative", "true")
+        self.assertRefused(self.run_guard("check", cwd=sub), sha)
+        (self.repo / "b.txt").write_text(f"{SECRET}\n")
+        self.git(self.repo, "add", "-A")
+        result = self.run_guard("commit-hook", self.message_file("add\n"), cwd=sub)
+        self.assertEqual(result.returncode, 1, result.stderr)
+
+    def test_diff_prefix_config_cannot_hide_a_path_in_a_merge(self) -> None:
+        self.write_patterns()
+        self.git(self.repo, "switch", "-q", "-c", "side")
+        self.commit("c.txt", "side\n", "side")
+        self.git(self.repo, "switch", "-q", "main")
+        self.commit("c.txt", "main\n", "main")
+        self.git(self.repo, "config", "diff.noprefix", "true")
+        subprocess.run(["git", "merge", "-q", "side"], cwd=self.repo, env=self.env,
+                       capture_output=True, text=True, timeout=60)
+        (self.repo / f"{SECRET}.bin").write_bytes(b"\0")
+        (self.repo / "c.txt").write_text("main\n")
+        self.git(self.repo, "add", "-A")
+        result = self.run_guard("commit-hook", self.message_file("merge side\n"))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("path withheld", result.stderr)
 
     def test_commit_hook_refuses_the_path_of_a_binary_or_empty_file(self) -> None:
         self.write_patterns()
