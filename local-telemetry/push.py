@@ -26,6 +26,7 @@ Exit 0 sent, 1 failed. Stdlib only, as agent-meter: the cron job runs
 import argparse
 import datetime
 import fcntl
+import http.client
 import json
 import math
 import os
@@ -33,7 +34,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -265,39 +265,69 @@ def write_cursor(path, value):
     os.replace(tmp, path)
 
 
+#: The most of an answer that is read. A whole delivery's answer is a few
+#: bytes; one longer than this is not judged by its first part.
+ANSWER_LIMIT = 1 << 16
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is an answer from somewhere else: urllib would follow a POST as a GET."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 def send(endpoint, body):
-    """POST BODY; the HTTP status and the answer's body."""
+    """POST BODY; the HTTP status and the answer's body, one byte past the limit at most."""
     request = urllib.request.Request(endpoint.rstrip("/") + "/v1/metrics", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"}, method="POST")
-    with urllib.request.urlopen(request, timeout=30) as answer:
-        return answer.status, answer.read(1 << 20)
+    with urllib.request.build_opener(NoRedirect).open(request, timeout=30) as answer:
+        return answer.status, answer.read(ANSWER_LIMIT + 1)
 
 
-def rejected(answer):
-    """Why the collector's 2xx ANSWER is not a whole delivery; None when it is.
+def unique(pairs):
+    """An object's pairs as a dict; a key given twice is refused, not the last one kept."""
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"key {key!r} twice")
+        out[key] = value
+    return out
 
-    OTLP/HTTP answers an ExportMetricsServiceResponse: `partialSuccess`
-    with `rejectedDataPoints` (an int64, a string in JSON) above 0 means it
-    dropped those points. An answer of another shape proves nothing."""
-    if not answer.strip():
-        return None
+
+def unproven(status, answer):
+    """Why STATUS and ANSWER do not prove the collector took every point; None when they do.
+
+    The cursor moves on None alone, so every other answer is a reason.
+    OTLP/HTTP's whole delivery is HTTP 200 with an
+    ExportMetricsServiceResponse: a JSON object whose `partialSuccess`, when
+    it has one, rejects no point. `rejectedDataPoints` is an int64, a number
+    or a string of digits in JSON; proto JSON also allows the field names
+    `partial_success` and `rejected_data_points`, so both spellings count
+    and each must be zero."""
+    if status != 200:
+        return f"answered HTTP {status}, not 200"
+    if len(answer) > ANSWER_LIMIT:
+        return f"gave an answer over {ANSWER_LIMIT} bytes"
     try:
-        value = json.loads(answer)
+        value = json.loads(answer, object_pairs_hook=unique)
     except (ValueError, RecursionError):
-        return "an answer that is not JSON"
+        return "gave an answer that is not one JSON object with each key once"
     if not isinstance(value, dict):
-        return "an answer that is not a JSON object"
-    partial = value.get("partialSuccess", {})
-    if not isinstance(partial, dict):
-        return "a partialSuccess that is not an object"
-    count = partial.get("rejectedDataPoints", 0)
-    if isinstance(count, str) and count.isdigit():
-        count = int(count)
-    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
-        return "a rejectedDataPoints that is not a count"
-    if count:
-        message = str(partial.get("errorMessage", ""))[:200].replace("\n", " ")
-        return f"rejected {count} point(s): {message}"
+        return "gave an answer that is not a JSON object"
+    for name in ("partialSuccess", "partial_success"):
+        partial = value.get(name, {})
+        if not isinstance(partial, dict):
+            return f"gave a {name} that is not an object"
+        for field in ("rejectedDataPoints", "rejected_data_points"):
+            count = partial.get(field, 0)
+            if isinstance(count, str) and count.isascii() and count.isdigit():
+                count = int(count)
+            if type(count) is not int or count < 0:
+                return f"gave a {field} that is not a count"
+            if count:
+                message = "".join(c if c.isprintable() else " " for c in str(partial.get("errorMessage", "")))
+                return f"rejected {count} point(s): {message[:200]}"
     return None
 
 
@@ -333,13 +363,12 @@ def main(argv=None):
     points = sum(len(p) for s in sources for _, p in s.metrics.values())
     try:
         status, answer = send(args.endpoint, body)
-    except (OSError, urllib.error.URLError) as err:
-        print(f"local-telemetry: FAIL — the collector at {args.endpoint} did not take {points} point(s): {err}")
+    except (OSError, http.client.HTTPException) as err:
+        # A refused request, a redirect, a 4xx or 5xx, an answer cut short.
+        print(f"local-telemetry: FAIL — the collector at {args.endpoint} did not take {points} point(s): "
+              f"{type(err).__name__}: {err}")
         return 1
-    if not 200 <= status < 300:
-        print(f"local-telemetry: FAIL — the collector at {args.endpoint} answered HTTP {status}")
-        return 1
-    why = rejected(answer)
+    why = unproven(status, answer)
     if why:
         print(f"local-telemetry: FAIL — the collector at {args.endpoint} {why}; the cursor stays")
         return 1

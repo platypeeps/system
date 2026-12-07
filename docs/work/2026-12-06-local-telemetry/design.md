@@ -54,6 +54,14 @@ fallback keep both working).
 | push: on a satellite | none | double count | sd sources skipped | test_a_satellite_sends_host_readings_alone |
 | push: 2xx with rejected points | none | points dropped | exit 1, cursor kept | test_a_partial_rejection_keeps_the_cursor |
 | push: answer of another shape | none | delivery unproven | exit 1, cursor kept | test_an_answer_of_another_shape_keeps_the_cursor |
+| push: answer over the size limit, or a rejection behind whitespace | none | first part judged alone | exit 1, cursor kept | test_a_rejection_behind_a_megabyte_of_whitespace_keeps_the_cursor, test_an_answer_over_the_size_limit_keeps_the_cursor |
+| push: empty answer | none | read as a delivery | exit 1, cursor kept | test_an_empty_answer_keeps_the_cursor |
+| push: a key given twice | none | last value hides a rejection | exit 1, cursor kept | test_a_repeated_key_keeps_the_cursor |
+| push: proto field names | none | rejection not seen | both spellings read | test_a_rejection_in_the_proto_field_names_keeps_the_cursor |
+| push: count in another form | none | count not understood | exit 1, cursor kept | test_a_count_in_another_number_form_keeps_the_cursor |
+| push: 2xx other than 200 | none | not OTLP's success | exit 1, cursor kept | test_a_status_other_than_200_keeps_the_cursor |
+| push: redirect | none | POST followed as a GET | not followed; exit 1 | test_a_redirect_is_not_followed_to_a_delivery |
+| push: answer cut short | none | no whole answer | exit 1, no traceback | test_an_answer_cut_short_keeps_the_cursor |
 | before adopt: archive | old rotated files | missed, old disk fills | archive and backlog read both folders | test_archive_moves_rotated_files_the_old_folder_holds, test_the_backlog_counts_the_old_folder |
 | before adopt: tail | none | follows an empty new file | tail the old live file | test_tail_follows_the_old_live_file_until_it_moves |
 | before adopt: stop | old start record | update restarts a stopped service | stop clears both records | test_stop_clears_the_old_record_so_update_starts_nothing |

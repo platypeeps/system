@@ -42,8 +42,16 @@ class Collector(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         self.server.got.append((self.path, json.loads(body)))
         self.send_response(self.server.code)
+        for name, value in self.server.headers:
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(self.server.answer)
+
+    def do_GET(self):
+        # Where a followed redirect lands: an answer that reads as a delivery.
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"{}")
 
     def log_message(self, *args):
         pass
@@ -91,6 +99,7 @@ class Push(unittest.TestCase):
         self.state = self.root / "state"
         self.server = http.server.HTTPServer(("127.0.0.1", 0), Collector)
         self.server.got, self.server.code, self.server.answer = [], 200, b"{}"
+        self.server.headers = []
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -171,6 +180,64 @@ class Push(unittest.TestCase):
                 self.server.answer = answer
                 self.push(expect=1)
                 self.assertFalse((self.state / "push-cursor.json").exists())
+
+    # Class (review round 3): the cursor moves on an answer that does not
+    # prove the collector took every point. Each case below is an answer
+    # that proves nothing, or says some points went; the cursor stays.
+    REJECTION = b'{"partialSuccess": {"rejectedDataPoints": "2", "errorMessage": "bad"}}'
+
+    def assert_unproven(self, answer=b"{}", code=200, headers=()):
+        self.server.answer, self.server.code, self.server.headers = answer, code, list(headers)
+        done = self.push(expect=1)
+        self.assertIn("FAIL", done.stdout)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertFalse((self.state / "push-cursor.json").exists())
+
+    def test_a_rejection_behind_a_megabyte_of_whitespace_keeps_the_cursor(self):
+        self.assert_unproven(b" " * (1 << 20) + self.REJECTION)
+
+    def test_an_answer_over_the_size_limit_keeps_the_cursor(self):
+        self.assert_unproven(b'{"partialSuccess": {"errorMessage": "' + b"x" * (1 << 20) + b'"}}')
+
+    def test_an_empty_answer_keeps_the_cursor(self):
+        for answer in (b"", b" \n"):
+            with self.subTest(answer=answer):
+                self.assert_unproven(answer)
+
+    def test_a_repeated_key_keeps_the_cursor(self):
+        self.assert_unproven(b'{"partialSuccess": {"rejectedDataPoints": "2"}, "partialSuccess": {}}')
+        self.assert_unproven(b'{"partialSuccess": {"rejectedDataPoints": "2", "rejectedDataPoints": "0"}}')
+
+    def test_a_rejection_in_the_proto_field_names_keeps_the_cursor(self):
+        self.assert_unproven(b'{"partial_success": {"rejected_data_points": "2"}}')
+        self.assert_unproven(b'{"partialSuccess": {"rejected_data_points": 2}}')
+        self.assert_unproven(b'{"partialSuccess": {}, "partial_success": {"rejectedDataPoints": 1}}')
+
+    def test_a_count_in_another_number_form_keeps_the_cursor(self):
+        for count in (b"2.0", b'"2.0"', b'"2e0"', b"-1", b"true", b"null", b'" 2"', b"[2]"):
+            with self.subTest(count=count):
+                self.assert_unproven(b'{"partialSuccess": {"rejectedDataPoints": ' + count + b"}}")
+
+    def test_a_status_other_than_200_keeps_the_cursor(self):
+        for code in (201, 202, 204, 206):
+            with self.subTest(code=code):
+                self.assert_unproven(code=code)
+
+    def test_a_redirect_is_not_followed_to_a_delivery(self):
+        for code in (301, 302, 303, 307, 308):
+            with self.subTest(code=code):
+                self.assert_unproven(code=code, headers=[("Location", "/elsewhere")])
+
+    def test_an_answer_cut_short_keeps_the_cursor(self):
+        self.assert_unproven(b'{"partialSuccess"', headers=[("Content-Length", "4096")])
+
+    def test_a_zero_count_with_a_warning_is_a_delivery(self):
+        for answer in (b'{"partialSuccess": {"rejectedDataPoints": "0", "errorMessage": "note"}}',
+                       b'{"partialSuccess": {"rejectedDataPoints": 0}}', b"{}"):
+            with self.subTest(answer=answer):
+                self.server.answer = answer
+                self.push()
+        self.assertTrue((self.state / "push-cursor.json").exists())
 
     def test_an_empty_partial_success_is_a_delivery(self):
         self.server.answer = b'{"partialSuccess": {}}'
