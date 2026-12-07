@@ -169,7 +169,7 @@ collect_diff() {
 }
 
 # message_text <file>: the lines of <file> git may record (sd:12871, review
-# rounds 1 to 5). The hook cannot ask git for its cleanup: a --cleanup flag
+# rounds 1 to 6). The hook cannot ask git for its cleanup: a --cleanup flag
 # beats commit.cleanup and no hook sees it. So it reads what git itself
 # wrote, and takes every line it cannot prove dropped as kept:
 #   not edited (git exports GIT_EDITOR=: to the hook): every line is read;
@@ -178,11 +178,17 @@ collect_diff() {
 #     "will be ignored": those lines are skipped. The template names the
 #     string, so core.commentChar=auto needs no guess. No such template
 #     line (another cleanup, another language, a deleted line): all read.
+#     git appends its template below the text, so only the last such line
+#     counts; one in an amended or -F message decides nothing. A git cut
+#     line below it (-v, or scissors under a typed template line) means
+#     comment lines are read: scissors keeps them (round 6).
 #   edited, from git's own cut line on: every line is skipped, as
 #     `commit -v` or scissors cleanup cuts there. git's line is its comment
 #     string, then the cut text, then its two fixed explanation lines; a
 #     cut line with another prefix, or with no explanation below, cuts
-#     nothing. No line is skipped for looking like diff text (round 5).
+#     nothing, nor does one above git's template line: without -v git
+#     keeps what follows it. No line is skipped for looking like diff
+#     text (round 5).
 message_text() {
   if [ "${GIT_EDITOR-}" = ":" ]; then
     cat "$1"
@@ -191,10 +197,16 @@ message_text() {
   LC_ALL=C awk '
     { line[NR] = $0 }
     END {
-      mark = "\047 will be ignored, and an empty message aborts"
-      cc = ""
-      for (i = 1; i <= NR && cc == ""; i++) {
-        p = index(line[i], mark)
+      # git appends its template below the text, so the last line that
+      # says what happens to comment lines is from git; an earlier one is
+      # text (an amended or -F message) and decides nothing (round 6).
+      drop = "\047 will be ignored, and an empty message aborts"
+      keep = "\047 will be kept; you may remove them"
+      cc = ""; m = 0
+      for (i = 1; i <= NR; i++) {
+        p = index(line[i], drop); k = index(line[i], keep)
+        if (!p && !k) continue
+        m = i; cc = ""
         if (!p) continue
         head = substr(line[i], 1, p - 1)
         q = 0
@@ -203,15 +215,22 @@ message_text() {
         if (q && c != "" && index(line[i], c) == 1) cc = c
       }
       cut = " ------------------------ >8 ------------------------"
-      end = NR + 1
-      for (i = 1; i + 2 <= NR && end > NR; i++) {
+      end = NR + 1; after = 0
+      for (i = 1; i + 2 <= NR; i++) {
         n = length(line[i]) - length(cut)
         if (n <= 0 || substr(line[i], n + 1) != cut) continue
         c = substr(line[i], 1, n)
         if (cc != "" && c != cc) continue
-        if (line[i + 1] == c " Do not modify or remove the line above." &&
-            line[i + 2] == c " Everything below it will be ignored.") end = i
+        if (line[i + 1] != c " Do not modify or remove the line above." ||
+            line[i + 2] != c " Everything below it will be ignored.") continue
+        if (i > m) after = 1
+        # git cuts at its first block, but one above its template line
+        # is text: without -v git keeps what follows it.
+        if (end > NR && i > m) end = i
       }
+      # A cut block below the template line of git: -v, or scissors with that
+      # line typed above it; scissors keeps comment lines, so read them.
+      if (after) cc = ""
       for (i = 1; i < end; i++) {
         if (cc != "" && index(line[i], cc) == 1) continue
         print line[i]

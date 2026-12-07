@@ -692,6 +692,26 @@ class LeakGuardTest(unittest.TestCase):
                 self.git(self.repo, "add", "-A")
                 self.assertEqual(self.run_hook(seen, True), 1)
 
+    def test_commit_hook_reads_git_template_not_one_in_the_text(self) -> None:
+        # Review round 6: the hook took the first "will be ignored" line,
+        # and an amended or -F message above git's template can carry one.
+        # git's template comes last, so its own line wins.
+        self.write_patterns()
+        old = ("add\n\n# Please enter the commit message for your changes."
+               " Lines starting\n# with '#' will be ignored, and an empty"
+               f" message aborts the commit.\n# {SECRET}\n")
+        for mode in ("whitespace", "verbatim", "scissors"):
+            with self.subTest(mode=mode):
+                message, seen = self.recorded(old, True, f"--cleanup={mode}")
+                self.assertIn(SECRET, message)
+                self.assertEqual(self.run_hook(seen, True), 1)
+        cut = self.CUT + ("# Do not modify or remove the line above.\n"
+                          "# Everything below it will be ignored.\n")
+        with self.subTest(text="typed cut block, strip, no -v"):
+            message, seen = self.recorded(f"add\n\n{cut}{SECRET}\n", True)
+            self.assertIn(SECRET, message)
+            self.assertEqual(self.run_hook(seen, True), 1)
+
     def test_a_kept_markdown_heading_is_refused_at_commit(self) -> None:
         # Round 1: `git commit -m` keeps the heading, so git gives the
         # hook GIT_EDITOR=: and the hook reads the line.

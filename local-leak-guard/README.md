@@ -47,12 +47,15 @@ goes by what git wrote into the message file:
 - Edited, and git's template says comment lines "will be ignored": they
   are skipped, so an untracked file's name in the status comments is not
   refused. Without that template line (another cleanup mode, another
-  language, a deleted line) comment lines are checked.
+  language, a deleted line) comment lines are checked. Only the last
+  such line counts: git writes its template below the text, and an
+  amended or `-F` message can carry an old one. Under `commit -v`
+  comment lines are checked too.
 - Edited, from git's own cut line on: every line is skipped, as
   `commit -v` and `scissors` cut there. git's cut line carries its
   comment string and two fixed explanation lines below it. A cut line
-  with another prefix, or without them, cuts nothing; no line is skipped
-  for looking like diff text.
+  with another prefix, or without them, or above git's template line,
+  cuts nothing; no line is skipped for looking like diff text.
 
 A file's path is checked even when its change has no text (binary,
 empty, mode only); a deleted file's path is not. Diff settings (`diff.noprefix`, `diff.relative` and
