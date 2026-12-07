@@ -177,7 +177,7 @@ DOTFILES_DENY=".bash_profile"
 # A folder here whose committed .env.example holds no placeholder needs no
 # per-machine template at all: env_src falls back to that example, so the
 # refresh every machine already answers installs it (sd:8607).
-ENVS="local-notify local-statusline local-fseventsd"
+ENVS="local-notify local-statusline local-fseventsd local-telemetry"
 
 # Folders whose .env is expected to hold placeholder values — see the
 # placeholder check in doctor for the rule about what belongs here. Set in
@@ -317,12 +317,16 @@ env_placeholders() { # file
 # accounts. Both keep the "no template for <profile>" line this stage printed
 # before, which asks for the per-machine template they need; only an example
 # whose values are real defaults, as local-fseventsd's are, installs.
+# An example of comments alone holds no default either: installed, it only
+# hides the values the tool reads elsewhere (local-telemetry's falls back to
+# <config>/genai-traces/.env, an opt-out included; sd:12809).
 env_src() {
   if [ -f "$ENV_DIR/$PROFILE/$1.env" ]; then
     echo "$ENV_DIR/$PROFILE/$1.env"
   elif [ -f "$ENV_DIR/common/$1.env" ]; then
     echo "$ENV_DIR/common/$1.env"
   elif [ -f "$ROOT/$1/.env.example" ] &&
+      grep -qE "$ENV_KEY_RE=" "$ROOT/$1/.env.example" &&
       [ "$(env_placeholders "$ROOT/$1/.env.example")" -eq 0 ]; then
     echo "$ROOT/$1/.env.example"
   fi

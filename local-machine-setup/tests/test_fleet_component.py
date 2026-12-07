@@ -39,7 +39,7 @@ HOST = "fixturehost"
 # folders the envs stage seeds (ENVS) and the job examples the cron stage
 # seeds from.
 COPIED = ("local-machine-setup", "lib", "local-cron-jobs",
-          "local-fseventsd", "local-notify", "local-statusline")
+          "local-fseventsd", "local-notify", "local-statusline", "local-telemetry")
 
 # The job the repository's examples/profiles/common.cron names, so every
 # machine installs it; and one it does not, for the seeding cases alone.
@@ -187,6 +187,26 @@ class EnvFromRepoExample(Case):
         result = self.run_script("update", "envs", "--apply")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.live("fseventsd").read_text(), "FSEVENTSD_RSS_MB=512\n")
+
+    def test_a_profile_template_sets_where_telemetry_sends(self):
+        """sd:12809: a satellite's template puts its collector in external mode toward the hub."""
+        body = "GENAI_TRACES_MODE=external\nGENAI_TRACES_OTLP_ENDPOINT=https://hub.example.test:4339\n"
+        self.template("personal", "local-telemetry").write_text(body)
+        result = self.run_script("update", "envs", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.live("telemetry").read_text(), body)
+        self.assertEqual(stat.S_IMODE(self.live("telemetry").stat().st_mode), 0o600)
+
+    def test_an_example_of_comments_alone_installs_nothing(self):
+        """sd:12809: local-telemetry's example sets no value; installed, its
+        telemetry/.env would hide genai-traces/.env, an opt-out included."""
+        old = self.config / "genai-traces" / ".env"
+        old.parent.mkdir(parents=True, exist_ok=True)
+        old.write_text("GENAI_TRACES_MODE=off\n")
+        result = self.run_script("update", "envs", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.live("telemetry").exists(), result.stdout)
+        self.assertIn("local-telemetry/.env no template for personal", result.stdout)
 
     def test_a_common_template_still_wins_over_the_repo_example(self):
         self.template("common", "local-fseventsd").write_text("FSEVENTSD_RSS_MB=256\n")
