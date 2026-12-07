@@ -81,8 +81,10 @@ worktree; with the path no longer relative, `install` writes the files
 and removes the config hooks. It deletes only a file or config
 section that is exactly what it writes: one someone edited stays,
 and `install` or `remove` says so and exits 2. A git that runs no config hooks fails
-that install. It keeps a hook
-another tool wrote, writes the other, and exits 2. It skips `commit-msg`
+that install. Another tool's `commit-msg` hook, such as the
+command pack's link, moves to `commit-msg.leak-guard-chained`; the
+guard's hook runs it after its own check, and `remove` moves it back.
+It keeps another tool's `pre-push` hook, writes the other, and exits 2. It skips `commit-msg`
 while the main checkout's guard lacks the `commit-hook` verb: that hook
 would refuse every commit. The hooks name the
 main checkout's script, even when `install` runs from a linked worktree: a
@@ -100,8 +102,9 @@ no manual step. Private repositories stay without the hook.
 - A failed list, a remote not on GitHub, no answer or any other answer is a
   `SKIP` line: setup goes on and the next run asks again.
 - `status` reports each hook a public repository lacks as `MISSING`, and a
-  `pre-push` or `commit-msg` hook another tool wrote as `DIFFERS`, for the
-  operator to review; the other hook still installs. Both count as
+  `pre-push` hook another tool wrote as `DIFFERS`, for the operator to
+  review; the other hook still installs. Another tool's `commit-msg` hook
+  is `MISSING` until `install` chains it. Both count as
   drift. Only the exact executable hooks `install` writes read `ok`: a hook
   that merely names the guard may not run it.
 - A hook with this tool's marker that differs from that, or is not

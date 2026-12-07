@@ -1191,16 +1191,90 @@ class LeakGuardTest(unittest.TestCase):
         result = self.run_guard("commit-hook")
         self.assertEqual(result.returncode, 2)
 
-    def test_a_foreign_commit_msg_hook_keeps_but_does_not_block_pre_push(self) -> None:
-        # Review round 1: each hook guards on its own; another tool's
-        # commit-msg hook must not leave the push unguarded.
-        hooks = self.repo / ".git" / "hooks"
-        (hooks / "commit-msg").write_text("#!/bin/sh\nexit 0\n")
+    # sd:12935: another tool's commit-msg hook (the pack links its own)
+    # is chained after the guard, never left to block the install.
+
+    STUB = "#!/bin/sh\n! grep -q BAD \"$1\"\n"
+
+    def chain_stub(self, link: bool = True) -> pathlib.Path:
+        """A commit-msg hook another tool wrote; it refuses a message 'BAD'."""
+        stub = self.tmp / "other-tool" / "commit-msg"
+        stub.parent.mkdir()
+        stub.write_text(self.STUB)
+        stub.chmod(0o755)
+        hook = self.repo / ".git" / "hooks" / "commit-msg"
+        if link:
+            hook.symlink_to(stub)
+        else:
+            shutil.copy(stub, hook)
+        return hook
+
+    def test_a_foreign_commit_msg_hook_is_chained_after_the_guard(self) -> None:
+        self.write_patterns()
+        for link in (True, False):
+            with self.subTest(link=link):
+                hook = self.chain_stub(link)
+                result = self.run_guard("install")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(hook.is_symlink())
+                self.assertIn(" commit-hook ", hook.read_text())
+                self.assertIn(" hook ", (hook.parent / "pre-push").read_text())
+                before = self.head(self.repo)
+                leak = self.try_commit(self.repo, "a.txt", f"host {SECRET}\n", "add")
+                self.assertEqual(leak.returncode, 1, leak.stderr)
+                self.assertIn("commit refused", leak.stderr)
+                bad = self.try_commit(self.repo, "a.txt", "clean\n", "BAD")
+                self.assertNotEqual(bad.returncode, 0, bad.stderr)
+                self.assertEqual(self.head(self.repo), before)
+                ok = self.try_commit(self.repo, "a.txt", f"clean {link}\n", "add")
+                self.assertEqual(ok.returncode, 0, ok.stderr)
+                # Twice is the same; remove puts the other tool's hook back.
+                text = hook.read_text()
+                self.assertEqual(self.run_guard("install").returncode, 0)
+                self.assertEqual(hook.read_text(), text)
+                self.assertEqual(self.run_guard("remove").returncode, 0)
+                self.assertEqual(hook.is_symlink(), link)
+                self.assertEqual(hook.read_text(), self.STUB)
+                self.assertEqual(os.listdir(hook.parent).count("commit-msg.leak-guard-chained"), 0)
+                hook.unlink()
+                shutil.rmtree(self.tmp / "other-tool")
+
+    def test_an_interrupted_chain_install_recovers(self) -> None:
+        # A crash after the move leaves no commit-msg hook: the next
+        # install writes the chaining hook; remove restores the move.
+        hook = self.chain_stub()
+        chained = hook.parent / "commit-msg.leak-guard-chained"
+        hook.rename(chained)
+        self.assertEqual(self.run_guard("install").returncode, 0)
+        self.assertIn("leak-guard-chained", hook.read_text())
+        self.assertNotEqual(self.try_commit(self.repo, "a.txt", "x\n", "BAD").returncode, 0)
+        hook.unlink()
+        self.assertEqual(self.run_guard("remove").returncode, 0)
+        self.assertTrue(hook.is_symlink())
+        self.assertFalse(chained.exists() or chained.is_symlink())
+
+    def test_a_relinked_hook_beside_its_chained_copy_is_dropped(self) -> None:
+        # The other tool links its hook again over the guard's: the same
+        # link already chained is not chained twice.
+        hook = self.chain_stub()
+        self.assertEqual(self.run_guard("install").returncode, 0)
+        hook.unlink()
+        hook.symlink_to(self.tmp / "other-tool" / "commit-msg")
+        self.assertEqual(self.run_guard("install").returncode, 0)
+        self.assertIn(" commit-hook ", hook.read_text())
+        # A different hook there is the operator's call.
+        hook.unlink()
+        hook.write_text("#!/bin/sh\nexit 0\n")
         result = self.run_guard("install")
         self.assertEqual(result.returncode, 2)
-        self.assertIn("commit-msg exists and was not written", result.stderr)
-        self.assertEqual((hooks / "commit-msg").read_text(), "#!/bin/sh\nexit 0\n")
-        self.assertIn(" hook ", (hooks / "pre-push").read_text())
+        self.assertEqual(hook.read_text(), "#!/bin/sh\nexit 0\n")
+
+    def test_a_chained_hook_that_is_gone_is_skipped_as_git_skips_it(self) -> None:
+        self.chain_stub()
+        self.assertEqual(self.run_guard("install").returncode, 0)
+        shutil.rmtree(self.tmp / "other-tool")
+        ok = self.try_commit(self.repo, "a.txt", "clean\n", "BAD")
+        self.assertEqual(ok.returncode, 0, ok.stderr)
 
     def test_a_foreign_pre_push_hook_does_not_block_commit_msg(self) -> None:
         hooks = self.repo / ".git" / "hooks"

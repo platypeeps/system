@@ -2370,9 +2370,17 @@ leak_guards() {
         fi
         continue
       fi
-      if [ -f "$hook" ] && [ -x "$hook" ] &&
-        printf '#!/bin/sh\n# installed by local-leak-guard\nexec sh '\''%s'\'' %s "$@"\n' "$guard" "${pair#*:}" |
-          cmp -s - "$hook"; then
+      # With another tool's commit-msg hook moved aside, the guard's
+      # runs it after itself: hook_text's chain form (sd:12935).
+      chain="$hooks/$name.leak-guard-chained"
+      if [ "$name" = commit-msg ] && { [ -e "$chain" ] || [ -L "$chain" ]; }; then
+        # shellcheck disable=SC2016 # the hook expands it, not this stage
+        want_text=$(printf '#!/bin/sh\n# installed by local-leak-guard\nsh '\''%s'\'' %s "$@" || exit\nn="$(dirname "$0")/commit-msg.leak-guard-chained"; [ -x "$n" ] || exit 0; exec "$n" "$@"' "$guard" "${pair#*:}")
+      else
+        want_text=$(printf '#!/bin/sh\n# installed by local-leak-guard\nexec sh '\''%s'\'' %s "$@"' "$guard" "${pair#*:}")
+      fi
+      if [ -f "$hook" ] && [ ! -L "$hook" ] && [ -x "$hook" ] &&
+        printf '%s\n' "$want_text" | cmp -s - "$hook"; then
         # A config hook left from a relative path runs beside the file;
         # install removes it.
         if git -C "$dir" config --get-regexp "^hook[.]leak-guard-${name}[.]" >/dev/null 2>&1 </dev/null; then
@@ -2381,10 +2389,13 @@ leak_guards() {
         else
           exact=$((exact + 1))
         fi
-      elif [ -f "$hook" ] && grep -qF "# installed by local-leak-guard" "$hook"; then
+      elif [ -f "$hook" ] && [ ! -L "$hook" ] && grep -qF "# installed by local-leak-guard" "$hook"; then
         mine=1
         todo="$todo STALE:$name"
-      elif [ -e "$hook" ]; then
+      elif [ "$name" = commit-msg ] && { [ -e "$hook" ] || [ -L "$hook" ]; }; then
+        # install chains another tool's commit-msg hook after the guard.
+        todo="$todo CHAIN:$name"
+      elif [ -e "$hook" ] || [ -L "$hook" ]; then
         foreign="$foreign $pair"
       else
         todo="$todo MISSING:$name"
@@ -2432,6 +2443,7 @@ leak_guards() {
         STALE:*) echo "  STALE   $repo leak guard ${item#STALE:} hook: not the executable hook leak-guard.sh install writes" ;;
         DOUBLE:*) echo "  STALE   $repo leak guard ${item#DOUBLE:} hook: the guard runs both as a hook file and as git's config hook" ;;
         RELATIVE:*) echo "  STALE   $repo leak guard ${item#RELATIVE:} hook: core.hooksPath is relative, and git's config hook for it is not the guard's" ;;
+        CHAIN:*) echo "  MISSING $repo leak guard ${item#CHAIN:} hook: install runs another tool's hook there after the guard" ;;
         *) echo "  MISSING $repo leak guard ${item#MISSING:} hook" ;;
       esac
     done

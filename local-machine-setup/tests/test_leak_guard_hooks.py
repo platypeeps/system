@@ -157,18 +157,28 @@ class LeakGuardHooks(base.SyntheticHome):
         # A guarded repo needs no probe to be finished.
         self.assertEqual([p for p in self.probes()[probed:] if "example/open" in p], [])
 
-    def test_a_foreign_commit_msg_hook_is_differs_and_kept(self):
+    def test_a_foreign_commit_msg_hook_is_chained_and_ok(self):
+        # sd:12935: the pack links its own commit-msg hook; install moves
+        # it aside and runs it after the guard, and status reads ok.
+        other = self.home / "other-tool-commit-msg"
+        base.write_exec(other, FOREIGN)
         foreign = self.public / ".git/hooks/commit-msg"
-        base.write_exec(foreign, FOREIGN)
+        foreign.parent.mkdir(parents=True, exist_ok=True)
+        foreign.symlink_to(other)
+
+        dry = self.run_repos()
+        self.assertIn("MISSING ~/repos/open leak guard commit-msg hook", dry)
+        self.assertNotIn("DIFFERS ~/repos/open", dry)
+        self.assertTrue(foreign.is_symlink())
 
         out = self.run_repos("--apply")
 
-        self.assertIn("DIFFERS ~/repos/open has a commit-msg hook local-leak-guard did not write", out)
-        self.assertEqual(foreign.read_text(), FOREIGN)
-        # Review round 1: the push guard installs regardless.
-        self.assertIn("MISSING ~/repos/open leak guard pre-push hook", out)
         self.assertNotIn("FAILED  ~/repos/open", out)
+        chained = foreign.parent / "commit-msg.leak-guard-chained"
+        self.assertTrue(chained.is_symlink())
+        self.assertIn(f"'{self.script}' commit-hook", foreign.read_text())
         self.assertIn(f"'{self.script}' hook", self.hook(self.public).read_text())
+        self.assertIn("ok      ~/repos/open leak guard", self.run_repos("--apply"))
 
     def test_a_main_guard_without_commit_hook_expects_pre_push_alone(self):
         # Review round 1: a commit-msg hook naming a verb the guard lacks
@@ -454,10 +464,11 @@ esac
 
         out = self.run_repos("--apply")
 
-        self.assertIn("DIFFERS ~/repos/open has a commit-msg hook local-leak-guard did not write", out)
+        # sd:12935: the commit-msg hook is chained after the guard.
+        self.assertIn("MISSING ~/repos/open leak guard commit-msg hook", out)
         self.assertIn("MISSING ~/repos/open leak guard pre-push hook", out)
         self.assertNotIn("FAILED  ~/repos/open", out)
-        self.assertEqual(foreign.read_text(), FOREIGN)
+        self.assertEqual((foreign.parent / "commit-msg.leak-guard-chained").read_text(), FOREIGN)
         self.assertEqual(self.hook(self.public).read_text(),
                          f"#!/bin/sh\n{MARKER}\nexec sh '{self.repo.resolve()}/local-leak-guard/leak-guard.sh' hook \"$@\"\n")
 
