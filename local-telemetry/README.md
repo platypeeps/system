@@ -75,7 +75,8 @@ so a running service and its clients need no edit.
 this machine (copy `.env.example`), then run `./telemetry.sh start`.
 machine-setup's `envs` stage installs it from the profile's
 `envs/<profile>/local-telemetry.env`, so a satellite's template can send
-it to the hub in `external` mode. A machine that already reads
+it to the hub in `external` mode; with no template it installs nothing,
+as `.env.example` sets no value. A machine that already reads
 `<config>/genai-traces/.env` gets its values into its template first:
 the new file wins over the old one.
 

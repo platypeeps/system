@@ -197,6 +197,17 @@ class EnvFromRepoExample(Case):
         self.assertEqual(self.live("telemetry").read_text(), body)
         self.assertEqual(stat.S_IMODE(self.live("telemetry").stat().st_mode), 0o600)
 
+    def test_an_example_of_comments_alone_installs_nothing(self):
+        """sd:12809: local-telemetry's example sets no value; installed, its
+        telemetry/.env would hide genai-traces/.env, an opt-out included."""
+        old = self.config / "genai-traces" / ".env"
+        old.parent.mkdir(parents=True, exist_ok=True)
+        old.write_text("GENAI_TRACES_MODE=off\n")
+        result = self.run_script("update", "envs", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.live("telemetry").exists(), result.stdout)
+        self.assertIn("local-telemetry/.env no template for personal", result.stdout)
+
     def test_a_common_template_still_wins_over_the_repo_example(self):
         self.template("common", "local-fseventsd").write_text("FSEVENTSD_RSS_MB=256\n")
         result = self.run_script("update", "envs", "--apply")
