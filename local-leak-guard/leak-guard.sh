@@ -151,7 +151,9 @@ collect_diff() {
   LC_ALL=C tr -d '\000' | LC_ALL=C awk -v s="$1" -v t="$work/text" -v w="$work/where" '
     /^diff --git / { hdr = 1; path = ""; next }
     hdr && /^\+\+\+ / {
-      path = substr($0, 5); sub(/^b\//, "", path)
+      # git ends the header of a path with a space in a tab; a path that
+      # ends in one itself is quoted, so that tab is never part of the path.
+      path = substr($0, 5); sub(/^b\//, "", path); sub(/\t$/, "", path)
       if (path == "/dev/null") path = ""
       else { print path >> t; print s "\037" path "\037path" >> w }
       next

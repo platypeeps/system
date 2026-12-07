@@ -316,6 +316,17 @@ class LeakGuardTest(unittest.TestCase):
         self.assertNotIn("bra-42", result.stderr)
         self.assertIn("added line (path withheld", result.stderr)
 
+    def test_an_anchored_pattern_withholds_a_path_with_a_space(self) -> None:
+        # git ends the +++ header of a path with a space in a tab; kept, it
+        # hid the path from `^...$` and the report printed it (round 3).
+        self.write_patterns("^zebra canary$\n")
+        sha = self.commit_bytes("zebra canary", b"\x00\nzebra canary\n")
+        result = self.run_guard("check")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"{sha} path (path withheld", result.stderr)
+        self.assertIn(f"{sha} added line (path withheld", result.stderr)
+        self.assertNotIn("zebra canary", result.stderr)
+
     def test_a_nul_byte_does_not_hide_an_added_line(self) -> None:
         self.write_patterns()
         (self.repo / "a.bin").write_bytes(
