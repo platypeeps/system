@@ -22,6 +22,16 @@ SECRET = "zebra-canary-4711"
 PATTERNS = "# synthetic test patterns\n\nzebra-canary-[0-9]+\n"
 
 
+def utf8_locale() -> str:
+    """A UTF-8 locale this machine has; macOS names one, Linux images another."""
+    have = subprocess.run(["locale", "-a"], capture_output=True, text=True,
+                          errors="replace", check=False).stdout.split()
+    for name in ("en_US.UTF-8", "C.UTF-8", "C.utf8", "en_US.utf8"):
+        if name in have:
+            return name
+    return "en_US.UTF-8"
+
+
 def strip_commit_hook(text: str) -> str:
     """The guard as it was before the commit-hook verb (sd:12843)."""
     for line in ('  commit-hook) cmd_commit_hook "$@" ;;\n',
@@ -271,7 +281,7 @@ class LeakGuardTest(unittest.TestCase):
     def test_invalid_utf8_does_not_hide_a_value_in_a_utf8_locale(self) -> None:
         self.write_patterns()
         sha = self.commit_bytes("a.bin", b"\xff\xfe host is " + SECRET.encode() + b"\n")
-        self.env["LC_ALL"] = "en_US.UTF-8"
+        self.env["LC_ALL"] = utf8_locale()
         self.assertRefused(self.run_guard("check"), sha)
 
     def test_a_non_ascii_path_is_matched_as_committed_and_withheld(self) -> None:
@@ -281,6 +291,30 @@ class LeakGuardTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn(sha, result.stderr)
         self.assertIn("path withheld", result.stderr)
+
+    # Patterns are read as the operator wrote them, in their locale, and
+    # the bytes are read too: neither reading may hide a hit or print a
+    # path the other would withhold (sd:12876 review round 2).
+    UNICODE_CLASS = "z[[:alpha:]]bra-[0-9]+\n"
+
+    def test_a_unicode_class_pattern_still_matches_in_a_utf8_locale(self) -> None:
+        self.write_patterns(self.UNICODE_CLASS)
+        sha = self.commit("a.txt", "host z\u00e9bra-42\n", "add")
+        self.env["LC_ALL"] = utf8_locale()
+        result = self.run_guard("check")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"{sha} added line a.txt", result.stderr)
+
+    def test_a_path_only_a_unicode_class_matches_is_withheld(self) -> None:
+        # The file's bytes hit in the C reading, its name in the locale's.
+        self.write_patterns(PATTERNS + self.UNICODE_CLASS)
+        sha = self.commit_bytes("z\u00e9bra-42.bin",
+                                b"\xff\xfe host " + SECRET.encode() + b"\n")
+        self.env["LC_ALL"] = utf8_locale()
+        result = self.run_guard("check")
+        self.assertRefused(result, sha)
+        self.assertNotIn("bra-42", result.stderr)
+        self.assertIn("added line (path withheld", result.stderr)
 
     def test_a_nul_byte_does_not_hide_an_added_line(self) -> None:
         self.write_patterns()
@@ -702,9 +736,18 @@ class ScanTest(unittest.TestCase):
 
     def test_invalid_utf8_does_not_hide_a_hit_in_a_utf8_locale(self) -> None:
         (self.config / "privacy-patterns").write_text(PATTERNS)
-        env = dict(self.env, LC_ALL="en_US.UTF-8")
+        env = dict(self.env, LC_ALL=utf8_locale())
         result = subprocess.run(["sh", str(SCRIPT), "scan"], env=env, timeout=30,
                                 input=b"ok\n\xff\xfe " + SECRET.encode() + b"\n",
+                                capture_output=True, check=False)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, b"2\n")
+
+    def test_a_unicode_class_pattern_still_matches_in_a_utf8_locale(self) -> None:
+        (self.config / "privacy-patterns").write_text("z[[:alpha:]]bra-[0-9]+\n")
+        env = dict(self.env, LC_ALL=utf8_locale())
+        result = subprocess.run(["sh", str(SCRIPT), "scan"], env=env, timeout=30,
+                                input="ok\nz\u00e9bra-42\n".encode(),
                                 capture_output=True, check=False)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(result.stdout, b"2\n")

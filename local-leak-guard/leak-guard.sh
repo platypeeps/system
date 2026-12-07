@@ -27,11 +27,6 @@
 #   2  usage error, git failure, or a pattern grep cannot compile
 set -eu
 
-# Bytes, not characters: a forced-text diff carries invalid UTF-8, which
-# grep in a UTF-8 locale skips and awk fails on (sd:8069, sd:12876).
-LC_ALL=C
-export LC_ALL
-
 # local-bin-links may link this script into ~/bin; walk $0 to the real file so
 # DIR is this folder and ../lib resolves.
 SELF="$0"
@@ -112,7 +107,7 @@ load_patterns() {
     printf '  Create it with one extended regular expression per line.\n' >&2
     return 1
   fi
-  grep -Ev '^[[:space:]]*(#|$)' "$PATTERNS" >"$1" || true
+  LC_ALL=C grep -Ev '^[[:space:]]*(#|$)' "$PATTERNS" >"$1" || true
   if [ ! -s "$1" ]; then
     printf '%s: warning: %s holds no pattern; push not checked.\n' "$ME" "$PATTERNS" >&2
     return 1
@@ -139,7 +134,7 @@ check_revs() {
   : >"$work/text"
   : >"$work/where"
   while read -r sha; do
-    git log -1 --format=%B "$sha" | tr -d '\000' |
+    git log -1 --format=%B "$sha" | LC_ALL=C tr -d '\000' |
       LC_ALL=C awk -v s="$sha" -v t="$work/text" -v w="$work/where" '
         { print >> t; print s "\037\037message" >> w }'
     git -c core.quotepath=off show --no-color --no-ext-diff --no-textconv --text --no-renames --format= -p "$sha" |
@@ -153,7 +148,7 @@ check_revs() {
 # awk ends a record at a NUL byte, so drop each NUL first: the bytes after
 # one on its line are still read, and a value split by one still matches.
 collect_diff() {
-  tr -d '\000' | LC_ALL=C awk -v s="$1" -v t="$work/text" -v w="$work/where" '
+  LC_ALL=C tr -d '\000' | LC_ALL=C awk -v s="$1" -v t="$work/text" -v w="$work/where" '
     /^diff --git / { hdr = 1; path = ""; next }
     hdr && /^\+\+\+ / {
       path = substr($0, 5); sub(/^b\//, "", path)
@@ -165,26 +160,42 @@ collect_diff() {
     !hdr && /^\+/ { print substr($0, 2) >> t; print s "\037" path "\037added line" >> w }'
 }
 
+# match_lines <file>: print the number of each line of <file> a pattern
+# matches, read twice: in the caller's locale, as the operator wrote the
+# patterns (a character class, a `.` for one non-ASCII letter), and in the
+# C locale, since grep in a UTF-8 locale skips a line with invalid bytes,
+# which a forced-text diff carries (sd:12876). Returns 2 when either grep
+# fails; its own message can quote the pattern, so drop it.
+match_lines() {
+  ml=0
+  grep -a -n -E -f "$work/patterns" "$1" >"$work/m.locale" 2>/dev/null || ml=$?
+  [ "$ml" -le 1 ] || return 2
+  ml=0
+  LC_ALL=C grep -a -n -E -f "$work/patterns" "$1" >"$work/m.bytes" 2>/dev/null || ml=$?
+  [ "$ml" -le 1 ] || return 2
+  LC_ALL=C cut -d: -f1 "$work/m.locale" "$work/m.bytes" | LC_ALL=C sort -n -u
+}
+
 # report_hits <push|commit>: grep $work/text against $work/patterns, name
 # each hit from $work/where, and return 1 on any hit.
 report_hits() {
-  # Exit 2 is a pattern grep cannot compile: fail closed, not clean
-  # (sd:8803). grep's own message can quote the pattern, so drop it.
-  code=0
-  grep -a -n -E -f "$work/patterns" "$work/text" >"$work/matches" 2>/dev/null || code=$?
-  [ "$code" -le 1 ] ||
-    die "grep could not apply $PATTERNS (exit $code); fix the file"
-  [ -s "$work/matches" ] || return 0
-  cut -d: -f1 "$work/matches" >"$work/hits"
+  # A pattern grep cannot compile: fail closed, not clean (sd:8803).
+  match_lines "$work/text" >"$work/hits" ||
+    die "grep could not apply $PATTERNS; fix the file"
+  [ -s "$work/hits" ] || return 0
   count="$(wc -l <"$work/hits" | tr -d ' ')"
   printf '%s: %s line(s) match a pattern in %s:\n' "$ME" "$count" "$PATTERNS" >&2
   LC_ALL=C awk 'NR == FNR { hit[$1] = 1; next } FNR in hit' "$work/hits" "$work/where" |
-    sort -u >"$work/report"
+    LC_ALL=C sort -u >"$work/report"
   us="$(printf '\037')"
   while IFS="$us" read -r sha path kind; do
     # A path that matches is itself the leak; name the commit, not the path.
-    if [ -n "$path" ] && printf '%s\n' "$path" | grep -aqE -f "$work/patterns"; then
-      path="(path withheld: it matches)"
+    # Print it only when both readings ran and neither matched.
+    if [ -n "$path" ]; then
+      printf '%s\n' "$path" >"$work/path"
+      if ! match_lines "$work/path" >"$work/pathhit" || [ -s "$work/pathhit" ]; then
+        path="(path withheld: it matches)"
+      fi
     fi
     printf '  %s %s %s\n' "$sha" "$kind" "$path" >&2
   done <"$work/report"
@@ -227,15 +238,11 @@ cmd_scan() {
   trap "rm -rf '$work'" EXIT
   load_patterns "$work/patterns" || exit 3
   cat >"$work/text"
-  set +e
-  grep -a -n -E -f "$work/patterns" "$work/text" >"$work/matches" 2>/dev/null
-  code=$?
-  set -e
-  case "$code" in
-    0) cut -d: -f1 "$work/matches"; exit 1 ;;
-    1) exit 0 ;;
-    *) printf '%s: grep could not apply %s (exit %s); fix the file\n' "$ME" "$PATTERNS" "$code" >&2; exit 2 ;;
-  esac
+  match_lines "$work/text" >"$work/hits" ||
+    die "grep could not apply $PATTERNS; fix the file"
+  [ -s "$work/hits" ] || exit 0
+  cat "$work/hits"
+  exit 1
 }
 
 # git runs pre-push with the remote name and URL as arguments and one line per
@@ -280,7 +287,7 @@ cmd_commit_hook() {
   load_patterns "$work/patterns" || return 0
   : >"$work/text"
   : >"$work/where"
-  tr -d '\000' <"$1" | LC_ALL=C awk -v t="$work/text" -v w="$work/where" '
+  LC_ALL=C tr -d '\000' <"$1" | LC_ALL=C awk -v t="$work/text" -v w="$work/where" '
     { print >> t; print "(new commit)\037\037message" >> w }'
   git -c core.quotepath=off diff --cached --no-color --no-ext-diff --no-textconv --text --no-renames -p >"$work/diff" ||
     die "git diff --cached failed"
