@@ -507,17 +507,18 @@ relative_hooks_target() {
 }
 
 # pin_hooks_path <repo> <dir>: set core.hooksPath to <dir>, but only once
-# <dir> holds both of the guard's hooks. The pin is the last step: until
-# then each worktree keeps the hooks of its own folder, so a hook another
-# tool wrote, an old guard or a failed write disables none (round 7).
+# <dir> holds the guard's pre-push hook. The pin is the last step: until
+# then each worktree keeps the hooks of its own folder, so another tool's
+# pre-push hook or a failed write disables no push check (round 7). The
+# commit-msg hook does not hold the pin back: with it missing, a pinned
+# worktree still scans every push, and an unpinned one may scan none
+# (round 8).
 pin_hooks_path() {
-  for name in pre-push commit-msg; do
-    if ! { [ -x "$2/$name" ] && grep -qF "$MARKER" "$2/$name"; }; then
-      printf '%s: core.hooksPath stays relative: %s is not the guard\047s hook, and pinning would move every worktree to it. Fix that, then install again.\n' \
-        "$ME" "$2/$name" >&2
-      return 1
-    fi
-  done
+  if ! { [ -x "$2/pre-push" ] && grep -qF "$MARKER" "$2/pre-push"; }; then
+    printf '%s: core.hooksPath stays relative: %s is not the guard\047s hook, and pinning would move every worktree to it. Fix that, then install again.\n' \
+      "$ME" "$2/pre-push" >&2
+    return 1
+  fi
   git -C "$1" config --local core.hooksPath "$2" ||
     die "could not set core.hooksPath in $1"
   printf '%s: core.hooksPath is now %s, so linked worktrees run its hooks\n' "$ME" "$2"

@@ -927,6 +927,31 @@ class LeakGuardTest(unittest.TestCase):
         self.assertEqual(pushed.returncode, 1, pushed.stderr)
         self.assertIn("push refused", pushed.stderr)
 
+    def test_a_foreign_commit_msg_hook_does_not_stop_the_pin(self) -> None:
+        # Round 8: the pin waited for both hooks, so another tool's
+        # commit-msg hook left a linked worktree, which has no hooks
+        # folder of its own, pushing with no scan. The push hook is the
+        # guard: the pin needs that one only.
+        self.write_patterns()
+        self.git(self.repo, "config", "core.hooksPath", "githooks")
+        foreign = self.repo / "githooks" / "commit-msg"
+        foreign.parent.mkdir()
+        foreign.write_text("#!/bin/sh\nexit 0\n")
+        foreign.chmod(0o755)
+        linked = self.tmp / "wt"
+        self.git(self.repo, "worktree", "add", "-q", "-b", "topic", str(linked))
+        result = self.run_guard("install", str(self.repo), "pre-push")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        hooks = self.git(self.repo, "config", "core.hooksPath").strip()
+        self.assertEqual(pathlib.Path(hooks), (self.repo / "githooks").resolve())
+        self.assertEqual(foreign.read_text(), "#!/bin/sh\nexit 0\n")
+        self.git(linked, "commit", "-q", "--no-verify", "--allow-empty",
+                 "-m", f"fix {SECRET}")
+        pushed = subprocess.run(["git", "push", "origin", "topic"], cwd=linked,
+                                env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(pushed.returncode, 1, pushed.stderr)
+        self.assertIn("push refused", pushed.stderr)
+
     def test_commit_hook_with_no_pattern_file_passes(self) -> None:
         self.run_guard("install")
         result = self.try_commit(self.repo, "a.txt", f"{SECRET}\n", "add")

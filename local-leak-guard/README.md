@@ -67,8 +67,9 @@ honours `core.hooksPath`, and linked worktrees share them. A relative
 `core.hooksPath` resolves in each worktree's own root, so `install`
 writes both hooks into the main checkout's folder, whichever it was
 asked for, and then sets the path to that folder. It sets it last, and
-only when both hooks there are the guard's: until then each worktree
-keeps the hooks of its own folder. It keeps a hook
+only when the `pre-push` hook there is the guard's: until then each
+worktree keeps the hooks of its own folder. A `commit-msg` hook it
+could not write does not hold the pin back. It keeps a hook
 another tool wrote, writes the other, and exits 2. It skips `commit-msg`
 while the main checkout's guard lacks the `commit-hook` verb: that hook
 would refuse every commit. The hooks name the
