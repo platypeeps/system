@@ -137,6 +137,35 @@ class LeakGuardHooks(base.SyntheticHome):
         # An installed guard needs no probe: only closed and hooked ask again.
         self.assertEqual(len(self.probes()) - probed, 2, self.probes())
 
+    def test_a_guard_with_only_the_pre_push_hook_gains_commit_msg(self):
+        # sd:12843: a leak must stop at `git commit`, in every worktree. A
+        # repo guarded before then holds the pre-push hook alone.
+        self.install(self.public)
+        commit_msg = self.public / ".git/hooks/commit-msg"
+        installed = commit_msg.read_text()
+        commit_msg.unlink()
+        probed = len(self.probes())
+
+        out = self.run_repos("--apply")
+
+        self.assertIn("MISSING ~/repos/open leak guard commit-msg hook", out)
+        self.assertNotIn("~/repos/open leak guard pre-push", out)
+        self.assertEqual(commit_msg.read_text(), installed)
+        self.assertIn(f"'{self.script}' commit-hook", installed)
+        self.assertIn("ok      ~/repos/open leak guard", self.run_repos("--apply"))
+        # A guarded repo needs no probe to be finished.
+        self.assertEqual([p for p in self.probes()[probed:] if "example/open" in p], [])
+
+    def test_a_foreign_commit_msg_hook_is_differs_and_kept(self):
+        foreign = self.public / ".git/hooks/commit-msg"
+        base.write_exec(foreign, FOREIGN)
+
+        out = self.run_repos("--apply")
+
+        self.assertIn("DIFFERS ~/repos/open has a commit-msg hook local-leak-guard did not write", out)
+        self.assertEqual(foreign.read_text(), FOREIGN)
+        self.assertFalse(self.hook(self.public).exists())
+
     def test_status_counts_the_missing_guard_and_not_once_it_is_installed(self):
         # status runs every stage; these answer "cannot read" the same way
         # before and after, so only the repos stage moves the count.
@@ -150,7 +179,8 @@ class LeakGuardHooks(base.SyntheticHome):
         drift_after = int(after.split("drift   : ")[1].split()[0])
         self.assertIn("MISSING ~/repos/open leak guard pre-push hook", before)
         self.assertNotIn("~/repos/open leak guard pre-push hook", after)
-        self.assertEqual(drift_before - drift_after, 1, before + after)
+        # One line per missing hook: pre-push and commit-msg (sd:12843).
+        self.assertEqual(drift_before - drift_after, 2, before + after)
         # A foreign hook stays drift: the operator reviews it.
         self.assertIn("DIFFERS ~/repos/hooked", after)
 

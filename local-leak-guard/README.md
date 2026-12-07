@@ -1,7 +1,10 @@
 # local-leak-guard
 
-A git pre-push hook that refuses a push whose new commits add a line matching
-a private pattern: a hostname, an email address, a home path, an account id.
+Git hooks that refuse a commit, and a push, that adds a line matching a
+private pattern: a hostname, an email address, a home path, an account id.
+The commit-msg hook stops the leak before the commit exists, in the main
+checkout and every linked worktree; the pre-push hook is the backstop for a
+commit made with `--no-verify` or before the hook was installed.
 It exists because this repository is public and its tools run on private
 machines.
 
@@ -25,7 +28,7 @@ Without the file, the guard prints a warning and lets the push through.
 ## Usage
 
 ```sh
-sh local-leak-guard/leak-guard.sh install          # this repository's pre-push hook
+sh local-leak-guard/leak-guard.sh install          # pre-push and commit-msg hooks
 sh local-leak-guard/leak-guard.sh check            # commits no remote has yet
 sh local-leak-guard/leak-guard.sh check --range origin/main..HEAD
 sh local-leak-guard/leak-guard.sh remove
@@ -35,10 +38,11 @@ printf '%s\n' "$text" | sh local-leak-guard/leak-guard.sh scan   # one text on s
 `scan` checks text that is not a commit, such as an issue the dashboard is about
 to file (sd:5103). It prints the number of each matching line, never the line.
 
-`install` writes the hook into `git rev-parse --git-path hooks`, so it honours
-`core.hooksPath`. It refuses to replace a `pre-push` hook it did not write.
-The hook names the main checkout's script, even when `install` runs from a
-linked worktree: a worktree's path breaks every push once it is removed.
+`install` writes both hooks into `git rev-parse --git-path hooks`, so it
+honours `core.hooksPath`, and linked worktrees share them. It refuses to
+replace a hook it did not write, and then writes neither. The hooks name the
+main checkout's script, even when `install` runs from a linked worktree: a
+worktree's path breaks every commit and push once it is removed.
 
 ## Installed by machine-setup
 
@@ -51,14 +55,19 @@ no manual step. Private repositories stay without the hook.
   request (`200`); `401` or `404` is private. No credential is sent.
 - A failed list, a remote not on GitHub, no answer or any other answer is a
   `SKIP` line: setup goes on and the next run asks again.
-- `status` reports a public repository without the hook as `MISSING`, and a
-  `pre-push` hook another tool wrote as `DIFFERS`, for the operator to
-  review. Both count as drift. Only the exact executable hook `install`
-  writes reads `ok`: a hook that merely names the guard may not run it.
+- `status` reports each hook a public repository lacks as `MISSING`, and a
+  `pre-push` or `commit-msg` hook another tool wrote as `DIFFERS`, for the
+  operator to review; install then waits for that review. Both count as
+  drift. Only the exact executable hooks `install` writes read `ok`: a hook
+  that merely names the guard may not run it.
 - A hook with this tool's marker that differs from that, or is not
   executable, is `STALE` and rewritten.
 
 ## What it checks
+
+At commit time: the staged diff's added lines and paths, and the message. A
+merge checks its message only: its staged lines come from commits already
+checked or published.
 
 For each commit a push adds:
 
@@ -77,7 +86,7 @@ matching text, and it withholds a path that itself matches.
 | Code | Meaning |
 | --- | --- |
 | `0` | clean, or no pattern file |
-| `1` | a pushed commit, or the scanned text, matches a pattern |
+| `1` | the commit, a pushed commit, or the scanned text matches a pattern |
 | `2` | usage or git error |
 | `3` | `scan` only: no pattern file, so the text is not known clean |
 

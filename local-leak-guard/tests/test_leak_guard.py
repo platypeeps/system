@@ -77,7 +77,8 @@ class LeakGuardTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
         self.git(self.repo, "add", "-A")
-        self.git(self.repo, "commit", "-q", "-m", message)
+        # --no-verify: these commits test the push; try_commit tests the commit.
+        self.git(self.repo, "commit", "-q", "--no-verify", "-m", message)
         return self.git(self.repo, "rev-parse", "HEAD").strip()
 
     def run_guard(self, *args: str, cwd: pathlib.Path | None = None,
@@ -365,6 +366,94 @@ class LeakGuardTest(unittest.TestCase):
         self.assertEqual(self.run_guard("remove").returncode, 0)
         self.assertFalse(hook.exists())
         self.assertEqual(self.run_guard("remove").returncode, 0)
+
+    # commit time (sd:12843): a leak stops at `git commit`, in every worktree
+
+    def try_commit(self, cwd: pathlib.Path, name: str, text: str, message: str):
+        (cwd / name).write_text(text)
+        self.git(cwd, "add", "-A")
+        return subprocess.run(["git", "commit", "-q", "-m", message], cwd=cwd,
+                              env=self.env, capture_output=True, text=True, timeout=60)
+
+    def head(self, cwd: pathlib.Path) -> str:
+        return self.git(cwd, "rev-parse", "HEAD").strip()
+
+    def test_install_refuses_a_commit_that_leaks_in_a_linked_worktree(self) -> None:
+        self.write_patterns()
+        self.assertEqual(self.run_guard("install").returncode, 0)
+        linked = self.tmp / "wt"
+        self.git(self.repo, "worktree", "add", "-q", "-b", "topic", str(linked))
+        before = self.head(linked)
+        result = self.try_commit(linked, "a.txt", f"host {SECRET}\n", "add")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("commit refused", result.stderr)
+        self.assertIn("added line a.txt", result.stderr)
+        self.assertNotIn(SECRET, result.stderr)
+        self.assertEqual(self.head(linked), before)
+
+    def test_install_refuses_a_commit_message_that_leaks(self) -> None:
+        self.write_patterns()
+        self.run_guard("install")
+        before = self.head(self.repo)
+        result = self.try_commit(self.repo, "a.txt", "clean\n", f"fix {SECRET}")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("message", result.stderr)
+        self.assertNotIn(SECRET, result.stderr)
+        self.assertEqual(self.head(self.repo), before)
+
+    def test_install_lets_a_clean_commit_through(self) -> None:
+        self.write_patterns()
+        self.run_guard("install")
+        before = self.head(self.repo)
+        result = self.try_commit(self.repo, "a.txt", "clean\n", "add")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(self.head(self.repo), before)
+
+    def test_commit_hook_refuses_a_path_and_withholds_it(self) -> None:
+        self.write_patterns()
+        self.run_guard("install")
+        result = self.try_commit(self.repo, f"{SECRET}.txt", "clean\n", "add")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("path withheld", result.stderr)
+        self.assertNotIn(SECRET, result.stderr)
+
+    def test_commit_hook_skips_the_diff_of_a_merge(self) -> None:
+        # A merge stages the other branch's lines, already published or
+        # checked at their own commit; only the merge message is new.
+        self.write_patterns()
+        self.git(self.repo, "switch", "-q", "-c", "side")
+        self.commit("old.txt", f"{SECRET}\n", "older history")
+        self.git(self.repo, "switch", "-q", "main")
+        self.commit("b.txt", "main moved\n", "main")
+        self.run_guard("install")
+        merged = subprocess.run(["git", "merge", "-q", "--no-edit", "side"], cwd=self.repo,
+                                env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(merged.returncode, 0, merged.stderr)
+
+    def test_commit_hook_with_no_pattern_file_passes(self) -> None:
+        self.run_guard("install")
+        result = self.try_commit(self.repo, "a.txt", f"{SECRET}\n", "add")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_commit_hook_needs_the_message_file(self) -> None:
+        self.write_patterns()
+        result = self.run_guard("commit-hook")
+        self.assertEqual(result.returncode, 2)
+
+    def test_install_refuses_a_foreign_commit_msg_hook_and_writes_nothing(self) -> None:
+        hooks = self.repo / ".git" / "hooks"
+        (hooks / "commit-msg").write_text("#!/bin/sh\nexit 0\n")
+        result = self.run_guard("install")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual((hooks / "commit-msg").read_text(), "#!/bin/sh\nexit 0\n")
+        self.assertFalse((hooks / "pre-push").exists())
+
+    def test_remove_deletes_the_commit_msg_hook(self) -> None:
+        self.run_guard("install")
+        hook = self.repo / ".git" / "hooks" / "commit-msg"
+        self.assertTrue(os.access(hook, os.X_OK))
+        self.assertEqual(self.run_guard("remove").returncode, 0)
+        self.assertFalse(hook.exists())
 
     def linked_worktree(self) -> tuple[pathlib.Path, pathlib.Path]:
         """A main checkout holding the guard, and a linked worktree of it."""
