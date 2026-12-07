@@ -169,7 +169,7 @@ collect_diff() {
 }
 
 # message_text <file>: the lines of <file> git may record (sd:12871, review
-# rounds 1 to 6). The hook cannot ask git for its cleanup: a --cleanup flag
+# rounds 1 to 7). The hook cannot ask git for its cleanup: a --cleanup flag
 # beats commit.cleanup and no hook sees it. So it reads what git itself
 # wrote, and takes every line it cannot prove dropped as kept:
 #   not edited (git exports GIT_EDITOR=: to the hook): every line is read;
@@ -180,8 +180,10 @@ collect_diff() {
 #     line (another cleanup, another language, a deleted line): all read.
 #     git appends its template below the text, so only the last such line
 #     counts; one in an amended or -F message decides nothing. A git cut
-#     line below it (-v, or scissors under a typed template line) means
-#     comment lines are read: scissors keeps them (round 6).
+#     line below it is `commit -v`, or scissors under a typed template
+#     line, and scissors keeps comment lines. They are skipped only in
+#     the -v shape: nothing but comment lines between the two, and no
+#     comment line right after the cut block (rounds 6 and 7).
 #   edited, from git's own cut line on: every line is skipped, as
 #     `commit -v` or scissors cleanup cuts there. git's line is its comment
 #     string, then the cut text, then its two fixed explanation lines; a
@@ -215,7 +217,7 @@ message_text() {
         if (q && c != "" && index(line[i], c) == 1) cc = c
       }
       cut = " ------------------------ >8 ------------------------"
-      end = NR + 1; after = 0
+      end = NR + 1
       for (i = 1; i + 2 <= NR; i++) {
         n = length(line[i]) - length(cut)
         if (n <= 0 || substr(line[i], n + 1) != cut) continue
@@ -223,14 +225,18 @@ message_text() {
         if (cc != "" && c != cc) continue
         if (line[i + 1] != c " Do not modify or remove the line above." ||
             line[i + 2] != c " Everything below it will be ignored.") continue
-        if (i > m) after = 1
         # git cuts at its first block, but one above its template line
         # is text: without -v git keeps what follows it.
         if (end > NR && i > m) end = i
       }
-      # A cut block below the template line of git: -v, or scissors with that
-      # line typed above it; scissors keeps comment lines, so read them.
-      if (after) cc = ""
+      # A cut block below the template line: commit -v, or scissors with
+      # that line typed above it, and scissors keeps comment lines. Under
+      # -v the block ends the comments git wrote, with the diff after it;
+      # under scissors it starts them. Any other shape: read them (round 7).
+      if (cc != "" && end <= NR) {
+        for (i = m + 1; i < end; i++) if (index(line[i], cc) != 1) cc = ""
+        if (end + 3 <= NR && index(line[end + 3], cc) == 1) cc = ""
+      }
       for (i = 1; i < end; i++) {
         if (cc != "" && index(line[i], cc) == 1) continue
         print line[i]

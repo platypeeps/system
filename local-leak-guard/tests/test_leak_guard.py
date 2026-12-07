@@ -657,6 +657,41 @@ class LeakGuardTest(unittest.TestCase):
                 self.assertNotEqual(self.head(self.repo), before)
                 self.assertNotIn(SECRET, self.git(self.repo, "log", "-1", "--format=%B"))
 
+    def test_an_edited_verbose_commit_passes_with_an_untracked_match(self) -> None:
+        # Round 7: under `commit -v` git still strips its status comments,
+        # which name the untracked file; the cut block sits right below
+        # them with the diff after it, unlike scissors, where git's
+        # comments follow the block.
+        self.write_patterns()
+        self.run_guard("install")
+        (self.repo / f"{SECRET}.txt").write_text("untracked\n")
+        for cleanup in (None, "strip"):
+            with self.subTest(cleanup=cleanup):
+                (self.repo / "a.txt").write_text(f"clean {cleanup}\n")
+                self.git(self.repo, "add", "a.txt")
+                before = self.head(self.repo)
+                flags = ("-v",) + ((f"--cleanup={cleanup}",) if cleanup else ())
+                result = self.edited_commit(self.repo, *flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotEqual(self.head(self.repo), before)
+                self.assertNotIn(SECRET, self.git(self.repo, "log", "-1", "--format=%B"))
+
+    def test_a_verbose_scissors_or_kept_commit_with_a_match_is_refused(self) -> None:
+        # The other side: where git keeps its status comments, -v or not,
+        # the untracked file's name is recorded, so the hook refuses.
+        self.write_patterns()
+        (self.repo / f"{SECRET}.txt").write_text("untracked\n")
+        (self.repo / "a.txt").write_text("clean\n")
+        self.git(self.repo, "add", "a.txt")
+        for mode in ("whitespace", "verbatim"):
+            for flags in ((), ("-v",)):
+                with self.subTest(mode=mode, flags=flags):
+                    (self.repo / "a.txt").write_text(f"clean {mode} {flags}\n")
+                    self.git(self.repo, "add", "a.txt")
+                    message, seen = self.recorded("add\n", True, f"--cleanup={mode}", *flags)
+                    self.assertIn(SECRET, message)
+                    self.assertEqual(self.run_hook(seen, True), 1)
+
     def test_an_edited_commit_whose_typed_line_matches_is_refused(self) -> None:
         self.write_patterns()
         self.run_guard("install")

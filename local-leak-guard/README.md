@@ -50,7 +50,8 @@ goes by what git wrote into the message file:
   language, a deleted line) comment lines are checked. Only the last
   such line counts: git writes its template below the text, and an
   amended or `-F` message can carry an old one. Under `commit -v`
-  comment lines are checked too.
+  they are skipped only while the template keeps git's shape: comment
+  lines down to the cut line, and the diff after it.
 - Edited, from git's own cut line on: every line is skipped, as
   `commit -v` and `scissors` cut there. git's cut line carries its
   comment string and two fixed explanation lines below it. A cut line
