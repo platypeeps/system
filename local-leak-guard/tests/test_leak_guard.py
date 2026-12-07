@@ -344,6 +344,16 @@ class LeakGuardTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("added line c.r13", result.stderr)
 
+    def test_a_failing_textconv_driver_fails_closed(self) -> None:
+        # A diff git cannot produce is no proof of a clean commit.
+        self.write_patterns()
+        self.rot13_driver()
+        self.git(self.repo, "config", "diff.rot.textconv", "false")
+        self.commit("a.r13", f"host is {self.ROT13}\n", "add")
+        result = self.run_guard("check")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("git show", result.stderr)
+
     # The byte reading is for lines the locale cannot read. On valid UTF-8
     # it reads `..` as two bytes of one letter and matches what the
     # operator's pattern does not (sd:12876 review 5).
