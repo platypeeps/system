@@ -421,7 +421,12 @@ adopt() {
       exit 1
     fi
     mkdir -p "$DIR/${rel%/*}"
-    mv "$OLD/$rel" "$DIR/$rel" || exit 1
+    # An entry gone since the listing is skipped: SQLite deletes
+    # phoenix.db-shm and -wal as Phoenix shuts down (sd:12808).
+    if ! mv "$OLD/$rel" "$DIR/$rel"; then
+      if [ -e "$OLD/$rel" ] || [ -L "$OLD/$rel" ]; then exit 1; fi
+      echo "local-telemetry: $rel went away before the move; skipped" >&2
+    fi
   done || exit 1
   echo "local-telemetry: moved the data and records of local-genai-traces here"
 }

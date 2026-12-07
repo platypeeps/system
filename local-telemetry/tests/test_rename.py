@@ -86,6 +86,23 @@ class Rename(Base):
         self.run_verb("start", expect=0)
         self.assertFalse(any(" down" in c for c in self.docker_calls()[before:]))
 
+    def test_an_entry_sqlite_deletes_at_shutdown_is_skipped(self):
+        # sd:12808: Phoenix's SQLite deletes phoenix.db-shm when it shuts
+        # down, after adopt listed it; the mv failed and start stopped
+        # halfway with the containers down.
+        files = self.old_data()
+        shm = self.old / "storage/phoenix/phoenix.db-shm"
+        shm.write_bytes(b"shm")
+        stub = self.root / "bin" / "mv"
+        stub.write_text('#!/bin/sh\ncase "$1" in *-shm) rm -f "$1" ;; esac\n'
+                        'exec /bin/mv "$@"\n', encoding="utf-8")
+        stub.chmod(0o755)
+        self.run_verb("start", expect=0)
+        for rel, data in files.items():
+            self.assertFalse((self.old / rel).exists(), rel)
+        self.assertFalse((self.folder / "storage/phoenix/phoenix.db-shm").exists())
+        self.assertTrue(any(" up " in c for c in self.docker_calls()))
+
     def test_an_entry_in_both_places_is_refused_and_kept(self):
         self.old_data()
         clash = self.folder / "storage" / "phoenix" / "phoenix.db"
