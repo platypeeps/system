@@ -727,6 +727,23 @@ class LeakGuardTest(unittest.TestCase):
                 self.git(self.repo, "add", "-A")
                 self.assertEqual(self.run_hook(seen, True), 1)
 
+    def test_a_cut_block_with_another_prefix_cuts_nothing(self) -> None:
+        # Lead ruling past round 4: under scissors cleanup git's template
+        # says comment lines "will be kept", the hook learnt no comment
+        # string, and took a typed cut block with any prefix as git's.
+        self.write_patterns()
+        cut = self.CUT[1:]
+        for prefix in ("X", "//", "note"):
+            block = (f"{prefix}{cut}{prefix} Do not modify or remove the line"
+                     f" above.\n{prefix} Everything below it will be ignored.\n")
+            for tail in (f"{SECRET}\n", f"-{SECRET}\n+{SECRET}\n"):
+                for flags in ((), ("-v",)):
+                    with self.subTest(prefix=prefix, tail=tail, flags=flags):
+                        message, seen = self.recorded(
+                            f"add\n\n{block}{tail}", True, "--cleanup=scissors", *flags)
+                        self.assertIn(SECRET, message)
+                        self.assertEqual(self.run_hook(seen, True), 1)
+
     def test_commit_hook_reads_git_template_not_one_in_the_text(self) -> None:
         # Review round 6: the hook took the first "will be ignored" line,
         # and an amended or -F message above git's template can carry one.

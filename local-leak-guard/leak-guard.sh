@@ -204,25 +204,29 @@ message_text() {
       # text (an amended or -F message) and decides nothing (round 6).
       drop = "\047 will be ignored, and an empty message aborts"
       keep = "\047 will be kept; you may remove them"
-      cc = ""; m = 0
+      # cs: the comment string git names in either template line; cc: the
+      # same, set only when git drops comment lines.
+      cs = ""; cc = ""; m = 0
       for (i = 1; i <= NR; i++) {
         p = index(line[i], drop); k = index(line[i], keep)
         if (!p && !k) continue
-        m = i; cc = ""
-        if (!p) continue
-        head = substr(line[i], 1, p - 1)
+        m = i; cs = ""; cc = ""
+        head = substr(line[i], 1, (p ? p : k) - 1)
         q = 0
         for (j = 1; j <= length(head); j++) if (substr(head, j, 1) == "\047") q = j
         c = substr(head, q + 1)
-        if (q && c != "" && index(line[i], c) == 1) cc = c
+        if (q && c != "" && index(line[i], c) == 1) cs = c
+        if (p) cc = cs
       }
       cut = " ------------------------ >8 ------------------------"
       end = NR + 1
       for (i = 1; i + 2 <= NR; i++) {
         n = length(line[i]) - length(cut)
         if (n <= 0 || substr(line[i], n + 1) != cut) continue
+        # git writes its cut line with its comment string; with none
+        # known, no line is from git (lead ruling past round 4).
         c = substr(line[i], 1, n)
-        if (cc != "" && c != cc) continue
+        if (cs == "" || c != cs) continue
         if (line[i + 1] != c " Do not modify or remove the line above." ||
             line[i + 2] != c " Everything below it will be ignored.") continue
         # git cuts at its first block, but one above its template line
