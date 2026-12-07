@@ -623,8 +623,11 @@ cmd_install() {
       status=2
       continue
     fi
-    hook_text "$guard" "$verb" >"$hook"
-    chmod +x "$hook"
+    # Write beside it, then rename: a crash mid-write leaves no
+    # truncated hook, which install would keep as edited (sd:12929).
+    hook_text "$guard" "$verb" >"$hook.leak-guard.$$"
+    chmod +x "$hook.leak-guard.$$"
+    mv -f "$hook.leak-guard.$$" "$hook"
     printf '%s: installed %s\n' "$ME" "$hook"
     drop_config_hook "$repo" "$name" || status=2
   done
