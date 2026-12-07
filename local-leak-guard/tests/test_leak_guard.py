@@ -301,6 +301,49 @@ class LeakGuardTest(unittest.TestCase):
                 self.assertRefused(result, sha)
                 self.assertIn("added line a.txt", result.stderr)
 
+    # A textconv driver can decode what the raw blob hides; the raw read
+    # must add to the decoded one, not replace it (sd:12876 review 5).
+    def rot13_driver(self) -> None:
+        conv = self.tmp / "rot13.sh"
+        conv.write_text("tr 'A-Za-z' 'N-ZA-Mn-za-m' < \"$1\"\n")
+        (self.repo / ".gitattributes").write_text("*.r13 diff=rot\n")
+        self.git(self.repo, "config", "diff.rot.textconv", f"sh '{conv}'")
+        self.commit(".gitattributes", "*.r13 diff=rot\n", "attributes")
+        self.git(self.repo, "push", "-q", "origin", "HEAD:main")
+
+    ROT13 = SECRET.translate(str.maketrans(
+        "abcdefghijklmnopqrstuvwxyz", "nopqrstuvwxyzabcdefghijklm"))
+
+    def test_check_reads_what_a_textconv_driver_decodes(self) -> None:
+        self.write_patterns()
+        self.rot13_driver()
+        sha = self.commit("a.r13", f"host is {self.ROT13}\n", "add")
+        result = self.run_guard("check")
+        self.assertRefused(result, sha)
+        self.assertIn("added line a.r13", result.stderr)
+
+    def test_commit_hook_reads_what_a_textconv_driver_decodes(self) -> None:
+        self.write_patterns()
+        self.rot13_driver()
+        self.run_guard("install")
+        result = self.try_commit(self.repo, "a.r13", f"host is {self.ROT13}\n", "add")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("added line a.r13", result.stderr)
+
+    def test_a_merge_resolution_is_read_through_its_textconv_driver(self) -> None:
+        self.write_patterns()
+        self.rot13_driver()
+        self.git(self.repo, "switch", "-q", "-c", "side")
+        self.commit("c.r13", "side\n", "side")
+        self.git(self.repo, "switch", "-q", "main")
+        self.commit("c.r13", "main\n", "main")
+        self.run_guard("install")
+        subprocess.run(["git", "merge", "-q", "side"], cwd=self.repo, env=self.env,
+                       capture_output=True, text=True, timeout=60)
+        result = self.try_commit(self.repo, "c.r13", f"main\n{self.ROT13}\n", "merge side")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("added line c.r13", result.stderr)
+
     # The byte reading is for lines the locale cannot read. On valid UTF-8
     # it reads `..` as two bytes of one letter and matches what the
     # operator's pattern does not (sd:12876 review 5).

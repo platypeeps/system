@@ -11,9 +11,10 @@
 # so a machine without the file can still push.
 #
 # What is checked, per commit being pushed: every added line of its diff, the
-# path of every file it touches, and its message. Diffs are read with --text
-# and --no-textconv, and grep with -a: a .gitattributes -diff, binary or
-# textconv driver would otherwise hide the added lines (sd:12876). Paths
+# path of every file it touches, and its message. Diffs are read with
+# --text, through each textconv driver and raw, and grep with -a: a
+# .gitattributes -diff or binary, or a driver, would otherwise hide added
+# lines, and a driver can decode what the raw blob hides (sd:12876). Paths
 # are read unquoted (core.quotepath=off), so a pattern matches a non-ASCII
 # path as committed, not as git's octal escapes. Author and committer fields
 # are not checked; they carry the copyright holder's name by design.
@@ -140,9 +141,9 @@ check_revs() {
     git log -1 --format=%B "$sha" | LC_ALL=C tr -d '\000' |
       LC_ALL=C awk -v s="$sha" -v t="$work/text" -v w="$work/where" '
         { print >> t; print s "\037\037message" >> w }'
-    # shellcheck disable=SC2086 # fixed options, no spaces
-    diff_git show $DIFF_OPTS --format= -p "$sha" |
-      collect_diff "$sha"
+    read_diff show --format= -p "$sha" >"$work/diff" ||
+      die "git show $sha failed"
+    collect_diff "$sha" <"$work/diff"
   done <"$work/commits"
   report_hits push
 }
@@ -156,10 +157,14 @@ check_revs() {
 # byte, so drop each NUL first: the bytes after one are still read.
 collect_diff() {
   LC_ALL=C tr -d '\000' | LC_ALL=C awk -v s="$1" -v t="$work/text" -v w="$work/where" '
+    # read_diff gives each line twice; keep the first.
+    function emit(x, kind) {
+      if ((path, kind, x) in seen) return
+      seen[path, kind, x] = 1
+      print x >> t; print s "\037" path "\037" kind >> w
+    }
     function flush() {
-      if (pending && !deleted && path != "") {
-        print path >> t; print s "\037" path "\037path" >> w
-      }
+      if (pending && !deleted && path != "") emit(path, "path")
       pending = 0
     }
     /^diff --git / {
@@ -171,7 +176,7 @@ collect_diff() {
     }
     hdr && /^deleted file mode / { deleted = 1; next }
     /^@@ / { flush(); hdr = 0; next }
-    !hdr && /^\+/ { print substr($0, 2) >> t; print s "\037" path "\037added line" >> w }
+    !hdr && /^\+/ { emit(substr($0, 2), "added line") }
     END { flush() }'
 }
 
@@ -304,9 +309,19 @@ diff_git() {
     -c core.quotepath=off "$@"
 }
 
-# --text and --no-textconv: a .gitattributes -diff, binary or textconv
-# driver would hide the added lines (sd:12876).
-DIFF_OPTS="--no-color --no-ext-diff --no-textconv --text --no-renames --no-relative --src-prefix=a/ --dst-prefix=b/"
+# --text: a .gitattributes -diff or binary would hide the added lines.
+DIFF_OPTS="--no-color --no-ext-diff --text --no-renames --no-relative --src-prefix=a/ --dst-prefix=b/"
+
+# read_diff <verb> <args>: the diff twice, through each file's textconv
+# driver and raw: a driver can print nothing for a line, or decode one the
+# raw blob hides (sd:12876, review 5). collect_diff drops the repeats.
+read_diff() {
+  rd_verb="$1"
+  shift
+  # shellcheck disable=SC2086 # fixed options, no spaces
+  diff_git "$rd_verb" --textconv $DIFF_OPTS "$@" &&
+    diff_git "$rd_verb" --no-textconv $DIFF_OPTS "$@"
+}
 
 # report_hits <push|commit>: grep $work/text against $work/patterns, name
 # each hit from $work/where, and return 1 on any hit.
@@ -426,8 +441,7 @@ cmd_commit_hook() {
   LC_ALL=C tr -d '\000' <"$work/message" |
     LC_ALL=C awk -v t="$work/text" -v w="$work/where" '
       { print >> t; print "(new commit)\037\037message" >> w }'
-  # shellcheck disable=SC2086 # fixed options, no spaces
-  diff_git diff --cached $DIFF_OPTS -p >"$work/diff" ||
+  read_diff diff --cached -p >"$work/diff" ||
     die "git diff --cached failed"
   collect_diff "(new commit)" <"$work/diff"
   # A merge stages each side's lines, checked at their own commit or
@@ -437,8 +451,7 @@ cmd_commit_hook() {
   if [ -f "$merge" ]; then
     while read -r parent _; do
       [ -n "$parent" ] || continue
-      # shellcheck disable=SC2086 # fixed options, no spaces
-      diff_git diff --cached $DIFF_OPTS -p "$parent" -- >"$work/diff" ||
+      read_diff diff --cached -p "$parent" -- >"$work/diff" ||
         die "git diff --cached $parent failed"
       mv "$work/text" "$work/all.text"
       mv "$work/where" "$work/all.where"
