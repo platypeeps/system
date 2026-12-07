@@ -168,44 +168,56 @@ collect_diff() {
     END { flush() }'
 }
 
-# message_text <file>: the lines of <file> git records, by git's own
-# cleanup rules (sd:12871, review rounds 1 and 2). git exports
-# GIT_EDITOR=: to a hook when no editor runs, and that decides the default:
-#   comment lines go  under commit.cleanup=strip, or the default when edited;
-#                     `git commit -m` keeps a `#` line, a Markdown heading.
-#   the cut line and what follows go  when edited: under scissors, or when
-#                     `commit -v` wrote it, known by the `diff --git` line
-#                     that follows; the diff holds removed lines.
-# Everything else is read. A hook cannot see a --cleanup flag on the
-# command line, so commit.cleanup decides and the pre-push check reads the
-# recorded message; core.commentChar=auto is taken as `#`.
+# message_text <file>: the lines of <file> git may record (sd:12871, review
+# rounds 1 to 3). The hook cannot ask git for its cleanup: a --cleanup flag
+# beats commit.cleanup and no hook sees it. So it reads what git itself
+# wrote, and takes every line it cannot prove dropped as kept:
+#   not edited (git exports GIT_EDITOR=: to the hook): every line is read;
+#     `git commit -m` keeps a `#` line, a Markdown heading.
+#   edited, and git's template says lines starting with its comment string
+#     "will be ignored": those lines are skipped. The template names the
+#     string, so core.commentChar=auto needs no guess. No such template
+#     line (another cleanup, another language, a deleted line): all read.
+#   edited, below a cut line: a line of the staged or unstaged diff is
+#     skipped, as `commit -v` wrote it there, removed lines and all. Any
+#     other line there is read: a typed cut line cuts nothing, and a patch
+#     pasted below one is kept.
+# $work/verbose holds the diff lines; a failed diff leaves it short, and
+# then more is read, not less.
 message_text() {
-  edited=1
-  [ "${GIT_EDITOR-}" != ":" ] || edited=0
-  mode="$(git config --get commit.cleanup || true)"
-  strip=0
-  case "$mode" in
-    strip) strip=1 ;;
-    "" | default) strip="$edited" ;;
-  esac
-  cut=never
-  if [ "$edited" -eq 1 ]; then
-    cut=verbose
-    [ "$mode" != scissors ] || cut=always
+  if [ "${GIT_EDITOR-}" = ":" ]; then
+    cat "$1"
+    return
   fi
-  cc="$(git config --get core.commentString || git config --get core.commentChar || true)"
-  case "$cc" in "" | auto) cc="#" ;; esac
-  LC_ALL=C awk -v c="$cc" -v strip="$strip" -v cut="$cut" '
+  { git diff --cached --no-color --no-ext-diff
+    git diff --no-color --no-ext-diff; } >"$work/verbose" 2>/dev/null || true
+  LC_ALL=C awk -v d="$work/verbose" '
+    BEGIN { while ((getline l < d) > 0) verbose[l] = 1 }
     { line[NR] = $0 }
     END {
-      n = NR
-      if (cut != "never") for (i = 1; i <= NR; i++) {
-        if (line[i] != c " ------------------------ >8 ------------------------") continue
-        for (j = i + 1; j <= NR && index(line[j], c) == 1; j++) ;
-        if (cut == "always" || j > NR || index(line[j], "diff --git ") == 1) n = i - 1
-        break
+      mark = "\047 will be ignored, and an empty message aborts"
+      cc = ""
+      for (i = 1; i <= NR && cc == ""; i++) {
+        p = index(line[i], mark)
+        if (!p) continue
+        head = substr(line[i], 1, p - 1)
+        q = 0
+        for (j = 1; j <= length(head); j++) if (substr(head, j, 1) == "\047") q = j
+        c = substr(head, q + 1)
+        if (q && c != "" && index(line[i], c) == 1) cc = c
       }
-      for (i = 1; i <= n; i++) if (!strip || index(line[i], c) != 1) print line[i]
+      cut = " ------------------------ >8 ------------------------"
+      below = 0
+      for (i = 1; i <= NR; i++) {
+        if (below && (line[i] in verbose)) continue
+        if (cc != "" && index(line[i], cc) == 1) {
+          if (line[i] == cc cut) below = 1
+          continue
+        }
+        n = length(line[i]) - length(cut)
+        if (n > 0 && substr(line[i], n + 1) == cut) below = 1
+        print line[i]
+      }
     }' "$1"
 }
 

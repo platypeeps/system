@@ -38,17 +38,19 @@ printf '%s\n' "$text" | sh local-leak-guard/leak-guard.sh scan   # one text on s
 `scan` checks text that is not a commit, such as an issue the dashboard is about
 to file (sd:5103). It prints the number of each matching line, never the line.
 
-The commit hook reads the message as git will record it. git tells a
-hook whether an editor runs (`GIT_EDITOR=:` when none does):
+The commit hook reads every message line it cannot prove git drops. A
+`--cleanup` flag beats `commit.cleanup` and no hook sees it, so the hook
+goes by what git wrote into the message file:
 
-- Comment lines are skipped under `commit.cleanup=strip`, or under the
-  default when the message is edited. `git commit -m` keeps a `#` line,
-  such as a Markdown heading, so the hook checks it.
-- In an edited message, the `commit -v` diff below the cut line is
-  skipped, and under `commit.cleanup=scissors` everything below it.
-- A hook cannot see a `--cleanup` flag on the command line, so the hook
-  follows `commit.cleanup`; the pre-push hook reads the recorded
-  message. With `core.commentChar=auto` it takes `#`.
+- Not edited (`git commit -m` or `-F`; git gives the hook
+  `GIT_EDITOR=:`): every line is checked, a `#` Markdown heading too.
+- Edited, and git's template says comment lines "will be ignored": they
+  are skipped, so an untracked file's name in the status comments is not
+  refused. Without that template line (another cleanup mode, another
+  language, a deleted line) comment lines are checked.
+- Edited, below a cut line: only lines of the staged or unstaged diff
+  are skipped, as `commit -v` writes them. A patch pasted there, or text
+  typed there, is checked, also where `scissors` would drop it.
 
 A file's path is checked even when its change has no text (binary,
 empty, mode only); a deleted file's path is not. Diff settings (`diff.noprefix`, `diff.relative` and

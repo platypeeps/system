@@ -500,49 +500,121 @@ class LeakGuardTest(unittest.TestCase):
             cwd=self.repo, env=self.hook_env(edited), capture_output=True, text=True,
             timeout=60).returncode
 
-    def recorded(self, text: str, edited: bool) -> str:
-        """The message git records for `text`, with no hook in the way."""
+    def recorded(self, text: str, edited: bool, *flags: str) -> tuple[str, str]:
+        """What git records for `text` with no hook in the way, and the
+        message file a commit-msg hook is given: an edited one keeps
+        git's template below the typed text."""
         source = self.tmp / "source-message"
         source.write_text(text)
-        args = ["git", "commit", "-q", "--no-verify", "--allow-empty"]
+        seen = self.tmp / "seen-message"
+        args = ["git", "commit", "-q", "--no-verify", "--allow-empty", *flags]
         env = dict(self.env)
         if edited:
-            env["GIT_EDITOR"] = self.editor(f"cp '{source}' \"$1\"\n")
+            env["GIT_EDITOR"] = self.editor(
+                f"cat '{source}' \"$1\" > '{seen}' && cp '{seen}' \"$1\"\n")
         else:
             args += ["-F", str(source)]
+            seen = source
         subprocess.run(args, cwd=self.repo, env=env, check=True, capture_output=True,
                        timeout=60)
-        return self.git(self.repo, "log", "-1", "--format=%B")
+        return self.git(self.repo, "log", "-1", "--format=%B"), seen.read_text()
 
-    def test_commit_hook_refuses_exactly_what_git_records(self) -> None:
-        # The property both rounds named: never pass a line git keeps
-        # (round 1), never refuse one git drops (round 2).
-        self.write_patterns()
-        texts = {
-            "comment": f"add\n\n# Heading {SECRET}\n",
-            "after the cut line": f"add\n\n{self.CUT}{SECRET}\n",
-            "clean": f"add\n\n# note\n{self.CUT}more\n",
-        }
-        for cleanup in (None, "default", "strip", "whitespace", "verbatim", "scissors"):
-            if cleanup:
-                self.git(self.repo, "config", "commit.cleanup", cleanup)
+    TEXTS = {
+        "comment": f"add\n\n# Heading {SECRET}\n",
+        "typed below a cut line": f"add\n\n{CUT}{SECRET}\n",
+        "comment below a cut line": f"add\n\n{CUT}# {SECRET}\n",
+        "patch pasted below a cut line":
+            f"add\n\n{CUT}diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+{SECRET}\n",
+        "clean": f"add\n\n# note\n{CUT}more\n",
+    }
+    MODES = (None, "default", "strip", "whitespace", "verbatim", "scissors")
+
+    def refused_though_dropped(self, mode: str | None, edited: bool, kind: str) -> bool:
+        """The cells where the hook refuses a line git drops, on purpose:
+        the message file does not say so, and reading it is the safe side.
+        Each needs a matching value typed into the message."""
+        if kind == "clean":
+            return False
+        if not edited:
+            # No template says git strips; -F text is the author's own.
+            return mode == "strip" and "comment" in kind
+        # Nothing tells a typed cut line from git's own under scissors.
+        return mode == "scissors" and kind != "comment"
+
+    def check_cells(self, flag: bool) -> None:
+        for mode in self.MODES:
+            if flag and mode is None:
+                continue
+            if mode and not flag:
+                self.git(self.repo, "config", "commit.cleanup", mode)
+            flags = (f"--cleanup={mode}",) if flag else ()
             for edited in (True, False):
-                for kind, text in texts.items():
-                    with self.subTest(cleanup=cleanup, edited=edited, text=kind):
-                        kept = SECRET in self.recorded(text, edited)
-                        self.assertEqual(self.run_hook(text, edited), 1 if kept else 0)
+                for kind, text in self.TEXTS.items():
+                    with self.subTest(mode=mode, flag=flag, edited=edited, text=kind):
+                        message, seen = self.recorded(text, edited, *flags)
+                        kept = SECRET in message
+                        refused = self.run_hook(seen, edited) == 1
+                        if kept:
+                            # Never pass a line git keeps.
+                            self.assertTrue(refused)
+                        else:
+                            self.assertEqual(
+                                refused, self.refused_though_dropped(mode, edited, kind))
+
+    def test_commit_hook_refuses_what_git_records_by_config(self) -> None:
+        # Never pass a line git keeps (round 1); refuse a line git drops
+        # only in the cells refused_though_dropped names (round 2).
+        self.write_patterns()
+        self.check_cells(flag=False)
+
+    def test_commit_hook_refuses_what_git_records_by_cleanup_flag(self) -> None:
+        # Round 3: no hook sees `--cleanup=<mode>`; git's template in the
+        # message file says whether comment lines go.
+        self.write_patterns()
+        self.check_cells(flag=True)
+
+    def test_a_cleanup_flag_beats_the_config_either_way(self) -> None:
+        self.write_patterns()
+        for config, flag in (("strip", "whitespace"), ("whitespace", "strip"),
+                             ("scissors", "strip"), ("strip", "verbatim")):
+            self.git(self.repo, "config", "commit.cleanup", config)
+            for kind, text in self.TEXTS.items():
+                with self.subTest(config=config, flag=flag, text=kind):
+                    message, seen = self.recorded(text, True, f"--cleanup={flag}")
+                    if SECRET in message:
+                        self.assertEqual(self.run_hook(seen, True), 1)
 
     def test_commit_hook_honours_the_comment_char(self) -> None:
         self.write_patterns()
+        for char in (";", "auto"):
+            self.git(self.repo, "config", "core.commentChar", char)
+            dropped = f"add\n\n; {SECRET}\n" if char == ";" else f"add\n\n# {SECRET}\n"
+            with self.subTest(char=char):
+                message, seen = self.recorded(dropped, True)
+                self.assertNotIn(SECRET, message)
+                self.assertEqual(self.run_hook(seen, True), 0)
         self.git(self.repo, "config", "core.commentChar", ";")
         for edited in (True, False):
             with self.subTest(edited=edited):
-                dropped = f"add\n\n; {SECRET}\n"
-                self.assertNotIn(SECRET, self.recorded(dropped, True))
-                self.assertEqual(self.run_hook(dropped, True), 0)
-                kept = f"add\n\n# {SECRET}\n"
-                self.assertIn(SECRET, self.recorded(kept, edited))
-                self.assertEqual(self.run_hook(kept, edited), 1)
+                message, seen = self.recorded(f"add\n\n# {SECRET}\n", edited)
+                self.assertIn(SECRET, message)
+                self.assertEqual(self.run_hook(seen, edited), 1)
+
+    def test_an_edited_merge_message_drops_its_comment_lines(self) -> None:
+        self.write_patterns()
+        self.git(self.repo, "switch", "-q", "-c", "side")
+        self.commit("s.txt", "side\n", "side")
+        self.git(self.repo, "switch", "-q", "main")
+        self.commit("m.txt", "main\n", "main")
+        self.run_guard("install")
+        (self.repo / f"{SECRET}.txt").write_text("untracked\n")
+        editor = self.editor(
+            f"printf '# note {SECRET}\\n' >> \"$1\"\n")
+        merged = subprocess.run(["git", "merge", "-q", "--edit", "side"], cwd=self.repo,
+                                env={**self.env, "GIT_EDITOR": editor},
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(merged.returncode, 0, merged.stderr)
+        self.assertNotIn(SECRET, self.git(self.repo, "log", "-1", "--format=%B"))
 
     def edited_commit(self, cwd: pathlib.Path, *args: str, line: str = "edited"):
         # The editor keeps git's template and adds one line on top.
