@@ -2392,8 +2392,11 @@ leak_guards() {
         *) echo "  MISSING $repo leak guard ${item#MISSING:} hook" ;;
       esac
     done
+    # This checkout's installer, the one this stage's checks match: the
+    # main checkout's may predate `install REPO HOOK...` and stop at
+    # another tool's hook (round 2). It names the main guard in the hook.
     # shellcheck disable=SC2086 # hook names, no spaces
-    try_run sh "$guard" install "$dir" $names ||
+    try_run sh "$ROOT/local-leak-guard/leak-guard.sh" install "$dir" $names ||
       echo "  FAILED  $repo leak guard: leak-guard.sh install did not finish"
   done
 }

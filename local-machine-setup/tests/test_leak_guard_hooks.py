@@ -366,6 +366,31 @@ class LeakGuardHooks(base.SyntheticHome):
                       self.hook(self.private).read_text())
         self.assertIn("ok      ~/repos/closed leak guard", self.run_repos("--apply"))
 
+    def test_a_linked_worktree_installs_with_its_own_installer(self):
+        # Review round 2: the stage ran the main checkout's installer. One
+        # from before `install REPO HOOK...` ignored the hook named and
+        # stopped at another tool's commit-msg hook, so the push stayed
+        # unguarded. The stage's own checkout installs; the hook still
+        # names the main checkout's guard (sd:3390).
+        self.linked_worktree()
+        base.write_exec(self.script, """#!/bin/sh
+case $1 in
+  help) echo '  leak-guard.sh commit-hook MSGFILE    (git commit-msg)' ;;
+  install) echo 'older installer: a hook is not ours; nothing written' >&2; exit 2 ;;
+esac
+""")
+        foreign = self.public / ".git/hooks/commit-msg"
+        base.write_exec(foreign, FOREIGN)
+
+        out = self.run_repos("--apply")
+
+        self.assertIn("DIFFERS ~/repos/open has a commit-msg hook local-leak-guard did not write", out)
+        self.assertIn("MISSING ~/repos/open leak guard pre-push hook", out)
+        self.assertNotIn("FAILED  ~/repos/open", out)
+        self.assertEqual(foreign.read_text(), FOREIGN)
+        self.assertEqual(self.hook(self.public).read_text(),
+                         f"#!/bin/sh\n{MARKER}\nexec sh '{self.repo.resolve()}/local-leak-guard/leak-guard.sh' hook \"$@\"\n")
+
     def test_a_main_checkout_without_the_guard_is_a_skip(self):
         self.linked_worktree()
         self.script.unlink()
