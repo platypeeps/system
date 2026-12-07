@@ -476,52 +476,128 @@ class LeakGuardTest(unittest.TestCase):
         path.write_text(text)
         return str(path)
 
-    def test_commit_hook_skips_comment_lines_only_when_git_strips_them(self) -> None:
-        # commit.cleanup=strip drops comment lines in every commit, so
-        # git's status lines naming untracked files never reach it.
+    # Review rounds 1 and 2 (sd:12871): the hook reads the message as git
+    # will record it. git tells a hook whether an editor runs
+    # (GIT_EDITOR=: when none does), which decides the default cleanup.
+
+    CUT = "# ------------------------ >8 ------------------------\n"
+
+    def editor(self, body: str) -> str:
+        """A GIT_EDITOR value running `body` with the message file as $1."""
+        path = self.tmp / "editor.sh"
+        path.write_text(body)
+        return f"sh '{path}'"
+
+    def hook_env(self, edited: bool) -> dict[str, str]:
+        env = {k: v for k, v in self.env.items() if k != "GIT_EDITOR"}
+        if not edited:
+            env["GIT_EDITOR"] = ":"
+        return env
+
+    def run_hook(self, text: str, edited: bool) -> int:
+        return subprocess.run(
+            ["sh", str(self.script), "commit-hook", self.message_file(text)],
+            cwd=self.repo, env=self.hook_env(edited), capture_output=True, text=True,
+            timeout=60).returncode
+
+    def recorded(self, text: str, edited: bool) -> str:
+        """The message git records for `text`, with no hook in the way."""
+        source = self.tmp / "source-message"
+        source.write_text(text)
+        args = ["git", "commit", "-q", "--no-verify", "--allow-empty"]
+        env = dict(self.env)
+        if edited:
+            env["GIT_EDITOR"] = self.editor(f"cp '{source}' \"$1\"\n")
+        else:
+            args += ["-F", str(source)]
+        subprocess.run(args, cwd=self.repo, env=env, check=True, capture_output=True,
+                       timeout=60)
+        return self.git(self.repo, "log", "-1", "--format=%B")
+
+    def test_commit_hook_refuses_exactly_what_git_records(self) -> None:
+        # The property both rounds named: never pass a line git keeps
+        # (round 1), never refuse one git drops (round 2).
         self.write_patterns()
-        self.git(self.repo, "config", "commit.cleanup", "strip")
-        msg = self.message_file("add\n# Untracked files:\n#\t" + SECRET + ".txt\n")
-        result = self.run_guard("commit-hook", msg)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        texts = {
+            "comment": f"add\n\n# Heading {SECRET}\n",
+            "after the cut line": f"add\n\n{self.CUT}{SECRET}\n",
+            "clean": f"add\n\n# note\n{self.CUT}more\n",
+        }
+        for cleanup in (None, "default", "strip", "whitespace", "verbatim", "scissors"):
+            if cleanup:
+                self.git(self.repo, "config", "commit.cleanup", cleanup)
+            for edited in (True, False):
+                for kind, text in texts.items():
+                    with self.subTest(cleanup=cleanup, edited=edited, text=kind):
+                        kept = SECRET in self.recorded(text, edited)
+                        self.assertEqual(self.run_hook(text, edited), 1 if kept else 0)
 
     def test_commit_hook_honours_the_comment_char(self) -> None:
         self.write_patterns()
-        self.git(self.repo, "config", "commit.cleanup", "strip")
         self.git(self.repo, "config", "core.commentChar", ";")
-        msg = self.message_file(f"add\n; {SECRET}\n# {SECRET}\n")
-        result = self.run_guard("commit-hook", msg)
+        for edited in (True, False):
+            with self.subTest(edited=edited):
+                dropped = f"add\n\n; {SECRET}\n"
+                self.assertNotIn(SECRET, self.recorded(dropped, True))
+                self.assertEqual(self.run_hook(dropped, True), 0)
+                kept = f"add\n\n# {SECRET}\n"
+                self.assertIn(SECRET, self.recorded(kept, edited))
+                self.assertEqual(self.run_hook(kept, edited), 1)
+
+    def edited_commit(self, cwd: pathlib.Path, *args: str, line: str = "edited"):
+        # The editor keeps git's template and adds one line on top.
+        editor = self.editor(
+            f"{{ printf '%s\\n' '{line}'; cat \"$1\"; }} > \"$1.new\" && mv \"$1.new\" \"$1\"\n")
+        return subprocess.run(["git", "commit", "-q", *args], cwd=cwd,
+                              env={**self.env, "GIT_EDITOR": editor},
+                              capture_output=True, text=True, timeout=60)
+
+    def test_an_edited_commit_passes_with_an_untracked_file_that_matches(self) -> None:
+        # Round 2: git's status comments name the untracked file, and git
+        # strips them from the edited message.
+        self.write_patterns()
+        self.run_guard("install")
+        (self.repo / f"{SECRET}.txt").write_text("untracked\n")
+        (self.repo / "a.txt").write_text("clean\n")
+        self.git(self.repo, "add", "a.txt")
+        before = self.head(self.repo)
+        result = self.edited_commit(self.repo)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(self.head(self.repo), before)
+        self.assertNotIn(SECRET, self.git(self.repo, "log", "-1", "--format=%B"))
+
+    def test_an_edited_verbose_commit_that_removes_a_value_passes(self) -> None:
+        # Round 2: `commit -v` appends the diff, removed line and all,
+        # below the cut line; git records none of it.
+        self.write_patterns()
+        self.commit("a.txt", f"keep\n{SECRET}\nmore\n{SECRET}\n", "older")
+        self.git(self.repo, "push", "-q", "origin", "HEAD:main")
+        self.run_guard("install")
+        for cleanup, left in ((None, f"keep\nmore\n{SECRET}\n"), ("whitespace", "keep\n")):
+            with self.subTest(cleanup=cleanup):
+                if cleanup:
+                    self.git(self.repo, "config", "commit.cleanup", cleanup)
+                (self.repo / "a.txt").write_text(left)
+                self.git(self.repo, "add", "-A")
+                before = self.head(self.repo)
+                result = self.edited_commit(self.repo, "-v")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotEqual(self.head(self.repo), before)
+                self.assertNotIn(SECRET, self.git(self.repo, "log", "-1", "--format=%B"))
+
+    def test_an_edited_commit_whose_typed_line_matches_is_refused(self) -> None:
+        self.write_patterns()
+        self.run_guard("install")
+        (self.repo / "a.txt").write_text("clean\n")
+        self.git(self.repo, "add", "-A")
+        before = self.head(self.repo)
+        result = self.edited_commit(self.repo, "-v", line=f"fix {SECRET}")
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("message", result.stderr)
-
-    def test_commit_hook_checks_comment_lines_git_keeps(self) -> None:
-        # Review round 1 (sd:12871): under the default cleanup, `git
-        # commit -m` keeps a `#` line, such as a Markdown heading; so do
-        # whitespace, verbatim and scissors. The hook cannot tell -m from
-        # an editor, so only strip skips them.
-        self.write_patterns()
-        for cleanup in (None, "default", "whitespace", "verbatim", "scissors"):
-            with self.subTest(cleanup=cleanup):
-                if cleanup:
-                    self.git(self.repo, "config", "commit.cleanup", cleanup)
-                result = self.run_guard("commit-hook", self.message_file(
-                    f"add\n# Heading {SECRET}\n"))
-                self.assertEqual(result.returncode, 1, result.stderr)
-
-    def test_commit_hook_checks_lines_after_a_scissors_line(self) -> None:
-        # git cuts there only for an edited message; -m keeps the rest.
-        self.write_patterns()
-        for cleanup in (None, "strip", "scissors"):
-            with self.subTest(cleanup=cleanup):
-                if cleanup:
-                    self.git(self.repo, "config", "commit.cleanup", cleanup)
-                result = self.run_guard("commit-hook", self.message_file(
-                    "add\n# ------------------------ >8 ------------------------\n"
-                    f"{SECRET}\n"))
-                self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.head(self.repo), before)
 
     def test_a_kept_markdown_heading_is_refused_at_commit(self) -> None:
-        # git itself keeps the heading: the commit the hook lets through.
+        # Round 1: `git commit -m` keeps the heading, so git gives the
+        # hook GIT_EDITOR=: and the hook reads the line.
         self.write_patterns()
         heading = f"# Heading {SECRET}"
         self.commit("b.txt", "x\n", f"add\n\n{heading}")

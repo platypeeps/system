@@ -168,20 +168,45 @@ collect_diff() {
     END { flush() }'
 }
 
-# message_text <file>: the lines of <file> git may record. Only
-# commit.cleanup=strip drops comment lines in every commit, so they are
-# skipped then alone: under the default, `git commit -m` keeps a `#` line
-# such as a Markdown heading, and the hook cannot tell -m from an editor
-# (review round 1, sd:12871). The scissors cut applies only to an edited
-# message, so the lines after it are read too.
+# message_text <file>: the lines of <file> git records, by git's own
+# cleanup rules (sd:12871, review rounds 1 and 2). git exports
+# GIT_EDITOR=: to a hook when no editor runs, and that decides the default:
+#   comment lines go  under commit.cleanup=strip, or the default when edited;
+#                     `git commit -m` keeps a `#` line, a Markdown heading.
+#   the cut line and what follows go  when edited: under scissors, or when
+#                     `commit -v` wrote it, known by the `diff --git` line
+#                     that follows; the diff holds removed lines.
+# Everything else is read. A hook cannot see a --cleanup flag on the
+# command line, so commit.cleanup decides and the pre-push check reads the
+# recorded message; core.commentChar=auto is taken as `#`.
 message_text() {
-  case "$(git config --get commit.cleanup || true)" in
-    strip) ;;
-    *) cat "$1"; return ;;
+  edited=1
+  [ "${GIT_EDITOR-}" != ":" ] || edited=0
+  mode="$(git config --get commit.cleanup || true)"
+  strip=0
+  case "$mode" in
+    strip) strip=1 ;;
+    "" | default) strip="$edited" ;;
   esac
+  cut=never
+  if [ "$edited" -eq 1 ]; then
+    cut=verbose
+    [ "$mode" != scissors ] || cut=always
+  fi
   cc="$(git config --get core.commentString || git config --get core.commentChar || true)"
   case "$cc" in "" | auto) cc="#" ;; esac
-  LC_ALL=C awk -v c="$cc" 'index($0, c) != 1' "$1"
+  LC_ALL=C awk -v c="$cc" -v strip="$strip" -v cut="$cut" '
+    { line[NR] = $0 }
+    END {
+      n = NR
+      if (cut != "never") for (i = 1; i <= NR; i++) {
+        if (line[i] != c " ------------------------ >8 ------------------------") continue
+        for (j = i + 1; j <= NR && index(line[j], c) == 1; j++) ;
+        if (cut == "always" || j > NR || index(line[j], "diff --git ") == 1) n = i - 1
+        break
+      }
+      for (i = 1; i <= n; i++) if (!strip || index(line[i], c) != 1) print line[i]
+    }' "$1"
 }
 
 # diff_git <args>: git with the diff output collect_diff parses whatever the
