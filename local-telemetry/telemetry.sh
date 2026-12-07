@@ -177,6 +177,8 @@ render_forward() {
     all) metrics="file/metrics, otlphttp/forward" logs="file/logs, otlphttp/forward" ;;
     *) metrics="file/metrics" logs="file/logs" ;;
   esac
+  # check_up asks for the checks alone: nothing is written.
+  [ -z "${CHECK_ONLY:-}" ] || return 0
   mkdir -p "$DIR/state"
   # Docker makes a directory of a bind source that is missing.
   [ -d "$FORWARD" ] && rmdir "$FORWARD"
@@ -336,13 +338,32 @@ archive() {
 # a rerun after a stop between the two finishes it. The collector is
 # recreated every time: compose sees no change inside the bind-mounted
 # collector.yaml or the overlay, and would keep the old config running.
-up() {
+# check_up: every refusal up makes, with nothing written or stopped. start
+# and update run it before adopt, so a bad config leaves the running
+# collector and its files where they were.
+check_up() {
   if [ "$MODE" = off ]; then
     refuse "GENAI_TRACES_MODE is off: nothing runs on this machine (set local or external to run it; stop removes containers left running)"
   fi
   if [ "$MODE" = external ]; then
     [ -n "${GENAI_TRACES_OTLP_ENDPOINT:-}" ] ||
       refuse "GENAI_TRACES_MODE is external and GENAI_TRACES_OTLP_ENDPOINT is not set"
+    (CHECK_ONLY=1 render_forward GENAI_TRACES_OTLP_ENDPOINT "$GENAI_TRACES_OTLP_ENDPOINT" \
+      GENAI_TRACES_OTLP_HEADERS "${GENAI_TRACES_OTLP_HEADERS:-}" external)
+  elif [ -n "${TRACES_FORWARD_OTLP_ENDPOINT:-}" ] && [ -n "${GENAI_TRACES_OTLP_ENDPOINT:-}" ]; then
+    refuse "set TRACES_FORWARD_OTLP_ENDPOINT (traces) or GENAI_TRACES_OTLP_ENDPOINT (every signal), not both"
+  elif [ -n "${GENAI_TRACES_OTLP_ENDPOINT:-}" ]; then
+    (CHECK_ONLY=1 render_forward GENAI_TRACES_OTLP_ENDPOINT "$GENAI_TRACES_OTLP_ENDPOINT" \
+      GENAI_TRACES_OTLP_HEADERS "${GENAI_TRACES_OTLP_HEADERS:-}" all)
+  elif [ -n "${TRACES_FORWARD_OTLP_ENDPOINT:-}" ]; then
+    (CHECK_ONLY=1 render_forward TRACES_FORWARD_OTLP_ENDPOINT "$TRACES_FORWARD_OTLP_ENDPOINT" \
+      TRACES_FORWARD_OTLP_HEADERS "${TRACES_FORWARD_OTLP_HEADERS:-}" traces)
+  fi
+}
+
+up() {
+  check_up
+  if [ "$MODE" = external ]; then
     render_forward GENAI_TRACES_OTLP_ENDPOINT "$GENAI_TRACES_OTLP_ENDPOINT" \
       GENAI_TRACES_OTLP_HEADERS "${GENAI_TRACES_OTLP_HEADERS:-}" external
     compose_forward up -d --force-recreate --no-deps collector
@@ -451,6 +472,7 @@ esac
 
 case "$1" in
   start)
+    check_up
     mkdir -p "$DIR/storage/raw" "$DIR/storage/phoenix" "$DIR/state"
     adopt
     up
@@ -544,6 +566,9 @@ case "$1" in
     if ! compose pull; then
       echo "local-telemetry: update failed; pull did not complete (is Docker up?)" >&2
       exit 1
+    fi
+    if [ -f "$STARTED" ] || [ -f "$OLD/state/started" ]; then
+      check_up
     fi
     adopt
     if [ -f "$STARTED" ]; then

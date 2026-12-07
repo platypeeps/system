@@ -96,6 +96,27 @@ class Rename(Base):
         for rel in files:
             self.assertTrue((self.old / rel).exists(), rel)
 
+    def test_a_bad_config_stops_and_moves_nothing(self):
+        """start and update refuse a config up would refuse before adopt stops the old collector."""
+        configs = {"no endpoint": "GENAI_TRACES_MODE=external\n",
+                   "bad header": "GENAI_TRACES_MODE=external\nGENAI_TRACES_OTLP_ENDPOINT=https://otlp.example.test\n"
+                                 "GENAI_TRACES_OTLP_HEADERS=apikey=change-me\n"}
+        for verb in ("start", "update"):
+            for name, env in configs.items():
+                with self.subTest(verb=verb, config=name):
+                    files = self.old_data()
+                    (self.containers / COLLECTOR).write_text("local", encoding="utf-8")
+                    folder = self.config / "telemetry"
+                    folder.mkdir(exist_ok=True)
+                    (folder / ".env").write_text(env, encoding="utf-8")
+                    log = self.root / "docker.log"
+                    before = len(self.docker_calls()) if log.exists() else 0
+                    self.run_verb(verb, expect=1)
+                    calls = self.docker_calls()[before:] if log.exists() else []
+                    self.assertFalse(any(" down" in c for c in calls), calls)
+                    for rel in files:
+                        self.assertTrue((self.old / rel).exists(), rel)
+
     def test_update_moves_the_record_and_recreates_a_started_service(self):
         self.old_data()
         self.run_verb("update", expect=0)
