@@ -5330,7 +5330,18 @@ tmpdisk_recycle() { # mount, device, sectors
     echo "  SKIP    a consumer took $1 during the wait; the next run makes it again"
     return 0
   fi
-  if ! tmpdisk_step 60 hdiutil detach "$2"; then
+  # Exit 16 is EBUSY: a process holds a file on the disk though no entry
+  # shows, and the disk stays mounted and good. It failed the nightly and
+  # unset sd.tmp_disk (sd:12754); the next run tries again instead.
+  td_rc=0
+  bound_step 60 hdiutil detach "$2" >/dev/null || td_rc=$?
+  if [ "$td_rc" -eq 16 ] && [ -d "$1/.fseventsd" ]; then
+    tmpdisk_reopen "$1" || return 1
+    echo "  SKIP    $1 is busy: hdiutil detach $2 exited 16; the next run makes it again; holders: lsof +f -- $1"
+    return 0
+  fi
+  if [ "$td_rc" -ne 0 ]; then
+    note_failure "hdiutil detach $2" "$td_rc"
     [ ! -d "$1/.fseventsd" ] || tmpdisk_reopen "$1" || :
     return 1
   fi
