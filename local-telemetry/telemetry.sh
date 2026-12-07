@@ -615,6 +615,9 @@ print(hub)' "$HOME/.config/sd/hub.json" 2>/dev/null) || hub=
     ;;
   test)
     shift
+    # The suite reads the pinned pack (sd:11317): a hand run goes to make test.
+    [ -n "${SD_ACCEPTANCE_PACK:-}" ] || exec sh "$DIR/../lib/hand-run.sh" telemetry "$@"
+    export SD_PACK_ROOT="$SD_ACCEPTANCE_PACK" PYTHONPATH="$SD_ACCEPTANCE_PACK/lib${PYTHONPATH:+:$PYTHONPATH}"
     exec "${PYTHON:-python3}" -m unittest discover -s "$DIR/tests" -t "$DIR" "$@"
     ;;
   -h|--help|help)
