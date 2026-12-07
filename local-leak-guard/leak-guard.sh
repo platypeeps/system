@@ -444,7 +444,11 @@ cmd_install() {
       *) die "unknown hook: $name (pre-push or commit-msg)" ;;
     esac
   done
+  pinned=0
   absolute_hooks_path "$repo"
+  # A new hooks folder for every worktree: install both hooks there, or a
+  # worktree whose own folder held one loses it (review round 6).
+  [ "$pinned" -eq 0 ] || names="pre-push commit-msg"
   dir="$(hooks_dir "$repo")"
   case "$dir" in /*) ;; *) dir="$(cd "$repo" && pwd)/$dir" ;; esac
   # Each hook on its own: another tool's commit-msg hook must not leave the
@@ -489,6 +493,7 @@ absolute_hooks_path() {
     die "git cannot name the main checkout of $1"
   git -C "$1" config --local core.hooksPath "$main/$hp" ||
     die "could not set core.hooksPath in $1"
+  pinned=1
   printf '%s: core.hooksPath %s is now %s, so linked worktrees run its hooks\n' \
     "$ME" "$hp" "$main/$hp"
 }

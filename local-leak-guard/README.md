@@ -64,7 +64,9 @@ the like) do not change what either hook reads.
 `install` writes both hooks into `git rev-parse --git-path hooks`, so it
 honours `core.hooksPath`, and linked worktrees share them. A relative
 `core.hooksPath` resolves in each worktree's own root, so `install` sets it
-to the main checkout's absolute path first. It keeps a hook
+to the main checkout's absolute path first, and then installs both
+hooks there, whichever it was asked for: a worktree whose own folder
+held one would lose it. It keeps a hook
 another tool wrote, writes the other, and exits 2. It skips `commit-msg`
 while the main checkout's guard lacks the `commit-hook` verb: that hook
 would refuse every commit. The hooks name the

@@ -844,6 +844,28 @@ class LeakGuardTest(unittest.TestCase):
         refused = self.try_commit(linked, "a.txt", f"{SECRET}\n", "add")
         self.assertEqual(refused.returncode, 1, refused.stderr)
 
+    def test_pinning_hooks_path_keeps_a_worktrees_pre_push_guard(self) -> None:
+        # Review round 6: pinning core.hooksPath moves every worktree to
+        # the main checkout's hooks folder; `install REPO commit-msg` alone
+        # left a linked worktree whose own folder held the pre-push guard
+        # with no pre-push hook at all.
+        self.write_patterns()
+        linked = self.tmp / "wt"
+        self.git(self.repo, "worktree", "add", "-q", "-b", "topic", str(linked))
+        own = linked / "githooks"
+        self.git(self.repo, "config", "core.hooksPath", str(own))
+        self.assertEqual(self.run_guard("install", str(linked), "pre-push").returncode, 0)
+        self.git(self.repo, "config", "core.hooksPath", "githooks")
+        result = self.run_guard("install", str(self.repo), "commit-msg")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.commit("b.txt", "clean\n", "clean")
+        self.git(linked, "commit", "-q", "--no-verify", "--allow-empty",
+                 "-m", f"fix {SECRET}")
+        pushed = subprocess.run(["git", "push", "origin", "topic"], cwd=linked,
+                                env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(pushed.returncode, 1, pushed.stderr)
+        self.assertIn("push refused", pushed.stderr)
+
     def test_commit_hook_with_no_pattern_file_passes(self) -> None:
         self.run_guard("install")
         result = self.try_commit(self.repo, "a.txt", f"{SECRET}\n", "add")
