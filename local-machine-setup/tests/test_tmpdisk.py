@@ -74,7 +74,7 @@ with open(state_file.parent / "locks.log", "a") as log:
     log.write(f"{held} {tool} {' '.join(args)}\n")
 if args and args[0] in os.environ.get("FAKE_FAIL", "").split(","):
     print(f"{tool}: {args[0]} failed", file=sys.stderr)
-    sys.exit(1)
+    sys.exit(int(os.environ.get("FAKE_FAIL_RC") or 1))
 # FAKE_FAIL_NTH=verb:n fails only the nth call of that verb.
 nth_verb, _, nth = os.environ.get("FAKE_FAIL_NTH", "").partition(":")
 if args and args[0] == nth_verb:
@@ -227,7 +227,7 @@ class TmpdiskTest(unittest.TestCase):
         fixture_config.seal(self, self.stubs)
 
     def run_stage(self, *flags, mb=str(MB), fail="", fail_nth="", hide_volume="", code=0, rss="", used="", late="",
-                  extra=None):
+                  extra=None, fail_rc=""):
         env = {
             "HOME": str(self.home),
             "MACHINE_SETUP_STATE": str(self.state),
@@ -237,6 +237,7 @@ class TmpdiskTest(unittest.TestCase):
             "MACHINE_SETUP_TMPDISK_VOLUMES": str(self.volumes),
             "FAKE_DISKS": str(self.disks),
             "FAKE_FAIL": fail,
+            "FAKE_FAIL_RC": fail_rc,
             "FAKE_FAIL_NTH": fail_nth,
             "FAKE_HIDE_VOLUME": hide_volume,
             "FAKE_LOCK": str(self.lock),
@@ -636,6 +637,18 @@ exec /bin/mv "$@"
         self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
         self.assertEqual([image["dev"] for image in self.images()], [dev])
         self.assertNotIn("hdiutil attach", "\n".join(self.calls()))
+
+    def test_a_busy_detach_keeps_the_disk_and_its_key(self):
+        # A process still held a file on the disk: hdiutil detach exited
+        # 16, "Resource busy", and the nightly failed and unset the key.
+        dev = self.bloated_disk()
+        value, _, extra = self.sd_pack(have=str(self.mount))
+        lines = self.run_stage("--apply", fail="detach", fail_rc="16", extra=extra, **self.BLOATED)
+        self.assertIn(f"  SKIP    {self.mount} is busy: hdiutil detach {dev} exited 16; "
+                      f"the next run makes it again; holders: lsof +f -- {self.mount}", lines)
+        self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
+        self.assertEqual(value.read_text(), str(self.mount))
+        self.assertEqual([image["dev"] for image in self.images()], [dev])
 
     def test_stopped_after_the_detach_the_next_run_makes_the_disk(self):
         self.bloated_disk()
