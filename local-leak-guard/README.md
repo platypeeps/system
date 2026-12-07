@@ -38,8 +38,50 @@ printf '%s\n' "$text" | sh local-leak-guard/leak-guard.sh scan   # one text on s
 `scan` checks text that is not a commit, such as an issue the dashboard is about
 to file (sd:5103). It prints the number of each matching line, never the line.
 
+The commit hook reads every message line it cannot prove git drops. A
+`--cleanup` flag beats `commit.cleanup` and no hook sees it, so the hook
+goes by what git wrote into the message file:
+
+- Not edited (`git commit -m` or `-F`; git gives the hook
+  `GIT_EDITOR=:`): every line is checked, a `#` Markdown heading too.
+- Edited, and git's template says comment lines "will be ignored": they
+  are skipped, so an untracked file's name in the status comments is not
+  refused. Without that template line (another cleanup mode, another
+  language, a deleted line) comment lines are checked. Only the last
+  such line counts: git writes its template below the text, and an
+  amended or `-F` message can carry an old one. Under `commit -v`
+  they are skipped only while the template keeps git's shape: comment
+  lines down to the cut line, and the diff after it.
+- Edited, from git's own cut line on: every line is skipped, as
+  `commit -v` and `scissors` cut there. git's cut line carries its
+  comment string and two fixed explanation lines below it. A cut line
+  with another prefix, or without them, or above git's template line,
+  cuts nothing; no line is skipped for looking like diff text.
+
+Every marker the hook goes by is text an editor can type, so a line
+it skips may be one git keeps. When it passes a commit, it removes
+each skipped line that matches a pattern from the message file and
+says how many; git cleans the message after the hook and can only
+drop more. It touches no other line, so a forged template or cut
+line costs no text git keeps and leaks none.
+
+A file's path is checked even when its change has no text (binary,
+empty, mode only); a deleted file's path is not. Diff settings (`diff.noprefix`, `diff.relative` and
+the like) do not change what either hook reads.
+
 `install` writes both hooks into `git rev-parse --git-path hooks`, so it
-honours `core.hooksPath`, and linked worktrees share them. It keeps a hook
+honours `core.hooksPath`, and linked worktrees share them. A relative
+`core.hooksPath` resolves in each worktree's own root, so a hook file
+there misses linked worktrees. Then `install` writes no file: it
+registers git's config hooks `hook.leak-guard-pre-push` and
+`hook.leak-guard-commit-msg` in the repository's config, which run in
+every worktree, after the clone moves too, beside the other tool's
+hooks. It then deletes its own hook files from that folder in every
+worktree; with the path no longer relative, `install` writes the files
+and removes the config hooks. It deletes only a file or config
+section that is exactly what it writes: one someone edited stays,
+and `install` or `remove` says so and exits 2. A git that runs no config hooks fails
+that install. It keeps a hook
 another tool wrote, writes the other, and exits 2. It skips `commit-msg`
 while the main checkout's guard lacks the `commit-hook` verb: that hook
 would refuse every commit. The hooks name the
