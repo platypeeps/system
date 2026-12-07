@@ -2323,6 +2323,13 @@ leak_guards() {
       continue
     fi
     case $hooks in /*) ;; *) hooks="$dir/$hooks" ;; esac
+    # git reads a relative core.hooksPath from each worktree's root, so
+    # linked worktrees skip these hooks; install pins it (sd:12871).
+    relative=0
+    case $(git -C "$dir" config --get core.hooksPath 2>/dev/null </dev/null) in
+      "" | /* | "~"*) ;;
+      *) relative=1 ;;
+    esac
     # Each hook as cmd_install in leak-guard.sh writes it (hook_text),
     # MARKER and all; test_leak_guard_hooks installs through it, so a change
     # there fails here. pre-push checks a push, commit-msg a commit, in
@@ -2339,7 +2346,12 @@ leak_guards() {
       if [ -f "$hook" ] && [ -x "$hook" ] &&
         printf '#!/bin/sh\n# installed by local-leak-guard\nexec sh '\''%s'\'' %s "$@"\n' "$guard" "${pair#*:}" |
           cmp -s - "$hook"; then
-        exact=$((exact + 1))
+        if [ "$relative" -eq 1 ]; then
+          mine=1
+          todo="$todo RELATIVE:$name"
+        else
+          exact=$((exact + 1))
+        fi
       elif [ -f "$hook" ] && grep -qF "# installed by local-leak-guard" "$hook"; then
         mine=1
         todo="$todo STALE:$name"
@@ -2389,6 +2401,7 @@ leak_guards() {
       names="$names ${item#*:}"
       case $item in
         STALE:*) echo "  STALE   $repo leak guard ${item#STALE:} hook: not the executable hook leak-guard.sh install writes" ;;
+        RELATIVE:*) echo "  STALE   $repo leak guard ${item#RELATIVE:} hook: core.hooksPath is relative, so linked worktrees skip it" ;;
         *) echo "  MISSING $repo leak guard ${item#MISSING:} hook" ;;
       esac
     done

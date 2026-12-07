@@ -242,6 +242,26 @@ class LeakGuardHooks(base.SyntheticHome):
         self.assertNotIn("ok      ~/repos/open", out)
         self.assertEqual(self.hook(self.public).read_text(), installed)
 
+    def test_a_relative_hooks_path_is_stale_and_made_absolute(self):
+        # sd:12871: git reads a relative core.hooksPath from each worktree's
+        # root, so linked worktrees ran none of the main checkout's hooks.
+        git = ["git", "-C", str(self.public), "config"]
+        subprocess.run([*git, "core.hooksPath", "githooks"], check=True,
+                       env=self.git_env(), capture_output=True, stdin=subprocess.DEVNULL)
+        subprocess.run(["sh", str(self.script), "install", str(self.public)], check=True,
+                       env=self.git_env(), capture_output=True, stdin=subprocess.DEVNULL)
+        subprocess.run([*git, "core.hooksPath", "githooks"], check=True,
+                       env=self.git_env(), capture_output=True, stdin=subprocess.DEVNULL)
+
+        out = self.run_repos("--apply")
+
+        self.assertIn("STALE   ~/repos/open leak guard pre-push hook: core.hooksPath is relative", out)
+        self.assertNotIn("ok      ~/repos/open", out)
+        hooks = subprocess.run([*git, "core.hooksPath"], env=self.git_env(), text=True,
+                               capture_output=True, stdin=subprocess.DEVNULL).stdout.strip()
+        self.assertEqual(hooks, f"{self.public.resolve()}/githooks")
+        self.assertIn("ok      ~/repos/open leak guard", self.run_repos("--apply"))
+
     def test_the_operators_global_git_config_is_never_read(self):
         # Review round 1: a fixture subprocess that inherited the operator's
         # global core.hooksPath wrote its hook into the operator's folder.

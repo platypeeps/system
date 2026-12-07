@@ -469,6 +469,91 @@ class LeakGuardTest(unittest.TestCase):
         result = self.try_commit(self.repo, "c.txt", f"side {SECRET}\n", "merge side")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    # sd:12871: git's own comment lines, no-text paths, relative hooksPath
+
+    def message_file(self, text: str) -> str:
+        path = self.tmp / "COMMIT_EDITMSG"
+        path.write_text(text)
+        return str(path)
+
+    def test_commit_hook_skips_git_comment_lines_and_the_verbose_diff(self) -> None:
+        # git strips these before the commit exists: status lines name
+        # untracked files, and `commit -v` appends removed lines.
+        self.write_patterns()
+        msg = self.message_file(
+            "add\n# Untracked files:\n#\t" + SECRET + ".txt\n"
+            "# ------------------------ >8 ------------------------\n"
+            "diff --git a/a.txt b/a.txt\n-" + SECRET + "\n")
+        result = self.run_guard("commit-hook", msg)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_commit_hook_honours_the_comment_char(self) -> None:
+        self.write_patterns()
+        self.git(self.repo, "config", "core.commentChar", ";")
+        msg = self.message_file(f"add\n; {SECRET}\n# {SECRET}\n")
+        result = self.run_guard("commit-hook", msg)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("message", result.stderr)
+
+    def test_commit_hook_checks_comment_lines_git_keeps(self) -> None:
+        # commit.cleanup=verbatim keeps them in the commit.
+        self.write_patterns()
+        self.git(self.repo, "config", "commit.cleanup", "verbatim")
+        result = self.run_guard("commit-hook", self.message_file(f"add\n# {SECRET}\n"))
+        self.assertEqual(result.returncode, 1, result.stderr)
+
+    def test_commit_hook_refuses_the_path_of_a_binary_or_empty_file(self) -> None:
+        self.write_patterns()
+        self.run_guard("install")
+        for name, data in ((f"{SECRET}.bin", b"\0\1\2"), (f"{SECRET}.txt", b""),
+                           (f"a b {SECRET}.bin", b"\0"), (f"caf\u00e9 {SECRET}.bin", b"\0")):
+            with self.subTest(name=name):
+                (self.repo / name).write_bytes(data)
+                self.git(self.repo, "add", "-A")
+                result = subprocess.run(["git", "commit", "-q", "-m", "add"], cwd=self.repo,
+                                        env=self.env, capture_output=True, text=True,
+                                        timeout=60)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("path withheld", result.stderr)
+                self.assertNotIn(SECRET, result.stderr)
+                self.git(self.repo, "reset", "-q")
+                (self.repo / name).unlink()
+
+    def test_push_refuses_the_path_of_a_binary_file(self) -> None:
+        self.write_patterns()
+        (self.repo / f"{SECRET}.bin").write_bytes(b"\0\1\2")
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-q", "--no-verify", "-m", "add")
+        sha = self.head(self.repo)
+        self.assertRefused(self.run_guard("check"), sha)
+
+    def test_deleting_a_file_whose_path_matches_passes(self) -> None:
+        # Removing the leak must not be refused.
+        self.write_patterns()
+        self.commit(f"{SECRET}.txt", "x\n", "older")
+        self.git(self.repo, "push", "-q", "origin", "HEAD:main")
+        self.run_guard("install")
+        self.git(self.repo, "rm", "-q", f"{SECRET}.txt")
+        result = subprocess.run(["git", "commit", "-q", "-m", "drop"], cwd=self.repo,
+                                env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.run_guard("check").returncode, 0)
+
+    def test_install_makes_a_relative_hooks_path_absolute_for_worktrees(self) -> None:
+        # git resolves a relative core.hooksPath against each worktree's
+        # root, so a linked worktree ran none of the main checkout's hooks.
+        self.write_patterns()
+        self.git(self.repo, "config", "core.hooksPath", "githooks")
+        linked = self.tmp / "wt"
+        self.git(self.repo, "worktree", "add", "-q", "-b", "topic", str(linked))
+        result = self.run_guard("install", cwd=linked)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        hooks = self.git(self.repo, "config", "core.hooksPath").strip()
+        self.assertEqual(pathlib.Path(hooks), (self.repo / "githooks").resolve())
+        self.assertTrue((self.repo / "githooks" / "commit-msg").exists())
+        refused = self.try_commit(linked, "a.txt", f"{SECRET}\n", "add")
+        self.assertEqual(refused.returncode, 1, refused.stderr)
+
     def test_commit_hook_with_no_pattern_file_passes(self) -> None:
         self.run_guard("install")
         result = self.try_commit(self.repo, "a.txt", f"{SECRET}\n", "add")

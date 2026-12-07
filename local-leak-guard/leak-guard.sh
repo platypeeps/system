@@ -71,7 +71,8 @@ Verbs:
            parent: each side's were checked or published already.
   install  Write REPO's pre-push and commit-msg hooks (default: the
            current repository), or the HOOKs named. They honour
-           core.hooksPath and cover every linked worktree. A hook another
+           core.hooksPath, made absolute when relative, and cover every
+           linked worktree. A hook another
            tool wrote is kept and the rest written, then exit 2;
            commit-msg is skipped while the main checkout's guard lacks
            commit-hook.
@@ -141,17 +142,46 @@ check_revs() {
 
 # collect_diff <label>: append each added line and path of the diff on stdin
 # to $work/text, and where it came from to $work/where (see check_revs).
+# The path comes from the `diff --git` header: a binary, empty or mode-only
+# change has no `+++` line (sd:12871). --no-renames makes both halves the
+# same path; a quoted header keeps git's quoting. A deleted file's path is
+# not checked: removing a leak must pass.
 collect_diff() {
   LC_ALL=C awk -v s="$1" -v t="$work/text" -v w="$work/where" '
-    /^diff --git / { hdr = 1; path = ""; next }
-    hdr && /^\+\+\+ / {
-      path = substr($0, 5); sub(/^b\//, "", path)
-      if (path == "/dev/null") path = ""
-      else { print path >> t; print s "\037" path "\037path" >> w }
+    function flush() {
+      if (pending && !deleted && path != "") {
+        print path >> t; print s "\037" path "\037path" >> w
+      }
+      pending = 0
+    }
+    /^diff --git / {
+      flush(); hdr = 1; pending = 1; deleted = 0
+      h = substr($0, 12)
+      if (substr(h, 1, 1) == "\"") path = substr(h, 4, (length(h) - 9) / 2)
+      else path = substr(h, 3, (length(h) - 5) / 2)
       next
     }
-    /^@@ / { hdr = 0; next }
-    !hdr && /^\+/ { print substr($0, 2) >> t; print s "\037" path "\037added line" >> w }'
+    hdr && /^deleted file mode / { deleted = 1; next }
+    /^@@ / { flush(); hdr = 0; next }
+    !hdr && /^\+/ { print substr($0, 2) >> t; print s "\037" path "\037added line" >> w }
+    END { flush() }'
+}
+
+# message_text <file>: the message git records from <file>. Unless
+# commit.cleanup keeps them, git drops its comment lines and, from the
+# scissors line on, the `commit -v` diff; those name untracked files and
+# removed lines, never part of the commit (sd:12871). `git commit -m` with
+# a typed comment line under the default cleanup keeps it; the pre-push
+# check still reads the recorded message.
+message_text() {
+  case "$(git config --get commit.cleanup || true)" in
+    verbatim | whitespace) cat "$1"; return ;;
+  esac
+  cc="$(git config --get core.commentString || git config --get core.commentChar || true)"
+  case "$cc" in "" | auto) cc="#" ;; esac
+  LC_ALL=C awk -v c="$cc" '
+    $0 == c " ------------------------ >8 ------------------------" { exit }
+    index($0, c) != 1' "$1"
 }
 
 # report_hits <push|commit>: grep $work/text against $work/patterns, name
@@ -269,8 +299,9 @@ cmd_commit_hook() {
   load_patterns "$work/patterns" || return 0
   : >"$work/text"
   : >"$work/where"
+  message_text "$1" >"$work/message" || die "could not read $1"
   LC_ALL=C awk -v t="$work/text" -v w="$work/where" '
-    { print >> t; print "(new commit)\037\037message" >> w }' "$1"
+    { print >> t; print "(new commit)\037\037message" >> w }' "$work/message"
   git diff --cached --no-color --no-ext-diff --no-renames -p >"$work/diff" ||
     die "git diff --cached failed"
   collect_diff "(new commit)" <"$work/diff"
@@ -347,6 +378,7 @@ cmd_install() {
       *) die "unknown hook: $name (pre-push or commit-msg)" ;;
     esac
   done
+  absolute_hooks_path "$repo"
   dir="$(hooks_dir "$repo")"
   case "$dir" in /*) ;; *) dir="$(cd "$repo" && pwd)/$dir" ;; esac
   # Each hook on its own: another tool's commit-msg hook must not leave the
@@ -377,6 +409,22 @@ cmd_install() {
   done
   [ -f "$PATTERNS" ] || printf '%s: warning: no pattern file at %s yet.\n' "$ME" "$PATTERNS" >&2
   return "$status"
+}
+
+# absolute_hooks_path <repo>: git reads a relative core.hooksPath from each
+# worktree's own root, so a linked worktree runs none of the hooks install
+# writes in the main checkout's folder. Pin it to that folder (sd:12871).
+absolute_hooks_path() {
+  hp="$(git -C "$1" config --get core.hooksPath)" || return 0
+  case "$hp" in "" | /* | "~"*) return 0 ;; esac
+  top="$(git -C "$1" rev-parse --show-toplevel)" ||
+    die "git cannot name the top level of $1"
+  main="$(st_main_checkout "$top")" ||
+    die "git cannot name the main checkout of $1"
+  git -C "$1" config --local core.hooksPath "$main/$hp" ||
+    die "could not set core.hooksPath in $1"
+  printf '%s: core.hooksPath %s is now %s, so linked worktrees run its hooks\n' \
+    "$ME" "$hp" "$main/$hp"
 }
 
 # guard_has_commit_hook <guard>: whether that copy of this script knows the

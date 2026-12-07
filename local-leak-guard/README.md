@@ -38,8 +38,15 @@ printf '%s\n' "$text" | sh local-leak-guard/leak-guard.sh scan   # one text on s
 `scan` checks text that is not a commit, such as an issue the dashboard is about
 to file (sd:5103). It prints the number of each matching line, never the line.
 
+The commit hook reads the message as git records it: comment lines and the
+`commit -v` diff are dropped unless `commit.cleanup` is `verbatim` or
+`whitespace`. A file's path is checked even when its change has no text
+(binary, empty, mode only); a deleted file's path is not.
+
 `install` writes both hooks into `git rev-parse --git-path hooks`, so it
-honours `core.hooksPath`, and linked worktrees share them. It keeps a hook
+honours `core.hooksPath`, and linked worktrees share them. A relative
+`core.hooksPath` resolves in each worktree's own root, so `install` sets it
+to the main checkout's absolute path first. It keeps a hook
 another tool wrote, writes the other, and exits 2. It skips `commit-msg`
 while the main checkout's guard lacks the `commit-hook` verb: that hook
 would refuse every commit. The hooks name the
