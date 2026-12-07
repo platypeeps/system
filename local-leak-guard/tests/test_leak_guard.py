@@ -901,6 +901,32 @@ class LeakGuardTest(unittest.TestCase):
         self.assertEqual(pushed.returncode, 1, pushed.stderr)
         self.assertIn("push refused", pushed.stderr)
 
+    def test_a_foreign_hook_stops_the_pin_not_a_worktrees_guard(self) -> None:
+        # Round 7: the main folder holds another tool's pre-push hook, so
+        # install cannot put the guard there; pinning anyway moved a
+        # linked worktree off its own guard onto that hook.
+        self.write_patterns()
+        linked = self.tmp / "wt"
+        self.git(self.repo, "worktree", "add", "-q", "-b", "topic", str(linked))
+        own = linked / "githooks"
+        self.git(self.repo, "config", "core.hooksPath", str(own))
+        self.assertEqual(self.run_guard("install", str(linked), "pre-push").returncode, 0)
+        self.git(self.repo, "config", "core.hooksPath", "githooks")
+        foreign = self.repo / "githooks" / "pre-push"
+        foreign.parent.mkdir()
+        foreign.write_text("#!/bin/sh\nexit 0\n")
+        foreign.chmod(0o755)
+        result = self.run_guard("install", str(self.repo), "commit-msg")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(self.git(self.repo, "config", "core.hooksPath").strip(), "githooks")
+        self.assertIn("core.hooksPath stays relative", result.stderr)
+        self.git(linked, "commit", "-q", "--no-verify", "--allow-empty",
+                 "-m", f"fix {SECRET}")
+        pushed = subprocess.run(["git", "push", "origin", "topic"], cwd=linked,
+                                env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(pushed.returncode, 1, pushed.stderr)
+        self.assertIn("push refused", pushed.stderr)
+
     def test_commit_hook_with_no_pattern_file_passes(self) -> None:
         self.run_guard("install")
         result = self.try_commit(self.repo, "a.txt", f"{SECRET}\n", "add")
