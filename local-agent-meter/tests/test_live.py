@@ -2300,8 +2300,7 @@ class Live(unittest.TestCase):
         server = Server({"/s.json": (200, SUMMARY)})
         self.addCleanup(server.close)
         self.setting("dashboard.status_services", "svc statuspage %s/s.json\n" % server.url)
-        holder = sqlite3.connect(str(self.db), isolation_level=None)
-        self.addCleanup(holder.close)
+        holder = self.connection()  # through sd_db: tests/test_one_store.py
         holder.execute("BEGIN IMMEDIATE")
         run = subprocess.Popen([sys.executable, "-I", str(SCRIPT), "services", "--db", str(self.db)],
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
