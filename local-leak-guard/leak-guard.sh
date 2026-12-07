@@ -1,5 +1,8 @@
 #!/bin/sh
-# Refuse a push whose new commits add a line that matches a private pattern.
+# Refuse a push whose new commits add a line that matches a private pattern,
+# and a commit that would add one (sd:12843): the commit-msg hook checks the
+# staged diff and the message before the commit exists, in every worktree,
+# since linked worktrees share the main checkout's hooks folder.
 #
 # The patterns are extended regular expressions, one per line, in
 # <config>/privacy-patterns (see lib/config.sh). They never enter the
@@ -16,7 +19,7 @@
 #
 # Exit codes:
 #   0  clean, or no pattern file
-#   1  a pushed commit matches a pattern
+#   1  a pushed commit, or the commit being made, matches a pattern
 #   2  usage error, git failure, or a pattern grep cannot compile
 set -eu
 
@@ -46,7 +49,8 @@ Usage:
   leak-guard.sh check [--range A..B]
   leak-guard.sh scan                   (text on stdin)
   leak-guard.sh hook REMOTE [URL]      (git pre-push; refs on stdin)
-  leak-guard.sh install [REPO]
+  leak-guard.sh commit-hook MSGFILE    (git commit-msg)
+  leak-guard.sh install [REPO [HOOK...]]
   leak-guard.sh remove [REPO]
   leak-guard.sh test [-v]
   leak-guard.sh help
@@ -60,10 +64,18 @@ Verbs:
            unknown, not clean. The dashboard's File issue action runs it.
   hook     What the pre-push hook runs. Reads git's pre-push lines on stdin
            and checks each pushed ref's new commits.
-  install  Write REPO's pre-push hook (default: the current repository). It
-           honours core.hooksPath and refuses to replace a hook it did not
-           write.
-  remove   Delete the pre-push hook that install wrote.
+  commit-hook
+           What the commit-msg hook runs. Checks the staged diff's added
+           lines and paths, and the message in MSGFILE, before the commit
+           exists. A merge checks only the lines new against every
+           parent: each side's were checked or published already.
+  install  Write REPO's pre-push and commit-msg hooks (default: the
+           current repository), or the HOOKs named. They honour
+           core.hooksPath and cover every linked worktree. A hook another
+           tool wrote is kept and the rest written, then exit 2;
+           commit-msg is skipped while the main checkout's guard lacks
+           commit-hook.
+  remove   Delete the hooks that install wrote.
   test     Run the unittest suite.
 
 Patterns:
@@ -122,18 +134,29 @@ check_revs() {
       LC_ALL=C awk -v s="$sha" -v t="$work/text" -v w="$work/where" '
         { print >> t; print s "\037\037message" >> w }'
     git show --no-color --no-ext-diff --no-renames --format= -p "$sha" |
-      LC_ALL=C awk -v s="$sha" -v t="$work/text" -v w="$work/where" '
-        /^diff --git / { hdr = 1; path = ""; next }
-        hdr && /^\+\+\+ / {
-          path = substr($0, 5); sub(/^b\//, "", path)
-          if (path == "/dev/null") path = ""
-          else { print path >> t; print s "\037" path "\037path" >> w }
-          next
-        }
-        /^@@ / { hdr = 0; next }
-        !hdr && /^\+/ { print substr($0, 2) >> t; print s "\037" path "\037added line" >> w }'
+      collect_diff "$sha"
   done <"$work/commits"
+  report_hits push
+}
 
+# collect_diff <label>: append each added line and path of the diff on stdin
+# to $work/text, and where it came from to $work/where (see check_revs).
+collect_diff() {
+  LC_ALL=C awk -v s="$1" -v t="$work/text" -v w="$work/where" '
+    /^diff --git / { hdr = 1; path = ""; next }
+    hdr && /^\+\+\+ / {
+      path = substr($0, 5); sub(/^b\//, "", path)
+      if (path == "/dev/null") path = ""
+      else { print path >> t; print s "\037" path "\037path" >> w }
+      next
+    }
+    /^@@ / { hdr = 0; next }
+    !hdr && /^\+/ { print substr($0, 2) >> t; print s "\037" path "\037added line" >> w }'
+}
+
+# report_hits <push|commit>: grep $work/text against $work/patterns, name
+# each hit from $work/where, and return 1 on any hit.
+report_hits() {
   # Exit 2 is a pattern grep cannot compile: fail closed, not clean
   # (sd:8803). grep's own message can quote the pattern, so drop it.
   code=0
@@ -154,7 +177,11 @@ check_revs() {
     fi
     printf '  %s %s %s\n' "$sha" "$kind" "$path" >&2
   done <"$work/report"
-  printf '%s: push refused. Rewrite those commits, or move the values to the config folder.\n' "$ME" >&2
+  if [ "$1" = commit ]; then
+    printf '%s: commit refused. Remove those values, or move them to the config folder.\n' "$ME" >&2
+  else
+    printf '%s: push refused. Rewrite those commits, or move the values to the config folder.\n' "$ME" >&2
+  fi
   return 1
 }
 
@@ -231,6 +258,72 @@ cmd_hook() {
   return "$status"
 }
 
+# git runs commit-msg with the message file; the index holds what the commit
+# records. --no-verify skips it; the pre-push hook still checks.
+cmd_commit_hook() {
+  [ $# -eq 1 ] || die "commit-hook needs the commit message file"
+  [ -f "$1" ] || die "no commit message file at $1"
+  work="$(mktemp -d "${TMPDIR:-/tmp}/leak-guard.XXXXXX")"
+  # shellcheck disable=SC2064
+  trap "rm -rf '$work'" EXIT
+  load_patterns "$work/patterns" || return 0
+  : >"$work/text"
+  : >"$work/where"
+  LC_ALL=C awk -v t="$work/text" -v w="$work/where" '
+    { print >> t; print "(new commit)\037\037message" >> w }' "$1"
+  git diff --cached --no-color --no-ext-diff --no-renames -p >"$work/diff" ||
+    die "git diff --cached failed"
+  collect_diff "(new commit)" <"$work/diff"
+  # A merge stages each side's lines, checked at their own commit or
+  # published already. A line new against every parent, typed while
+  # resolving a conflict, is new in this commit (review round 1).
+  merge="$(git rev-parse --git-path MERGE_HEAD)" || die "git rev-parse failed"
+  if [ -f "$merge" ]; then
+    while read -r parent _; do
+      [ -n "$parent" ] || continue
+      git diff --cached --no-color --no-ext-diff --no-renames -p "$parent" -- >"$work/diff" ||
+        die "git diff --cached $parent failed"
+      mv "$work/text" "$work/all.text"
+      mv "$work/where" "$work/all.where"
+      : >"$work/text"
+      : >"$work/where"
+      collect_diff "(new commit)" <"$work/diff"
+      mv "$work/text" "$work/side.text"
+      mv "$work/where" "$work/side.where"
+      keep_new_lines
+    done <"$merge"
+  fi
+  report_hits commit
+}
+
+# keep_new_lines: of $work/all.{text,where}, keep in $work/{text,where} the
+# message and each path or added line that $work/side.* holds as well, for
+# the same path: added against that parent too.
+keep_new_lines() {
+  LC_ALL=C awk -v st="$work/side.text" -v sw="$work/side.where" \
+    -v ot="$work/text" -v ow="$work/where" '
+    BEGIN {
+      while ((getline a < st) > 0) {
+        if ((getline b < sw) <= 0) break
+        split(b, f, "\037"); seen[f[2] "\037" a] = 1
+      }
+      printf "" > ot; printf "" > ow
+    }
+    FNR == NR { txt[FNR] = $0; next }
+    {
+      split($0, f, "\037")
+      if (f[3] == "message" || (f[2] "\037" txt[FNR]) in seen) {
+        print txt[FNR] > ot; print $0 > ow
+      }
+    }' "$work/all.text" "$work/all.where"
+}
+
+# hook_text <guard> <verb>: the hook file install writes; machine-setup's
+# leak_guards compares against the same bytes.
+hook_text() {
+  printf '#!/bin/sh\n%s\nexec sh '\''%s'\'' %s "$@"\n' "$MARKER" "$1" "$2"
+}
+
 hooks_dir() {
   git -C "$1" rev-parse --git-path hooks 2>/dev/null ||
     die "not a git repository: $1"
@@ -246,36 +339,71 @@ cmd_install() {
   guard="$root/local-leak-guard/leak-guard.sh"
   [ -f "$guard" ] ||
     die "$guard is missing; check out local-leak-guard in the main checkout, then install again"
+  [ $# -eq 0 ] || shift
+  names="${*:-pre-push commit-msg}"
+  for name in $names; do
+    case "$name" in
+      pre-push | commit-msg) ;;
+      *) die "unknown hook: $name (pre-push or commit-msg)" ;;
+    esac
+  done
   dir="$(hooks_dir "$repo")"
   case "$dir" in /*) ;; *) dir="$(cd "$repo" && pwd)/$dir" ;; esac
-  hook="$dir/pre-push"
-  if [ -f "$hook" ] && ! grep -qF "$MARKER" "$hook"; then
-    die "$hook exists and was not written by $ME; add \`$guard hook \"\$@\"\` to it by hand"
-  fi
+  # Each hook on its own: another tool's commit-msg hook must not leave the
+  # push unguarded, nor its pre-push hook the commit (review round 1).
+  status=0
   mkdir -p "$dir"
-  cat >"$hook" <<EOF
-#!/bin/sh
-$MARKER
-exec sh '$guard' hook "\$@"
-EOF
-  chmod +x "$hook"
-  printf '%s: installed %s\n' "$ME" "$hook"
+  for name in $names; do
+    hook="$dir/$name"
+    verb=hook
+    if [ "$name" = commit-msg ]; then
+      verb=commit-hook
+      # The hook runs the main checkout's guard: one older than this
+      # script lacks the verb and would refuse every commit (round 1).
+      if ! guard_has_commit_hook "$guard"; then
+        printf '%s: warning: %s has no commit-hook verb; commit-msg not installed. Update that checkout, then install again.\n' "$ME" "$guard" >&2
+        continue
+      fi
+    fi
+    if [ -f "$hook" ] && ! grep -qF "$MARKER" "$hook"; then
+      printf '%s: %s exists and was not written by %s; add `%s %s "$@"` to it by hand\n' \
+        "$ME" "$hook" "$ME" "$guard" "$verb" >&2
+      status=2
+      continue
+    fi
+    hook_text "$guard" "$verb" >"$hook"
+    chmod +x "$hook"
+    printf '%s: installed %s\n' "$ME" "$hook"
+  done
   [ -f "$PATTERNS" ] || printf '%s: warning: no pattern file at %s yet.\n' "$ME" "$PATTERNS" >&2
-  return 0
+  return "$status"
+}
+
+# guard_has_commit_hook <guard>: whether that copy of this script knows the
+# commit-hook verb; machine-setup's leak_guards asks the same of its help.
+guard_has_commit_hook() {
+  sh "$1" help 2>/dev/null | grep -qF 'leak-guard.sh commit-hook MSGFILE'
 }
 
 cmd_remove() {
   repo="${1:-.}"
   dir="$(hooks_dir "$repo")"
   case "$dir" in /*) ;; *) dir="$(cd "$repo" && pwd)/$dir" ;; esac
-  hook="$dir/pre-push"
-  if [ ! -f "$hook" ]; then
-    printf '%s: no pre-push hook in %s\n' "$ME" "$dir"
-    return 0
-  fi
-  grep -qF "$MARKER" "$hook" || die "$hook was not written by $ME; left in place"
-  rm -f "$hook"
-  printf '%s: removed %s\n' "$ME" "$hook"
+  # Each hook on its own: a foreign one stays, ours still goes; exit 2 then.
+  status=0
+  for name in pre-push commit-msg; do
+    hook="$dir/$name"
+    if [ ! -f "$hook" ]; then
+      printf '%s: no %s hook in %s\n' "$ME" "$name" "$dir"
+    elif grep -qF "$MARKER" "$hook"; then
+      rm -f "$hook"
+      printf '%s: removed %s\n' "$ME" "$hook"
+    else
+      printf '%s: %s was not written by %s; left in place\n' "$ME" "$hook" "$ME" >&2
+      status=2
+    fi
+  done
+  return "$status"
 }
 
 if [ $# -eq 0 ]; then
@@ -289,6 +417,7 @@ case "$cmd" in
   check) cmd_check "$@" ;;
   scan) cmd_scan "$@" ;;
   hook) cmd_hook "$@" ;;
+  commit-hook) cmd_commit_hook "$@" ;;
   install) cmd_install "$@" ;;
   remove) cmd_remove "$@" ;;
   test) exec "${PYTHON:-python3}" -m unittest discover -s "$DIR/tests" -t "$DIR" "$@" ;;

@@ -2268,8 +2268,8 @@ github_slug() { # remote url
   esac
 }
 
-# local-leak-guard's pre-push hook in each public managed repo checked out
-# here (sd:3384); a private one stays without it. Only the exact hook
+# local-leak-guard's pre-push and commit-msg hooks in each public managed
+# repo checked out here (sd:3384, sd:12843); a private one stays without them. Only the exact hook
 # `leak-guard.sh install` writes, executable, is ok: text
 # that names the guard does not prove it runs (review round 1). A hook with
 # leak-guard's MARKER that differs is STALE and rewritten whatever the
@@ -2299,6 +2299,12 @@ leak_guards() {
     return 0
   fi
   offline=0
+  # commit-msg runs the guard's commit-hook verb; a main checkout older than
+  # that verb would refuse every commit, so expect pre-push alone (round 1).
+  pairs=pre-push:hook
+  if sh "$guard" help 2>/dev/null </dev/null | grep -qF 'leak-guard.sh commit-hook MSGFILE'; then
+    pairs="$pairs commit-msg:commit-hook"
+  fi
   # `sd-db: <path>  <remote>  ...`: two spaces between fields, and a path may
   # hold one.
   printf '%s\n' "$rows" | sed -n 's/^sd-db: //p' |
@@ -2317,48 +2323,80 @@ leak_guards() {
       continue
     fi
     case $hooks in /*) ;; *) hooks="$dir/$hooks" ;; esac
-    hook="$hooks/pre-push"
-    # What cmd_install in leak-guard.sh writes, MARKER and all;
-    # test_leak_guard_hooks installs through it, so a change there fails here.
-    if [ -f "$hook" ] && [ -x "$hook" ] &&
-      printf '#!/bin/sh\n# installed by local-leak-guard\nexec sh '\''%s'\'' hook "$@"\n' "$guard" |
-        cmp -s - "$hook"; then
+    # Each hook as cmd_install in leak-guard.sh writes it (hook_text),
+    # MARKER and all; test_leak_guard_hooks installs through it, so a change
+    # there fails here. pre-push checks a push, commit-msg a commit, in
+    # every worktree of the repo (sd:12843).
+    exact=0
+    mine=0
+    foreign=""
+    todo=""
+    want=0
+    for pair in $pairs; do
+      want=$((want + 1))
+      name=${pair%%:*}
+      hook="$hooks/$name"
+      if [ -f "$hook" ] && [ -x "$hook" ] &&
+        printf '#!/bin/sh\n# installed by local-leak-guard\nexec sh '\''%s'\'' %s "$@"\n' "$guard" "${pair#*:}" |
+          cmp -s - "$hook"; then
+        exact=$((exact + 1))
+      elif [ -f "$hook" ] && grep -qF "# installed by local-leak-guard" "$hook"; then
+        mine=1
+        todo="$todo STALE:$name"
+      elif [ -e "$hook" ]; then
+        foreign="$foreign $pair"
+      else
+        todo="$todo MISSING:$name"
+      fi
+    done
+    if [ "$exact" -eq "$want" ]; then
       echo "  ok      $repo leak guard"
       continue
     fi
-    if [ -f "$hook" ] && grep -qF "# installed by local-leak-guard" "$hook"; then
-      echo "  STALE   $repo leak guard pre-push hook: not the executable hook leak-guard.sh install writes"
-      try_run sh "$guard" install "$dir" ||
-        echo "  FAILED  $repo leak guard: leak-guard.sh install did not finish"
-      continue
-    fi
-    if ! slug=$(github_slug "$url"); then
-      echo "  SKIP    $repo leak guard: its remote is not on GitHub, so its visibility is unknown"
-      continue
-    fi
-    if [ "$offline" -eq 1 ]; then
-      echo "  SKIP    $repo leak guard: GitHub did not answer; the next run asks again"
-      continue
-    fi
-    visibility=$(repo_visibility "$slug")
-    case $visibility in
-      private) continue ;;
-      offline)
-        offline=1
+    # A repo holding any of the guard's hooks is guarded already: finish it
+    # whatever the visibility, as a STALE hook always was.
+    if [ "$exact" -eq 0 ] && [ "$mine" -eq 0 ]; then
+      if ! slug=$(github_slug "$url"); then
+        echo "  SKIP    $repo leak guard: its remote is not on GitHub, so its visibility is unknown"
+        continue
+      fi
+      if [ "$offline" -eq 1 ]; then
         echo "  SKIP    $repo leak guard: GitHub did not answer; the next run asks again"
         continue
-        ;;
-      unknown*)
-        echo "  SKIP    $repo leak guard: GitHub answered ${visibility#unknown }; the next run asks again"
-        continue
-        ;;
-    esac
-    if [ -e "$hook" ]; then
-      echo "  DIFFERS $repo has a pre-push hook local-leak-guard did not write; review it, then merge it with \`sh '$guard' hook \"\$@\"\` or remove it"
-      continue
+      fi
+      visibility=$(repo_visibility "$slug")
+      case $visibility in
+        private) continue ;;
+        offline)
+          offline=1
+          echo "  SKIP    $repo leak guard: GitHub did not answer; the next run asks again"
+          continue
+          ;;
+        unknown*)
+          echo "  SKIP    $repo leak guard: GitHub answered ${visibility#unknown }; the next run asks again"
+          continue
+          ;;
+      esac
     fi
-    echo "  MISSING $repo leak guard pre-push hook"
-    try_run sh "$guard" install "$dir" ||
+    # Another tool's hook is the operator's to review; the other hook still
+    # installs, so one never leaves the other unguarded (round 1).
+    for pair in $foreign; do
+      echo "  DIFFERS $repo has a ${pair%%:*} hook local-leak-guard did not write; review it, then merge it with \`sh '$guard' ${pair#*:} \"\$@\"\` or remove it"
+    done
+    [ -n "$todo" ] || continue
+    names=""
+    for item in $todo; do
+      names="$names ${item#*:}"
+      case $item in
+        STALE:*) echo "  STALE   $repo leak guard ${item#STALE:} hook: not the executable hook leak-guard.sh install writes" ;;
+        *) echo "  MISSING $repo leak guard ${item#MISSING:} hook" ;;
+      esac
+    done
+    # This checkout's installer, the one this stage's checks match: the
+    # main checkout's may predate `install REPO HOOK...` and stop at
+    # another tool's hook (round 2). It names the main guard in the hook.
+    # shellcheck disable=SC2086 # hook names, no spaces
+    try_run sh "$ROOT/local-leak-guard/leak-guard.sh" install "$dir" $names ||
       echo "  FAILED  $repo leak guard: leak-guard.sh install did not finish"
   done
 }

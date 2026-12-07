@@ -134,8 +134,58 @@ class LeakGuardHooks(base.SyntheticHome):
         self.assertIn("ok      ~/repos/open leak guard", again)
         self.assertNotIn("MISSING", again)
         self.assertEqual(self.hook(self.public).read_text(), text)
-        # An installed guard needs no probe: only closed and hooked ask again.
-        self.assertEqual(len(self.probes()) - probed, 2, self.probes())
+        # An installed guard needs no probe: only closed asks again; hooked
+        # holds the guard's commit-msg hook beside its own pre-push one.
+        self.assertEqual(len(self.probes()) - probed, 1, self.probes())
+
+    def test_a_guard_with_only_the_pre_push_hook_gains_commit_msg(self):
+        # sd:12843: a leak must stop at `git commit`, in every worktree. A
+        # repo guarded before then holds the pre-push hook alone.
+        self.install(self.public)
+        commit_msg = self.public / ".git/hooks/commit-msg"
+        installed = commit_msg.read_text()
+        commit_msg.unlink()
+        probed = len(self.probes())
+
+        out = self.run_repos("--apply")
+
+        self.assertIn("MISSING ~/repos/open leak guard commit-msg hook", out)
+        self.assertNotIn("~/repos/open leak guard pre-push", out)
+        self.assertEqual(commit_msg.read_text(), installed)
+        self.assertIn(f"'{self.script}' commit-hook", installed)
+        self.assertIn("ok      ~/repos/open leak guard", self.run_repos("--apply"))
+        # A guarded repo needs no probe to be finished.
+        self.assertEqual([p for p in self.probes()[probed:] if "example/open" in p], [])
+
+    def test_a_foreign_commit_msg_hook_is_differs_and_kept(self):
+        foreign = self.public / ".git/hooks/commit-msg"
+        base.write_exec(foreign, FOREIGN)
+
+        out = self.run_repos("--apply")
+
+        self.assertIn("DIFFERS ~/repos/open has a commit-msg hook local-leak-guard did not write", out)
+        self.assertEqual(foreign.read_text(), FOREIGN)
+        # Review round 1: the push guard installs regardless.
+        self.assertIn("MISSING ~/repos/open leak guard pre-push hook", out)
+        self.assertNotIn("FAILED  ~/repos/open", out)
+        self.assertIn(f"'{self.script}' hook", self.hook(self.public).read_text())
+
+    def test_a_main_guard_without_commit_hook_expects_pre_push_alone(self):
+        # Review round 1: a commit-msg hook naming a verb the guard lacks
+        # blocks every commit, so neither status nor apply asks for it.
+        text = self.script.read_text()
+        for line in ('  commit-hook) cmd_commit_hook "$@" ;;\n',
+                     "  leak-guard.sh commit-hook MSGFILE    (git commit-msg)\n"):
+            self.assertIn(line, text)
+            text = text.replace(line, "")
+        self.script.write_text(text)
+
+        out = self.run_repos("--apply")
+
+        self.assertIn("MISSING ~/repos/open leak guard pre-push hook", out)
+        self.assertNotIn("commit-msg", out)
+        self.assertFalse((self.public / ".git/hooks/commit-msg").exists())
+        self.assertIn("ok      ~/repos/open leak guard", self.run_repos("--apply"))
 
     def test_status_counts_the_missing_guard_and_not_once_it_is_installed(self):
         # status runs every stage; these answer "cannot read" the same way
@@ -150,7 +200,9 @@ class LeakGuardHooks(base.SyntheticHome):
         drift_after = int(after.split("drift   : ")[1].split()[0])
         self.assertIn("MISSING ~/repos/open leak guard pre-push hook", before)
         self.assertNotIn("~/repos/open leak guard pre-push hook", after)
-        self.assertEqual(drift_before - drift_after, 1, before + after)
+        # One line per missing hook: open's pre-push and commit-msg, and
+        # hooked's commit-msg beside its own pre-push hook (sd:12843).
+        self.assertEqual(drift_before - drift_after, 3, before + after)
         # A foreign hook stays drift: the operator reviews it.
         self.assertIn("DIFFERS ~/repos/hooked", after)
 
@@ -313,6 +365,31 @@ class LeakGuardHooks(base.SyntheticHome):
         self.assertIn(f"exec sh '{self.repo.resolve()}/local-leak-guard/leak-guard.sh' hook",
                       self.hook(self.private).read_text())
         self.assertIn("ok      ~/repos/closed leak guard", self.run_repos("--apply"))
+
+    def test_a_linked_worktree_installs_with_its_own_installer(self):
+        # Review round 2: the stage ran the main checkout's installer. One
+        # from before `install REPO HOOK...` ignored the hook named and
+        # stopped at another tool's commit-msg hook, so the push stayed
+        # unguarded. The stage's own checkout installs; the hook still
+        # names the main checkout's guard (sd:3390).
+        self.linked_worktree()
+        base.write_exec(self.script, """#!/bin/sh
+case $1 in
+  help) echo '  leak-guard.sh commit-hook MSGFILE    (git commit-msg)' ;;
+  install) echo 'older installer: a hook is not ours; nothing written' >&2; exit 2 ;;
+esac
+""")
+        foreign = self.public / ".git/hooks/commit-msg"
+        base.write_exec(foreign, FOREIGN)
+
+        out = self.run_repos("--apply")
+
+        self.assertIn("DIFFERS ~/repos/open has a commit-msg hook local-leak-guard did not write", out)
+        self.assertIn("MISSING ~/repos/open leak guard pre-push hook", out)
+        self.assertNotIn("FAILED  ~/repos/open", out)
+        self.assertEqual(foreign.read_text(), FOREIGN)
+        self.assertEqual(self.hook(self.public).read_text(),
+                         f"#!/bin/sh\n{MARKER}\nexec sh '{self.repo.resolve()}/local-leak-guard/leak-guard.sh' hook \"$@\"\n")
 
     def test_a_main_checkout_without_the_guard_is_a_skip(self):
         self.linked_worktree()
