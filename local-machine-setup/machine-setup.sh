@@ -2268,6 +2268,17 @@ github_slug() { # remote url
   esac
 }
 
+# lg_shape <file>: whether <file> has the shape leak-guard.sh install
+# writes, for any guard path and verb: guard_wrote there, which decides
+# what install replaces (sd:12929). An older shape heals as STALE.
+lg_shape() {
+  LC_ALL=C awk '
+    NR == 1 && $0 != "#!/bin/sh" { bad = 1 }
+    NR == 2 && $0 != "# installed by local-leak-guard" { bad = 1 }
+    NR == 3 && $0 !~ /^exec sh \047[^\047]*\/local-leak-guard\/leak-guard\.sh\047 (hook|commit-hook) "\$@"$/ { bad = 1 }
+    END { exit (bad || NR != 3) }' "$1" </dev/null
+}
+
 # local-leak-guard's pre-push and commit-msg hooks in each public managed
 # repo checked out here (sd:3384, sd:12843); a private one stays without them. Only the exact hook
 # `leak-guard.sh install` writes, executable, is ok: text
@@ -2339,6 +2350,7 @@ leak_guards() {
     exact=0
     mine=0
     foreign=""
+    edited=""
     todo=""
     want=0
     for pair in $pairs; do
@@ -2403,9 +2415,14 @@ leak_guards() {
         else
           exact=$((exact + 1))
         fi
-      elif [ -f "$hook" ] && [ ! -L "$hook" ] && grep -qF "# installed by local-leak-guard" "$hook"; then
+      elif [ -f "$hook" ] && [ ! -L "$hook" ] && lg_shape "$hook"; then
         mine=1
         todo="$todo STALE:$name"
+      elif [ -f "$hook" ] && [ ! -L "$hook" ] && grep -qF "# installed by local-leak-guard" "$hook"; then
+        # The guard's file with lines someone changed: install keeps it
+        # (sd:12929), so it is the operator's to review.
+        mine=1
+        edited="$edited $pair"
       elif [ -e "$hook" ] || [ -L "$hook" ]; then
         foreign="$foreign $pair"
       else
@@ -2445,6 +2462,9 @@ leak_guards() {
     # installs, so one never leaves the other unguarded (round 1).
     for pair in $foreign; do
       echo "  DIFFERS $repo has a ${pair%%:*} hook local-leak-guard did not write; review it, then merge it with \`sh '$guard' ${pair#*:} \"\$@\"\` or remove it"
+    done
+    for pair in $edited; do
+      echo "  DIFFERS $repo has a ${pair%%:*} hook local-leak-guard wrote and someone edited; review it, then restore it with \`sh '$guard' ${pair#*:} \"\$@\"\` or remove it"
     done
     [ -n "$todo" ] || continue
     names=""

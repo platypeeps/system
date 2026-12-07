@@ -333,7 +333,7 @@ def write_rows(record, a) -> None:
         # here as one `errors.sd_db` entry and not once per window below.
         from sd_db.meter import MeterRefused, sample
         from sd_db.writes import stamp
-        connection = sd_db.connect(a.db, write=True)
+        connection = open_store(a.db)
     except Exception as e:
         record["errors"]["sd_db"] = "%s: %s" % (type(e).__name__, e)
         record["sd_db"] = {"rows": 0}
@@ -385,6 +385,16 @@ def write_rows(record, a) -> None:
                        **({"seen": seen} if seen else {})}
 
 
+def open_store(path):
+    """The workflow database for writing. A statement a locked database
+    refused outside a transaction, `BEGIN` among them, is sent again for
+    about a minute: a lane run or a dispatch held the lock past
+    busy_timeout, and every 5-minute run failed (sd:12965)."""
+    import sd_db
+    from sd_db.database import Patient
+    return Patient(sd_db.connect(path, write=True))
+
+
 def read_one(provider, accounts, accounts_error, now, cap=None, fixed=None):
     """One provider's reading: claude from cswap's accounts, codex from its
     app-server (its session logs when that fails), agy from `agy usage`,
@@ -431,7 +441,7 @@ def live(a, list_key, starting, parse, read, row_key) -> None:
               % (a.command, PACK_LIB, type(e).__name__, e), file=sys.stderr)
         sys.exit(1)
     try:
-        connection = sd_db.connect(a.db, write=True)
+        connection = open_store(a.db)
     except Exception as e:
         print("agent-meter %s: the workflow database did not open: %s: %s"
               % (a.command, type(e).__name__, e), file=sys.stderr)
@@ -519,7 +529,7 @@ def record_passed(a, name, body):
     try:
         import sd_db
         from sd_db import writes
-        connection = sd_db.connect(a.db, write=True)
+        connection = open_store(a.db)
     except Exception as e:
         print("agent-meter usage: the workflow database did not open: %s: %s"
               % (type(e).__name__, e), file=sys.stderr)

@@ -244,16 +244,23 @@ class LeakGuardHooks(base.SyntheticHome):
         self.assertIn("DIFFERS ~/repos/hooked", out)
         self.assertNotIn("ok      ~/repos/hooked", out)
 
-    def test_a_commented_out_guard_of_ours_is_stale_and_rewritten(self):
+    def test_an_edited_guard_of_ours_is_differs_and_kept(self):
+        # sd:12929: install keeps a guard file someone changed, so the
+        # stage reports it for review and leaves it as it is.
         self.install(self.public)
         installed = self.hook(self.public).read_text()
-        self.hook(self.public).write_text(installed.replace("exec sh", "# exec sh"))
+        for name, text in (("commented out", installed.replace("exec sh", "# exec sh")),
+                           ("added to", installed + "run-my-linter\n")):
+            with self.subTest(hook=name):
+                self.hook(self.public).write_text(text)
 
-        out = self.run_repos("--apply")
+                out = self.run_repos("--apply")
 
-        self.assertIn("STALE   ~/repos/open leak guard pre-push hook", out)
-        self.assertNotIn("ok      ~/repos/open", out)
-        self.assertEqual(self.hook(self.public).read_text(), installed)
+                self.assertIn("DIFFERS ~/repos/open has a pre-push hook local-leak-guard wrote "
+                              "and someone edited", out)
+                self.assertNotIn("STALE   ~/repos/open", out)
+                self.assertNotIn("FAILED  ~/repos/open", out)
+                self.assertEqual(self.hook(self.public).read_text(), text)
 
     def test_a_relative_hooks_path_gets_config_hooks(self):
         # sd:12871: git reads a relative core.hooksPath from each worktree's

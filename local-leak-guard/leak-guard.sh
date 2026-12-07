@@ -607,14 +607,27 @@ cmd_install() {
     # A link there is another tool's, whatever it points at, a file the
     # guard wrote for another clone or nothing: writing would go
     # through it (review round 2).
+    # Only a file in hook_text's shape is replaced, which heals one that
+    # names an older guard path or verb; one someone added lines to keeps
+    # the marker, and overwriting it loses their lines (sd:12929).
+    if [ -e "$hook" ] && [ ! -L "$hook" ] && ! guard_wrote "$hook" &&
+      grep -qF "$MARKER" "$hook"; then
+      printf '%s: %s was edited; left as it is. Restore or remove it, then install again.\n' \
+        "$ME" "$hook" >&2
+      status=2
+      continue
+    fi
     if [ -L "$hook" ] || { [ -e "$hook" ] && ! grep -qF "$MARKER" "$hook"; }; then
       printf '%s: %s exists and was not written by %s; add `%s %s "$@"` to it by hand\n' \
         "$ME" "$hook" "$ME" "$guard" "$verb" >&2
       status=2
       continue
     fi
-    hook_text "$guard" "$verb" >"$hook"
-    chmod +x "$hook"
+    # Write beside it, then rename: a crash mid-write leaves no
+    # truncated hook, which install would keep as edited (sd:12929).
+    hook_text "$guard" "$verb" >"$hook.leak-guard.$$"
+    chmod +x "$hook.leak-guard.$$"
+    mv -f "$hook.leak-guard.$$" "$hook"
     printf '%s: installed %s\n' "$ME" "$hook"
     drop_config_hook "$repo" "$name" || status=2
   done

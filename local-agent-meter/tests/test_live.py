@@ -2294,6 +2294,22 @@ class Live(unittest.TestCase):
         self.assertEqual(rows["service-status:gone"]["status"], "unknown")
         self.assertIn("3 rows (1 degraded, 2 unknown)", done.stdout)
 
+    def test_services_waits_out_a_writer_holding_the_lock(self):
+        # sd:12965: a writer held the lock past busy_timeout, and the run
+        # failed; it now waits, as the pack's Patient does.
+        server = Server({"/s.json": (200, SUMMARY)})
+        self.addCleanup(server.close)
+        self.setting("dashboard.status_services", "svc statuspage %s/s.json\n" % server.url)
+        holder = self.connection()  # through sd_db: tests/test_one_store.py
+        holder.execute("BEGIN IMMEDIATE")
+        run = subprocess.Popen([sys.executable, "-I", str(SCRIPT), "services", "--db", str(self.db)],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
+        time.sleep(7)  # past sd_db's 5 s busy_timeout
+        holder.execute("ROLLBACK")
+        out, err = run.communicate(timeout=120)
+        self.assertEqual(run.returncode, 0, err)
+        self.assertEqual(self.rows("service-status:")["service-status:svc"]["status"], "degraded")
+
     def test_the_newest_row_is_the_newest_read(self):
         server = Server({"/s.json": (200, SUMMARY)})
         self.addCleanup(server.close)

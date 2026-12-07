@@ -631,6 +631,29 @@ class LeakGuardTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertEqual(hook.read_text(), "#!/bin/sh\nexit 0\n")
 
+    def test_install_keeps_an_edited_hook_file_and_heals_a_stale_one(self) -> None:
+        # sd:12929: install overwrote any file holding the marker, so
+        # lines someone added to the guard's hook were lost.
+        hooks = self.repo / ".git" / "hooks"
+        edited = ("#!/bin/sh\n# installed by local-leak-guard\nrun-my-linter\n"
+                  "exec sh '/gone/local-leak-guard/leak-guard.sh' hook \"$@\"\n")
+        for name in ("pre-push", "commit-msg"):
+            with self.subTest(hook=name):
+                path = hooks / name
+                path.write_text(edited)
+                result = self.run_guard("install", str(self.repo), name)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(path.read_text(), edited)
+                self.assertIn("was edited", result.stderr)
+                path.unlink()
+        # An older shape, naming a removed checkout's guard, heals.
+        stale = hooks / "pre-push"
+        stale.write_text("#!/bin/sh\n# installed by local-leak-guard\n"
+                         "exec sh '/gone/local-leak-guard/leak-guard.sh' hook \"$@\"\n")
+        result = self.run_guard("install", str(self.repo), "pre-push")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("/gone/", stale.read_text())
+
     def test_install_is_idempotent_and_remove_deletes_it(self) -> None:
         self.assertEqual(self.run_guard("install").returncode, 0)
         self.assertEqual(self.run_guard("install").returncode, 0)
