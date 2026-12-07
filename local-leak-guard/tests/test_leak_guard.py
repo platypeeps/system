@@ -393,6 +393,32 @@ class LeakGuardTest(unittest.TestCase):
         sha = self.commit_bytes("a.bin", b"\x00 host is " + SECRET.encode() + b"\n")
         self.assertRefused(self.run_guard("check"), sha)
 
+    def test_a_nul_byte_a_pattern_dot_matches_is_still_matched(self) -> None:
+        # Last review round: deleting the NUL left nothing for `.` to match.
+        self.write_patterns("zebra.canary-[0-9]+\n")
+        sha = self.commit_bytes("a.bin", b"zebra\x00canary-42\n")
+        self.assertEqual(self.run_guard("check").returncode, 1)
+        self.run_guard("install")
+        (self.repo / "b.bin").write_bytes(b"zebra\x00canary-42\n")
+        self.git(self.repo, "add", "-A")
+        result = subprocess.run(["git", "commit", "-q", "-m", "add b"], cwd=self.repo,
+                                env=self.env, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.head(self.repo), sha)
+
+    def test_a_nul_byte_inside_a_value_does_not_hide_it(self) -> None:
+        self.write_patterns()
+        half = len(SECRET) // 2
+        sha = self.commit_bytes(
+            "a.bin", SECRET[:half].encode() + b"\x00" + SECRET[half:].encode() + b"\n")
+        self.assertRefused(self.run_guard("check"), sha)
+
+    def test_a_nul_byte_does_not_hide_a_unicode_class_match(self) -> None:
+        self.write_patterns(self.UNICODE_CLASS)
+        sha = self.commit_bytes("a.bin", b"x\x00 z\xc3\xa9bra-42\n")
+        self.env["LC_ALL"] = utf8_locale()
+        self.assertEqual(self.run_guard("check").returncode, 1)
+
     def test_invalid_utf8_does_not_hide_a_value_in_a_utf8_locale(self) -> None:
         self.write_patterns()
         sha = self.commit_bytes("a.bin", b"\xff\xfe host is " + SECRET.encode() + b"\n")
@@ -1768,6 +1794,27 @@ class ScanTest(unittest.TestCase):
                                 capture_output=True, check=False)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(result.stdout, b"2\n3\n")
+
+    def test_a_nul_byte_hides_no_match_from_scan(self) -> None:
+        # Last review round: the NUL was replaced by an invalid byte, so
+        # the locale reading skipped the line and a split value no longer
+        # joined. The line is read with the NUL deleted, and with it kept
+        # as one character a `.` can match.
+        cases = (
+            ("z[[:alpha:]]bra-[0-9]+\n", b"x\x00 z\xc3\xa9bra-42\n"),
+            ("zebra-canary-[0-9]+\n", b"zebra-ca\x00nary-4711\n"),
+            ("zebra.canary-[0-9]+\n", b"zebra\x00canary-42\n"),
+            ("z[[:alpha:]]bra.canary-[0-9]+\n", b"z\xc3\xa9bra\x00canary-42\n"),
+        )
+        env = dict(self.env, LC_ALL=utf8_locale())
+        for patterns, text in cases:
+            with self.subTest(patterns=patterns):
+                (self.config / "privacy-patterns").write_text(patterns)
+                result = subprocess.run(["sh", str(SCRIPT), "scan"], env=env, timeout=30,
+                                        input=b"clean\n" + text, capture_output=True,
+                                        check=False)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout, b"2\n")
 
     def test_a_unicode_class_pattern_still_matches_in_a_utf8_locale(self) -> None:
         (self.config / "privacy-patterns").write_text("z[[:alpha:]]bra-[0-9]+\n")

@@ -154,9 +154,15 @@ check_revs() {
 # change has no `+++` line (sd:12871). --no-renames makes both halves the
 # same path; a quoted header keeps git's quoting. A deleted file's path is
 # not checked: removing a leak must pass. awk ends a record at a NUL
-# byte, so drop each NUL first: the bytes after one are still read.
+# byte, so a diff that holds one is read in match_lines' two forms, the
+# NUL deleted and the NUL as \001; emit drops the lines both share.
 collect_diff() {
-  LC_ALL=C tr -d '\000' | LC_ALL=C awk -v s="$1" -v t="$work/text" -v w="$work/where" '
+  cat >"$work/cd.in"
+  {
+    LC_ALL=C tr -d '\000' <"$work/cd.in"
+    LC_ALL=C tr '\000' '\001' <"$work/cd.in" >"$work/cd.sub"
+    LC_ALL=C tr -d '\000' <"$work/cd.in" | cmp -s - "$work/cd.sub" || cat "$work/cd.sub"
+  } | LC_ALL=C awk -v s="$1" -v t="$work/text" -v w="$work/where" '
     # read_diff gives each line twice; keep the first.
     function emit(x, kind) {
       if ((path, kind, x) in seen) return
@@ -183,22 +189,32 @@ collect_diff() {
 # match_lines <file>: print the number of each line of <file> a pattern
 # matches. Every line is read in the caller's locale, as the operator wrote
 # the patterns (a character class, a `.` for one non-ASCII letter). A line
-# that is not valid UTF-8 (an invalid byte, a NUL) is read in the C locale
-# too: grep in a UTF-8 locale can skip it, and a forced-text diff carries
-# such lines (sd:12876). A valid line is not: the C reading takes `..` for
-# the two bytes of one letter and matches what the pattern does not, which
-# would refuse clean text or drop a message line git keeps (review 5).
+# that is not valid UTF-8 is read in the C locale too: grep in a UTF-8
+# locale can skip it, and a forced-text diff carries such lines (sd:12876).
+# A valid line is not: the C reading takes `..` for the two bytes of one
+# letter and matches what the pattern does not, which would refuse clean
+# text or drop a message line git keeps (review 5).
+# No tool here reads a NUL: awk ends a record at one, and grep reads a
+# whole file holding one as bytes, in any locale. So each line is read in
+# two forms, and a hit in either counts: the NUL deleted, so a value split
+# by one still joins, and the NUL as \001, a valid character a `.` or a
+# negated class matches as it would the NUL (last review round).
 # Returns 2 when a grep fails; its own message can quote the pattern.
 match_lines() {
-  # Each NUL becomes an invalid byte first: awk ends a record at a NUL,
-  # and grep reads a whole file holding one as bytes, in any locale.
-  LC_ALL=C tr '\000' '\377' <"$1" >"$work/m.read" || return 2
-  ml=0
-  grep -a -n -E -f "$work/patterns" "$work/m.read" >"$work/m.locale" 2>/dev/null || ml=$?
-  [ "$ml" -le 1 ] || return 2
-  ml=0
-  LC_ALL=C grep -a -n -E -f "$work/patterns" "$work/m.read" >"$work/m.bytes" 2>/dev/null || ml=$?
-  [ "$ml" -le 1 ] || return 2
+  LC_ALL=C tr -d '\000' <"$1" >"$work/m.del" || return 2
+  LC_ALL=C tr '\000' '\001' <"$1" >"$work/m.sub" || return 2
+  : >"$work/m.locale"
+  : >"$work/m.bytes"
+  for ml_form in "$work/m.del" "$work/m.sub"; do
+    ml=0
+    grep -a -n -E -f "$work/patterns" "$ml_form" >>"$work/m.locale" 2>/dev/null || ml=$?
+    [ "$ml" -le 1 ] || return 2
+    ml=0
+    LC_ALL=C grep -a -n -E -f "$work/patterns" "$ml_form" >>"$work/m.bytes" 2>/dev/null || ml=$?
+    [ "$ml" -le 1 ] || return 2
+    # The two forms differ only where the text holds a NUL.
+    ! cmp -s "$work/m.del" "$work/m.sub" || break
+  done
   LC_ALL=C awk '
     BEGIN {
       t = "[\200-\277]"
@@ -207,7 +223,7 @@ match_lines() {
         "|\360[\220-\277]" t t "|[\361-\363]" t t t "|\364[\200-\217]" t t ")"
       re = "^" u "*$"
     }
-    $0 !~ re { print NR }' "$work/m.read" >"$work/m.invalid"
+    $0 !~ re { print NR }' "$work/m.sub" >"$work/m.invalid"
   LC_ALL=C cut -d: -f1 "$work/m.bytes" |
     LC_ALL=C awk 'NR == FNR { bad[$1] = 1; next } $1 in bad' "$work/m.invalid" - |
     LC_ALL=C cat - "$work/m.locale" | LC_ALL=C cut -d: -f1 | LC_ALL=C sort -n -u
