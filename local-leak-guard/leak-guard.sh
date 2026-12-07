@@ -13,7 +13,9 @@
 # What is checked, per commit being pushed: every added line of its diff, the
 # path of every file it touches, and its message. Diffs are read with --text
 # and --no-textconv, and grep with -a: a .gitattributes -diff, binary or
-# textconv driver would otherwise hide the added lines (sd:12876). Author and committer fields
+# textconv driver would otherwise hide the added lines (sd:12876). Paths
+# are read unquoted (core.quotepath=off), so a pattern matches a non-ASCII
+# path as committed, not as git's octal escapes. Author and committer fields
 # are not checked; they carry the copyright holder's name by design.
 #
 # A hit prints the commit, the file and the kind of line, never the line
@@ -24,6 +26,11 @@
 #   1  a pushed commit, or the commit being made, matches a pattern
 #   2  usage error, git failure, or a pattern grep cannot compile
 set -eu
+
+# Bytes, not characters: a forced-text diff carries invalid UTF-8, which
+# grep in a UTF-8 locale skips and awk fails on (sd:8069, sd:12876).
+LC_ALL=C
+export LC_ALL
 
 # local-bin-links may link this script into ~/bin; walk $0 to the real file so
 # DIR is this folder and ../lib resolves.
@@ -132,10 +139,10 @@ check_revs() {
   : >"$work/text"
   : >"$work/where"
   while read -r sha; do
-    git log -1 --format=%B "$sha" |
+    git log -1 --format=%B "$sha" | tr -d '\000' |
       LC_ALL=C awk -v s="$sha" -v t="$work/text" -v w="$work/where" '
         { print >> t; print s "\037\037message" >> w }'
-    git show --no-color --no-ext-diff --no-textconv --text --no-renames --format= -p "$sha" |
+    git -c core.quotepath=off show --no-color --no-ext-diff --no-textconv --text --no-renames --format= -p "$sha" |
       collect_diff "$sha"
   done <"$work/commits"
   report_hits push
@@ -143,8 +150,10 @@ check_revs() {
 
 # collect_diff <label>: append each added line and path of the diff on stdin
 # to $work/text, and where it came from to $work/where (see check_revs).
+# awk ends a record at a NUL byte, so drop each NUL first: the bytes after
+# one on its line are still read, and a value split by one still matches.
 collect_diff() {
-  LC_ALL=C awk -v s="$1" -v t="$work/text" -v w="$work/where" '
+  tr -d '\000' | LC_ALL=C awk -v s="$1" -v t="$work/text" -v w="$work/where" '
     /^diff --git / { hdr = 1; path = ""; next }
     hdr && /^\+\+\+ / {
       path = substr($0, 5); sub(/^b\//, "", path)
@@ -271,9 +280,9 @@ cmd_commit_hook() {
   load_patterns "$work/patterns" || return 0
   : >"$work/text"
   : >"$work/where"
-  LC_ALL=C awk -v t="$work/text" -v w="$work/where" '
-    { print >> t; print "(new commit)\037\037message" >> w }' "$1"
-  git diff --cached --no-color --no-ext-diff --no-textconv --text --no-renames -p >"$work/diff" ||
+  tr -d '\000' <"$1" | LC_ALL=C awk -v t="$work/text" -v w="$work/where" '
+    { print >> t; print "(new commit)\037\037message" >> w }'
+  git -c core.quotepath=off diff --cached --no-color --no-ext-diff --no-textconv --text --no-renames -p >"$work/diff" ||
     die "git diff --cached failed"
   collect_diff "(new commit)" <"$work/diff"
   # A merge stages each side's lines, checked at their own commit or
@@ -283,7 +292,7 @@ cmd_commit_hook() {
   if [ -f "$merge" ]; then
     while read -r parent _; do
       [ -n "$parent" ] || continue
-      git diff --cached --no-color --no-ext-diff --no-textconv --text --no-renames -p "$parent" -- >"$work/diff" ||
+      git -c core.quotepath=off diff --cached --no-color --no-ext-diff --no-textconv --text --no-renames -p "$parent" -- >"$work/diff" ||
         die "git diff --cached $parent failed"
       mv "$work/text" "$work/all.text"
       mv "$work/where" "$work/all.where"

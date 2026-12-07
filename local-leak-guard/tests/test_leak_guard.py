@@ -254,6 +254,34 @@ class LeakGuardTest(unittest.TestCase):
                 self.assertRefused(result, sha)
                 self.assertIn("added line a.txt", result.stderr)
 
+    # Bytes a forced-text diff carries must not stop the reader: awk ends a
+    # record at NUL, grep in a UTF-8 locale skips invalid bytes, and git
+    # quotes a non-ASCII path in octal (sd:12876 review round 1).
+    def commit_bytes(self, name: str, data: bytes) -> str:
+        (self.repo / name).write_bytes(data)
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-q", "--no-verify", "-m", "add")
+        return self.git(self.repo, "rev-parse", "HEAD").strip()
+
+    def test_a_nul_byte_before_a_value_on_its_line_does_not_hide_it(self) -> None:
+        self.write_patterns()
+        sha = self.commit_bytes("a.bin", b"\x00 host is " + SECRET.encode() + b"\n")
+        self.assertRefused(self.run_guard("check"), sha)
+
+    def test_invalid_utf8_does_not_hide_a_value_in_a_utf8_locale(self) -> None:
+        self.write_patterns()
+        sha = self.commit_bytes("a.bin", b"\xff\xfe host is " + SECRET.encode() + b"\n")
+        self.env["LC_ALL"] = "en_US.UTF-8"
+        self.assertRefused(self.run_guard("check"), sha)
+
+    def test_a_non_ascii_path_is_matched_as_committed_and_withheld(self) -> None:
+        self.write_patterns("z\u00e9bra-[0-9]+\n")
+        sha = self.commit("z\u00e9bra-42.txt", "fine\n", "add")
+        result = self.run_guard("check")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(sha, result.stderr)
+        self.assertIn("path withheld", result.stderr)
+
     def test_a_nul_byte_does_not_hide_an_added_line(self) -> None:
         self.write_patterns()
         (self.repo / "a.bin").write_bytes(
@@ -475,6 +503,18 @@ class LeakGuardTest(unittest.TestCase):
                 self.assertNotIn(SECRET, result.stderr)
                 self.assertEqual(self.head(self.repo), before)
 
+    def test_commit_hook_sees_a_value_after_a_nul_byte(self) -> None:
+        self.write_patterns()
+        self.run_guard("install")
+        (self.repo / "a.bin").write_bytes(b"\x00 host " + SECRET.encode() + b"\n")
+        self.git(self.repo, "add", "-A")
+        before = self.head(self.repo)
+        result = subprocess.run(["git", "commit", "-q", "-m", "add"], cwd=self.repo,
+                                env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("added line a.bin", result.stderr)
+        self.assertEqual(self.head(self.repo), before)
+
     def test_commit_hook_skips_the_diff_of_a_merge(self) -> None:
         # A merge stages the other branch's lines, already published or
         # checked at their own commit; only the merge message is new.
@@ -659,6 +699,15 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(done.returncode, 1, done.stderr)
         self.assertEqual(done.stdout.split(), ["1", "3", "4"])
         self.assertNotIn(SECRET, done.stdout + done.stderr)
+
+    def test_invalid_utf8_does_not_hide_a_hit_in_a_utf8_locale(self) -> None:
+        (self.config / "privacy-patterns").write_text(PATTERNS)
+        env = dict(self.env, LC_ALL="en_US.UTF-8")
+        result = subprocess.run(["sh", str(SCRIPT), "scan"], env=env, timeout=30,
+                                input=b"ok\n\xff\xfe " + SECRET.encode() + b"\n",
+                                capture_output=True, check=False)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, b"2\n")
 
     def test_clean_text_exits_0_and_prints_nothing(self) -> None:
         (self.config / "privacy-patterns").write_text(PATTERNS)
