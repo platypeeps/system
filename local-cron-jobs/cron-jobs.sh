@@ -2018,6 +2018,8 @@ cmd_reinstall_after_run() { # job
     # the whole call, so a job file that failed while read still installed
     # under bash 5. The child keeps errexit; its exit on a missing or
     # broken job file cannot skip the cleanup below either.
+    # BASH names the running bash when there is one; plain sh falls back to /bin/bash (sd:12910).
+    # shellcheck disable=SC3028
     REINSTALL_HELPER=1 "${BASH:-/bin/bash}" "$ROOT/cron-jobs.sh" install "$job" 2> "$errs" || rc=$?
     cat "$errs" >&2
     [ "$rc" -eq 0 ] || why="$(tail -n 1 "$errs")"
