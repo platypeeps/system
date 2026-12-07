@@ -50,6 +50,21 @@ PHOENIX=local-genai-phoenix
 # marker exists is a failure, not a service nobody started.
 STARTED="$DIR/state/started"
 
+# The folder this service ran from before sd:12652. A checkout that moves
+# past the rename keeps its untracked storage/ and state/ there, and the
+# containers keep writing them, until adopt moves them here. Every reader of
+# the raw files and the start record reads both until then.
+OLD="$(cd "$DIR/.." && pwd)/local-genai-traces"
+
+# started_record: the start record that exists, here or in the old folder;
+# nothing when neither does.
+started_record() {
+  for rec in "$STARTED" "$OLD/state/started"; do
+    [ -f "$rec" ] && { echo "$rec"; return 0; }
+  done
+  return 0
+}
+
 # applied_mode: the mode the collector container was created under, read
 # off the container, not a record: start, update and a hand-run compose
 # all leave the label of what they ran. Nothing when there is no
@@ -254,7 +269,8 @@ ARCHIVE_ALARM=20
 backlog_fault() {
   count=0
   for src in "$DIR"/storage/raw/traces-*.jsonl "$DIR"/storage/raw/metrics-*.jsonl \
-      "$DIR"/storage/raw/logs-*.jsonl; do
+      "$DIR"/storage/raw/logs-*.jsonl "$OLD"/storage/raw/traces-*.jsonl \
+      "$OLD"/storage/raw/metrics-*.jsonl "$OLD"/storage/raw/logs-*.jsonl; do
     [ -f "$src" ] && count=$((count + 1))
   done
   if [ "$count" -ge "$ARCHIVE_ALARM" ]; then
@@ -296,7 +312,8 @@ archive() {
   moved=0
   failed=0
   for src in "$DIR"/storage/raw/traces-*.jsonl "$DIR"/storage/raw/metrics-*.jsonl \
-      "$DIR"/storage/raw/logs-*.jsonl; do
+      "$DIR"/storage/raw/logs-*.jsonl "$OLD"/storage/raw/traces-*.jsonl \
+      "$OLD"/storage/raw/metrics-*.jsonl "$OLD"/storage/raw/logs-*.jsonl; do
     [ -f "$src" ] || continue
     if archive_one "$src" "$dest/$(basename "$src").gz"; then
       moved=$((moved + 1))
@@ -351,10 +368,6 @@ up() {
   fi
 }
 
-# The folder this service ran from before sd:12652. A checkout that moves
-# past the rename keeps its untracked storage/ and state/ there, and the
-# containers keep writing them, until adopt moves them here.
-OLD="$DIR/../local-genai-traces"
 
 # old_entries: print each data or record entry left in the old folder, one
 # per line; nothing when there is none.
@@ -451,7 +464,7 @@ case "$1" in
       echo "local-telemetry: stop failed; the containers may still run (is Docker up?)" >&2
       exit 1
     fi
-    rm -f "$STARTED"
+    rm -f "$STARTED" "$OLD/state/started"
     ;;
   status)
     # Exit 3 means nothing to check: never started here. 1 means started and
@@ -489,8 +502,9 @@ case "$1" in
       running "$PHOENIX" || missing="$missing $PHOENIX"
     fi
     if [ -n "$missing" ]; then
-      if [ -f "$STARTED" ]; then
-        echo "local-telemetry: FAIL — started $(cat "$STARTED") and not running:$missing"
+      rec=$(started_record)
+      if [ -n "$rec" ]; then
+        echo "local-telemetry: FAIL — started $(cat "$rec") and not running:$missing"
         echo "  check Docker is up, then run start again, or stop to clear this"
         exit 1
       fi
@@ -593,7 +607,11 @@ print(hub)' "$HOME/.config/sd/hub.json" 2>/dev/null) || hub=
     esac
     ;;
   tail)
-    exec tail -n "${2:-5}" -F "$DIR/storage/raw/traces.jsonl"
+    live="$DIR/storage/raw/traces.jsonl"
+    if [ ! -e "$live" ] && [ -e "$OLD/storage/raw/traces.jsonl" ]; then
+      live="$OLD/storage/raw/traces.jsonl"
+    fi
+    exec tail -n "${2:-5}" -F "$live"
     ;;
   test)
     shift

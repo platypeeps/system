@@ -1,14 +1,14 @@
 """`push` (sd:12652): host, sd lane and plan-window readings as OTLP metrics.
 
-push.py runs against a temporary HOME with a small workflow database, a stub
-pack library for the review rounds, a stub `sd` for the gate, and a local
-HTTP server in the collector's place that keeps each request it takes.
+push.py runs against a temporary HOME with a workflow database the pinned
+pack's `sd_db` makes (`SD_ACCEPTANCE_PACK`, else `.ci/pack`: run this with
+`make test SUITE=telemetry`), a stub `sd` for the gate, and a local HTTP
+server in the collector's place that keeps each request it takes.
 """
 
 import http.server
 import json
 import os
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -16,19 +16,19 @@ import threading
 import unittest
 from pathlib import Path
 
+import sd_db
+from sd_db import reads
+from sd_db.migrate import initialise
+
 FOLDER = Path(__file__).resolve().parent.parent
-
-SCHEMA = """
-CREATE TABLE item (id INTEGER PRIMARY KEY, repo TEXT, shipped_at TEXT);
-CREATE TABLE build (id INTEGER PRIMARY KEY, item INTEGER, scope TEXT, status TEXT,
-                    started TEXT, ended TEXT);
-CREATE TABLE cost (id INTEGER PRIMARY KEY, timestamp TEXT, provider TEXT, bill TEXT,
-                   window_minutes INTEGER, used_percent REAL, source TEXT);
-"""
-
-READS = """
-def review_costs(connection, items):
-    return {item: {"rounds": 3, "blocking": 2, "lane": 1, "usd": 4.5} for item in items}
+PACK = Path(os.environ.get("SD_ACCEPTANCE_PACK") or FOLDER.parent / ".ci/pack")
+REGISTRY = """\
+bills:
+  openai: { cost: subscription }
+providers:
+  codex: { start: "codex exec", vendor: openai, bill: openai, roles: [author], reader: codex-json }
+roles:
+  author: [codex]
 """
 
 SD = """#!/bin/sh
@@ -43,6 +43,7 @@ class Collector(http.server.BaseHTTPRequestHandler):
         self.server.got.append((self.path, json.loads(body)))
         self.send_response(self.server.code)
         self.end_headers()
+        self.wfile.write(self.server.answer)
 
     def log_message(self, *args):
         pass
@@ -56,36 +57,46 @@ class Push(unittest.TestCase):
         self.home = self.root / "home"
         db = self.home / ".local/share/sd/sd.db"
         db.parent.mkdir(parents=True)
-        self.db = sqlite3.connect(db)
+        (db.parent / "providers.yaml").write_text(REGISTRY, encoding="utf-8")
+        initialise(db)
+        self.db = sd_db.connect(db)
         self.addCleanup(self.db.close)
-        self.db.executescript(SCHEMA)
-        self.db.executescript("""
-            INSERT INTO item VALUES (10, '~/repos/example', '2026-12-01T12:00:00+00:00');
-            INSERT INTO item VALUES (11, '~/repos/example', NULL);
-            INSERT INTO build VALUES (1, 10, 'build', 'done',
-                '2026-12-01T10:00:00+00:00', '2026-12-01T10:30:00+00:00');
-            INSERT INTO build VALUES (2, 11, 'build', 'running', '2026-12-01T11:00:00+00:00', NULL);
-            INSERT INTO cost VALUES (1, '2026-12-01T09:00:00+00:00', 'codex', 'openai', 10080, 47.0, 'meter');
-            INSERT INTO cost VALUES (2, '2026-12-01T09:00:00+00:00', 'codex', 'openai', NULL, NULL, 'run');
-        """)
+        self.db.execute("PRAGMA foreign_keys = OFF")
+        now = "2026-12-01T00:00:00+00:00"
+        self.db.execute("INSERT INTO item (id, kind, title, status, created_at, updated_at, repo, shipped_at) "
+                        "VALUES (10, 'task', 'shipped', 'done', ?, ?, '~/repos/example', "
+                        "'2026-12-01T12:00:00+00:00')", (now, now))
+        self.db.execute("INSERT INTO item (id, kind, title, status, created_at, updated_at, repo) "
+                        "VALUES (11, 'task', 'building', 'in_progress', ?, ?, '~/repos/example')", (now, now))
+        self.db.execute("INSERT INTO build (id, item, role, scope, status, started, ended) VALUES "
+                        "(1, 10, 'author', 'build', 'done', '2026-12-01T10:00:00+00:00', "
+                        "'2026-12-01T10:30:00+00:00')")
+        self.db.execute("INSERT INTO build (id, item, role, scope, status, started) VALUES "
+                        "(2, 11, 'author', 'build', 'running', '2026-12-01T11:00:00+00:00')")
+        self.db.execute("INSERT INTO cost (id, timestamp, provider, bill, window_minutes, used_percent, source) "
+                        "VALUES (1, '2026-12-01T09:00:00+00:00', 'codex', 'openai', 10080, 47.0, 'meter')")
+        self.db.execute("INSERT INTO cost (id, timestamp, provider, bill, tokens_in, usd, source) "
+                        "VALUES (2, '2026-12-01T09:00:00+00:00', 'codex', 'openai', 1, 0.01, 'run')")
+        # One build run that left two blocking review rounds.
+        self.db.execute("INSERT INTO runner_run (id, build, run, branch, owner, work_path, retained_path, "
+                        "created_at, updated_at, review_round, released_at) VALUES "
+                        "('run-1', 1, 1, 'build/example', 'operator', '/w', '/r', ?, ?, 2, ?)", (now, now, now))
         self.db.commit()
-        pack = self.root / "pack"
-        (pack / "lib/sd_db").mkdir(parents=True)
-        (pack / "lib/sd_db/__init__.py").write_text("", encoding="utf-8")
-        (pack / "lib/sd_db/reads.py").write_text(READS, encoding="utf-8")
+        self.rounds = reads.review_costs(self.db, [10])[10]
+        self.assertGreater(self.rounds["rounds"], 0, self.rounds)
         stubs = self.root / "bin"
         stubs.mkdir()
         (stubs / "sd").write_text(SD, encoding="utf-8")
         (stubs / "sd").chmod(0o755)
         self.state = self.root / "state"
         self.server = http.server.HTTPServer(("127.0.0.1", 0), Collector)
-        self.server.got, self.server.code = [], 200
+        self.server.got, self.server.code, self.server.answer = [], 200, b"{}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         self.env = {key: value for key, value in os.environ.items()
                     if not key.startswith(("GENAI_TRACES_", "TRACES_FORWARD_"))}
-        self.env.update(HOME=str(self.home), SD_PACK_ROOT=str(pack),
+        self.env.update(HOME=str(self.home), SD_PACK_ROOT=str(PACK),
                         PATH=f"{stubs}:{os.environ['PATH']}", SD_FAIL=str(self.root / "sd-fails"))
 
     def push(self, expect=0):
@@ -115,8 +126,10 @@ class Push(unittest.TestCase):
         self.assertIn(("host", "system.filesystem.free"), got)
         self.assertEqual(got[("sd-workflow", "sd.build.duration")][0]["asDouble"], 1800.0)
         self.assertEqual(got[("sd-workflow", "sd.item.lane_wait")][0]["asDouble"], 5400.0)
-        self.assertEqual(got[("sd-workflow", "sd.item.review_rounds")][0]["asDouble"], 3.0)
-        self.assertEqual(got[("sd-workflow", "sd.item.cost")][0]["asDouble"], 4.5)
+        # The pack's own count and cost for the item, whatever they are.
+        self.assertEqual(got[("sd-workflow", "sd.item.review_rounds")][0]["asDouble"],
+                         float(self.rounds["rounds"]))
+        self.assertEqual(got[("sd-workflow", "sd.item.cost")][0]["asDouble"], float(self.rounds["usd"]))
         self.assertEqual(got[("sd-workflow", "sd.gate.waiters")][0]["asDouble"], 2.0)
         self.assertEqual(got[("agent-meter", "agent.plan.used_percent")][0]["asDouble"], 47.0)
         self.assertEqual(len(got[("agent-meter", "agent.plan.used_percent")]), 1)
@@ -142,6 +155,27 @@ class Push(unittest.TestCase):
         self.server.code = 200
         self.push()
         self.assertIn(("sd-workflow", "sd.build.duration"), self.metrics())
+
+    def test_a_partial_rejection_keeps_the_cursor(self):
+        # Class: the collector's answer trusted before its body is read
+        # (review round 1): 200 with rejected points is not a delivery.
+        self.server.answer = b'{"partialSuccess": {"rejectedDataPoints": "2", "errorMessage": "bad"}}'
+        done = self.push(expect=1)
+        self.assertIn("rejected 2", done.stdout)
+        self.assertFalse((self.state / "push-cursor.json").exists())
+
+    def test_an_answer_of_another_shape_keeps_the_cursor(self):
+        for answer in (b"<html>", b"[]", b'{"partialSuccess": []}',
+                       b'{"partialSuccess": {"rejectedDataPoints": "x"}}'):
+            with self.subTest(answer=answer):
+                self.server.answer = answer
+                self.push(expect=1)
+                self.assertFalse((self.state / "push-cursor.json").exists())
+
+    def test_an_empty_partial_success_is_a_delivery(self):
+        self.server.answer = b'{"partialSuccess": {}}'
+        self.push()
+        self.assertTrue((self.state / "push-cursor.json").exists())
 
     def test_a_failed_source_fails_the_run_and_keeps_the_cursor(self):
         (self.root / "sd-fails").write_text("", encoding="utf-8")

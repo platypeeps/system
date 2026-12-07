@@ -16,7 +16,7 @@ The database sources run on the hub alone (no ~/.config/sd/hub.json): a
 satellite reads the hub's rows, and both sending them would count twice.
 
 state/push-cursor.json holds how far each event source got. It moves only
-after the collector took the request and no source failed, so a failed or stopped run sends the
+after the collector took every point and no source failed, so a failed or stopped run sends the
 same points again; a point is the same point twice (same time, same
 attributes), so a reader keeps one. A lock keeps two runs from both sending.
 Exit 0 sent, 1 failed. Stdlib only, as agent-meter: the cron job runs
@@ -31,7 +31,6 @@ import math
 import os
 import shutil
 import socket
-import sqlite3
 import subprocess
 import sys
 import urllib.error
@@ -144,27 +143,23 @@ def after(key, mark):
     return mark is None or (int(key[0]), key[1]) > (int(mark[0]), mark[1])
 
 
-def review_costs(conn, items, errors):
-    """The pack's per-item rounds and cost (`sd_db.reads.review_costs`); {} when it cannot be read."""
-    if not items:
-        return {}
+def pack_library():
+    """The pack's `sd_db`, from SD_PACK_ROOT's lib/ (else the home clone), as agent-meter loads it.
+
+    This repository opens no database of its own (tests/test_one_store.py):
+    the pack's library opens it, read-only, and computes the review rounds."""
     sys.path.insert(0, str(PACK_LIB))
-    try:
-        from sd_db import reads
-        return reads.review_costs(conn, items)
-    except Exception as err:  # the pack's library, its own errors
-        errors.append(f"sd review rounds: {type(err).__name__}: {err}")
-        return {}
-    finally:
-        sys.path.remove(str(PACK_LIB))
+    import sd_db
+    from sd_db import reads
+    return sd_db, reads
 
 
 def sd_sources(cursor, errors):
     """The sd-workflow and agent-meter sources, and the cursor they move to."""
     lane, meter = Source("sd-workflow"), Source("agent-meter")
     moved = dict(cursor)
-    conn = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=10)
-    conn.row_factory = sqlite3.Row
+    sd_db, reads = pack_library()
+    conn = sd_db.connect(DB, write=False)
     try:
         mark = cursor.get("build")
         last = mark
@@ -196,12 +191,13 @@ def sd_sources(cursor, errors):
             shipped[row["id"]] = (at, row)
             if last is None or after((at, row["id"]), last):
                 last = [at, row["id"]]
-        costs = review_costs(conn, list(shipped), errors)
+        # An item the pack holds no run or pass for had no round and cost nothing.
+        costs = reads.review_costs(conn, list(shipped)) if shipped else {}
         for item, (at, row) in shipped.items():
             built = ns(row["built"])
             if built is not None:
                 lane.point("sd.item.lane_wait", "s", (int(at) - int(built)) / 1e9, at, item=item, repo=row["repo"])
-            cost = costs.get(item) or {}
+            cost = costs.get(item) or {"rounds": 0, "blocking": 0, "lane": 0, "usd": 0.0}
             for key in ("rounds", "blocking", "lane"):
                 lane.point(f"sd.item.review_rounds.{key}" if key != "rounds" else "sd.item.review_rounds", "1",
                            cost.get(key), at, item=item, repo=row["repo"])
@@ -270,11 +266,39 @@ def write_cursor(path, value):
 
 
 def send(endpoint, body):
+    """POST BODY; the HTTP status and the answer's body."""
     request = urllib.request.Request(endpoint.rstrip("/") + "/v1/metrics", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"}, method="POST")
     with urllib.request.urlopen(request, timeout=30) as answer:
-        answer.read()
-        return answer.status
+        return answer.status, answer.read(1 << 20)
+
+
+def rejected(answer):
+    """Why the collector's 2xx ANSWER is not a whole delivery; None when it is.
+
+    OTLP/HTTP answers an ExportMetricsServiceResponse: `partialSuccess`
+    with `rejectedDataPoints` (an int64, a string in JSON) above 0 means it
+    dropped those points. An answer of another shape proves nothing."""
+    if not answer.strip():
+        return None
+    try:
+        value = json.loads(answer)
+    except (ValueError, RecursionError):
+        return "an answer that is not JSON"
+    if not isinstance(value, dict):
+        return "an answer that is not a JSON object"
+    partial = value.get("partialSuccess", {})
+    if not isinstance(partial, dict):
+        return "a partialSuccess that is not an object"
+    count = partial.get("rejectedDataPoints", 0)
+    if isinstance(count, str) and count.isdigit():
+        count = int(count)
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        return "a rejectedDataPoints that is not a count"
+    if count:
+        message = str(partial.get("errorMessage", ""))[:200].replace("\n", " ")
+        return f"rejected {count} point(s): {message}"
+    return None
 
 
 def main(argv=None):
@@ -302,18 +326,22 @@ def main(argv=None):
         try:
             more, moved = sd_sources(cursor, errors)
             sources += more
-        except sqlite3.Error as err:
+        except Exception as err:  # the pack's library and the database: any failure is this source's
             errors.append(f"sd database: {type(err).__name__}: {err}")
     host = socket.gethostname()
     body = {"resourceMetrics": [s.otlp(host) for s in sources if s.metrics]}
     points = sum(len(p) for s in sources for _, p in s.metrics.values())
     try:
-        status = send(args.endpoint, body)
+        status, answer = send(args.endpoint, body)
     except (OSError, urllib.error.URLError) as err:
         print(f"local-telemetry: FAIL — the collector at {args.endpoint} did not take {points} point(s): {err}")
         return 1
     if not 200 <= status < 300:
         print(f"local-telemetry: FAIL — the collector at {args.endpoint} answered HTTP {status}")
+        return 1
+    why = rejected(answer)
+    if why:
+        print(f"local-telemetry: FAIL — the collector at {args.endpoint} {why}; the cursor stays")
         return 1
     # A source that failed keeps the cursor where it was: the next run
     # sends its points again rather than skip them for good.

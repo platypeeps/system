@@ -52,7 +52,17 @@ fallback keep both working).
 | push: a source fails | none | sd gate or review rounds fail | exit 1, cursor kept | test_a_failed_source_fails_the_run_and_keeps_the_cursor |
 | push: two runs at once | cursor | both send | flock: the second skips | lock in push.py |
 | push: on a satellite | none | double count | sd sources skipped | test_a_satellite_sends_host_readings_alone |
+| push: 2xx with rejected points | none | points dropped | exit 1, cursor kept | test_a_partial_rejection_keeps_the_cursor |
+| push: answer of another shape | none | delivery unproven | exit 1, cursor kept | test_an_answer_of_another_shape_keeps_the_cursor |
+| before adopt: archive | old rotated files | missed, old disk fills | archive and backlog read both folders | test_archive_moves_rotated_files_the_old_folder_holds, test_the_backlog_counts_the_old_folder |
+| before adopt: tail | none | follows an empty new file | tail the old live file | test_tail_follows_the_old_live_file_until_it_moves |
+| before adopt: stop | old start record | update restarts a stopped service | stop clears both records | test_stop_clears_the_old_record_so_update_starts_nothing |
+| before adopt: status | none | gone service read as never started | status reads both records | test_status_reads_the_old_record |
 ```
+
+The database is read only through the pack's `sd_db` (`connect(write=False)`,
+`reads.review_costs`): this repository opens no store of its own
+(`tests/test_one_store.py`).
 
 ## Acceptance criteria
 

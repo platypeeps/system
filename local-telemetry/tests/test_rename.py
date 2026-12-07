@@ -1,6 +1,7 @@
 """The rename from local-genai-traces (sd:12652): the old config folder,
 the alias, and the one move of the old folder's data and records."""
 
+import gzip
 import shutil
 
 from .test_status import COLLECTOR, FOLDER, PHOENIX, StatusCase
@@ -8,7 +9,7 @@ from .test_status import COLLECTOR, FOLDER, PHOENIX, StatusCase
 ALIAS = FOLDER.parent / "local-genai-traces" / "genai-traces.sh"
 
 
-class Rename(StatusCase):
+class Base(StatusCase):
     def setUp(self):
         super().setUp()
         self.old = self.root / "local-genai-traces"
@@ -34,6 +35,9 @@ class Rename(StatusCase):
 
     def docker_calls(self):
         return (self.root / "docker.log").read_text(encoding="utf-8").splitlines()
+
+
+class Rename(Base):
 
     def test_the_old_config_folder_is_read_until_the_new_one_exists(self):
         old = self.config / "genai-traces"
@@ -97,3 +101,61 @@ class Rename(StatusCase):
         self.run_verb("update", expect=0)
         self.assertTrue(self.marker().exists())
         self.assertTrue(any(" up " in c for c in self.docker_calls()))
+
+
+class BeforeAdopt(Base):
+    """Class: a reader or writer of this tool's data or start record that
+    looks in the new folder alone while a collector started before the
+    rename still writes the old one (review round 1)."""
+
+    def rotated_in_old(self, count=1):
+        raw = self.old / "storage" / "raw"
+        raw.mkdir(parents=True, exist_ok=True)
+        names = [f"traces-2026-12-01T00-00-{n:02d}.000-size.jsonl" for n in range(count)]
+        for name in names:
+            (raw / name).write_bytes(b'{"old": 1}\n')
+        return raw, names
+
+    def configure_archive(self):
+        archive = self.root / "share"
+        archive.mkdir()
+        folder = self.config / "telemetry"
+        folder.mkdir(exist_ok=True)
+        (folder / ".env").write_text(f"GENAI_TRACES_ARCHIVE_DIR={archive}\n", encoding="utf-8")
+        return archive
+
+    def test_archive_moves_rotated_files_the_old_folder_holds(self):
+        raw, names = self.rotated_in_old()
+        archive = self.configure_archive()
+        self.run_verb("archive", expect=0)
+        self.assertEqual(gzip.decompress((archive / (names[0] + ".gz")).read_bytes()), b'{"old": 1}\n')
+        self.assertFalse((raw / names[0]).exists())
+
+    def test_the_backlog_counts_the_old_folder(self):
+        self.rotated_in_old(20)
+        done = self.run_verb("status", expect=1)
+        self.assertIn("archive behind", done.stdout)
+
+    def test_tail_follows_the_old_live_file_until_it_moves(self):
+        raw = self.old / "storage" / "raw"
+        raw.mkdir(parents=True)
+        (raw / "traces.jsonl").write_bytes(b"")
+        stub = self.root / "bin" / "tail"
+        stub.write_text('#!/bin/sh\necho "$*"\n', encoding="utf-8")
+        stub.chmod(0o755)
+        done = self.run_verb("tail", expect=0)
+        self.assertIn(str(raw / "traces.jsonl"), done.stdout)
+
+    def test_stop_clears_the_old_record_so_update_starts_nothing(self):
+        self.old_data()
+        self.run_verb("stop", expect=0)
+        self.assertFalse((self.old / "state" / "started").exists())
+        before = len(self.docker_calls())
+        self.run_verb("update", expect=0)
+        self.assertFalse(any(" up " in c for c in self.docker_calls()[before:]))
+        self.assertFalse(self.marker().exists())
+
+    def test_status_reads_the_old_record(self):
+        self.old_data()
+        done = self.run_verb("status", expect=1)
+        self.assertIn("started 2026-12-01", done.stdout)
