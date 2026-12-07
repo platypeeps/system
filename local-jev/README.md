@@ -272,7 +272,7 @@ can carry the URL or a response body (sd:2973).
 
 **The same row can go to a trace collector.** With `JEV_TRACES_URL` set,
 `jev_trace.py` posts it as one OTLP/HTTP JSON span, service `jev`, after the
-answer is printed. Point it at `local-genai-traces`
+answer is printed. Point it at `local-telemetry`
 (`http://127.0.0.1:4338/v1/traces`) to see Jev calls in Phoenix beside the
 other experiments. It carries the ledger's fields and nothing else, never
 raises, and waits `JEV_TRACES_TIMEOUT` seconds (default 0.5) at most.

@@ -27,7 +27,7 @@ EXTERNAL_ALL = (
 
 class Mode(Forwarding):
     def set_env(self, **values):
-        folder = self.config / "genai-traces"
+        folder = self.config / "telemetry"
         folder.mkdir(exist_ok=True)
         (folder / ".env").write_text(
             "".join(f"{k}={v}\n" for k, v in values.items()), encoding="utf-8")

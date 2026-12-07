@@ -1,0 +1,99 @@
+"""The rename from local-genai-traces (sd:12652): the old config folder,
+the alias, and the one move of the old folder's data and records."""
+
+import shutil
+
+from .test_status import COLLECTOR, FOLDER, PHOENIX, StatusCase
+
+ALIAS = FOLDER.parent / "local-genai-traces" / "genai-traces.sh"
+
+
+class Rename(StatusCase):
+    def setUp(self):
+        super().setUp()
+        self.old = self.root / "local-genai-traces"
+        self.old.mkdir()
+        shutil.copy(ALIAS, self.old / ALIAS.name)
+
+    def old_data(self):
+        """What a hub's old folder holds after the checkout moved past the rename."""
+        files = {
+            "storage/raw/traces.jsonl": b'{"span": 1}\n',
+            "storage/raw/metrics-2026-12-01T00-00-00.000-size.jsonl": b"{}\n",
+            "storage/phoenix/phoenix.db": b"sqlite",
+            "storage/phoenix/.hidden": b"x",
+            "state/started": b"2026-12-01T00:00:00+0000\n",
+        }
+        for rel, data in files.items():
+            path = self.old / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        (self.old / "storage" / ".gitkeep").write_bytes(b"")
+        (self.old / "state" / ".gitkeep").write_bytes(b"")
+        return files
+
+    def docker_calls(self):
+        return (self.root / "docker.log").read_text(encoding="utf-8").splitlines()
+
+    def test_the_old_config_folder_is_read_until_the_new_one_exists(self):
+        old = self.config / "genai-traces"
+        old.mkdir()
+        (old / ".env").write_text("GENAI_TRACES_MODE=off\n", encoding="utf-8")
+        self.assertEqual(self.run_verb("mode", expect=0).stdout, "off\n")
+        (self.config / "telemetry").mkdir()
+        self.assertEqual(self.run_verb("mode", expect=0).stdout, "local\n")
+
+    def test_the_alias_runs_the_new_tool(self):
+        done = self.run_alias("help")
+        self.assertIn("usage: telemetry.sh", done.stdout)
+
+    def run_alias(self, *args):
+        import subprocess
+        done = subprocess.run(["/bin/sh", str(self.old / ALIAS.name), *args], capture_output=True,
+                              text=True, input="", env=self.env, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return done
+
+    def test_start_moves_the_old_data_with_the_containers_stopped(self):
+        files = self.old_data()
+        (self.containers / COLLECTOR).write_text("local", encoding="utf-8")
+        (self.containers / PHOENIX).write_text("", encoding="utf-8")
+        self.run_verb("start", expect=0)
+        for rel, data in files.items():
+            self.assertFalse((self.old / rel).exists(), rel)
+            if rel != "state/started":
+                self.assertEqual((self.folder / rel).read_bytes(), data, rel)
+        calls = self.docker_calls()
+        down = next(i for i, c in enumerate(calls) if c.startswith("compose") and " down" in c)
+        up = next(i for i, c in enumerate(calls) if " up " in c)
+        self.assertLess(down, up, calls)
+        self.assertTrue((self.old / "storage" / ".gitkeep").exists())
+        # A second start has nothing left to move and stops nothing.
+        before = len(self.docker_calls())
+        self.run_verb("start", expect=0)
+        self.assertFalse(any(" down" in c for c in self.docker_calls()[before:]))
+
+    def test_an_entry_in_both_places_is_refused_and_kept(self):
+        self.old_data()
+        clash = self.folder / "storage" / "phoenix" / "phoenix.db"
+        clash.parent.mkdir(parents=True)
+        clash.write_bytes(b"new")
+        done = self.run_verb("start", expect=1)
+        self.assertIn("in both", done.stderr)
+        self.assertEqual(clash.read_bytes(), b"new")
+        self.assertEqual((self.old / "storage/phoenix/phoenix.db").read_bytes(), b"sqlite")
+        self.assertFalse(any(" up " in c for c in self.docker_calls()))
+
+    def test_nothing_moves_when_the_containers_do_not_stop(self):
+        files = self.old_data()
+        (self.containers / "docker-down").write_text("", encoding="utf-8")
+        done = self.run_verb("start", expect=1)
+        self.assertIn("nothing moved", done.stderr)
+        for rel in files:
+            self.assertTrue((self.old / rel).exists(), rel)
+
+    def test_update_moves_the_record_and_recreates_a_started_service(self):
+        self.old_data()
+        self.run_verb("update", expect=0)
+        self.assertTrue(self.marker().exists())
+        self.assertTrue(any(" up " in c for c in self.docker_calls()))

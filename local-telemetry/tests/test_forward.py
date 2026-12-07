@@ -34,7 +34,7 @@ class Forwarding(StatusCase):
         return [line for line in lines if line.startswith("compose ")]
 
     def configure(self, endpoint=ENDPOINT, headers=f"apikey={SECRET}"):
-        folder = self.config / "genai-traces"
+        folder = self.config / "telemetry"
         folder.mkdir(exist_ok=True)
         (folder / ".env").write_text(
             f"TRACES_FORWARD_OTLP_ENDPOINT={endpoint}\n"
@@ -101,7 +101,7 @@ class Set(Forwarding):
     def test_unsetting_turns_it_off_and_removes_the_file(self):
         self.configure()
         self.run_verb("start", expect=0)
-        (self.config / "genai-traces" / ".env").unlink()
+        (self.config / "telemetry" / ".env").unlink()
         before = len(self.compose_calls())
         self.run_verb("start", expect=0)
         self.assertFalse(self.overlay().exists())
@@ -193,7 +193,7 @@ class TrackedFiles(unittest.TestCase):
             self.assertNotIn("forward", (FOLDER / name).read_text(encoding="utf-8"))
 
     def test_help_names_the_config(self):
-        text = (FOLDER / "genai-traces.sh").read_text(encoding="utf-8")
+        text = (FOLDER / "telemetry.sh").read_text(encoding="utf-8")
         help_text = text.split("HELPEOF", 2)[1]
         self.assertIn("TRACES_FORWARD_OTLP_ENDPOINT", help_text)
         self.assertIn("TRACES_FORWARD_OTLP_HEADERS", help_text)

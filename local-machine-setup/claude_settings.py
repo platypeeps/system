@@ -276,12 +276,16 @@ def opencode_merge(text):
 
 
 def codex_otel(endpoint, protocol):
-    """The [otel] table codex exports its logs with (sd:6944): grpc, or OTLP/HTTP's binary."""
-    if protocol == "grpc":
-        exporter = f'{{ otlp-grpc = {{ endpoint = "{endpoint}" }} }}'
-    else:
-        exporter = f'{{ otlp-http = {{ endpoint = "{endpoint}/v1/logs", protocol = "binary" }} }}'
-    return f'[otel]\nenvironment = "sd-workflow"\nexporter = {exporter}\nlog_user_prompt = false\n'
+    """The [otel] table codex exports its logs, traces and metrics with (sd:6944, sd:12652).
+
+    grpc, or OTLP/HTTP's binary to each signal's own path, as Claude Code's three signals go."""
+    def exporter(path):
+        if protocol == "grpc":
+            return f'{{ otlp-grpc = {{ endpoint = "{endpoint}" }} }}'
+        return f'{{ otlp-http = {{ endpoint = "{endpoint}/v1/{path}", protocol = "binary" }} }}'
+    return (f'[otel]\nenvironment = "sd-workflow"\nexporter = {exporter("logs")}\n'
+            f'trace_exporter = {exporter("traces")}\nmetrics_exporter = {exporter("metrics")}\n'
+            'log_user_prompt = false\n')
 
 
 #: A table header line, and one in the otel hierarchy: [otel], [otel.exporter.otlp-grpc],

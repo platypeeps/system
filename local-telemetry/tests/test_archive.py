@@ -35,7 +35,7 @@ class Archive(StatusCase):
         self.archive.mkdir(parents=True)
 
     def configure(self, path):
-        folder = self.config / "genai-traces"
+        folder = self.config / "telemetry"
         folder.mkdir(exist_ok=True)
         (folder / ".env").write_text(f"GENAI_TRACES_ARCHIVE_DIR={path}\n", encoding="utf-8")
 
@@ -227,7 +227,7 @@ class RotationAndDocs(unittest.TestCase):
         self.assertNotIn("max_days:", text)
 
     def test_help_lists_archive(self):
-        text = (FOLDER / "genai-traces.sh").read_text(encoding="utf-8")
+        text = (FOLDER / "telemetry.sh").read_text(encoding="utf-8")
         help_text = text.split("HELPEOF", 2)[1]
         self.assertIn("  archive ", help_text)
         self.assertIn("GENAI_TRACES_ARCHIVE_DIR", help_text)

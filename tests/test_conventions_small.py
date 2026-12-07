@@ -102,9 +102,9 @@ class ConventionText(unittest.TestCase):
 
     def test_the_aura_handoff_names_the_collector_setting(self):
         # sd:11400 review: the Aura helper left this repository, so it finds
-        # local-genai-traces only through GENAI_TRACES_HOME in its .env. Each
+        # local-telemetry only through GENAI_TRACES_HOME in its .env. Each
         # line that hands Aura's traces to the collector names that setting.
-        for path in ("local-agent-prompt/prompt/shared.md", "local-genai-traces/README.md"):
+        for path in ("local-agent-prompt/prompt/shared.md", "local-telemetry/README.md"):
             with self.subTest(path=path):
                 self.assertIn("GENAI_TRACES_HOME", (REPO_ROOT / path).read_text())
 

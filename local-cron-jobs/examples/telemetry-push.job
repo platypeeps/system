@@ -1,0 +1,9 @@
+# Every five minutes, this machine's load, memory and disk free, and on
+# the hub the sd lane's builds, review rounds, cost, lane and gate waits and
+# the agent-meter plan windows, as OTLP metrics to local-telemetry (`push`,
+# sd:12652). Each event goes once: a cursor in local-telemetry/state moves
+# only after the collector took the request. Exit 3, mode off on this
+# machine, passes as 0; a collector that does not take the points exits 1.
+JOB_SCHEDULE="*/5 * * * *"
+JOB_TIMEOUT="4m"
+JOB_COMMAND="sh \"$ROOT/../local-telemetry/telemetry.sh\" push || { rc=\$?; [ \"\$rc\" -eq 3 ] || exit \"\$rc\"; }"

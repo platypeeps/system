@@ -251,7 +251,7 @@ environment:
   JEV_SHADOW         1/0 for one call or one session; beats the shadow file,
                      which sits beside the switch file
   JEV_TRACES_URL     OTLP/HTTP traces endpoint; one metadata-only span per call
-                     (off when unset; local-genai-traces takes
+                     (off when unset; local-telemetry takes
                      http://127.0.0.1:4338/v1/traces)
   JEV_TRACES_TIMEOUT seconds for that post (default 0.5)
   JEV_CORPUS         0/off: store no trace corpus (unset means on)
