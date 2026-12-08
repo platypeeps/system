@@ -1303,6 +1303,13 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
                 self.assertTrue(path.is_file(), path)
                 self.assertNotIn("repos/system", path.read_text())
 
+    def test_config_backup_names_what_git_does_not_hold(self):
+        # sd:13062: the config root is a git clone now; the tarball is
+        # the one backup of its untracked half, the .env secrets.
+        text = (FOLDER / "examples" / "system-config-backup.job").read_text()
+        self.assertNotIn("no git history", text)
+        self.assertIn("untracked", text)
+
     def test_kiss_audit_runs_the_packs_reference(self):
         # system sd:12083: the job's inline prompt copied the pack's
         # skills/sd-next/references/kiss-audit.md and drifted from it.

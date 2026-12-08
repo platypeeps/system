@@ -3,9 +3,10 @@
 # ~/.config/shell/env.sh or in this file; the change-me placeholder refuses.
 #
 # The folder holds the private half of the system repo: job definitions, repo
-# lists, mirror targets and .env files. It has no git history, so this job is
-# its only backup. Keep the destination out of any cloud-synced folder: the
-# tarballs hold the .env secrets.
+# lists, mirror targets and .env files. Its git clone holds the tracked
+# files; this job is the only backup of the untracked ones, chiefly the .env
+# secrets. Keep the destination out of any cloud-synced folder: the
+# tarballs hold those secrets.
 #
 # A destination under /Volumes is checked first: with the disk detached,
 # /Volumes/<disk> is missing or an ordinary folder on the boot disk, and a
