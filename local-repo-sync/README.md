@@ -210,6 +210,38 @@ itself fails, as a broken pack would make it, the refusal prints the manual
 move: `git -C <checkout> switch --detach origin/main`, then `make setup` in
 the pack.
 
+### Super-hotfix pin
+
+A super-hotfix runs an item's reviewed fix on the hub before the lane lands
+it (pack sd:12912, sd:13045):
+
+```sh
+./repo-sync.sh refresh --to <full sha> --item <N>   # pin the pack to the fix
+./repo-sync.sh refresh --if-due                     # the hourly return check
+```
+
+`--to` refreshes the pack alone, with the usual drain, service stop and
+rollback point, then writes `~/.local/state/repo-sync/hotfix-pin`: the
+commit, the item, the start and the origin main sha it left. It refuses a
+commit the checkout lacks, one whose `lib/sd_db` `.py` or `.sql` files
+differ from main's, and a second pin while one is live; a rerun of the live
+pin keeps its start. Those files are the sd_db build digest: satellites
+stay on main, and a hub on another build refuses each of their calls, and
+equal files also keep the schema, whose migrate a return cannot undo.
+While the pin is live, every refresh keeps the pack at the fix, and
+`hub-pin` names the main it left, so satellites never run unmerged code. A
+pack off main that no record names (a failed record write) withholds
+`hub-pin` until a refresh returns it.
+
+The first refresh after the item's newest lane entry (`sd-ship lane list`),
+its own or a bundle's whose `closes` holds it, reads merged or cancelled, origin main holds the commit, or 24 hours pass,
+returns the pack to origin main and deletes the record. The 24-hour return
+prints one `SD_REPORT_ATTENTION` line naming the commit and its age. A pack
+off main with no record (a kill before the record) or a malformed record
+also returns, with one such line. A failed return keeps the record, so the
+next refresh tries again. `local-cron-jobs/examples/repo-sync-pin-return.job`
+runs `--if-due` hourly on the hub; it drains nothing unless a pin is due.
+
 ### Satellites follow the hub
 
 A satellite never moves its system and pack checkouts on its own (sd:3100).

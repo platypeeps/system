@@ -1,0 +1,12 @@
+# Hub only (pack sd:12912, sd:13045): return a super-hotfix pin to main
+# once it is due. `repo-sync.sh refresh --to <sha> --item <N>` pins the
+# pack to an item's reviewed commit; this job runs `refresh --if-due`,
+# which drains nothing and exits 0 with no pin or one not due. Due means
+# the item's newest lane entry merged or was cancelled, main holds the
+# commit, or 24 h passed; then it refreshes the pack to origin main and
+# deletes the record, with an SD_REPORT_ATTENTION line at the 24 h limit.
+# Install it in `<config>/cron-jobs/jobs/<hub host>/`. The refresh's own
+# drain bounds sit under JOB_TIMEOUT.
+JOB_SCHEDULE="17 * * * *"
+JOB_TIMEOUT="60m"
+JOB_COMMAND="sh \"$ROOT/../local-repo-sync/repo-sync.sh\" refresh --if-due"
