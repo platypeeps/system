@@ -234,7 +234,9 @@ pack off main that no record names (a failed record write) withholds
 `hub-pin` until a refresh returns it.
 
 The first refresh after the item's newest lane entry (`sd-ship lane list`),
-its own or a bundle's whose `closes` holds it, reads merged or cancelled, origin main holds the commit, or 24 hours pass,
+its own or a bundle's whose `closes` holds it, reads merged or cancelled, the item's
+`fields.hotfix` (`sd task show --json`) reads other than `super` (Off or
+hot), origin main holds the commit, or 24 hours pass,
 returns the pack to origin main and deletes the record. The 24-hour return
 prints one `SD_REPORT_ATTENTION` line naming the commit and its age. A pack
 off main with no record (a kill before the record) or a malformed record

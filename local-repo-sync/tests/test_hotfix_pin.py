@@ -28,6 +28,16 @@ case " $* " in *" --json "*) echo "sd-ship: unrecognized arguments: --json" >&2;
 [ -z "${LANE_LIST:-}" ] || cat "$LANE_LIST"
 """
 
+# The pack's `sd task show N --json` (SD_PACK_ROOT): prints MARK_FILE,
+# or fails with MARK_RC; with neither set it fails, as an absent pack
+# `sd` would. Logs each call to LANE_LOG.
+SD_STUB = """#!/bin/sh
+printf 'sd %s\\n' "$*" >> "$LANE_LOG"
+[ -z "${MARK_RC:-}" ] || { echo "sd: database locked" >&2; exit "$MARK_RC"; }
+[ -n "${MARK_FILE:-}" ] || exit 1
+cat "$MARK_FILE"
+"""
+
 ITEM = "4242"
 
 
@@ -39,9 +49,14 @@ class PinFixture(FollowFixture):
         ship.chmod(0o755)
         self.lane_log = self.tmp / "lane.log"
         self.lane_file = self.tmp / "lane.json"
+        sd = self.sd_pack / "bin" / "sd"
+        sd.write_text(SD_STUB)
+        sd.chmod(0o755)
+        self.mark_file = self.tmp / "mark.json"
 
     def run(self, *args, expect=0, extra_env=None):
         env = {"LANE_LOG": str(self.lane_log), "LANE_LIST": str(self.lane_file),
+               "MARK_FILE": str(self.mark_file),
                **(extra_env or {})}
         return super().run(*args, expect=expect, extra_env=env)
 
@@ -59,6 +74,13 @@ class PinFixture(FollowFixture):
             {"item": item, "status": status, "enqueue_seq": seq,
              "closes": list(closes)}
             for seq, (item, status) in enumerate(entries, 1)]}))
+
+    def mark(self, hotfix, item=ITEM, as_text=True):
+        """The item as `sd task show --json` prints it: fields is a JSON
+        string, as the pack prints it, or an object; None drops hotfix."""
+        fields = {} if hotfix is None else {"hotfix": hotfix}
+        self.mark_file.write_text(json.dumps({"item": {
+            "id": int(item), "fields": json.dumps(fields) if as_text else fields}}))
 
     def fix_commit(self, pack, path="fix", content="fix\n"):
         """A reviewed fix on a local branch, not on origin; the pack stays
@@ -154,6 +176,46 @@ class HotfixPinTest(unittest.TestCase):
         self.assertEqual(self.fix, self.f.head(self.pack))
         self.f.run("refresh", expect=0, extra_env={"LANE_RC": "1"})
         self.assertEqual(self.fix, self.f.head(self.pack))
+
+    def test_an_item_no_longer_super_returns_to_main(self):
+        """Off, or a step down to hot, in Details, Queue or the CLI asks
+        the next refresh to return the hub to main (sd:13099)."""
+        for hotfix, as_text in (("hot", True), (None, True), ("hot", False)):
+            with self.subTest(hotfix=hotfix, as_text=as_text):
+                self.f.git(self.pack, "switch", "-q", "--detach", self.main)
+                self.pin()
+                self.f.lane((int(ITEM), "pending"))
+                self.f.mark(hotfix, as_text=as_text)
+                result = self.f.run("refresh", expect=0)
+                self.assertEqual(self.main, self.f.head(self.pack))
+                self.assertFalse(self.f.record.exists())
+                self.assertIn(f"sd:{ITEM} is no longer marked super", result.stdout)
+                self.assertEqual([], attention(result))
+
+    def test_an_item_still_super_keeps_the_pin(self):
+        self.pin()
+        self.f.lane((int(ITEM), "pending"))
+        self.f.mark("super")
+        result = self.f.run("refresh", expect=0)
+        self.assertEqual(self.fix, self.f.head(self.pack))
+        self.assertIn(f"task show {ITEM} --json", self.f.lane_log.read_text())
+        self.assertIn("stays at", result.stdout)
+
+    def test_an_unreadable_mark_keeps_the_pin(self):
+        """A failing sd, a broken reply or another item's reply is no Off."""
+        self.pin()
+        self.f.lane((int(ITEM), "pending"))
+        self.f.mark("hot")
+        self.f.run("refresh", expect=0, extra_env={"MARK_RC": "3"})
+        self.assertEqual(self.fix, self.f.head(self.pack))
+        for reply in ("not json", '{"item": []}', '{"item": {"id": 1, "fields": "{}"}}',
+                      '{"item": {"id": 4242, "fields": "[1]"}}',
+                      '{"item": {"id": 4242, "fields": "{\\"hotfix\\": 7}"}}'):
+            with self.subTest(reply=reply):
+                self.f.mark_file.write_text(reply)
+                self.f.run("refresh", expect=0)
+                self.assertEqual(self.fix, self.f.head(self.pack))
+        self.assertTrue(self.f.record.exists())
 
     def test_a_record_kept_after_the_return_is_deleted_once(self):
         """Killed between the move to main and the delete: main holds the
