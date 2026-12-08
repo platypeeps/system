@@ -394,7 +394,7 @@ class TokenBlockInsideSecrets(base.SyntheticHome):
 
     def test_a_failed_flag_rewrite_keeps_env_sh_whole(self):
         base.write_exec(self.stubs / "awk",
-                        '#!/bin/sh\ncase "$*" in "-v o="*) exit 1 ;; esac\nexec /usr/bin/awk "$@"\n')
+                        '#!/bin/sh\n[ -z "$CTF_OPEN" ] || exit 1\nexec /usr/bin/awk "$@"\n')
         text = secrets_wrap(BEFORE + OLD_BLOCK + AFTER)
         self.env_sh.write_text(text)
         with self.assertRaises(AssertionError) as failed:   # the run exits 1
@@ -402,3 +402,66 @@ class TokenBlockInsideSecrets(base.SyntheticHome):
         self.assertIn("FAILED  claude_token_flag_write", str(failed.exception))
         self.assertEqual(self.env_sh.read_text(), text)
         self.assertEqual(sorted(p.name for p in self.env_sh.parent.iterdir()), ["env.sh"])
+
+    # The write acts on the bytes it checked, in the file it checked.
+
+    def test_a_backslash_in_the_path_reads_no_other_file(self):
+        # awk -v would read `\t` in a path as a tab: another file.
+        real = self.home / "dot\\tfiles"
+        decoy = self.home / "dot\tfiles"
+        text = secrets_wrap(BEFORE + OLD_BLOCK + AFTER)
+        for folder, body in ((real, text), (decoy, "export DECOY=change-me\n")):
+            folder.mkdir()
+            (folder / "env.sh").write_text(body)
+        self.env_sh.symlink_to(real / "env.sh")
+        self.run_tooling("--apply")
+        self.assertEqual((decoy / "env.sh").read_text(), "export DECOY=change-me\n")
+        self.assertEqual((real / "env.sh").read_text(),
+                         text.replace("case $- in *x*) __st_x=1; set +x;; esac",
+                                      "_cc_x=; case $- in *x*) _cc_x=1; set +x;; esac")
+                         .replace('[ -n "${__st_x-}" ] && set -x; unset __st_x',
+                                  '[ -z "$_cc_x" ] || set -x; unset _cc_x'))
+        self.assert_sources_clean()
+
+    def test_an_edit_after_the_check_moves_no_other_line(self):
+        # A line saved above the block after the stage found it: the
+        # flag lines are found again in the bytes that are written.
+        target = self.home / "dotfiles/env.sh"
+        target.parent.mkdir()
+        text = secrets_wrap(BEFORE + OLD_BLOCK + AFTER)
+        target.write_text(text)
+        self.env_sh.symlink_to(target)
+        base.write_exec(self.stubs / "readlink",
+                        f'#!/bin/sh\n{{ echo "export EARLY=change-me"; cat "{target}"; }} > "{target}.new"\n'
+                        f'mv "{target}.new" "{target}"\nexec /usr/bin/readlink "$@"\n')
+        self.run_tooling("--apply")
+        after = target.read_text()
+        self.assertTrue(after.startswith("export EARLY=change-me\n"), after)
+        self.assertEqual(after.count(START + "\n"), 1, after)
+        self.assertIn("\n_cc_x=; case $- in *x*) _cc_x=1; set +x;; esac\nexport CUSTOM_CLAUDE", after)
+        self.assertNotIn("__st_x=1; set +x", after)
+        self.assertEqual(len(after.split("\n")), len(text.split("\n")) + 1)
+
+    def test_an_edit_before_the_rename_wins_and_the_next_run_migrates(self):
+        base.write_exec(self.stubs / "awk",
+                        '#!/bin/sh\n[ -z "$CTF_OPEN" ] || echo "export LATE=change-me" >> "$HOME/.config/shell/env.sh"\n'
+                        'exec /usr/bin/awk "$@"\n')
+        text = secrets_wrap(BEFORE + OLD_BLOCK + AFTER)
+        self.env_sh.write_text(text)
+        with self.assertRaises(AssertionError) as failed:   # the run exits 1
+            self.run_tooling("--apply")
+        self.assertIn("FAILED  claude_token_flag_write", str(failed.exception))
+        self.assertEqual(self.env_sh.read_text(), text + "export LATE=change-me\n")
+        self.assertEqual(sorted(p.name for p in self.env_sh.parent.iterdir()), ["env.sh"])
+        (self.stubs / "awk").unlink()
+        self.run_tooling("--apply")
+        after = self.env_sh.read_text()
+        self.assertNotIn("__st_x=1; set +x", after)
+        self.assertTrue(after.endswith("export LATE=change-me\n"), after)
+
+    def test_a_file_with_no_last_newline_keeps_its_last_byte(self):
+        self.env_sh.write_text(BEFORE + OLD_BLOCK + "export LAST_KEY=change-me")
+        self.run_tooling("--apply")
+        after = self.env_sh.read_text()
+        self.assertNotIn("__st_x=1; set +x", after)
+        self.assertTrue(after.endswith(END + "\nexport LAST_KEY=change-me"), after)

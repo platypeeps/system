@@ -3798,27 +3798,50 @@ claude_token_block_write() { # env.sh, line
 CTB_OLD_OPEN='case $- in *x*) __st_x=1; set +x;; esac'
 CTB_OLD_CLOSE='[ -n "${__st_x-}" ] && set -x; unset __st_x'
 
-# Rewrite env.sh lines <open> and <close>, the old block's two flag lines,
-# to the block's own flag, and no other line: the operator may have
-# edited the rest of the block (sd:13063). Same temp file and rename.
-claude_token_flag_write() { # env.sh, open line, close line
+# Rewrite the old block's two flag lines in env.sh to the block's own
+# flag, and no other byte: the operator may have edited the rest of the
+# block (sd:13063). The write trusts no earlier read: it takes one
+# snapshot of the file, finds the lines again in it by their exact text
+# (one start marker, open, close, end marker, in that order, each once),
+# and renames only while env.sh still equals the snapshot, so a save in
+# between wins and the next run migrates. Text reaches awk through the
+# environment and the file on stdin: -v would read a backslash in a
+# path or a line as an escape.
+claude_token_flag_write() { # env.sh
   ctf_tmp="$1.sd13063.$$"
+  ctf_snap="$1.sd13063.$$.read"
+  ctf_new=$(claude_token_block_text) || return 1
   if (umask 077
-      claude_token_block_text | awk -v o="$2" -v c="$3" -v f="$1" '
-        /_cc_x=1; set \+x/ { new_o = $0 }
-        /\|\| set -x; unset _cc_x/ { new_c = $0 }
-        END {
-          if (new_o == "" || new_c == "") exit 1
-          while ((r = getline line < f) > 0) {
-            n++
-            print (n == o ? new_o : n == c ? new_c : line)
+      cat "$1" > "$ctf_snap" || exit 1
+      # 1 when the last byte is a newline: the copy ends as the file does.
+      ctf_nl=$(tail -c 1 "$ctf_snap" | wc -l | tr -d ' ')
+      CTF_OPEN=$CTB_OLD_OPEN CTF_CLOSE=$CTB_OLD_CLOSE CTF_NEW=$ctf_new CTF_NL=$ctf_nl awk '
+        BEGIN {
+          n = split(ENVIRON["CTF_NEW"], new, "\n")
+          start = new[1]; end = new[n]
+          for (i = 1; i <= n; i++) {
+            if (index(new[i], "_cc_x=1; set +x")) new_o = new[i]
+            if (index(new[i], "|| set -x; unset _cc_x")) new_c = new[i]
           }
-          if (r < 0) exit 1
-        }' > "$ctf_tmp") &&
+          if (new_o == "" || new_c == "") { bad = 1; exit 1 }
+        }
+        { line = $0 }
+        $0 == start { if (seen != 0) bad = 1; seen = 1 }
+        $0 == ENVIRON["CTF_OPEN"] { if (seen != 1) bad = 1; seen = 2; line = new_o }
+        $0 == ENVIRON["CTF_CLOSE"] { if (seen != 2) bad = 1; seen = 3; line = new_c }
+        $0 == end { if (seen != 3) bad = 1; seen = 4 }
+        line == $0 && index($0, "__st_x=1; set +x") { bad = 1 }
+        { printf "%s%s", (NR > 1 ? "\n" : ""), line }
+        END {
+          if (bad || seen != 4) exit 1
+          if (ENVIRON["CTF_NL"] == 1) printf "\n"
+        }' < "$ctf_snap" > "$ctf_tmp" || exit 1
+      cmp -s "$ctf_snap" "$1") &&
       mv "$ctf_tmp" "$1"; then
+    rm -f "$ctf_snap"
     return 0
   fi
-  rm -f "$ctf_tmp"
+  rm -f "$ctf_tmp" "$ctf_snap"
   return 1
 }
 
@@ -3871,7 +3894,7 @@ claude_token_block() {
           *) ctb_real=$(dirname "$ctb_real")/$ctb_link ;;
         esac
       done
-      run claude_token_flag_write "$ctb_real" "$ctb_o" "$ctb_c"
+      run claude_token_flag_write "$ctb_real"
     else
       echo "  WARN    ~/.config/shell/env.sh line $ctb_o sets __st_x outside one machine-setup block — replace that block by hand with the one in local-machine-setup/machine-setup.sh"
     fi
