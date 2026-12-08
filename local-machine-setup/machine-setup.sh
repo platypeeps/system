@@ -3764,14 +3764,15 @@ claude_token_block_text() {
 # One `claude setup-token` key per account in the Keychain, stored by
 # `cswap.sh keys` under its email and organization; headless runs follow
 # the account in ~/.claude.json. No xtrace while the key is read.
-case $- in *x*) __st_x=1; set +x;; esac
+# Its own flag: the secrets load block around it keeps __st_x (sd:13063).
+_cc_x=; case $- in *x*) _cc_x=1; set +x;; esac
 # One read of ~/.claude.json: cswap may swap it between two reads.
 _cc_json="$(cat "$HOME/.claude.json" 2>/dev/null)" || _cc_json=
 _cc_acct="$(printf '%s' "$_cc_json" | /usr/bin/plutil -extract oauthAccount.emailAddress raw -o - - 2>/dev/null)" || _cc_acct=
 _cc_org="$(printf '%s' "$_cc_json" | /usr/bin/plutil -extract oauthAccount.organizationUuid raw -o - - 2>/dev/null)" || _cc_org=
 export CUSTOM_CLAUDE_CODE_OAUTH_TOKEN="$( { [ -n "$_cc_acct" ] && [ -n "$_cc_org" ] && security find-generic-password -s "claude-code-oauth-token-$_cc_acct" -a "$_cc_org" -w 2>/dev/null; } || security find-generic-password -s claude-code-oauth-token -w 2>/dev/null)"
 unset _cc_json _cc_acct _cc_org
-[ -n "${__st_x-}" ] && set -x; unset __st_x
+[ -z "$_cc_x" ] || set -x; unset _cc_x
 # <<< machine-setup: claude token per cswap account
 TOKENEOF
 }
@@ -3793,6 +3794,57 @@ claude_token_block_write() { # env.sh, line
   return 1
 }
 
+# The two flag lines of the block before sd:13063.
+CTB_OLD_OPEN='case $- in *x*) __st_x=1; set +x;; esac'
+CTB_OLD_CLOSE='[ -n "${__st_x-}" ] && set -x; unset __st_x'
+
+# Rewrite the old block's two flag lines in env.sh to the block's own
+# flag, and no other byte: the operator may have edited the rest of the
+# block (sd:13063). The write trusts no earlier read: it takes one
+# snapshot of the file, finds the lines again in it by their exact text
+# (one start marker, open, close, end marker, in that order, each once),
+# and renames only while env.sh still equals the snapshot, so a save in
+# between wins and the next run migrates. Text reaches awk through the
+# environment and the file on stdin: -v would read a backslash in a
+# path or a line as an escape.
+claude_token_flag_write() { # env.sh
+  ctf_tmp="$1.sd13063.$$"
+  ctf_snap="$1.sd13063.$$.read"
+  ctf_new=$(claude_token_block_text) || return 1
+  if (umask 077
+      cat "$1" > "$ctf_snap" || exit 1
+      # 1 when the last byte is a newline: the copy ends as the file does.
+      ctf_nl=$(tail -c 1 "$ctf_snap" | wc -l | tr -d ' ')
+      CTF_OPEN=$CTB_OLD_OPEN CTF_CLOSE=$CTB_OLD_CLOSE CTF_NEW=$ctf_new CTF_NL=$ctf_nl awk '
+        BEGIN {
+          n = split(ENVIRON["CTF_NEW"], new, "\n")
+          start = new[1]; end = new[n]
+          for (i = 1; i <= n; i++) {
+            if (index(new[i], "_cc_x=1; set +x")) new_o = new[i]
+            if (index(new[i], "|| set -x; unset _cc_x")) new_c = new[i]
+          }
+          if (new_o == "" || new_c == "") { bad = 1; exit 1 }
+        }
+        { line = $0 }
+        $0 == start { if (seen != 0) bad = 1; seen = 1 }
+        $0 == ENVIRON["CTF_OPEN"] { if (seen != 1) bad = 1; seen = 2; line = new_o }
+        $0 == ENVIRON["CTF_CLOSE"] { if (seen != 2) bad = 1; seen = 3; line = new_c }
+        $0 == end { if (seen != 3) bad = 1; seen = 4 }
+        line == $0 && index($0, "__st_x=1; set +x") { bad = 1 }
+        { printf "%s%s", (NR > 1 ? "\n" : ""), line }
+        END {
+          if (bad || seen != 4) exit 1
+          if (ENVIRON["CTF_NL"] == 1) printf "\n"
+        }' < "$ctf_snap" > "$ctf_tmp" || exit 1
+      cmp -s "$ctf_snap" "$1") &&
+      mv "$ctf_tmp" "$1"; then
+    rm -f "$ctf_snap"
+    return 0
+  fi
+  rm -f "$ctf_tmp" "$ctf_snap"
+  return 1
+}
+
 # Turns the old one-line export, which read one item for every account, into
 # the block, and changes no other line. The block's marker or a hand-written
 # per-account read is ok. Any other CUSTOM_CLAUDE_CODE_OAUTH_TOKEN line is
@@ -3810,6 +3862,43 @@ claude_token_block() {
     echo "  DIFFERS ~/.config/shell/env.sh line ${ctb_email% } reads the claude token by email alone — an older item of that name shadows the key cswap.sh keys stored for the organization; replace the block by hand with:"
     claude_token_block_text | sed 's/^/            /'
     unset ctb_env ctb_email
+    return 0
+  fi
+  # The block before sd:13063 shared __st_x with the secrets load block
+  # it sits inside and unset it: under set -u the load block's cleanup
+  # then aborted env.sh. One open and one close flag line, in order,
+  # inside one start and one end marker, are rewritten, and no other
+  # line: the operator may have edited the block. Else it is named.
+  ctb_s=$(grep -nxF '# >>> machine-setup: claude token per cswap account (sd:9905)' "$ctb_env" | cut -d: -f1 | tr '\n' ' ')
+  ctb_e=$(grep -nxF '# <<< machine-setup: claude token per cswap account' "$ctb_env" | cut -d: -f1 | tr '\n' ' ')
+  ctb_o=$(grep -nF '__st_x=1; set +x' "$ctb_env" | cut -d: -f1 | tr '\n' ' ')
+  ctb_c=$(grep -nF 'set -x; unset __st_x' "$ctb_env" | cut -d: -f1 | tr '\n' ' ')
+  if [ -n "$ctb_o" ]; then
+    ctb_s=${ctb_s% } ctb_e=${ctb_e% } ctb_o=${ctb_o% } ctb_c=${ctb_c% }
+    # The exact lines too: a hand-edited flag line is the operator's.
+    ctb_xo=$(grep -nxF "$CTB_OLD_OPEN" "$ctb_env" | cut -d: -f1)
+    ctb_xc=$(grep -nxF "$CTB_OLD_CLOSE" "$ctb_env" | cut -d: -f1)
+    case "$ctb_s$ctb_e$ctb_o$ctb_c" in
+      *' '*) ctb_ok= ;;
+      *) ctb_ok=1 ;;
+    esac
+    if [ -n "$ctb_ok" ] && [ -n "$ctb_s" ] && [ -n "$ctb_e" ] && [ -n "$ctb_c" ] &&
+        [ "$ctb_xo" = "$ctb_o" ] && [ "$ctb_xc" = "$ctb_c" ] &&
+        [ "$ctb_s" -lt "$ctb_o" ] && [ "$ctb_o" -lt "$ctb_c" ] && [ "$ctb_c" -lt "$ctb_e" ]; then
+      echo "  DIFFERS ~/.config/shell/env.sh lines $ctb_o and $ctb_c hold the old claude token block's flag, which aborts env.sh under set -u"
+      ctb_real=$ctb_env
+      while [ -L "$ctb_real" ]; do
+        ctb_link=$(readlink "$ctb_real")
+        case "$ctb_link" in
+          /*) ctb_real=$ctb_link ;;
+          *) ctb_real=$(dirname "$ctb_real")/$ctb_link ;;
+        esac
+      done
+      run claude_token_flag_write "$ctb_real"
+    else
+      echo "  WARN    ~/.config/shell/env.sh line $ctb_o sets __st_x outside one machine-setup block — replace that block by hand with the one in local-machine-setup/machine-setup.sh"
+    fi
+    unset ctb_env ctb_s ctb_e ctb_o ctb_c ctb_xo ctb_xc ctb_ok ctb_real ctb_link
     return 0
   fi
   # shellcheck disable=SC2016 # the literal text of a hand-written block
@@ -5374,10 +5463,16 @@ tmpdisk_create() { # mount, sectors
 }
 
 # MiB the helper holds beyond what the disk's files use; empty when a
-# read fails, so an unknown size never makes the disk again.
+# read fails, so an unknown size never makes the disk again. Its physical
+# footprint counts pages swapped or compressed away, which RSS misses
+# (sd:13056); RSS stands in only when footprint gives no number.
 tmpdisk_freed() { # mount, helper pid
   case $2 in ''|*[!0-9]*) return 0 ;; esac
-  td_rss=$(ps -o rss= -p "$2" 2>/dev/null | tr -d ' ') || return 0
+  td_rss=$(bound_step 30 footprint -f bytes --noCategories -p "$2" 2>/dev/null |
+    awk '$1 == "phys_footprint:" && $3 == "B" && $2 ~ /^[0-9]+$/ { print int($2 / 1024); exit }') || td_rss=
+  case $td_rss in
+    ''|*[!0-9]*) td_rss=$(ps -o rss= -p "$2" 2>/dev/null | tr -d ' ') || return 0 ;;
+  esac
   td_used=$(df -Pk "$1" 2>/dev/null | awk 'NR == 2 { print $3 }') || return 0
   case $td_rss in ''|*[!0-9]*) return 0 ;; esac
   case $td_used in ''|*[!0-9]*) return 0 ;; esac

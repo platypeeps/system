@@ -219,6 +219,14 @@ class TmpdiskTest(unittest.TestCase):
         # The helper's RSS and the disk's use, in KiB, from FAKE_RSS and
         # FAKE_USED; unset, the read fails as a missing helper would.
         write_stub(self.stubs, "ps", '#!/bin/sh\n[ -n "$FAKE_RSS" ] || exit 1\necho "  $FAKE_RSS"\n')
+        # The helper's physical footprint in bytes, from FAKE_FOOTPRINT,
+        # in the layout of `footprint -f bytes --noCategories -p`.
+        write_stub(self.stubs, "footprint", '#!/bin/sh\n[ -n "$FAKE_FOOTPRINT" ] || exit 1\n'
+                   '[ "$*" = "-f bytes --noCategories -p 4242" ] || exit 2\n'
+                   'echo "diskimages-helper [4242]: 64-bit    Footprint: $FAKE_FOOTPRINT B"\n'
+                   'echo "Auxiliary data:"\n'
+                   'echo "    phys_footprint: $FAKE_FOOTPRINT B"\n'
+                   'echo "    phys_footprint_peak: 99999999999 B"\n')
         write_stub(self.stubs, "df", '#!/bin/sh\n[ -n "$FAKE_USED" ] || exit 1\n'
                    'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"\n'
                    'echo "/dev/disk1s1 65536 $FAKE_USED 1 1% $3"\n')
@@ -227,7 +235,7 @@ class TmpdiskTest(unittest.TestCase):
         fixture_config.seal(self, self.stubs)
 
     def run_stage(self, *flags, mb=str(MB), fail="", fail_nth="", hide_volume="", code=0, rss="", used="", late="",
-                  extra=None, fail_rc=""):
+                  extra=None, fail_rc="", footprint=""):
         env = {
             "HOME": str(self.home),
             "MACHINE_SETUP_STATE": str(self.state),
@@ -242,6 +250,7 @@ class TmpdiskTest(unittest.TestCase):
             "FAKE_HIDE_VOLUME": hide_volume,
             "FAKE_LOCK": str(self.lock),
             "FAKE_RSS": rss,
+            "FAKE_FOOTPRINT": footprint,
             "FAKE_USED": used,
             "FAKE_LATE": late,
             "MACHINE_SETUP_TMPDISK_GRACE": "0",
@@ -520,6 +529,16 @@ exec /bin/mv "$@"
         lines = self.run_stage("--apply", rss=str(30 * 1024), used="1024")
         self.assertRegex(lines[0], r"^  ok      ")
         self.assertEqual(self.mutations(), [])
+
+    def test_swapped_freed_pages_count_through_the_footprint(self):
+        # RSS misses pages swapped or compressed away; the footprint
+        # holds them (sd:13056): 29 MiB resident, 60 MiB footprint.
+        self.bloated_disk()
+        lines = self.run_stage(rss=str(29 * 1024), used="1024", footprint=str(60 * 1024 * 1024))
+        self.assertEqual(lines[0], f"  DIFFERS {self.mount}: its helper holds 59 MiB its files no longer use; "
+                         "the stage makes it again while no consumer folder is on it")
+        lines = self.run_stage(rss=str(60 * 1024), used="1024", footprint=str(30 * 1024 * 1024))
+        self.assertRegex(lines[0], r"^  ok      ")
 
     def test_an_unreadable_helper_size_is_left(self):
         self.bloated_disk()
