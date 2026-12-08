@@ -343,8 +343,8 @@ class TokenBlockInsideSecrets(base.SyntheticHome):
         self.env_sh.write_text(secrets_wrap(BEFORE + OLD_BLOCK + AFTER))
         first = self.env_sh.read_text().split("\n").index(START) + 1
         out = self.run_tooling()
-        self.assertIn(f"DIFFERS ~/.config/shell/env.sh lines {first}-{first + 4} "
-                      "hold the old claude token block", out)
+        self.assertIn(f"DIFFERS ~/.config/shell/env.sh lines {first + 1} and {first + 3} "
+                      "hold the old claude token block's flag", out)
         self.assertIn("__st_x=1; set +x", self.env_sh.read_text())
         self.run_tooling("--apply")
         text = self.env_sh.read_text()
@@ -365,3 +365,40 @@ class TokenBlockInsideSecrets(base.SyntheticHome):
             out = self.run_tooling("--apply")
             self.assertIn("sets __st_x outside one machine-setup block", out)
             self.assertEqual(self.env_sh.read_text(), text)
+
+    def test_an_old_block_keeps_the_operators_own_lines(self):
+        # Only the two flag lines move: a line the operator added inside
+        # the markers, or an edited read, stays as it is.
+        mine = "export OPERATOR_OWN=change-me  # added by hand\n"
+        old = OLD_BLOCK.replace(END, mine + END).replace("2>/dev/null)", "2>/dev/null || :)")
+        self.env_sh.write_text(secrets_wrap(BEFORE + old + AFTER))
+        before = self.env_sh.read_text().split("\n")
+        self.run_tooling("--apply")
+        after = self.env_sh.read_text().split("\n")
+        changed = [(a, b) for a, b in zip(before, after) if a != b]
+        self.assertEqual(len(before), len(after))
+        self.assertEqual(changed, [
+            ("case $- in *x*) __st_x=1; set +x;; esac",
+             "_cc_x=; case $- in *x*) _cc_x=1; set +x;; esac"),
+            ('[ -n "${__st_x-}" ] && set -x; unset __st_x',
+             '[ -z "$_cc_x" ] || set -x; unset _cc_x')])
+        self.assert_sources_clean()
+
+    def test_an_old_block_without_its_closing_line_is_named_and_kept(self):
+        old = OLD_BLOCK.replace('[ -n "${__st_x-}" ] && set -x; unset __st_x\n', "")
+        text = secrets_wrap(BEFORE + old + AFTER)
+        self.env_sh.write_text(text)
+        out = self.run_tooling("--apply")
+        self.assertIn("sets __st_x outside one machine-setup block", out)
+        self.assertEqual(self.env_sh.read_text(), text)
+
+    def test_a_failed_flag_rewrite_keeps_env_sh_whole(self):
+        base.write_exec(self.stubs / "awk",
+                        '#!/bin/sh\ncase "$*" in "-v o="*) exit 1 ;; esac\nexec /usr/bin/awk "$@"\n')
+        text = secrets_wrap(BEFORE + OLD_BLOCK + AFTER)
+        self.env_sh.write_text(text)
+        with self.assertRaises(AssertionError) as failed:   # the run exits 1
+            self.run_tooling("--apply")
+        self.assertIn("FAILED  claude_token_flag_write", str(failed.exception))
+        self.assertEqual(self.env_sh.read_text(), text)
+        self.assertEqual(sorted(p.name for p in self.env_sh.parent.iterdir()), ["env.sh"])

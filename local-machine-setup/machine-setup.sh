@@ -3777,22 +3777,48 @@ unset _cc_json _cc_acct _cc_org
 TOKENEOF
 }
 
-# Replace lines <first> to <last> of env.sh with the block, through a 600
-# temp file in the same folder and one rename, so a crash leaves the old
-# file whole.
-claude_token_block_write() { # env.sh, first line, last line (default first)
+# Replace line <n> of env.sh with the block, through a 600 temp file in the
+# same folder and one rename, so a crash leaves the old file whole.
+claude_token_block_write() { # env.sh, line
   ctw_tmp="$1.sd9905.$$"
-  ctw_last=${3:-$2}
   # Each part must succeed: a failed head under a good tail would rename a
   # file missing its first lines over env.sh. macOS head refuses -n 0, so
   # line 1 has no head.
   if (umask 077
       { { [ "$2" -eq 1 ] || head -n "$(($2 - 1))" "$1"; } && claude_token_block_text &&
-        tail -n "+$((ctw_last + 1))" "$1"; } > "$ctw_tmp") &&
+        tail -n "+$(($2 + 1))" "$1"; } > "$ctw_tmp") &&
       mv "$ctw_tmp" "$1"; then
     return 0
   fi
   rm -f "$ctw_tmp"
+  return 1
+}
+
+# The two flag lines of the block before sd:13063.
+CTB_OLD_OPEN='case $- in *x*) __st_x=1; set +x;; esac'
+CTB_OLD_CLOSE='[ -n "${__st_x-}" ] && set -x; unset __st_x'
+
+# Rewrite env.sh lines <open> and <close>, the old block's two flag lines,
+# to the block's own flag, and no other line: the operator may have
+# edited the rest of the block (sd:13063). Same temp file and rename.
+claude_token_flag_write() { # env.sh, open line, close line
+  ctf_tmp="$1.sd13063.$$"
+  if (umask 077
+      claude_token_block_text | awk -v o="$2" -v c="$3" -v f="$1" '
+        /_cc_x=1; set \+x/ { new_o = $0 }
+        /\|\| set -x; unset _cc_x/ { new_c = $0 }
+        END {
+          if (new_o == "" || new_c == "") exit 1
+          while ((r = getline line < f) > 0) {
+            n++
+            print (n == o ? new_o : n == c ? new_c : line)
+          }
+          if (r < 0) exit 1
+        }' > "$ctf_tmp") &&
+      mv "$ctf_tmp" "$1"; then
+    return 0
+  fi
+  rm -f "$ctf_tmp"
   return 1
 }
 
@@ -3817,20 +3843,26 @@ claude_token_block() {
   fi
   # The block before sd:13063 shared __st_x with the secrets load block
   # it sits inside and unset it: under set -u the load block's cleanup
-  # then aborted env.sh. One start and one end marker, in order, with the
-  # old line between them, are swapped for the block; else it is named.
+  # then aborted env.sh. One open and one close flag line, in order,
+  # inside one start and one end marker, are rewritten, and no other
+  # line: the operator may have edited the block. Else it is named.
   ctb_s=$(grep -nxF '# >>> machine-setup: claude token per cswap account (sd:9905)' "$ctb_env" | cut -d: -f1 | tr '\n' ' ')
   ctb_e=$(grep -nxF '# <<< machine-setup: claude token per cswap account' "$ctb_env" | cut -d: -f1 | tr '\n' ' ')
   ctb_o=$(grep -nF '__st_x=1; set +x' "$ctb_env" | cut -d: -f1 | tr '\n' ' ')
+  ctb_c=$(grep -nF 'set -x; unset __st_x' "$ctb_env" | cut -d: -f1 | tr '\n' ' ')
   if [ -n "$ctb_o" ]; then
-    ctb_s=${ctb_s% } ctb_e=${ctb_e% } ctb_o=${ctb_o% }
-    case "$ctb_s$ctb_e$ctb_o" in
+    ctb_s=${ctb_s% } ctb_e=${ctb_e% } ctb_o=${ctb_o% } ctb_c=${ctb_c% }
+    # The exact lines too: a hand-edited flag line is the operator's.
+    ctb_xo=$(grep -nxF "$CTB_OLD_OPEN" "$ctb_env" | cut -d: -f1)
+    ctb_xc=$(grep -nxF "$CTB_OLD_CLOSE" "$ctb_env" | cut -d: -f1)
+    case "$ctb_s$ctb_e$ctb_o$ctb_c" in
       *' '*) ctb_ok= ;;
       *) ctb_ok=1 ;;
     esac
-    if [ -n "$ctb_ok" ] && [ -n "$ctb_s" ] && [ -n "$ctb_e" ] &&
-        [ "$ctb_s" -lt "$ctb_o" ] && [ "$ctb_o" -lt "$ctb_e" ]; then
-      echo "  DIFFERS ~/.config/shell/env.sh lines $ctb_s-$ctb_e hold the old claude token block, which aborts env.sh under set -u"
+    if [ -n "$ctb_ok" ] && [ -n "$ctb_s" ] && [ -n "$ctb_e" ] && [ -n "$ctb_c" ] &&
+        [ "$ctb_xo" = "$ctb_o" ] && [ "$ctb_xc" = "$ctb_c" ] &&
+        [ "$ctb_s" -lt "$ctb_o" ] && [ "$ctb_o" -lt "$ctb_c" ] && [ "$ctb_c" -lt "$ctb_e" ]; then
+      echo "  DIFFERS ~/.config/shell/env.sh lines $ctb_o and $ctb_c hold the old claude token block's flag, which aborts env.sh under set -u"
       ctb_real=$ctb_env
       while [ -L "$ctb_real" ]; do
         ctb_link=$(readlink "$ctb_real")
@@ -3839,11 +3871,11 @@ claude_token_block() {
           *) ctb_real=$(dirname "$ctb_real")/$ctb_link ;;
         esac
       done
-      run claude_token_block_write "$ctb_real" "$ctb_s" "$ctb_e"
+      run claude_token_flag_write "$ctb_real" "$ctb_o" "$ctb_c"
     else
       echo "  WARN    ~/.config/shell/env.sh line $ctb_o sets __st_x outside one machine-setup block — replace that block by hand with the one in local-machine-setup/machine-setup.sh"
     fi
-    unset ctb_env ctb_s ctb_e ctb_o ctb_ok ctb_real ctb_link
+    unset ctb_env ctb_s ctb_e ctb_o ctb_c ctb_xo ctb_xc ctb_ok ctb_real ctb_link
     return 0
   fi
   # shellcheck disable=SC2016 # the literal text of a hand-written block
