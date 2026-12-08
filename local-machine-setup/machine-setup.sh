@@ -5408,10 +5408,16 @@ tmpdisk_create() { # mount, sectors
 }
 
 # MiB the helper holds beyond what the disk's files use; empty when a
-# read fails, so an unknown size never makes the disk again.
+# read fails, so an unknown size never makes the disk again. Its physical
+# footprint counts pages swapped or compressed away, which RSS misses
+# (sd:13056); RSS stands in only when footprint gives no number.
 tmpdisk_freed() { # mount, helper pid
   case $2 in ''|*[!0-9]*) return 0 ;; esac
-  td_rss=$(ps -o rss= -p "$2" 2>/dev/null | tr -d ' ') || return 0
+  td_rss=$(bound_step 30 footprint -f bytes --noCategories -p "$2" 2>/dev/null |
+    awk '$1 == "phys_footprint:" && $3 == "B" && $2 ~ /^[0-9]+$/ { print int($2 / 1024); exit }') || td_rss=
+  case $td_rss in
+    ''|*[!0-9]*) td_rss=$(ps -o rss= -p "$2" 2>/dev/null | tr -d ' ') || return 0 ;;
+  esac
   td_used=$(df -Pk "$1" 2>/dev/null | awk 'NR == 2 { print $3 }') || return 0
   case $td_rss in ''|*[!0-9]*) return 0 ;; esac
   case $td_used in ''|*[!0-9]*) return 0 ;; esac
