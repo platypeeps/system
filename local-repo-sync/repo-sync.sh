@@ -873,6 +873,10 @@ refresh_one() {
   fi
   if ! is_pinned "$r_dir"; then
     r_br=$(git -C "$r_dir" symbolic-ref -q --short HEAD 2>/dev/null || echo "an unborn HEAD")
+    if [ -n "$PIN_TO" ]; then
+      flag "!!! refused: --to: $r_dir is on $r_br, not pinned"
+      return 1
+    fi
     echo "=== $r_dir is on $r_br, not pinned; left alone"
     return 0
   fi
@@ -892,7 +896,11 @@ refresh_one() {
     flag "!!! failed: $r_dir has no origin/HEAD, origin/main or origin/master; still at $r_short"
     return 1
   fi
-  printf '%s\n' "$r_dir${US}origin/$r_def" >> "$TMPD/plan"
+  r_rev=origin/$r_def
+  if [ "$(hub_checkout "$r_dir" || true)" = pack ]; then
+    pin_plan "$r_dir" "$r_rev" || return 1
+  fi
+  printf '%s\n' "$r_dir$US$r_rev" >> "$TMPD/plan"
 }
 
 # After a failed switch: name the checkout's index.lock, if one is there,
@@ -1478,11 +1486,227 @@ pin_ready() {
   return 1
 }
 
+# --- the super-hotfix pin (pack sd:12912, sd:13045) -------------------------
+# `refresh --to <sha> --item <N>` moves the hub's pack to a super-hotfix
+# item's reviewed commit before the lane lands it. Once the move and any
+# settle passed, it writes this record: the commit, the item, the start in
+# epoch seconds and the origin main sha it left. While the record is live,
+# every refresh keeps the pack at its commit. The first refresh after the
+# item's newest lane entry reads merged or cancelled, origin main holds the
+# commit, or HOTFIX_PIN_HOURS pass, moves the pack to origin main and deletes
+# the record once that move passed. A kill between a move and the record
+# leaves a pack off main with no record, which the next refresh returns to
+# main with an attention line, or a record the next refresh finds due again.
+HOTFIX_PIN="${XDG_STATE_HOME:-$HOME/.local/state}/repo-sync/hotfix-pin"
+HOTFIX_PIN_HOURS=24
+SHA_RE='^[0-9a-f]{40}([0-9a-f]{24})?$'
+
+# Reads the record into hp_commit, hp_item, hp_started and hp_main. Returns 1
+# when there is none; 2, with the reason in hp_why, when it cannot be read or
+# a field is malformed.
+read_pin() {
+  [ -e "$HOTFIX_PIN" ] || return 1
+  if ! hp_text=$(cat "$HOTFIX_PIN" 2>/dev/null); then
+    hp_why="$HOTFIX_PIN cannot be read"; return 2
+  fi
+  hp_commit=$(printf '%s\n' "$hp_text" | sed -n 's/^commit=//p' | head -1)
+  hp_item=$(printf '%s\n' "$hp_text" | sed -n 's/^item=//p' | head -1)
+  hp_started=$(printf '%s\n' "$hp_text" | sed -n 's/^started=//p' | head -1)
+  hp_main=$(printf '%s\n' "$hp_text" | sed -n 's/^main=//p' | head -1)
+  hp_why="$HOTFIX_PIN is malformed"
+  printf '%s\n' "$hp_commit" | grep -Eq "$SHA_RE" || return 2
+  printf '%s\n' "$hp_main" | grep -Eq "$SHA_RE" || return 2
+  # Bounded lengths: shell arithmetic on a longer number wraps.
+  case $hp_item in ''|0*|*[!0-9]*|??????????*) return 2 ;; esac
+  case $hp_started in ''|*[!0-9]*|?????????????*) return 2 ;; esac
+}
+
+# Writes the record: commit $1, item $2, origin main sha $3, started now.
+# The rename replaces it whole, so a kill leaves no record or the new one.
+write_pin() {
+  { mkdir -p "${HOTFIX_PIN%/*}" \
+    && printf 'commit=%s\nitem=%s\nstarted=%s\nmain=%s\n' "$1" "$2" "$(date +%s)" "$3" > "$HOTFIX_PIN.tmp" \
+    && mv -f "$HOTFIX_PIN.tmp" "$HOTFIX_PIN"; } 2> /dev/null
+}
+
+# Prints the status of item $2's newest entry in checkout $1's lane, as
+# `sd-ship lane list --json` gives it, or nothing: no entry, or no answer.
+lane_state() {
+  { st_bounded 120 "$SD_PACK_ROOT/bin/sd-ship" -C "$1" lane list --json < /dev/null 2> /dev/null || :; } \
+    | python3 -I -c '
+import json, sys
+try:
+    entries = json.load(sys.stdin)["entries"]
+    mine = [e for e in entries if isinstance(e, dict)
+            and type(e.get("item")) is int and e["item"] == int(sys.argv[1])
+            and type(e.get("enqueue_seq")) is int]
+except Exception:
+    sys.exit(0)
+if mine:
+    status = max(mine, key=lambda e: e["enqueue_seq"]).get("status")
+    if isinstance(status, str) and status.isascii() and status.isalpha():
+        print(status)
+' "$2" 2> /dev/null || :
+}
+
+# With the record read: returns 0 when the pin of pack $1 is due to return
+# to $2 (origin main), with the reason in hp_why, and for the time limit the
+# attention line in hp_attention; 1 while it stays, hp_why saying why.
+pin_due() {
+  hp_attention=""
+  hp_age=$(( $(date +%s) - hp_started ))
+  if git -C "$1" merge-base --is-ancestor "$hp_commit" "$2" 2> /dev/null; then
+    hp_why="$2 holds it"; return 0
+  fi
+  hp_state=$(lane_state "$1" "$hp_item")
+  case $hp_state in
+    merged|cancelled) hp_why="its lane entry is $hp_state"; return 0 ;;
+  esac
+  # A start ahead of this clock is no age: it would keep the pin past the
+  # limit, so it returns.
+  if [ "$hp_age" -lt -300 ]; then
+    hp_why="its start is $(( -hp_age / 60 )) min ahead of this clock"; return 0
+  fi
+  if [ "$hp_age" -ge $((HOTFIX_PIN_HOURS * 3600)) ]; then
+    hp_why="it ran $((hp_age / 3600)) h unmerged, past the $HOTFIX_PIN_HOURS h limit"
+    hp_attention="SD_REPORT_ATTENTION: hotfix pin of sd:$hp_item at $hp_commit returned to main after $((hp_age / 3600)) h unmerged"
+    return 0
+  fi
+  hp_why="lane entry ${hp_state:-not read}, $((hp_age / 3600)) h of $HOTFIX_PIN_HOURS"
+  return 1
+}
+
+# For pack $1, whose origin main is $2: sets r_rev, the commit refresh moves
+# it to, and PIN_ACT: set (--to), keep, return or nothing. Returns 1 when a
+# --to is refused.
+pin_plan() {
+  PIN_ACT=""
+  r_rev=$2
+  hp_rc=0
+  read_pin || hp_rc=$?
+  if [ -n "$PIN_TO" ]; then
+    if [ "$hp_rc" = 2 ]; then
+      flag "!!! refused: --to: $hp_why; a refresh with no --to returns the pack to main and deletes it"
+      return 1
+    fi
+    if [ "$hp_rc" = 0 ] && { [ "$hp_commit" != "$PIN_TO" ] || [ "$hp_item" != "$PIN_ITEM" ]; }; then
+      flag "!!! refused: --to: the hotfix pin of sd:$hp_item at $hp_commit is live; a second waits for its return"
+      return 1
+    fi
+    if ! git -C "$1" cat-file -e "$PIN_TO^{commit}" 2> /dev/null; then
+      flag "!!! refused: --to: $1 holds no commit $PIN_TO"
+      return 1
+    fi
+    hp_s_to=$(pin_schema "$1" "$PIN_TO")
+    hp_s_main=$(pin_schema "$1" "$2")
+    if [ "$hp_s_to" != "$hp_s_main" ]; then
+      flag "!!! refused: --to: $PIN_TO holds lib/sd_db schema ${hp_s_to:-none}, $2 holds ${hp_s_main:-none}; a migrate cannot be undone by a return"
+      return 1
+    fi
+    if ! PIN_MAIN=$(git -C "$1" rev-parse -q --verify "$2^{commit}"); then
+      flag "!!! failed: --to: cannot read $2 in $1"
+      return 1
+    fi
+    r_rev=$PIN_TO
+    # A rerun of the live pin keeps its record, and so its start.
+    if [ "$hp_rc" = 0 ]; then PIN_ACT="keep"; else PIN_ACT="set"; fi
+    return 0
+  fi
+  case $hp_rc in
+    1)
+      if ! git -C "$1" merge-base --is-ancestor HEAD "$2" 2> /dev/null; then
+        echo "SD_REPORT_ATTENTION: $1 is at $(git -C "$1" rev-parse --short HEAD), which $2 does not hold, with no hotfix pin record; it returns to main"
+      fi ;;
+    2)
+      echo "SD_REPORT_ATTENTION: $hp_why; the pack returns to main and the record goes"
+      PIN_ACT="return" ;;
+    0)
+      hp_short=$(git -C "$1" rev-parse --short "$hp_commit" 2> /dev/null || echo "$hp_commit")
+      if pin_due "$1" "$2"; then
+        echo "hotfix pin: sd:$hp_item at $hp_short returns to main: $hp_why"
+        PIN_ACT="return"
+      else
+        echo "hotfix pin: sd:$hp_item stays at $hp_short: $hp_why"
+        r_rev=$hp_commit
+        PIN_ACT="keep"
+      fi ;;
+  esac
+}
+
+# Deletes the record after a return; returns 1 when it is still there.
+clear_pin() {
+  rm -f "$HOTFIX_PIN"
+  if [ -e "$HOTFIX_PIN" ]; then
+    flag "!!! failed: cannot delete $HOTFIX_PIN; the next refresh returns the pack again"
+    return 1
+  fi
+  echo "hotfix pin: deleted $HOTFIX_PIN"
+}
+
+# Reads refresh's options: --to <sha> and --item <N> into PIN_TO and
+# PIN_ITEM, --if-due into PIN_IF_DUE; each path, one a line, into
+# $TMPD/paths. Exits 2 on a bad one.
+refresh_opts() {
+  PIN_TO="" PIN_ITEM="" PIN_IF_DUE=""
+  : > "$TMPD/paths"
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      --to|--item)
+        if [ "$#" -lt 2 ]; then echo "repo-sync.sh refresh: $1 needs a value" >&2; exit 2; fi
+        if [ "$1" = --to ]; then PIN_TO=$2; else PIN_ITEM=$2; fi
+        shift 2 ;;
+      --if-due) PIN_IF_DUE=1; shift ;;
+      -*) echo "repo-sync.sh refresh: unknown option $1" >&2; exit 2 ;;
+      *) printf '%s\n' "$1" >> "$TMPD/paths"; shift ;;
+    esac
+  done
+  if [ -n "$PIN_TO$PIN_ITEM" ]; then
+    if ! printf '%s\n' "$PIN_TO" | grep -Eq "$SHA_RE"; then
+      echo "repo-sync.sh refresh: --to takes a full lower-case commit sha, with --item" >&2; exit 2
+    fi
+    case $PIN_ITEM in
+      ''|0*|*[!0-9]*|??????????*) echo "repo-sync.sh refresh: --item takes an item number, with --to" >&2; exit 2 ;;
+    esac
+  fi
+  if { [ -n "$PIN_TO" ] || [ -n "$PIN_IF_DUE" ]; } && [ -s "$TMPD/paths" ]; then
+    echo "repo-sync.sh refresh: --to and --if-due take no path; they act on the pack" >&2; exit 2
+  fi
+  if [ -n "$PIN_TO" ] && [ -n "$PIN_IF_DUE" ]; then
+    echo "repo-sync.sh refresh: --to and --if-due do not go together" >&2; exit 2
+  fi
+}
+
+# --if-due, for the hourly job: exits 0 with no drain unless a hotfix pin
+# is due to return; then sets RETURN_PACK to the pack to refresh.
+if_due() {
+  RETURN_PACK=$(hub_dir pack)
+  i_rc=0
+  read_pin || i_rc=$?
+  if [ "$i_rc" = 1 ]; then echo "refresh --if-due: no hotfix pin; nothing to do"; exit 0; fi
+  if [ -z "$RETURN_PACK" ]; then
+    echo "repo-sync.sh refresh --if-due: a hotfix pin is recorded and no pack is in the conf" >&2; exit 1
+  fi
+  if [ "$i_rc" = 0 ]; then
+    i_def=$(pin_default "$RETURN_PACK" || echo main)
+    if ! pin_due "$RETURN_PACK" "refs/remotes/origin/$i_def"; then
+      echo "refresh --if-due: hotfix pin of sd:$hp_item stays: $hp_why"; exit 0
+    fi
+  fi
+}
+
 # Refreshes each path given, or with none every pinned checkout in the conf.
 refresh() {
+  refresh_opts "$@"
   : > "$TMPD/targets"
-  if [ "$#" -gt 0 ]; then
-    for r_arg in "$@"; do printf '%s\n' "$r_arg" >> "$TMPD/targets"; done
+  if [ -n "$PIN_TO" ]; then
+    r_pack=$(hub_dir pack)
+    if [ -z "$r_pack" ]; then
+      echo "repo-sync.sh refresh: --to moves the pack, and no pack is in the conf" >&2
+      return 1
+    fi
+    printf '%s\n' "$r_pack" > "$TMPD/targets"
+  elif [ -s "$TMPD/paths" ]; then
+    cp "$TMPD/paths" "$TMPD/targets"
   else
     repo_list | while read -r subdir full_repo; do
       target="$ROOT/$subdir/${full_repo##*/}"
@@ -1511,6 +1735,8 @@ refresh() {
   # and the pack where they are, and the satellites follow them.
   r_failed=0
   r_hub_failed=0
+  r_pack_moved=""
+  PIN_ACT="" hp_attention=""
   : > "$TMPD/plan"
   # Every check and fetch runs before the services stop (sd:3535):
   # refresh_one only plans, so a refusal or a slow fetch costs no outage.
@@ -1558,19 +1784,40 @@ refresh() {
         # name it; withholding it refused the satellites for hours (sd:10986).
         r_rc=0
         pin_move "$r_dir" "$r_rev" refresh refreshed || r_rc=$?
+        # 0 or 2: the pack is at the planned commit.
+        if [ "$r_rc" -ne 1 ] && [ "$(hub_checkout "$r_dir" || true)" = pack ]; then r_pack_moved=1; fi
         if [ "$r_rc" -ne 0 ]; then
           r_failed=$((r_failed + 1))
           if [ "$r_rc" -ne 2 ] && hub_checkout "$r_dir" > /dev/null; then r_hub_failed=$((r_hub_failed + 1)); fi
         fi
         echo
       done 3< "$TMPD/plan"
+      r_settle=0
       if [ -e "$REFRESH_INTENT" ]; then
-        r_settle=0
         settle || r_settle=$?
         if [ "$r_settle" -ne 0 ]; then r_failed=$((r_failed + 1)) r_hub_failed=$((r_hub_failed + 1)); fi
         if [ "$r_settle" -eq 2 ]; then
           flag "!!! the services stay stopped and $REFRESH_INTENT stays, so no hub-pin goes out; refresh again to retry, or put the database and checkouts right by hand"
         fi
+      fi
+      # The record follows a pack move that passed, settle included: a
+      # failed one leaves it as it was, for the next refresh.
+      if [ -n "$r_pack_moved" ] && [ "$r_settle" -eq 0 ]; then
+        case $PIN_ACT in
+          set)
+            if write_pin "$PIN_TO" "$PIN_ITEM" "$PIN_MAIN"; then
+              echo "hotfix pin: sd:$PIN_ITEM at $PIN_TO, left $PIN_MAIN; wrote $HOTFIX_PIN"
+            else
+              flag "!!! failed: cannot write $HOTFIX_PIN; the pack is at $PIN_TO and the next refresh returns it to main"
+              r_failed=$((r_failed + 1))
+            fi ;;
+          return)
+            if clear_pin; then
+              [ -z "$hp_attention" ] || echo "$hp_attention"
+            else
+              r_failed=$((r_failed + 1))
+            fi ;;
+        esac
       fi
     fi
   fi
@@ -1626,6 +1873,9 @@ push_pins() {
   fi
   p_sha=$(git -C "$p_sys" rev-parse HEAD)
   p_pack_sha=$(git -C "$p_pack" rev-parse HEAD)
+  # A live hotfix pin runs on the hub alone: satellites keep the main it
+  # left, which origin holds and whose schema the pin's matches.
+  if read_pin; then p_pack_sha=$hp_main; fi
   # The last pin satellites were asked for (sd:6949). It moves only once
   # the push and the request both pass, so a refresh that failed either
   # leaves it, and the next one asks again. A first run takes the old tag.
@@ -2961,6 +3211,12 @@ case "$1" in
     TMPD=$(mktemp -d)
     trap 'rm -rf "$TMPD"' EXIT INT TERM
     load_list
+    refresh_opts "$@"
+    # The hourly job's check drains nothing unless a hotfix pin is due.
+    if [ -n "$PIN_IF_DUE" ]; then
+      if_due
+      set -- "$RETURN_PACK"
+    fi
     if [ "${REPO_SYNC_LANES_HELD:-}" != 1 ]; then
       drain_exec refresh "$@"
     fi
@@ -3293,6 +3549,23 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              tag may move backwards). A failed push, or a pinned system
              without a pinned pack, exits 1. On a satellite refresh refuses
              and names follow.
+  refresh --to <sha> --item <N>
+             the super-hotfix pin (pack sd:12912): refresh the pack alone
+             to commit <sha>, a full sha this checkout holds, for item N,
+             and write ~/.local/state/repo-sync/hotfix-pin: the commit,
+             the item, the start and the origin main sha it left. Refused:
+             another pin live, or a lib/sd_db schema other than main's.
+             While the pin is live, every refresh keeps the pack there and
+             hub-pin names the main it left. The first refresh after the
+             item's newest lane entry reads merged or cancelled, main holds
+             the commit, or 24 h pass, returns the pack to origin main and
+             deletes the record; at the 24 h limit it prints one
+             SD_REPORT_ATTENTION line naming the commit and its age. A pack
+             off main with no record, or a malformed record, returns too,
+             with one such line. Bad arguments exit 2.
+  refresh --if-due
+             for an hourly job: with no pin, or one not due, print why and
+             exit 0, draining nothing; with one due, refresh the pack.
   follow     on a satellite (one with ~/.config/sd/hub.json), fetch the
              hub-pin tag from the system origin and the pack sha it names
              from the pack origin and, where a checkout differs, drain the
