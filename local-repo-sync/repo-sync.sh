@@ -1492,8 +1492,8 @@ pin_ready() {
 # settle passed, it writes this record: the commit, the item, the start in
 # epoch seconds and the origin main sha it left. While the record is live,
 # every refresh keeps the pack at its commit. The first refresh after the
-# item's newest lane entry reads merged or cancelled, origin main holds the
-# commit, or HOTFIX_PIN_HOURS pass, moves the pack to origin main and deletes
+# item's newest lane entry reads merged or cancelled, the item is no longer
+# marked super, origin main holds the commit, or HOTFIX_PIN_HOURS pass, moves the pack to origin main and deletes
 # the record once that move passed. A kill between a move and the record
 # leaves a pack off main with no record, which the next refresh returns to
 # main with an attention line, or a record the next refresh finds due again.
@@ -1561,6 +1561,39 @@ if mine:
 ' "$2" 2> /dev/null || echo unanswered
 }
 
+# Prints item $2's hotfix mark as checkout $1's `sd task show --json`
+# reads it: its fields.hotfix, `none` for no mark, or `unanswered` when
+# sd failed or its answer is not that item. fields is a JSON string in
+# the pack's reply; an object is read too.
+hotfix_mark() {
+  m_rc=0
+  m_out=$(cd "$1" && st_bounded 120 env SD_REPO_ROOT="$1" "$SD_PACK_ROOT/bin/sd" task show "$2" --json < /dev/null 2> /dev/null) || m_rc=$?
+  if [ "$m_rc" != 0 ]; then echo unanswered; return 0; fi
+  printf '%s\n' "$m_out" | python3 -I -c '
+import json, sys
+try:
+    item = json.load(sys.stdin)["item"]
+    if type(item.get("id")) is not int or item["id"] != int(sys.argv[1]):
+        raise ValueError
+    fields = item.get("fields")
+    if isinstance(fields, str):
+        fields = json.loads(fields)
+    if fields is None:
+        fields = {}
+    if not isinstance(fields, dict):
+        raise ValueError
+    mark = fields.get("hotfix")
+    if mark is None or mark == "":
+        mark = "none"
+    if not (isinstance(mark, str) and mark.isascii() and mark.isalpha()):
+        raise ValueError
+except Exception:
+    print("unanswered")
+    sys.exit(0)
+print(mark)
+' "$2" 2> /dev/null || echo unanswered
+}
+
 # With the record read: returns 0 when the pin of pack $1 is due to return
 # to $2 (origin main), with the reason in hp_why, and for the time limit the
 # attention line in hp_attention; 1 while it stays, hp_why saying why.
@@ -1573,6 +1606,12 @@ pin_due() {
   hp_state=$(lane_state "$1" "$hp_item")
   case $hp_state in
     merged|cancelled) hp_why="its lane entry is $hp_state"; return 0 ;;
+  esac
+  # Off, or hot, in Details, Queue or the CLI asks for main (sd:13099);
+  # an unread mark keeps the pin, as an unread lane does.
+  case $(hotfix_mark "$1" "$hp_item") in
+    super|unanswered) ;;
+    *) hp_why="sd:$hp_item is no longer marked super"; return 0 ;;
   esac
   # A start ahead of this clock is no age: it would keep the pin past the
   # limit, so it returns.
@@ -3595,8 +3634,8 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              the main it left; a pack off main with no record naming it
              withholds hub-pin. The first refresh after the item's newest
              lane entry, its own or a bundle's that closes it, reads
-             merged or cancelled, main holds
-             the commit, or 24 h pass, returns the pack to origin main and
+             merged or cancelled, the item is no longer marked super,
+             main holds the commit, or 24 h pass, returns the pack to origin main and
              deletes the record; at the 24 h limit it prints one
              SD_REPORT_ATTENTION line naming the commit and its age. A pack
              off main with no record, or a malformed record, returns too,
