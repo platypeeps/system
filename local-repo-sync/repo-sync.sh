@@ -1529,24 +1529,36 @@ write_pin() {
     && mv -f "$HOTFIX_PIN.tmp" "$HOTFIX_PIN"; } 2> /dev/null
 }
 
-# Prints the status of item $2's newest entry in checkout $1's lane, as
-# `sd-ship lane list --json` gives it, or nothing: no entry, or no answer.
+# Prints the status of item $2's newest entry in checkout $1's lane: one
+# whose item is $2, or a bundle's whose closes list holds it. Prints
+# nothing for no entry, and `unanswered` when sd-ship failed or its answer
+# is not the list. `lane list` prints JSON with no flag; a pack before
+# sd:11541 refuses `--json`, so none is passed.
 lane_state() {
-  { st_bounded 120 "$SD_PACK_ROOT/bin/sd-ship" -C "$1" lane list --json < /dev/null 2> /dev/null || :; } \
-    | python3 -I -c '
+  l_rc=0
+  l_out=$(st_bounded 120 "$SD_PACK_ROOT/bin/sd-ship" -C "$1" lane list < /dev/null 2> /dev/null) || l_rc=$?
+  if [ "$l_rc" != 0 ]; then echo unanswered; return 0; fi
+  printf '%s\n' "$l_out" | python3 -I -c '
 import json, sys
+item = int(sys.argv[1])
+def lands(e):
+    closes = e.get("closes")
+    return (type(e.get("item")) is int and e["item"] == item) or (
+        isinstance(closes, list) and any(type(c) is int and c == item for c in closes))
 try:
     entries = json.load(sys.stdin)["entries"]
-    mine = [e for e in entries if isinstance(e, dict)
-            and type(e.get("item")) is int and e["item"] == int(sys.argv[1])
+    if not isinstance(entries, list):
+        raise ValueError
+    mine = [e for e in entries if isinstance(e, dict) and lands(e)
             and type(e.get("enqueue_seq")) is int]
 except Exception:
+    print("unanswered")
     sys.exit(0)
 if mine:
     status = max(mine, key=lambda e: e["enqueue_seq"]).get("status")
     if isinstance(status, str) and status.isascii() and status.isalpha():
         print(status)
-' "$2" 2> /dev/null || :
+' "$2" 2> /dev/null || echo unanswered
 }
 
 # With the record read: returns 0 when the pin of pack $1 is due to return
@@ -1572,7 +1584,11 @@ pin_due() {
     hp_attention="SD_REPORT_ATTENTION: hotfix pin of sd:$hp_item at $hp_commit returned to main after $((hp_age / 3600)) h unmerged"
     return 0
   fi
-  hp_why="lane entry ${hp_state:-not read}, $((hp_age / 3600)) h of $HOTFIX_PIN_HOURS"
+  case $hp_state in
+    unanswered) hp_state="unread: the lane did not answer" ;;
+    '') hp_state="none" ;;
+  esac
+  hp_why="lane entry $hp_state, $((hp_age / 3600)) h of $HOTFIX_PIN_HOURS"
   return 1
 }
 
@@ -1597,10 +1613,18 @@ pin_plan() {
       flag "!!! refused: --to: $1 holds no commit $PIN_TO"
       return 1
     fi
-    hp_s_to=$(pin_schema "$1" "$PIN_TO")
-    hp_s_main=$(pin_schema "$1" "$2")
-    if [ "$hp_s_to" != "$hp_s_main" ]; then
-      flag "!!! refused: --to: $PIN_TO holds lib/sd_db schema ${hp_s_to:-none}, $2 holds ${hp_s_main:-none}; a migrate cannot be undone by a return"
+    # Satellites follow the main the pin left, and a hub whose sd_db build
+    # digest (lib/sd_db's .py and .sql) differs refuses each of their calls,
+    # schema or not. Equal files also keep the schema, whose migrate no
+    # return could undo.
+    hp_diff=0
+    git -C "$1" diff --quiet "$2" "$PIN_TO" -- \
+      ':(glob)lib/sd_db/**/*.py' ':(glob)lib/sd_db/**/*.sql' 2> /dev/null || hp_diff=$?
+    if [ "$hp_diff" = 1 ]; then
+      flag "!!! refused: --to: $PIN_TO changes the sd_db build (lib/sd_db .py or .sql) against $2; satellites at main would be refused by the hub"
+      return 1
+    elif [ "$hp_diff" != 0 ]; then
+      flag "!!! failed: --to: cannot compare lib/sd_db at $PIN_TO with $2"
       return 1
     fi
     if ! PIN_MAIN=$(git -C "$1" rev-parse -q --verify "$2^{commit}"); then
@@ -1873,9 +1897,20 @@ push_pins() {
   fi
   p_sha=$(git -C "$p_sys" rev-parse HEAD)
   p_pack_sha=$(git -C "$p_pack" rev-parse HEAD)
-  # A live hotfix pin runs on the hub alone: satellites keep the main it
-  # left, which origin holds and whose schema the pin's matches.
-  if read_pin; then p_pack_sha=$hp_main; fi
+  # Satellites get only a pack commit origin's default branch holds. A
+  # live hotfix pin at HEAD runs on the hub alone: they keep the main it
+  # left, whose sd_db build the pin's matches. Any other HEAD off main (a
+  # pin whose record was not written, or a record for another commit)
+  # withholds the tag.
+  if ! p_def=$(pin_default "$p_pack") \
+      || ! git -C "$p_pack" merge-base --is-ancestor "$p_pack_sha" "refs/remotes/origin/$p_def" 2> /dev/null; then
+    if read_pin && [ "$hp_commit" = "$p_pack_sha" ]; then
+      p_pack_sha=$hp_main
+    else
+      flag "!!! failed: hub-pin not published: the pack is at $(git -C "$p_pack" rev-parse --short HEAD), which origin's default branch does not hold, and no hotfix pin record names it; satellites keep the old pins; refresh again to return it to main"
+      return 1
+    fi
+  fi
   # The last pin satellites were asked for (sd:6949). It moves only once
   # the push and the request both pass, so a refresh that failed either
   # leaves it, and the next one asks again. A first run takes the old tag.
@@ -3554,10 +3589,13 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              to commit <sha>, a full sha this checkout holds, for item N,
              and write ~/.local/state/repo-sync/hotfix-pin: the commit,
              the item, the start and the origin main sha it left. Refused:
-             another pin live, or a lib/sd_db schema other than main's.
-             While the pin is live, every refresh keeps the pack there and
-             hub-pin names the main it left. The first refresh after the
-             item's newest lane entry reads merged or cancelled, main holds
+             another pin live, or lib/sd_db .py or .sql files other than
+             main's (the sd_db build satellites must match). While the pin
+             is live, every refresh keeps the pack there and hub-pin names
+             the main it left; a pack off main with no record naming it
+             withholds hub-pin. The first refresh after the item's newest
+             lane entry, its own or a bundle's that closes it, reads
+             merged or cancelled, main holds
              the commit, or 24 h pass, returns the pack to origin main and
              deletes the record; at the 24 h limit it prints one
              SD_REPORT_ATTENTION line naming the commit and its age. A pack

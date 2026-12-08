@@ -17,11 +17,14 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_follow import FollowFixture  # noqa: E402
 
-# The pack's `sd-ship lane list --json` (SD_PACK_ROOT): prints LANE_LIST's
-# file, or fails with LANE_RC; logs each call to LANE_LOG.
+# The pack's `sd-ship lane list` (SD_PACK_ROOT): prints LANE_LIST's file,
+# JSON with no flag, or fails with LANE_RC; logs each call to LANE_LOG. It
+# refuses `--json` with exit 2, as the gate's pinned pack does: that flag
+# came later (pack sd:11541).
 SD_SHIP_STUB = """#!/bin/sh
 printf '%s\\n' "$*" >> "$LANE_LOG"
-[ -z "${LANE_RC:-}" ] || exit "$LANE_RC"
+case " $* " in *" --json "*) echo "sd-ship: unrecognized arguments: --json" >&2; exit 2 ;; esac
+[ -z "${LANE_RC:-}" ] || { echo "sd-ship: lane busy" >&2; exit "$LANE_RC"; }
 [ -z "${LANE_LIST:-}" ] || cat "$LANE_LIST"
 """
 
@@ -49,9 +52,12 @@ class PinFixture(FollowFixture):
     def fields(self):
         return dict(line.split("=", 1) for line in self.record.read_text().splitlines())
 
-    def lane(self, *entries):
+    def lane(self, *entries, closes=()):
+        """One entry per (item, status), in enqueue order; `closes` names
+        the bundle members each entry lands besides its item."""
         self.lane_file.write_text(json.dumps({"ok": True, "entries": [
-            {"item": item, "status": status, "enqueue_seq": seq}
+            {"item": item, "status": status, "enqueue_seq": seq,
+             "closes": list(closes)}
             for seq, (item, status) in enumerate(entries, 1)]}))
 
     def fix_commit(self, pack, path="fix", content="fix\n"):
@@ -209,7 +215,7 @@ class HotfixPinTest(unittest.TestCase):
         result = self.f.run("refresh", "--to", bump, "--item", ITEM, expect=1)
         self.assertEqual(self.main, self.f.head(self.pack))
         self.assertFalse(self.f.record.exists())
-        self.assertIn("schema", result.stdout)
+        self.assertIn("sd_db build", result.stdout)
 
     def test_an_unknown_commit_is_refused(self):
         self.f.run("refresh", "--to", "a" * 40, "--item", ITEM, expect=1)
@@ -234,6 +240,63 @@ class HotfixPinTest(unittest.TestCase):
         self.f.run("refresh", expect=0)
         self.assertEqual(new, self.f.head(self.pack))
         self.assertFalse(self.f.record.exists())
+
+    def test_a_bundle_member_returns_when_its_lead_entry_is_cancelled(self):
+        """The pin's item rides a bundle whose lead item names the entry."""
+        self.pin()
+        new = self.f.advance_origin(self.pack)
+        self.f.lane((7, "cancelled"), closes=(8, int(ITEM)))
+        self.f.run("refresh", expect=0)
+        self.assertEqual(new, self.f.head(self.pack))
+        self.assertFalse(self.f.record.exists())
+
+    def test_a_bundle_member_is_not_matched_by_a_longer_number(self):
+        self.pin()
+        self.f.lane((7, "merged"), closes=(int(ITEM + "1"),))
+        self.f.run("refresh", expect=0)
+        self.assertEqual(self.fix, self.f.head(self.pack))
+
+    def test_a_lane_that_fails_is_named_not_read_as_no_entry(self):
+        self.pin()
+        result = self.f.run("refresh", expect=0, extra_env={"LANE_RC": "3"})
+        self.assertEqual(self.fix, self.f.head(self.pack))
+        self.assertIn("lane did not answer", result.stdout)
+
+    def test_a_commit_that_changes_the_sd_db_build_is_refused(self):
+        """Satellites follow the main the pin left; a different sd_db build
+        on the hub refuses every satellite call, whatever the schema."""
+        code = self.f.fix_commit(self.pack, "lib/sd_db/workflow.py", "X = 1\n")
+        result = self.f.run("refresh", "--to", code, "--item", ITEM, expect=1)
+        self.assertEqual(self.main, self.f.head(self.pack))
+        self.assertFalse(self.f.record.exists())
+        self.assertIn("sd_db build", result.stdout)
+
+    def test_a_commit_that_changes_only_sd_db_prose_is_pinned(self):
+        """The build digest covers .py and .sql alone."""
+        prose = self.f.fix_commit(self.pack, "lib/sd_db/README.md", "notes\n")
+        self.f.run("refresh", "--to", prose, "--item", ITEM, expect=0)
+        self.assertEqual(prose, self.f.head(self.pack))
+
+    def test_a_failed_record_write_publishes_no_unmerged_commit(self):
+        """No record names the fix, so hub-pin is withheld, not the fix."""
+        before = self.f.hub_pin(self.system)
+        tmp = self.f.record.parent / "hotfix-pin.tmp"
+        tmp.mkdir(parents=True)
+        result = self.f.run("refresh", "--to", self.fix, "--item", ITEM, expect=1)
+        self.assertEqual(self.fix, self.f.head(self.pack))
+        self.assertFalse(self.f.record.exists())
+        self.assertEqual(before, self.f.hub_pin(self.system))
+        self.assertIn("hub-pin not published", result.stdout)
+
+    def test_a_record_naming_another_commit_publishes_no_unmerged_head(self):
+        """A record for one commit never vouches for another HEAD."""
+        self.pin()
+        other = self.f.fix_commit(self.pack, "other")
+        self.f.git(self.pack, "switch", "-q", "--detach", other)
+        before = self.f.hub_pin(self.system)
+        result = self.f.run("refresh", str(self.system), expect=1)
+        self.assertEqual(before, self.f.hub_pin(self.system))
+        self.assertIn("hub-pin not published", result.stdout)
 
     def test_bad_arguments_exit_2(self):
         for args in (["--to", "abc", "--item", ITEM], ["--to", self.fix],
