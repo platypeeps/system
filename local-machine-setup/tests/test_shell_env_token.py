@@ -277,3 +277,91 @@ class TokenBlock(base.SyntheticHome):
             done.set()
             writer.join(5)
         self.assertEqual((run.returncode, run.stdout), (0, "tok-a\n"), run.stderr)
+
+
+def secrets_wrap(body):
+    """env.sh as `secrets.sh import --write shell` leaves it: its load
+    block first and its cleanup last, around every other line (sd:13063)."""
+    import importlib
+    import pathlib
+    import sys
+    folder = str(pathlib.Path(__file__).resolve().parents[2] / "local-secrets")
+    sys.path.insert(0, folder)
+    try:
+        si = importlib.import_module("secrets_import")
+    finally:
+        sys.path.remove(folder)
+    return si.SHELL_HEAD + body + si.SHELL_FOOT
+
+
+# The block as machine-setup wrote it before sd:13063: it shared __st_x
+# with the secrets load block it sits inside, and unset it.
+OLD_BLOCK = START + """
+case $- in *x*) __st_x=1; set +x;; esac
+export CUSTOM_CLAUDE_CODE_OAUTH_TOKEN="$(security find-generic-password -s claude-code-oauth-token -w 2>/dev/null)"
+[ -n "${__st_x-}" ] && set -x; unset __st_x
+""" + END + "\n"
+
+
+class TokenBlockInsideSecrets(base.SyntheticHome):
+    """The block sits inside the secrets load block; neither may clobber
+    the other's xtrace flag (sd:13063)."""
+
+    def setUp(self):
+        super().setUp()
+        self.env_sh = self.home / ".config/shell/env.sh"
+        self.env_sh.parent.mkdir(parents=True)
+
+    def source(self, flag):
+        import subprocess
+        security = self.stubs / "security-fake"
+        base.write_exec(security / "security",
+                        '#!/bin/sh\n[ "$3" = claude-code-oauth-token ] && echo synthetic-key && exit 0\nexit 44\n')
+        out = {}
+        for shell in ("/bin/sh", "/bin/bash"):
+            out[shell] = subprocess.run(
+                [shell, flag, "-c", f'. "{self.env_sh}"; t=$-; set +x; echo "$t"'],
+                env={"HOME": str(self.home), "PATH": f"{security}:/usr/bin:/bin"},
+                capture_output=True, text=True, check=False)
+        return out
+
+    def assert_sources_clean(self):
+        for shell, run in self.source("-u").items():
+            self.assertEqual((run.returncode, run.stderr), (0, ""), shell)
+        for shell, run in self.source("-x").items():
+            self.assertEqual(run.returncode, 0, f"{shell}: {run.stderr}")
+            self.assertIn("x", run.stdout, f"{shell}: xtrace not restored")
+            self.assertNotIn("synthetic-key", run.stderr, f"{shell} traced the key")
+
+    def test_the_new_block_sources_under_set_u(self):
+        self.env_sh.write_text(secrets_wrap(BEFORE + OLD + AFTER))
+        self.run_tooling("--apply")
+        self.assertIn(START, self.env_sh.read_text())
+        self.assert_sources_clean()
+
+    def test_an_old_block_is_rewritten_once(self):
+        self.env_sh.write_text(secrets_wrap(BEFORE + OLD_BLOCK + AFTER))
+        first = self.env_sh.read_text().split("\n").index(START) + 1
+        out = self.run_tooling()
+        self.assertIn(f"DIFFERS ~/.config/shell/env.sh lines {first}-{first + 4} "
+                      "hold the old claude token block", out)
+        self.assertIn("__st_x=1; set +x", self.env_sh.read_text())
+        self.run_tooling("--apply")
+        text = self.env_sh.read_text()
+        self.assertEqual(text.count(START), 1, text)
+        self.assertNotIn("__st_x=1; set +x", text)
+        self.assertIn(BEFORE + START, text)
+        self.assertIn(END + "\n" + AFTER, text)
+        self.assert_sources_clean()
+        out = self.run_tooling("--apply")
+        self.assertIn("ok      ~/.config/shell/env.sh reads the claude token per account", out)
+        self.assertEqual(self.env_sh.read_text(), text)
+
+    def test_an_old_line_outside_one_block_is_named_and_kept(self):
+        loose = "case $- in *x*) __st_x=1; set +x;; esac\n"
+        for text in (secrets_wrap(BEFORE + loose + AFTER),
+                     secrets_wrap(BEFORE + OLD_BLOCK + OLD_BLOCK + AFTER)):
+            self.env_sh.write_text(text)
+            out = self.run_tooling("--apply")
+            self.assertIn("sets __st_x outside one machine-setup block", out)
+            self.assertEqual(self.env_sh.read_text(), text)

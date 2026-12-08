@@ -3764,28 +3764,31 @@ claude_token_block_text() {
 # One `claude setup-token` key per account in the Keychain, stored by
 # `cswap.sh keys` under its email and organization; headless runs follow
 # the account in ~/.claude.json. No xtrace while the key is read.
-case $- in *x*) __st_x=1; set +x;; esac
+# Its own flag: the secrets load block around it keeps __st_x (sd:13063).
+_cc_x=; case $- in *x*) _cc_x=1; set +x;; esac
 # One read of ~/.claude.json: cswap may swap it between two reads.
 _cc_json="$(cat "$HOME/.claude.json" 2>/dev/null)" || _cc_json=
 _cc_acct="$(printf '%s' "$_cc_json" | /usr/bin/plutil -extract oauthAccount.emailAddress raw -o - - 2>/dev/null)" || _cc_acct=
 _cc_org="$(printf '%s' "$_cc_json" | /usr/bin/plutil -extract oauthAccount.organizationUuid raw -o - - 2>/dev/null)" || _cc_org=
 export CUSTOM_CLAUDE_CODE_OAUTH_TOKEN="$( { [ -n "$_cc_acct" ] && [ -n "$_cc_org" ] && security find-generic-password -s "claude-code-oauth-token-$_cc_acct" -a "$_cc_org" -w 2>/dev/null; } || security find-generic-password -s claude-code-oauth-token -w 2>/dev/null)"
 unset _cc_json _cc_acct _cc_org
-[ -n "${__st_x-}" ] && set -x; unset __st_x
+[ -z "$_cc_x" ] || set -x; unset _cc_x
 # <<< machine-setup: claude token per cswap account
 TOKENEOF
 }
 
-# Replace line <n> of env.sh with the block, through a 600 temp file in the
-# same folder and one rename, so a crash leaves the old file whole.
-claude_token_block_write() { # env.sh, line
+# Replace lines <first> to <last> of env.sh with the block, through a 600
+# temp file in the same folder and one rename, so a crash leaves the old
+# file whole.
+claude_token_block_write() { # env.sh, first line, last line (default first)
   ctw_tmp="$1.sd9905.$$"
+  ctw_last=${3:-$2}
   # Each part must succeed: a failed head under a good tail would rename a
   # file missing its first lines over env.sh. macOS head refuses -n 0, so
   # line 1 has no head.
   if (umask 077
       { { [ "$2" -eq 1 ] || head -n "$(($2 - 1))" "$1"; } && claude_token_block_text &&
-        tail -n "+$(($2 + 1))" "$1"; } > "$ctw_tmp") &&
+        tail -n "+$((ctw_last + 1))" "$1"; } > "$ctw_tmp") &&
       mv "$ctw_tmp" "$1"; then
     return 0
   fi
@@ -3810,6 +3813,37 @@ claude_token_block() {
     echo "  DIFFERS ~/.config/shell/env.sh line ${ctb_email% } reads the claude token by email alone — an older item of that name shadows the key cswap.sh keys stored for the organization; replace the block by hand with:"
     claude_token_block_text | sed 's/^/            /'
     unset ctb_env ctb_email
+    return 0
+  fi
+  # The block before sd:13063 shared __st_x with the secrets load block
+  # it sits inside and unset it: under set -u the load block's cleanup
+  # then aborted env.sh. One start and one end marker, in order, with the
+  # old line between them, are swapped for the block; else it is named.
+  ctb_s=$(grep -nxF '# >>> machine-setup: claude token per cswap account (sd:9905)' "$ctb_env" | cut -d: -f1 | tr '\n' ' ')
+  ctb_e=$(grep -nxF '# <<< machine-setup: claude token per cswap account' "$ctb_env" | cut -d: -f1 | tr '\n' ' ')
+  ctb_o=$(grep -nF '__st_x=1; set +x' "$ctb_env" | cut -d: -f1 | tr '\n' ' ')
+  if [ -n "$ctb_o" ]; then
+    ctb_s=${ctb_s% } ctb_e=${ctb_e% } ctb_o=${ctb_o% }
+    case "$ctb_s$ctb_e$ctb_o" in
+      *' '*) ctb_ok= ;;
+      *) ctb_ok=1 ;;
+    esac
+    if [ -n "$ctb_ok" ] && [ -n "$ctb_s" ] && [ -n "$ctb_e" ] &&
+        [ "$ctb_s" -lt "$ctb_o" ] && [ "$ctb_o" -lt "$ctb_e" ]; then
+      echo "  DIFFERS ~/.config/shell/env.sh lines $ctb_s-$ctb_e hold the old claude token block, which aborts env.sh under set -u"
+      ctb_real=$ctb_env
+      while [ -L "$ctb_real" ]; do
+        ctb_link=$(readlink "$ctb_real")
+        case "$ctb_link" in
+          /*) ctb_real=$ctb_link ;;
+          *) ctb_real=$(dirname "$ctb_real")/$ctb_link ;;
+        esac
+      done
+      run claude_token_block_write "$ctb_real" "$ctb_s" "$ctb_e"
+    else
+      echo "  WARN    ~/.config/shell/env.sh line $ctb_o sets __st_x outside one machine-setup block — replace that block by hand with the one in local-machine-setup/machine-setup.sh"
+    fi
+    unset ctb_env ctb_s ctb_e ctb_o ctb_ok ctb_real ctb_link
     return 0
   fi
   # shellcheck disable=SC2016 # the literal text of a hand-written block
