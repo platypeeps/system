@@ -178,6 +178,20 @@ class CheckoutGuard(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertDenied(self.bash(command), self.system)
 
+    def test_a_read_verb_that_writes_its_output_is_denied(self):
+        """Review of sd:13061: diff and log options ride on the read verbs,
+        and `--output` writes a file; so may a word the reader cannot know."""
+        for command in (f"git -C {self.system} stash show --output=README.md",
+                        f"git -C {self.system} stash list --output README.md",
+                        f"git -C {self.system} stash show '--output=a b'",
+                        f"git -C {self.system} log -1 --output=x",
+                        f"git -C {self.system} diff --output=x",
+                        f"git -C {self.system} show --output=x HEAD",
+                        f"read X; git -C {self.system} stash show $X"):
+            with self.subTest(command=command):
+                self.assertDenied(self.bash(command), self.system)
+        self.assertEqual(self.bash(f"git -C {self.system} log --oneline -3"), "allow")
+
     def test_shell_writes_into_a_checkout_are_denied(self):
         for command in ("mkdir -p docs/work/2026-10-24-x",
                         "touch notes.md",

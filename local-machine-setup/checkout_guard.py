@@ -23,7 +23,8 @@ agents write, so a copy of this file run from one protects nothing there.
   commands; a name `readonly`, `declare`, `typeset`, `local` or
   `export -n` touches is unknown, and so is every name after a bare
   `readonly`. A quoted or escaped operator is plain text. Fetch,
-  worktree, branch, `stash list|show` and every read pass.
+  worktree, branch, `stash list|show` and every read pass, but one
+  given `--output` or a word the reader cannot know.
 - A change that may not happen keeps the old state beside the new one: a
   command after `&&` or `||`, in an `if`, loop or `case` body, a pipeline
   stage, a `&` job, and every change itself, since `unset`, `set --`,
@@ -730,7 +731,8 @@ def git_target(words, cwd, variables, spend):
 
     `stash list` and `stash show` read, so their verb is the pair, which
     GIT_WRITES does not hold; bare `stash` and every other form write
-    (sd:13061)."""
+    (sd:13061). A read verb given `--output` writes all the same: the
+    caller checks the words for it."""
     i, folders = 1, [cwd]
     while i < len(words) and words[i].startswith("-"):
         if words[i] == "-C" and i + 1 < len(words):
@@ -1293,7 +1295,13 @@ class Reader:
             out.add(world.moved(None, ())._replace(changes=(("*", frozenset([UNKNOWN])),)))
         elif name == "git":
             folders, verb = git_target(command, world.cwd, variables, self.spend)
-            for folder in folders if verb in GIT_WRITES else ():
+            # a read verb takes diff and log options, and `--output` writes a
+            # file (`--outp` and shorter are ambiguous with --output-indicator-*,
+            # so git refuses them); a word the reader cannot know may be it
+            writes = verb in GIT_WRITES or any(
+                UNKNOWN in piece or piece.translate(LITERAL).split("=")[0] == "--output"
+                for word in command[1:] for piece in fields(word, variables, None, self.spend))
+            for folder in folders if writes else ():
                 if folder is None:
                     self.spend.note("git writes in a folder it cannot know")
                     continue
