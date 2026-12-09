@@ -15,6 +15,8 @@
 # independent. Within a repository the merges stay serial: Dependabot PRs
 # share a base branch, so merging the first can leave the second conflicted.
 # Readers fan out, one writer per repository.
+# The subagents run in the foreground: a reply that ended while background
+# ones still ran carried no RESULT line, and the run failed (sd:13133).
 #
 # Two gates decide which repositories it touches, and they answer different
 # questions. Write access says a merge would succeed; the owner gate says one
@@ -49,7 +51,7 @@
 # from an unmerged branch produces one that breaks the moment you switch away.
 JOB_SCHEDULE="20 6 * * *"
 JOB_DIR="$HOME/repos"
-JOB_PROMPT="You are an unattended scheduled run of the 'dependabot-daily' routine. Run \`sd store get sys.routine dependabot-daily --field body\` and carry out its output exactly as written. If that command fails or prints nothing, merge nothing, and end your reply with the line \`RESULT: failed: <its error>\`. When the sweep has run, end your reply with the line \`RESULT: swept\`. It is a contract, not a suggestion: the four merge conditions are all required, both repository gates are required, and anything failing one of them is reported rather than merged. You are running with permissions skipped and nobody is watching, so do not widen any rule to cover a case it does not name."
+JOB_PROMPT="You are an unattended scheduled run of the 'dependabot-daily' routine. Run \`sd store get sys.routine dependabot-daily --field body\` and carry out its output exactly as written. If that command fails or prints nothing, merge nothing, and end your reply with the line \`RESULT: failed: <its error>\`. Start every subagent in the foreground, all in one message so they still run in parallel, never in the background: a reply that ends while one runs carries no RESULT line and fails the run. When the sweep has run, end your reply with the line \`RESULT: swept\`. It is a contract, not a suggestion: the four merge conditions are all required, both repository gates are required, and anything failing one of them is reported rather than merged. You are running with permissions skipped and nobody is watching, so do not widen any rule to cover a case it does not name."
 # claude -p exits 0 whatever the run concluded: only a sweep that ran passes.
 JOB_RESULT_OK="^RESULT: swept$"
 JOB_MODEL=""

@@ -519,7 +519,9 @@ class CriticalSkipsTestFiles(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary).resolve()
             repo = home / "repos" / "owner" / "project"
-            files = ["tests/a.py", "tools/test_b.py", "pkg/c_test.go", "fixtures/d.json", "src/e.py"]
+            # `test/` is JavaScript's folder name; its fixtures failed the weekly run (sd:13133).
+            files = ["tests/a.py", "tools/test_b.py", "pkg/c_test.go", "fixtures/d.json",
+                     "poc/cli/test/helpers/f.js", "src/e.py"]
             for name in files:
                 (repo / name).parent.mkdir(parents=True, exist_ok=True)
                 (repo / name).write_text(f'key = "{self.FAKE}"\n')
