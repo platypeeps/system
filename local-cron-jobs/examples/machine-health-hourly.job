@@ -11,7 +11,15 @@
 # the run says so and exits 0 (sd:11271).
 JOB_SCHEDULE="15 * * * *"
 JOB_TIMEOUT="5m"
-JOB_COMMAND="sd=\"\${SD_PACK_ROOT:-\$HOME/repos/platypeeps/sd-workflow}/bin/sd\"; if [ ! -x \"\$sd\" ]; then echo \"skipped: no sd pack at \$sd\"; exit 0; fi; \"\$sd\" services list --record 3600"
+# Tailscale first (sd:13060): on a satellite a stopped Tailscale cuts sd
+# off from the hub, and a day of reports was lost that way. A bounded
+# `tailscale status` that reads "Tailscale is stopped." runs a bounded
+# `tailscale up`; any other state (running, logged out, no daemon) is left
+# alone, and the report runs either way. The steps log to the job's log.
+# No tailscale on PATH or in ~/.local/bin: nothing to do.
+MACHINE_HEALTH_TAILSCALE=". \"$ROOT/../lib/bounded.sh\"; ts=\$(command -v tailscale) || { ts=\"\$HOME/.local/bin/tailscale\"; [ -x \"\$ts\" ] || ts=; }; if [ -n \"\$ts\" ]; then ts_out=\$(ST_STEP_FD3=1 st_step 20 \"\$ts\" status 3>&2 2>&1); if printf '%s\\n' \"\$ts_out\" | grep -qxF 'Tailscale is stopped.'; then echo 'tailscale is stopped; bringing it up before sd'; st_step 60 \"\$ts\" up || echo 'warning: tailscale up failed; sd may not reach the hub'; fi; fi"
+JOB_COMMAND="$MACHINE_HEALTH_TAILSCALE; sd=\"\${SD_PACK_ROOT:-\$HOME/repos/platypeeps/sd-workflow}/bin/sd\"; if [ ! -x \"\$sd\" ]; then echo \"skipped: no sd pack at \$sd\"; exit 0; fi; \"\$sd\" services list --record 3600"
 JOB_PROMPT=""
 JOB_MODEL=""
 JOB_CLAUDE_ARGS=""
+unset MACHINE_HEALTH_TAILSCALE

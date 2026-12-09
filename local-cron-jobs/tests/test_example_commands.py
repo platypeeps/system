@@ -90,6 +90,52 @@ class MachineHealthWithoutPackTest(unittest.TestCase):
         self.assertIn("no sd pack", result.stdout + result.stderr)
 
 
+class MachineHealthTailscaleTest(unittest.TestCase):
+    """sd:13060: a stopped Tailscale is brought up before the job runs sd."""
+
+    def run_job(self, status_out, status_rc, up_rc=0):
+        job = EXAMPLES / "machine-health-hourly.job"
+        fx = Fixture()
+        self.addCleanup(fx.destroy)
+        calls = fx.tmp / "calls"
+        stubs = fx.tmp / "ts-bin"
+        stubs.mkdir()
+        tailscale = stubs / "tailscale"
+        tailscale.write_text(
+            "#!/bin/sh\n"
+            f'echo "tailscale $*" >> "{calls}"\n'
+            f'[ "$1" = status ] && {{ printf "%s\\n" "{status_out}"; exit {status_rc}; }}\n'
+            f"exit {up_rc}\n")
+        tailscale.chmod(0o755)
+        pack = fx.tmp / "pack"
+        sd = pack / "bin" / "sd"
+        sd.parent.mkdir(parents=True)
+        sd.write_text(f'#!/bin/sh\necho "sd $*" >> "{calls}"\n')
+        sd.chmod(0o755)
+        env_sh = fx.home / ".config" / "shell" / "env.sh"
+        env_sh.parent.mkdir(parents=True)
+        env_sh.write_text(f'export SD_PACK_ROOT="{pack}"\nexport PATH="{stubs}:$PATH"\n')
+        fx.write_job(job.stem, job.read_text())
+        result = fx.exec_job(job.stem)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return calls.read_text().splitlines(), result.stdout + result.stderr
+
+    def test_a_stopped_tailscale_comes_up_before_sd(self):
+        calls, out = self.run_job("Tailscale is stopped.", 1)
+        self.assertEqual(calls, ["tailscale status", "tailscale up", "sd services list --record 3600"])
+        self.assertIn("tailscale up (bound", out)
+
+    def test_a_running_tailscale_is_left_alone(self):
+        calls, _ = self.run_job("192.0.2.1  host  operator@  macOS  -", 0)
+        self.assertEqual(calls, ["tailscale status", "sd services list --record 3600"])
+
+    def test_a_failed_up_still_runs_sd(self):
+        # NeedsLogin and the like: up fails, the report still goes out.
+        calls, out = self.run_job("Tailscale is stopped.", 1, up_rc=1)
+        self.assertIn("tailscale up failed", out)
+        self.assertEqual(calls[-1], "sd services list --record 3600")
+
+
 class LaneRunJobTest(unittest.TestCase):
     """The lane job is one file for every machine: `sd-ship lane run --hosted` (sd:3003).
 
