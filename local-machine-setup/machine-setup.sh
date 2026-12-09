@@ -3777,20 +3777,44 @@ unset _cc_json _cc_acct _cc_org
 TOKENEOF
 }
 
-# Replace line <n> of env.sh with the block, through a 600 temp file in the
-# same folder and one rename, so a crash leaves the old file whole.
-claude_token_block_write() { # env.sh, line
+# The old one-line export the block replaces, and any line that sets the
+# variable: the check and the write match lines by these.
+CTB_OLD_ERE='^[[:space:]]*export[[:space:]]+CUSTOM_CLAUDE_CODE_OAUTH_TOKEN="\$\(security find-generic-password -s claude-code-oauth-token -w( 2>/dev/null)?\)"[[:space:]]*$'
+CTB_ANY_ERE='^[[:space:]]*(export[[:space:]]+)?CUSTOM_CLAUDE_CODE_OAUTH_TOKEN='
+
+# Replace the old export in env.sh with the block, and no other line. The
+# write trusts no earlier read (sd:13077): it takes one snapshot, finds
+# the export again in it by its text (the one line that sets the
+# variable), writes a 600 temp file in the same folder, and renames only
+# while env.sh still equals the snapshot, so a save in between wins and
+# the next run migrates. A crash leaves the old file whole. Text reaches
+# awk through the environment and the file on stdin, as below.
+claude_token_block_write() { # env.sh
   ctw_tmp="$1.sd9905.$$"
-  # Each part must succeed: a failed head under a good tail would rename a
-  # file missing its first lines over env.sh. macOS head refuses -n 0, so
-  # line 1 has no head.
+  ctw_snap="$1.sd9905.$$.read"
+  ctw_new=$(claude_token_block_text) || return 1
   if (umask 077
-      { { [ "$2" -eq 1 ] || head -n "$(($2 - 1))" "$1"; } && claude_token_block_text &&
-        tail -n "+$(($2 + 1))" "$1"; } > "$ctw_tmp") &&
+      cat "$1" > "$ctw_snap" || exit 1
+      # awk drops a line's bytes from a NUL on: such a file is not
+      # rewritten here.
+      tr -d '\000' < "$ctw_snap" | cmp -s - "$ctw_snap" || exit 1
+      # 1 when the last byte is a newline: the copy ends as the file does.
+      ctw_nl=$(tail -c 1 "$ctw_snap" | wc -l | tr -d ' ')
+      CTW_OLD=$CTB_OLD_ERE CTW_ANY=$CTB_ANY_ERE CTW_NEW=$ctw_new CTW_NL=$ctw_nl awk '
+        $0 ~ ENVIRON["CTW_ANY"] { any++ }
+        { line = $0 }
+        $0 ~ ENVIRON["CTW_OLD"] { old++; line = ENVIRON["CTW_NEW"] }
+        { printf "%s%s", (NR > 1 ? "\n" : ""), line }
+        END {
+          if (old != 1 || any != 1) exit 1
+          if (ENVIRON["CTW_NL"] == 1) printf "\n"
+        }' < "$ctw_snap" > "$ctw_tmp" || exit 1
+      cmp -s "$ctw_snap" "$1") &&
       mv "$ctw_tmp" "$1"; then
+    rm -f "$ctw_snap"
     return 0
   fi
-  rm -f "$ctw_tmp"
+  rm -f "$ctw_tmp" "$ctw_snap"
   return 1
 }
 
@@ -3907,8 +3931,8 @@ claude_token_block() {
     echo "  ok      ~/.config/shell/env.sh reads the claude token per account"
     return 0
   fi
-  ctb_old=$(grep -nE '^[[:space:]]*export[[:space:]]+CUSTOM_CLAUDE_CODE_OAUTH_TOKEN="\$\(security find-generic-password -s claude-code-oauth-token -w( 2>/dev/null)?\)"[[:space:]]*$' "$ctb_env" | cut -d: -f1)
-  ctb_any=$(grep -nE '^[[:space:]]*(export[[:space:]]+)?CUSTOM_CLAUDE_CODE_OAUTH_TOKEN=' "$ctb_env" | cut -d: -f1 | tr '\n' ' ')
+  ctb_old=$(grep -nE "$CTB_OLD_ERE" "$ctb_env" | cut -d: -f1)
+  ctb_any=$(grep -nE "$CTB_ANY_ERE" "$ctb_env" | cut -d: -f1 | tr '\n' ' ')
   if [ -n "$ctb_old" ] && [ "$ctb_any" = "$ctb_old " ]; then
     echo "  DIFFERS ~/.config/shell/env.sh line $ctb_old reads one claude token for every account"
     # A symlinked env.sh is changed in its target: a rename over the link
@@ -3922,7 +3946,7 @@ claude_token_block() {
         *) ctb_real=$(dirname "$ctb_real")/$ctb_link ;;
       esac
     done
-    run claude_token_block_write "$ctb_real" "$ctb_old"
+    run claude_token_block_write "$ctb_real"
   elif [ -n "$ctb_any" ]; then
     echo "  WARN    ~/.config/shell/env.sh line ${ctb_any% } sets CUSTOM_CLAUDE_CODE_OAUTH_TOKEN its own way — store the key with cswap.sh keys and replace the line with the block in local-machine-setup/machine-setup.sh (edit by hand)"
   fi

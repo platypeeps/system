@@ -125,16 +125,78 @@ class TokenBlock(base.SyntheticHome):
         self.assertEqual(self.env_sh.read_text(), BEFORE + own + AFTER)
 
     def test_a_failed_splice_keeps_env_sh_whole(self):
-        # A head that fails on env.sh alone: tail still succeeds after it.
-        base.write_exec(self.stubs / "head",
-                        '#!/bin/sh\ncase "$*" in *.config/shell/env.sh) exit 1 ;; esac\n'
-                        'exec /usr/bin/head "$@"\n')
+        # The splice fails after writing part of the temp file.
+        base.write_exec(self.stubs / "awk",
+                        '#!/bin/sh\n[ -z "$CTW_OLD" ] || { echo partial; exit 1; }\n'
+                        'exec /usr/bin/awk "$@"\n')
         self.write(BEFORE + OLD + AFTER)
         with self.assertRaises(AssertionError) as failed:   # the run exits 1
             self.run_tooling("--apply")
         self.assertIn("FAILED  claude_token_block_write", str(failed.exception))
         self.assertEqual(self.env_sh.read_text(), BEFORE + OLD + AFTER)
         self.assertEqual(sorted(p.name for p in self.env_sh.parent.iterdir()), ["env.sh"])
+
+    def test_an_edit_after_the_check_replaces_the_old_line_by_text(self):
+        # sd:13077: a line saved above the old export after the stage read
+        # its number; the write finds the export again by its text.
+        target = self.home / "dotfiles/env.sh"
+        target.parent.mkdir()
+        target.write_text(BEFORE + OLD + AFTER)
+        self.env_sh.symlink_to(target)
+        base.write_exec(self.stubs / "readlink",
+                        f'#!/bin/sh\n{{ echo "export EARLY=change-me"; cat "{target}"; }} > "{target}.new"\n'
+                        f'mv "{target}.new" "{target}"\nexec /usr/bin/readlink "$@"\n')
+        self.run_tooling("--apply")
+        after = target.read_text()
+        self.assertTrue(after.startswith("export EARLY=change-me\n" + BEFORE + START + "\n"), after)
+        self.assertTrue(after.endswith(END + "\n" + AFTER), after)
+        self.assertNotIn(OLD, after)
+
+    def test_an_edit_before_the_rename_wins_and_the_next_run_migrates(self):
+        base.write_exec(self.stubs / "awk",
+                        '#!/bin/sh\n[ -z "$CTW_OLD" ] || echo "export LATE=change-me" >> "$HOME/.config/shell/env.sh"\n'
+                        'exec /usr/bin/awk "$@"\n')
+        self.write(BEFORE + OLD + AFTER)
+        with self.assertRaises(AssertionError) as failed:   # the run exits 1
+            self.run_tooling("--apply")
+        self.assertIn("FAILED  claude_token_block_write", str(failed.exception))
+        self.assertEqual(self.env_sh.read_text(), BEFORE + OLD + AFTER + "export LATE=change-me\n")
+        self.assertEqual(sorted(p.name for p in self.env_sh.parent.iterdir()), ["env.sh"])
+        (self.stubs / "awk").unlink()
+        self.run_tooling("--apply")
+        after = self.env_sh.read_text()
+        self.assertNotIn(OLD, after)
+        self.assertTrue(after.endswith(END + "\n" + AFTER + "export LATE=change-me\n"), after)
+
+    def test_a_nul_byte_saved_after_the_check_is_kept(self):
+        # awk drops a line's bytes from a NUL on: such a file is refused,
+        # never rewritten short (sd:13077 review).
+        target = self.home / "dotfiles/env.sh"
+        target.parent.mkdir()
+        target.write_text(BEFORE + OLD + AFTER)
+        self.env_sh.symlink_to(target)
+        base.write_exec(self.stubs / "readlink",
+                        f'#!/bin/sh\n{{ printf "a\\000b\\n"; cat "{target}"; }} > "{target}.new"\n'
+                        f'mv "{target}.new" "{target}"\nexec /usr/bin/readlink "$@"\n')
+        with self.assertRaises(AssertionError) as failed:   # the run exits 1
+            self.run_tooling("--apply")
+        self.assertIn("FAILED  claude_token_block_write", str(failed.exception))
+        self.assertEqual(target.read_bytes(), b"a\0b\n" + (BEFORE + OLD + AFTER).encode())
+        self.assertEqual(sorted(p.name for p in target.parent.iterdir()), ["env.sh"])
+
+    def test_a_second_old_export_saved_after_the_check_is_refused(self):
+        # Two copies of the old export: which one the check meant is unknown.
+        target = self.home / "dotfiles/env.sh"
+        target.parent.mkdir()
+        target.write_text(BEFORE + OLD + AFTER)
+        self.env_sh.symlink_to(target)
+        base.write_exec(self.stubs / "readlink",
+                        f'#!/bin/sh\n{{ cat "{target}"; printf "%s" \'{OLD}\'; }} > "{target}.new"\n'
+                        f'mv "{target}.new" "{target}"\nexec /usr/bin/readlink "$@"\n')
+        with self.assertRaises(AssertionError) as failed:   # the run exits 1
+            self.run_tooling("--apply")
+        self.assertIn("FAILED  claude_token_block_write", str(failed.exception))
+        self.assertEqual(target.read_text(), BEFORE + OLD + AFTER + OLD)
 
     def test_the_old_line_first_in_env_sh_is_migrated(self):
         self.write(OLD + AFTER)

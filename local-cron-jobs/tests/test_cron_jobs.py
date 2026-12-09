@@ -127,6 +127,13 @@ class Fixture:
         hostname = self.quiet / "hostname"
         hostname.write_text('#!/bin/sh\n[ "$1" = -s ] && echo Fixture-Host || echo Fixture-Host.example.test\n')
         hostname.chmod(0o755)
+        # machine-health-hourly runs `tailscale status`, and `up` when it
+        # reads stopped: the machine's own tailscale is never reached
+        # (sd:13060). This one records its arguments and says nothing.
+        self.tailscale_log = self.tmp / "tailscale-calls.txt"
+        tailscale = self.quiet / "tailscale"
+        tailscale.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{self.tailscale_log}'\n")
+        tailscale.chmod(0o755)
 
     def destroy(self):
         # sd:813. Removing the directory does not release a process blocked
