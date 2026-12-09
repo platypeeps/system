@@ -90,6 +90,31 @@ class MachineHealthWithoutPackTest(unittest.TestCase):
         self.assertIn("no sd pack", result.stdout + result.stderr)
 
 
+class HostTailscaleIsolationTest(unittest.TestCase):
+    """sd:13060 review: a job run from the fixture never reaches the
+    machine's own tailscale, which sits on the PATH the fixture appends."""
+
+    def test_the_machine_health_job_runs_the_fixture_tailscale(self):
+        fx = Fixture()
+        self.addCleanup(fx.destroy)
+        host = fx.tmp / "host-bin"
+        host.mkdir()
+        host_calls = fx.tmp / "host-calls"
+        (host / "tailscale").write_text(
+            f'#!/bin/sh\necho "$*" >> "{host_calls}"\necho "Tailscale is stopped."\nexit 1\n')
+        (host / "tailscale").chmod(0o755)
+        env_sh = fx.home / ".config" / "shell" / "env.sh"
+        env_sh.parent.mkdir(parents=True)
+        env_sh.write_text(f'export SD_PACK_ROOT="{fx.tmp / "no pack"}"\n')
+        job = EXAMPLES / "machine-health-hourly.job"
+        fx.write_job(job.stem, job.read_text())
+        with mock.patch.dict(os.environ, {"PATH": f"{host}:{os.environ.get('PATH', '/usr/bin:/bin')}"}):
+            result = fx.exec_job(job.stem)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(host_calls.exists(), host_calls.read_text() if host_calls.exists() else "")
+        self.assertEqual(fx.tailscale_log.read_text(), "status\n")
+
+
 class MachineHealthTailscaleTest(unittest.TestCase):
     """sd:13060: a stopped Tailscale is brought up before the job runs sd."""
 
