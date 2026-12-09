@@ -164,6 +164,34 @@ class CheckoutGuard(unittest.TestCase):
                 self.assertEqual(self.bash(command), "allow")
         self.assertEqual(self.bash("git log -1 2>&1 | head", cwd=self.system), "allow")
 
+    def test_stash_list_and_show_read(self):
+        """sd:13061: `stash list` and `stash show` write nothing; bare
+        `stash` and its other verbs still move the work tree."""
+        for command in (f"git -C {self.system} stash list",
+                        f"rtk git -C {self.pack} stash show -p stash@{{0}}"):
+            with self.subTest(command=command):
+                self.assertEqual(self.bash(command, fixed=True), "allow")
+        for command in (f"git -C {self.system} stash",
+                        f"git -C {self.system} stash push -m x",
+                        f"git -C {self.system} stash pop",
+                        f"git -C {self.system} stash -- list"):
+            with self.subTest(command=command):
+                self.assertDenied(self.bash(command), self.system)
+
+    def test_a_read_verb_that_writes_its_output_is_denied(self):
+        """Review of sd:13061: diff and log options ride on the read verbs,
+        and `--output` writes a file; so may a word the reader cannot know."""
+        for command in (f"git -C {self.system} stash show --output=README.md",
+                        f"git -C {self.system} stash list --output README.md",
+                        f"git -C {self.system} stash show '--output=a b'",
+                        f"git -C {self.system} log -1 --output=x",
+                        f"git -C {self.system} diff --output=x",
+                        f"git -C {self.system} show --output=x HEAD",
+                        f"read X; git -C {self.system} stash show $X"):
+            with self.subTest(command=command):
+                self.assertDenied(self.bash(command), self.system)
+        self.assertEqual(self.bash(f"git -C {self.system} log --oneline -3"), "allow")
+
     def test_shell_writes_into_a_checkout_are_denied(self):
         for command in ("mkdir -p docs/work/2026-10-24-x",
                         "touch notes.md",

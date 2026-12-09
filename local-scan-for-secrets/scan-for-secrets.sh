@@ -268,6 +268,7 @@ SECRETS_GLOBS=".env .env.local .env.development .env.staging .env.production .en
 # The plural `*_tests.*` is its own entry (sd:8551): Rust and Go name a test module after the thing it tests, as
 # `<thing>_tests.rs`, which `*_test.*` does not match, and every durable finding of the 2026-11-09 weekly run was a
 # placeholder in such a file. A placeholder inside a source file still pages; that one goes on the per-user list below.
+# `test` is JavaScript's folder name for the same thing (sd:13133).
 # Claude and Codex transcripts are skipped too (sd:6473): they quote keys from tool output, the operator keeps
 # them, and they held the weekly alert open. `mask` still masks them. `?` stands for the space in
 # "Application Support": the list splits on whitespace.
@@ -284,6 +285,7 @@ Library/Application?Support/Claude/claude-code-sessions
 .codex/vendor_imports
 .codex/process_manager
 repos/**/tests
+repos/**/test
 repos/**/fixtures
 repos/**/test_*.py
 repos/**/*_test.*

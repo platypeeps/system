@@ -269,7 +269,9 @@ Every run's report goes to the workflow database (`sd reports ingest`). A run
 that exits non-zero, or prints a line `SD_REPORT_ATTENTION: <reason>`, opens a
 Reports row that needs attention, and Today lists it until it is acknowledged.
 A job with findings prints that line and exits 0; nothing is mailed or pushed
-(sd:3454). On a non-zero exit the wrapper also appends to `logs/failures.log`.
+(sd:3454). The wrapper also appends to `logs/failures.log`, once per streak:
+the first non-zero exit, then one `recovered` line at the next success
+(sd:13133). `logs/.<job>.failing` marks the open streak.
 
 One failure pushes to the phone: one that puts data at risk (sd:5997). A
 failed run that proved its data safe prints

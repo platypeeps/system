@@ -573,11 +573,26 @@ EOF
 }
 
 # Records the failure only. The run's report carries it to Reports and Today,
-# so nothing is posted or pushed (sd:3454).
+# so nothing is posted or pushed (sd:3454). failures.log gets the first
+# failure of a streak and its recovery, not every failing tick: one job filled
+# 260 of 1509 lines (sd:13133). logs/.<job>.failing marks an open streak; it
+# is written after the line, so a run cut between the two logs the next
+# failure again rather than none.
 notify_failure() { # job, exit code
   local job="$1" rc="$2" ts
+  [ ! -f "$LOG_DIR/.$job.failing" ] || return 0
   ts="$(date '+%Y-%m-%dT%H:%M:%S%z')"
   echo "$ts $job FAILED rc=$rc (log: logs/$job.log)" >> "$FAIL_LOG"
+  : > "$LOG_DIR/.$job.failing" || true
+}
+
+# The run that ends a streak notify_failure opened. The marker goes after
+# the line, so a cut run logs the recovery again rather than none.
+notify_recovery() { # job
+  local job="$1"
+  [ -f "$LOG_DIR/.$job.failing" ] || return 0
+  echo "$(date '+%Y-%m-%dT%H:%M:%S%z') $job recovered rc=0 (log: logs/$job.log)" >> "$FAIL_LOG"
+  rm -f "$LOG_DIR/.$job.failing"
 }
 
 # The timeout breaker (sd:6831). A hung volume held build-dispatch to its
@@ -603,7 +618,7 @@ breaker_record() { # job, exit code; logs the failure unless the breaker is open
   local job="$1" rc="$2" state="$LOG_DIR/.$1.timeouts" count=0 last=0
   if [ "$rc" -ne 124 ]; then
     rm -f "$state"
-    [ "$rc" -eq 0 ] || notify_failure "$job" "$rc"
+    if [ "$rc" -eq 0 ]; then notify_recovery "$job"; else notify_failure "$job" "$rc"; fi
     return 0
   fi
   read -r count last 2>/dev/null < "$state" || true
@@ -2448,7 +2463,7 @@ cmd_status() {
   if [ -s "$FAIL_LOG" ]; then
     echo "=== recent failures ==="
     local unresolved
-    unresolved=$(tail -n 20 "$FAIL_LOG" | while read -r line; do
+    unresolved=$(grep ' FAILED rc=' "$FAIL_LOG" | tail -n 20 | while read -r line; do
       failure_resolved "$(echo "$line" | awk '{print $2}')" \
                        "$(echo "$line" | awk '{print $1}')" || echo "$line"
     done)
