@@ -168,6 +168,22 @@ class TokenBlock(base.SyntheticHome):
         self.assertNotIn(OLD, after)
         self.assertTrue(after.endswith(END + "\n" + AFTER + "export LATE=change-me\n"), after)
 
+    def test_a_nul_byte_saved_after_the_check_is_kept(self):
+        # awk drops a line's bytes from a NUL on: such a file is refused,
+        # never rewritten short (sd:13077 review).
+        target = self.home / "dotfiles/env.sh"
+        target.parent.mkdir()
+        target.write_text(BEFORE + OLD + AFTER)
+        self.env_sh.symlink_to(target)
+        base.write_exec(self.stubs / "readlink",
+                        f'#!/bin/sh\n{{ printf "a\\000b\\n"; cat "{target}"; }} > "{target}.new"\n'
+                        f'mv "{target}.new" "{target}"\nexec /usr/bin/readlink "$@"\n')
+        with self.assertRaises(AssertionError) as failed:   # the run exits 1
+            self.run_tooling("--apply")
+        self.assertIn("FAILED  claude_token_block_write", str(failed.exception))
+        self.assertEqual(target.read_bytes(), b"a\0b\n" + (BEFORE + OLD + AFTER).encode())
+        self.assertEqual(sorted(p.name for p in target.parent.iterdir()), ["env.sh"])
+
     def test_a_second_old_export_saved_after_the_check_is_refused(self):
         # Two copies of the old export: which one the check meant is unknown.
         target = self.home / "dotfiles/env.sh"

@@ -3795,6 +3795,9 @@ claude_token_block_write() { # env.sh
   ctw_new=$(claude_token_block_text) || return 1
   if (umask 077
       cat "$1" > "$ctw_snap" || exit 1
+      # awk drops a line's bytes from a NUL on: such a file is not
+      # rewritten here.
+      tr -d '\000' < "$ctw_snap" | cmp -s - "$ctw_snap" || exit 1
       # 1 when the last byte is a newline: the copy ends as the file does.
       ctw_nl=$(tail -c 1 "$ctw_snap" | wc -l | tr -d ' ')
       CTW_OLD=$CTB_OLD_ERE CTW_ANY=$CTB_ANY_ERE CTW_NEW=$ctw_new CTW_NL=$ctw_nl awk '
