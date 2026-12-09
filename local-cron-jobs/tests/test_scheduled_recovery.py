@@ -227,6 +227,10 @@ with (Path(os.environ["SD_FIXTURE_STUBS"]) / "shadow-notifications.jsonl").open(
         self.assertIn("done", result.stdout)
         with closing(connect(home=self.fixture.path)) as connection:
             self.assertNotEqual(read_watermark(connection), before)
-        self.assertEqual((self.cron / "logs/failures.log").read_text(), failures)
+        # The recovery adds one line and no failure (sd:13133).
+        after = (self.cron / "logs/failures.log").read_text()
+        self.assertTrue(after.startswith(failures), after)
+        self.assertRegex(after[len(failures):],
+                         r"^\S+ shadow-sync-nightly recovered rc=0 \(log: \S+\)\n$")
         self.assertFalse(notifications.exists())
         self.assertFalse((self.cron / "logs/.shadow-sync-nightly.lock").exists())

@@ -113,6 +113,16 @@ class FailureOrder(unittest.TestCase):
         }
         cls.tie_run = cls.run_check(cls.make_logs("tie", list(cls.tie.values()), {}))
 
+        # sd:13133: failures.log holds a streak's first failure and its
+        # recovery; the recovery keeps the order and counts no failure.
+        cls.streak = [
+            cls.failure(2, "05:00:00", "flappy", 1),
+            "%sT06:00:00-0600 flappy recovered rc=0 (log: logs/flappy.log)" % cls.day[2],
+            cls.failure(3, "05:00:00", "steady", 1),
+            cls.failure(1, "05:00:00", "steady", 1),
+        ]
+        cls.streak_run = cls.run_check(cls.make_logs("streak", cls.streak, {}))
+
 
     @classmethod
     def tearDownClass(cls):
@@ -189,6 +199,16 @@ class FailureOrder(unittest.TestCase):
                          [self.lines["earlier"], self.odd, self.lines["stuck"]])
         self.assertIn("failure order skipped: 1 failure line(s) not in the cron failure shape", run["out"])
 
+
+    def test_a_recovery_line_orders_and_counts_no_failure(self):
+        run = self.streak_run
+        self.assertEqual(run["rc"], 0, run["err"])
+        self.assertNotIn("failure order skipped", run["out"])
+        block = self.failure_block(run["out"])
+        self.assertEqual(block, [self.streak[3] + "  [2 this week]",
+                                 self.streak[2] + "  [2 this week]",
+                                 self.streak[1] + "  [1 this week]",
+                                 self.streak[0] + "  [1 this week]"])
 
     def test_a_single_failure_carries_its_label(self):
         run = self.single

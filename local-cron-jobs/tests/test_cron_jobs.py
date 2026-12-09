@@ -3524,6 +3524,17 @@ class RunReportTest(unittest.TestCase):
             return []
         return self.sd_log.read_text().splitlines()
 
+    def test_failures_log_holds_the_first_failure_and_the_recovery(self):
+        # sd:13133: every failing tick appended a line, 1509 in all.
+        log = self.fx.folder / "logs" / "failures.log"
+        for command, code in (("exit 7", 7), ("exit 7", 7), ("exit 3", 3),
+                              ("true", 0), ("true", 0), ("exit 7", 7)):
+            self.fx.write_job("demo", f'JOB_SCHEDULE="* * * * *"\nJOB_COMMAND="{command}"\n')
+            self.assertEqual(self.exec_job().returncode, code)
+        words = [line.split()[1:4] for line in log.read_text().splitlines()]
+        self.assertEqual(words, [["demo", "FAILED", "rc=7"], ["demo", "recovered", "rc=0"],
+                                 ["demo", "FAILED", "rc=7"]])
+
     def test_a_run_the_trap_ends_files_its_report(self):
         # REGRESSION. An unusable JOB_DIR ends the run through the EXIT trap,
         # which wrote the outcome and filed no report, so the failure never
@@ -6072,7 +6083,8 @@ class TimeoutBreakerTest(unittest.TestCase):
         self.assertIn("skipped: breaker open after 3 timeouts in a row", result.stderr)
         self.assertEqual(self.runs(), 3)
         failures = self.failures()
-        self.assertEqual(len(failures), 4, failures)
+        # The streak's first timeout and the breaker line (sd:13133).
+        self.assertEqual(len(failures), 2, failures)
         self.assertIn("demo breaker open: 3 timeouts in a row", failures[-1])
 
     def test_a_due_probe_runs_and_its_timeout_logs_no_new_failure(self):

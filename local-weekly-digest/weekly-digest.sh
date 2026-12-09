@@ -128,14 +128,16 @@ fi
 # and that is exactly what this reads, without a request.
 #
 # It never drops or rewords a line: it reorders lines and appends a label.
-# Only the shape `notify_failure` in local-cron-jobs writes carries a job
-# name this can trust; a line in any other shape keeps the log's order.
+# Only the shapes `notify_failure` and `notify_recovery` in local-cron-jobs
+# write carry a job name this can trust; a line in any other shape keeps the
+# log's order. A recovery line is placed with its job and counts no failure.
 order_failures() {
   _n=$(wc -l < "$FAILURES" | tr -d ' ')
   [ "${_n:-0}" -ge 1 ] || return 0
   _bad=$(awk '
     !($1 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9][-+][0-9][0-9][0-9][0-9]$/ \
-      && $2 ~ /^[A-Za-z0-9._-]+$/ && $3 == "FAILED" && $4 ~ /^rc=[0-9]+$/ \
+      && $2 ~ /^[A-Za-z0-9._-]+$/ \
+      && (($3 == "FAILED" && $4 ~ /^rc=[0-9]+$/) || ($3 == "recovered" && $4 == "rc=0")) \
       && NF == 6 && $5 == "(log:" && $6 == "logs/" $2 ".log)") { bad++ }
     END { print bad + 0 }
   ' "$FAILURES")
@@ -157,7 +159,8 @@ order_failures() {
         + substr(ts, 12, 2) * 3600 + substr(ts, 15, 2) * 60 + substr(ts, 18, 2) - off
     }
     { split($0, f, " "); line[NR] = $0; job[NR] = f[2]; stamp[NR] = utc(f[1])
-      count[f[2]]++; if (stamp[NR] > newest[f[2]]) newest[f[2]] = stamp[NR] }
+      if (f[3] == "FAILED") count[f[2]]++
+      if (stamp[NR] > newest[f[2]]) newest[f[2]] = stamp[NR] }
     END {
       for (i = 1; i <= NR; i++) {
         j = job[i]
