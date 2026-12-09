@@ -164,6 +164,20 @@ class CheckoutGuard(unittest.TestCase):
                 self.assertEqual(self.bash(command), "allow")
         self.assertEqual(self.bash("git log -1 2>&1 | head", cwd=self.system), "allow")
 
+    def test_stash_list_and_show_read(self):
+        """sd:13061: `stash list` and `stash show` write nothing; bare
+        `stash` and its other verbs still move the work tree."""
+        for command in (f"git -C {self.system} stash list",
+                        f"rtk git -C {self.pack} stash show -p stash@{{0}}"):
+            with self.subTest(command=command):
+                self.assertEqual(self.bash(command, fixed=True), "allow")
+        for command in (f"git -C {self.system} stash",
+                        f"git -C {self.system} stash push -m x",
+                        f"git -C {self.system} stash pop",
+                        f"git -C {self.system} stash -- list"):
+            with self.subTest(command=command):
+                self.assertDenied(self.bash(command), self.system)
+
     def test_shell_writes_into_a_checkout_are_denied(self):
         for command in ("mkdir -p docs/work/2026-10-24-x",
                         "touch notes.md",

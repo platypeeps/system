@@ -23,7 +23,7 @@ agents write, so a copy of this file run from one protects nothing there.
   commands; a name `readonly`, `declare`, `typeset`, `local` or
   `export -n` touches is unknown, and so is every name after a bare
   `readonly`. A quoted or escaped operator is plain text. Fetch,
-  worktree, branch and every read pass.
+  worktree, branch, `stash list|show` and every read pass.
 - A change that may not happen keeps the old state beside the new one: a
   command after `&&` or `||`, in an `if`, loop or `case` body, a pipeline
   stage, a `&` job, and every change itself, since `unset`, `set --`,
@@ -726,7 +726,11 @@ def unwrap(words):
 
 
 def git_target(words, cwd, variables, spend):
-    """(folders, verb) for a git command; -C folders stack as git stacks them."""
+    """(folders, verb) for a git command; -C folders stack as git stacks them.
+
+    `stash list` and `stash show` read, so their verb is the pair, which
+    GIT_WRITES does not hold; bare `stash` and every other form write
+    (sd:13061)."""
     i, folders = 1, [cwd]
     while i < len(words) and words[i].startswith("-"):
         if words[i] == "-C" and i + 1 < len(words):
@@ -737,7 +741,10 @@ def git_target(words, cwd, variables, spend):
             i += 2
         else:
             i += 1
-    return folders, words[i] if i < len(words) else ""
+    verb = words[i] if i < len(words) else ""
+    if verb == "stash" and words[i + 1:i + 2] in (["list"], ["show"]):
+        verb = f"stash {words[i + 1]}"
+    return folders, verb
 
 
 def assigned(words, variables, spend):
