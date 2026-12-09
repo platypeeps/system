@@ -504,6 +504,23 @@ class TokenBlockInsideSecrets(base.SyntheticHome):
         self.assertNotIn("__st_x=1; set +x", after)
         self.assertEqual(len(after.split("\n")), len(text.split("\n")) + 1)
 
+    def test_a_nul_byte_saved_after_the_check_is_kept(self):
+        # awk drops a line's bytes from a NUL on: such a file is refused,
+        # never rewritten short (sd:13126).
+        target = self.home / "dotfiles/env.sh"
+        target.parent.mkdir()
+        text = secrets_wrap(BEFORE + OLD_BLOCK + AFTER)
+        target.write_text(text)
+        self.env_sh.symlink_to(target)
+        base.write_exec(self.stubs / "readlink",
+                        f'#!/bin/sh\n{{ printf "a\\000b\\n"; cat "{target}"; }} > "{target}.new"\n'
+                        f'mv "{target}.new" "{target}"\nexec /usr/bin/readlink "$@"\n')
+        with self.assertRaises(AssertionError) as failed:   # the run exits 1
+            self.run_tooling("--apply")
+        self.assertIn("FAILED  claude_token_flag_write", str(failed.exception))
+        self.assertEqual(target.read_bytes(), b"a\0b\n" + text.encode())
+        self.assertEqual(sorted(p.name for p in target.parent.iterdir()), ["env.sh"])
+
     def test_an_edit_before_the_rename_wins_and_the_next_run_migrates(self):
         base.write_exec(self.stubs / "awk",
                         '#!/bin/sh\n[ -z "$CTF_OPEN" ] || echo "export LATE=change-me" >> "$HOME/.config/shell/env.sh"\n'
