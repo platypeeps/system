@@ -3837,6 +3837,9 @@ claude_token_flag_write() { # env.sh
   ctf_new=$(claude_token_block_text) || return 1
   if (umask 077
       cat "$1" > "$ctf_snap" || exit 1
+      # awk drops a line's bytes from a NUL on: such a file is not
+      # rewritten here (sd:13126).
+      tr -d '\000' < "$ctf_snap" | cmp -s - "$ctf_snap" || exit 1
       # 1 when the last byte is a newline: the copy ends as the file does.
       ctf_nl=$(tail -c 1 "$ctf_snap" | wc -l | tr -d ' ')
       CTF_OPEN=$CTB_OLD_OPEN CTF_CLOSE=$CTB_OLD_CLOSE CTF_NEW=$ctf_new CTF_NL=$ctf_nl awk '
