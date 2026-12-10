@@ -2175,8 +2175,8 @@ stage_repos() {
 # naming it, and an include of that file for a folder no longer listed is
 # removed. A checkout's own user.name or user.email shadows the include,
 # so --apply drops one that differs, only once the include is in place.
-# git matches every checkout below the folder, so the stage walks the tree
-# down to each checkout, not one level. The global file is the tracked
+# git matches by git directory, so the stage asks git for each checkout
+# below the folder and each linked worktree, and writes only config below it. The global file is the tracked
 # .gitconfig dotfile: 'capture --apply' keeps the new lines. Folders are
 # space-separated, ~/-relative or absolute, and hold no space or newline.
 work_identity() {
@@ -2236,38 +2236,81 @@ EOF
     fi
     wi_n=0
     wi_bad=0
-    # Each checkout at any depth; its own tree is not walked (-prune).
-    wi_repos=$(find "$wi_abs" -type d -exec test -e '{}/.git' ';' -print -prune 2>/dev/null </dev/null) || :
-    while IFS= read -r wi_repo; do
+    if ! wi_real=$(cd "$wi_abs" 2>/dev/null && pwd -P) || [ -z "$wi_real" ]; then
+      echo "  --      work git folder $wi_dir is not on this machine"
+      continue
+    fi
+    # git decides by the git directory, not by where the files sit, so
+    # the stage asks git for each one (sd:13353 review). Candidates: every
+    # .git below the folder, inside another checkout too, and each of
+    # their linked worktrees, wherever those sit.
+    wi_tops=$(find "$wi_abs" -name .git -print -prune 2>/dev/null </dev/null) || :
+    # Once each, by physical path: git names a worktree by that path. The
+    # spelling below the folder comes first, so it is the one printed.
+    wi_repos=$(printf '%s\n' "$wi_tops" | while IFS= read -r wi_repo; do
       [ -n "$wi_repo" ] || continue
-      wi_repo=${wi_repo%/}
+      wi_repo=${wi_repo%/.git}
+      printf '%s\n' "${wi_repo%/}"
+      git -C "$wi_repo" worktree list --porcelain 2>/dev/null </dev/null | sed -n 's/^worktree //p'
+    done | while IFS= read -r wi_repo; do
+      wi_phys=$(cd "$wi_repo" 2>/dev/null && pwd -P) || continue
+      printf '%s\t%s\n' "$wi_phys" "$wi_repo"
+    done | awk -F '\t' '!seen[$1]++ {print $2}')
+    while IFS= read -r wi_repo; do
+      [ -n "$wi_repo" ] && [ -d "$wi_repo" ] || continue
+      # The include applies when the git directory is below the folder;
+      # --local writes the common directory's config, which a linked
+      # worktree shares with its repository.
+      wi_gd=$(git -C "$wi_repo" rev-parse --absolute-git-dir 2>/dev/null </dev/null) &&
+        wi_gd=$(cd "$wi_gd" 2>/dev/null && pwd -P) &&
+        wi_cd=$(cd "$wi_repo" && cd "$(git rev-parse --git-common-dir </dev/null)" 2>/dev/null && pwd -P) || {
+        echo "  DIFFERS $wi_repo: git cannot read it as a checkout"
+        wi_bad=1
+        continue
+      }
+      case $wi_gd/ in
+        "$wi_real"/*) ;;
+        *) # Said only for a checkout that sits below the folder.
+           case $(cd "$wi_repo" && pwd -P)/ in
+             "$wi_real"/*) echo "  --      $wi_repo belongs to a repository outside $wi_dir; git applies no work identity there" ;;
+           esac
+           continue ;;
+      esac
       wi_n=$((wi_n + 1))
-      wi_shadow=0
       for wi_k in user.email user.name; do
         [ "$wi_k" = user.email ] && wi_want=$wi_email || wi_want=$wi_name
-        wi_own=$(git -C "$wi_repo" config --local --get-all "$wi_k" </dev/null) || continue
-        [ "$wi_own" = "$wi_want" ] && continue
-        echo "  DIFFERS $wi_repo sets its own $wi_k, which shadows the work identity"
-        wi_bad=1
-        wi_shadow=1
-        # The checkout's own identity goes only once the include stands:
-        # without it the commit would fall back to the global identity.
-        if [ "$APPLY" -eq 1 ] && [ "$wi_on" -eq 0 ]; then
-          echo "  SKIP    $wi_repo keeps its $wi_k: the include was not written"
-        else
-          run git -C "$wi_repo" config --local --unset-all "$wi_k"
+        # The value git would use and the scope it comes from. A worktree
+        # value hides a local one, so --apply looks again after each unset.
+        for wi_try in 1 2 3; do
+          : "$wi_try"
+          wi_row=$(git -C "$wi_repo" config --show-scope --get-all "$wi_k" </dev/null | tail -n 1) || wi_row=
+          wi_scope=${wi_row%%	*}
+          wi_got=${wi_row#*	}
+          case $wi_scope in local|worktree) ;; *) break ;; esac
+          [ "$wi_got" != "$wi_want" ] || break
+          echo "  DIFFERS $wi_repo sets its own $wi_k, which shadows the work identity"
+          wi_bad=1
+          # The checkout's own identity goes only once the include stands:
+          # without it the commit would fall back to the global identity.
+          if [ "$APPLY" -eq 1 ] && [ "$wi_on" -eq 0 ]; then
+            echo "  SKIP    $wi_repo keeps its $wi_k: the include was not written"
+            break
+          fi
+          case $wi_cd/ in
+            "$wi_real"/*) ;;
+            *) echo "  SKIP    $wi_repo keeps its $wi_k: its config is outside $wi_dir"
+               break ;;
+          esac
+          run_ok git -C "$wi_repo" config "--$wi_scope" --unset-all "$wi_k" && [ "$APPLY" -eq 1 ] || break
+        done
+        # Past the checkout's own values: with the include in place, what
+        # is left must be the work identity (a later [user] block is not).
+        case $wi_scope in local|worktree) continue ;; esac
+        if [ "$wi_on" -eq 1 ] && [ "$wi_got" != "$wi_want" ]; then
+          echo "  DIFFERS $wi_repo commits with $wi_k '$wi_got', not the work identity"
+          wi_bad=1
         fi
       done
-      # A dry run with a shadow already reported reads the identity the
-      # unset would change; a dry run without one checks it as --apply does.
-      [ "$wi_on" -eq 1 ] || continue
-      [ "$APPLY" -eq 1 ] || [ "$wi_shadow" -eq 0 ] || continue
-      wi_got=$(git -C "$wi_repo" config --get user.email </dev/null) || wi_got=
-      wi_gotn=$(git -C "$wi_repo" config --get user.name </dev/null) || wi_gotn=
-      if [ "$wi_got" != "$wi_email" ] || [ "$wi_gotn" != "$wi_name" ]; then
-        echo "  DIFFERS $wi_repo commits as '$wi_gotn <$wi_got>', not the work identity"
-        wi_bad=1
-      fi
     done <<EOF
 $wi_repos
 EOF

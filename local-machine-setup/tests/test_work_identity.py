@@ -133,4 +133,52 @@ class WorkIdentity(base.SyntheticHome):
 
         out = self.run_repos()
 
-        self.assertIn(f"DIFFERS {self.repo_a} commits as 'someone <someone@example.test>'", out)
+        self.assertIn(f"DIFFERS {self.repo_a} commits with user.email 'someone@example.test'", out)
+        self.assertIn(f"DIFFERS {self.repo_a} commits with user.name 'someone'", out)
+
+    def commit(self, repo):
+        self.git(repo, "-c", "user.name=fixture", "-c", "user.email=fixture@example.test",
+                 "commit", "-q", "--allow-empty", "-m", "first")
+
+    def test_a_worktree_of_a_repository_outside_keeps_that_identity(self):
+        outside = self.checkout("repos/mine")
+        self.git(outside, "config", "user.email", "operator@own.example.test")
+        self.commit(outside)
+        linked = self.home / "repos/org/linked"
+        self.git(outside, "worktree", "add", "-q", str(linked))
+
+        out = self.run_repos("--apply")
+
+        self.assertEqual(self.git(outside, "config", "--local", "user.email"), "operator@own.example.test")
+        self.assertIn(f"--      {linked} belongs to a repository outside ~/repos/org/", out)
+        self.assertIn("ok      work git identity for 2 checkouts", self.run_repos())
+
+    def test_a_checkout_inside_a_checkout_commits_as_the_work_identity(self):
+        inner = self.checkout("repos/org/one/vendor/four")
+        self.git(inner, "config", "user.email", "operator@personal.example.test")
+
+        self.assertIn(f"DIFFERS {inner} sets its own user.email", self.run_repos())
+        self.run_repos("--apply")
+
+        self.assertEqual(self.git(inner, "config", "user.email"), "operator@work.example.test")
+        self.assertIn("ok      work git identity for 3 checkouts", self.run_repos())
+
+    def test_a_worktree_outside_with_its_own_config_commits_as_the_work_identity(self):
+        self.commit(self.repo_a)
+        # git names a linked worktree by its physical path.
+        linked = self.home.resolve() / "elsewhere/linked"
+        linked.parent.mkdir()
+        self.git(self.repo_a, "worktree", "add", "-q", str(linked))
+        self.git(self.repo_a, "config", "extensions.worktreeConfig", "true")
+        self.git(linked, "config", "--worktree", "user.email", "operator@personal.example.test")
+
+        self.assertIn(f"DIFFERS {linked} sets its own user.email", self.run_repos())
+        self.run_repos("--apply")
+
+        self.assertEqual(self.git(linked, "config", "user.email"), "operator@work.example.test")
+        self.assertNotRegex(self.run_repos(), "MISSING|DIFFERS")
+
+    def test_a_folder_not_on_this_machine_is_not_drift(self):
+        out = self.run_repos("--apply", dirs="~/repos/org/ ~/absent/")
+        self.assertIn("--      work git folder ~/absent/ is not on this machine", out)
+        self.assertNotRegex(self.run_repos(dirs="~/repos/org/ ~/absent/"), "MISSING|DIFFERS")
