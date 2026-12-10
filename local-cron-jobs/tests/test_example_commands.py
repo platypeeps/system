@@ -541,6 +541,15 @@ class SecretScanWeeklyTest(unittest.TestCase):
                 result, _ = self.run_job(scan_rc)
                 self.assertEqual(result.returncode, scan_rc, result.stdout + result.stderr)
 
+def fixed_week(fx):
+    """Pin the hourly copy's 7-day cutoff at 2025-12-25: a `date` stub that
+    answers that one question and hands every other call to the real date."""
+    stub = fx.quiet / "date"
+    stub.write_text('#!/bin/sh\ncase "$*" in *-v-7d*|*"7 days ago"*) echo 2025-12-25; exit 0 ;; esac\n'
+                    'exec /bin/date "$@"\n')
+    stub.chmod(0o755)
+
+
 # A stand-in for sd-db, the interpreter that runs offsite-verify, and
 # mirror-sync.sh: each records its call and exits with its own code.
 RECORD = '#!/bin/sh\nprintf "%s %s\\n" "{name}" "$*" >> "$CHAIN_MARKER"\nexit "${{{rc}:-0}}"\n'
@@ -565,6 +574,7 @@ class HourlyBackupJobTest(unittest.TestCase):
     def run_job(self, job_text=None, **codes):
         fx = self.fx = Fixture()
         self.addCleanup(fx.destroy)
+        fixed_week(fx)
         # PRUNE_SLEEP holds the prune the way a slow share did (sd:4690).
         sd_db = RECORD.format(name="sd-db", rc="SNAPSHOT_RC").replace(
             "exit", 'case "$*" in *--prune-only*) [ -z "$PRUNE_SLEEP" ] || sleep "$PRUNE_SLEEP" ;; esac\nexit', 1)
@@ -644,45 +654,56 @@ class HourlyBackupJobTest(unittest.TestCase):
         self.assertEqual(calls[2], f"mirror {self.backups}/2026-01-01.1|{self.nas}/.incoming/2026-01-01.1 1 sync")
         self.assertEqual(calls[3], f"sd-db backup --prune-only --destination {self.nas} --keep-days 7 --prune-unmanifested")
         self.assertTrue((self.nas / "2026-01-01.1").is_dir(), calls)
+        self.assertEqual(self.proven(), ["2026-01-01.1"])
 
-    def snapshot(self, root, name):
+    def snapshot(self, root, name, proven=False):
+        """A snapshot folder; `proven` adds the NAS marker of a whole copy."""
         (root / name).mkdir(parents=True)
         (root / name / "backup-manifest.json").write_text("{}\n")
+        if proven:
+            (root / ".whole").mkdir(exist_ok=True)
+            (root / ".whole" / name).write_text("")
+
+    def stage(self, name):
+        return f"mirror {self.backups}/{name}|{self.nas}/.incoming/{name} 1 sync"
+
+    def nas_dated(self):
+        return sorted(p.name for p in self.nas.iterdir() if p.name[0].isdigit())
+
+    def proven(self):
+        return sorted(p.name for p in (self.nas / ".whole").iterdir())
 
     def test_old_snapshots_the_nas_holds_or_pruned_are_not_copied_again(self):
         """REGRESSION (sd:13184). Each hour walked every local snapshot
         onto the share, and the share timed out on old ones. A snapshot
-        older than the NAS folder's newest is not copied: the NAS has it,
-        or its prune deleted it."""
+        the NAS holds proven whole is not copied, and one named 7 days
+        back or more is not either: the NAS prune deleted it."""
         def nas_holds(fx):
-            for name in ("2025-12-31.1", "2026-01-01.1"):
+            for name in ("2025-12-20.1", "2025-12-25.1", "2026-01-01.1"):
                 self.snapshot(fx.tmp / "backups", name)
-            self.snapshot(fx.tmp / "nas", "2026-01-01.1")
+            self.snapshot(fx.tmp / "nas", "2026-01-01.1", proven=True)
         self.prepare = nas_holds
         result, calls = self.run_job()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual([call.split()[0] for call in calls], ["sd-db", "python", "sd-db"])
-        self.assertFalse((self.nas / "2025-12-31.1").exists(), calls)
+        self.assertEqual(self.nas_dated(), ["2026-01-01.1"])
 
     def test_snapshots_a_stopped_hour_missed_are_copied_newest_first(self):
-        """sd:13184: after hours with no copy, each snapshot newer than
-        the NAS folder's newest goes through .incoming, newest first, so
-        a stop leaves the newest whole. A folder with no manifest, such
-        as a name promote holds, is not one."""
+        """sd:13184: each local snapshot the NAS lacks goes through
+        .incoming, newest first, so a stop leaves the newest whole. A
+        folder with no manifest, such as a name promote holds, is not one."""
         def behind(fx):
             for name in ("2026-01-01.1", "2026-01-01.2", "2026-01-01.10"):
                 self.snapshot(fx.tmp / "backups", name)
             (fx.tmp / "backups" / "2026-01-01.3").mkdir()
-            self.snapshot(fx.tmp / "nas", "2026-01-01.1")
+            self.snapshot(fx.tmp / "nas", "2026-01-01.1", proven=True)
         self.prepare = behind
         result, calls = self.run_job()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(calls[2:4], [
-            f"mirror {self.backups}/2026-01-01.10|{self.nas}/.incoming/2026-01-01.10 1 sync",
-            f"mirror {self.backups}/2026-01-01.2|{self.nas}/.incoming/2026-01-01.2 1 sync"])
+        self.assertEqual(calls[2:4], [self.stage("2026-01-01.10"), self.stage("2026-01-01.2")])
         self.assertEqual(len(calls), 5, calls)
-        self.assertEqual(sorted(p.name for p in self.nas.iterdir()),
-                         [".incoming", "2026-01-01.1", "2026-01-01.10", "2026-01-01.2"])
+        self.assertEqual(self.nas_dated(), ["2026-01-01.1", "2026-01-01.10", "2026-01-01.2"])
+        self.assertEqual(self.proven(), ["2026-01-01.1", "2026-01-01.10", "2026-01-01.2"])
 
     def test_a_gap_and_a_stopped_stage_below_the_newest_are_finished(self):
         """sd:13184 review: a stopped run published the newest and left an
@@ -692,34 +713,92 @@ class HourlyBackupJobTest(unittest.TestCase):
             for name in ("2026-01-01.1", "2026-01-01.2", "2026-01-01.3", "2026-01-01.4"):
                 self.snapshot(fx.tmp / "backups", name)
             for name in ("2026-01-01.1", "2026-01-01.4"):
-                self.snapshot(fx.tmp / "nas", name)
+                self.snapshot(fx.tmp / "nas", name, proven=True)
             (fx.tmp / "nas" / ".incoming" / "2026-01-01.3").mkdir(parents=True)
         self.prepare = gaps
         result, calls = self.run_job()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(calls[2:4], [
-            f"mirror {self.backups}/2026-01-01.3|{self.nas}/.incoming/2026-01-01.3 1 sync",
-            f"mirror {self.backups}/2026-01-01.2|{self.nas}/.incoming/2026-01-01.2 1 sync"])
+        self.assertEqual(calls[2:4], [self.stage("2026-01-01.3"), self.stage("2026-01-01.2")])
         self.assertEqual(len(calls), 5, calls)
-        self.assertEqual(sorted(p.name for p in self.nas.iterdir() if p.name[0].isdigit()),
-                         [f"2026-01-01.{i}" for i in range(1, 5)])
+        self.assertEqual(self.nas_dated(), [f"2026-01-01.{i}" for i in range(1, 5)])
         self.assertEqual(list((self.nas / ".incoming").iterdir()), [])
 
-    def test_a_dated_nas_folder_with_no_manifest_is_repaired_in_place(self):
-        """sd:13184 review: a dated NAS folder an earlier copy left without
-        its manifest counted as held, as the newest name, and was never
-        copied again. It is completed where it stands, additive."""
+    def test_a_nas_folder_with_only_its_newest_gets_the_older_ones(self):
+        """sd:13184 round 3: a cutoff at the NAS folder's oldest name stood
+        in for the 7-day prune. A new NAS folder whose first run stopped
+        after the newest never got the rest."""
+        def sparse(fx):
+            for name in ("2025-12-26.1", "2026-01-01.1", "2026-01-01.2"):
+                self.snapshot(fx.tmp / "backups", name)
+            self.snapshot(fx.tmp / "nas", "2026-01-01.2", proven=True)
+        self.prepare = sparse
+        result, calls = self.run_job()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls[2:4], [self.stage("2026-01-01.1"), self.stage("2025-12-26.1")])
+        self.assertEqual(self.nas_dated(), ["2025-12-26.1", "2026-01-01.1", "2026-01-01.2"])
+
+    def test_a_manifest_alone_proves_no_whole_nas_snapshot(self):
+        """sd:13184 round 3: rsync can stop after the manifest and before
+        sd.db, so a dated NAS folder with its manifest proved nothing and
+        was skipped for ever. A dated folder this job did not mark is
+        moved to .incoming, completed there, moved back and marked."""
+        def unproven(fx):
+            self.snapshot(fx.tmp / "backups", "2026-01-01.1")
+            self.snapshot(fx.tmp / "nas", "2026-01-01.1")
+        self.prepare = unproven
+        result, calls = self.run_job()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls[2], self.stage("2026-01-01.1"))
+        self.assertEqual(self.nas_dated(), ["2026-01-01.1"])
+        self.assertEqual(self.proven(), ["2026-01-01.1"])
+
+    def test_a_repair_that_stops_leaves_no_partial_dated_folder(self):
+        """sd:13184 round 3: a repair in place wrote into the dated name;
+        stopped, it left a partial folder under that name. The repair
+        runs in .incoming: stopped, the name is absent and unmarked, and
+        the next run finishes the stage."""
         def partial(fx):
             for name in ("2026-01-01.1", "2026-01-01.2"):
                 self.snapshot(fx.tmp / "backups", name)
-            self.snapshot(fx.tmp / "nas", "2026-01-01.1")
+            self.snapshot(fx.tmp / "nas", "2026-01-01.1", proven=True)
             (fx.tmp / "nas" / "2026-01-01.2").mkdir()
         self.prepare = partial
+        result, calls = self.run_job(MIRROR_RC="1")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(calls[2:], [self.stage("2026-01-01.2")])
+        self.assertEqual(self.nas_dated(), ["2026-01-01.1"])
+        self.assertEqual(self.proven(), ["2026-01-01.1"])
+        self.assertTrue((self.nas / ".incoming" / "2026-01-01.2").is_dir())
+
+    def test_a_name_both_dated_and_staged_fails_the_run_and_moves_neither(self):
+        """sd:13184 round 3: an unmarked dated folder beside a stage of
+        its name: the job cannot tell which is right and deletes nothing,
+        so it fails the run by name; the other snapshots still go."""
+        def both(fx):
+            for name in ("2026-01-01.1", "2026-01-01.2"):
+                self.snapshot(fx.tmp / "backups", name)
+            self.snapshot(fx.tmp / "nas", "2026-01-01.1")
+            (fx.tmp / "nas" / ".incoming" / "2026-01-01.1").mkdir(parents=True)
+        self.prepare = both
+        result, calls = self.run_job()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(calls[2:], [self.stage("2026-01-01.2")])
+        log = "".join(p.read_text() for p in (self.fx.folder / "logs").glob("*.log"))
+        self.assertIn("2026-01-01.1 is both dated and staged", result.stdout + result.stderr + log)
+        self.assertEqual(self.nas_dated(), ["2026-01-01.1", "2026-01-01.2"])
+        self.assertEqual(self.proven(), ["2026-01-01.2"])
+
+    def test_a_marker_whose_snapshot_the_prune_deleted_goes(self):
+        # sd:13184 round 3: markers are the job's own files; one whose dated
+        # folder is gone is removed, so the folder of markers stays small.
+        def pruned(fx):
+            self.snapshot(fx.tmp / "backups", "2026-01-01.1")
+            self.snapshot(fx.tmp / "nas", "2026-01-01.1", proven=True)
+            (fx.tmp / "nas" / ".whole" / "2025-12-01.1").write_text("")
+        self.prepare = pruned
         result, calls = self.run_job()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(calls[2:], [
-            f"mirror {self.backups}/2026-01-01.2|{self.nas}/2026-01-01.2 1 sync",
-            f"sd-db backup --prune-only --destination {self.nas} --keep-days 7 --prune-unmanifested"])
+        self.assertEqual(self.proven(), ["2026-01-01.1"])
 
     def test_the_job_names_the_default_root_and_nas_placeholder(self):
         text = self.JOB.read_text()
@@ -1129,6 +1208,7 @@ class HourlyBackupGradeTest(unittest.TestCase):
     def run_job(self, snapshot_rc, preflight_rc, mirror_rc=None):
         fx = Fixture()
         self.addCleanup(fx.destroy)
+        fixed_week(fx)
         add_mirror(fx, mirror_rc)
         # The pack's sd-db at the default the job names, exiting SNAPSHOT_RC,
         # and the interpreter offsite-verify runs under, exiting PREFLIGHT_RC.
@@ -1203,6 +1283,10 @@ class HourlyBackupGradeTest(unittest.TestCase):
         (self.nas / "2026-01-01.1").mkdir(parents=True)
         for name in ("backup-manifest.json", "sd.db"):
             (self.nas / "2026-01-01.1" / name).write_text((backups / "2026-01-01.1" / name).read_text())
+        # Proven whole by an earlier run's marker (sd:13184).
+        (self.nas / ".whole").mkdir()
+        (self.nas / ".whole" / "2026-01-01.1").write_text("")
+        fixed_week(fx)
         if stale:
             # A copy an earlier hour's bound stopped, of a snapshot since
             # published by the root copy.

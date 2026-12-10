@@ -62,13 +62,14 @@ which files a failure report that Today shows.
 `SD_DB_BACKUP_HOURLY_DESTINATION` at :50 every hour, keeps its newest
 24 snapshots, and refuses to write when the backup disk is not mounted. After a
 snapshot that succeeded and offsite-verify's preflight, it copies each
-local snapshot the NAS folder `Backup/sd-backups-hourly` does not hold with
-its manifest, newest first, with no pair list (sd:4009, sd:13184). It skips
-one older than the NAS folder's oldest, which the NAS prune deleted. A
-missing one goes first to `.incoming/<name>` on the NAS and moves to its
-name when complete, so a copy stopped at its bound never leaves a partial
-newest folder (sd:11061); a dated folder with no manifest is completed in
-place. The
+local snapshot the NAS folder `Backup/sd-backups-hourly` does not hold
+proven whole, newest first, with no pair list (sd:4009, sd:13184). Proven
+whole is a dated folder with a marker in `.whole/`, which the job writes
+only after the copy finished in `.incoming/<name>` and moved to its name; a
+manifest or a name alone proves nothing. A dated folder with no marker moves
+back to `.incoming` and is completed there, so a copy stopped at its bound
+never leaves a partial folder under a dated name (sd:11061). It skips a
+snapshot named 7 days back or more, which the NAS prune deletes. The
 job deletes nothing in `.incoming`, and its share steps outside mirror-sync
 run under `MIRROR_SYNC_PROBE_TIMEOUT`, exiting 75 when the share hangs. That
 copy is the 1-hour recovery point a failover restores from; the nightly copy
