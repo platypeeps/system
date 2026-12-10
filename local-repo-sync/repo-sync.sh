@@ -2699,18 +2699,40 @@ hyg_sd_query() {
   sqlite3 -readonly "$h_db" "$1" 2>/dev/null || true
 }
 
+# The build a branch build/sd-<n> or build/sd-<n>-<suffix> (a rebase
+# backup, sd:9376) is for: n is the bundle's lead row in the pack's `build`
+# table, named `assignment` before (sd:13194). Prints nothing for another
+# branch.
+hyg_build_id() {
+  case "$1" in
+    build/sd-[0-9]*) printf '%s\n' "${1#build/sd-}" | sed -n 's/^\([0-9][0-9]*\)\(-.*\)\{0,1\}$/\1/p' ;;
+  esac
+}
+
+# True while a build branch's build row is queued, running or blocked: a
+# builder or the lane owns the branch, so commits on no remote are expected,
+# not a LOCAL line no one can act on (sd:13194). No database, no row or
+# another status is not live, so the branch is listed.
+hyg_build_live() {
+  h_build=$(hyg_build_id "$1")
+  [ -n "$h_build" ] || return 1
+  case "$(hyg_sd_query "select status from build where id = $h_build")" in
+    queued|running|blocked) return 0 ;;
+  esac
+  return 1
+}
+
 # The item number a branch name carries: sd-<n>, sd_<n> or a trailing -<n>.
-# build/sd-<n> is the exception: n is the bundle's lead assignment, so its
-# item comes from that row, and none is named without the database (sd:8095);
-# build/sd-<n>-<suffix> too, as a rebase backup (sd:9376). A trailing -<n>
+# build/sd-<n> is the exception: its item comes from its build row, and
+# none is named without the database (sd:8095). A trailing -<n>
 # that reads as a date, MMDD, YYYYMMDD or the day of a -YYYY-MM-DD, is no
 # item (fix/pack-advisories-1118); an item so numbered loses only its DONE
 # hint, as that line is report only.
 hyg_item_number() {
   case "$1" in
     build/sd-[0-9]*)
-      h_lead=$(printf '%s\n' "${1#build/sd-}" | sed -n 's/^\([0-9][0-9]*\)\(-.*\)\{0,1\}$/\1/p')
-      [ -z "$h_lead" ] || hyg_sd_query "select item from assignment where id = $h_lead"
+      h_lead=$(hyg_build_id "$1")
+      [ -z "$h_lead" ] || hyg_sd_query "select item from build where id = $h_lead"
       return ;;
     build/sd-*) return ;;
   esac
@@ -3074,7 +3096,7 @@ hyg_repo() {
       hyg_list "GONE     branch $b_name $b_sha (upstream gone; content not on $def_name)"
     else
       h_n=$(git -C "$d" rev-list --count "refs/heads/$b_name" --not --remotes 2>/dev/null || echo 0)
-      if [ "$h_n" -gt 0 ]; then
+      if [ "$h_n" -gt 0 ] && ! hyg_build_live "$b_name"; then
         hyg_list "LOCAL    branch $b_name $b_sha ($h_n commit(s) on no remote ref)"
       fi
     fi

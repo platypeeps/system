@@ -35,18 +35,19 @@ echo done
 
 
 SQLITE_BUILD_STUB = """#!/bin/sh
-# Test stub for sqlite3: assignments 397 and 529 lead items 7380 (blocked)
+# Test stub for sqlite3: builds 397 and 529 lead items 7380 (blocked)
 # and 5783 (done); items 397 and 529 are done, as the wrong read would see.
+# The pack's table is `build` (it was `assignment` before, sd:13194).
 case "$*" in
-  *"from assignment where id = 397"*) echo 7380 ;;
-  *"from assignment where id = 529"*) echo 5783 ;;
+  *"select item from build where id = 397"*) echo 7380 ;;
+  *"select item from build where id = 529"*) echo 5783 ;;
   *"from item where id = 7380"*) echo blocked ;;
   *) echo done ;;
 esac
 """
 
 #: A sqlite3 stub that answers from rows in the database file itself, one
-#: per line: `item <id> <status> <repo>` or `assignment <id> <item>`. An item
+#: per line: `item <id> <status> <repo>` or `build <id> <item> <status>`. An item
 #: query with a `repo in (...)` list matches only a listed repo, as SQL does.
 SQLITE_ROWS_STUB = """#!/bin/sh
 q=$3
@@ -54,7 +55,8 @@ id=$(printf '%s\\n' "$q" | sed -n 's/.* where id = \\([0-9]*\\).*/\\1/p')
 while read -r t i v r; do
   [ "$i" = "$id" ] || continue
   case "$t $q" in
-    "assignment "*"from assignment"*) echo "$v" ;;
+    "build "*"select item from build"*) echo "$v" ;;
+    "build "*"select status from build"*) echo "$r" ;;
     "item "*"repo in ("*) case "$q" in *"'$r'"*) echo "$v" ;; esac ;;
     "item "*"from item"*) echo "$v" ;;
   esac
@@ -644,14 +646,15 @@ class HygieneTest(unittest.TestCase):
         self.assertNotIn("sd:529", result.stdout)
 
     # sd:9376: DONE lines named the wrong item.
-    def done_db(self, f, items, assignments=()):
+    def done_db(self, f, items, builds=()):
         """An sd database for SQLITE_ROWS_STUB: `items` are (id, status,
-        repo) rows, `assignments` (id, item) rows."""
+        repo) rows, `builds` (id, item) or (id, item, status) rows."""
         (f.bin / "sqlite3").write_text(SQLITE_ROWS_STUB)
         (f.bin / "sqlite3").chmod(0o755)
         db = f.tmp / "sd-rows.db"
         db.write_text("".join(f"item {i} {st} {r}\n" for i, st, r in items)
-                      + "".join(f"assignment {i} {it} -\n" for i, it in assignments))
+                      + "".join(f"build {b[0]} {b[1]} {b[2] if len(b) > 2 else 'done'}\n"
+                                for b in builds))
         return {"REPO_SYNC_SD_DB": str(db)}
 
     def branches(self, f, repo, *names):
@@ -673,6 +676,41 @@ class HygieneTest(unittest.TestCase):
         self.assertIn("DONE     branch build/sd-803-prerebase", result.stdout)
         self.assertIn("(sd:5783 is done", result.stdout)
         self.assertNotIn("sd:803 is done", result.stdout)
+
+    def test_a_live_build_branch_is_not_listed_local(self):
+        """REGRESSION (sd:13194): every night listed live builder branches
+        build/sd-<n> as LOCAL, an alert no one could act on. While its
+        build row is queued, running or blocked, the branch is no LOCAL
+        line; once the build is done or cancelled, it is again."""
+        f = self.fixture()
+        repo = f.repo()
+        for name in ("build/sd-41", "build/sd-42", "build/sd-43-prerebase", "build/sd-44"):
+            f.git(repo, "switch", "-q", "-c", name, "main")
+            f.commit(repo, name.replace("/", "_") + ".txt", "work\n", name)
+        f.git(repo, "switch", "-q", "main")
+        here = real(repo)
+        env = self.done_db(f, [(7, "in_progress", here)],
+                           [(41, 7, "running"), (42, 7, "cancelled"), (43, 7, "blocked"),
+                            (44, 7, "queued")])
+
+        result = f.run("hygiene", extra_env=env, expect=1)
+
+        self.assertNotIn("branch build/sd-41 ", result.stdout)
+        self.assertNotIn("branch build/sd-43-prerebase ", result.stdout)
+        self.assertNotIn("branch build/sd-44 ", result.stdout)
+        self.assertIn("LOCAL    branch build/sd-42 ", result.stdout)
+
+    def test_a_build_branch_with_no_row_is_listed_local(self):
+        # sd:13194: no database, or no row, proves no build is live.
+        f = self.fixture()
+        repo = f.repo()
+        f.git(repo, "switch", "-q", "-c", "build/sd-45", "main")
+        f.commit(repo, "b.txt", "work\n", "work")
+        f.git(repo, "switch", "-q", "main")
+
+        result = f.run("hygiene", extra_env=self.done_db(f, []), expect=1)
+
+        self.assertIn("LOCAL    branch build/sd-45 ", result.stdout)
 
     def test_a_date_in_a_branch_name_is_no_item(self):
         f = self.fixture()
