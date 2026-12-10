@@ -738,6 +738,14 @@ if st_step 30 docker info >/dev/null 2>&1; then
 fi
 
 if command -v brew >/dev/null 2>&1; then
+  # `sudo brew services` leaves root-owned files in old tailscale kegs,
+  # which brew cannot remove: keep them, as machine-setup's sweep does
+  # (sd:13193). The operator's own list stays.
+  case ",${HOMEBREW_NO_CLEANUP_FORMULAE:-}," in
+    *,tailscale,*) ;;
+    *) HOMEBREW_NO_CLEANUP_FORMULAE="${HOMEBREW_NO_CLEANUP_FORMULAE:+$HOMEBREW_NO_CLEANUP_FORMULAE,}tailscale"
+       export HOMEBREW_NO_CLEANUP_FORMULAE ;;
+  esac
   if [ "$APPLY" -eq 0 ]; then
     action "[dry-run] would run brew cleanup -s"
   elif st_step 600 brew cleanup -s > "$TMPD/brew" 2>&1; then

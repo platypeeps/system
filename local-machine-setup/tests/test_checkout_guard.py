@@ -192,6 +192,19 @@ class CheckoutGuard(unittest.TestCase):
                 self.assertDenied(self.bash(command), self.system)
         self.assertEqual(self.bash(f"git -C {self.system} log --oneline -3"), "allow")
 
+    def test_a_read_verb_given_config_is_denied(self):
+        """sd:13168: `-c` sets core.pager, diff.external and more keys that
+        run a command, so a read verb given one writes all the same."""
+        for command in (f"git -C {self.system} -c core.pager=touch\\ x log",
+                        f"git -c diff.external=touch\\ x -C {self.system} stash show --ext-diff",
+                        f"git -C {self.system} --config-env=core.pager=X log",
+                        f"git -C {self.system} --config-env core.pager=X log"):
+            with self.subTest(command=command):
+                self.assertDenied(self.bash(command), self.system)
+        self.assertDenied(self.bash("git -c core.pager=touch\\ x log", cwd=self.system),
+                          self.system)
+        self.assertEqual(self.bash(f"git -C {self.worktree} -c core.pager=cat log"), "allow")
+
     def test_shell_writes_into_a_checkout_are_denied(self):
         for command in ("mkdir -p docs/work/2026-10-24-x",
                         "touch notes.md",

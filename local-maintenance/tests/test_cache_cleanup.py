@@ -53,6 +53,19 @@ class CacheCleanupTest(Harness):
         self.assertNotIn("brew cleanup -s", self.maintenance("# x\n", "check").stdout.replace(
             "[dry-run] would run brew cleanup -s", ""))
 
+    def test_run_keeps_the_root_owned_tailscale_keg(self):
+        """sd:13193: `sudo brew services` leaves root-owned files in the old
+        tailscale keg, so a plain cleanup failed every night. The stub
+        fails as brew did unless the run keeps tailscale, the operator's
+        own list too."""
+        _stub(self.bin / "brew", 'echo "brew $* [$HOMEBREW_NO_CLEANUP_FORMULAE]" >> "$CALLS"\n'
+              'case ",$HOMEBREW_NO_CLEANUP_FORMULAE," in *,tailscale,*) exit 0 ;; esac\n'
+              'echo "Error: Permission denied @ apply2files - '
+              '/opt/homebrew/Cellar/tailscale/1.0.0/bin/tailscaled" >&2; exit 1\n')
+        run = self.maintenance("# nothing to check\n", HOMEBREW_NO_CLEANUP_FORMULAE="example")
+        self.assertNotIn("brew cleanup -s failed", run.stdout)
+        self.assertIn("brew cleanup -s [example,tailscale]", self.logged())
+
     def npm(self):
         cache = self.tmp / "npm-cache"
         _stub(self.bin / "npm", 'echo "npm $*" >> "$CALLS"\n'
