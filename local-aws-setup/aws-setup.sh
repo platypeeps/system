@@ -279,9 +279,7 @@ stmt_discovery() {
         "s3:ListAllMyBuckets",
         "cloudwatch:GetMetricData",
         "cloudwatch:GetMetricStatistics",
-        "cloudwatch:ListMetrics",
-        "iam:Get*",
-        "iam:List*"
+        "cloudwatch:ListMetrics"
       ],
       "Resource": "*"
     },
@@ -409,13 +407,19 @@ EOF
 }
 
 # Split the IAM deny by resource and action; only PassRole on approved roles
-# reaches the service check. Besides it pass only the IAM reads
-# (ReadOnlyDiscovery's Get* and List*) of those roles, instance profiles and
-# managed policies: a deploy reads the profile, the role's policies and their
-# default versions to check the role's staging grant (sd:13211). Without them
-# it fetches through a presigned URL in SSM command history. Wildcards and
-# iam::* keep the policy under IAM's 6,144 characters; IAM reads no other
-# account's profile or policy. Without PASS_ROLE_ARNS, HardDenies denies iam:*.
+# reaches the service check. Besides it pass only IAM reads (Get*, List*) of
+# those roles, instance profiles and managed policies: a deploy reads the
+# profile, the role's policies and their default versions to check the role's
+# staging grant (sd:13211). Without them it fetches through a presigned URL in
+# SSM command history. IAM reads no other account's profile or policy.
+#
+# The three denies bound the one allow, so it takes "*" and no condition:
+# the first denies IAM outside those ARNs, the second every IAM action on
+# them but PassRole and reads, the third PassRole to any service but EC2.
+# An explicit deny wins, so the allow's own role list and service condition
+# only cost characters: a sandbox with three roles, buckets and an audit
+# bucket must stay under IAM's 6,144, and a level with no role grows not at
+# all (test_every_role_count_with_audit_fits_the_size_limit).
 stmt_pass_role() {
   [ -n "$PASS_ROLE_ARNS" ] || return 0
   # Role ARNs have been validated as exact same-account names, without globs.
@@ -449,15 +453,10 @@ $iam_lines
       }
     },
     {
-      "Sid": "PassApprovedRolesToEc2",
+      "Sid": "PassAndReadApprovedRoles",
       "Effect": "Allow",
-      "Action": "iam:PassRole",
-      "Resource": [
-$role_lines
-      ],
-      "Condition": {
-        "StringEquals": { "iam:PassedToService": "ec2.amazonaws.com" }
-      }
+      "Action": ["iam:PassRole", "iam:Get*", "iam:List*"],
+      "Resource": "*"
     },
 EOF
 }

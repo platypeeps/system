@@ -127,6 +127,25 @@ class TamperDenyCase(Case):
         size = len(json.dumps(self.render(box), separators=(",", ":")))
         self.assertLessEqual(size + 2 * 40, 6144)
 
+    def test_every_role_count_with_audit_fits_the_size_limit(self):
+        # A deployer passes one role per deployment it runs. The IAM reads
+        # a deploy needs (sd:13211) must not push a sandbox with two or
+        # three roles, buckets and an audit bucket past 6144, nor grow the
+        # policy of a level that passes no role.
+        role = "arn:aws:iam::%s:role/change-me-instance-role" % ACCOUNT_ID
+        for count in (1, 2, 3):
+            with self.subTest(roles=count):
+                box = self.box(level="sandbox",
+                               buckets="change-me-bucket-one change-me-bucket-two",
+                               PASS_ROLE_ARNS=" ".join(role + str(i) for i in range(count)),
+                               AUDIT_BUCKET="change-me-audit-bucket")
+                size = len(json.dumps(self.render(box), separators=(",", ":")))
+                self.assertLessEqual(size + 2 * 40, 6144)
+        for level in ("readonly", "operator", "sandbox"):
+            with self.subTest(level=level):
+                policy = self.render(self.box(level=level, AUDIT_BUCKET="change-me-audit-bucket"))
+                self.assertNotIn("iam:Get*", json.dumps(policy))
+
     def test_no_audit_bucket_renders_no_statement(self):
         document = self.render(self.box(AUDIT_BUCKET=""))
         self.assertIsNone(statement(document, "DenyAuditTampering"))
