@@ -65,10 +65,12 @@ snapshot that succeeded and offsite-verify's preflight, it copies each
 local snapshot the NAS folder `Backup/sd-backups-hourly` does not hold
 proven whole, newest first, with no pair list (sd:4009, sd:13184). Proven
 whole is a dated folder with a marker in `.whole/`, which the job writes
-only after the copy finished in `.incoming/<name>` and moved to its name; a
-manifest or a name alone proves nothing. A dated folder with no marker moves
-back to `.incoming` and is completed there, so a copy stopped at its bound
-never leaves a partial folder under a dated name (sd:11061). It skips a
+only after the copy finished; a manifest or a name alone proves nothing. A
+new copy is finished in `.incoming/<name>` and then moved to its name, so a
+copy stopped at its bound never adds a partial dated folder (sd:11061). A
+dated folder with no marker is completed where it stands and then marked; it
+never leaves its name, and a stop leaves it unmarked for the next run. It
+skips a
 snapshot named 7 days back or more, which the NAS prune deletes. The
 job deletes nothing in `.incoming`, and its share steps outside mirror-sync
 run under `MIRROR_SYNC_PROBE_TIMEOUT`, exiting 75 when the share hangs. That

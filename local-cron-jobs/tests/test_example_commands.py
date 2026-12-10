@@ -737,26 +737,45 @@ class HourlyBackupJobTest(unittest.TestCase):
         self.assertEqual(calls[2:4], [self.stage("2026-01-01.1"), self.stage("2025-12-26.1")])
         self.assertEqual(self.nas_dated(), ["2025-12-26.1", "2026-01-01.1", "2026-01-01.2"])
 
+    def place(self, name):
+        return f"mirror {self.backups}/{name}|{self.nas}/{name} 1 sync"
+
     def test_a_manifest_alone_proves_no_whole_nas_snapshot(self):
         """sd:13184 round 3: rsync can stop after the manifest and before
         sd.db, so a dated NAS folder with its manifest proved nothing and
         was skipped for ever. A dated folder this job did not mark is
-        moved to .incoming, completed there, moved back and marked."""
+        completed where it stands, then marked."""
         def unproven(fx):
             self.snapshot(fx.tmp / "backups", "2026-01-01.1")
             self.snapshot(fx.tmp / "nas", "2026-01-01.1")
         self.prepare = unproven
         result, calls = self.run_job()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(calls[2], self.stage("2026-01-01.1"))
+        self.assertEqual(calls[2], self.place("2026-01-01.1"))
         self.assertEqual(self.nas_dated(), ["2026-01-01.1"])
         self.assertEqual(self.proven(), ["2026-01-01.1"])
 
-    def test_a_repair_that_stops_leaves_no_partial_dated_folder(self):
-        """sd:13184 round 3: a repair in place wrote into the dated name;
-        stopped, it left a partial folder under that name. The repair
-        runs in .incoming: stopped, the name is absent and unmarked, and
-        the next run finishes the stage."""
+    def test_a_stopped_check_never_hides_a_dated_nas_copy(self):
+        """sd:13184 round 4: the first run after the change finds valid
+        NAS copies with no marker. Moving one to .incoming to check it hid
+        it from restore for good when the run stopped and the local
+        snapshot rotated out. An unmarked copy keeps its dated name: a
+        stop leaves it there, unmarked, and the next run checks it again."""
+        def upgrade(fx):
+            self.snapshot(fx.tmp / "backups", "2026-01-01.1")
+            self.snapshot(fx.tmp / "nas", "2026-01-01.1")
+        self.prepare = upgrade
+        result, calls = self.run_job(MIRROR_RC="1")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.nas_dated(), ["2026-01-01.1"])
+        self.assertTrue((self.nas / "2026-01-01.1" / "backup-manifest.json").is_file())
+        self.assertEqual(list((self.nas / ".incoming").iterdir()), [])
+        self.assertEqual(self.proven(), [])
+
+    def test_a_repair_that_stops_is_not_skipped_by_the_next_run(self):
+        """sd:13184 round 3: a stopped repair left a partial folder under
+        its dated name, and later runs skipped it. With no marker it is
+        never skipped: the next run completes it and marks it."""
         def partial(fx):
             for name in ("2026-01-01.1", "2026-01-01.2"):
                 self.snapshot(fx.tmp / "backups", name)
@@ -765,28 +784,34 @@ class HourlyBackupJobTest(unittest.TestCase):
         self.prepare = partial
         result, calls = self.run_job(MIRROR_RC="1")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertEqual(calls[2:], [self.stage("2026-01-01.2")])
-        self.assertEqual(self.nas_dated(), ["2026-01-01.1"])
+        self.assertEqual(calls[2:], [self.place("2026-01-01.2")])
         self.assertEqual(self.proven(), ["2026-01-01.1"])
-        self.assertTrue((self.nas / ".incoming" / "2026-01-01.2").is_dir())
+        # The next hour, on the NAS state the stopped run left.
+        left = self.nas
 
-    def test_a_name_both_dated_and_staged_fails_the_run_and_moves_neither(self):
-        """sd:13184 round 3: an unmarked dated folder beside a stage of
-        its name: the job cannot tell which is right and deletes nothing,
-        so it fails the run by name; the other snapshots still go."""
-        def both(fx):
+        def again(fx):
             for name in ("2026-01-01.1", "2026-01-01.2"):
                 self.snapshot(fx.tmp / "backups", name)
+            shutil.copytree(left, fx.tmp / "nas")
+        self.prepare = again
+        result, calls = self.run_job()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls[2], self.place("2026-01-01.2"))
+        self.assertEqual(self.proven(), ["2026-01-01.1", "2026-01-01.2"])
+
+    def test_an_unmarked_dated_copy_beside_a_stage_is_completed_in_place(self):
+        # sd:13184 round 4: the dated copy is completed from the local
+        # snapshot; the stage of its name stays, as the job deletes none.
+        def both(fx):
+            self.snapshot(fx.tmp / "backups", "2026-01-01.1")
             self.snapshot(fx.tmp / "nas", "2026-01-01.1")
             (fx.tmp / "nas" / ".incoming" / "2026-01-01.1").mkdir(parents=True)
         self.prepare = both
         result, calls = self.run_job()
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertEqual(calls[2:], [self.stage("2026-01-01.2")])
-        log = "".join(p.read_text() for p in (self.fx.folder / "logs").glob("*.log"))
-        self.assertIn("2026-01-01.1 is both dated and staged", result.stdout + result.stderr + log)
-        self.assertEqual(self.nas_dated(), ["2026-01-01.1", "2026-01-01.2"])
-        self.assertEqual(self.proven(), ["2026-01-01.2"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls[2], self.place("2026-01-01.1"))
+        self.assertTrue((self.nas / ".incoming" / "2026-01-01.1").is_dir())
+        self.assertEqual(self.proven(), ["2026-01-01.1"])
 
     def test_a_marker_whose_snapshot_the_prune_deleted_goes(self):
         # sd:13184 round 3: markers are the job's own files; one whose dated
