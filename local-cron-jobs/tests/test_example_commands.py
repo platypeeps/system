@@ -684,6 +684,43 @@ class HourlyBackupJobTest(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.nas.iterdir()),
                          [".incoming", "2026-01-01.1", "2026-01-01.10", "2026-01-01.2"])
 
+    def test_a_gap_and_a_stopped_stage_below_the_newest_are_finished(self):
+        """sd:13184 review: a stopped run published the newest and left an
+        older snapshot staged in .incoming, or not copied at all. A NAS
+        cutoff at its newest name never came back for either."""
+        def gaps(fx):
+            for name in ("2026-01-01.1", "2026-01-01.2", "2026-01-01.3", "2026-01-01.4"):
+                self.snapshot(fx.tmp / "backups", name)
+            for name in ("2026-01-01.1", "2026-01-01.4"):
+                self.snapshot(fx.tmp / "nas", name)
+            (fx.tmp / "nas" / ".incoming" / "2026-01-01.3").mkdir(parents=True)
+        self.prepare = gaps
+        result, calls = self.run_job()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls[2:4], [
+            f"mirror {self.backups}/2026-01-01.3|{self.nas}/.incoming/2026-01-01.3 1 sync",
+            f"mirror {self.backups}/2026-01-01.2|{self.nas}/.incoming/2026-01-01.2 1 sync"])
+        self.assertEqual(len(calls), 5, calls)
+        self.assertEqual(sorted(p.name for p in self.nas.iterdir() if p.name[0].isdigit()),
+                         [f"2026-01-01.{i}" for i in range(1, 5)])
+        self.assertEqual(list((self.nas / ".incoming").iterdir()), [])
+
+    def test_a_dated_nas_folder_with_no_manifest_is_repaired_in_place(self):
+        """sd:13184 review: a dated NAS folder an earlier copy left without
+        its manifest counted as held, as the newest name, and was never
+        copied again. It is completed where it stands, additive."""
+        def partial(fx):
+            for name in ("2026-01-01.1", "2026-01-01.2"):
+                self.snapshot(fx.tmp / "backups", name)
+            self.snapshot(fx.tmp / "nas", "2026-01-01.1")
+            (fx.tmp / "nas" / "2026-01-01.2").mkdir()
+        self.prepare = partial
+        result, calls = self.run_job()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls[2:], [
+            f"mirror {self.backups}/2026-01-01.2|{self.nas}/2026-01-01.2 1 sync",
+            f"sd-db backup --prune-only --destination {self.nas} --keep-days 7 --prune-unmanifested"])
+
     def test_the_job_names_the_default_root_and_nas_placeholder(self):
         text = self.JOB.read_text()
         self.assertIn('${SD_DB_BACKUP_HOURLY_DESTINATION:-/Volumes/change-me-backup-disk/Backup Local/sd-backups}', text)
