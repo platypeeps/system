@@ -407,28 +407,41 @@ EOF
 }
 
 # Split the IAM deny by resource and action; only PassRole on approved roles
-# reaches the service check. No other IAM action can use this exception.
+# reaches the service check. Besides it pass only IAM reads (Get*, List*) of
+# those roles, instance profiles and managed policies: a deploy reads the
+# profile, the role's policies and their default versions to check the role's
+# staging grant (sd:13211). Without them it fetches through a presigned URL in
+# SSM command history. IAM reads no other account's profile or policy.
+#
+# The three denies bound the one allow, so it takes "*" and no condition:
+# the first denies IAM outside those ARNs, the second every IAM action on
+# them but PassRole and reads, the third PassRole to any service but EC2.
+# An explicit deny wins, so the allow's own role list and service condition
+# only cost characters: a sandbox with three roles, buckets and an audit
+# bucket must stay under IAM's 6,144, and a level with no role grows not at
+# all (test_every_role_count_with_audit_fits_the_size_limit).
 stmt_pass_role() {
   [ -n "$PASS_ROLE_ARNS" ] || return 0
   # Role ARNs have been validated as exact same-account names, without globs.
   # shellcheck disable=SC2086
   role_lines=$(json_strings '        ' $PASS_ROLE_ARNS)
+  iam_lines="$role_lines,
+        \"arn:aws:iam::*:instance-profile/*\",
+        \"arn:aws:iam::*:policy/*\""
   cat <<EOF
     {
       "Sid": "DenyIamOutsideApprovedRoles",
       "Effect": "Deny",
       "Action": "iam:*",
       "NotResource": [
-$role_lines
+$iam_lines
       ]
     },
     {
-      "Sid": "DenyApprovedRoleActionsExceptPassRole",
+      "Sid": "DenyIamWrites",
       "Effect": "Deny",
-      "NotAction": "iam:PassRole",
-      "Resource": [
-$role_lines
-      ]
+      "NotAction": ["iam:PassRole", "iam:Get*", "iam:List*"],
+      "Resource": "arn:aws:iam::*:*"
     },
     {
       "Sid": "DenyPassingRolesToOtherServices",
@@ -440,15 +453,10 @@ $role_lines
       }
     },
     {
-      "Sid": "PassApprovedRolesToEc2",
+      "Sid": "PassAndReadApprovedRoles",
       "Effect": "Allow",
-      "Action": "iam:PassRole",
-      "Resource": [
-$role_lines
-      ],
-      "Condition": {
-        "StringEquals": { "iam:PassedToService": "ec2.amazonaws.com" }
-      }
+      "Action": ["iam:PassRole", "iam:Get*", "iam:List*"],
+      "Resource": "*"
     },
 EOF
 }
@@ -1291,8 +1299,13 @@ run_expectations() {
     expect explicitDeny iam:PassRole "$role" "iam:PassedToService=lambda.amazonaws.com"
     expect explicitDeny iam:PassRole "$role"
     expect explicitDeny iam:UpdateAssumeRolePolicy "$role"
+    expect allowed iam:GetRolePolicy "$role"
   done
   if [ -n "$PASS_ROLE_ARNS" ]; then
+    expect allowed iam:GetInstanceProfile "arn:aws:iam::$ACCOUNT_ID:instance-profile/probe"
+    expect explicitDeny iam:AddRoleToInstanceProfile "arn:aws:iam::$ACCOUNT_ID:instance-profile/probe"
+    expect allowed iam:GetPolicyVersion "arn:aws:iam::$ACCOUNT_ID:policy/probe"
+    expect explicitDeny iam:CreatePolicyVersion "arn:aws:iam::$ACCOUNT_ID:policy/probe"
     expect explicitDeny iam:PassRole "arn:aws:iam::000000000000:role/unapproved" "iam:PassedToService=ec2.amazonaws.com"
   fi
   if [ "$FAILURES" -gt 0 ]; then

@@ -4087,6 +4087,29 @@ stage_tooling() {
       echo "  MISSING rtk hook for Gemini CLI"
       run rtk init -g --gemini
     fi
+    # rtk warns "No hook installed" unless the Claude hook is its bare form;
+    # ours is guarded (sd:9714), so the warning is false. Turn it off in
+    # rtk's config, never by `rtk init -g`: that adds an unguarded hook
+    # (sd:13212). rtk names its config file on the first line of `rtk config`.
+    rtk_toml=$(rtk config 2>/dev/null | sed -n '1s/^Config: //p')
+    case $rtk_toml in
+      /*)
+        gap=$(python3 "$DIR/claude_settings.py" rtk-missing "$rtk_toml" 2>/dev/null) \
+          || gap="DIFFERS rtk config not checked"
+        case $gap in
+          '') echo "  ok      rtk [hooks] suppress_hook_warning" ;;
+          DIFFERS*) echo "  $gap" ;;
+          *)
+            case $gap in MISSING*) echo "  MISSING rtk [hooks] suppress_hook_warning" ;;
+              *) echo "  STALE   rtk [hooks] suppress_hook_warning" ;; esac
+            if run_ok backup_file "$rtk_toml"; then
+              run python3 "$DIR/claude_settings.py" rtk-merge "$rtk_toml"
+            fi
+            ;;
+        esac
+        ;;
+      *) echo "  SKIP    rtk config names no config file" ;;
+    esac
     # No codex branch, deliberately. rtk has no hook for Codex — `rtk init -g
     # --codex` writes only prose: its own ~/.codex/RTK.md plus an `@RTK.md`
     # include in AGENTS.md. local-agent-prompt already distributes the RTK

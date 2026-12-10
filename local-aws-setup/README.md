@@ -288,6 +288,9 @@ Enable `PASS_ROLE_ARNS` only after auditing the instance role's current permissi
 Use exact role ARNs from the configured account. Wildcards, duplicate roles, and lower access levels are rejected.
 This permits `iam:PassRole` only for those roles and only to `ec2.amazonaws.com`.
 Other roles, other services, IAM administration, and role assumption remain explicitly denied.
+It also grants IAM reads (`iam:Get*`, `iam:List*`) on those roles, instance profiles and managed policies, and no other IAM resource.
+A deploy reads the profile, the role's policies and their default versions to check the role's staging grant (sd:13211).
+Without those reads it fetches the archive through a presigned URL.
 The agent can run code with the passed role's permissions. Do not pass a role with broader privileges than intended.
 An existing `AmazonSSMManagedInstanceCore` attachment includes parameter reads across resources; review that scope before permitting role passage.
 No role is created or changed by this setting. Leave it empty to preserve the complete IAM deny.
