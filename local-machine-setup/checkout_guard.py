@@ -24,7 +24,7 @@ agents write, so a copy of this file run from one protects nothing there.
   `export -n` touches is unknown, and so is every name after a bare
   `readonly`. A quoted or escaped operator is plain text. Fetch,
   worktree, branch, `stash list|show` and every read pass, but one
-  given `--output` or a word the reader cannot know.
+  given `--output`, `-c`, `--config-env` or a word the reader cannot know.
 - A change that may not happen keeps the old state beside the new one: a
   command after `&&` or `||`, in an `if`, loop or `case` body, a pipeline
   stage, a `&` job, and every change itself, since `unset`, `set --`,
@@ -68,7 +68,8 @@ PACK = "~/repos/platypeeps/sd-workflow"
 FILE_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path",
               "NotebookEdit": "notebook_path"}
 GIT_WRITES = {"add", "am", "apply", "checkout", "cherry-pick", "clean", "commit", "merge", "mv",
-              "pull", "rebase", "reset", "restore", "revert", "rm", "stash", "switch"}
+              "pull", "rebase", "reset", "restore", "revert", "rm", "stash", "switch",
+              "-c"}  # -c: config given before the verb (git_target)
 PATH_WRITERS = {"mkdir", "touch", "rm", "rmdir", "mv", "tee", "truncate"}
 LAST_ARG_WRITERS = {"cp", "ln", "install", "rsync"}
 PREFIXES = {"command", "builtin", "time"}  # run the command in this shell
@@ -732,21 +733,25 @@ def git_target(words, cwd, variables, spend):
     `stash list` and `stash show` read, so their verb is the pair, which
     GIT_WRITES does not hold; bare `stash` and every other form write
     (sd:13061). A read verb given `--output` writes all the same: the
-    caller checks the words for it."""
-    i, folders = 1, [cwd]
+    caller checks the words for it. Config given by `-c` or `--config-env`
+    may set a key that runs a command (core.pager, diff.external,
+    core.fsmonitor), so its verb is "-c", a write (sd:13168)."""
+    i, folders, configured = 1, [cwd], False
     while i < len(words) and words[i].startswith("-"):
         if words[i] == "-C" and i + 1 < len(words):
             folders = [full for folder in folders for full in resolve(words[i + 1], folder,
                                                                       variables, spend)]
             i += 2
-        elif words[i] == "-c" and i + 1 < len(words):
+        elif words[i] in ("-c", "--config-env") and i + 1 < len(words):
+            configured = True
             i += 2
         else:
+            configured |= words[i].startswith("--config-env=")
             i += 1
     verb = words[i] if i < len(words) else ""
     if verb == "stash" and words[i + 1:i + 2] in (["list"], ["show"]):
         verb = f"stash {words[i + 1]}"
-    return folders, verb
+    return folders, "-c" if configured else verb
 
 
 def assigned(words, variables, spend):
