@@ -536,7 +536,73 @@ def pref_merge(text, key, value):
     return OPENING_BRACE.sub(lambda m: m.group(1) + "{" + entry, text, count=1)
 
 
+#: rtk warns "No hook installed" unless the Claude hook is its own bare form; the
+#: baseline guards it (sd:9714), so the warning is false. The stage turns it off in
+#: rtk's config, never by `rtk init -g`, which adds an unguarded hook (sd:13212).
+RTK_HOOKS = re.compile(r"\s*\[\s*hooks\s*\]\s*(?:#.*)?$")
+RTK_SUPPRESS = re.compile(r"\s*suppress_hook_warning\s*=")
+RTK_LINE = "suppress_hook_warning = true\n"
+
+
+def rtk_gap(text):
+    """'' when rtk's config sets [hooks] suppress_hook_warning = true; else MISSING, STALE or DIFFERS."""
+    if tomllib is None:
+        return "DIFFERS rtk config needs Python 3.11+ (tomllib); set it by hand"
+    try:
+        hooks = tomllib.loads(text).get("hooks", {})
+    except tomllib.TOMLDecodeError as error:
+        return f"DIFFERS rtk config does not parse ({error}); set it by hand"
+    if not isinstance(hooks, dict):
+        return "DIFFERS rtk config's hooks is not a table; set it by hand"
+    if "suppress_hook_warning" not in hooks:
+        return "MISSING"
+    return "" if hooks["suppress_hook_warning"] is True else "STALE"
+
+
+def rtk_merge(text):
+    """TEXT with suppress_hook_warning = true in [hooks]; exits unless nothing else changed."""
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    inside, header, done = False, None, False
+    for i, line in enumerate(lines):
+        if TOML_HEADER.match(line):
+            inside = bool(RTK_HOOKS.match(line))
+            header = i if inside and header is None else header
+        elif inside and RTK_SUPPRESS.match(line):
+            lines[i], done = RTK_LINE, True
+            break
+    if not done and header is not None:
+        lines.insert(header + 1, RTK_LINE)
+    merged = "".join(lines)
+    if not done and header is None:
+        merged += ("\n" if merged else "") + "[hooks]\n" + RTK_LINE
+    try:
+        old, new = tomllib.loads(text), tomllib.loads(merged)
+        old.setdefault("hooks", {})["suppress_hook_warning"] = True
+        holds = old == new
+    except (tomllib.TOMLDecodeError, AttributeError, TypeError):
+        holds = False
+    if not holds:
+        sys.exit("claude_settings.py: rtk's config would change beyond [hooks] suppress_hook_warning; set it by hand")
+    return merged
+
+
 def main(argv):
+    if argv[:1] in (["rtk-missing"], ["rtk-merge"]):
+        verb, path = argv
+        # The real file: a write through a symlink would replace the link.
+        path = os.path.realpath(path)
+        text = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+        gap = rtk_gap(text)
+        if verb == "rtk-missing":
+            print(gap)
+        elif gap.startswith("DIFFERS"):
+            sys.exit(f"claude_settings.py: {gap}")
+        elif gap:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            write(path, rtk_merge(text))
+        return
     if argv[:1] in (["pref-missing"], ["pref-merge"]):
         verb, path, key, value = argv
         value = json.loads(value)
