@@ -31,7 +31,7 @@ the pair. A pass whose only failures are such shares exits
 Pairs live in `mirrors.conf` (`source|destination`, one per line, `#`
 comments). The pair lists are local, gitignored files; copy the committed
 `mirrors.conf.example`, `mirrors-repos.conf.example`,
-`mirrors-nas.conf.example` and `mirrors-nas-hourly.conf.example` and set your own paths. Directory sources mirror their contents. File sources require an
+and `mirrors-nas.conf.example` and set your own paths. Directory sources mirror their contents. File sources require an
 existing destination directory. Run `plan` before the first `sync`.
 
 A pair may carry an optional **third field**: comma-separated rsync exclude
@@ -57,14 +57,13 @@ which files a failure report that Today shows.
 | `mirrors.conf` | iCloud and the backup disk | `mirror-sync-nightly` | 03:30 daily |
 | `mirrors-repos.conf` | the backup disk | `repos-mirror` | 04:30 and 16:30 |
 | `mirrors-nas.conf` | the NAS, `/Volumes/Offsite` | `mirror-sync-nas` | 05:20 daily |
-| `mirrors-nas-hourly.conf` | the NAS, `Backup/sd-backups-hourly` | `sd-db-backup-hourly`, after its snapshot | :50 hourly |
 
 `sd-db-backup-hourly` (`local-cron-jobs`) snapshots the sd database into
 `SD_DB_BACKUP_HOURLY_DESTINATION` at :50 every hour, keeps its newest
 24 snapshots, and refuses to write when the backup disk is not mounted. After a
-snapshot that succeeded and offsite-verify's preflight, it copies that root to
-the NAS folder `Backup/sd-backups-hourly`, additive, through
-`mirrors-nas-hourly.conf` (sd:4009). The newest snapshot goes first to
+snapshot that succeeded and offsite-verify's preflight, it copies the
+snapshots newer than the newest one in the NAS folder `Backup/sd-backups-hourly`
+(sd:4009, sd:13184), newest first, with no pair list. Each goes first to
 `.incoming/<name>` on the NAS and moves to its name when complete, so a copy
 stopped at its bound never leaves a partial newest folder (sd:11061). The
 job deletes nothing in `.incoming`, and its share steps outside mirror-sync
@@ -77,7 +76,7 @@ their manifests (sd:4011). With `--prune-unmanifested` it also deletes a dated
 folder with no manifest, a copy stopped partway, once its name is more than 14
 days old (sd:4917). It needs a pack with both flags. A machine that
 moves the local root with `SD_DB_BACKUP_HOURLY_DESTINATION`, such as a promoted
-satellite, still copies and prunes; the pair list's source must name that root.
+satellite, still copies and prunes, from that root.
 
 The backup disk is a disk plugged into this Mac. A copy there
 does not survive theft, fire or a dead Mac. `mirrors-repos.conf` replaced

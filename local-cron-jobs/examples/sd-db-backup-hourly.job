@@ -28,14 +28,14 @@
 #
 # The NAS copy runs only if the snapshot succeeded, so it never reads a
 # half-written snapshot directory, and only after offsite-verify's preflight
-# shows the NAS folder is on the expected share. It is additive, with its own
-# pair list, `mirrors-nas-hourly.conf` (local-mirror-sync has the example).
+# shows the NAS folder is on the expected share. It is additive: it copies
+# the job's own root, and needs no pair list (sd:13184).
 # It writes to the share, so it runs under lib/bounded.sh's st_step at
 # 2700 s: on 2026-10-15 at 23:50 it held the run until JOB_TIMEOUT, and the
 # log named no step (sd:4912). At the bound it exits 124, the log names it,
-# and nothing is pruned; the next run's additive copy finishes the snapshot.
+# and nothing is pruned; the next run copies the newest snapshot again.
 # The NAS folder is a placeholder: set SD_DB_BACKUP_HOURLY_NAS_FOLDER below
-# and the pair list's destination to the same path, the `sd-backups-hourly`
+# to the `sd-backups-hourly`
 # folder under offsite-verify's OFFSITE_VERIFY_ROOT. offsite-verify fails
 # when the newest copy there is more than 3 hours old.
 #
@@ -53,9 +53,8 @@
 # SD_DB_BACKUP_HOURLY_DESTINATION moves the local root, as a promoted
 # satellite does (sd:4009 design, "Bulk storage and paths"). A root off
 # /Volumes is a local folder, not a detachable disk, so the check stands
-# aside, as it does for the nightly job. The NAS copy still runs: set the pair
-# list's source to the same root. A source the pair list names but this
-# machine lacks fails the copy, and the job mails. An empty
+# aside, as it does for the nightly job. The NAS copy still runs, from
+# that root. An empty
 # SD_DB_BACKUP_HOURLY_NAS_FOLDER takes the snapshot only, for a test or a
 # one-off.
 JOB_SCHEDULE="50 * * * *"
@@ -82,32 +81,42 @@ case "$SD_DB_BACKUP_HOURLY_ROOT" in
 esac
 SD_DB_BACKUP_HOURLY_SNAPSHOT="\"$HOME/repos/platypeeps/sd-workflow/bin/sd-db\" backup --destination \"$SD_DB_BACKUP_HOURLY_ROOT\"$SD_DB_BACKUP_HOURLY_MOUNT --keep 24 --no-row-prune"
 SD_DB_BACKUP_HOURLY_NAS_FOLDER="${SD_DB_BACKUP_HOURLY_NAS_FOLDER-/Volumes/change-me-nas-share/Backup/sd-backups-hourly}"
-# The copy publishes this hour's snapshot whole or not at all (sd:11061),
-# as the nightly job does (sd:11057): offsite-verify restores the newest
+# The copy publishes each snapshot whole or not at all (sd:11061), as
+# the nightly job does (sd:11057): offsite-verify restores the newest
 # dated folder in sd-backups-hourly, so a copy stopped at the bound must
-# not leave a partial one under that name. The newest local snapshot goes
-# to <NAS folder>/.incoming/<name>, which no dated-folder match reads, and
-# moves to its name when complete; then the pair list brings any older
-# folder. A stopped copy leaves the last complete snapshot newest; the
-# pair list brings that snapshot under its name in a later hour. The job
-# deletes nothing in .incoming: it cannot tell a stopped copy of its own
-# from other data, so a stopped part stays there for the operator.
-# The share steps outside mirror-sync (make, rename) run under its probe
-# bound, MIRROR_SYNC_PROBE_TIMEOUT: past it the share does not answer,
-# and they exit 75, the skip mirror-sync's own probe reports (sd:8549).
+# not leave a partial one under that name. A snapshot goes to
+# <NAS folder>/.incoming/<name>, which no dated-folder match reads, and
+# moves to its name when complete.
+# Only snapshots newer than the NAS folder's newest are copied, newest
+# first (sd:13184): a walk of the whole root each hour took minutes on
+# the share, timed out on old snapshots, and copied back the ones the
+# NAS prune had deleted. A stop leaves the newest whole; an older one
+# it did not reach stays a gap, as the next hour's newest passes it.
+# A folder with no manifest is no complete snapshot (sd-db writes the
+# manifest last; promote holds names as empty folders), so it stays.
+# The job deletes nothing in .incoming: it cannot tell a stopped copy of
+# its own from other data, so a stopped part stays there for the operator.
+# The share steps outside mirror-sync (list, make, rename) run under its
+# probe bound, MIRROR_SYNC_PROBE_TIMEOUT: past it the share does not
+# answer, and they exit 75, the skip mirror-sync's own probe reports
+# (sd:8549).
 # $1 local root, $2 NAS folder, $3 mirror-sync.sh, $4 lib/bounded.sh.
 SD_DB_BACKUP_HOURLY_PUBLISH='set -e; export MIRROR_SYNC_ADDITIVE=1; . "$4"
 share() { rc=0; st_bounded "${MIRROR_SYNC_PROBE_TIMEOUT:-60}" "$@" || rc=$?
   [ $rc -ne 124 ] || { echo "!!! NAS folder does not answer: $*" >&2; exit 75; }; return $rc; }
-n=$(ls -1 "$1" | grep -E "^[0-9]{4}-[0-9]{2}-[0-9]{2}([.][0-9]+)?\$" | sort -t. -k1,1 -k2,2n | tail -n 1) || n=
-if [ -n "$n" ]; then
+dated() { grep -E "^[0-9]{4}-[0-9]{2}-[0-9]{2}([.][0-9]+)?\$" | sort -t. -k1,1$1 -k2,2n$1; }
+newer() { [ "$1" != "$2" ] && [ "$(printf "%s\n%s\n" "$1" "$2" | dated | tail -n 1)" = "$1" ]; }
+held=$(share sh -c "[ ! -d \"\$1\" ] || ls -1 \"\$1\"" sh "$2")
+top=$(printf "%s\n" "$held" | dated | tail -n 1)
+for n in $(ls -1 "$1" 2>/dev/null | dated r); do
+  [ -z "$top" ] || newer "$n" "$top" || break
+  [ -f "$1/$n/backup-manifest.json" ] || continue
   s=0; share sh -c "[ ! -e \"\$1/\$2\" ] || exit 3; mkdir -p \"\$1/.incoming/\$2\"" sh "$2" "$n" || s=$?
   if [ $s -eq 0 ]; then
     MIRROR_SYNC_PAIRS="$1/$n|$2/.incoming/$n" sh "$3" sync
     share mv "$2/.incoming/$n" "$2/$n"
   elif [ $s -ne 3 ]; then exit $s; fi
-fi
-MIRROR_SYNC_CONF=mirrors-nas-hourly.conf sh "$3" sync'
+done'
 SD_DB_BACKUP_HOURLY_NAS="\"\${SD_DB_PYTHON:-python3}\" \"$ROOT/../local-mirror-sync/offsite-verify.py\" --preflight-only --destination \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" && . \"$ROOT/../lib/bounded.sh\" && st_step 2700 sh -c '$SD_DB_BACKUP_HOURLY_PUBLISH' sh \"$SD_DB_BACKUP_HOURLY_ROOT\" \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" \"$ROOT/../local-mirror-sync/mirror-sync.sh\" \"$ROOT/../lib/bounded.sh\" && st_step 300 \"$HOME/repos/platypeeps/sd-workflow/bin/sd-db\" backup --prune-only --destination \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" --keep-days 7 --prune-unmanifested"
 # A failed NAS step after a verified snapshot grades the run: the data is safe
 # on the local disk, so the line keeps the phone push for a run at risk

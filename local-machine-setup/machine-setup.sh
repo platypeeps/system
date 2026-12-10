@@ -10172,7 +10172,7 @@ print("no-ntfy" if unset("NTFY_TOPIC") else "ntfy", *(k for k in ("NOTIFY_EMAIL_
   # a pass with --delete, such as a share's other folders when the pair names
   # the share's parent; the dated snapshot folders are the history an
   # additive pass keeps. Read only: it deletes nothing (sd:4683).
-  for hr_list in mirrors-nas.conf mirrors-nas-hourly.conf; do
+  for hr_list in mirrors-nas.conf; do
     hr_conf="$(st_config_dir mirror-sync)/$hr_list"
     [ -f "$hr_conf" ] || continue
     sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$hr_conf" | grep -v '^$' |
