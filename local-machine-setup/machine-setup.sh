@@ -2164,8 +2164,158 @@ stage_repos() {
   fi
   config_clone
   local_blocks
+  work_identity
   leak_guards
   sys_plugin
+}
+
+# Commits in the work checkouts carry the work name and address (sd:13353).
+# <config>/machine-setup/work.gitconfig holds that [user] block; each folder
+# in MACHINE_SETUP_WORK_GITDIRS gets a global includeIf "gitdir:<folder>"
+# naming it, and an include of that file for a folder no longer listed is
+# removed. A checkout's own user.name or user.email shadows the include,
+# so --apply drops one that differs, only once the include is in place.
+# git matches by git directory, so the stage asks git for each checkout
+# below the folder and each linked worktree, and writes only config below it. The global file is the tracked
+# .gitconfig dotfile: 'capture --apply' keeps the new lines. Folders are
+# space-separated, ~/-relative or absolute, and hold no space or newline.
+work_identity() {
+  wi_file="$SYSTEM_TOOLS_CONFIG/machine-setup/work.gitconfig"
+  # shellcheck disable=SC2088 # a literal ~ for git to expand
+  case $wi_file in
+    "$HOME"/*) wi_path="~/${wi_file#"$HOME"/}" ;;
+    *) wi_path=$wi_file ;;
+  esac
+  wi_list=
+  for wi_dir in ${MACHINE_SETUP_WORK_GITDIRS:-}; do wi_list="$wi_list ${wi_dir%/}/"; done
+  # Our includes for folders no longer listed: clearing the opt-in must
+  # stop the identity, not only the checks (sd:13353 review).
+  wi_inc=$(git config --global --get-regexp '^includeif\.gitdir:.*\.path$' </dev/null) || wi_inc=
+  while IFS= read -r wi_row; do
+    [ -n "$wi_row" ] || continue
+    wi_k=${wi_row%% *}
+    wi_v=${wi_row#* }
+    [ "$wi_v" = "$wi_path" ] || [ "$wi_v" = "$wi_file" ] || continue
+    wi_d=${wi_k#includeif.gitdir:}
+    wi_d=${wi_d%.path}
+    case " $wi_list " in *" $wi_d "*) continue ;; esac
+    echo "  EXTRA   git includeIf gitdir:$wi_d -> $wi_v; the folder is not in MACHINE_SETUP_WORK_GITDIRS"
+    run git config --global --fixed-value --unset-all "$wi_k" "$wi_v"
+  done <<EOF
+$wi_inc
+EOF
+  if [ -z "$wi_list" ]; then
+    echo "  --      work git identity: MACHINE_SETUP_WORK_GITDIRS not set"
+    return 0
+  fi
+  if [ ! -f "$wi_file" ]; then
+    echo "  MISSING $wi_file: copy local-machine-setup/work.gitconfig.example there"
+    return 0
+  fi
+  wi_email=$(git config -f "$wi_file" --get user.email </dev/null) || wi_email=
+  wi_name=$(git config -f "$wi_file" --get user.name </dev/null) || wi_name=
+  if [ -z "$wi_email" ] || [ -z "$wi_name" ]; then
+    echo "  DIFFERS $wi_file sets no user.name or no user.email"
+    return 0
+  fi
+  for wi_dir in $wi_list; do
+    # shellcheck disable=SC2088 # a literal ~ in a value, expanded here
+    case $wi_dir in
+      "~/"*) wi_abs="$HOME/${wi_dir#\~/}" ;;
+      /*) wi_abs=$wi_dir ;;
+      *) echo "  DIFFERS work git folder $wi_dir is not ~/-relative or absolute"; continue ;;
+    esac
+    wi_key="includeIf.gitdir:$wi_dir.path"
+    wi_have=$(git config --global --get-all "$wi_key" </dev/null) || wi_have=
+    if printf '%s\n' "$wi_have" | grep -qxF -e "$wi_path" -e "$wi_file"; then
+      wi_on=1
+    else
+      wi_on=0
+      echo "  MISSING git includeIf gitdir:$wi_dir -> $wi_path"
+      run_ok git config --global --add "$wi_key" "$wi_path" && [ "$APPLY" -eq 1 ] && wi_on=1
+    fi
+    wi_n=0
+    wi_bad=0
+    if ! wi_real=$(cd "$wi_abs" 2>/dev/null && pwd -P) || [ -z "$wi_real" ]; then
+      echo "  --      work git folder $wi_dir is not on this machine"
+      continue
+    fi
+    # git decides by the git directory, not by where the files sit, so
+    # the stage asks git for each one (sd:13353 review). Candidates: every
+    # .git below the folder, inside another checkout too, and each of
+    # their linked worktrees, wherever those sit.
+    wi_tops=$(find "$wi_abs" -name .git -print -prune 2>/dev/null </dev/null) || :
+    # Once each, by physical path: git names a worktree by that path. The
+    # spelling below the folder comes first, so it is the one printed.
+    wi_repos=$(printf '%s\n' "$wi_tops" | while IFS= read -r wi_repo; do
+      [ -n "$wi_repo" ] || continue
+      wi_repo=${wi_repo%/.git}
+      printf '%s\n' "${wi_repo%/}"
+      git -C "$wi_repo" worktree list --porcelain 2>/dev/null </dev/null | sed -n 's/^worktree //p'
+    done | while IFS= read -r wi_repo; do
+      wi_phys=$(cd "$wi_repo" 2>/dev/null && pwd -P) || continue
+      printf '%s\t%s\n' "$wi_phys" "$wi_repo"
+    done | awk -F '\t' '!seen[$1]++ {print $2}')
+    while IFS= read -r wi_repo; do
+      [ -n "$wi_repo" ] && [ -d "$wi_repo" ] || continue
+      # The include applies when the git directory is below the folder;
+      # --local writes the common directory's config, which a linked
+      # worktree shares with its repository.
+      wi_gd=$(git -C "$wi_repo" rev-parse --absolute-git-dir 2>/dev/null </dev/null) &&
+        wi_gd=$(cd "$wi_gd" 2>/dev/null && pwd -P) &&
+        wi_cd=$(cd "$wi_repo" && cd "$(git rev-parse --git-common-dir </dev/null)" 2>/dev/null && pwd -P) || {
+        echo "  DIFFERS $wi_repo: git cannot read it as a checkout"
+        wi_bad=1
+        continue
+      }
+      case $wi_gd/ in
+        "$wi_real"/*) ;;
+        *) # Said only for a checkout that sits below the folder.
+           case $(cd "$wi_repo" && pwd -P)/ in
+             "$wi_real"/*) echo "  --      $wi_repo belongs to a repository outside $wi_dir; git applies no work identity there" ;;
+           esac
+           continue ;;
+      esac
+      wi_n=$((wi_n + 1))
+      for wi_k in user.email user.name; do
+        [ "$wi_k" = user.email ] && wi_want=$wi_email || wi_want=$wi_name
+        # The value git would use and the scope it comes from. A worktree
+        # value hides a local one, so --apply looks again after each unset.
+        for wi_try in 1 2 3; do
+          : "$wi_try"
+          wi_row=$(git -C "$wi_repo" config --show-scope --get-all "$wi_k" </dev/null | tail -n 1) || wi_row=
+          wi_scope=${wi_row%%	*}
+          wi_got=${wi_row#*	}
+          case $wi_scope in local|worktree) ;; *) break ;; esac
+          [ "$wi_got" != "$wi_want" ] || break
+          echo "  DIFFERS $wi_repo sets its own $wi_k, which shadows the work identity"
+          wi_bad=1
+          # The checkout's own identity goes only once the include stands:
+          # without it the commit would fall back to the global identity.
+          if [ "$APPLY" -eq 1 ] && [ "$wi_on" -eq 0 ]; then
+            echo "  SKIP    $wi_repo keeps its $wi_k: the include was not written"
+            break
+          fi
+          case $wi_cd/ in
+            "$wi_real"/*) ;;
+            *) echo "  SKIP    $wi_repo keeps its $wi_k: its config is outside $wi_dir"
+               break ;;
+          esac
+          run_ok git -C "$wi_repo" config "--$wi_scope" --unset-all "$wi_k" && [ "$APPLY" -eq 1 ] || break
+        done
+        # Past the checkout's own values: with the include in place, what
+        # is left must be the work identity (a later [user] block is not).
+        case $wi_scope in local|worktree) continue ;; esac
+        if [ "$wi_on" -eq 1 ] && [ "$wi_got" != "$wi_want" ]; then
+          echo "  DIFFERS $wi_repo commits with $wi_k '$wi_got', not the work identity"
+          wi_bad=1
+        fi
+      done
+    done <<EOF
+$wi_repos
+EOF
+    [ "$wi_bad" -eq 1 ] || echo "  ok      work git identity for $wi_n checkouts in $wi_dir"
+  done
 }
 
 # This checkout as an sd plugin (sd:7352): local-cswap's sync reads
@@ -11471,6 +11621,9 @@ environment:
   MACHINE_SETUP_CONFIG_REMOTE  repos: the private repository the config
                           folder is a clone of; --apply joins a folder that
                           is no clone yet (sd:9091); unset turns the join off
+  MACHINE_SETUP_WORK_GITDIRS  repos: folders whose checkouts commit as
+                          <config>/machine-setup/work.gitconfig's identity
+                          (sd:13353); unset turns it off
   SD_LANE_ROOT            bulkmove: the lane root it keeps outside the
                           local folder (default sd.lane_root)
   SD_PACK_ROOT            the command pack checkout
