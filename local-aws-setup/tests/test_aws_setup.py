@@ -1341,6 +1341,36 @@ class RoleAndRuleCase(unittest.TestCase):
                     self.assertEqual(self.decision(policy, action, resource,
                                                   {"iam:PassedToService": "ec2.amazonaws.com"}, broad=True), "explicitDeny", action)
 
+    def test_deployer_reads_the_approved_role_grants(self):
+        # world-simulator's deploy reads the instance role's grants before it
+        # stages by key; without these reads it fell back to a presigned URL
+        # that sits in SSM command history (sd:13211).
+        policy = render("sandbox", pass_roles=self.role)
+        profile = f"arn:aws:iam::{ACCOUNT_ID}:instance-profile/application/ssm-instance"
+        own = f"arn:aws:iam::{ACCOUNT_ID}:policy/example-staging"
+        managed = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+        for action, resource in (("iam:GetInstanceProfile", profile),
+                                 ("iam:ListRolePolicies", self.role),
+                                 ("iam:GetRolePolicy", self.role),
+                                 ("iam:ListAttachedRolePolicies", self.role),
+                                 ("iam:GetPolicy", own), ("iam:GetPolicyVersion", own),
+                                 ("iam:GetPolicy", managed), ("iam:GetPolicyVersion", managed)):
+            self.assertEqual(self.decision(policy, action, resource, {}), "allowed", action)
+            for level in ("readonly", "operator", "sandbox"):
+                self.assertEqual(self.decision(render(level), action, resource, {}, broad=True),
+                                 "explicitDeny", (level, action))
+        for action, resource in (("iam:AddRoleToInstanceProfile", profile),
+                                 ("iam:RemoveRoleFromInstanceProfile", profile),
+                                 ("iam:CreateInstanceProfile", profile),
+                                 ("iam:CreatePolicyVersion", own),
+                                 ("iam:SetDefaultPolicyVersion", own),
+                                 ("iam:DeletePolicy", own),
+                                 ("iam:PutRolePolicy", self.role),
+                                 ("iam:GetRolePolicy", self.role + "-other"),
+                                 ("iam:GetUser", f"arn:aws:iam::{ACCOUNT_ID}:user/agent")):
+            self.assertEqual(self.decision(policy, action, resource, {}, broad=True), "explicitDeny",
+                             (action, resource))
+
     def test_invalid_role_config_fails_before_aws_calls(self):
         for level, roles in (("readonly", self.role), ("operator", self.role),
                              ("sandbox", self.role + "*"), ("sandbox", self.role + "?"),
