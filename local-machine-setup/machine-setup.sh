@@ -10195,9 +10195,9 @@ print("no-ntfy" if unset("NTFY_TOPIC") else "ntfy", *(k for k in ("NOTIFY_EMAIL_
   # a pass with --delete, such as a share's other folders when the pair names
   # the share's parent; the dated snapshot folders are the history an
   # additive pass keeps. Read only: it deletes nothing (sd:4683).
-  for hr_list in mirrors-nas.conf mirrors-nas-hourly.conf; do
-    hr_conf="$(st_config_dir mirror-sync)/$hr_list"
-    [ -f "$hr_conf" ] || continue
+  hr_list=mirrors-nas.conf
+  hr_conf="$(st_config_dir mirror-sync)/$hr_list"
+  if [ -f "$hr_conf" ]; then
     sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$hr_conf" | grep -v '^$' |
       while IFS='|' read -r hr_src hr_dst _; do
         # A listing that fails or times out is no answer, not an empty folder.
@@ -10227,7 +10227,7 @@ print("no-ntfy" if unset("NTFY_TOPIC") else "ntfy", *(k for k in ("NOTIFY_EMAIL_
           echo "  ok      $hr_list: $hr_dst holds no folder $hr_src lacks"
         fi
       done
-  done
+  fi
   if [ -z "$hr_newest" ] && [ -n "$hr_stalled" ] && [ -z "$hr_answered" ]; then
     echo "  NOT-READY no backup root answered in ${MACHINE_SETUP_STEP_TIMEOUT:-10}s; no dated snapshot read"
   elif [ -z "$hr_newest" ]; then

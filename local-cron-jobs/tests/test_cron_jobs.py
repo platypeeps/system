@@ -286,6 +286,18 @@ class PromptJobEnvironmentTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.fx.claude_env().get("SD_HANDOFF_RESTORE"), "0")
 
+    def test_prompt_job_waits_for_its_background_work(self):
+        # REGRESSION sd:13176. claude -p stops background agents 10 m after
+        # the last turn, and dependabot-daily lost its RESULT line while a
+        # repository agent's prepare still ran. JOB_TIMEOUT bounds the run,
+        # so the job lifts claude's own ceiling, an inherited value too.
+        self.fx.write_job("nightly", PROMPT_JOB)
+        result = self.fx.exec_job(
+            "nightly", {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "600000"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.fx.claude_env().get("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"), "0")
+
     def test_prompt_job_leaves_the_tool_shell_alone(self):
         # sd:6466. job-launch is charged for the whole job, whatever shell
         # claude's Bash tool runs, so the job sets none.
@@ -319,6 +331,8 @@ class PromptJobEnvironmentTest(unittest.TestCase):
         result = self.fx.exec_job("plain")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("SD_HANDOFF_RESTORE=", marker.read_text())
+        self.assertNotIn("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=",
+                         marker.read_text())
         self.assertFalse(self.fx.claude_was_called())
 
 

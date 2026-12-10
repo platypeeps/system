@@ -3295,58 +3295,6 @@ class NasCopy(unittest.TestCase):
                 self.assertEqual(sorted(copied.glob("*.lock")), [])
 
 
-class NasHourlyCopy(unittest.TestCase):
-    """The hourly snapshots to the NAS, after each hourly run (sd:4009).
-
-    The pair list is the committed example (and the local list when this
-    checkout has one); the job is local-cron-jobs' sd-db-backup-hourly example.
-    """
-
-    CONF_NAME = "mirrors-nas-hourly.conf"
-    CONFS = _shipped_and_local(CONF_NAME)
-
-    def test_the_hourly_root_goes_to_its_own_nas_folder(self) -> None:
-        for conf in self.CONFS:
-            with self.subTest(conf=conf.name):
-                pairs = _pairs(conf)
-                self.assertEqual(len(pairs), 1, pairs)
-                source, destination = pairs[0][:2]
-                self.assertTrue(source.rstrip("/").endswith("/Backup Local/sd-backups"), source)
-                self.assertTrue(destination.rstrip("/").endswith("/Backup/sd-backups-hourly"),
-                                destination)
-
-    def test_the_hourly_pair_copies_every_entry_the_prune_lists(self) -> None:
-        # The NAS prune deletes a copy only when its names match its
-        # manifest's, locks included; a copy without them would never go.
-        for conf in self.CONFS:
-            with self.subTest(conf=conf.name):
-                self.assertEqual([pair[2:] for pair in _pairs(conf)], [[]])
-
-    def test_a_short_local_root_leaves_the_nas_history(self) -> None:
-        # A promoted hub starts with one local snapshot; the NAS holds a
-        # week. An exact mirror would delete the week it was restored from.
-        work = Path(tempfile.mkdtemp(prefix="nas-hourly-test-"))
-        self.addCleanup(shutil.rmtree, work, True)
-        source = work / "local" / "Backup Local" / "sd-backups"
-        (source / "2026-10-13").mkdir(parents=True)
-        (source / "2026-10-13" / "sd.db").write_text("this hour\n")
-        nas = work / "nas" / "Backup" / "sd-backups-hourly"
-        week = [f"2026-10-{day:02d}" for day in range(6, 13)]
-        for name in week:
-            (nas / name).mkdir(parents=True)
-            (nas / name / "sd.db").write_text(f"{name}\n")
-        conf = work / "pairs.conf"
-        conf.write_text(f"{source}|{nas}\n")
-
-        run = subprocess.run(["/bin/sh", str(MIRROR_SYNC), "sync"], capture_output=True, text=True,
-                             env={**{k: v for k, v in os.environ.items() if k != "MIRROR_SYNC_BACKUP_ROOT"},
-                                  "MIRROR_SYNC_CONF": str(conf), "MIRROR_SYNC_ADDITIVE": "1"})
-
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertEqual(sorted(path.name for path in nas.iterdir()), [*week, "2026-10-13"])
-        self.assertEqual((nas / "2026-10-13" / "sd.db").read_text(), "this hour\n")
-
-
 class WriterPreflight(unittest.TestCase):
     """Both writers ask the root's question before they write, not after.
 
