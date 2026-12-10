@@ -1732,6 +1732,10 @@ if attrs:
     # that inherits is its own business. Through `env`, because an
     # assignment before a shell function such as run_bounded is not scoped
     # to that call in sh.
+    # CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0: claude -p stops background
+    # agents 10 m after the last turn, and dependabot-daily lost its RESULT
+    # line while a repository agent still ran (sd:13176). JOB_TIMEOUT
+    # bounds the run, so a second, shorter limit only cuts work mid-way.
     # JOB_RESULT_OK: `claude -p` exits 0 whatever the prompt concluded, so a
     # job whose prompt ends its reply with a `RESULT: ` line can have that
     # line judged. The reply is kept in a file for the check and printed
@@ -1747,7 +1751,8 @@ if attrs:
     elif [ -n "$JOB_RESULT_OK" ]; then
       run_bounded "$job" "$JOB_TIMEOUT_SECONDS" \
         sh -c 'reply="$1"; shift; exec "$@" > "$reply"' sh "$reply" \
-        env SD_HANDOFF_RESTORE=0 "$claude_bin" -p "$JOB_PROMPT" \
+        env SD_HANDOFF_RESTORE=0 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 \
+        "$claude_bin" -p "$JOB_PROMPT" \
         --dangerously-skip-permissions \
         --debug-file "$debug_file" \
         ${JOB_MODEL:+--model "$JOB_MODEL"} \
@@ -1768,7 +1773,8 @@ if attrs:
       rm -f "$reply"
     else
       run_bounded "$job" "$JOB_TIMEOUT_SECONDS" \
-        env SD_HANDOFF_RESTORE=0 "$claude_bin" -p "$JOB_PROMPT" \
+        env SD_HANDOFF_RESTORE=0 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 \
+        "$claude_bin" -p "$JOB_PROMPT" \
         --dangerously-skip-permissions \
         --debug-file "$debug_file" \
         ${JOB_MODEL:+--model "$JOB_MODEL"} \
