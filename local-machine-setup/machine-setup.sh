@@ -2164,8 +2164,79 @@ stage_repos() {
   fi
   config_clone
   local_blocks
+  work_identity
   leak_guards
   sys_plugin
+}
+
+# Commits in the work checkouts carry the work name and address (sd:13353).
+# <config>/machine-setup/work.gitconfig holds that [user] block; each folder
+# in MACHINE_SETUP_WORK_GITDIRS gets a global includeIf "gitdir:<folder>"
+# naming it. A checkout's own user.name or user.email shadows the include,
+# so --apply drops one that differs. The global file is the tracked
+# .gitconfig dotfile: 'capture --apply' keeps the new lines. Folders are
+# space-separated, ~/-relative or absolute, and hold no space.
+work_identity() {
+  wi_file="$SYSTEM_TOOLS_CONFIG/machine-setup/work.gitconfig"
+  if [ -z "${MACHINE_SETUP_WORK_GITDIRS:-}" ]; then
+    echo "  --      work git identity: MACHINE_SETUP_WORK_GITDIRS not set"
+    return 0
+  fi
+  if [ ! -f "$wi_file" ]; then
+    echo "  MISSING $wi_file: copy local-machine-setup/work.gitconfig.example there"
+    return 0
+  fi
+  wi_email=$(git config -f "$wi_file" --get user.email </dev/null) || wi_email=
+  wi_name=$(git config -f "$wi_file" --get user.name </dev/null) || wi_name=
+  if [ -z "$wi_email" ] || [ -z "$wi_name" ]; then
+    echo "  DIFFERS $wi_file sets no user.name or no user.email"
+    return 0
+  fi
+  # shellcheck disable=SC2088 # a literal ~ for git to expand
+  case $wi_file in
+    "$HOME"/*) wi_path="~/${wi_file#"$HOME"/}" ;;
+    *) wi_path=$wi_file ;;
+  esac
+  for wi_dir in $MACHINE_SETUP_WORK_GITDIRS; do
+    wi_dir="${wi_dir%/}/"
+    # shellcheck disable=SC2088 # a literal ~ in a value, expanded here
+    case $wi_dir in
+      "~/"*) wi_abs="$HOME/${wi_dir#\~/}" ;;
+      /*) wi_abs=$wi_dir ;;
+      *) echo "  DIFFERS work git folder $wi_dir is not ~/-relative or absolute"; continue ;;
+    esac
+    wi_key="includeIf.gitdir:$wi_dir.path"
+    wi_have=$(git config --global --get-all "$wi_key" </dev/null) || wi_have=
+    if printf '%s\n' "$wi_have" | grep -qxF -e "$wi_path" -e "$wi_file"; then
+      wi_on=1
+    else
+      wi_on=0
+      echo "  MISSING git includeIf gitdir:$wi_dir -> $wi_path"
+      run_ok git config --global --add "$wi_key" "$wi_path" && [ "$APPLY" -eq 1 ] && wi_on=1
+    fi
+    wi_n=0
+    wi_bad=0
+    for wi_repo in "$wi_abs"*/; do
+      wi_repo=${wi_repo%/}
+      [ -e "$wi_repo/.git" ] || continue
+      wi_n=$((wi_n + 1))
+      for wi_k in user.email user.name; do
+        [ "$wi_k" = user.email ] && wi_want=$wi_email || wi_want=$wi_name
+        wi_own=$(git -C "$wi_repo" config --local --get-all "$wi_k" </dev/null) || continue
+        [ "$wi_own" = "$wi_want" ] && continue
+        echo "  DIFFERS $wi_repo sets its own $wi_k, which shadows the work identity"
+        wi_bad=1
+        run git -C "$wi_repo" config --local --unset-all "$wi_k"
+      done
+      [ "$wi_on" -eq 1 ] || continue
+      wi_got=$(git -C "$wi_repo" config --get user.email </dev/null) || wi_got=
+      if [ "$APPLY" -eq 1 ] && [ "$wi_got" != "$wi_email" ]; then
+        echo "  DIFFERS $wi_repo commits as '$wi_got', not the work address"
+        wi_bad=1
+      fi
+    done
+    [ "$wi_bad" -eq 1 ] || echo "  ok      work git identity for $wi_n checkouts in $wi_dir"
+  done
 }
 
 # This checkout as an sd plugin (sd:7352): local-cswap's sync reads
@@ -11471,6 +11542,9 @@ environment:
   MACHINE_SETUP_CONFIG_REMOTE  repos: the private repository the config
                           folder is a clone of; --apply joins a folder that
                           is no clone yet (sd:9091); unset turns the join off
+  MACHINE_SETUP_WORK_GITDIRS  repos: folders whose checkouts commit as
+                          <config>/machine-setup/work.gitconfig's identity
+                          (sd:13353); unset turns it off
   SD_LANE_ROOT            bulkmove: the lane root it keeps outside the
                           local folder (default sd.lane_root)
   SD_PACK_ROOT            the command pack checkout

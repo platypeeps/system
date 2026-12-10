@@ -1,0 +1,6 @@
+# Copy to $SYSTEM_TOOLS_CONFIG/machine-setup/work.gitconfig. The repos
+# stage includes it for each folder in MACHINE_SETUP_WORK_GITDIRS, so
+# commits there carry the work name and address.
+[user]
+	name = change-me
+	email = change-me@example.test

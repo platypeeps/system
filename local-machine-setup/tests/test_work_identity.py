@@ -1,0 +1,88 @@
+"""The repos stage makes work checkouts commit as the work identity (sd:13353).
+
+<config>/machine-setup/work.gitconfig holds the work [user] block; each
+folder in MACHINE_SETUP_WORK_GITDIRS gets a global includeIf naming it, and
+a checkout's own user.email that shadows it is dropped on --apply. The
+identity is synthetic; `sd-db` fails, so the stage's other steps skip.
+"""
+
+import shutil
+import subprocess
+
+from tests import fixture_config
+from tests import test_claude_settings as base
+
+WORK = "[user]\n\tname = operator\n\temail = operator@work.example.test\n"
+
+
+class WorkIdentity(base.SyntheticHome):
+    def setUp(self):
+        super().setUp()
+        fixture_config.real_git(self.stubs)
+        base.write_exec(self.home / "pack/bin/sd-db", "#!/bin/sh\nexit 1\n")
+        self.conf = self.config_root / "machine-setup/work.gitconfig"
+        self.conf.write_text(WORK)
+        (self.home / ".gitconfig").write_text("[user]\n\temail = operator@personal.example.test\n")
+        self.repo_a = self.checkout("repos/org/one")
+        self.repo_b = self.checkout("repos/org/two")
+        self.git(self.repo_b, "config", "user.email", "operator@personal.example.test")
+
+    def checkout(self, rel):
+        path = self.home / rel
+        path.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(path)], check=True,
+                       stdin=subprocess.DEVNULL, env=fixture_config.git_env())
+        return path
+
+    def git(self, repo, *args):
+        env = {"HOME": str(self.home), "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"}
+        return subprocess.run([shutil.which("git"), "-C", str(repo), *args], env=env,
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.strip()
+
+    def run_repos(self, *flags, dirs="~/repos/org/"):
+        env = {"HOME": str(self.home), "MACHINE_SETUP_STATE": str(self.state),
+               "PATH": f"{self.stubs}:/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8",
+               "GIT_CONFIG_NOSYSTEM": "1",
+               **fixture_config.env(self.config_root), "SYSTEM_TOOLS_LABEL_PREFIX": fixture_config.LABEL_PREFIX,
+               "SD_PACK_ROOT": str(self.home / "pack"), "MACHINE_SETUP_WORK_GITDIRS": dirs}
+        result = subprocess.run([str(self.folder / "machine-setup.sh"), "update", "repos", *flags],
+                                env=env, capture_output=True, text=True, cwd=self.cwd,
+                                stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def test_a_dry_run_names_the_drift_and_writes_nothing(self):
+        out = self.run_repos()
+
+        self.assertIn("MISSING git includeIf gitdir:~/repos/org/", out)
+        self.assertIn(f"DIFFERS {self.repo_b} sets its own user.email", out)
+        self.assertEqual(self.git(self.repo_a, "config", "user.email"), "operator@personal.example.test")
+
+    def test_apply_commits_every_checkout_as_the_work_identity(self):
+        self.run_repos("--apply")
+
+        for repo in (self.repo_a, self.repo_b):
+            self.assertEqual(self.git(repo, "config", "user.email"), "operator@work.example.test")
+            self.assertEqual(self.git(repo, "config", "user.name"), "operator")
+        out = self.run_repos("--apply")
+        self.assertIn("ok      work git identity for 2 checkouts in ~/repos/org/", out)
+        self.assertNotRegex(out, "MISSING|DIFFERS")
+        includes = self.git(self.home, "config", "--global", "--get-all", "includeIf.gitdir:~/repos/org/.path")
+        self.assertEqual(includes.splitlines(), [f"{self.conf}"] if not str(self.conf).startswith(str(self.home))
+                         else ["~/" + str(self.conf.relative_to(self.home))])
+
+    def test_a_checkout_outside_the_folders_keeps_its_identity(self):
+        other = self.checkout("repos/mine")
+        self.run_repos("--apply")
+        self.assertEqual(self.git(other, "config", "user.email"), "operator@personal.example.test")
+
+    def test_unset_folders_turn_it_off(self):
+        out = self.run_repos("--apply", dirs="")
+        self.assertIn("work git identity: MACHINE_SETUP_WORK_GITDIRS not set", out)
+        self.assertEqual(self.git(self.repo_a, "config", "user.email"), "operator@personal.example.test")
+
+    def test_a_config_without_an_address_is_drift(self):
+        self.conf.write_text("[user]\n\tname = operator\n")
+        out = self.run_repos("--apply")
+        self.assertIn("sets no user.name or no user.email", out)
+        self.assertEqual(self.git(self.repo_b, "config", "--local", "user.email"), "operator@personal.example.test")
