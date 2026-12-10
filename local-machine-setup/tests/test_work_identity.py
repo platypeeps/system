@@ -39,16 +39,17 @@ class WorkIdentity(base.SyntheticHome):
         return subprocess.run([shutil.which("git"), "-C", str(repo), *args], env=env,
                               capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.strip()
 
-    def run_repos(self, *flags, dirs="~/repos/org/"):
+    def run_repos(self, *flags, dirs="~/repos/org/", extra=None, rc=0):
         env = {"HOME": str(self.home), "MACHINE_SETUP_STATE": str(self.state),
                "PATH": f"{self.stubs}:/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8",
                "GIT_CONFIG_NOSYSTEM": "1",
                **fixture_config.env(self.config_root), "SYSTEM_TOOLS_LABEL_PREFIX": fixture_config.LABEL_PREFIX,
-               "SD_PACK_ROOT": str(self.home / "pack"), "MACHINE_SETUP_WORK_GITDIRS": dirs}
+               "SD_PACK_ROOT": str(self.home / "pack"), "MACHINE_SETUP_WORK_GITDIRS": dirs,
+               **(extra or {})}
         result = subprocess.run([str(self.folder / "machine-setup.sh"), "update", "repos", *flags],
                                 env=env, capture_output=True, text=True, cwd=self.cwd,
                                 stdin=subprocess.DEVNULL, timeout=60)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
         return result.stdout
 
     def test_a_dry_run_names_the_drift_and_writes_nothing(self):
@@ -86,3 +87,50 @@ class WorkIdentity(base.SyntheticHome):
         out = self.run_repos("--apply")
         self.assertIn("sets no user.name or no user.email", out)
         self.assertEqual(self.git(self.repo_b, "config", "--local", "user.email"), "operator@personal.example.test")
+
+    def test_a_failed_include_write_keeps_the_local_identity(self):
+        # A held lock fails the write, as root too.
+        locked = self.home / ".gitconfig.lock"
+        locked.write_text("")
+        # The failed write is reported, so the run exits 1.
+        out = self.run_repos("--apply", rc=1)
+
+        self.assertIn(f"SKIP    {self.repo_b} keeps its user.email", out)
+        self.assertEqual(self.git(self.repo_b, "config", "--local", "user.email"), "operator@personal.example.test")
+
+    def test_clearing_the_folders_removes_the_include(self):
+        self.run_repos("--apply")
+
+        out = self.run_repos(dirs="")
+        self.assertIn("EXTRA   git includeIf gitdir:~/repos/org/", out)
+        self.run_repos("--apply", dirs="")
+
+        self.assertEqual(self.git(self.repo_a, "config", "user.email"), "operator@personal.example.test")
+        out = self.run_repos(dirs="")
+        self.assertNotIn("EXTRA", out)
+
+    def test_an_include_for_a_listed_folder_stays(self):
+        self.run_repos("--apply", dirs="~/repos/org/ ~/work/")
+        out = self.run_repos("--apply", dirs="~/repos/org/")
+        self.assertIn("EXTRA   git includeIf gitdir:~/work/", out)
+        self.assertEqual(self.git(self.repo_a, "config", "user.email"), "operator@work.example.test")
+
+    def test_a_nested_checkout_commits_as_the_work_identity(self):
+        nested = self.checkout("repos/org/team/three")
+        self.git(nested, "config", "user.email", "operator@personal.example.test")
+
+        out = self.run_repos()
+        self.assertIn(f"DIFFERS {nested} sets its own user.email", out)
+        self.run_repos("--apply")
+
+        self.assertEqual(self.git(nested, "config", "user.email"), "operator@work.example.test")
+        self.assertIn("ok      work git identity for 3 checkouts", self.run_repos())
+
+    def test_a_dry_run_reads_an_identity_a_later_block_shadows(self):
+        self.run_repos("--apply")
+        with (self.home / ".gitconfig").open("a") as f:
+            f.write("[user]\n\tname = someone\n\temail = someone@example.test\n")
+
+        out = self.run_repos()
+
+        self.assertIn(f"DIFFERS {self.repo_a} commits as 'someone <someone@example.test>'", out)

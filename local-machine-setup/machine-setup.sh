@@ -2172,13 +2172,39 @@ stage_repos() {
 # Commits in the work checkouts carry the work name and address (sd:13353).
 # <config>/machine-setup/work.gitconfig holds that [user] block; each folder
 # in MACHINE_SETUP_WORK_GITDIRS gets a global includeIf "gitdir:<folder>"
-# naming it. A checkout's own user.name or user.email shadows the include,
-# so --apply drops one that differs. The global file is the tracked
+# naming it, and an include of that file for a folder no longer listed is
+# removed. A checkout's own user.name or user.email shadows the include,
+# so --apply drops one that differs, only once the include is in place.
+# git matches every checkout below the folder, so the stage walks the tree
+# down to each checkout, not one level. The global file is the tracked
 # .gitconfig dotfile: 'capture --apply' keeps the new lines. Folders are
-# space-separated, ~/-relative or absolute, and hold no space.
+# space-separated, ~/-relative or absolute, and hold no space or newline.
 work_identity() {
   wi_file="$SYSTEM_TOOLS_CONFIG/machine-setup/work.gitconfig"
-  if [ -z "${MACHINE_SETUP_WORK_GITDIRS:-}" ]; then
+  # shellcheck disable=SC2088 # a literal ~ for git to expand
+  case $wi_file in
+    "$HOME"/*) wi_path="~/${wi_file#"$HOME"/}" ;;
+    *) wi_path=$wi_file ;;
+  esac
+  wi_list=
+  for wi_dir in ${MACHINE_SETUP_WORK_GITDIRS:-}; do wi_list="$wi_list ${wi_dir%/}/"; done
+  # Our includes for folders no longer listed: clearing the opt-in must
+  # stop the identity, not only the checks (sd:13353 review).
+  wi_inc=$(git config --global --get-regexp '^includeif\.gitdir:.*\.path$' </dev/null) || wi_inc=
+  while IFS= read -r wi_row; do
+    [ -n "$wi_row" ] || continue
+    wi_k=${wi_row%% *}
+    wi_v=${wi_row#* }
+    [ "$wi_v" = "$wi_path" ] || [ "$wi_v" = "$wi_file" ] || continue
+    wi_d=${wi_k#includeif.gitdir:}
+    wi_d=${wi_d%.path}
+    case " $wi_list " in *" $wi_d "*) continue ;; esac
+    echo "  EXTRA   git includeIf gitdir:$wi_d -> $wi_v; the folder is not in MACHINE_SETUP_WORK_GITDIRS"
+    run git config --global --fixed-value --unset-all "$wi_k" "$wi_v"
+  done <<EOF
+$wi_inc
+EOF
+  if [ -z "$wi_list" ]; then
     echo "  --      work git identity: MACHINE_SETUP_WORK_GITDIRS not set"
     return 0
   fi
@@ -2192,13 +2218,7 @@ work_identity() {
     echo "  DIFFERS $wi_file sets no user.name or no user.email"
     return 0
   fi
-  # shellcheck disable=SC2088 # a literal ~ for git to expand
-  case $wi_file in
-    "$HOME"/*) wi_path="~/${wi_file#"$HOME"/}" ;;
-    *) wi_path=$wi_file ;;
-  esac
-  for wi_dir in $MACHINE_SETUP_WORK_GITDIRS; do
-    wi_dir="${wi_dir%/}/"
+  for wi_dir in $wi_list; do
     # shellcheck disable=SC2088 # a literal ~ in a value, expanded here
     case $wi_dir in
       "~/"*) wi_abs="$HOME/${wi_dir#\~/}" ;;
@@ -2216,25 +2236,41 @@ work_identity() {
     fi
     wi_n=0
     wi_bad=0
-    for wi_repo in "$wi_abs"*/; do
+    # Each checkout at any depth; its own tree is not walked (-prune).
+    wi_repos=$(find "$wi_abs" -type d -exec test -e '{}/.git' ';' -print -prune 2>/dev/null </dev/null) || :
+    while IFS= read -r wi_repo; do
+      [ -n "$wi_repo" ] || continue
       wi_repo=${wi_repo%/}
-      [ -e "$wi_repo/.git" ] || continue
       wi_n=$((wi_n + 1))
+      wi_shadow=0
       for wi_k in user.email user.name; do
         [ "$wi_k" = user.email ] && wi_want=$wi_email || wi_want=$wi_name
         wi_own=$(git -C "$wi_repo" config --local --get-all "$wi_k" </dev/null) || continue
         [ "$wi_own" = "$wi_want" ] && continue
         echo "  DIFFERS $wi_repo sets its own $wi_k, which shadows the work identity"
         wi_bad=1
-        run git -C "$wi_repo" config --local --unset-all "$wi_k"
+        wi_shadow=1
+        # The checkout's own identity goes only once the include stands:
+        # without it the commit would fall back to the global identity.
+        if [ "$APPLY" -eq 1 ] && [ "$wi_on" -eq 0 ]; then
+          echo "  SKIP    $wi_repo keeps its $wi_k: the include was not written"
+        else
+          run git -C "$wi_repo" config --local --unset-all "$wi_k"
+        fi
       done
+      # A dry run with a shadow already reported reads the identity the
+      # unset would change; a dry run without one checks it as --apply does.
       [ "$wi_on" -eq 1 ] || continue
+      [ "$APPLY" -eq 1 ] || [ "$wi_shadow" -eq 0 ] || continue
       wi_got=$(git -C "$wi_repo" config --get user.email </dev/null) || wi_got=
-      if [ "$APPLY" -eq 1 ] && [ "$wi_got" != "$wi_email" ]; then
-        echo "  DIFFERS $wi_repo commits as '$wi_got', not the work address"
+      wi_gotn=$(git -C "$wi_repo" config --get user.name </dev/null) || wi_gotn=
+      if [ "$wi_got" != "$wi_email" ] || [ "$wi_gotn" != "$wi_name" ]; then
+        echo "  DIFFERS $wi_repo commits as '$wi_gotn <$wi_got>', not the work identity"
         wi_bad=1
       fi
-    done
+    done <<EOF
+$wi_repos
+EOF
     [ "$wi_bad" -eq 1 ] || echo "  ok      work git identity for $wi_n checkouts in $wi_dir"
   done
 }
