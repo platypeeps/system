@@ -182,3 +182,15 @@ class WorkIdentity(base.SyntheticHome):
         out = self.run_repos("--apply", dirs="~/repos/org/ ~/absent/")
         self.assertIn("--      work git folder ~/absent/ is not on this machine", out)
         self.assertNotRegex(self.run_repos(dirs="~/repos/org/ ~/absent/"), "MISSING|DIFFERS")
+
+    def test_a_git_folder_inside_a_virtualenv_is_not_a_checkout(self):
+        # A package a virtualenv or node_modules vendors can carry a .git
+        # git cannot read; it is not a checkout the operator owns.
+        for env in ("venv", ".venv", "node_modules", "lib/site-packages"):
+            vendored = self.home / "repos/org/pipeline" / env / "share/pkg/.git"
+            vendored.mkdir(parents=True)
+            (vendored / "HEAD").write_text("not a ref\n")
+        self.run_repos("--apply")
+        out = self.run_repos()
+        self.assertNotIn("cannot read it as a checkout", out)
+        self.assertIn("ok      work git identity for 2 checkouts in ~/repos/org/", out)
