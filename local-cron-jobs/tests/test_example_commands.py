@@ -1944,3 +1944,58 @@ class ShadowSyncLockRetryTest(unittest.TestCase):
         result, runs = self.run_job(1, "collection failed")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(runs, ["shadow sync --strict"])
+
+
+class SkillIntakeWeeklyTest(unittest.TestCase):
+    """system sd:13408: the weekly watched-repo review runs the pack's
+    `sd skill intake --review-watched`; a pack without the flag skips,
+    and a pack whose help fails fails the run."""
+
+    JOB = EXAMPLES / "skill-intake-weekly.job"
+
+    def run_job(self, help_text, help_rc=0, review_rc=0):
+        fx = Fixture()
+        self.addCleanup(fx.destroy)
+        pack = fx.tmp / "pack"
+        sd = pack / "bin" / "sd"
+        sd.parent.mkdir(parents=True)
+        sd.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$SD_MARKER"\n'
+                      'case "$*" in *--help*) printf "%s\\n" "$HELP_TEXT"; exit "$HELP_RC" ;; esac\n'
+                      'exit "$REVIEW_RC"\n')
+        sd.chmod(0o755)
+        marker = fx.tmp / "sd-calls"
+        env_sh = fx.home / ".config" / "shell" / "env.sh"
+        env_sh.parent.mkdir(parents=True)
+        env_sh.write_text(f'export SD_PACK_ROOT="{pack}"\n')
+        fx.write_job(self.JOB.stem, self.JOB.read_text())
+        result = fx.exec_job(self.JOB.stem, extra_env={
+            "SD_MARKER": str(marker), "HELP_TEXT": help_text,
+            "HELP_RC": str(help_rc), "REVIEW_RC": str(review_rc)})
+        return result, marker.read_text().splitlines() if marker.exists() else []
+
+    def test_a_pack_with_the_flag_runs_the_review(self):
+        for review_rc in (0, 1):
+            with self.subTest(review=review_rc):
+                result, calls = self.run_job("  --review-watched  the weekly step", review_rc=review_rc)
+                self.assertEqual(calls, ["skill intake --help", "skill intake --review-watched"],
+                                 result.stdout + result.stderr)
+                self.assertEqual(result.returncode, review_rc, result.stdout + result.stderr)
+
+    def test_a_pack_without_the_flag_skips_and_exits_0(self):
+        result, calls = self.run_job("  --refresh URL  judge every skill")
+        self.assertEqual(calls, ["skill intake --help"], result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("skipped: the pack has no sd skill intake --review-watched",
+                      result.stdout + result.stderr)
+
+    def test_a_pack_whose_help_fails_fails_the_run(self):
+        result, calls = self.run_job("--review-watched", help_rc=2)
+        self.assertEqual(calls, ["skill intake --help"], result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+
+    def test_it_is_weekly_and_off_the_02xx_slot(self):
+        text = self.JOB.read_text()
+        schedule = re.search(r'^JOB_SCHEDULE="([^"]+)"', text, re.M).group(1).split()
+        self.assertNotEqual(schedule[1], "2", schedule)
+        self.assertEqual(schedule[2:4], ["*", "*"], schedule)
+        self.assertTrue(schedule[4].isdigit(), schedule)

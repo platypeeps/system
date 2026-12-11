@@ -1,0 +1,22 @@
+# Weekly review of watched skill repositories (system sd:13408, pack
+# sd:13302). `sd skill intake --review-watched` takes each repository
+# tracked with `--kind watch` that changed since its pin, runs one
+# read-only `claude -p` review of the digest, files one question note on
+# the repository's watch item (adopt, watch or untrack), then moves the
+# pin. It installs nothing. A rerun files no second note for the same
+# head, so a retried week writes nothing new.
+#
+# Hub only: it writes the hub's database. machine-setup's cron stage
+# installs it on the hub with no profile line (SD_HUB_ROLE_SEEDED).
+# Monday 07:20 local: after kiss-audit-weekly starts, before
+# needs-sweep-nightly (07:50) and night-triage (08:40) read the questions.
+# JOB_TIMEOUT: each review run stops at 10 minutes; an hour covers six
+# changed repositories in one week, and the next week resumes the rest.
+#
+# A pack without the flag (before pack sd:13302 lands) logs one `skipped`
+# line and exits 0; a pack whose `sd` cannot print its help fails the run.
+# SD_PACK_ROOT is escaped so the `bash -c` that runs the command reads it,
+# after ~/.config/shell/env.sh; this file is sourced before env.sh is.
+JOB_SCHEDULE="20 7 * * 1"
+JOB_TIMEOUT="60m"
+JOB_COMMAND="sd=\"\${SD_PACK_ROOT:-\$HOME/repos/platypeeps/sd-workflow}/bin/sd\"; help=\$(\"\$sd\" skill intake --help) || { echo \"failed: \$sd skill intake --help\" >&2; exit 1; }; case \"\$help\" in *--review-watched*) ;; *) echo \"skipped: the pack has no sd skill intake --review-watched (pack sd:13302)\"; exit 0 ;; esac; \"\$sd\" skill intake --review-watched"
