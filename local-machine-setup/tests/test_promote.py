@@ -27,7 +27,7 @@ def utc_today():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
 ROLE_AGENTS = [f"{PREFIX}.sd-dashboard", f"{PREFIX}.sd-serve"]
 ROLE_JOBS = ["sd-db-backup", "sd-db-backup-hourly", "offsite-verify", "shadow-sync-nightly",
-             "night-build", "build-dispatch", "needs-sweep-nightly"]
+             "night-build", "build-dispatch", "needs-sweep-nightly", "skill-intake-weekly"]
 # The logins the role needs and no machine copies (sd:5986, #31094): promote
 # lists each login, the hand-back each sign-out.
 # The Google logins are listed again (sd:11928): the promoted hub serves

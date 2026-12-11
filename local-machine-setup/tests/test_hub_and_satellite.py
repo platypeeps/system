@@ -271,6 +271,11 @@ class TheSatellite(Case):
         off the list, a demoted hub or a satellite on shared config ran it."""
         self.assertIn(f"{fixture_config.LABEL_PREFIX}.cron.needs-sweep-nightly", HUB_ONLY)
 
+    def test_the_skill_review_writes_the_database_so_it_is_hub_only(self):
+        """system sd:13408: the weekly watched-repo review files question
+        notes in the hub's database; a satellite never runs it."""
+        self.assertIn(f"{fixture_config.LABEL_PREFIX}.cron.skill-intake-weekly", HUB_ONLY)
+
     def test_a_hub_only_plist_on_a_satellite_is_extra_and_stays(self):
         self.name_hub_by_hand()
         self.agents.mkdir(parents=True)
