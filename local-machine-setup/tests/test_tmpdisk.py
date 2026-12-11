@@ -507,13 +507,21 @@ exec /bin/mv "$@"
     # 60 MiB resident, 1 MiB used: 59 MiB freed, over half of 64.
     BLOATED = {"rss": str(60 * 1024), "used": "1024"}
 
+    def reclaim(self, mib):
+        # Routine maintenance, not drift (sd:13477): only a failed
+        # reclaim prints a drift marker.
+        return (f"  ok      {self.mount}: its helper holds {mib} MiB its files no longer use; "
+                "the stage reclaims it: makes it again while no consumer folder is on it")
+
     def test_freed_pages_over_half_the_disk_make_it_again_when_idle(self):
         dev = self.bloated_disk()
         lines = self.run_stage(**self.BLOATED)
-        self.assertEqual(lines[0], f"  DIFFERS {self.mount}: its helper holds 59 MiB its files no longer use; "
-                         "the stage makes it again while no consumer folder is on it")
+        self.assertEqual(lines[0], self.reclaim(59))
+        self.assertFalse([line for line in lines if DRIFT_WORDS.search(line)], lines)
         self.assertEqual(self.mutations(), [], "a dry run changed a disk")
-        self.run_stage("--apply", **self.BLOATED)
+        lines = self.run_stage("--apply", **self.BLOATED)
+        self.assertEqual(lines[0], self.reclaim(59))
+        self.assertFalse([line for line in lines if DRIFT_WORDS.search(line)], lines)
         self.assertEqual(self.mutations(), [
             f"hdiutil detach {dev}",
             f"hdiutil attach -nomount ram://{SECTORS}",
@@ -535,8 +543,7 @@ exec /bin/mv "$@"
         # holds them (sd:13056): 29 MiB resident, 60 MiB footprint.
         self.bloated_disk()
         lines = self.run_stage(rss=str(29 * 1024), used="1024", footprint=str(60 * 1024 * 1024))
-        self.assertEqual(lines[0], f"  DIFFERS {self.mount}: its helper holds 59 MiB its files no longer use; "
-                         "the stage makes it again while no consumer folder is on it")
+        self.assertEqual(lines[0], self.reclaim(59))
         lines = self.run_stage(rss=str(60 * 1024), used="1024", footprint=str(30 * 1024 * 1024))
         self.assertRegex(lines[0], r"^  ok      ")
 
@@ -548,7 +555,7 @@ exec /bin/mv "$@"
     def test_a_disk_with_a_consumer_folder_keeps_its_mark(self):
         self.bloated_disk()
         (self.mount / "sd-local-gate-1-example").mkdir()
-        lines = self.run_stage("--apply", **self.BLOATED)
+        lines = self.run_stage("--apply", code=1, **self.BLOATED)
         self.assertIn(self.held, lines)
         self.assertEqual(self.mutations(), [])
         self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
@@ -573,7 +580,7 @@ exec /bin/mv "$@"
         (self.mount / "sd-local-gate-1-example").mkdir()
         count = self.fake / "sleeps"
         write_stub(self.stubs, "sleep", f'#!/bin/sh\necho "$1" >> "{count}"\n')
-        lines = self.run_stage("--apply", extra={"MACHINE_SETUP_TMPDISK_DRAIN": "25"}, **self.BLOATED)
+        lines = self.run_stage("--apply", code=1, extra={"MACHINE_SETUP_TMPDISK_DRAIN": "25"}, **self.BLOATED)
         self.assertIn(self.held, lines)
         self.assertEqual(self.mutations(), [])
         self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
@@ -596,13 +603,13 @@ exec /bin/mv "$@"
 
     @property
     def held(self):
-        return f"  SKIP    {self.mount} holds an entry the stage did not write; the next run makes it again"
+        return f"  DIFFERS {self.mount} holds an entry the stage did not write; the next run makes it again"
 
     def test_a_hidden_entry_keeps_the_disk(self):
         # plain ls hides a dot name; the recycle would destroy it.
         self.bloated_disk()
         (self.mount / ".sd-cache").write_text("x")
-        lines = self.run_stage("--apply", **self.BLOATED)
+        lines = self.run_stage("--apply", code=1, **self.BLOATED)
         self.assertIn(self.held, lines)
         self.assertEqual(self.mutations(), [])
         self.assertTrue((self.mount / ".sd-cache").is_file())
@@ -610,7 +617,7 @@ exec /bin/mv "$@"
     def test_a_name_with_a_newline_is_not_taken_for_markers(self):
         self.bloated_disk()
         (self.mount / ".fseventsd\n.tmpdisk-ready").mkdir()
-        lines = self.run_stage("--apply", **self.BLOATED)
+        lines = self.run_stage("--apply", code=1, **self.BLOATED)
         self.assertIn(self.held, lines)
         self.assertEqual(self.mutations(), [])
 
@@ -618,7 +625,7 @@ exec /bin/mv "$@"
         self.bloated_disk()
         self.mount.chmod(0o300)
         self.addCleanup(self.mount.chmod, 0o755)
-        lines = self.run_stage("--apply", **self.BLOATED)
+        lines = self.run_stage("--apply", code=1, **self.BLOATED)
         self.assertIn(self.held, lines)
         self.assertEqual(self.mutations(), [])
 
@@ -644,7 +651,7 @@ exec /bin/mv "$@"
         # The sleep stub plays a gate that read the mark before it went.
         self.bloated_disk()
         write_stub(self.stubs, "sleep", f'#!/bin/sh\nmkdir "{self.mount}/sd-tests-1-example"\n')
-        lines = self.run_stage("--apply", **self.BLOATED)
+        lines = self.run_stage("--apply", code=1, **self.BLOATED)
         self.assertIn(self.held, lines)
         self.assertEqual(self.mutations(), [])
         self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
@@ -662,8 +669,8 @@ exec /bin/mv "$@"
         # 16, "Resource busy", and the nightly failed and unset the key.
         dev = self.bloated_disk()
         value, _, extra = self.sd_pack(have=str(self.mount))
-        lines = self.run_stage("--apply", fail="detach", fail_rc="16", extra=extra, **self.BLOATED)
-        self.assertIn(f"  SKIP    {self.mount} is busy: hdiutil detach {dev} exited 16; "
+        lines = self.run_stage("--apply", fail="detach", fail_rc="16", extra=extra, code=1, **self.BLOATED)
+        self.assertIn(f"  DIFFERS {self.mount} is busy: hdiutil detach {dev} exited 16; "
                       f"the next run makes it again; holders: lsof +f -- {self.mount}", lines)
         self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
         self.assertEqual(value.read_text(), str(self.mount))

@@ -5715,6 +5715,13 @@ tmpdisk_reopen() { # mount
 # drain gives the mark back and frees the lock: a caller's bound (a cron
 # limit, Ctrl-C) sends TERM, and the disk keeps serving consumers. A KILL
 # leaves no mark, and the next run's remount writes it again.
+# A reclaim that could not run: drift, and a failed run, so the nightly
+# report flags it (sd:13477). The disk stays good and keeps its key.
+tmpdisk_unreclaimed() { # what
+  echo "  DIFFERS $1"
+  [ -z "$FAILED_LOG" ] || printf 'reclaim %s\n' "$1" >> "$FAILED_LOG"
+}
+
 tmpdisk_recycle() { # mount, device, sectors
   td_traps=$(trap)
   td_stop_mnt=$1
@@ -5733,7 +5740,7 @@ tmpdisk_recycle() { # mount, device, sectors
   tmpdisk_untrap
   if tmpdisk_in_use "$1"; then
     tmpdisk_reopen "$1" || return 1
-    echo "  SKIP    $1 holds an entry the stage did not write; the next run makes it again"
+    tmpdisk_unreclaimed "$1 holds an entry the stage did not write; the next run makes it again"
     return 0
   fi
   # Unmarked and closed from here: a stop leaves a disk the next run's
@@ -5750,7 +5757,7 @@ tmpdisk_recycle() { # mount, device, sectors
   fi
   if tmpdisk_in_use "$1"; then
     tmpdisk_reopen "$1" || return 1
-    echo "  SKIP    a consumer took $1 during the wait; the next run makes it again"
+    tmpdisk_unreclaimed "a consumer took $1 during the wait; the next run makes it again"
     return 0
   fi
   # Exit 16 is EBUSY: a process holds a file on the disk though no entry
@@ -5760,7 +5767,7 @@ tmpdisk_recycle() { # mount, device, sectors
   bound_step 60 hdiutil detach "$2" >/dev/null || td_rc=$?
   if [ "$td_rc" -eq 16 ] && [ -d "$1/.fseventsd" ]; then
     tmpdisk_reopen "$1" || return 1
-    echo "  SKIP    $1 is busy: hdiutil detach $2 exited 16; the next run makes it again; holders: lsof +f -- $1"
+    tmpdisk_unreclaimed "$1 is busy: hdiutil detach $2 exited 16; the next run makes it again; holders: lsof +f -- $1"
     return 0
   fi
   if [ "$td_rc" -ne 0 ]; then
@@ -5896,7 +5903,10 @@ tmpdisk_locked() {
       td_action=none
       td_freed=$(tmpdisk_freed "$td_mnt" "$td_pid")
       if [ -n "$td_freed" ] && [ "$td_freed" -gt $((TMPDISK_MB / 2)) ]; then
-        echo "  DIFFERS $td_mnt: its helper holds $td_freed MiB its files no longer use; the stage makes it again while no consumer folder is on it"
+        # Routine: a RAM disk never returns freed pages, so a day of gates
+        # fills its helper every night. Only a failed reclaim is drift
+        # (operator ruling, sd:13477).
+        echo "  ok      $td_mnt: its helper holds $td_freed MiB its files no longer use; the stage reclaims it: makes it again while no consumer folder is on it"
         td_action=recycle
       else
         echo "  ok      $td_mnt — RAM disk $td_dev, $TMPDISK_MB MiB, FSEvents log and Spotlight off"
