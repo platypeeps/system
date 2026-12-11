@@ -268,7 +268,8 @@ class TmpdiskTest(unittest.TestCase):
                     if not line.startswith("locked ")]
         self.assertEqual(unlocked, [], "the stage read or changed a disk without its lock")
         start = result.stdout.index("== tmpdisk\n") + len("== tmpdisk\n")
-        return [line for line in result.stdout[start:].splitlines() if line.startswith("  ")]
+        return [line for line in result.stdout[start:].splitlines()
+                if line.startswith(("  ", "SD_REPORT_ATTENTION: "))]
 
     def images(self):
         return json.loads(self.disks.read_text())["images"]
@@ -623,6 +624,7 @@ exec /bin/mv "$@"
         (self.mount / "sd-local-gate-1-example").mkdir()
         lines = self.run_stage("--apply", **self.BLOATED)
         self.assertIn(self.held.replace("DIFFERS", "SKIP   "), lines)
+        self.assertFalse([line for line in lines if line.startswith("SD_REPORT_ATTENTION")], lines)
         self.assertFalse([line for line in lines if DRIFT_WORDS.search(line)], lines)
         self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
 
@@ -714,6 +716,11 @@ exec /bin/mv "$@"
         lines = self.run_stage("--apply", fail="detach", fail_rc="16", extra={**extra, **self.waited()}, **self.BLOATED)
         self.assertIn(f"  DIFFERS {self.mount} is busy: hdiutil detach {dev} exited 16; "
                       f"the next run makes it again; holders: lsof +f -- {self.mount}", lines)
+        # The exit stays 0 (a nonzero one pages as data at risk), so the
+        # attention line carries the failed reclaim to Today's report.
+        self.assertIn(f"SD_REPORT_ATTENTION: sd-tmp reclaim did not run: {self.mount} is busy: "
+                      f"hdiutil detach {dev} exited 16; the next run makes it again; "
+                      f"holders: lsof +f -- {self.mount}", lines)
         self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
         self.assertEqual(value.read_text(), str(self.mount))
         self.assertEqual([image["dev"] for image in self.images()], [dev])
