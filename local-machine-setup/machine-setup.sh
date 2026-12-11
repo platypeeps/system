@@ -2243,8 +2243,10 @@ EOF
     # git decides by the git directory, not by where the files sit, so
     # the stage asks git for each one (sd:13353 review). Candidates: every
     # .git below the folder, inside another checkout too, and each of
-    # their linked worktrees, wherever those sit.
-    wi_tops=$(find "$wi_abs" -name .git -print -prune 2>/dev/null </dev/null) || :
+    # their linked worktrees, wherever those sit. A package a virtualenv
+    # or node_modules vendors is no checkout of the operator's (sd:13475).
+    wi_tops=$(find "$wi_abs" \( -name venv -o -name .venv -o -name node_modules \
+      -o -name site-packages \) -prune -o -name .git -print -prune 2>/dev/null </dev/null) || :
     # Once each, by physical path: git names a worktree by that path. The
     # spelling below the folder comes first, so it is the one printed.
     wi_repos=$(printf '%s\n' "$wi_tops" | while IFS= read -r wi_repo; do
