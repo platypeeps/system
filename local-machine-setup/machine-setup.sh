@@ -5717,17 +5717,17 @@ tmpdisk_reopen() { # mount
 # drain gives the mark back and frees the lock: a caller's bound (a cron
 # limit, Ctrl-C) sends TERM, and the disk keeps serving consumers. A KILL
 # leaves no mark, and the next run's remount writes it again.
-# A reclaim that could not run: drift, and a failed run, so the nightly
-# report flags it (sd:13477). The disk stays good and keeps its key. A
-# run with no drain (the satellite refresh sets it to 0) chose not to
-# wait: its busy disk is a skip, and the nightly run drains it.
+# A reclaim that could not run: drift, so the nightly report flags it
+# (sd:13477). Not a failed run: the disk stays good and keeps its key,
+# and a nonzero exit pages the operator as data at risk (lane review of
+# build 3515). A run with no drain (the satellite refresh sets it to 0)
+# chose not to wait: its busy disk is a skip, and the nightly run drains it.
 tmpdisk_unreclaimed() { # what
   if [ "$TMPDISK_DRAIN" -eq 0 ]; then
     echo "  SKIP    $1"
     return 0
   fi
   echo "  DIFFERS $1"
-  [ -z "$FAILED_LOG" ] || printf 'reclaim %s\n' "$1" >> "$FAILED_LOG"
 }
 
 tmpdisk_recycle() { # mount, device, sectors

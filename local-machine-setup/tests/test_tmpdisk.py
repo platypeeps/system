@@ -555,7 +555,7 @@ exec /bin/mv "$@"
     def test_a_disk_with_a_consumer_folder_keeps_its_mark(self):
         self.bloated_disk()
         (self.mount / "sd-local-gate-1-example").mkdir()
-        lines = self.run_stage("--apply", code=1, extra=self.waited(), **self.BLOATED)
+        lines = self.run_stage("--apply", extra=self.waited(), **self.BLOATED)
         self.assertIn(self.held, lines)
         self.assertEqual(self.mutations(), [])
         self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
@@ -580,7 +580,7 @@ exec /bin/mv "$@"
         (self.mount / "sd-local-gate-1-example").mkdir()
         count = self.fake / "sleeps"
         write_stub(self.stubs, "sleep", f'#!/bin/sh\necho "$1" >> "{count}"\n')
-        lines = self.run_stage("--apply", code=1, extra={"MACHINE_SETUP_TMPDISK_DRAIN": "25"}, **self.BLOATED)
+        lines = self.run_stage("--apply", extra={"MACHINE_SETUP_TMPDISK_DRAIN": "25"}, **self.BLOATED)
         self.assertIn(self.held, lines)
         self.assertEqual(self.mutations(), [])
         self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
@@ -609,7 +609,7 @@ exec /bin/mv "$@"
     def test_a_consumer_that_takes_the_disk_after_the_drain_fails_the_run(self):
         self.bloated_disk()
         write_stub(self.stubs, "chmod", "#!/bin/sh\nexit 0\n")
-        lines = self.run_stage("--apply", code=1, late="sd-local-gate-2-example", extra=self.waited(),
+        lines = self.run_stage("--apply", late="sd-local-gate-2-example", extra=self.waited(),
                                **self.BLOATED)
         self.assertIn(f"  DIFFERS a consumer took {self.mount} during the wait; "
                       "the next run makes it again", lines)
@@ -651,7 +651,7 @@ exec /bin/mv "$@"
         # plain ls hides a dot name; the recycle would destroy it.
         self.bloated_disk()
         (self.mount / ".sd-cache").write_text("x")
-        lines = self.run_stage("--apply", code=1, extra=self.waited(), **self.BLOATED)
+        lines = self.run_stage("--apply", extra=self.waited(), **self.BLOATED)
         self.assertIn(self.held, lines)
         self.assertEqual(self.mutations(), [])
         self.assertTrue((self.mount / ".sd-cache").is_file())
@@ -659,7 +659,7 @@ exec /bin/mv "$@"
     def test_a_name_with_a_newline_is_not_taken_for_markers(self):
         self.bloated_disk()
         (self.mount / ".fseventsd\n.tmpdisk-ready").mkdir()
-        lines = self.run_stage("--apply", code=1, extra=self.waited(), **self.BLOATED)
+        lines = self.run_stage("--apply", extra=self.waited(), **self.BLOATED)
         self.assertIn(self.held, lines)
         self.assertEqual(self.mutations(), [])
 
@@ -667,7 +667,7 @@ exec /bin/mv "$@"
         self.bloated_disk()
         self.mount.chmod(0o300)
         self.addCleanup(self.mount.chmod, 0o755)
-        lines = self.run_stage("--apply", code=1, extra=self.waited(), **self.BLOATED)
+        lines = self.run_stage("--apply", extra=self.waited(), **self.BLOATED)
         self.assertIn(self.held, lines)
         self.assertEqual(self.mutations(), [])
 
@@ -693,7 +693,7 @@ exec /bin/mv "$@"
         # The sleep stub plays a gate that read the mark before it went.
         self.bloated_disk()
         write_stub(self.stubs, "sleep", f'#!/bin/sh\nmkdir -p "{self.mount}/sd-tests-1-example"\n')
-        lines = self.run_stage("--apply", code=1, extra={"MACHINE_SETUP_TMPDISK_DRAIN": "30"}, **self.BLOATED)
+        lines = self.run_stage("--apply", extra={"MACHINE_SETUP_TMPDISK_DRAIN": "30"}, **self.BLOATED)
         self.assertIn(self.held, lines)
         self.assertEqual(self.mutations(), [])
         self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
@@ -711,7 +711,7 @@ exec /bin/mv "$@"
         # 16, "Resource busy", and the nightly failed and unset the key.
         dev = self.bloated_disk()
         value, _, extra = self.sd_pack(have=str(self.mount))
-        lines = self.run_stage("--apply", fail="detach", fail_rc="16", extra={**extra, **self.waited()}, code=1, **self.BLOATED)
+        lines = self.run_stage("--apply", fail="detach", fail_rc="16", extra={**extra, **self.waited()}, **self.BLOATED)
         self.assertIn(f"  DIFFERS {self.mount} is busy: hdiutil detach {dev} exited 16; "
                       f"the next run makes it again; holders: lsof +f -- {self.mount}", lines)
         self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
