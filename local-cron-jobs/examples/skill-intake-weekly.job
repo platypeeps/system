@@ -15,8 +15,27 @@
 #
 # A pack without the flag (before pack sd:13302 lands) logs one `skipped`
 # line and exits 0; a pack whose `sd` cannot print its help fails the run.
+# The verb exits 0 when a repository's review fails, so the job reads its
+# --json report: one line per repository, and a failed entry, an outcome
+# it does not know or a report it cannot read fails the run (sd:13408).
 # SD_PACK_ROOT is escaped so the `bash -c` that runs the command reads it,
 # after ~/.config/shell/env.sh; this file is sourced before env.sh is.
 JOB_SCHEDULE="20 7 * * 1"
 JOB_TIMEOUT="60m"
-JOB_COMMAND="sd=\"\${SD_PACK_ROOT:-\$HOME/repos/platypeeps/sd-workflow}/bin/sd\"; help=\$(\"\$sd\" skill intake --help) || { echo \"failed: \$sd skill intake --help\" >&2; exit 1; }; case \"\$help\" in *--review-watched*) ;; *) echo \"skipped: the pack has no sd skill intake --review-watched (pack sd:13302)\"; exit 0 ;; esac; \"\$sd\" skill intake --review-watched"
+JOB_COMMAND="sd=\"\${SD_PACK_ROOT:-\$HOME/repos/platypeeps/sd-workflow}/bin/sd\"; help=\$(\"\$sd\" skill intake --help) || { echo \"failed: \$sd skill intake --help\" >&2; exit 1; }; case \"\$help\" in *--review-watched*) ;; *) echo \"skipped: the pack has no sd skill intake --review-watched (pack sd:13302)\"; exit 0 ;; esac; report=\$(\"\$sd\" skill intake --review-watched --json) || exit; printf '%s\n' \"\$report\" | python3 -c '
+import json, sys
+try:
+    entries = json.loads(sys.stdin.read())[\"reviewed\"]
+    assert isinstance(entries, list) and all(isinstance(each, dict) for each in entries)
+except (ValueError, LookupError, TypeError, AssertionError):
+    sys.exit(\"failed: unreadable --review-watched report\")
+flat = lambda value: \" \".join(str(value or \"\").split())[:300]
+bad = 0
+for each in entries:
+    outcome = each.get(\"outcome\")
+    bad += outcome not in (\"reviewed\", \"unchanged\", \"lost\")
+    print(flat(each.get(\"url\")), flat(outcome), flat(each.get(\"why\") or each.get(\"result\")))
+if bad:
+    sys.exit(f\"failed: {bad} of {len(entries)} watched repositories\")
+print(f\"ok: {len(entries)} watched repositories\")
+'"
