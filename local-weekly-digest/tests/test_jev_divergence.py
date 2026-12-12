@@ -169,6 +169,34 @@ class FromTheLedger(DivergenceCase):
             "  JEV_EXAMPLE_K (kev)          2 call(s), differed from the fallback in 1 of 2 (50%)",
         ], run.stdout)
 
+    def test_a_comparison_kev_row_is_no_live_decision(self):
+        """sd:13701: the comparison runner wrote arm=kev rows beside a live
+        Jev call, under its pair; only a live Kev row counts as one."""
+        week = datetime.datetime.now(datetime.UTC).isoformat()
+        rows = self.decision("JEV_EXAMPLE_J", "j0", "0.9", "0", week)
+        rows.append(dict(rows[0], arm="kev", provider="local", shadow=False, answer="0.1"))
+        self.write(rows)
+        run = self.check()
+        self.assertEqual(self.block(run.stdout), [
+            HEADING,
+            "  JEV_EXAMPLE_J                1 call(s), differed from the fallback in 1 of 1 (100%)",
+        ], run.stdout)
+
+    def test_a_live_kev_row_beside_comparison_rows_is_named_not_counted(self):
+        """sd:13701: compare pools both kinds of kev row in one entry."""
+        week = datetime.datetime.now(datetime.UTC).isoformat()
+        rows = self.decision("JEV_EXAMPLE_M", "m0", "0.9", "0", week)
+        rows.append(dict(rows[0], arm="kev", provider="local", shadow=False))
+        live = self.decision("JEV_EXAMPLE_M", "m1", "0.9", "1", week)
+        live[0].update(arm="kev", provider="local", shadow=False)
+        self.write(rows + live)
+        run = self.check()
+        self.assertEqual(self.block(run.stdout), [
+            HEADING,
+            "  JEV_EXAMPLE_M                1 call(s), differed from the fallback in 1 of 1 (100%)",
+            "  JEV_EXAMPLE_M (kev)          comparison-runner rows mixed in; see sd-db judgments compare",
+        ], run.stdout)
+
     def test_a_week_without_jev_calls_says_so(self):
         run = self.check()
         self.assertEqual(self.block(run.stdout), [HEADING, "  no Jev calls recorded"],
