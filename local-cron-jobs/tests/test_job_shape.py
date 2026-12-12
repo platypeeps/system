@@ -34,6 +34,54 @@ BACKUP_JOBS = {
 }
 
 
+# Example jobs whose JOB_COMMAND still spans lines, each with its reason.
+# Remove an entry once its command moves into a tracked script.
+ALLOWED_MULTILINE = {
+    # Moves with its rename in sd:13527's rollout: two moves of one
+    # installed job would cost two config-copy refreshes.
+    "shadow-sync-nightly",
+    # Its JSON check belongs in a Python module with tests (convention 2);
+    # not moved yet (sd:13527 question note).
+    "skill-intake-weekly",
+}
+
+
+def spanning_values(job: Path) -> list[str]:
+    """Names of the variables the job sets to a value of several lines.
+
+    Every variable, not JOB_COMMAND alone: a command can splice in a
+    helper variable on one path only (sd-db-backup's NAS step), and the
+    job unsets its helpers, so `unset` is a no-op while it loads.
+    """
+    run = subprocess.run(
+        ["/bin/bash", "-c",
+         'unset() { :; }; before=$(compgen -v); . "$1" >/dev/null\n'
+         'for v in $(compgen -v); do case "$v" in BASH_*|FUNCNAME|PIPESTATUS|_|before) continue ;; esac\n'
+         '  printf "%s\\n" "$before" | grep -qxF "$v" && continue\n'
+         '  case "${!v}" in *"\n"*) printf "%s\\n" "$v" ;; esac; done', "sh", str(job)],
+        capture_output=True, text=True, timeout=30,
+        env={"HOME": os.environ.get("HOME", "/tmp"), "PATH": os.environ.get("PATH", ""),
+             "ROOT": str(FOLDER)},
+    )
+    if run.returncode != 0:
+        raise AssertionError(f"{job.name}: {run.stderr}")
+    return run.stdout.split()
+
+
+class NoInlineMultiLineShell(unittest.TestCase):
+    """.claude/rules/cron-examples.md: a job's shell is one line (sd:13527)."""
+
+    def test_no_example_sets_a_value_of_several_lines(self) -> None:
+        spanning = {job.stem: spanning_values(job) for job in sorted(EXAMPLES.glob("*.job"))}
+        self.assertEqual({name: names for name, names in spanning.items()
+                          if names and name not in ALLOWED_MULTILINE}, {})
+
+    def test_every_allowed_entry_still_needs_its_exception(self) -> None:
+        for name in sorted(ALLOWED_MULTILINE):
+            with self.subTest(job=name):
+                self.assertTrue(spanning_values(EXAMPLES / f"{name}.job"))
+
+
 class BackupJobsCallTrackedScripts(unittest.TestCase):
     def test_each_backup_job_calls_its_script_and_holds_no_inline_shell(self) -> None:
         for name, script in BACKUP_JOBS.items():
