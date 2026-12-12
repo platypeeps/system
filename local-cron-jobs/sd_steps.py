@@ -17,10 +17,12 @@ usage: sd_steps.py shadow-sync|skill-intake|runner STEP...|help
   runner STEP...
                 run each step job in order through `cron-jobs.sh run`
                 (sd:13527), each with its own log, lock and record. A step
-                whose plist is not installed here is skipped and named: the
-                cron stage decides which steps a machine runs, by profile,
-                hub role and `!` line (sd:13704). A failed step does not
-                stop the next; the runner exits 1 when any failed.
+                the cron stage does not want on this machine is skipped and
+                named: its record, ~/.local/state/cron-jobs/wanted, holds
+                the jobs it decided by profile, hub role and `!` line
+                (sd:13704). With no usable record every step runs. A failed
+                step does not stop the next; the runner exits 1 when any
+                failed.
 
 The pack is SD_PACK_ROOT, default ~/repos/platypeeps/sd-workflow, read
 when the step runs: the job runs this after ~/.config/shell/env.sh.
@@ -39,6 +41,9 @@ HERE = Path(__file__).resolve().parent
 
 #: A job name as cron-jobs.sh takes one: no path, no option.
 JOB_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
+#: Under HOME: one job name per line, written whole by machine-setup's
+#: cron stage (stage_cron) when it could read every list it decides from.
+WANTED = ".local/state/cron-jobs/wanted"
 
 #: The outcomes `--review-watched` reports for a repository that is fine.
 FINE = ("reviewed", "unchanged", "lost")
@@ -121,15 +126,19 @@ def skill_intake(environ, run=subprocess.run) -> int:
     return 0
 
 
-def installed(step: str, environ) -> bool:
-    """Whether this machine installed the step's job, as `cron-jobs.sh
-    install` names its plist."""
-    # Imported here: shadow-sync and skill-intake need no lib/.
-    sys.path.insert(0, str(HERE.parent / "lib"))
-    import system_tools_config
+def wanted_jobs(environ) -> set[str] | None:
+    """The jobs the cron stage wants on this machine, from the record its
+    last full run wrote; None when there is no usable record.
+
+    Not the installed plists: a plist can be lost by a failed reinstall,
+    and one stays for a job the profile dropped (sd:7335), so neither its
+    presence nor its absence says what this machine runs (sd:13704)."""
     home = environ.get("HOME") or os.path.expanduser("~")
-    label = f"{system_tools_config.label_prefix(dict(environ))}.cron.{step}"
-    return (Path(home) / "Library/LaunchAgents" / f"{label}.plist").is_file()
+    try:
+        text = (Path(home) / WANTED).read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    return {line for line in text.split("\n") if JOB_NAME.fullmatch(line)} or None
 
 
 def runner(environ, steps: list[str], run=subprocess.run) -> int:
@@ -138,9 +147,16 @@ def runner(environ, steps: list[str], run=subprocess.run) -> int:
         raise ValueError(f"runner needs job names, not {bad or 'none'}")
     rc = 0
     for step in steps:
-        if not installed(step, environ):
-            print(f"skipped: {step} is not installed here", flush=True)
+        # Read before each step: machine-setup-update is a step, and its
+        # cron stage rewrites the record.
+        wanted = wanted_jobs(environ)
+        if wanted is None:
+            print(f"no record of this machine's jobs (~/{WANTED}); running {step} as listed",
+                  flush=True)
+        elif step not in wanted:
+            print(f"skipped: {step} is not one of this machine's jobs (~/{WANTED})", flush=True)
             continue
+        # `run` reads the job file and needs no plist.
         if run(["sh", str(HERE / "cron-jobs.sh"), "run", step], stdin=subprocess.DEVNULL).returncode:
             rc = 1
     return rc

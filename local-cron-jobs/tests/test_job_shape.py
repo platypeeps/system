@@ -115,33 +115,31 @@ class OrderedRunners(unittest.TestCase):
     """sd:13527: a runner runs its step jobs in order, each through `run`.
 
     sd:13704: a step is manual, so its runner alone starts it. The runner
-    runs only the steps installed here, as the cron stage decides them per
-    profile, role and `!` line, and reports the others as skipped."""
-
-    PREFIX = "local.system-tools"
+    runs only the steps the cron stage wants here, by profile, role and
+    `!` line, from the stage's record, and reports the others as skipped."""
 
     def run_runner(self, name: str, fail: str = "",
-                   installed: list[str] | None = None) -> tuple[int, list[str], str]:
+                   wanted: str | None = None) -> tuple[int, list[str], str]:
+        """Run the runner's command. `wanted` is the cron stage's record of
+        this machine's jobs, as text; None leaves no record. No plist is
+        installed in any case: a run needs none."""
         import shutil
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             folder = root / "local-cron-jobs"
             folder.mkdir()
-            (root / "lib").mkdir()
             shutil.copy(FOLDER / "sd_steps.py", folder / "sd_steps.py")
-            shutil.copy(REPO / "lib/system_tools_config.py", root / "lib/system_tools_config.py")
             log = root / "calls"
             (folder / "cron-jobs.sh").write_text('echo "$*" >> "$CALLS"\n[ "$2" != "$FAIL" ] || exit 7\n')
-            agents = root / "home/Library/LaunchAgents"
-            agents.mkdir(parents=True)
-            for step in RUNNERS[name] if installed is None else installed:
-                (agents / f"{self.PREFIX}.cron.{step}.plist").write_text("<plist/>\n")
+            state = root / "home/.local/state/cron-jobs"
+            state.mkdir(parents=True)
+            if wanted is not None:
+                (state / "wanted").write_text(wanted)
             command = job_command(EXAMPLES / f"{name}.job").replace(str(FOLDER), str(folder))
             run = subprocess.run(["/bin/bash", "-c", command], capture_output=True, text=True,
                                  timeout=30, env={"PATH": os.environ.get("PATH", ""),
                                                   "HOME": str(root / "home"),
-                                                  "SYSTEM_TOOLS_CONFIG": str(root / "config"),
                                                   "CALLS": str(log), "FAIL": fail})
             calls = log.read_text().splitlines() if log.exists() else []
             return run.returncode, calls, run.stdout + run.stderr
@@ -173,18 +171,39 @@ class OrderedRunners(unittest.TestCase):
                 self.assertEqual(rc, 1, out)
 
     def test_a_step_this_machine_does_not_run_is_skipped(self) -> None:
-        """Review of sd:13704: a promoted standby installs no mirror-sync-nas
+        """Review of sd:13704: a promoted standby wants no mirror-sync-nas
         (SD_HUB_ROLE_EXCEPT), a hub may drop it with `!mirror-sync-nas`, and
-        the laptop profile runs two of the four maintenance steps."""
-        for name, installed in (("runner-backup-nightly", ["sd-db-backup", "offsite-verify"]),
-                                ("runner-maintenance-nightly", ["repo-sync-nightly",
-                                                                "health-check-nightly"])):
+        the laptop profile runs two of the four maintenance steps. The cron
+        stage's record of this machine's jobs says so, not a plist."""
+        for name, wanted in (("runner-backup-nightly", ["sd-db-backup", "offsite-verify"]),
+                             ("runner-maintenance-nightly", ["repo-sync-nightly",
+                                                             "health-check-nightly"])):
             with self.subTest(runner=name):
-                rc, calls, out = self.run_runner(name, installed=installed)
+                rc, calls, out = self.run_runner(name, wanted="".join(f"{j}\n" for j in [name, *wanted]))
                 self.assertEqual(rc, 0, out)
-                self.assertEqual(calls, [f"run {step}" for step in installed])
-                for step in set(RUNNERS[name]) - set(installed):
-                    self.assertIn(f"skipped: {step} is not installed here", out)
+                self.assertEqual(calls, [f"run {step}" for step in wanted])
+                for step in set(RUNNERS[name]) - set(wanted):
+                    self.assertIn(f"skipped: {step} is not one of this machine's jobs", out)
+
+    def test_a_wanted_step_runs_with_no_plist_installed(self) -> None:
+        """Review round 2 of sd:13704: a lost plist read as "this machine
+        does not run the step", and the nightly backup was skipped with
+        exit 0. A run needs no plist; the record alone decides."""
+        for name, steps in RUNNERS.items():
+            with self.subTest(runner=name):
+                rc, calls, out = self.run_runner(name, wanted="".join(f"{j}\n" for j in steps))
+                self.assertEqual(calls, [f"run {step}" for step in steps], out)
+                self.assertNotIn("skipped", out)
+
+    def test_no_usable_record_runs_every_step(self) -> None:
+        """No record is no licence to skip: every step runs, and one this
+        machine lacks fails by name."""
+        for wanted in (None, "", "\n\n", "# only a comment\n", "../x\nNOT A JOB\n", "\xff\xfe"):
+            with self.subTest(wanted=wanted):
+                rc, calls, out = self.run_runner("runner-backup-nightly", wanted=wanted)
+                self.assertEqual(calls, [f"run {step}" for step in RUNNERS["runner-backup-nightly"]], out)
+                self.assertIn("no record of this machine's jobs", out)
+                self.assertNotIn("skipped", out)
 
 
 PROFILES = REPO / "local-machine-setup/examples/profiles"

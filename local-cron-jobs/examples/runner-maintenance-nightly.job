@@ -5,8 +5,11 @@
 # its own before, and health-check still reports after a failed sync.
 # The runner exits 1 when any step failed; the step's own report names it.
 #
-# A step not installed here is skipped and named: a profile that runs
-# only some of the steps (the laptop example) gets those (sd:13704).
+# A step the cron stage does not want here is skipped and named: a
+# profile that lists only some of the steps (the laptop example) gets
+# those (sd:13704). The stage's record,
+# ~/.local/state/cron-jobs/wanted, decides, not a plist: with no
+# record every step runs, and a lost plist skips nothing.
 #
 # Nightly at 02:45, repo-sync-nightly's old slot; the step jobs are
 # manual since sd:13704, so each runs once a night, from here. Each

@@ -464,6 +464,52 @@ class CronJobFromRepoExample(Case):
         self.assertIn("  MISSING hub fence", out, out + result.stderr)
         self.assertNotIn("uninstall sd-db-backup", self.cron_calls(), out)
 
+    def wanted(self):
+        return self.home / ".local/state/cron-jobs/wanted"
+
+    def test_the_stage_records_the_jobs_it_wants_here(self):
+        """Review of sd:13704: a runner runs the steps this machine runs.
+        The stage's own list says which: the profile's, the fleet's and a
+        plain hub's seeded role jobs, less each `!` line; not the plists."""
+        (self.profiles / "personal.cron").write_text(f"{OTHER_JOB}\n!mirror-sync-nas\n")
+        result = self.run_script("update", "cron")
+        self.assertFalse(self.wanted().exists(), "a dry run writes no record")
+        result = self.run_script("update", "cron", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        jobs = self.wanted().read_text().splitlines()
+        self.assertEqual(len(jobs), len(set(jobs)), jobs)
+        for job in (OTHER_JOB, FLEET_JOB, "needs-sweep-nightly", "runner-backup-nightly"):
+            self.assertIn(job, jobs)
+        self.assertNotIn("mirror-sync-nas", jobs)
+        self.assertEqual([p.name for p in self.wanted().parent.iterdir() if "wanted" in p.name],
+                         ["wanted"], "no part file is left")
+
+    def test_a_satellite_records_no_hub_only_job(self):
+        (self.profiles / "personal.satellite").write_text("hub.example.test\n")
+        (self.profiles / "personal.cron").write_text(f"{OTHER_JOB}\nsd-db-backup\n")
+        result = self.run_script("update", "cron", "--apply")
+        self.assertIn("  SKIP    sd-db-backup — hub only", result.stdout, result.stdout + result.stderr)
+        jobs = self.wanted().read_text().splitlines()
+        self.assertIn(OTHER_JOB, jobs)
+        self.assertNotIn("sd-db-backup", jobs)
+
+    def test_an_unreadable_fence_keeps_the_last_record(self):
+        """A fence that cannot be read reads as "not the holder": a record
+        written then would drop the role's backup steps, and the runner
+        would skip them. The stage leaves the last record as it is."""
+        (self.profiles / "personal.agent").write_text("# a standby: no sd agent\n")
+        (self.profiles / "personal.satellite").write_text("hub.example.test\n")
+        pack = self.base / "pack"
+        write_exec(pack / "bin/sd-db", "#!/bin/sh\nexit 1\n")
+        db = self.home / ".local/share/sd/sd.db"
+        db.parent.mkdir(parents=True)
+        db.touch()
+        self.wanted().parent.mkdir(parents=True, exist_ok=True)
+        self.wanted().write_text("sd-db-backup\noffsite-verify\n")
+        result = self.run_script("update", "cron", "--apply", SD_PACK_ROOT=str(pack))
+        self.assertIn("  MISSING hub fence", result.stdout, result.stdout + result.stderr)
+        self.assertEqual(self.wanted().read_text(), "sd-db-backup\noffsite-verify\n")
+
     def test_an_unreadable_fence_keeps_a_listed_build_dispatch(self):
         """sd:10774: on a standby whose profile lists build-dispatch, an
         unread fence read as "not the holder", and the pack guard

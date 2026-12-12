@@ -3252,6 +3252,22 @@ stage_cron() {
   # file, ended the run before every later stage (sd:2538). The sweep's own
   # ownership test decides; only a plist proven another installer's (exit 1) is
   # skipped, so an unreadable one under a wanted name keeps the reinstall.
+  # The record of the jobs this stage wants here, for a runner job
+  # (local-cron-jobs/sd_steps.py runner): it runs the steps this machine
+  # runs, and no plist says which: one can be lost, and one stays for a
+  # dropped job whose file is still here (sd:13704). Written whole and
+  # renamed, on a run that applies and could read every list it decides
+  # from: the same test as the sweep's, so an unread fence, which reads
+  # as "not the holder", never drops the role's jobs from it.
+  cw_file="$HOME/.local/state/cron-jobs/wanted"
+  cw_tmp=""
+  if [ "$APPLY" -eq 1 ] && [ "$sweep" = 1 ]; then
+    if mkdir -p "$(dirname "$cw_file")" && : > "$cw_file.tmp"; then
+      cw_tmp="$cw_file.tmp"
+    else
+      echo "  FAILED  $cw_file — could not be written; a runner job keeps the last record"
+    fi
+  fi
   printf '%s' "${jobs:+$jobs
 }" | while read -r j; do
     # The agents stage's guard: skipped, and left to the satellite stage's
@@ -3261,6 +3277,7 @@ stage_cron() {
       continue
     fi
     if [ "$j" = build-dispatch ] && ! dispatch_pack_ok; then continue; fi
+    [ -z "$cw_tmp" ] || printf '%s\n' "$j" >> "$cw_tmp"
     # A wanted job with no job file anywhere cron-jobs.sh reads: install the
     # repository's own example (sd:8607). Without this, a job every machine
     # runs took a file copied by hand on each of them, and the stage reported
@@ -3328,6 +3345,9 @@ stage_cron() {
       echo "  ok      $j"
     fi
   done
+  if [ -n "$cw_tmp" ] && ! mv -f "$cw_tmp" "$cw_file"; then
+    echo "  FAILED  $cw_file — could not be replaced; a runner job keeps the last record"
+  fi
   # The reverse direction: a job dropped from (or renamed in) the profile
   # leaves its installed plist firing forever — nothing above ever looks at
   # it again. A plist under <prefix>.cron.* whose job the manifest no longer
