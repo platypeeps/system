@@ -849,7 +849,7 @@ class MaskRewrite(unittest.TestCase):
         before = os.stat(path)
         result = self.mod.mask_file(str(path), [], self.pats, True)
         after = os.stat(path)
-        self.assertEqual(result, (0, 1))
+        self.assertEqual((result.count, result.pcount, result.left), (0, 1, []))
         self.assertEqual(path.read_text(), '{"line": 1, "text": "token %s"}\n' % self.MASKED)
         self.assertEqual((after.st_size, after.st_ino, after.st_mode), (before.st_size, before.st_ino, before.st_mode))
 
@@ -950,13 +950,13 @@ class MaskRewrite(unittest.TestCase):
 
     def test_a_token_across_a_4k_boundary_is_written_by_one_pwrite(self):
         path = self.root / "big.jsonl"
-        head = b"x" * (4096 - 10)
-        path.write_bytes(head + self.TOKEN.encode() + b"\n")
+        head = b'{"t": "' + b"x" * (4096 - 10 - 7)
+        path.write_bytes(head + self.TOKEN.encode() + b'"}\n')
         patch, calls = self.fail_on_second("pwrite", lambda real, *a: real(*a))
         with patch:
             self.mod.mask_file(str(path), [], self.pats, True)
         self.assertEqual([(len(bytes(data)), offset) for _fd, data, offset in calls], [(len(self.TOKEN), len(head))])
-        self.assertEqual(path.read_bytes(), head + self.MASKED.encode() + b"\n")
+        self.assertEqual(path.read_bytes(), head + self.MASKED.encode() + b'"}\n')
 
     def test_overlapping_matches_are_one_span_and_one_pwrite(self):
         path = self.root / "history"
@@ -1486,11 +1486,107 @@ class JsonAwareMask(unittest.TestCase):
                 self.assertNotIn(value, record["t"], (value, text))
                 self.assertEqual(1, record["n"])
 
+    # Review of build 3603, class "a mask that breaks a JSON record or
+    # erases text the match does not own": each instance below.
+
+    def masked_json(self, data, pairs=(), pats=()):
+        left: list = []
+        new, count, pcount, _ = self.mod.masked(data, list(pairs), list(pats), True, left)
+        self.assertEqual(len(new), len(data))
+        return new, count, pcount, left
+
+    def test_a_value_outside_any_string_is_left_and_reported(self):
+        data = b'{"n": 123456789012345, "t": "x"}\n'
+        new, count, _, left = self.masked_json(data, [("secret:x", b"123456789012")])
+        self.assertEqual((data, 0), (new, count))
+        self.assertEqual([(6, 18)], left)
+
+    def test_a_value_starting_inside_a_unicode_escape_is_left(self):
+        # The hex of é is no token boundary, though no backslash sits right before it.
+        data = b'{"t": "a\\u00e9Qx7mP2abc123zz"}\n'
+        new, count, _, left = self.masked_json(data, [("secret:x", b"00e9Qx7mP2abc123")])
+        self.assertEqual((data, 0), (new, count))
+        self.assertEqual(1, len(left))
+
+    def test_a_pattern_match_stays_inside_its_string(self):
+        # A PEM header in one record and its END in the next: the match ran
+        # across both records and erased the second's text.
+        begin, end = "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----"
+        data = (json.dumps({"t": "key " + begin + " body"}) + "\n"
+                + json.dumps({"t": "unrelated text " + end}) + "\n").encode()
+        pats = self.mod.parse_patterns("-----BEGIN (RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY")
+        new, _, pcount, _ = self.masked_json(data, pats=pats)
+        first, second = (json.loads(line) for line in new.decode().splitlines())
+        self.assertEqual(1, pcount)
+        self.assertNotIn(begin, first["t"])
+        self.assertEqual("unrelated text " + end, second["t"])
+
+    def test_a_pattern_match_across_a_quote_is_cut_at_the_string_end(self):
+        data = b'{"a": "zzQx7mP2", "b": "abc yy"}\n'
+        new, _, pcount, _ = self.masked_json(data, pats=[re.compile(rb"zz[\s\S]{0,40}yy")])
+        record = json.loads(new)
+        self.assertEqual(1, pcount)
+        self.assertEqual("abc yy", record["b"])
+        self.assertNotIn("zz", record["a"])
+
+    def test_a_json_file_with_another_suffix_is_read_as_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("rollout.jsonl.1", "state", "a.json.bak"):
+                path = Path(tmp) / name
+                path.write_bytes(b'{"t": "a\\nQx7mP2abc123"}\n')
+                result = self.mod.mask_file(str(path), [("secret:x", b"nQx7mP2abc123")], [], True)
+                self.assertEqual(0, result.count, name)
+                json.loads(path.read_bytes())
+
+    def test_a_pattern_match_outside_any_string_is_left_and_reported(self):
+        data = b'{"n": 1} ghp_' + b"x" * 36 + b"\n"
+        new, _, pcount, left = self.masked_json(data, pats=self.mod.parse_patterns("ghp_[A-Za-z0-9]{36}"))
+        self.assertEqual((data, 0), (new, pcount))
+        self.assertEqual([(9, 49)], left)
+
+    def test_a_left_match_is_named_and_fails_the_apply(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "a.jsonl"
+            path.write_bytes(b'{"n": 123456789012345}\n')
+            done = subprocess.run([sys.executable, str(FOLDER / "mask_files.py")], input=str(path) + "\n",
+                                  capture_output=True, text=True, timeout=30, check=False,
+                                  env=dict(os.environ, S4S_APPLY="1", S4S_PAIRS="secret:x=123456789012",
+                                           S4S_PATTERNS=""))
+            self.assertEqual(1, done.returncode, done.stdout + done.stderr)
+            self.assertIn("LEFT", done.stderr)
+            self.assertIn("offset 6 length 12", done.stderr)
+            self.assertNotIn("123456789012", done.stdout + done.stderr)
+
+    def test_any_mask_keeps_every_record_and_its_other_text(self):
+        # Property test over extreme values: random values and pattern
+        # matches over escaping bytes, inside and outside strings, across
+        # records. Every record parses after, and a string no match touched
+        # keeps its text.
+        rng = random.Random(3603)
+        alphabet = ['"', "\\", "n", "u", "0", "9", "a", "\n", "\t", "é", "😀", "/", " ", "{", ":"]
+        pats = [re.compile(rb"zz[\s\S]{0,60}?yy")]
+        for _ in range(300):
+            value = "".join(rng.choice(alphabet) for _ in range(rng.randint(12, 20)))
+            texts = ["".join(rng.choice(alphabet + ["zz", "yy", value]) for _ in range(rng.randint(0, 8)))
+                     for _ in range(3)]
+            lines = [json.dumps({"t": t, "n": 123456789012}, ensure_ascii=rng.random() < 0.5) for t in texts]
+            data = ("\n".join(lines) + "\n").encode()
+            new, _, _, _ = self.masked_json(data, [("secret:x", value.encode()), ("secret:d", b"123456789012")],
+                                            pats)
+            for before, after in zip(texts, new.decode().splitlines()):
+                record = json.loads(after)
+                self.assertEqual(123456789012, record["n"])
+                self.assertNotIn(value, record["t"])
+                if record["t"] != before:
+                    # A pattern match is cut at its string's end, so "zz" alone may start one.
+                    self.assertTrue(value in before or "zz" in before, (before, record))
+
     def test_mask_file_reads_a_jsonl_suffix_as_json(self):
         with tempfile.TemporaryDirectory() as tmp:
             for name, aware in (("a.jsonl", True), ("a.json", True), ("a.txt", False)):
                 path = Path(tmp) / name
-                path.write_bytes(b'{"t": "a\\nQx7mP2abc123"}\n')
+                # Plain text is masked raw; JSON is known by its name or its opening brace.
+                path.write_bytes(b'{"t": "a\\nQx7mP2abc123"}\n' if aware else b'echo a\\nQx7mP2abc123\n')
                 result = self.mod.mask_file(str(path), [("secret:x", b"nQx7mP2abc123")], [], True)
                 self.assertEqual(0 if aware else 1, result.count, name)
 
