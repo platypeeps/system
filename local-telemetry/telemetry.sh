@@ -425,15 +425,26 @@ old_entries() {
 # places is refused, never merged or written over, and nothing starts.
 adopt() {
   [ -n "$(old_entries)" ] || return 0
-  if ! compose down; then
-    echo "local-telemetry: could not stop the containers to move storage/ and state/ under $HOME/.local; nothing moved (is Docker up?)" >&2
-    exit 1
-  fi
   set --
   for root in "$OLD" "$DIR"; do
     set -- "$@" "$root/storage/raw" "$TELEMETRY_DATA/raw" \
       "$root/storage/phoenix" "$TELEMETRY_DATA/phoenix" "$root/state" "$TELEMETRY_STATE"
   done
+  # Every refusal comes before the containers stop: a checkout that moved
+  # back let older code start a store here again, or took the helper with
+  # it, and a refusal after `down` left nothing running.
+  if [ ! -f "$DIR/../lib/runtime_move.py" ]; then
+    echo "local-telemetry: $DIR/../lib/runtime_move.py is missing, so storage/ and state/ cannot move; nothing stopped" >&2
+    exit 1
+  fi
+  if ! python3 -I "$DIR/../lib/runtime_move.py" --check "$@"; then
+    echo "local-telemetry: settle what is in both, then run start; nothing stopped or moved" >&2
+    exit 1
+  fi
+  if ! compose down; then
+    echo "local-telemetry: could not stop the containers to move storage/ and state/ under $HOME/.local; nothing moved (is Docker up?)" >&2
+    exit 1
+  fi
   if ! python3 -I "$DIR/../lib/runtime_move.py" "$@"; then
     echo "local-telemetry: settle what is in both, then run start" >&2
     exit 1

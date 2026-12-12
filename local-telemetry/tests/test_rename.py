@@ -40,7 +40,9 @@ class Base(StatusCase):
         return self.state / rel[len("state/"):]
 
     def docker_calls(self):
-        return (self.root / "docker.log").read_text(encoding="utf-8").splitlines()
+        # No log yet: a refusal before the containers stop calls no docker.
+        log = self.root / "docker.log"
+        return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
 
 class Rename(Base):
@@ -278,3 +280,26 @@ class OutOfTheCheckout(Base):
         # After the move, push writes under HOME.
         self.run_verb("push", expect=0)
         self.assertFalse((state / "push.lock").exists())
+
+    def test_an_entry_in_both_is_refused_before_the_containers_stop(self):
+        # After a checkout moved back, older code started a new store in
+        # this folder. start refused only after it had stopped the
+        # containers, and they stayed down.
+        self.checkout_data()
+        (self.data / "phoenix").mkdir(parents=True)
+        (self.data / "phoenix" / "phoenix.db").write_bytes(b"new")
+        (self.containers / COLLECTOR).write_text("local", encoding="utf-8")
+        done = self.run_verb("start", expect=1)
+        self.assertIn("phoenix.db is in both", done.stderr)
+        self.assertFalse(any(" down" in c for c in self.docker_calls()))
+        self.assertTrue((self.containers / COLLECTOR).exists())
+        self.assertEqual((self.folder / "storage/phoenix/phoenix.db").read_bytes(), b"sqlite")
+
+    def test_a_missing_move_helper_is_refused_before_the_containers_stop(self):
+        self.checkout_data()
+        (self.root / "lib" / "runtime_move.py").unlink()
+        (self.containers / COLLECTOR).write_text("local", encoding="utf-8")
+        done = self.run_verb("start", expect=1)
+        self.assertIn("runtime_move.py", done.stderr)
+        self.assertFalse(any(" down" in c for c in self.docker_calls()))
+        self.assertTrue((self.containers / COLLECTOR).exists())

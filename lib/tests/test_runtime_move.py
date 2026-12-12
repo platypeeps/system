@@ -130,6 +130,42 @@ class Move(unittest.TestCase):
         self.assertEqual((self.new / "phoenix.db").read_text(), "db")
         self.assertTrue(self.old.is_symlink())
 
+    def test_check_names_what_is_in_both_and_moves_nothing(self):
+        self.new.mkdir(parents=True)
+        (self.new / "phoenix.db").write_text("new")
+        (self.old / "phoenix.db").write_text("old")
+        (self.old / "other").write_text("x")
+        done = run("--check", self.old, self.new)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("phoenix.db is in both", done.stderr)
+        self.assertEqual((self.old / "other").read_text(), "x")
+        (self.new / "phoenix.db").unlink()
+        self.assertEqual(run("--check", self.old, self.new).returncode, 0)
+        self.assertEqual((self.old / "phoenix.db").read_text(), "old")
+
+    def test_aside_parks_what_is_in_both_and_finishes_the_move(self):
+        # A checkout that moved back let older code fill logs/ again; the
+        # next forward move must not stop every run (sd:13544 review).
+        self.new.mkdir(parents=True)
+        (self.new / "failures.log").write_text("new")
+        (self.old / "failures.log").write_text("old")
+        (self.old / "fresh.log").write_text("x")
+        done = run("--link", "--aside", self.old, self.new)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((self.new / "failures.log").read_text(), "new")
+        self.assertEqual((self.new / "fresh.log").read_text(), "x")
+        self.assertTrue(self.old.is_symlink())
+        [parked] = list(self.new.parent.glob("logs.from-checkout-*"))
+        self.assertEqual((parked / "failures.log").read_text(), "old")
+        self.assertIn(str(parked), done.stderr)
+        # A second conflict gets its own folder; nothing is written over.
+        self.old.unlink()
+        self.old.mkdir()
+        (self.old / "failures.log").write_text("older")
+        self.assertEqual(run("--link", "--aside", self.old, self.new).returncode, 0)
+        kept = sorted(p.read_text() for p in self.new.parent.glob("logs.from-checkout-*/failures.log"))
+        self.assertEqual(kept, ["old", "older"])
+
     def test_bad_arguments_exit_2(self):
         for args in ((), ("--link",), (self.old,), ("relative", self.new),
                      (self.old, self.old / "inside"), (self.old, self.old),

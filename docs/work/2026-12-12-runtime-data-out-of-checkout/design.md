@@ -29,8 +29,8 @@ inodes), or one rename per entry when it exists; an entry in both is refused
 and stays. `--link` leaves a symlink at the old path, for runs and plists that
 started before.
 
-- cron-jobs: every run moves `logs/` first, with `--link`. A refused move
-  fails the run naming the file.
+- cron-jobs: every run moves `logs/` first, with `--link --aside`: a file
+  in both places is parked beside the target, so no run stops.
 - kev: with `KEV_DIR` unset, every run moves the checkout and `logs/`, with
   `--link`; the venv's editable install names the old path.
 - telemetry: `start` and `update` stop the containers, then move without a
@@ -39,6 +39,13 @@ started before.
 
 Rejected: copy then delete. It doubles 2 GB on disk and leaves a window where
 two copies take writes.
+
+A checkout can move back: a satellite follows a hub pin that went back, or
+a merge is reverted. Git then replaces the ignored `logs` link with the
+tracked folder, and older code fills it again. The next forward move parks
+such logs (`--aside`). Telemetry checks first (`--check`) and refuses before
+it stops the containers. A run that finds the helper gone uses the folders
+in the checkout, as that checkout's code does.
 
 ## Non-goals
 
@@ -51,7 +58,6 @@ two copies take writes.
 | Step | State moved | Failure | Recovery | Test |
 | --- | --- | --- | --- | --- |
 | cron-jobs run, target missing | `logs/` renamed whole | killed before the link | next run: old path gone, target exists, nothing to move; old-path writers fail until the link exists | `test_the_checkout_logs_move_to_the_state_folder_once` |
-| cron-jobs run, target exists | entries renamed one by one | a file in both | refused, stays in both places, every run exits 1 naming it | `test_a_log_in_both_places_fails_the_run_naming_it` |
 | two runs at once | either | both try to move | flock: the second waits, then finds the link | `test_a_second_caller_waits_for_the_lock` |
 | job running on the old path | open log, flock | folder renamed under it | same inodes; later path opens go through the link | `test_an_open_file_keeps_writing_after_the_move` |
 | kev run | checkout and `logs/` renamed | killed between the two | next run moves the other; the link keeps the venv | `test_a_checkout_beside_the_wrapper_moves_once_and_leaves_a_link` |
@@ -63,7 +69,13 @@ two copies take writes.
 | telemetry push before start | push.lock, cursor | a lock under HOME while state/ holds one | push writes in the checkout's state/ while it holds anything; start moves all | `test_a_push_before_start_leaves_nothing_in_both_places` |
 | maintenance probe before the cron-jobs move | the job's flock | a lock made under HOME | the probe locks the checkout's logs/ until the move | `test_before_cron_jobs_moved_its_logs_the_probe_locks_there` |
 | maintenance probe, fresh clone | the job's flock | no logs/ anywhere | the probe makes the HOME folder | `test_with_no_logs_folder_anywhere_the_probe_makes_its_own` |
-| cron-jobs run from another checkout first | files under HOME | the hub's move finds one in both | refused naming it, nothing lost; move or remove one | `test_a_log_in_both_places_fails_the_run_naming_it` |
+| cron-jobs run after the checkout moved back and forward | logs/ filled again by older code | files in both | the checkout's copy is parked in logs.from-checkout-<time>; the run goes on; a lock an older run still holds is parked with it | `test_a_log_in_both_places_is_set_aside_and_the_run_goes_on` |
+| cron-jobs run, checkout moved back under it | none | the move helper is gone | the run logs in the checkout's logs/, as that checkout's code does | `test_a_checkout_without_the_move_helper_logs_where_its_own_code_does` |
+| kev run after the checkout moved back and forward | logs/ filled again | log files in both | parked in kev.from-checkout-<time>; kev starts | `test_logs_in_both_places_are_set_aside` |
+| kev run, checkout moved back under it | none | the move helper is gone | kev runs the checkout and logs/ beside the wrapper | `test_a_checkout_without_the_move_helper_runs_the_checkout_beside_it` |
+| telemetry start after the checkout moved back and forward | none | a store in both | refused before the containers stop; they keep running | `test_an_entry_in_both_is_refused_before_the_containers_stop` |
+| telemetry start, checkout moved back under it | none | the move helper is gone | refused before the containers stop | `test_a_missing_move_helper_is_refused_before_the_containers_stop` |
+| cron-jobs run from another checkout first | files under HOME | the hub's move finds one in both | the checkout's copy is parked; nothing lost | `test_a_log_in_both_places_is_set_aside_and_the_run_goes_on` |
 
 ## Acceptance criteria
 

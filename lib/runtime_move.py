@@ -1,6 +1,6 @@
 """Move a tool's runtime folder out of the checkout, once (sd:13544).
 
-    python3 -I lib/runtime_move.py [--link] OLD NEW [OLD NEW ...]
+    python3 -I lib/runtime_move.py [--check|--link|--aside]... OLD NEW [OLD NEW ...]
 
 Each pair moves OLD, a folder in the checkout, to NEW under ~/.local.
 Nothing happens when OLD is missing or already a symlink. A missing NEW
@@ -11,6 +11,14 @@ gone since the listing is skipped. `.gitkeep` never moves.
 
 --link replaces an emptied OLD with a symlink to NEW, so a run that
 started on the old path, or a plist that names it, still finds its files.
+
+--aside parks an entry that is in both, never refusing it: it goes to
+NEW.from-checkout-<UTC time>, beside NEW, named on stderr. For logs,
+where a refusal would stop every run: a checkout that moved back (a pin
+a satellite follows, a revert) lets older code fill OLD again.
+
+--check moves nothing: it names each entry in both and exits 1, so a
+caller can refuse before it stops what writes there.
 
 One lock per NEW (NEW's parent/.NEW-name.move.lock, flock) makes a
 second caller wait, then find the work done. Rename only: a move across
@@ -24,6 +32,7 @@ import errno
 import fcntl
 import os
 import sys
+import time
 
 KEEP = ".gitkeep"
 
@@ -32,7 +41,29 @@ def refuse(old, new, why):
     print(f"runtime_move: {old} -> {new}: {why}", file=sys.stderr)
 
 
-def move_pair(old, new, link):
+def in_both(old, new):
+    """The names OLD and an existing NEW both hold, .gitkeep apart."""
+    if os.path.islink(old) or not os.path.isdir(old) or not os.path.isdir(new):
+        return []
+    return [name for name in sorted(os.listdir(old))
+            if name != KEEP and os.path.lexists(os.path.join(new, name))]
+
+
+def park(old, new, name):
+    """Rename OLD/name into a new folder beside NEW; its path."""
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    count = 0
+    while True:
+        aside = f"{new}.from-checkout-{stamp}" + (f"-{count}" if count else "")
+        if not os.path.lexists(os.path.join(aside, name)):
+            break
+        count += 1
+    os.makedirs(aside, exist_ok=True)
+    os.rename(os.path.join(old, name), os.path.join(aside, name))
+    return aside
+
+
+def move_pair(old, new, link, aside=False):
     """Move one pair; True when nothing is left to refuse."""
     if os.path.islink(old) or not os.path.lexists(old):
         return True
@@ -50,11 +81,14 @@ def move_pair(old, new, link):
             for name in sorted(os.listdir(old)):
                 if name == KEEP:
                     continue
-                if os.path.lexists(os.path.join(new, name)):
-                    left.append(name)
-                    continue
                 try:
-                    os.rename(os.path.join(old, name), os.path.join(new, name))
+                    if not os.path.lexists(os.path.join(new, name)):
+                        os.rename(os.path.join(old, name), os.path.join(new, name))
+                    elif aside:
+                        where = park(old, new, name)
+                        refuse(old, new, f"{name} is in both; the old one is kept in {where}")
+                    else:
+                        left.append(name)
                 except FileNotFoundError:
                     pass  # gone since the listing, as SQLite's -wal and -shm go
             if left:
@@ -80,8 +114,11 @@ def move_pair(old, new, link):
 
 
 def main(argv):
-    link = bool(argv) and argv[0] == "--link"
-    pairs = argv[1:] if link else argv
+    flags = set()
+    while argv and argv[0] in ("--link", "--aside", "--check"):
+        flags.add(argv[0])
+        argv = argv[1:]
+    link, pairs = "--link" in flags, argv
     if not pairs or len(pairs) % 2:
         print(__doc__.strip().splitlines()[2].strip(), file=sys.stderr)
         return 2
@@ -95,12 +132,18 @@ def main(argv):
         if old == new or new.startswith(old + os.sep) or old.startswith(new + os.sep):
             print(f"runtime_move: {old} and {new} overlap", file=sys.stderr)
             return 2
+        if "--check" in flags:
+            for name in in_both(old, new):
+                refuse(old, new, f"{name} is in both; nothing written over: "
+                                 "move or remove one, then run again")
+                ok = False
+            continue
         parent = os.path.dirname(new)
         os.makedirs(parent, exist_ok=True)
         lock = os.path.join(parent, f".{os.path.basename(new)}.move.lock")
         with open(lock, "a") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
-            ok = move_pair(old, new, link) and ok
+            ok = move_pair(old, new, link, "--aside" in flags) and ok
     return 0 if ok else 1
 
 

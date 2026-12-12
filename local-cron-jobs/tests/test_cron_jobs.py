@@ -1200,17 +1200,34 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         self.assertEqual((state / "failures.log").read_text(), "old failure\n")
         self.assertIn("[private]", (state / "private.log").read_text())
 
-    def test_a_log_in_both_places_fails_the_run_naming_it(self):
+    def test_a_log_in_both_places_is_set_aside_and_the_run_goes_on(self):
+        # Review of sd:13544: a checkout that moved back (a hub pin a
+        # satellite follows, a revert) lets older code fill logs/ again. A
+        # refusal at the next forward move stopped every job, the follow
+        # job that would repair it too. The checkout's copy is parked.
         state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
         state.mkdir(parents=True)
         (state / "failures.log").write_text("new\n")
         (self.fx.folder / "logs" / "failures.log").write_text("old\n")
         (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
         result = self.fx.exec_job("private", extra_env=self.extra_env())
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("failures.log is in both", result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((state / "failures.log").read_text(), "new\n")
-        self.assertEqual((self.fx.folder / "logs" / "failures.log").read_text(), "old\n")
+        [parked] = list(state.parent.glob("logs.from-checkout-*"))
+        self.assertEqual((parked / "failures.log").read_text(), "old\n")
+        self.assertTrue((self.fx.folder / "logs").is_symlink())
+        self.assertIn("[private]", (state / "private.log").read_text())
+
+    def test_a_checkout_without_the_move_helper_logs_where_its_own_code_does(self):
+        # The checkout moved back under a run that had started: the helper
+        # is gone, and the checkout's logs/ is where its code writes.
+        (self.fx.tmp / "lib" / "runtime_move.py").unlink()
+        (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        result = self.fx.exec_job("private", extra_env=self.extra_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.fx.folder / "logs").is_symlink())
+        self.assertIn("[private]", (self.fx.folder / "logs" / "private.log").read_text())
+        self.assertFalse((self.fx.home / ".local" / "state" / "system").exists())
 
     def test_a_job_in_an_extra_dir_runs(self):
         (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')

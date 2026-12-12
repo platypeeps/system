@@ -177,6 +177,29 @@ class TheDefaultCheckout(KevCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(beside.is_symlink())
 
+    def test_logs_in_both_places_are_set_aside(self):
+        # After a checkout moved back, older code filled logs/ again.
+        self.installed(self.home / ".local" / "share" / "system" / "kev")
+        state = self.home / ".local" / "state" / "system" / "kev"
+        state.mkdir(parents=True)
+        (state / "kev.err.log").write_text("new\n")
+        (self.folder / "logs").mkdir()
+        (self.folder / "logs" / "kev.err.log").write_text("old\n")
+        result = self.run_script("serve", env={"KEV_DIR": None})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((state / "kev.err.log").read_text(), "new\n")
+        [parked] = list(state.parent.glob("kev.from-checkout-*"))
+        self.assertEqual((parked / "kev.err.log").read_text(), "old\n")
+
+    def test_a_checkout_without_the_move_helper_runs_the_checkout_beside_it(self):
+        (self.tmp / "lib" / "runtime_move.py").unlink()
+        beside = self.folder / "kev"
+        self.installed(beside)
+        result = self.run_script("serve", env={"KEV_DIR": None})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"python [{beside}] -m kev.serve", self.calls.read_text())
+        self.assertFalse(beside.is_symlink())
+
     def test_a_move_that_is_refused_fails_naming_it(self):
         beside = self.folder / "kev"
         self.installed(beside)

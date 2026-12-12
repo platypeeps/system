@@ -6,8 +6,9 @@ Desktop, no open terminal, no cloud routine required. Each job is a headless
 
 `logs/` below is `~/.local/state/system/cron-jobs/logs`, out of the checkout
 (sd:13544). A checkout that still holds `logs/` moves it there on its first
-run, in one rename, and leaves a link; a file in both places fails every run,
-naming it, until you move or remove one.
+run, in one rename, and leaves a link. A file in both places, which a
+checkout that moved back and forward again leaves, is parked in
+`logs.from-checkout-<UTC time>` beside it and named on stderr; no run stops.
 
 ## Usage
 

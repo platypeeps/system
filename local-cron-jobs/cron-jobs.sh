@@ -153,12 +153,21 @@ JOB_PATH="$JOB_PATH:/usr/bin:/bin:/usr/sbin:/sbin"
 # A checkout that still holds logs/ moves it to LOG_DIR once, in one
 # rename under a lock, and links the old path: a run that started before,
 # or a plist that names it, finds its files there. A file in both places
-# is refused, so every run fails naming it until the operator settles it.
+# is parked beside LOG_DIR (--aside), never refused: after a checkout
+# moved back (a pin a satellite follows, a revert) older code fills logs/
+# again, and a refusal would stop every job, the follow job too. A
+# checkout without the helper is such an older one, moved back under this
+# run: its logs/ is where its code writes, so this run writes there.
 if [ -d "$ROOT/logs" ] && [ ! -L "$ROOT/logs" ]; then
-  python3 -I "$ROOT/../lib/runtime_move.py" --link "$ROOT/logs" "$LOG_DIR" || {
-    echo "cron-jobs.sh: could not move $ROOT/logs to $LOG_DIR; nothing runs until it moves" >&2
-    exit 1
-  }
+  if [ ! -f "$ROOT/../lib/runtime_move.py" ]; then
+    LOG_DIR="$ROOT/logs"
+    FAIL_LOG="$LOG_DIR/failures.log"
+  else
+    python3 -I "$ROOT/../lib/runtime_move.py" --link --aside "$ROOT/logs" "$LOG_DIR" || {
+      echo "cron-jobs.sh: could not move $ROOT/logs to $LOG_DIR; nothing runs until it moves" >&2
+      exit 1
+    }
+  fi
 fi
 mkdir -p "$LOG_DIR"
 
