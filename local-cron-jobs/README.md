@@ -156,6 +156,8 @@ JOB_DIR=""                   # optional working directory (default $HOME)
 JOB_PROMPT="/some-skill or any prompt"
 JOB_MODEL=""                 # optional
 JOB_CLAUDE_ARGS=""           # optional extra claude CLI flags
+JOB_ALLOWED_TOOLS=""         # permission rules; the job gets only these tools
+JOB_DISALLOWED_TOOLS=""      # optional deny rules
 JOB_RESULT_OK=""             # optional ERE the reply's last `RESULT: ` line must match
 JOB_TIMEOUT=""               # optional run limit: N seconds, or Ns, Nm, Nh; 0 = none
 ```
@@ -186,6 +188,16 @@ A limit that is not `N`, `Ns`, `Nm` or `Nh` fails the run and names the variable
 The runner passes INT, TERM and HUP on to the job's group, so `bootout` and ^C
 still stop the job. A hand-run from a terminal gives the job `/dev/null` as
 stdin, as launchd does.
+
+A prompt job that sets `JOB_ALLOWED_TOOLS` runs under
+`--permission-mode dontAsk`, `--restricted` and `--strict-mcp-config`: no
+inherited settings grant, no MCP server, and only the tools its rules name,
+for example `JOB_ALLOWED_TOOLS="Read Grep Bash(gh pr view:*)"`.
+`JOB_DISALLOWED_TOOLS` adds deny rules. A prompt job that sets neither still
+runs with `--dangerously-skip-permissions` and logs
+`permissions: unrestricted`, and `watchdog` flags it each day (sd:13576).
+`JOB_UNRESTRICTED=1` is a legacy job's explicit opt-in to that skip; it
+silences the flag. `examples/dependabot-daily.job` shows an allowlist.
 
 `claude -p` exits 0 whatever the prompt concluded. A prompt that ends its reply
 with a `RESULT: ...` line can set `JOB_RESULT_OK` to an extended regex. The run
