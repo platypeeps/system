@@ -1531,7 +1531,7 @@ class NightlyBackupGradeTest(unittest.TestCase):
         self.assertFalse(busy(run), f"sd-db-backup starts at minute {run}, inside "
                          f"nas-full-copy's window {start}..{end}")
         self.assertFalse(busy(run + bound // 60), "the copy's bound reaches the window")
-        steps = re.search(r"for step in ([\w -]+);", (EXAMPLES / "runner-backup-nightly.job").read_text())
+        steps = re.search(r'runner ([\w -]+)"', (EXAMPLES / "runner-backup-nightly.job").read_text())
         order = steps.group(1).split()
         self.assertLess(order.index("sd-db-backup"), order.index("offsite-verify"),
                         "verify reads tonight's copy")
@@ -2015,6 +2015,20 @@ class SdStepsHelpTest(unittest.TestCase):
                                      text=True, timeout=30)
                 self.assertEqual(run.returncode, rc)
                 self.assertIn("shadow-sync", getattr(run, stream))
+
+
+class RunnerStepNamesTest(unittest.TestCase):
+    """sd:13704: a runner step is a job name, never a path or an option."""
+
+    def test_a_step_that_is_no_job_name_is_refused_before_any_run(self):
+        ran = []
+        for steps in ([], [""], ["../x"], ["-h"], ["a b"], ["job\nx"], ["\u00fcber"],
+                      ["UPPER"], ["a" * 5000 + "/"], ["ok-job", "../x"]):
+            with self.subTest(steps=steps):
+                with self.assertRaises(ValueError):
+                    sd_steps.runner({"HOME": "/nonexistent.example.test"}, steps,
+                                    run=lambda *a, **k: ran.append(a))
+        self.assertEqual(ran, [])
 
 
 class SkillIntakeWeeklyTest(unittest.TestCase):

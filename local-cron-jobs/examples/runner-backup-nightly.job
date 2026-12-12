@@ -4,6 +4,10 @@
 # failed step does not stop the next: offsite-verify still checks the
 # share after a failed copy. The runner exits 1 when any step failed.
 #
+# A step not installed here is skipped and named: a promoted standby
+# installs no mirror-sync-nas (SD_HUB_ROLE_EXCEPT), and a hub may drop
+# it with `!mirror-sync-nas` (sd:13704).
+#
 # Nightly at 05:05, sd-db-backup's old slot, after nas-full-copy leaves
 # the share at 05:00 (sd:11551). The step jobs are manual since
 # sd:13704: scheduled beside this, sd-db-backup would take two
@@ -12,4 +16,4 @@
 JOB_SCHEDULE="5 5 * * *"
 # Three steps of up to 2 h each.
 JOB_TIMEOUT="6h"
-JOB_COMMAND="rc=0; for step in sd-db-backup mirror-sync-nas offsite-verify; do sh \"$ROOT/cron-jobs.sh\" run \"\$step\" || rc=1; done; exit \$rc"
+JOB_COMMAND="python3 \"$ROOT/sd_steps.py\" runner sd-db-backup mirror-sync-nas offsite-verify"

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Cron steps that call the pack's `sd`, kept out of inline job shell.
 
-usage: sd_steps.py shadow-sync|skill-intake|help
+usage: sd_steps.py shadow-sync|skill-intake|runner STEP...|help
 
   shadow-sync   `sd shadow sync --strict`; a run still locked out after
                 sd's own wait retries up to SHADOW_SYNC_RETRIES times
@@ -14,6 +14,13 @@ usage: sd_steps.py shadow-sync|skill-intake|help
                 when one repository's review fails, so its report is read:
                 a failed entry, an unknown outcome or an unreadable report
                 fails the run.
+  runner STEP...
+                run each step job in order through `cron-jobs.sh run`
+                (sd:13527), each with its own log, lock and record. A step
+                whose plist is not installed here is skipped and named: the
+                cron stage decides which steps a machine runs, by profile,
+                hub role and `!` line (sd:13704). A failed step does not
+                stop the next; the runner exits 1 when any failed.
 
 The pack is SD_PACK_ROOT, default ~/repos/platypeeps/sd-workflow, read
 when the step runs: the job runs this after ~/.config/shell/env.sh.
@@ -22,9 +29,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+#: A job name as cron-jobs.sh takes one: no path, no option.
+JOB_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 
 #: The outcomes `--review-watched` reports for a repository that is fine.
 FINE = ("reviewed", "unchanged", "lost")
@@ -107,6 +121,31 @@ def skill_intake(environ, run=subprocess.run) -> int:
     return 0
 
 
+def installed(step: str, environ) -> bool:
+    """Whether this machine installed the step's job, as `cron-jobs.sh
+    install` names its plist."""
+    # Imported here: shadow-sync and skill-intake need no lib/.
+    sys.path.insert(0, str(HERE.parent / "lib"))
+    import system_tools_config
+    home = environ.get("HOME") or os.path.expanduser("~")
+    label = f"{system_tools_config.label_prefix(dict(environ))}.cron.{step}"
+    return (Path(home) / "Library/LaunchAgents" / f"{label}.plist").is_file()
+
+
+def runner(environ, steps: list[str], run=subprocess.run) -> int:
+    bad = [step for step in steps if not JOB_NAME.fullmatch(step)]
+    if not steps or bad:
+        raise ValueError(f"runner needs job names, not {bad or 'none'}")
+    rc = 0
+    for step in steps:
+        if not installed(step, environ):
+            print(f"skipped: {step} is not installed here", flush=True)
+            continue
+        if run(["sh", str(HERE / "cron-jobs.sh"), "run", step], stdin=subprocess.DEVNULL).returncode:
+            rc = 1
+    return rc
+
+
 STEPS = {"shadow-sync": shadow_sync, "skill-intake": skill_intake}
 
 
@@ -114,11 +153,15 @@ def main(argv: list[str], environ=os.environ) -> int:
     if argv and argv[0] in ("-h", "--help", "help"):
         print(__doc__.split("\n\n")[1])
         return 0
-    if len(argv) != 1 or argv[0] not in STEPS:
+    if argv and argv[0] == "runner":
+        call = lambda: runner(environ, argv[1:])
+    elif len(argv) == 1 and argv[0] in STEPS:
+        call = lambda: STEPS[argv[0]](environ)
+    else:
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 1
     try:
-        return STEPS[argv[0]](environ)
+        return call()
     except (OSError, ValueError) as exc:
         print(f"failed: {argv[0]}: {exc}", file=sys.stderr)
         return 1

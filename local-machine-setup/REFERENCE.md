@@ -525,7 +525,7 @@ Get the standby ready, once:
    Both keep their NAS copy, one folder to one folder, run additive (`MIRROR_SYNC_ADDITIVE=1`), as the hub's are: the hourly job copies its own folder to the NAS's `sd-backups-hourly` with no pair list, and `mirrors-nas.conf` pairs the nightly `sd-backups` folder with the NAS's `sd-backups`; without the nightly copy, offsite-verify fails the promoted hub's nightly check after 36 h.
    Never pair a parent folder with the NAS share: a pass with `--delete` trims the share to the source and deletes its other folders. `hub-ready` reads `NOT-READY` for a NAS pair whose destination holds a folder its source lacks.
    Write the rest of the role's job files too: `night-build`, `needs-sweep-nightly` and `build-dispatch`.
-   `runner-backup-nightly` runs `sd-db-backup`, `mirror-sync-nas` and `offsite-verify` in order, manual since sd:13704; the role seeds it from its example.
+   `runner-backup-nightly` runs `sd-db-backup`, `mirror-sync-nas` and `offsite-verify` in order, manual since sd:13704; the role seeds it from its example, and it skips a step not installed here, as `mirror-sync-nas` on a standby.
    Copy no login or secret from the hub: the logins wait for a promotion, and `hub-ready` does not test them.
    The work satellite's own workspace-mcp is no hub login: its profile runs it with both Google accounts, logged in there (sd:11933).
 3. Set `OFFSITE_VERIFY_ROOT` in `<config>/mirror-sync/.env`: promote restores from its `sd-backups-hourly` and `sd-backups` folders.

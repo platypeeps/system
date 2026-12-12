@@ -142,7 +142,9 @@ A runner job runs other jobs in order, each through `cron-jobs.sh run`:
 `runner-maintenance-nightly` and `runner-backup-nightly` (sd:13527).
 Since sd:13704 the runners are scheduled (02:45 and 05:05, their first
 step's old slots) and their steps are manual, so no step runs twice a
-night. A config copy of a step edited by hand keeps its own schedule:
+night. A runner runs only the steps installed on its machine and names
+each one it skips, so a profile lists the runner beside the steps it
+wants. A config copy of a step edited by hand keeps its own schedule:
 set its `JOB_SCHEDULE="manual"` too.
 
 A copy does not follow later fixes to its example. A PR that changes an
