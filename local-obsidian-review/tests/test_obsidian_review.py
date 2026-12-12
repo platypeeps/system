@@ -1,18 +1,13 @@
-"""The digest must be the same digest with Jev as without it.
+"""The decision-queue digest, run end to end against a fixture database.
 
-Jev is experimental, so the thing worth testing is not that it ranks well --
-nothing here can know that -- but that the tool is unchanged when it is off,
-unavailable or broken, and that turning it on moves cards around without
-adding, dropping or re-wiring one. The twelve-card cap is the sharp edge:
-Blog Ideas holds fourteen notes in the fixture, and the same twelve must
-reach the brief either way. The stub in `harness.py` stands in for `jev.sh`,
-so no test here touches the network.
+The twelve-card cap is the sharp edge: Blog Ideas holds fourteen notes in
+the fixture, and the highest-scored twelve must reach the brief. Nothing
+here touches the network.
 """
 
 from __future__ import annotations
 
 import datetime
-import json
 import os
 import pathlib
 import re
@@ -26,14 +21,6 @@ import harness  # noqa: E402
 
 GOLDEN_LIST = (harness.FIXTURES / "golden_list.txt").read_text()
 GOLDEN_BRIEF = (harness.FIXTURES / "golden_body.md").read_text().rstrip("\n")
-
-#: Unset is on, and unset is what every deployed run has, so the fixtures
-#: run the stage that way (sd:1183). `1` is checked once, explicitly, below.
-ON: dict = {}
-#: `JEV_OBSIDIAN_REVIEW` switches the stage off and nothing switches it on:
-#: unset is on. Yesterday's digest is therefore the run that sets it to 0.
-OFF = {"JEV_OBSIDIAN_REVIEW": "0"}
-
 
 def shown(text: str):
     """{queue: [note stems shown]}, in the order the digest shows them."""
@@ -64,10 +51,8 @@ class DigestTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         return harness.templated(out), harness.templated(brief)
 
-    # --- the three ways Jev stays out of the way -------------------------
-
-    def test_the_stage_switched_off_is_byte_for_byte_yesterdays_digest(self):
-        out, brief = self.digest(OFF)
+    def test_the_digest_is_byte_for_byte_the_golden(self):
+        out, brief = self.digest()
         self.assertEqual(out, GOLDEN_LIST)
         self.assertEqual(brief, GOLDEN_BRIEF)
 
@@ -85,42 +70,10 @@ class DigestTest(unittest.TestCase):
             with self.subTest(day=day.isoformat()), \
                     tempfile.TemporaryDirectory() as tmp:
                 root = harness.build_root(tmp, today=day)
-                out, brief, rc = harness.run(root, OFF, today=day)
+                out, brief, rc = harness.run(root, today=day)
                 self.assertEqual(rc, 0)
                 self.assertEqual(harness.templated(out, day), GOLDEN_LIST)
                 self.assertEqual(harness.templated(brief, day), GOLDEN_BRIEF)
-
-    def test_the_stage_unset_orders_like_the_stage_switched_on(self):
-        # The flip: every one of these integrations was opt-in, and an opt-in
-        # that defaults to off makes each one added after it silently never
-        # run. Unset now reaches Jev; the machine-wide answers still decide.
-        self.assertEqual(self.digest(), self.digest({"JEV_OBSIDIAN_REVIEW": "1"}))
-        self.assertNotEqual(self.digest(), self.digest(OFF))
-
-    def test_jev_disabled_is_byte_for_byte_yesterdays_digest(self):
-        out, brief = self.digest({**ON, "JEV_STUB_ENABLED_EXIT": "3"})
-        self.assertEqual(out, GOLDEN_LIST)
-        self.assertEqual(brief, GOLDEN_BRIEF)
-
-    def test_a_failing_jev_leaves_the_digest_intact(self):
-        out, brief = self.digest({**ON, "JEV_STUB_ASK_FAIL": "1"})
-        self.assertEqual(out, GOLDEN_LIST)
-        self.assertEqual(brief, GOLDEN_BRIEF)
-
-    def test_a_failing_jev_says_so_on_stderr(self):
-        env = dict(os.environ)
-        env.update({
-            **harness.sd_stub(self.root),
-            "JEV_STUB_ASK_FAIL": "1",
-        })
-        env.pop("JEV_OBSIDIAN_REVIEW", None)
-        proc = subprocess.run(
-            ["sh", str(self.root / "local-obsidian-review" / "obsidian-review.sh"),
-             "run"],
-            capture_output=True, text=True, env=env, timeout=120)
-        self.assertEqual(proc.returncode, 0)
-        self.assertIn("jev did not rank this digest", proc.stderr)
-        self.assertIn("keeping the usual order", proc.stderr)
 
     # --- the rows come from the workflow database ------------------------
 
@@ -130,13 +83,13 @@ class DigestTest(unittest.TestCase):
         folder.mkdir(parents=True)
         (folder / "vault-only.md").write_text(
             "---\nstatus: inbox\nscore: 99\ndateCreated: 2026-01-01\n---\n")
-        out, brief = self.digest({**OFF, "OBSIDIAN_VAULT": str(self.root / "vault")})
+        out, brief = self.digest({"OBSIDIAN_VAULT": str(self.root / "vault")})
         self.assertNotIn("vault-only", out)
         self.assertEqual(shown(out), harness.EXPECTED_SHOWN)
 
     def test_each_card_opens_its_row_on_the_dashboards_tasks_page(self):
         ids = harness.item_ids(self.root)
-        _, brief = self.digest(OFF)
+        _, brief = self.digest()
         for queue, stems in harness.EXPECTED_SHOWN.items():
             for stem in stems:
                 card = brief.split(f"- **{stem}** · ", 1)[1].split("\n", 1)[0]
@@ -149,57 +102,34 @@ class DigestTest(unittest.TestCase):
         from sd_db.database import local_path
 
         local_path(self.root / "home").unlink()
-        proc, brief = harness.run_proc(self.root, OFF)
+        proc, brief = harness.run_proc(self.root)
         self.assertEqual(proc.returncode, 1, proc.stdout)
         self.assertIn("the base rows could not be read", proc.stderr)
         self.assertNotIn("all decision queues empty", proc.stdout)
         self.assertEqual(brief, "")
         self.assertFalse((self.root / "sd.args").exists())
 
-    # --- and the one way it does something -------------------------------
-
-    def test_jev_reorders_the_cards_and_the_sections(self):
-        out, brief = self.digest(ON)
-        self.assertEqual(sections(out),
-                         list(reversed(harness.EXPECTED_SECTIONS)))
-        for queue, notes in harness.EXPECTED_SHOWN.items():
-            self.assertEqual(shown(out)[queue], list(reversed(notes)))
-        self.assertNotEqual(out, GOLDEN_LIST)
-        self.assertIn("Ordered by Jev", brief)
-        self.assertIn("(ordered by Jev, most worth deciding first)", out)
-
     def test_the_item_set_never_changes(self):
-        for env in (None, {**ON, "JEV_STUB_ENABLED_EXIT": "3"},
-                    {**ON, "JEV_STUB_ASK_FAIL": "1"}, ON):
-            out, brief = self.digest(env)
-            self.assertEqual(out.splitlines()[0], "20 awaiting decisions")
-            picked = shown(out)
-            self.assertEqual(sorted(picked), sorted(harness.EXPECTED_SHOWN))
-            for queue, notes in harness.EXPECTED_SHOWN.items():
-                self.assertEqual(sorted(picked[queue]), sorted(notes))
-            # the two notes over the twelve-card cap stay over it
-            self.assertNotIn("blog-01", out)
-            self.assertNotIn("blog-02", out)
-            self.assertIn("… and 2 more on Tasks", brief)
-            # and nothing whose status is not a pending decision appears
-            for hidden in ("blog-accepted", "skill-done", "tip-ready-a"):
-                self.assertNotIn(hidden, out)
-            self.assertIn("2 tip(s) are `ready`", brief)
-
-    def test_the_links_are_untouched(self):
-        plain = self.digest()[1]
-        ranked = self.digest(ON)[1]
-        hrefs = lambda doc: sorted(re.findall(r"\]\(([^)]+)\)", doc))
-        self.assertTrue(hrefs(plain))
-        self.assertEqual(hrefs(plain), hrefs(ranked))
-        self.assertEqual(sorted(re.findall(r"\[([^\]]+)\]\(", plain)),
-                         sorted(re.findall(r"\[([^\]]+)\]\(", ranked)))
+        out, brief = self.digest()
+        self.assertEqual(out.splitlines()[0], "20 awaiting decisions")
+        picked = shown(out)
+        self.assertEqual(sorted(picked), sorted(harness.EXPECTED_SHOWN))
+        for queue, notes in harness.EXPECTED_SHOWN.items():
+            self.assertEqual(sorted(picked[queue]), sorted(notes))
+        # the two notes over the twelve-card cap stay over it
+        self.assertNotIn("blog-01", out)
+        self.assertNotIn("blog-02", out)
+        self.assertIn("… and 2 more on Tasks", brief)
+        # and nothing whose status is not a pending decision appears
+        for hidden in ("blog-accepted", "skill-done", "tip-ready-a"):
+            self.assertNotIn(hidden, out)
+        self.assertIn("2 tip(s) are `ready`", brief)
 
     # --- the digest is a brief on Today, not a mail ------------------------
 
     def test_the_digest_is_filed_as_the_days_review_queue_brief(self):
         """Operator ruling 2026-10-17: what the reports view shows is raised on Today, not mailed."""
-        out, brief, rc = harness.run(self.root, OFF)
+        out, brief, rc = harness.run(self.root)
         self.assertEqual(rc, 0)
         self.assertIn("brief filed", out)
         args = (self.root / "sd.args").read_text().strip()
@@ -210,53 +140,16 @@ class DigestTest(unittest.TestCase):
         self.assertFalse((self.root / "local-notify").exists())
 
     def test_a_brief_that_cannot_be_filed_exits_1(self):
-        proc, _ = harness.run_proc(self.root, {**OFF, "SD_EXIT": "2"})
+        proc, _ = harness.run_proc(self.root, {"SD_EXIT": "2"})
         self.assertEqual(proc.returncode, 1)
         self.assertIn("brief NOT filed", proc.stderr)
 
     def test_list_files_nothing(self):
-        env = {**os.environ, **harness.sd_stub(self.root), **OFF}
+        env = {**os.environ, **harness.sd_stub(self.root)}
         proc = subprocess.run(["sh", str(self.root / "local-obsidian-review" / "obsidian-review.sh"), "list"],
                               capture_output=True, text=True, env=env, timeout=120)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertFalse((self.root / "sd.args").exists())
-
-    # --- what leaves the machine -----------------------------------------
-
-    def test_only_titles_queues_and_dates_leave_the_machine(self):
-        record = self.root / "jev.request.json"
-        self.digest({**ON, "JEV_STUB_RECORD": str(record)})
-        sent = json.loads(record.read_text())
-        payload = json.dumps(sent)
-        self.assertNotIn("A body nobody outside this machine", payload)
-        self.assertNotIn("what blog-14 is about", payload)   # description
-        self.assertNotIn("Base/", payload)  # no row path
-        self.assertNotIn(str(self.root), payload)
-        self.assertNotIn("obsidian://", payload)
-        for item in sent["state"]["items"]:
-            self.assertEqual(sorted(item), ["added", "id", "queue", "title"])
-
-    def test_the_ask_names_the_digest_by_hash_and_the_run_is_one_id(self):
-        """`--subject` hashes the stems, never a title; both calls share `JEV_RUN` (sd:2953)."""
-        calls = self.root / "jev.calls"
-        self.digest({**ON, "JEV_STUB_CALLS": str(calls)})
-        lines = calls.read_text().splitlines()
-        self.assertEqual([line.split()[0] for line in lines], ["enabled", "ask"])
-        found = re.search(r"--subject (\S+) run=", lines[1])
-        self.assertIsNotNone(found, lines[1])
-        self.assertRegex(found.group(1), r"^obsidian-review:[0-9a-f]{16}$")
-        runs = {line.rsplit("run=", 1)[1] for line in lines}
-        self.assertEqual(len(runs), 1, runs)
-        self.assertRegex(runs.pop(), r"^obsidian-review-\d{8}T\d{6}-[0-9a-f]{4}$")
-
-    def test_every_shown_note_is_one_question_in_one_request(self):
-        record = self.root / "jev.request.json"
-        self.digest({**ON, "JEV_STUB_RECORD": str(record)})
-        sent = json.loads(record.read_text())
-        expected = sum(len(v) for v in harness.EXPECTED_SHOWN.values())
-        self.assertEqual(len(sent["questions"]), expected)
-        self.assertEqual(len(sent["state"]["items"]), expected)
-
 
 if __name__ == "__main__":
     unittest.main()

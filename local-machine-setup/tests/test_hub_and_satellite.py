@@ -427,22 +427,16 @@ class TheSatellite(Case):
         extra.setdefault("PYTHON", sys.executable)
         return self.run_stage("satellite", *flags, SD_DB_PYTHON=python, **extra)
 
-    def test_a_satellite_without_a_shadow_file_gets_one_and_no_arms(self):
-        # No shadow file means live, and a satellite's live rows reached the
-        # hub's ledger (sd:2838). One MISSING; --apply runs `jev shadow on`.
+    def test_a_satellite_without_a_shadow_file_gets_none(self):
+        # sd:13552: shadow mode is off and jev.sh defaults to the local Kev,
+        # so the satellite stage writes no shadow file and calls no jev.
         log = self.stub_jev()
         self.shadow.unlink()
-        out = self.jev_satellite()
-        self.assertEqual(markers(out), [f"  MISSING {self.shadow} — Jev would answer live on this satellite"])
-        self.assertIn("[dry-run] jev shadow on", out)
-        self.assertFalse(self.shadow.exists())
-        self.assertEqual(markers(self.jev_satellite("--apply")), [f"  MISSING {self.shadow} — Jev would answer live on this satellite"])
-        self.assertEqual(self.shadow.read_text(), "on\n")
-        # Idempotent: the second run finds it and calls nothing.
         out = self.jev_satellite("--apply")
         self.assertEqual(markers(out), [])
-        self.assertIn(f"  ok      jev shadow file {self.shadow} (on)", out)
-        self.assertEqual(log.read_text().splitlines(), ["shadow on"])
+        self.assertNotIn("shadow", out)
+        self.assertFalse(self.shadow.exists())
+        self.assertFalse(log.exists())
 
     def test_a_written_shadow_off_is_the_operators_and_stays(self):
         log = self.stub_jev()
@@ -455,8 +449,7 @@ class TheSatellite(Case):
     def test_a_satellite_whose_profile_does_not_opt_in_switches_jev_off(self):
         # sd:11294 review: `update satellite --apply` runs no bin stage, and
         # notify.sh runs the checkout's jev.sh whatever PATH holds. So the
-        # stage writes Jev's own kill switch, and the shadow step stands
-        # down only once that switch reads off.
+        # stage writes Jev's own kill switch.
         log = self.stub_jev()
         (self.profiles / "work.optional").unlink()
         self.shadow.unlink()
@@ -500,8 +493,7 @@ class TheSatellite(Case):
         self.assertTrue(live.exists(), "the configured switch was not written")
         self.assertEqual(live.read_text().strip(), "off")
 
-    def test_a_failed_switch_keeps_the_shadow_safeguard(self):
-        # A switch that did not turn off leaves Jev live: shadow it.
+    def test_a_failed_switch_is_reported_and_writes_no_shadow(self):
         log = self.stub_jev()
         (self.profiles / "work.optional").unlink()
         self.shadow.unlink()
@@ -513,25 +505,8 @@ class TheSatellite(Case):
                                   SD_DB_PYTHON=python, PYTHON=sys.executable)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(f"  FAILED  {ROOT}/local-jev/jev.sh off", result.stdout)
-        self.assertEqual(self.shadow.read_text(), "on\n")
-        self.assertEqual(log.read_text().splitlines(), ["shadow on"])
-
-    def test_a_failed_switch_shadows_through_the_checkout_once_the_link_is_gone(self):
-        """REGRESSION (sd:11294 lead review): the bin stage removes the jev
-        link on a profile that skips jev; a failed switch then left no
-        shadow, while notify.sh still runs the checkout's jev.sh live."""
-        (self.profiles / "work.optional").unlink(missing_ok=True)
-        self.shadow.unlink()
-        self.switch.unlink()
-        self.switch.mkdir()
-        (self.profiles / "work.satellite").write_text("hub.example.test\n")
-        python = write_stub(self.root, "stub-python", 'echo "  ok      sd_db satellite"\n')
-        result = self.fixture.run("update", "satellite", "--apply", **fixture_config.env(self.config),
-                                  SD_DB_PYTHON=python, PYTHON=sys.executable,
-                                  PATH=f"{self.fixture.stubs}:/usr/bin:/bin")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(f"  FAILED  {ROOT}/local-jev/jev.sh off", result.stdout)
-        self.assertTrue(self.shadow.exists(), result.stdout + result.stderr)
+        self.assertFalse(self.shadow.exists())
+        self.assertFalse(log.exists())
 
     def test_a_satellite_without_jev_skips_the_shadow_silently(self):
         (self.profiles / "work.optional").write_text("jev\n")

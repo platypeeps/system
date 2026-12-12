@@ -44,16 +44,6 @@ Whose move it is comes from who spoke last and nothing else. No attempt is
 made to read the text and judge whether a question was asked; that is the kind
 of guess that is wrong quietly.
 
-`report` can optionally ask Jev a separate question — does the newest message
-ask its recipients for a decision or an action — and float the threads that do
-to the top of the group they are already in. It runs unless JEV_MAIL_INTAKE is
-set to 0, off, false, no or disabled — unset means on — and unless `local-jev/jev.sh enabled`
-declines. It never changes
-waiting_on, never drops a thread and never moves one between groups, and any
-failure falls back to today's order, says why on stderr, and leaves the exit
-code alone. Only the subject line and the word inbound or outbound leave the
-machine: no address, no name, no body, no id.
-
 It reads Gmail from the shell, through the workspace MCP server on loopback,
 the same path local-notify already uses to send. So it is a plain command job
 and does not depend on a Claude session — thirteen agent-driven cron jobs died
@@ -69,8 +59,6 @@ environment:
                         Start from mail-intake.conf.example beside this script)
   MAIL_INTAKE_STATE     state directory (default ~/.local/share/mail-intake)
   WORKSPACE_MCP_URL     MCP endpoint (default http://127.0.0.1:8083/mcp)
-  JEV_MAIL_INTAKE       0, off, false, no or disabled stops `report` asking Jev what asks
-                        for something; unset means it asks
 HELPEOF
     exit 0
     ;;

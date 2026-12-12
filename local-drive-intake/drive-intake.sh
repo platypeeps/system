@@ -56,13 +56,6 @@ Routes: data-export, document, correspondence, noise. Rules live in
 <config>/drive-intake/drive-intake.conf, first match wins, anything unmatched
 is noise. Start from drive-intake.conf.example beside this script.
 
-A path no rule matches is named by Jev instead of being dumped in noise. It
-runs unless JEV_DRIVE_INTAKE is set to 0, off, false, no or disabled -- unset means on -- and
-unless Jev cannot answer on this machine; the rules run first and unchanged
-either way, and every failure routes the path to noise and says why on
-stderr. Only the
-relative path is sent, never a file's contents.
-
 The arrivals log is append-only and carries a reported_at column, so a hand-run
 fetch cannot eat the rows the morning digest has not yet mailed.
 
@@ -79,9 +72,6 @@ environment:
                              <config> is $SYSTEM_TOOLS_CONFIG, default ~/.config/system)
   DRIVE_INTAKE_STATE         state directory (default ~/.local/share/drive-intake)
   DRIVE_INTAKE_STALE_HOURS   how old the state may be before status says STALE (default 36)
-  JEV_DRIVE_INTAKE           0, off, false, no or disabled stops Jev routing what no rule
-                             matched; unset means it routes
-  DRIVE_INTAKE_JEV           path to the jev entrypoint (default ../local-jev/jev.sh)
 HELPEOF
     exit 0
     ;;

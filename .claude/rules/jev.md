@@ -2,13 +2,6 @@
 paths:
   - "local-jev/**"
   - "local-adversarial-gate/**"
-  - "local-drive-intake/**"
-  - "local-health-check/**"
-  - "local-mail-intake/**"
-  - "local-notify/**"
-  - "local-obsidian-review/**"
-  - "local-repo-sync/**"
-  - "local-scan-for-secrets/**"
 ---
 
 # Jev: switch, exit codes, test pins
@@ -22,7 +15,8 @@ paths:
 - Caller rules (local-only callers, `--subject`/`JEV_RUN`, stage name, fallback tokens): `tests/test_jev_contract.py` enforces them; read its failure.
 - Hash a content-derived subject key (first 16 hex of sha256); document the key and its recompute in the caller's README.
 - `jev.py` redacts credentials and `privacy-patterns` matches before sending; that is a backstop, never a reason to send.
-- Keep `jev shadow` off when its file is absent; it sends a real call per decision and changes what callers see.
+- `jev.sh` defaults to the local Kev (`JEV_LOCAL_ONLY=1`): Kev is the one live arm (sd:13552); `jev shadow on|off` still decides shadow mode, so set no `JEV_SHADOW` default.
+- Add no Jev call to a low-volume system tool: sd:13552 removed them; the pack's sd-review and sd-task-add carry the volume.
 - A suite that runs a caller end to end switches its stage off; unset reaches the live endpoint.
 - Stub `jev enabled STAGE` in suites by reading that stage's variable, as the real command does; a stub that ignores the argument cannot express "switched off".
 - A suite that can reach the real `jev` pins `JEV_METER=0`, `JEV_CORPUS=0` or a temp `JEV_CORPUS_DIR`, and `JEV_TRACES_URL=0`; unpinned, it writes the operator's ledger and corpus.

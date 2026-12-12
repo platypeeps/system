@@ -169,7 +169,9 @@ class HandRunsTakeThePin(unittest.TestCase):
                     self.assertEqual(make, ["-C", str(ROOT), "pack"])
                     self.assertEqual(seen[:2], [str(ROOT / ".ci/pack"), "/old/script.sh"])
                     self.assertEqual(seen[-2:], ["-k", "one case"])
-        self.assertLessEqual({"REPO_SYNC_TEST_SCRIPT", "CRON_JOBS_TEST_SCRIPT", "HEALTH_CHECK_TEST_SCRIPT",
+        # local-health-check left this list with sd:13552: its one test that read the pinned pack built the
+        # Jev metering ledger, and went with the Jev glue.
+        self.assertLessEqual({"REPO_SYNC_TEST_SCRIPT", "CRON_JOBS_TEST_SCRIPT",
                               "PROFILE_AUTOCAPTURE_TEST_SCRIPT"}, named)
 
     def override_run(self, entry: pathlib.Path, name: str) -> tuple[list[str], list[str]]:

@@ -388,7 +388,7 @@ case "$SUITE_LEG" in
     # pair list means. The suite is named directly, like notify
     # above, and the unwired-suite guard only asks that a run_suite
     # line name the folder -- which this does.
-    run_suite mirror-sync "$PYTHON" local-mirror-sync/tests/test_mirror_sync.py -v
+    run_suite mirror-sync "$PYTHON" -m unittest discover -s local-mirror-sync/tests -v
     # brew-doctor.sh takes only `run`, which the nightly job calls; the
     # suite is named directly. It stubs brew, so Linux runs it.
     run_suite brew-doctor "$PYTHON" local-brew-doctor/tests/test_brew_doctor.py -v
@@ -403,7 +403,6 @@ case "$SUITE_LEG" in
     # folder, which this does.
     run_suite notify "$PYTHON" local-notify/tests/test_notify.py -v
     run_suite notify-email "$PYTHON" local-notify/tests/test_email_retry.py -v
-    run_suite notify-jev-route "$PYTHON" local-notify/tests/test_jev_route.py -v
     # statusline.sh takes render|install and is what Claude Code
     # calls on every refresh; the suite is named directly rather than
     # adding a verb to it. It stubs bun and sysctl, so Linux runs it.

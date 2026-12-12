@@ -49,6 +49,7 @@ SCRIPT = pathlib.Path(os.environ.get("CRON_JOBS_TEST_SCRIPT") or FOLDER / "cron-
 LIB_CONFIG = FOLDER.parent / "lib" / "config.sh"
 LIB_BOUNDED = FOLDER.parent / "lib" / "bounded.sh"
 LIB_QUARANTINE = FOLDER.parent / "lib" / "claude_quarantine.sh"
+MIRROR_SYNC_DIR = FOLDER.parent / "local-mirror-sync"
 
 # The fake agent: one file for argv and one for the environment it was
 # started with, NUL-separated so a value holding a newline cannot split. It
@@ -88,6 +89,10 @@ class Fixture:
         shutil.copy(LIB_CONFIG, self.tmp / "lib" / "config.sh")
         shutil.copy(LIB_BOUNDED, self.tmp / "lib" / "bounded.sh")
         shutil.copy(LIB_QUARANTINE, self.tmp / "lib" / "claude_quarantine.sh")
+        # The backup jobs run these tracked scripts beside them (sd:13528).
+        (self.tmp / "local-mirror-sync").mkdir()
+        for name in ("sd-backup-publish.sh", "system-config-backup.sh"):
+            shutil.copy(MIRROR_SYNC_DIR / name, self.tmp / "local-mirror-sync" / name)
         self.config = self.tmp / "config"
         self.conf_dir = self.config / "cron-jobs"
         self.jobs = self.conf_dir / "jobs"
@@ -1818,6 +1823,19 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("demo: a run is in progress; retry after it ends", result.stderr)
         self.assertFalse(self.helper_plist().exists())
+
+    def test_a_step_of_a_runner_defers_the_runners_reinstall(self):
+        """sd:13527: a runner job runs its steps with `run`, so a step's
+        CRON_JOBS_RUN names the runner first. machine-setup-update, a
+        step of the maintenance runner, reinstalls a stale runner plist
+        under the runner's own lock: it defers, as the job's own run does."""
+        self.plist().write_text("the plist launchd holds\n")
+        self.hold()
+        result = self.run_script("install", "demo",
+                                 env={"CRON_JOBS_RUN": "demo machine-step"})
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, out)
+        self.assertIn("deferred: demo", result.stdout)
 
     def test_the_helper_installs_once_the_run_ends_and_removes_itself(self):
         self.helper_plist().write_text("helper\n")

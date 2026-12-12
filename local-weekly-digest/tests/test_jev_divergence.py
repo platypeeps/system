@@ -154,6 +154,21 @@ class FromTheLedger(DivergenceCase):
             "  JEV_EXAMPLE_D                1 call(s), no comparable fallback answer in 1 pair(s)",
         ], run.stdout)
 
+    def test_a_kev_arm_call_is_reported_beside_its_stage(self):
+        """Kev is the default live arm (sd:13552); its calls are counted too."""
+        week = datetime.datetime.now(datetime.UTC).isoformat()
+        rows = []
+        for n, (said, old) in enumerate((("0.9", "1"), ("0.9", "0"))):
+            row = self.decision("JEV_EXAMPLE_K", f"k{n}", said, old, week)
+            row[0].update(arm="kev", provider="local", shadow=False)
+            rows += row
+        self.write(rows)
+        run = self.check()
+        self.assertEqual(self.block(run.stdout), [
+            HEADING,
+            "  JEV_EXAMPLE_K (kev)          2 call(s), differed from the fallback in 1 of 2 (50%)",
+        ], run.stdout)
+
     def test_a_week_without_jev_calls_says_so(self):
         run = self.check()
         self.assertEqual(self.block(run.stdout), [HEADING, "  no Jev calls recorded"],

@@ -1,0 +1,82 @@
+#!/bin/sh
+# Copy sd-db snapshots to the NAS, each whole or not at all: the publish
+# step of sd-db-backup (nightly) and sd-db-backup-hourly, moved out of
+# their .job files (sd:13528). The jobs' comments give the why of each
+# step; the jobs bound the whole call with st_step.
+# Usage: sd-backup-publish.sh nightly|hourly SNAPSHOT_ROOT NAS_FOLDER
+set -e
+DIR="$(cd "$(dirname "$0")" && pwd)"
+
+usage() {
+  cat <<'EOF'
+usage: sd-backup-publish.sh nightly|hourly SNAPSHOT_ROOT NAS_FOLDER
+
+  nightly   copy the newest dated snapshot through NAS_FOLDER/.incoming,
+            rename it, then copy the root additively and delete the
+            .incoming parts this root owns
+  hourly    copy each local snapshot the NAS folder does not hold proven
+            whole (a .whole/<name> marker), newest first, under 7 days old
+
+Share steps outside mirror-sync run under MIRROR_SYNC_PROBE_TIMEOUT
+(default 60 s); past it the run exits 75, the share-down skip.
+EOF
+}
+
+case "${1:-}" in
+  -h|--help|help) usage; exit 0 ;;
+  nightly|hourly) [ "$#" -eq 3 ] || { usage >&2; exit 1; } ;;
+  *) usage >&2; exit 1 ;;
+esac
+mode=$1; shift
+M="$DIR/mirror-sync.sh"
+export MIRROR_SYNC_ADDITIVE=1
+. "$DIR/../lib/bounded.sh"
+
+# A share step under the probe bound; past it, the share-down exit 75.
+share() { rc=0; st_bounded "${MIRROR_SYNC_PROBE_TIMEOUT:-60}" "$@" || rc=$?
+  [ $rc -ne 124 ] || { echo "!!! NAS folder does not answer: $*" >&2; exit 75; }; return $rc; }
+
+case "$mode" in
+  nightly)
+    n=$(for d in "$1"/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*; do
+          d=${d##*/}; printf '%s\n' "$d" | grep -E "^[0-9]{4}-[0-9]{2}-[0-9]{2}([.][0-9]+)?\$"
+        done | sort -t. -k1,1 -k2,2n | tail -n 1) || n=
+    if [ -n "$n" ]; then
+      s=0; share sh -c "set -e; [ ! -e \"\$1/\$2\" ] || exit 3; mkdir -p \"\$1/.incoming\"
+        printf %s \"\$3\" > \"\$1/.incoming/\$2.owner\"; mkdir -p \"\$1/.incoming/\$2\"" sh "$2" "$n" "$1" || s=$?
+      if [ $s -eq 0 ]; then
+        MIRROR_SYNC_PAIRS="$1/$n|$2/.incoming/$n|runner-journal/*.lock" sh "$M" sync
+        share mv "$2/.incoming/$n" "$2/$n"
+        share rm -f "$2/.incoming/$n.owner"
+      elif [ $s -ne 3 ]; then exit $s; fi
+    fi
+    MIRROR_SYNC_PAIRS="$1|$2|runner-journal/*.lock" sh "$M" sync
+    c=0; st_bounded 600 sh -c "r=0; for f in \"\$1\"/.incoming/*.owner; do [ -f \"\$f\" ] || continue
+      x=\${f##*/}; x=\${x%.owner}; case \$x in \"\"|[!0-9]*|*[!0-9.-]*) continue ;; esac
+      [ \"\$(cat \"\$f\")\" = \"\$2\" ] || continue
+      rm -rf \"\$1/.incoming/\$x\" && rm -f \"\$f\" || r=1; done; exit \$r" sh "$2" "$1" || c=$?
+    [ $c -ne 124 ] || { echo "warning: .incoming cleanup stopped at its 600 s bound; it goes on tomorrow"; c=0; }
+    exit $c    ;;
+  hourly)
+    dated() { grep -E "^[0-9]{4}-[0-9]{2}-[0-9]{2}([.][0-9]+)?\$" | sort -t. -k1,1$1 -k2,2n$1; }
+    has() { printf "%s\n" "$1" | grep -qxF -- "$2"; }
+    cut=$(date -u -v-7d +%Y-%m-%d 2>/dev/null || date -u -d "7 days ago" +%Y-%m-%d)
+    held=$(share sh -c "mkdir -p \"\$1/.whole\" \"\$1/.incoming\" && ls -1 \"\$1\"" sh "$2")
+    marks=$(share ls -1 "$2/.whole")
+    gone=
+    for n in $(printf "%s\n" "$marks" | dated); do has "$held" "$n" || gone="$gone $n"; done
+    [ -z "$gone" ] || share sh -c "cd \"\$1/.whole\" && shift && rm -f -- \"\$@\"" sh "$2" $gone
+    for n in $(ls -1 "$1" 2>/dev/null | dated r); do
+      [ -f "$1/$n/backup-manifest.json" ] || continue
+      expr "x${n%%.*}" ">" "x$cut" > /dev/null || continue
+      if has "$held" "$n"; then
+        ! has "$marks" "$n" || continue
+        MIRROR_SYNC_PAIRS="$1/$n|$2/$n" sh "$M" sync
+      else
+        share mkdir -p "$2/.incoming/$n"
+        MIRROR_SYNC_PAIRS="$1/$n|$2/.incoming/$n" sh "$M" sync
+        share mv "$2/.incoming/$n" "$2/$n"
+      fi
+      share touch "$2/.whole/$n"
+    done    ;;
+esac

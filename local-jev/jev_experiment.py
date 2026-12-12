@@ -533,6 +533,8 @@ def jev_env(env, ledger: Path, corpus: Path) -> dict:
         # `.env`'s value, so no comparison arm starts.
         "JEV_COMPARE_STAGES": "", "JEV_COMPARE_HAIKU_VIA": "",
         "JEV_SHADOW": "off", "JEV_ENABLED": "on", "JEV_TRACES_URL": "off",
+        # The experiment measures Jev itself: not jev.sh's Kev default.
+        "JEV_LOCAL_ONLY": "0",
         "JEV_CALLER": "jev-experiment",
         # The meter writes with the interpreter that checked the ledger.
         "PYTHON": sys.executable,
@@ -1323,7 +1325,8 @@ def replay_env(env, ledger: Path, traces: str) -> dict:
     comparison child, no shadow, and the run id."""
     child = arm_env(env)
     child.update({"JEV_METER": "1", "JEV_METER_DB": str(ledger), "JEV_COMPARE_STAGES": "",
-                  "JEV_SHADOW": "off", "JEV_ENABLED": "on", "JEV_TRACES_URL": traces})
+                  "JEV_SHADOW": "off", "JEV_ENABLED": "on", "JEV_TRACES_URL": traces,
+                  "JEV_LOCAL_ONLY": "0"})
     return child
 
 

@@ -61,9 +61,6 @@ nothing is mailed (sd:3454). A clean run prints no such line.
 State (fault + persistence baselines) lives in `~/.config/health-check`;
 first run seeds it and says so instead of alerting.
 
-Unless that stage is switched off, `local-jev` orders those findings so the
-loudest line in the report is the one that matters — see **Ordering with Jev**.
-
 ## The status sweep
 
 No tool is named in `health-check.sh`. It asks every sibling folder's
@@ -98,109 +95,6 @@ that ignores TERM still ends. A hang is known by the bound's own flag, not
 by exit code 124, so a `status` that exits 124 is reported as that code. `HEALTH_CHECK_TOOLS_ROOT` points the sweep at a
 different folder of tools; it exists for a fixture tree, not for machines.
 
-## Ordering with Jev
-
-`local-jev` answers one narrow question about some state. Here it answers
-"does this finding need a human tonight?", once per distinct shareable form,
-and the findings are printed highest-probability first with the number
-appended. Findings that share a form, such as two unloaded jobs, are one
-question and carry its one answer, so they tie and keep the stages' order:
-
-```
-- launchd: local.system-tools.repo-sync last exited 1  [jev: needs a human tonight 0.91]
-  fix: check its log — cron jobs: local-cron-jobs/logs/, ...
-```
-
-**It orders and labels. That is all it does.** No finding is suppressed,
-dropped or reworded, the attention lines do not change, and no
-exit code changes: `run` still exits 0 with findings. The marker words a stage prints are the stage's, and
-this stage never touches them.
-
-It runs when Jev can answer here and this stage has not been switched off,
-which is one question and so one call:
-
-```sh
-jev enabled JEV_HEALTH_CHECK    # 0: keyed, switched on, and this stage is on
-JEV_HEALTH_CHECK=off ./health-check.sh run   # today's report, for one run
-```
-
-**`JEV_HEALTH_CHECK` only switches this stage off; unset means on.** It used
-to be an opt-in testing `=1`, and a per-caller switch that defaults to off
-makes every integration added after it silently never run — a keyed machine,
-the fleet switch on, and no ordering, because nobody exported anything. The
-words it reads are the switch's own, `0`, `off`, `false`, `no` and `disabled`
-in any case; every other value leaves the stage on, the `1` this used to
-require included. It only ever subtracts: `jev enabled` reads the fleet
-switch, the key, a key still reading `change-me` and an unparsable
-`JEV_TIMEOUT` first, so this variable can take the stage out and can never put
-it back in on a machine that cannot answer.
-
-With this stage switched off, or with Jev switched off, unkeyed or failing, the
-report is byte for byte the report it has always been. `jev enabled` costs
-nothing and calls nothing, so the check is free on a machine that never had a
-key. Jev's entrypoint is resolved from this folder
-(`../local-jev/jev.sh`, overridable with `HEALTH_CHECK_JEV` for a fixture) and
-never from `PATH`: cron does not have one.
-
-Every failure past that point degrades to today's order and today's text, and
-says so in the report's notes rather than silently — a failed request, an
-answer set that does not cover every finding, a probability outside 0..1.
-
-### One request, and never about itself
-
-All the findings go out in a single `jev ask`: questions in one request run in
-parallel, so the nightly cost is one round trip however long the report is. A
-report with fewer than two findings asks nothing at all.
-
-The sweep above probes `local-jev status`, which is itself a real request. So
-when that probe is what raised the finding, the ordering does not run: a judge
-that just said it is broken cannot rank its own failure, and asking anyway
-would spend a second request to learn nothing. That is why the stage sits
-after the sweep. Nothing recurses — `jev ask` runs no tool in this repository
-— the risk was the doubled bill, not a loop.
-
-### What leaves the machine
-
-Every Jev call leaves the machine, so the payload is built for that and not
-copied from the report:
-
-- **sent**: one shareable form per finding, which each finding site writes
-  beside its headline. It holds the stage's own words, numbers, and this
-  repository's tool folder names, and nothing the machine named:
-  - a launchd label becomes `<cron job>` (`<prefix>.cron.*`) or `<agent>`:
-    `launchd: <cron job> last exited 1`;
-  - crashing apps, kernel panic files, the top faulting processes and new
-    launch daemons become counts;
-  - a status-sweep finding keeps the tool's folder name and drops the tool's
-    verdict line: `local-cron-jobs: status reports broken (exit 1)`, because
-    that line names the failed jobs;
-  - the gateway address is dropped.
-
-  The old redaction still runs over it as a second net: `/Users/...` and
-  `$HOME` paths become `<path>`, addresses `<ip>`, and this machine's host
-  name, any `*.ts.net` and any `*.local` name `<host>`. Quotes and
-  backslashes are replaced rather than escaped, so a finding can never
-  reshape the JSON.
-- **never sent**: the finding headline (it names private routines such as
-  `<prefix>.cron.<job>`, apps and installed software), the `fix:` lines, the
-  notes block, the report header, the host name, anything from a `.env`, and
-  any finding at all when this stage is switched off.
-
-Two findings with the same shareable form, such as two cron jobs that both
-failed, are one question to Jev. They share its one answer and keep the
-stages' order between them, so Jev never ranks names it did not see.
-
-A finding site that writes no shareable form stops the ordering for the whole
-report, with `jev ordering skipped: N finding(s) have no shareable form` in
-the notes. A new finding that forgets it fails closed; it cannot leak its
-headline (sd:1362).
-
-The redaction over-reaches on purpose — a clock time can read as an address.
-Losing a timestamp costs the judgment nothing; a leaked tailnet name cannot be
-taken back.
-
-**Ledger subject and run (sd:2953).** The `ask` and its baseline row pass `--subject health-check:<16 hex>`: the first 16 hex of the sha256 of the redacted shareable forms, sorted, one per line. An outcome recomputes it from those lines with `LC_ALL=C sort | shasum -a 256 | cut -c1-16`. The script exports `JEV_RUN=health-check-<UTC yyyymmddThhmmss>-<4 hex>` once, so the report's `notify.sh` call joins the same run.
-
 ## Tests
 
 `./health-check.sh test` runs `tests/test_sweep.py` (`unittest`; `-v`
@@ -221,23 +115,6 @@ The suites start each run in its own session and end it with `kill_group`
 from `tests/procgroup.py`. A group that is already gone is no error there:
 on macOS `killpg` answers EPERM, not ESRCH, while the exited leader is an
 unreaped zombie (sd:2261). `tests/test_procgroup.py` covers both sides.
-
-`tests/test_jev_order.py` covers the Jev ordering with the call stubbed —
-nothing in the suite reaches the network. It runs `check` once per case against
-a fixture tools root, a stub `jev.sh` (`HEALTH_CHECK_JEV`) and a stub `PATH`
-for the machine stages, and asserts the contract: this stage switched off and
-Jev disabled each reproduce today's output byte for byte, an answer reorders and
-labels, a failed `ask`, a short answer set and answers under ids nobody asked
-leave the findings and the exit code alone, the set of findings is identical
-in every case, nothing private reaches the payload (a path with a space in it
-included), and a finding raised by `local-jev` itself stops the
-triage before the request.
-
-`local-jev` declares convention 6 in its own help, so the nightly sweep probes
-it, and one case is there for the other exit: a `local-jev` that answers `3` —
-switched off, or never keyed — stays silent in the sweep and stops nothing.
-A `3` is not a finding, this stage never made it one, and `jev enabled` is
-what decides whether the ordering runs.
 
 The example cron job `local-cron-jobs/examples/health-check-nightly.job` runs
 `run` at 04:15; copy it into `<config>/cron-jobs/jobs/` to schedule it.

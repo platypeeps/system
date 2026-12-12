@@ -111,110 +111,6 @@ Configuration comes from exported variables or `<config>/notify/.env`,
 outside the checkout (`<config>` is `$SYSTEM_TOOLS_CONFIG`, default
 `~/.config/system`; start from `.env.example`).
 
-## Jev routing (`JEV_NOTIFY`)
-
-On by default, and additive. One call decides it — the sibling
-`../local-jev/jev.sh enabled JEV_NOTIFY` — and it answers both halves at once:
-whether Jev can answer on this machine, and whether `JEV_NOTIFY` has been used
-to switch this stage off. It costs nothing and calls nothing; a machine with no
-`TYPESAFE_API_KEY` answers it the same way as one with `jev off`.
-
-**Unset means on.** Set `JEV_NOTIFY` to `0`, `off`, `false`, `no` or `disabled`
-(any case) to switch this stage off; any other value leaves it on, so a typo
-cannot silently stop the lane. A per-caller switch that defaults to off makes
-every integration added after it silently never run, which is the failure
-`jev off` — the machine-wide kill switch — exists for.
-
-When it is on, and **only when the caller passed neither `-c` nor `-p`**, Jev
-answers two questions from the title and the message:
-
-- a `choice` between `desk` (channels `local`) and `phone` (channels
-  `local,ntfy`, today's default);
-- a `score` on `min,low,default,high,urgent`, rounded and clamped back onto
-  that same list, which becomes the ntfy priority. Only a decimal number
-  counts: `-1` clamps to `min`, and `.` or `1..2` is no answer.
-
-The two answers apply together or not at all. When either question fails, or
-the choice is not `desk`, `phone` or `unsure`, or the score is no number, both
-the channels and the priority stay at the default, and stderr says
-`jev gave no complete route`.
-
-An explicit `-c` **or** `-p` skips the call entirely — either flag means the
-caller has already decided the route, and half-deciding it is worse than the
-answer it asked for.
-
-Two things Jev may never do here. It may never add `imessage`: reaching
-someone's phone messages is a decision a human makes, and an ordinary push is
-the ceiling — `imessage` is not among the criteria it is offered, and an
-answer naming it is discarded rather than pasted into `CHANNELS`. And it may
-never suppress a notification: both routes deliver, and every answer outside
-the two names above (`unsure` included) leaves the default in place.
-
-Every failure degrades to today's default channels and priority and says so on
-stderr: the switch off, no key, `jev.sh` missing, a non-zero exit, an empty
-answer, or no answer inside `JEV_TIMEOUT` seconds (default 5, enforced here by
-a wall-clock cap around the call, because jev's own timeout is per attempt and
-retried). None of them is fatal, and the notification still goes out.
-
-`jev.sh` is resolved as `$DIR/../local-jev/jev.sh`, from the directory
-notify.sh actually lives in, not from `PATH` — notify.sh is linked into
-`~/bin/common` by `local-bin-links`, and a `jev` on `PATH` is the same link
-farm one `install` out of date.
-
-### What leaves the machine
-
-Every Jev call is a network call to a third party. Exactly two values are
-sent, as the question's state:
-
-    Title: <the -t title, or "Alert">
-    Message: <the message argument>
-
-and the fixed question text (the instructions, the two criteria names and
-their descriptions, the five priority level names). **Nothing else.** The ntfy
-topic, `NTFY_TOKEN`, `NTFY_SERVER`, the iMessage recipient, `EMAIL_TO`,
-`EMAIL_FROM`, `WORKSPACE_MCP_URL` — nothing read from `.env` or from the
-environment is in the state, and a test asserts it.
-
-That still leaves the alert text itself, and this tool carries the alert text
-of every other tool in the repo — including tools nobody has written yet, so
-what turns up in a message is not enumerable in advance. This is the one place
-where the default-on flip changed what leaves the machine rather than only
-when it leaves: before the flip no message body took this path unless someone
-asked for it, and after it every body does unless someone says not to.
-
-Three things bound that.
-
-**The state is the title and the message and nothing else**, asserted by a
-test.
-
-**The payload is redacted before it leaves.** `jev_write_redactions` builds a
-`sed` program and the state passes through it on the way to `jev`, so a
-credential shape or a machine identifier in the message becomes `<redacted>`
-or `<path>`. Two classes: credential shapes copied from
-`local-scan-for-secrets`' `PATTERNS` — copied, not sourced, because that tool
-must never become a Jev caller — and machine identifiers (`$HOME`, `/Users`,
-`/private`, IPv4, IPv6, `*.ts.net`, `*.local`, the hostname), which is
-`local-health-check`'s set. A path is redacted to the end of its line, because
-a folder name can hold a space. **Only the payload.** The notification the person
-receives carries the raw text, and a test asserts that too — a redaction that
-reached the delivery would pass every other assertion here. It **fails
-closed**: if the program cannot be built, `notify.sh` says so on stderr and
-asks nothing, because a routing nobody got is a notification on the defaults
-and a payload sent raw is a secret on somebody else's server.
-
-Redaction is pattern matching and catches shapes, not meaning. A password in
-prose, a customer name, the contents of a private file — none of those have a
-shape. So it is the second line, not the first.
-
-**The first line is the caller.** A tool that handles secret material and
-wants a notification should pass `-c`/`-p`, which skips the call entirely, or
-export `JEV_NOTIFY=0` around it. And `local-scan-for-secrets` is not a caller
-and must not become one — triaging its hits would post candidate credentials
-to a third party, which is why it stays out of `KNOWN_CALLERS` in
-`tests/test_jev_contract.py`.
-
-**Ledger subject and run (sd:2953).** The two halves pass `--subject notify:<16 hex>:route` and `notify:<16 hex>:priority`. The key is the first 16 hex of the sha256 of the title and the message, each followed by a newline, before redaction. An outcome recomputes it with `printf '%s\n%s\n' TITLE MESSAGE | shasum -a 256 | cut -c1-16`. `notify.sh` keeps an inherited `JEV_RUN`, so a health check's alert joins that run; alone, it exports `notify-<UTC yyyymmddThhmmss>-<4 hex>`.
-
 ## Tests
 
     python3 tests/test_notify.py -v
@@ -224,11 +120,9 @@ to a third party, which is why it stays out of `KNOWN_CALLERS` in
 port. It checks that a failed session setup is retried in a fresh session and
 that a failed send is never repeated.
 
-Offline and sends nothing: each case builds a throwaway `local-notify` +
-`local-jev` pair in a temp directory and puts stub `osascript` and `curl` on
-`PATH`, so a delivery is a line in a log file. The jev stub records its argv
-and the state it was handed on stdin, which is what makes "the topic never
-left the machine" an assertion and not a claim.
+Offline and sends nothing: each case copies `notify.sh` into a temp
+directory and puts stub `osascript` and `curl` on `PATH`, so a delivery is a
+line in a log file.
 
 ## Gotchas
 

@@ -171,6 +171,9 @@ class StubServer(unittest.TestCase):
                "JEV_RETRIES": "3", "JEV_TIMEOUT": "10",
                "JEV_METER": "0", "JEV_CORPUS_DIR": str(self.corpus),
                "JEV_COMPARE_HAIKU_VIA": "off",
+               # The stub is hosted Jev: pin that route, or jev.sh's local
+               # default sends status to this machine's real Kev.
+               "JEV_LOCAL_ONLY": "0",
                "JEV_FLAG_FILE": self.switch,
                "SYSTEM_TOOLS_CONFIG": str(self.config)}
         env.update(extra)
@@ -542,7 +545,11 @@ class TestEnvFile(StubServer):
         environ.pop("JEV_CORPUS", None)
         environ["JEV_CORPUS_DIR"] = str(self.corpus)
         environ["SYSTEM_TOOLS_CONFIG"] = str(self.config)
+        # These cases are about Jev's own settings: ask Jev, not the local
+        # Kev the wrapper defaults to (sd:13552). A case may set it back.
+        environ["JEV_LOCAL_ONLY"] = "0"
         environ.update(env)
+        environ = {k: v for k, v in environ.items() if v is not None}
         return subprocess.run([str(link)] + args, capture_output=True,
                               text=True, env=environ, input="a sentence")
 
@@ -576,6 +583,62 @@ class TestEnvFile(StubServer):
         link = self.copy("TYPESAFE_API_KEY=k\nJEV_SHADOW=0\n")
         self.assertIn("shadow=on",
                       self.run_link(link, ["status"], {"JEV_SHADOW": "1"}).stdout)
+
+    def test_the_wrapper_defaults_to_the_local_kev(self):
+        """sd:13552: unset, a call goes to the local Kev alone and needs no
+        Jev key; shadow mode is off while no shadow file says on."""
+        link = self.copy("#JEV_MODEL=unset\n")
+        env = {"JEV_LOCAL_ONLY": None, "JEV_SHADOW": None,
+               "JEV_COMPARE_KEV_URL": self.url}
+        done = self.run_link(link, ["enabled", "--why"], env)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(done.stdout, "jev: enabled\n")
+
+    def test_the_local_default_is_off_while_no_kev_answers(self):
+        """Lane review of sd:13552: with no key and no Kev listening, the
+        local default said `enabled`, so a gated caller turned on."""
+        link = self.copy("#JEV_MODEL=unset\n")
+        env = {"JEV_LOCAL_ONLY": None, "JEV_SHADOW": None,
+               "JEV_COMPARE_KEV_URL": "http://127.0.0.1:9/v1/systemone"}
+        done = self.run_link(link, ["enabled", "--why"], env)
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        self.assertIn("does not answer", done.stdout)
+
+    def test_status_on_the_local_default_asks_kev_not_jev(self):
+        """Lane review of sd:13552: status checked hosted Jev (exit 3, no
+        key) while enabled and every judgment went to Kev."""
+        link = self.copy("#JEV_MODEL=unset\n")
+        env = {"JEV_LOCAL_ONLY": None, "JEV_SHADOW": None,
+               "JEV_COMPARE_KEV_URL": self.url}
+        done = self.run_link(link, ["status"], env)
+        self.assertNotIn("TYPESAFE_API_KEY", done.stdout + done.stderr)
+        self.assertIn(self.url, done.stdout + done.stderr)
+
+    def test_status_on_the_local_default_with_no_kev_is_nothing_to_check(self):
+        """Lead review of sd:13552: with no Kev listening, status said
+        unreachable (1) and the health sweep reported an outage."""
+        link = self.copy("#JEV_MODEL=unset\n")
+        env = {"JEV_LOCAL_ONLY": None, "JEV_SHADOW": None,
+               "JEV_COMPARE_KEV_URL": "http://127.0.0.1:9/v1/systemone"}
+        done = self.run_link(link, ["status"], env)
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+
+    def test_jev_shadow_on_through_the_wrapper_takes_effect(self):
+        """sd:13552 review: `jev shadow on` reported success while the
+        wrapper's JEV_SHADOW=off default kept every call live."""
+        link = self.copy("#JEV_MODEL=unset\n")
+        env = {"JEV_LOCAL_ONLY": None, "JEV_SHADOW": None,
+               "JEV_COMPARE_KEV_URL": self.url}
+        on = self.run_link(link, ["shadow", "on"], env)
+        self.assertEqual(on.returncode, 0, on.stdout + on.stderr)
+        done = self.run_link(link, ["enabled", "--why"], env)
+        self.assertIn("shadow on", done.stdout)
+
+    def test_jev_local_only_zero_in_the_env_file_asks_jev_again(self):
+        link = self.copy("JEV_LOCAL_ONLY=0\n")
+        done = self.run_link(link, ["enabled", "--why"], {"JEV_LOCAL_ONLY": None})
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        self.assertIn("TYPESAFE_API_KEY", done.stdout)
 
     def test_without_a_key_anywhere_the_link_exits_three(self):
         link = self.copy("#JEV_MODEL=unset\n")

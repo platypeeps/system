@@ -76,8 +76,9 @@ in the command pack named by `SD_PACK_ROOT`. Every stage belongs to one
 caller. A call counts as compared when the caller recorded its own answer
 for the same decision (`--baseline` or `--shadow`). "Not
 comparable" means that answer was not a number, such as a `--fallback`
-marker. The comparison arms (Kev, Haiku) and local-only stages, which only
-Kev answers, stay in that report.
+marker. The local Kev is the default live arm since sd:13552, so its calls
+count too, on a line that ends the stage name with `(kev)`. Other arms stay
+in that report.
 
 It is a read: the digest asks Jev nothing. A read that fails or times out
 (120 s) prints `unknown`, never a quiet week. Without the pack's `bin/sd-db`
