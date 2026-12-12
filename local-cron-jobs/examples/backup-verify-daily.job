@@ -4,9 +4,11 @@
 # local copy of each target exists, is inside its age bound and reads.
 # The targets live in <config>/mirror-sync/backup-verify.conf; copy
 # local-mirror-sync/backup-verify.conf.example there. With no conf the
-# run exits 3, nothing to check; a failed target fails the run.
+# run exits 3, nothing to check, which the job passes: a page that says
+# data at risk before any backup was read is noise (lead review of
+# sd:13528); a failed target fails the run.
 #
 # 06:30, after sd-db-backup (05:05), the 05:50 hourly and offsite-verify
 # (06:00), and after system-config-backup (02:05).
 JOB_SCHEDULE="30 6 * * *"
-JOB_COMMAND="python3 \"$ROOT/../local-mirror-sync/backup-verify.py\" run"
+JOB_COMMAND="python3 \"$ROOT/../local-mirror-sync/backup-verify.py\" run || { rc=\$?; [ \"\$rc\" -eq 3 ] || exit \"\$rc\"; }"

@@ -1183,6 +1183,31 @@ class GenaiTracesArchiveTest(unittest.TestCase):
                 self.assertEqual(marker.read_text().splitlines(), ["archive"])
 
 
+class BackupVerifyDailyTest(unittest.TestCase):
+    """Lead review of sd:13528: before its conf is copied, backup-verify
+    exits 3, nothing to check, and the job passed that on, so the runner
+    paged data at risk with every backup healthy. The job passes 3 as 0;
+    a failed target, exit 1, still fails it."""
+
+    def test_the_job_runs_the_verifier_and_passes_only_exit_3(self):
+        for verify_rc, job_rc in ((0, 0), (3, 0), (1, 1)):
+            with self.subTest(verify=verify_rc):
+                fx = Fixture()
+                self.addCleanup(fx.destroy)
+                script = fx.tmp / "local-mirror-sync" / "backup-verify.py"
+                script.parent.mkdir(exist_ok=True)
+                script.write_text("import os, sys\n"
+                                  "open(os.environ['VERIFY_MARKER'], 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+                                  "sys.exit(int(os.environ['VERIFY_RC']))\n")
+                marker = fx.tmp / "verify-calls"
+                job = EXAMPLES / "backup-verify-daily.job"
+                fx.write_job(job.stem, job.read_text())
+                result = fx.exec_job(job.stem, extra_env={
+                    "VERIFY_MARKER": str(marker), "VERIFY_RC": str(verify_rc)})
+                self.assertEqual(result.returncode, job_rc, result.stdout + result.stderr)
+                self.assertEqual(marker.read_text().splitlines(), ["run"])
+
+
 class TelemetryPushTest(unittest.TestCase):
     """The five-minute push (sd:12652) passes `push`'s exit 3, mode off,
     as 0; a collector that did not take the points, exit 1, fails it."""
