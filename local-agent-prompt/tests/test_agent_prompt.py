@@ -640,7 +640,7 @@ class PromptDistribution(unittest.TestCase):
             content = target.read_bytes()
             block = content[content.find(BEGIN):content.find(END) + len(END)]
             with self.subTest(target=label):
-                self.assertLessEqual(len(block), 16384)
+                self.assertLessEqual(len(block), 24576 if label == "claude" else 16384)
 
     def test_capture_keeps_the_claude_part_out_of_shared_md(self):
         self.run_script("refresh", "--apply")
@@ -820,7 +820,41 @@ class SharedPolicy(unittest.TestCase):
         # sd:13539 (operator 2026-12-11, grill Q20): night-triage owns routine triage.
         source = all_rules()
         start = next(line for line in source.splitlines() if "sd reports list" in line)
-        self.assertIn("`night-triage on` note under 24 h old", start)
+        # Review round 1: night-triage's claim, release and not-settled notes
+        # start the same way, so only a settling note hands an alert over.
+        self.assertIn("settles it", start)
+        for left in ("a claim", "`claim released`", "`not settled`"):
+            self.assertIn(left, start)
+        self.assertIn("teammates", start)
+
+    def test_the_condensed_prompt_keeps_every_rule(self):
+        # sd:13539 review round 1: condensing shared.md dropped rules; each
+        # phrase is one rule the 26 KB prompt held, kept in either file.
+        source = all_rules()
+        for phrase in (
+            "calibrated to that file", "fact or decision plus reason", "`.claude/rules/` past 100 lines",
+            "never as decoration", "`total_count: 0`", "reporter-facing comments only",
+            "if the check changed, say why", "fail-first DOM test", "probe until clear",
+            "ask only where options differ in money, risk or a ruling", "recommend delete or reuse first",
+            "(releases, approval chains, sign-offs)", "fold a new action into an existing verb",
+            "`sd-db repo runner-merge <path> manual|auto`", "takes every ready item, filed item and builder",
+            "then only items of its area", "an unchanged caller or consumer it breaks",
+            "not a review round", "outside the threat model", "in the Status or PR thread",
+            "`~/repos/system/docs/local-ci-rollout.md`", "`-C` first and once", "in its `design.md` or PR body",
+            "subnormal", "a new reader, audit or entry kind becomes its own item",
+            "names the class in the brief", "cite a deferred advisory", "`AURA_REPO`", "`GENAI_TRACES_HOME`",
+            "`aura-local:instrumented`", "open an upstream PR unasked", "imported from the built pptx",
+            "`.gitignore` line", "`~/.agents/skills/hallmark`", "a plugin key",
+            "a hub session does not enqueue a satellite-hosted lane", "its result in the job's report",
+            "`! <interpreter> <path>`", "means it hung", "`external_reviews`", "keep each raw reply",
+            "unlimited", "`~/repos/<org>/<repo>`", "only a reader may be replaced", "without asking",
+            "even one the bulk root names", "with no codex review", "to fix fail-first", "no pre-enqueue gate",
+            "build no hand-run chains", "`hub_unavailable`", "never again after a push",
+            "a builder never pushes to a branch handed to the lane", "concurrency work on Opus",
+            "`make test SUITE=<name>`",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, source)
 
     def test_other_machines_are_reached_through_the_database(self):
         # sd:7324: a remote session gave no reply path and refused persistence edits; every

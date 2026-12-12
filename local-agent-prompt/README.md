@@ -30,7 +30,7 @@ Use `gh` for missing equivalents or an unavailable MCP connection.
 `prompt/claude-only.md` holds rules only Claude Code can follow (its tools, agents and lane roles).
 The claude target's block holds `shared.md`, one blank line, then `claude-only.md`; other targets get `shared.md` alone.
 `capture` refuses a block whose Claude part changed: edit `claude-only.md` instead.
-A tool may cut a long block without a word, so each block stays at or under 16384 bytes.
+Antigravity cut a long block without a word, so each block stays at or under 16384 bytes; the claude block gets 24576, as Claude Code cuts none.
 `tests/test_instruction_caps.py` holds the repository files to it; `status` reports a block over it as `DIFFERS`, which leaves `local.md` to trim.
 
 ## Local overlay

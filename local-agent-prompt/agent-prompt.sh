@@ -25,8 +25,10 @@ OVERLAY="$(st_config_dir agent-prompt)/local.md"
 # Rules only Claude Code can follow (sd:13539): the claude target's block
 # holds them after shared.md, so other tools' blocks stay small.
 CLAUDE_ONLY="$DIR/prompt/claude-only.md"
-# A tool may cut a longer block without a word (sd:13539).
+# Antigravity cut a longer block without a word (sd:13539); Claude Code cuts
+# none, so its block, with claude-only.md, gets more room.
 CAP_BYTES=16384
+CLAUDE_CAP_BYTES=24576
 
 if [ "${1:-}" = test ]; then
   shift
@@ -471,8 +473,10 @@ cmd_status() {
     # repo files are capped by tests/test_instruction_caps.py, so local.md
     # is what pushes a block over here.
     size=$(managed size "$path" "$label")
-    if [ "$size" -gt "$CAP_BYTES" ]; then
-      echo "  DIFFERS $label block is $size bytes, over the $CAP_BYTES-byte cap; trim local.md"
+    cap=$CAP_BYTES
+    [ "$label" != claude ] || cap=$CLAUDE_CAP_BYTES
+    if [ "$size" -gt "$cap" ]; then
+      echo "  DIFFERS $label block is $size bytes, over the $cap-byte cap; trim local.md"
     fi
     dupes "$path" "$label" | while read -r h; do
       echo "          duplicate section outside the block: \"$h\" — remove it by hand"
@@ -663,7 +667,8 @@ instructions file. The source of truth is prompt/shared.md in this folder;
 the claude target also gets prompt/claude-only.md after it. Both are
 followed by <config>/agent-prompt/local.md when that file exists: the
 operator's own rules, kept out of this public repository. status reports
-a block over 16384 bytes as DIFFERS: a tool may cut it without a word.
+a block over 16384 bytes (24576 for claude) as DIFFERS: a tool may cut
+it without a word.
 
   status     per-target report: is the managed block present and current
   refresh    write the block into every target (dry run without --apply)

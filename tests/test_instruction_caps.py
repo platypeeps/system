@@ -1,7 +1,8 @@
 """Instruction caps (sd:3005): the repo AGENTS.md stays at or under 150 lines, the shared agent block at or under 200.
 
-Byte cap (sd:13539): shared.md, and shared.md with claude-only.md, stay
-at or under 16 KB: a tool cut a longer block without a word.
+Byte caps (sd:13539): shared.md stays at or under 16 KB, as Antigravity
+cut a longer block without a word; shared.md with claude-only.md, the
+claude block, at or under 24 KB, as Claude Code cuts none.
 
 Shell size cap (sd:13526): a shell script stays at or under 150 lines;
 the scripts already longer are grandfathered by name in `LONG_SHELL`.
@@ -24,6 +25,7 @@ CAPS = {"AGENTS.md": 150, "local-agent-prompt/prompt/shared.md": 200}
 GLOBAL_COPIES = ("the one required check", "Actions CI is off")
 PROMPT = ROOT / "local-agent-prompt/prompt"
 BYTE_CAP = 16384
+CLAUDE_BYTE_CAP = 24576
 SHELL_CAP = 150
 SHEBANG = re.compile(rb"#!(/bin/(ba)?sh|/usr/bin/env (ba)?sh)\b")
 # Grandfathered scripts over SHELL_CAP (sd:13526): extract touched logic into
@@ -102,9 +104,10 @@ class InstructionCaps(unittest.TestCase):
     def test_each_prompt_block_body_is_within_the_byte_cap(self):
         shared = (PROMPT / "shared.md").read_bytes()
         claude = shared + b"\n" + (PROMPT / "claude-only.md").read_bytes()
-        for name, body in (("shared.md", shared), ("shared.md + claude-only.md", claude)):
+        for name, body, cap in (("shared.md", shared, BYTE_CAP),
+                                ("shared.md + claude-only.md", claude, CLAUDE_BYTE_CAP)):
             with self.subTest(block=name):
-                self.assertLessEqual(len(body), BYTE_CAP, f"{name} is {len(body)} bytes; the cap is {BYTE_CAP}")
+                self.assertLessEqual(len(body), cap, f"{name} is {len(body)} bytes; the cap is {cap}")
 
     def test_agents_md_copies_no_global_rule(self):
         text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")

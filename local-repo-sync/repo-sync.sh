@@ -2163,8 +2163,9 @@ follow() {
       break
     fi
     # git diff: 1 is a change; 2 or more cannot tell, so it counts as one.
+    # The whole folder: the claude block also holds claude-only.md (sd:13539).
     if [ "$f_name" = system ] \
-        && ! git -C "$f_dir" diff --quiet "$f_old" HEAD -- local-agent-prompt/prompt/shared.md; then
+        && ! git -C "$f_dir" diff --quiet "$f_old" HEAD -- local-agent-prompt/prompt/; then
       f_prompt=1
     fi
   done 3< "$TMPD/moves"
@@ -3677,7 +3678,7 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              bounded at 450 s; a failure, a drift word in the dry run, or a
              dry run without the stage's proof line (a SKIP proves nothing)
              exits 1, keeps the move and names the command. When the system
-             move changed local-agent-prompt/prompt/shared.md, or a run
+             move changed a file in local-agent-prompt/prompt/, or a run
              finishes one the marker below names, it then runs
              `agent-prompt.sh refresh --apply`, bounded at 120 s; a refused
              target is named with the commands to run by hand, and follow
