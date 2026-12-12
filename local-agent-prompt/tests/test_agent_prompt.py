@@ -90,7 +90,8 @@ class PromptDistribution(unittest.TestCase):
         self.run_script("refresh", "--apply")
         content = self.targets["claude"].read_bytes()
         mark = b"<!-- local overlay: edit agent-prompt/local.md in the config folder -->"
-        self.assertIn(self.source.read_bytes() + b"\n" + mark + b"\n# Operator\n\nUse the example.test voice.\n" + END, content)
+        claude_part = b"\n" + (self.component / "prompt/claude-only.md").read_bytes()
+        self.assertIn(self.source.read_bytes() + claude_part + b"\n" + mark + b"\n# Operator\n\nUse the example.test voice.\n" + END, content)
         self.assertNotIn(b"STALE", self.run_script("status").stdout.encode())
         # An overlay edit is a source move, not an in-place edit.
         self.overlay.write_bytes(b"# Operator\n\nchanged\n")
@@ -620,6 +621,55 @@ class PromptDistribution(unittest.TestCase):
         self.assertEqual(original_source, self.source.read_bytes())
         self.assertEqual(before, self.snapshot())
 
+    def claude_part(self):
+        return b"\n" + (self.component / "prompt/claude-only.md").read_bytes()
+
+    def test_claude_only_rules_reach_the_claude_target_alone(self):
+        # sd:13539: rules only Claude Code can follow stay out of other tools' blocks.
+        self.run_script("refresh", "--apply")
+        self.assertIn(self.source.read_bytes() + self.claude_part() + END, self.targets["claude"].read_bytes())
+        for label in ("codex", "gemini", "copilot", "opencode"):
+            with self.subTest(target=label):
+                self.assertIn(self.source.read_bytes() + END, self.targets[label].read_bytes())
+        self.assertNotIn("STALE", self.run_script("status").stdout)
+
+    def test_every_rendered_block_fits_the_cap(self):
+        # sd:13539: a tool cut a longer block without a word.
+        self.run_script("refresh", "--apply")
+        for label, target in self.targets.items():
+            content = target.read_bytes()
+            block = content[content.find(BEGIN):content.find(END) + len(END)]
+            with self.subTest(target=label):
+                self.assertLessEqual(len(block), 16384)
+
+    def test_capture_keeps_the_claude_part_out_of_shared_md(self):
+        self.run_script("refresh", "--apply")
+        target = self.targets["claude"]
+        first = self.source.read_bytes().splitlines(keepends=True)[0]
+        target.write_bytes(target.read_bytes().replace(first, b"# Edited heading\n", 1))
+        self.run_script("capture", "claude", "--apply")
+        self.assertTrue(self.source.read_bytes().startswith(b"# Edited heading\n"))
+        self.assertNotIn(self.claude_part().strip(), self.source.read_bytes())
+
+    def test_capture_refuses_an_edit_in_the_claude_part(self):
+        self.run_script("refresh", "--apply")
+        target = self.targets["claude"]
+        target.write_bytes(target.read_bytes().replace(b"# Claude Code\n", b"# Claude Code edited\n", 1))
+        before = self.snapshot()
+        original_source = self.source.read_bytes()
+        out = self.run_script("capture", "claude", "--apply", expected=1)
+        self.assertIn("Claude part differs", out.stderr)
+        self.assertEqual(original_source, self.source.read_bytes())
+        self.assertEqual(before, self.snapshot())
+
+    def test_status_flags_a_block_over_the_cap(self):
+        # The repo files fit (tests/test_instruction_caps.py); local.md can push a block over.
+        self.overlay.parent.mkdir(parents=True)
+        self.overlay.write_text("# Operator\n\n" + "Use the example.test voice.\n" * 700)
+        self.run_script("refresh", "--apply")
+        out = self.run_script("status").stdout
+        self.assertRegex(out, r"DIFFERS codex block is \d+ bytes, over the 16384-byte cap")
+
     def test_status_flags_each_claude_rule_file_the_block_replaces(self):
         """sd:3031: shared.md holds the user rules, so a ~/.claude/rules file is drift."""
         self.run_script("refresh", "--apply")
@@ -636,18 +686,23 @@ class PromptDistribution(unittest.TestCase):
         self.assertEqual("# Merge lane (integrator sessions)\n", (rules / "merge-lane.md").read_text())
 
 
+def all_rules():
+    """Every rule a block can carry: shared.md, then the Claude part."""
+    return (FOLDER / "prompt/shared.md").read_text() + "\n" + (FOLDER / "prompt/claude-only.md").read_text()
+
+
 class SharedPolicy(unittest.TestCase):
     def test_shared_rules_name_no_operator(self):
         # sd:11267: the public prompt assumes no one operator; personal
         # values and dated rulings go in <config>/agent-prompt/local.md.
-        source = (FOLDER / "prompt/shared.md").read_text()
+        source = all_rules()
         for word in ("HeyGen", "dhable", "sre-memory", "LOG-", "vault Backups",
                      "MDT", "NAS prune", "(operator 20", "operator 2026"):
             self.assertNotIn(word, source)
         self.assertNotRegex(source, r"[0-9a-f]{32}")
 
     def test_defaults_are_self_contained(self):
-        source = (FOLDER / "prompt/shared.md").read_text()
+        source = all_rules()
         self.assertIn("STE-Concise", source)
         self.assertIn("20 words", source)
         self.assertIn("active voice", source)
@@ -659,7 +714,7 @@ class SharedPolicy(unittest.TestCase):
         # sd:10129: lane prepare reuses a clean `sd-review --scope branch` pass at the same
         # head (pack sd:5988), so a rule saying the lane reviews again sent leads to enqueue
         # after a fix commit with no fresh pass, and each paid an extra lane review round.
-        source = (FOLDER / "prompt/shared.md").read_text()
+        source = all_rules()
         rule = next(line for line in source.splitlines() if line.startswith("Shift failures left"))
         self.assertNotIn("records no pass the lane reuses", rule)
         self.assertNotIn("the lane reviews again", rule)
@@ -669,7 +724,7 @@ class SharedPolicy(unittest.TestCase):
     def test_the_rtk_rule_has_claude_code_write_the_prefix(self):
         # sd:12397: auto mode gave no verdict on a line the rtk hook rewrote; a line
         # that already starts with `rtk` is not rewritten, so the classifier judges it.
-        source = (FOLDER / "prompt/shared.md").read_text()
+        source = all_rules()
         rule = next(line for line in source.splitlines() if line.startswith("In Claude Code a hook rewrites"))
         self.assertIn("write the `rtk` prefix yourself", rule)
         self.assertIn("(sd:12397)", rule)
@@ -677,7 +732,7 @@ class SharedPolicy(unittest.TestCase):
     def test_the_second_pr_rule_names_the_p1_exception(self):
         # sd:10421: the pack lets a P1 item open its own branch beside the bundle
         # (sd:9700, `--reason p1`), but the prompt still named only two reasons.
-        source = (FOLDER / "prompt/shared.md").read_text()
+        source = all_rules()
         rule = next(line for line in source.splitlines() if line.startswith("A second PR needs"))
         self.assertIn("three reasons", rule)
         self.assertIn("a P1 item", rule)
@@ -688,7 +743,7 @@ class SharedPolicy(unittest.TestCase):
     def test_the_beat_rule_names_the_verb_of_either_pack(self):
         # sd:11401: pack sd:11274 renames `sd assignments` to `sd builds` with no
         # alias; a machine on either pack reads this prompt until it is everywhere.
-        source = (FOLDER / "prompt/shared.md").read_text()
+        source = all_rules()
         rule = next(line for line in source.splitlines() if "refuses a second open branch" in line)
         self.assertIn("`sd builds beat --start`", rule)
         self.assertIn("`sd assignments beat --start`", rule)
@@ -696,7 +751,7 @@ class SharedPolicy(unittest.TestCase):
     def test_the_round_three_rule_asks_for_a_recorded_ruling_per_item(self):
         # sd:10204: rounds counted per build run let one item pass 20 review rounds; a
         # lane blocker was retried with no ruling, and a parked one came back twice.
-        source = (FOLDER / "prompt/shared.md").read_text()
+        source = all_rules()
         rule = next(line for line in source.splitlines() if "after round 3" in line)
         self.assertIn("builder and lane rounds together", rule)
         self.assertIn("--kind decision", rule)
@@ -710,7 +765,7 @@ class SharedPolicy(unittest.TestCase):
     def test_a_blocker_needs_a_reachable_trigger_or_a_trust_boundary(self):
         # sd:10322: pack sd:10288 made a repro on input no caller or data carries
         # advisory, except across a trust boundary or on a data-loss or leak path.
-        source = (FOLDER / "prompt/shared.md").read_text()
+        source = all_rules()
         rule = next(line for line in source.splitlines() if line.startswith("A review finding blocks only"))
         self.assertIn("interruption (a crash between two writes) reachable by a real caller or recorded data", rule)
         self.assertIn("crossing a trust boundary", rule)
@@ -719,7 +774,7 @@ class SharedPolicy(unittest.TestCase):
     def test_the_token_rule_reads_the_name_env_sh_exports(self):
         # sd:5786: env.sh exports the token under another name, so a rule that only sourced it left
         # CLAUDE_CODE_OAUTH_TOKEN unset, and a headless judge run failed 'not logged in'.
-        source = (FOLDER / "prompt/shared.md").read_text()
+        source = all_rules()
         example = (FOLDER.parent / "local-machine-setup/shell-env.example").read_text()
         rule = next(line for line in source.splitlines() if "CLAUDE_CODE_OAUTH_TOKEN" in line and "env.sh" in line)
         mapped = re.search(r'CLAUDE_CODE_OAUTH_TOKEN="\$\{?([A-Z_]+)\}?" <cmd>', rule)
@@ -729,7 +784,7 @@ class SharedPolicy(unittest.TestCase):
     def test_hub_sessions_triage_job_alerts_at_start(self):
         # sd:5993: a session on the hub reads the open job alerts at start and fixes or files
         # each.
-        source = (FOLDER / "prompt/shared.md").read_text()
+        source = all_rules()
         rules = [line for line in source.splitlines() if "sd reports" in line]
         start = next((line for line in rules if "sd reports list" in line), "")
         self.assertIn("On the hub", start)
@@ -761,10 +816,16 @@ class SharedPolicy(unittest.TestCase):
         self.assertIn("a followup the operator wrote needs a fix or a passing check", fixed)
         self.assertNotIn("Once fixed, run `sd reports acknowledge N --resolve-followups`", source)
 
+    def test_hub_sessions_leave_alerts_night_triage_holds(self):
+        # sd:13539 (operator 2026-12-11, grill Q20): night-triage owns routine triage.
+        source = all_rules()
+        start = next(line for line in source.splitlines() if "sd reports list" in line)
+        self.assertIn("`night-triage on` note under 24 h old", start)
+
     def test_other_machines_are_reached_through_the_database(self):
         # sd:7324: a remote session gave no reply path and refused persistence edits; every
         # cross-machine hop is a database row a job or session on the receiver reads.
-        source = (FOLDER / "prompt/shared.md").read_text()
+        source = all_rules()
         self.assertNotIn("SendMessage", source.partition("# Other machines")[2].partition("\n# ")[0])
         self.assertNotIn("work-<repo>", source)
         lines = source.splitlines()
@@ -786,7 +847,7 @@ class SharedPolicy(unittest.TestCase):
 
     def test_a_live_satellite_session_may_answer_a_read_only_diagnosis_as_a_note(self):
         # sd:7430: one remote-session use stays: a read-only diagnosis whose answer is a note.
-        source = (FOLDER / "prompt/shared.md").read_text()
+        source = all_rules()
         lines = source.partition("# Other machines")[2].partition("\n# ")[0].splitlines()
         line = next((line for line in lines if "read-only diagnosis" in line), "")
         for words in ("live", "note on the item", "never the record"):
@@ -794,28 +855,28 @@ class SharedPolicy(unittest.TestCase):
 
     def test_builder_cap_is_one_bundle_per_repo(self):
         # sd:8159: the dispatcher starts one build bundle per repo (pack sd:8158).
-        source = (FOLDER / "prompt/shared.md").read_text()
+        source = all_rules()
         line = next((l for l in source.splitlines() if "code-writing builders" in l), "")
         self.assertIn("1 build bundle per repo", line)
         self.assertNotIn("3 per repo", line)
 
     def test_builder_cap_is_four_per_machine(self):
         # sd:10911: the machine cap is 4 since 2026-11-26 (operator; was 8, sd:9939).
-        source = (FOLDER / "prompt/shared.md").read_text()
+        source = all_rules()
         line = next((l for l in source.splitlines() if "code-writing builders" in l), "")
         self.assertIn("at most 4 code-writing builders", line)
         self.assertIn("`sd.machine_cap`", line)
 
     def test_tests_and_runs_write_to_the_system_disk(self):
         # sd:8243: operator ruling 2026-11-09; a NAS share is no place for test or run output.
-        source = (FOLDER / "prompt/shared.md").read_text()
+        source = all_rules()
         line = next((l for l in source.splitlines() if "what tests and runs write" in l), "")
         self.assertIn("on the system disk", line)
         self.assertIn("never a NAS share", line)
 
     def test_claim_an_item_when_picked(self):
         # sd:8357: the Suggested list hides only claimed items; claim at pick time.
-        source = (FOLDER / "prompt/shared.md").read_text()
+        source = all_rules()
         section = source.partition("# Parallel work")[2].partition("\n# ")[0]
         line = next((l for l in section.splitlines() if l.startswith("Set an item in_progress")), "")
         self.assertIn("when you pick it", line)

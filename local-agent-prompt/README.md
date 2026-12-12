@@ -25,6 +25,14 @@ Archify remains optional when unavailable, and simple relationships need no diag
 The GitHub rule prefers MCP for public and private repositories.
 Use `gh` for missing equivalents or an unavailable MCP connection.
 
+## Claude-only rules and the size cap
+
+`prompt/claude-only.md` holds rules only Claude Code can follow (its tools, agents and lane roles).
+The claude target's block holds `shared.md`, one blank line, then `claude-only.md`; other targets get `shared.md` alone.
+`capture` refuses a block whose Claude part changed: edit `claude-only.md` instead.
+A tool may cut a long block without a word, so each block stays at or under 16384 bytes.
+`tests/test_instruction_caps.py` holds the repository files to it; `status` reports a block over it as `DIFFERS`, which leaves `local.md` to trim.
+
 ## Local overlay
 
 `shared.md` holds rules any operator can use; it names no person, account or machine.
