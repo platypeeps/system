@@ -452,7 +452,7 @@ class BrewStageTest(unittest.TestCase):
                    f'\\tpid = 9197\\n}}\\n"\n')
         sudo_log = self.home / "sudo.log"
         after = client if after is None else after
-        restart = f'case "$*" in *"services restart tailscale"*) printf %s "{after}" > "{running}" ;; esac\n'
+        restart = f'case "$*" in *"/bin/launchctl kickstart -k system/sh.brew.tailscale"*) printf %s "{after}" > "{running}" ;; esac\n'
         write_exec(self.stubs / "sudo", f'#!/bin/sh\necho "$*" >> "{sudo_log}"\n'
                    + (restart if takes else ""))
         return sudo_log
@@ -491,7 +491,7 @@ class BrewStageTest(unittest.TestCase):
         self.assertIn("  FAILED  tailscaled version unknown: tailscale version --daemon gave no answer (exit 1)\n",
                       result.stdout)
         self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertFalse(sudo_log.exists() and "restart" in sudo_log.read_text())
+        self.assertFalse(sudo_log.exists() and "kickstart" in sudo_log.read_text())
 
     def test_a_silent_daemon_fails_the_upgrade_sweep(self):
         _, _, env = self.tailscale_profile(brew="tailscale\n", cask="")
@@ -520,7 +520,7 @@ class BrewStageTest(unittest.TestCase):
         _, _, env = self.tailscale_profile(brew="tailscale\n", cask="")
         sudo_log = self.tailscale_daemon("1.104.5-tdef")
         self.run_verb("upgrade", "--apply", **env)
-        self.assertIn("services restart tailscale",
+        self.assertIn("-n /bin/launchctl kickstart -k system/sh.brew.tailscale",
                       sudo_log.read_text() if sudo_log.exists() else "")
 
     def test_a_plist_naming_another_daemon_binary_is_not_brew_s(self):
@@ -530,7 +530,7 @@ class BrewStageTest(unittest.TestCase):
         plist = self.home / "LaunchDaemons/sh.brew.tailscale.plist"
         plist.write_text(plist.read_text().replace("tailscaled<", "tailscaled-old<"))
         self.run_verb("update", "brew", "--apply", **env)
-        self.assertNotIn("restart", sudo_log.read_text() if sudo_log.exists() else "")
+        self.assertNotIn("kickstart", sudo_log.read_text() if sudo_log.exists() else "")
 
     def drift(self, result):
         line = [l for l in result.stdout.splitlines() if l.startswith("drift   : ")]
@@ -547,7 +547,7 @@ class BrewStageTest(unittest.TestCase):
         silent = self.run_verb("status", **env)
         self.assertIn("FAILED  tailscaled version unknown", silent.stdout)
         self.assertEqual(self.drift(silent), self.drift(clean) + 1, silent.stdout)
-        self.assertFalse(sudo_log.exists() and "restart" in sudo_log.read_text())
+        self.assertFalse(sudo_log.exists() and "kickstart" in sudo_log.read_text())
 
     def test_status_counts_a_daemon_older_than_its_binary(self):
         _, _, env = self.tailscale_profile(brew="tailscale\n", cask="")
@@ -558,7 +558,7 @@ class BrewStageTest(unittest.TestCase):
         self.assertIn("DIFFERS tailscaled runs 1.104.5-tdef", stale.stdout)
         self.assertEqual(self.drift(stale), self.drift(clean) + 1, stale.stdout)
         # status --apply stays read-only.
-        self.assertFalse(sudo_log.exists() and "restart" in sudo_log.read_text())
+        self.assertFalse(sudo_log.exists() and "kickstart" in sudo_log.read_text())
 
     def test_a_restart_waits_for_the_backend(self):
         # sd:9282: the daemon answers its version before its backend runs;
@@ -580,7 +580,7 @@ class BrewStageTest(unittest.TestCase):
         result = self.run_verb("upgrade-report", formulae="tailscale", **env)
         self.assertIn("nothing outdated", result.stdout)
         self.assertIn("DIFFERS tailscaled runs 1.104.5-tdef", result.stdout)
-        self.assertIn("services restart tailscale", sudo_log.read_text() if sudo_log.exists() else "")
+        self.assertIn("-n /bin/launchctl kickstart -k system/sh.brew.tailscale", sudo_log.read_text() if sudo_log.exists() else "")
 
     def test_the_brew_stage_cleans_up_no_tailscale(self):
         # sd:9282: the stage's sudo brew services restart leaves root-owned
@@ -602,7 +602,7 @@ class BrewStageTest(unittest.TestCase):
         sudo_log = self.tailscale_daemon("1.104.7-tcbc74fe48", client="1.104.7-tcbc74fe48")
         result = self.run_verb("update", "brew", "--apply", **env)
         self.assertIn("  ok      tailscaled 1.104.7-tcbc74fe48 matches its binary\n", result.stdout)
-        self.assertFalse(sudo_log.exists() and "restart" in sudo_log.read_text())
+        self.assertFalse(sudo_log.exists() and "kickstart" in sudo_log.read_text())
 
     def test_a_failed_brew_prefix_skips_aloud(self):
         _, _, env = self.tailscale_profile(brew="tailscale\n", cask="")
@@ -621,7 +621,7 @@ class BrewStageTest(unittest.TestCase):
         result = self.run_verb("update", "brew", "--apply", **env)
         self.assertIn(f"  SKIP    tailscaled check: {plist} runs no {self.home}/brewprefix/opt/tailscale/bin/tailscaled\n",
                       result.stdout)
-        self.assertFalse(sudo_log.exists() and "restart" in sudo_log.read_text())
+        self.assertFalse(sudo_log.exists() and "kickstart" in sudo_log.read_text())
 
     def test_a_restart_that_takes_7_s_is_no_failure(self):
         # sd:9348: the version check after a restart failed at 5 s while
@@ -629,7 +629,7 @@ class BrewStageTest(unittest.TestCase):
         _, _, env = self.tailscale_profile(brew="tailscale\n", cask="")
         self.tailscale_daemon("1.104.5-tdef", takes=False)
         running = self.home / "tailscaled.version"
-        write_exec(self.stubs / "sudo", '#!/bin/sh\ncase "$*" in *"services restart tailscale"*) '
+        write_exec(self.stubs / "sudo", '#!/bin/sh\ncase "$*" in *"/bin/launchctl kickstart -k system/sh.brew.tailscale"*) '
                    f'(sleep 7; printf %s 1.104.7-tabc > "{running}") >/dev/null 2>&1 & ;; esac\n')
         result = self.run_verb("update", "brew", "--apply", **env)
         self.assertIn("ok      tailscaled restarted on 1.104.7-tabc", result.stdout)
@@ -645,7 +645,7 @@ class BrewStageTest(unittest.TestCase):
             result = self.run_verb("update", "brew", "--apply", **env)
             self.assertIn(f"SKIP    tailscaled check: {line}", result.stdout, service)
             self.assertNotIn("DIFFERS tailscaled", result.stdout, service)
-            self.assertNotIn("restart", sudo_log.read_text() if sudo_log.exists() else "", service)
+            self.assertNotIn("kickstart", sudo_log.read_text() if sudo_log.exists() else "", service)
 
     def test_the_plist_launchd_runs_is_the_service(self):
         # Lead re-review: with both brew plists naming the keg, a stale
@@ -663,7 +663,7 @@ class BrewStageTest(unittest.TestCase):
                 f'[ "$1 $2" = "print system/{live}" ] || exit 113'))
             result = self.run_verb("update", "brew", "--apply", **env)
             self.assertIn("DIFFERS tailscaled runs 1.104.5-tdef", result.stdout, live)
-            self.assertIn("services restart tailscale", sudo_log.read_text(), live)
+            self.assertIn(f"-n /bin/launchctl kickstart -k system/{live}", sudo_log.read_text(), live)
 
     def test_a_restart_that_takes_says_so(self):
         _, _, env = self.tailscale_profile(brew="tailscale\n", cask="")
@@ -678,7 +678,7 @@ class BrewStageTest(unittest.TestCase):
         (self.home / "LaunchDaemons/sh.brew.tailscale.plist").write_text("<string>/usr/local/bin/tailscaled</string>\n")
         result = self.run_verb("update", "brew", "--apply", **env)
         self.assertNotIn("tailscaled runs", result.stdout)
-        self.assertNotIn("restart", sudo_log.read_text() if sudo_log.exists() else "")
+        self.assertNotIn("kickstart", sudo_log.read_text() if sudo_log.exists() else "")
 
     def test_the_probe_asks_the_socket_the_service_was_started_with(self):
         # sd:9282 lane review: the default socket can be another
@@ -690,7 +690,7 @@ class BrewStageTest(unittest.TestCase):
                 sudo_log = self.tailscale_daemon("1.104.5-tdef", args=args, socket="/var/run/other.socket")
                 result = self.run_verb("update", "brew", **env)
                 self.assertIn("DIFFERS tailscaled runs 1.104.5-tdef, its binary is 1.104.7-tabc", result.stdout)
-                self.assertFalse(sudo_log.exists() and "restart" in sudo_log.read_text())
+                self.assertFalse(sudo_log.exists() and "kickstart" in sudo_log.read_text())
 
     def test_a_socket_the_service_names_unreadably_is_skipped(self):
         for args in (["--socket="], ["--socket"]):
@@ -700,7 +700,7 @@ class BrewStageTest(unittest.TestCase):
                 result = self.run_verb("update", "brew", "--apply", **env)
                 self.assertIn("SKIP    tailscaled check: system/sh.brew.tailscale names a socket this cannot read",
                               result.stdout)
-                self.assertFalse(sudo_log.exists() and "restart" in sudo_log.read_text())
+                self.assertFalse(sudo_log.exists() and "kickstart" in sudo_log.read_text())
 
     def test_a_daemon_older_than_its_binary_is_restarted(self):
         """sd:9245: brew upgraded tailscale under a running tailscaled,
@@ -710,17 +710,18 @@ class BrewStageTest(unittest.TestCase):
         sudo_log = self.tailscale_daemon("1.104.5-tdef")
         dry = self.run_verb("update", "brew", **env)
         self.assertIn("DIFFERS tailscaled runs 1.104.5-tdef, its binary is 1.104.7-tabc", dry.stdout)
-        self.assertFalse(sudo_log.exists() and "restart" in sudo_log.read_text())
+        self.assertFalse(sudo_log.exists() and "kickstart" in sudo_log.read_text())
         self.run_verb("update", "brew", "--apply", **env)
-        self.assertIn("services restart tailscale", sudo_log.read_text())
-        self.assertIn("-n ", sudo_log.read_text())
+        self.assertIn("-n /bin/launchctl kickstart -k system/sh.brew.tailscale", sudo_log.read_text())
+        # sd:13549: brew runs as root no more; launchd restarts the daemon.
+        self.assertNotIn("bin/brew", sudo_log.read_text())
 
     def test_a_daemon_that_matches_is_left_alone(self):
         _, _, env = self.tailscale_profile(brew="tailscale\n", cask="")
         sudo_log = self.tailscale_daemon("1.104.7-tabc")
         result = self.run_verb("update", "brew", "--apply", **env)
         self.assertIn("ok      tailscaled 1.104.7-tabc matches its binary", result.stdout)
-        self.assertNotIn("restart", sudo_log.read_text() if sudo_log.exists() else "")
+        self.assertNotIn("kickstart", sudo_log.read_text() if sudo_log.exists() else "")
 
     def test_the_formula_cli_probes_the_daemon_not_the_one_on_path(self):
         # sd:9245 lane review: an old CLI first on PATH matched the old
@@ -731,14 +732,14 @@ class BrewStageTest(unittest.TestCase):
                    '#!/bin/sh\nprintf "Client: 1.104.5\\n  long version: 1.104.5-tdef\\n'
                    'Daemon: 1.104.5-tdef\\n"\n')
         self.run_verb("update", "brew", "--apply", **env)
-        self.assertIn("services restart tailscale", sudo_log.read_text())
+        self.assertIn("-n /bin/launchctl kickstart -k system/sh.brew.tailscale", sudo_log.read_text())
 
     def test_a_new_build_of_the_same_version_is_restarted(self):
         # sd:9245 review: the short version hid a swapped binary.
         _, _, env = self.tailscale_profile(brew="tailscale\n", cask="")
         sudo_log = self.tailscale_daemon("1.104.7-told")
         self.run_verb("update", "brew", "--apply", **env)
-        self.assertIn("services restart tailscale", sudo_log.read_text())
+        self.assertIn("-n /bin/launchctl kickstart -k system/sh.brew.tailscale", sudo_log.read_text())
 
     def test_a_tailscale_that_is_not_the_brew_formula_is_left_alone(self):
         _, _, env = self.tailscale_profile(brew="tailscale\n", cask="")
@@ -747,7 +748,7 @@ class BrewStageTest(unittest.TestCase):
             f.unlink()
         result = self.run_verb("update", "brew", "--apply", **env)
         self.assertNotIn("tailscaled runs", result.stdout)
-        self.assertNotIn("restart", sudo_log.read_text() if sudo_log.exists() else "")
+        self.assertNotIn("kickstart", sudo_log.read_text() if sudo_log.exists() else "")
 
     def test_the_tailscale_app_cask_gets_a_cli_wrapper(self):
         """sd:6554: the cask ships no CLI; sd-db and repo-sync.sh call

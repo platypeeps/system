@@ -1235,9 +1235,11 @@ unity_module_fetch() { # package id, url, askpass (into $ui_tmp)
 
 # A brew upgrade replaces tailscale's binary under a running tailscaled,
 # which keeps the old one; the mismatch dropped a satellite's control link
-# twice (sd:9245). Restart it through the repair drop-in's sudo -n, which
-# allows `brew services restart tailscale`. The app cask's daemon is no
-# brew service. Fails when the restart does, so the sweep counts it.
+# twice (sd:9245). launchd restarts it through the repair drop-in's
+# sudo -n, which allows `launchctl kickstart -k` of each brew label: a
+# root brew left root-owned files in the keg (sd:13549). The app cask's
+# daemon is no brew service. Fails when the restart does, so the sweep
+# counts it.
 # The full versions are compared, build id too: an upgrade that keeps the
 # short version still swaps the binary (sd:9245 review). Only brew's own
 # system service is restarted: its plist must run the keg's tailscaled,
@@ -1318,7 +1320,7 @@ tailscale_daemon_match() {
     return 0
   fi
   echo "  DIFFERS tailscaled runs $tm_dmn, its binary is $tm_cli"
-  run_ok bound_step 120 sudo -n "$tm_brew/bin/brew" services restart tailscale || return 1
+  run_ok bound_step 120 sudo -n /bin/launchctl kickstart -k "system/$tm_label" || return 1
   [ "$APPLY" -eq 1 ] || return 0
   # A restart that did not take must say so, not repeat silently each
   # night (lane review). The binary's version is the one from before:
@@ -9064,26 +9066,32 @@ doctor_unattended_sudo() {
   else
     echo "  WARN    repair sudoers drop-in $REPAIRS_SUDOERS does not allow $ds_term without a password — add its line from $DIR/machine-setup-repairs.sudoers.example: sudo visudo -f $REPAIRS_SUDOERS"
   fi
-  # Its brew line must name this machine's brew: one copied from an Apple
-  # silicon Mac names /opt/homebrew, absent on an Intel Mac (sd:6475).
-  ds_brew=$(bound_step 60 brew --prefix 2>/dev/null) || ds_brew=
-  if [ -z "$ds_brew" ]; then
-    echo "  WARN    repair sudoers drop-in $REPAIRS_SUDOERS unknown: brew --prefix gave no answer"
+  # The brew stage restarts tailscaled through launchd, under whichever
+  # brew label runs it, so both lines name no brew path (sd:13549). The
+  # old root brew restart left root-owned files in the keg: a dead line.
+  ds_kicks="/bin/launchctl kickstart -k system/sh.brew.tailscale
+/bin/launchctl kickstart -k system/homebrew.mxcl.tailscale"
+  if printf '%s\n' "$ds_list" | grep -qF "services restart tailscale"; then
+    echo "  WARN    repair sudoers drop-in $REPAIRS_SUDOERS allows brew services restart tailscale, a root brew no step runs — drop that line: sudo visudo -f $REPAIRS_SUDOERS"
+  fi
+  if tailscale_runs_app; then
+    # The app's daemon is no brew service: the lines repair nothing here
+    # (sd:6475), so their absence is ok and their presence dead lines.
+    ds_dead=$(printf '%s\n' "$ds_kicks" | while IFS= read -r ds_k; do
+      if ds_allows "$ds_k"; then printf '%s, ' "$ds_k"; fi; done)
+    if [ -n "$ds_dead" ]; then
+      echo "  WARN    repair sudoers drop-in $REPAIRS_SUDOERS allows ${ds_dead%, }, dead with the tailscale-app cask — drop that line: sudo visudo -f $REPAIRS_SUDOERS"
+    else
+      echo "  ok      repair sudoers drop-in $REPAIRS_SUDOERS (tailscale-app: no restart line)"
+    fi
     return 0
   fi
-  ds_cmd="$ds_brew/bin/brew services restart tailscale"
-  if tailscale_runs_app; then
-    # The app's daemon is no brew service: the line repairs nothing here
-    # (sd:6475), so its absence is ok and its presence a dead line.
-    if printf '%s\n' "$ds_list" | grep -qF "services restart tailscale"; then
-      echo "  WARN    repair sudoers drop-in $REPAIRS_SUDOERS allows brew services restart tailscale, dead with the tailscale-app cask — drop that line: sudo visudo -f $REPAIRS_SUDOERS"
-    else
-      echo "  ok      repair sudoers drop-in $REPAIRS_SUDOERS (tailscale-app: no brew restart line)"
-    fi
-  elif ds_allows "$ds_cmd"; then
-    echo "  ok      repair sudoers drop-in $REPAIRS_SUDOERS"
+  ds_missing=$(printf '%s\n' "$ds_kicks" | while IFS= read -r ds_k; do
+    if ! ds_allows "$ds_k"; then printf '%s, ' "$ds_k"; fi; done)
+  if [ -n "$ds_missing" ]; then
+    echo "  WARN    repair sudoers drop-in $REPAIRS_SUDOERS does not allow ${ds_missing%, } without a password — add its lines from $DIR/machine-setup-repairs.sudoers.example: sudo visudo -f $REPAIRS_SUDOERS"
   else
-    echo "  WARN    repair sudoers drop-in $REPAIRS_SUDOERS does not allow $ds_cmd without a password — fix its brew path: sudo visudo -f $REPAIRS_SUDOERS"
+    echo "  ok      repair sudoers drop-in $REPAIRS_SUDOERS"
   fi
 }
 

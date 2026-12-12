@@ -713,8 +713,9 @@ never touches `/etc` or the Keychain.
          /etc/sudoers.d/machine-setup-repairs
 
    Each line allows one command with its exact arguments
-   (`brew services restart tailscale`, `pfctl -sr`, the App Store
-   `AutoUpdate` write) and nothing else.
+   (`launchctl kickstart -k system/<label>` for each brew tailscale
+   label, `pfctl -sr`, the App Store `AutoUpdate` write) and nothing
+   else.
    The three `socketfilterfw` lines take any mosh version in the Cellar:
    each mosh upgrade is a new unsigned `mosh-server`, which the firewall
    drops. The brew stage signs it ad hoc and adds its rule again under
@@ -723,12 +724,15 @@ never touches `/etc` or the Keychain.
 `doctor` checks both on each machine. A missing item or drop-in is a
 `WARN` that prints the whole command to paste, not a failure: the three
 steps above on one line, with `$(id -un)` and `$(brew --prefix)` left for
-the shell it is pasted into. So is a drop-in whose brew line names
-another prefix: `sudo -n -l` lists no password-free
-`$(brew --prefix)/bin/brew services restart tailscale`. So is a drop-in
-with no password-free `/usr/bin/pkill -TERM -x fseventsd`, the TERM that
-`local-fseventsd` sends (sd:8598): one installed before that line. Doctor
-reads the listing with `sudo -n`; it never prompts.
+the shell it is pasted into. So is a drop-in without both password-free
+`/bin/launchctl kickstart -k` lines, `system/sh.brew.tailscale` and
+`system/homebrew.mxcl.tailscale`: the brew stage restarts a stale
+tailscaled through launchd, never a root brew (sd:13549). So is a
+drop-in with no password-free `/usr/bin/pkill -TERM -x fseventsd`, the
+TERM that `local-fseventsd` sends (sd:8598): one installed before that
+line. A drop-in that still allows `brew services restart tailscale` gets
+a `WARN` to drop that line. Doctor reads the listing with `sudo -n`; it
+never prompts.
 
 A step that needs sudo and gets none is deferred, not failed: the run
 prints `DEFER   needs sudo: <command>` and repeats every one at the end
