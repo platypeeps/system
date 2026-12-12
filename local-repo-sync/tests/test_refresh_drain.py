@@ -423,6 +423,31 @@ class DrainTest(unittest.TestCase):
                 proc.kill()
                 proc.wait()
 
+    def test_a_queue_follow_cannot_read_is_kept_and_fails_follow(self):
+        """NEW, round 4 of sd:13508. The loop read the taken file through a
+        here-document, which hides a failed read: with no path read, follow
+        deleted the queue and passed, and the acknowledged request was gone."""
+        f = self.fixture()
+        self.replayer(f)
+        repo, before, _ = f.pinned_behind()
+        left = self.marker(f).with_name("refresh-deferred.run")
+        left.parent.mkdir(parents=True)
+        left.write_text(f"{repo}\n")
+        sort = f.bin / "sort"
+        sort.write_text('#!/bin/sh\ncase "$*" in *refresh-deferred*) exit 2 ;; esac\nexec /usr/bin/sort "$@"\n')
+        sort.chmod(0o755)
+
+        result = f.run("follow", expect=1)
+
+        self.assertIn("cannot read", result.stdout + result.stderr)
+        self.assertEqual({str(repo)}, self.pending(f))
+        self.assertEqual(before, f.head(repo))
+        self.assertEqual([], f.make_calls())
+        sort.unlink()
+        env, _ = self.replay_env(f)
+        f.run("follow", expect=0, extra_env=env)
+        self.assertEqual(set(), self.pending(f))
+
     def test_a_run_file_in_the_first_queue_format_is_still_replayed(self):
         """NEW, round 3 of sd:13508. The first format kept the paths a
         follow had taken in `refresh-deferred.run`; the loop that replaced

@@ -2051,6 +2051,12 @@ deferred_refresh() {
     rm -f "$d_mine"
     return 0
   fi
+  # Read before the loop: a here-document hides a failed read, and with no
+  # path read the queue was deleted as done (review of sd:13508).
+  if ! d_paths=$(sort -u "$d_mine"); then
+    echo "follow: cannot read $d_mine; nothing replayed, the next run takes it up"
+    return 1
+  fi
   d_failed=""
   while IFS= read -r d_path; do
     [ -n "$d_path" ] || continue
@@ -2061,7 +2067,7 @@ deferred_refresh() {
 "
     fi
   done <<PATHS
-$(sort -u "$d_mine")
+$d_paths
 PATHS
   if [ -z "$d_failed" ]; then
     rm -f "$d_mine"
