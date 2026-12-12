@@ -108,8 +108,8 @@ GATE_SCOPE_SUITE = "tests/test_check_script.py"
 #: call to a `jev` on PATH.
 #: `local-secrets` names `local-jev/jev.sh` as the raw reader of kev's .env,
 #: to refuse moving it (sd:11641); it asks Jev nothing.
-#: `tests` names `local-jev/jev_experiment.py` as a file the operator-specifics
-#: guard exempts (sd:11272); it asks Jev nothing.
+#: `tests` names `local-jev/jev.sh` in the shell size cap's grandfathered
+#: list (sd:13526); it asks Jev nothing.
 NOT_CALLERS = frozenset({
     "local-bin-links",
     "local-machine-setup",
