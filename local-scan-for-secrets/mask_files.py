@@ -22,11 +22,20 @@ or a failed or short write, stops the file, and mask prints the offset and
 length of every match not yet fully written, because a half-masked value no
 longer matches and the next run cannot find it. A failed fsync lists them
 all. `git show 8aef46ba:docs/work/2026-10-08-mask-rewrite/design.md` has the failure table.
+
+In a `.json` or `.jsonl` file a value is matched as JSON holds it (sd:13543):
+raw, and escaped as `json.dumps` writes it, both with and without
+`ensure_ascii`. A span is masked only when an even run of backslashes comes
+before it, it ends on an escape boundary and it holds no string end: a raw
+match on the tail of an escape (`\n` then a value starting `n`) or across a
+quote would break the record. Re-encoding a record would change its length,
+so the encoded form is searched instead, and the mask stays in place.
 """
 
 from __future__ import annotations
 
 import errno
+import json
 import os
 import re
 import sys
@@ -76,17 +85,67 @@ def fit(label: bytes, n: int) -> bytes:
     return label + b"*" * (n - len(label)) if n >= len(label) else b"*" * n
 
 
-def masked(data: bytes, pairs, pats) -> tuple[bytes, int, int, list[tuple[int, int]]]:
+def json_forms(val: bytes) -> list[bytes]:
+    """`val` raw, then as a JSON string holds it, with and without ensure_ascii."""
+    forms = [val]
+    try:
+        text = val.decode("utf-8")
+    except UnicodeDecodeError:
+        return forms
+    for ascii_only in (False, True):
+        form = json.dumps(text, ensure_ascii=ascii_only)[1:-1].encode()
+        if form not in forms:
+            forms.append(form)
+    return forms
+
+
+def json_safe(data: bytes, start: int, end: int) -> bool:
+    """Whether masking data[start:end] leaves every JSON escape and string end
+    as it was: an even run of backslashes before it, no bare quote in it, and
+    its last escape whole."""
+    run = 0
+    while start - run > 0 and data[start - run - 1] == 0x5C:
+        run += 1
+    if run % 2:
+        return False
+    i = start
+    while i < end:
+        if data[i] == 0x22:
+            return False
+        i += (6 if data[i + 1:i + 2] == b"u" else 2) if data[i] == 0x5C else 1
+    return i == end
+
+
+def literal_spans(data: bytes, val: bytes, json_aware: bool) -> list[tuple[int, int]]:
+    """Each span of `val` to mask, left to right, none overlapping."""
+    found: list[tuple[int, int]] = []
+    for form in json_forms(val) if json_aware else [val]:
+        at = data.find(form)
+        while at >= 0:
+            end = at + len(form)
+            clear = all(end <= s or at >= e for s, e in found)
+            if clear and (not json_aware or json_safe(data, at, end)):
+                found.append((at, end))
+                at = data.find(form, end)
+            else:
+                at = data.find(form, at + 1)
+    return sorted(found)
+
+
+def masked(data: bytes, pairs, pats, json_aware: bool = False) -> tuple[bytes, int, int, list[tuple[int, int]]]:
     """Return the masked bytes, as long as `data`, the your-key count, the
-    pattern count, and the sorted spans that changed, overlaps merged."""
+    pattern count, and the sorted spans that changed, overlaps merged.
+    `json_aware` matches each value as a JSON string holds it."""
     new, count, spans = data, 0, []
     for name, val in pairs:
         if not val:
             continue
-        label = fit(b"<masked:$" + name.encode() + b">", len(val))
-        found = [m.span() for m in re.finditer(re.escape(val), new)]
+        found = literal_spans(new, val, json_aware)
         if found:
-            new = new.replace(val, label)
+            buf = bytearray(new)
+            for start, end in found:
+                buf[start:end] = fit(b"<masked:$" + name.encode() + b">", end - start)
+            new = bytes(buf)
             count += len(found)
             spans += found
     pcount = 0
@@ -115,7 +174,7 @@ def mask_file(path: str, pairs, pats, apply: bool) -> Result:
         fd, writable = os.open(path, os.O_RDONLY), False
     with os.fdopen(fd, "rb") as f:
         data = f.read()
-        new, count, pcount, spans = masked(data, pairs, pats)
+        new, count, pcount, spans = masked(data, pairs, pats, path.endswith((".json", ".jsonl")))
         if not (count or pcount) or not apply:
             return Result(count, pcount)
         if not writable:

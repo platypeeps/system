@@ -17,8 +17,11 @@ import errno
 import hashlib
 import importlib.util
 import io
+import json
 import os
+import random
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1161,6 +1164,261 @@ class HelpRunsNoCommand(unittest.TestCase):
         self.assertFalse(ran, "help ran the `scan` stub")
         self.assertIn("a bare call, or `scan`", result.stdout)
         self.assertIn("usage: scan-for-secrets.sh ", result.stdout)
+
+
+def load_store_pairs():
+    sys.path.insert(0, str(FOLDER))
+    spec = importlib.util.spec_from_file_location("store_pairs", FOLDER / "store_pairs.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class StoreValues(unittest.TestCase):
+    """sd:13543: a secret held only in local-secrets, in no format the
+    pattern pass knows and absent from env.sh, is still found by Pass 2 and
+    masked, and its value reaches no argument list. A fake `security` plays
+    the Keychain store; rg and grep shims record every argument they get."""
+
+    #: No known prefix; joined here, so this file is not a finding.
+    SECRET = "zz" + "Qx7mP2" * 4
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name).resolve()
+        self.home = self.root / "home"
+        (self.home / ".config" / "shell").mkdir(parents=True)
+        (self.root / "scratch").mkdir()
+        (self.root / "tree").mkdir()
+        registry = self.root / "config" / "secrets" / "secrets.list"
+        registry.parent.mkdir(parents=True)
+        registry.write_text("example-store-token keychain:system-tools/example-store-token"
+                            " local-notify personal -\n", encoding="utf-8")
+        self.stub = self.root / "stub"
+        self.stub.mkdir()
+        self.argv_log = self.root / "argv.log"
+        self.write_stub("security", "case \"$*\" in *system-tools/example-store-token*) "
+                                    "printf '%s\\n' \"$FAKE_STORE_VALUE\"; exit 0 ;; esac\nexit 44\n")
+        self.value = self.SECRET
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def write_stub(self, name, body):
+        path = self.stub / name
+        path.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        path.chmod(0o755)
+
+    def env(self, searcher_path):
+        # Each searcher records its argv, then runs the real one.
+        for tool in ("rg", "grep"):
+            real = shutil.which(tool, path=searcher_path)
+            if real:
+                self.write_stub(tool, f'printf \'%s\\n\' "$@" >> "{self.argv_log}"\nexec "{real}" "$@"\n')
+            else:
+                (self.stub / tool).unlink(missing_ok=True)
+        env = dict(os.environ, HOME=str(self.home), SYSTEM_TOOLS_CONFIG=str(self.root / "config"),
+                   PATH=f"{self.stub}:{searcher_path}", S4S_SCRATCH_ROOTS=str(self.root / "scratch"),
+                   FAKE_STORE_VALUE=self.value)
+        env.pop("S4S_CONF", None)
+        env.pop("S4S_PAIRS", None)
+        env.pop("OP_SERVICE_ACCOUNT_TOKEN", None)
+        return env
+
+    def run_script(self, *args, path=None, cwd=None):
+        return subprocess.run(["sh", str(SCRIPT), *args], cwd=cwd or self.root / "tree",
+                              env=self.env(path or "/usr/bin:/bin"), capture_output=True, text=True,
+                              timeout=120, stdin=subprocess.DEVNULL, check=False)
+
+    def test_scan_finds_a_store_only_value_and_never_passes_it_as_an_argument(self):
+        (self.root / "tree" / "notes.txt").write_text("pasted %s here\n" % self.SECRET, encoding="utf-8")
+        for searcher, path in UrlCredentials.SEARCHERS.items():
+            with self.subTest(searcher=searcher):
+                self.argv_log.unlink(missing_ok=True)
+                result = self.run_script("scan", path=path)
+                self.assertIn("YOURS: $secret:example-store-token found in", result.stdout, result.stderr)
+                self.assertNotIn(self.SECRET, result.stdout + result.stderr)
+                self.assertTrue(self.argv_log.exists())
+                self.assertNotIn(self.SECRET, self.argv_log.read_text())
+
+    def test_scan_finds_a_quoted_value_in_its_json_escaped_form(self):
+        # Lead ruling on sd:13543: a value holding a quote or a backslash
+        # stays in Pass 2, and a JSON file holds it escaped.
+        self.value = 'Qx7mP2"abc\\123zz'
+        (self.root / "tree" / "notes.json").write_text(json.dumps({"pasted": self.value}) + "\n", encoding="utf-8")
+        for searcher, path in UrlCredentials.SEARCHERS.items():
+            with self.subTest(searcher=searcher):
+                result = self.run_script("scan", path=path)
+                self.assertIn("YOURS: $secret:example-store-token found in", result.stdout, result.stderr)
+
+    def test_critical_finds_a_store_only_value(self):
+        notes = self.home / "repos" / "example" / "notes.txt"
+        notes.parent.mkdir(parents=True)
+        notes.write_text("pasted %s here\n" % self.SECRET, encoding="utf-8")
+        result = self.run_script("critical", cwd=self.home)
+        self.assertIn("YOURS: $secret:example-store-token found in", result.stdout, result.stderr)
+        self.assertNotIn(self.SECRET, result.stdout + result.stderr)
+
+    def test_mask_redacts_a_store_only_value_in_place(self):
+        session = self.home / ".codex" / "sessions" / "rollout.jsonl"
+        session.parent.mkdir(parents=True)
+        session.write_text('{"text": "value %s"}\n' % self.SECRET, encoding="utf-8")
+        result = self.run_script("mask", "--apply", "--no-prune", path=os.environ.get("PATH", "/usr/bin:/bin"),
+                                 cwd=self.home)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        text = session.read_text()
+        self.assertNotIn(self.SECRET, text)
+        # The label is longer than the value, so the mask is all stars.
+        self.assertIn("*" * len(self.SECRET), text)
+        self.assertNotIn(self.SECRET, result.stdout + result.stderr)
+        self.assertNotIn(self.SECRET, self.argv_log.read_text() if self.argv_log.exists() else "")
+
+    def test_mask_redacts_an_escaped_value_and_the_record_still_parses(self):
+        self.value = 'Qx7mP2"abc\\123zz'
+        session = self.home / ".codex" / "sessions" / "rollout.jsonl"
+        session.parent.mkdir(parents=True)
+        session.write_text(json.dumps({"text": "value " + self.value}) + "\n", encoding="utf-8")
+        result = self.run_script("mask", "--apply", "--no-prune", path=os.environ.get("PATH", "/usr/bin:/bin"),
+                                 cwd=self.home)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        record = json.loads(session.read_text())
+        self.assertNotIn(self.value, record["text"])
+        self.assertIn("*" * 12, record["text"])
+
+    def test_one_unreadable_item_costs_that_item_only(self):
+        # Review of sd:13543: one missing item failed the batch read, and
+        # every readable store value went unsearched and unmasked.
+        registry = self.root / "config" / "secrets" / "secrets.list"
+        registry.write_text("example-missing-token keychain:system-tools/example-missing-token"
+                            " local-notify personal -\n" + registry.read_text(), encoding="utf-8")
+        (self.root / "tree" / "notes.txt").write_text("pasted %s here\n" % self.SECRET, encoding="utf-8")
+        result = self.run_script("scan")
+        self.assertIn("YOURS: $secret:example-store-token found in", result.stdout, result.stderr)
+        self.assertIn("local-secrets value not read: example-missing-token:", result.stderr)
+        self.assertNotIn(self.SECRET, result.stdout + result.stderr)
+
+    def test_a_helper_that_exits_non_zero_keeps_the_values_it_printed(self):
+        # Review of sd:13543: `$(helper) || VAR=""` dropped every value the
+        # helper had printed when it then exited non-zero.
+        real = shutil.which("python3")
+        self.write_stub("python3", f'case "$1" in */store_pairs.py) "{real}" "$@"; exit 1 ;; esac\n'
+                                   f'exec "{real}" "$@"\n')
+        (self.root / "tree" / "notes.txt").write_text("pasted %s here\n" % self.SECRET, encoding="utf-8")
+        result = self.run_script("scan")
+        self.assertIn("YOURS: $secret:example-store-token found in", result.stdout, result.stderr)
+        self.assertIn("store_pairs.py exited 1", result.stderr)
+
+    def test_an_unreadable_store_is_named_and_the_scan_goes_on(self):
+        self.write_stub("security", "exit 44\n")
+        (self.root / "tree" / "notes.txt").write_text("nothing\n", encoding="utf-8")
+        result = self.run_script("scan")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("local-secrets value not read: example-store-token:", result.stderr)
+
+
+class StorePairs(unittest.TestCase):
+    """store_pairs.py's own rules (sd:13543)."""
+
+    def test_a_rejected_reference_never_reaches_the_diagnostic(self):
+        # Lane review of sd:13543: a credential pasted into the registry's
+        # reference column reached the weekly scan's log through the
+        # per-name diagnostic. It names the item, never the reference.
+        store_pairs = load_store_pairs()
+        secret = "ghp_" + "x" * 36
+
+        def read_all(names, env, why):
+            if len(names) > 1:
+                return None
+            print(f"CACHE example: ref {names[0][1]} is no op:// or keychain:<service>; nothing written", file=why)
+            return None
+
+        err = io.StringIO()
+        with mock.patch.object(store_pairs.sc, "read_all", side_effect=read_all), \
+                mock.patch.object(store_pairs.sc, "ref_for", side_effect=lambda name, ref, env: ref):
+            store_pairs.read_each([("example", secret), ("other", "op://v/i/f")], {}, err)
+        self.assertIn("local-secrets value not read: example", err.getvalue())
+        self.assertNotIn(secret, err.getvalue())
+
+    def test_which_values_become_pairs(self):
+        # A quote or a backslash stays: Pass 2 must still find it (lead
+        # ruling on sd:13543). Short, multi-line, undecodable and env.sh's
+        # own values do not.
+        store_pairs = load_store_pairs()
+        values = {"slash": b"Qx7mP2abc123\\", "quote": b'Qx7mP2abc12"3', "plain": b"Qx7mP2abc123zz",
+                  "short": b"Qx7mP2", "lines": b"Qx7mP2abc123\nzz", "nul": b"Qx7mP2abc123\0zz",
+                  "binary": b"\xff" * 20, "known": b"Qx7mP2known1234", "empty": b""}
+        with mock.patch.object(store_pairs, "registry_names", return_value=[(n, "op://v/i/f") for n in values]), \
+                mock.patch.object(store_pairs, "read_each", return_value=values):
+            out = store_pairs.pairs({"S4S_PAIRS": "EXAMPLE_KEY=Qx7mP2known1234"}, io.StringIO())
+        self.assertEqual(["secret:slash=Qx7mP2abc123\\", 'secret:quote=Qx7mP2abc12"3',
+                          "secret:plain=Qx7mP2abc123zz"], out)
+
+
+class JsonAwareMask(unittest.TestCase):
+    """Lead ruling on sd:13543: a literal value masked through its raw bytes
+    broke JSONL records: one starting with `n` matched the tail of an escaped
+    `\\n`, and a quote or a backslash value is held escaped. In a .json or
+    .jsonl file a value is matched in its encoded forms, and only a span
+    that starts and ends on an escape boundary and crosses no string end is
+    masked; the mask keeps its length, so the in-place write stays."""
+
+    def setUp(self):
+        self.mod = load_mask_files()
+
+    def mask(self, data: bytes, value: bytes, json_aware=True) -> tuple[bytes, int]:
+        new, count, _, _ = self.mod.masked(data, [("secret:x", value)], [], json_aware)
+        self.assertEqual(len(new), len(data))
+        return new, count
+
+    def test_a_value_after_an_escaped_backslash_n_is_left(self):
+        value = b"nQx7mP2abc123"
+        data = json.dumps({"t": "a\\" + "nQx7mP2abc123"}).encode()   # the escape, then the letters
+        # The decoded text holds a backslash then "nQx7...": a real copy of the value.
+        new, count = self.mask(data, value)
+        self.assertEqual(1, count)
+        json.loads(new)
+        data = b'{"t": "a\\nQx7mP2abc123"}'                         # a newline, then "Qx7...": no copy
+        new, count = self.mask(data, value)
+        self.assertEqual((data, 0), (new, count))
+
+    def test_a_quote_and_a_backslash_value_is_masked_escaped(self):
+        for value in (b'Qx7mP2"abc123', b"Qx7mP2abc123\\", b"\\Qx7mP2abc123", "Qx7mP2abc123é".encode()):
+            for ascii_only in (False, True):
+                with self.subTest(value=value, ascii_only=ascii_only):
+                    data = (json.dumps({"t": "x " + value.decode() + " y"}, ensure_ascii=ascii_only) + "\n").encode()
+                    new, count = self.mask(data, value)
+                    self.assertEqual(1, count, data)
+                    self.assertNotIn(value.decode(), json.loads(new)["t"])
+
+    def test_a_plain_file_is_masked_raw(self):
+        new, count = self.mask(b'export X="Qx7mP2"abc123"\n', b'Qx7mP2"abc123', json_aware=False)
+        self.assertEqual(1, count)
+        self.assertNotIn(b'Qx7mP2"abc123', new)
+
+    def test_a_masked_record_always_parses_and_holds_no_value(self):
+        # Property test over extreme values: random values over the bytes
+        # that escape (quote, backslash, n, u, control characters, non-ASCII),
+        # in records with escapes around them.
+        rng = random.Random(13543)
+        alphabet = ['"', "\\", "n", "u", "0", "a", "\n", "\t", "\x01", "é", "😀", "/", " "]
+        for _ in range(400):
+            value = "".join(rng.choice(alphabet) for _ in range(rng.randint(12, 24)))
+            text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 6)))
+            text += value + "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 6)))
+            for ascii_only in (False, True):
+                data = (json.dumps({"t": text, "n": 1}, ensure_ascii=ascii_only) + "\n").encode()
+                new, _ = self.mask(data, value.encode())
+                record = json.loads(new)
+                self.assertNotIn(value, record["t"], (value, text))
+                self.assertEqual(1, record["n"])
+
+    def test_mask_file_reads_a_jsonl_suffix_as_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, aware in (("a.jsonl", True), ("a.json", True), ("a.txt", False)):
+                path = Path(tmp) / name
+                path.write_bytes(b'{"t": "a\\nQx7mP2abc123"}\n')
+                result = self.mod.mask_file(str(path), [("secret:x", b"nQx7mP2abc123")], [], True)
+                self.assertEqual(0 if aware else 1, result.count, name)
 
 
 if __name__ == "__main__":
