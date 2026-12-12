@@ -52,8 +52,7 @@ busy. Follow skips instead and exits 0 (sd:5111): it runs every five
 minutes, so the next slot tries again, and a busy lane is no failure. A
 refresh with REPO_SYNC_DEFER_BUSY=1, as `make post-merge` runs it, writes
 the marker REPO_SYNC_DEFER_MARKER names and exits 0; the hub's follow
-replays it (sd:13508). repo-sync.sh names a marker only where launchd
-holds that follow job; with none named, a busy lane refuses as before.
+runs the paired refresh it asks for (sd:13508).
 
 Usage: refresh_drain.py <repo-sync.sh> refresh|follow [path ...], or <machine-setup.sh> promote [args ...]
 """
@@ -388,21 +387,21 @@ FOREGROUND_GIT = (("gc.autoDetach", "false"), ("maintenance.autoDetach", "false"
 def defer(env, refusal):
     """REPO_SYNC_DEFER_BUSY=1, as `make post-merge` sets it (sd:13508): a
     busy lane past the bound leaves the deferred-refresh marker and exits 0,
-    nothing moved. The hub's `follow` replays it as one refresh of every
-    pinned checkout, so system and the pack move as a pair. The marker holds
-    no paths: the replay fetches origin itself, so it reads nothing stale.
-    A marker that cannot be written refuses, as the busy lane alone did."""
-    if "REPO_SYNC_DEFER_MARKER" not in env:
-        print(f"repo-sync.sh refresh: refused, nothing moved: {refusal}; not deferred: no "
-              f"repo-sync-follow job is installed and loaded here to replay it", file=sys.stderr)
-        return 1
-    marker = pathlib.Path(env["REPO_SYNC_DEFER_MARKER"])
+    nothing moved. The marker names no path and no sha: the hub's follow
+    runs the paired refresh, which fetches origin itself. Each deferral
+    writes new content, so a refresh that read the old one keeps this one,
+    and keeps the first deferral's time for the 6 h attention line. A marker
+    that cannot be written refuses, as the busy lane alone did."""
+    marker = pathlib.Path(env.get("REPO_SYNC_DEFER_MARKER", ""))
     try:
         if not marker.is_absolute():
             raise OSError(f"REPO_SYNC_DEFER_MARKER is not an absolute path: {str(marker)!r}")
         marker.parent.mkdir(parents=True, exist_ok=True)
+        first = marker.stat().st_mtime if marker.is_file() else None
         tmp = marker.with_name(f".{marker.name}.{os.getpid()}")
-        tmp.write_text(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {refusal}\n")
+        tmp.write_text(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {time.time_ns()} {refusal}\n")
+        if first is not None:
+            os.utime(tmp, (first, first))
         os.replace(tmp, marker)
     except OSError as error:
         print(f"repo-sync.sh refresh: refused, nothing moved: {refusal}; "

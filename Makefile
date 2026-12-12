@@ -26,10 +26,9 @@ pack:
 # 30 s for the dashboard the refresh restarted (sd:9120). The lane ends
 # the target at 600 s, so the refresh waits on the lanes alone, not on
 # gates run by hand, and at most 420 s (sd:5799). Past that it defers, with
-# nothing moved, and exits 0: the hub's follow job, which machine-setup
-# installs on a hub, refreshes system and the pack together at the next gap
-# and then the agent prompts, so a busy unrelated lane fails no merge here
-# (sd:13508). Where launchd does not hold that job, the refresh refuses.
+# nothing moved, and exits 0: the hub's follow job refreshes system and the
+# pack together at the next gap, then the agent prompts and the health
+# check, so a busy unrelated lane fails no merge here (sd:13508).
 .PHONY: post-merge
 post-merge:
 	REPO_SYNC_LANES_ONLY=1 REPO_SYNC_DEFER_BUSY=1 REPO_SYNC_DRAIN_WAIT=420 sh local-repo-sync/repo-sync.sh refresh "$(CURDIR)"

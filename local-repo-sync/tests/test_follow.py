@@ -529,30 +529,37 @@ class HubPushTest(unittest.TestCase):
 
 
 class HubDeferTest(unittest.TestCase):
-    """sd:13508. `make post-merge` sets REPO_SYNC_DEFER_BUSY=1: a busy lane
-    past the bound leaves a marker and exits 0, nothing moved; the hub's
-    follow replays it as one refresh of system and the pack together."""
+    """sd:13508, design docs/work/2026-12-12-deferred-post-merge-refresh.
+    `make post-merge` sets REPO_SYNC_DEFER_BUSY=1: a busy lane past the
+    bound leaves one marker and exits 0, nothing moved. The hub's follow
+    runs the paired refresh of system and the pack; the marker goes only
+    when a refresh of both exits 0. One test per failure-table row."""
 
-    FOLLOW_JOB = "local.system-tools.cron.repo-sync-follow"
+    DEFER = {"REPO_SYNC_DRAIN_WAIT": "1", "REPO_SYNC_LANES_ONLY": "1", "REPO_SYNC_DEFER_BUSY": "1"}
 
-    def fixture(self, follow_job=True):
-        """A hub; with `follow_job`, launchd holds the follow job's plist,
-        the reader that replays a deferral."""
+    def fixture(self):
         f = FollowFixture()
         self.addCleanup(f.destroy)
-        if follow_job:
-            agents = f.tmp / "home" / "Library" / "LaunchAgents"
-            agents.mkdir(parents=True, exist_ok=True)
-            (agents / f"{self.FOLLOW_JOB}.plist").write_text("<plist/>\n")
-            (f.launchd / self.FOLLOW_JOB).touch()
         return f
 
     @staticmethod
     def marker(f):
         return f.tmp / "state" / "repo-sync" / "refresh-deferred"
 
-    def behind_pair(self, f):
+    def deferred(self, f, text="deferred\n"):
+        self.marker(f).parent.mkdir(parents=True, exist_ok=True)
+        self.marker(f).write_text(text)
+        return self.marker(f)
+
+    def behind_pair(self, f, pack_files=None):
+        """System and the pack pinned, each one commit behind origin; the
+        pack first gets `pack_files`, {path: body}."""
         system, pack = f.system_repo(), f.pack_repo()
+        for path, body in (pack_files or {}).items():
+            (pack / path).parent.mkdir(parents=True, exist_ok=True)
+            f.commit(pack, path, body, f"add {path}")
+        if pack_files:
+            f.git(pack, "push", "-q", "origin", "main")
         befores, news = [], []
         for repo in (system, pack):
             f.pin(repo)
@@ -565,18 +572,45 @@ class HubDeferTest(unittest.TestCase):
         self.addCleanup(lambda: (proc.kill(), proc.wait(), proc.stdout.close()))
         return proc
 
-    def test_a_busy_post_merge_refresh_defers_and_exits_0(self):
-        """NEW. Before, a busy lane failed the merge's post-merge."""
+    SCHEMA = {"lib/sd_db/schema.py": "SCHEMA_VERSION = 5\n"}
+
+    def services(self, f):
+        """sd-serve and the dashboard loaded, at the pack lib's schema."""
+        subprocess.run(["sqlite3", str(f.database), "PRAGMA user_version = 5"], check=True)
+        for label in (SERVE, DASHBOARD):
+            (f.launchd / label).touch()
+
+    def loaded(self, f):
+        return sorted(p.name for p in f.launchd.iterdir() if p.suffix != ".pending")
+
+    # post-merge drain: lanes busy past the bound
+    def test_post_merge_busy_lane_writes_marker_and_exits_0(self):
+        """NEW. An unrelated lane holds its runner lock: post-merge's
+        refresh defers, exits 0 and moves nothing (the item's check)."""
         f = self.fixture()
         system, pack, befores, _ = self.behind_pair(f)
         self.busy(f)
 
-        result = f.run("refresh", str(system), expect=0, extra_env={
-            "REPO_SYNC_DRAIN_WAIT": "1", "REPO_SYNC_LANES_ONLY": "1", "REPO_SYNC_DEFER_BUSY": "1"})
+        result = f.run("refresh", str(system), expect=0, extra_env=self.DEFER)
 
         self.assertIn("deferred, nothing moved", result.stdout)
         self.assertIn("busy-repo", self.marker(f).read_text())
         self.assertEqual(befores, [f.head(system), f.head(pack)])
+
+    def test_a_deferral_keeps_the_first_deferral_time(self):
+        """NEW. A second deferral rewrites the marker, so a refresh that
+        started before it keeps it, but keeps the first one's time, so the
+        6 h line counts from the oldest merge waiting."""
+        f = self.fixture()
+        system, _, _, _ = self.behind_pair(f)
+        marker = self.deferred(f, "first\n")
+        os.utime(marker, (1_000_000, 1_000_000))
+        self.busy(f)
+
+        f.run("refresh", str(system), expect=0, extra_env=self.DEFER)
+
+        self.assertNotEqual("first\n", marker.read_text())
+        self.assertEqual(1_000_000, int(marker.stat().st_mtime))
 
     def test_without_the_switch_a_busy_refresh_still_refuses(self):
         """PIN. A hand refresh keeps its refusal and writes no marker."""
@@ -589,7 +623,7 @@ class HubDeferTest(unittest.TestCase):
         self.assertFalse(self.marker(f).exists())
 
     def test_a_defer_value_other_than_1_refuses(self):
-        """NEW. An unknown value is no answer: refuse, nothing moved."""
+        """PIN. An unknown value is no answer: refuse, nothing moved."""
         f = self.fixture()
         system, _, befores, _ = self.behind_pair(f)
 
@@ -598,257 +632,36 @@ class HubDeferTest(unittest.TestCase):
         self.assertIn("REPO_SYNC_DEFER_BUSY", result.stderr)
         self.assertEqual(befores[0], f.head(system))
 
-    def test_an_unwritable_marker_refuses_as_before(self):
+    # post-merge marker write: the write fails
+    def test_post_merge_marker_write_fails_exits_1(self):
         """NEW. A deferral that cannot be recorded is not reported as one."""
         f = self.fixture()
-        system, _, _, _ = self.behind_pair(f)
+        system, _, befores, _ = self.behind_pair(f)
         self.busy(f)
         (f.tmp / "state").mkdir(parents=True, exist_ok=True)
         (f.tmp / "state" / "repo-sync").write_text("a file, not a folder\n")
 
-        result = f.run("refresh", str(system), expect=1, extra_env={
-            "REPO_SYNC_DRAIN_WAIT": "1", "REPO_SYNC_DEFER_BUSY": "1"})
+        result = f.run("refresh", str(system), expect=1, extra_env=self.DEFER)
 
         self.assertIn("deferral was not recorded", result.stderr)
+        self.assertEqual(befores[0], f.head(system))
 
-    def test_hub_follow_replays_a_deferral_as_one_paired_refresh(self):
-        """NEW. The hub's follow moves system and the pack together and
-        publishes hub-pin for the pair; the marker and its claim go."""
+    # post-merge drain: any other refusal
+    def test_post_merge_other_refusal_writes_no_marker(self):
+        """PIN. A dirty checkout refuses as today, deferral or not."""
         f = self.fixture()
-        system, pack, _, news = self.behind_pair(f)
-        self.marker(f).parent.mkdir(parents=True, exist_ok=True)
-        self.marker(f).write_text("deferred\n")
+        system, _, befores, _ = self.behind_pair(f)
+        (system / "README").write_text("uncommitted\n")
+        f.git(system, "add", "README")
 
-        result = f.run("follow", expect=0)
+        f.run("refresh", str(system), expect=1, extra_env=self.DEFER)
 
-        self.assertIn("replaying the refresh", result.stdout)
-        self.assertEqual(news, [f.head(system), f.head(pack)])
-        self.assertEqual(tuple(news), f.hub_pin(system))
-        self.assertEqual([], list(self.marker(f).parent.glob("refresh-deferred*")))
+        self.assertFalse(self.marker(f).exists())
+        self.assertEqual(befores[0], f.head(system))
 
-    def test_hub_follow_with_a_busy_lane_keeps_the_deferral(self):
-        """NEW. A busy lane defers again, exits 0 and moves nothing."""
-        f = self.fixture()
-        system, pack, befores, _ = self.behind_pair(f)
-        self.marker(f).parent.mkdir(parents=True, exist_ok=True)
-        self.marker(f).write_text("deferred\n")
-        self.busy(f)
-
-        f.run("follow", expect=0, extra_env={"REPO_SYNC_DRAIN_WAIT": "1"})
-
-        self.assertTrue(self.marker(f).exists())
-        self.assertEqual(befores, [f.head(system), f.head(pack)])
-
-    def test_hub_follow_replays_a_claim_a_crash_left(self):
-        """NEW. A follow killed after its claim leaves it; the next replays."""
-        f = self.fixture()
-        system, pack, _, news = self.behind_pair(f)
-        claim = self.marker(f).with_name("refresh-deferred.claimed")
-        claim.parent.mkdir(parents=True, exist_ok=True)
-        claim.write_text("deferred\n")
-
-        f.run("follow", expect=0)
-
-        self.assertEqual(news, [f.head(system), f.head(pack)])
-        self.assertFalse(claim.exists())
-
-    def test_a_failed_replay_keeps_the_claim_and_says_data_safe(self):
-        """NEW. A refused replay stays queued and grades its data safe, so
-        the cron runner reports it without a page."""
-        f = self.fixture()
-        system, pack, befores, _ = self.behind_pair(f)
-        self.marker(f).parent.mkdir(parents=True, exist_ok=True)
-        self.marker(f).write_text("deferred\n")
-        (pack / "dirty").write_text("uncommitted\n")
-        f.git(pack, "add", "dirty")
-
-        result = f.run("follow", expect=1)
-
-        self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: deferred refresh", result.stdout)
-        self.assertTrue(self.marker(f).with_name("refresh-deferred.claimed").exists())
-        self.assertEqual(befores, [f.head(system), f.head(pack)])
-
-    def test_a_claim_that_cannot_be_made_fails_and_keeps_the_marker(self):
-        """NEW. A marker follow cannot rename is not read as nothing
-        deferred: follow exits 1, names it and moves nothing."""
-        f = self.fixture()
-        system, pack, befores, _ = self.behind_pair(f)
-        folder = self.marker(f).parent
-        folder.mkdir(parents=True, exist_ok=True)
-        self.marker(f).write_text("deferred\n")
-        folder.chmod(0o500)
-        self.addCleanup(folder.chmod, 0o700)
-
-        result = f.run("follow", expect=1)
-
-        self.assertIn("cannot claim the deferred refresh", result.stderr)
-        self.assertTrue(self.marker(f).exists())
-        self.assertEqual(befores, [f.head(system), f.head(pack)])
-
-    def test_no_loaded_follow_job_refuses_rather_than_defers(self):
-        """NEW, review. With no reader to replay it, a deferral is a lost
-        refresh: a busy lane refuses the post-merge, as before."""
-        for plist in (False, True):
-            with self.subTest(plist_without_launchd=plist):
-                f = self.fixture(follow_job=False)
-                system, _, befores, _ = self.behind_pair(f)
-                if plist:
-                    agents = f.tmp / "home" / "Library" / "LaunchAgents"
-                    agents.mkdir(parents=True, exist_ok=True)
-                    (agents / f"{self.FOLLOW_JOB}.plist").write_text("<plist/>\n")
-                self.busy(f)
-
-                result = f.run("refresh", str(system), expect=1, extra_env={
-                    "REPO_SYNC_DRAIN_WAIT": "1", "REPO_SYNC_LANES_ONLY": "1", "REPO_SYNC_DEFER_BUSY": "1"})
-
-                self.assertIn("no repo-sync-follow job is installed and loaded", result.stderr)
-                self.assertFalse(self.marker(f).exists())
-                self.assertEqual(befores[0], f.head(system))
-
-    def test_a_replay_refreshes_the_agent_prompts_post_merge_would_have(self):
-        """NEW, review. post-merge's prompt refresh ran against the old
-        checkout when it deferred; the replay runs it after the move."""
-        f = self.fixture()
-        system, _, _, news = self.behind_pair(f)
-        self.marker(f).parent.mkdir(parents=True, exist_ok=True)
-        self.marker(f).write_text("deferred\n")
-
-        f.run("follow", expect=0)
-
-        self.assertEqual(news[0], f.head(system))
-        self.assertEqual(["refresh --apply"], f.prompt_calls())
-
-    def test_a_replay_deferred_again_runs_no_prompt_refresh(self):
-        """NEW, review. Nothing moved: the prompt refresh waits for the
-        replay that moves system."""
-        f = self.fixture()
-        self.behind_pair(f)
-        self.marker(f).parent.mkdir(parents=True, exist_ok=True)
-        self.marker(f).write_text("deferred\n")
-        self.busy(f)
-
-        f.run("follow", expect=0, extra_env={"REPO_SYNC_DRAIN_WAIT": "1"})
-
-        self.assertEqual([], f.prompt_calls())
-
-    def test_a_failed_system_switch_holds_the_pack(self):
-        """NEW, review. The pair moves together: a system switch that fails
-        leaves the pack at its old commit and publishes no hub-pin."""
-        f = self.fixture()
-        system, pack, befores, _ = self.behind_pair(f)
-        # Untracked, so the plan passes; the switch would overwrite it.
-        (system / "later").write_text("in the way\n")
-        self.marker(f).parent.mkdir(parents=True, exist_ok=True)
-        self.marker(f).write_text("deferred\n")
-
-        result = f.run("follow", expect=1)
-
-        self.assertIn("held", result.stdout)
-        self.assertEqual(befores, [f.head(system), f.head(pack)])
-        self.assertIsNone(f.hub_pin(system))
-
-    def test_an_unrelated_pinned_checkout_failure_ends_the_replay(self):
-        """NEW, review. The replay moves system and the pack alone: another
-        pinned checkout that refuses neither holds the claim nor is touched,
-        so no later run stops the services again for it."""
-        f = self.fixture()
-        system, pack, _, news = self.behind_pair(f)
-        other, other_before, _ = f.pinned_behind("a/other")
-        (other / "README").write_text("uncommitted\n")
-        f.git(other, "add", "README")
-        self.marker(f).parent.mkdir(parents=True, exist_ok=True)
-        self.marker(f).write_text("deferred\n")
-
-        result = f.run("follow", expect=0)
-
-        self.assertEqual(news, [f.head(system), f.head(pack)])
-        self.assertEqual(other_before, f.head(other))
-        self.assertNotIn(str(other), result.stdout)
-        self.assertEqual([], list(self.marker(f).parent.glob("refresh-deferred*")))
-
-    def deferred(self, f):
-        self.marker(f).parent.mkdir(parents=True, exist_ok=True)
-        self.marker(f).write_text("deferred\n")
-        return self.marker(f).with_name("refresh-deferred.claimed")
-
-    def test_a_replay_with_no_ssh_key_fetches_and_publishes_over_https(self):
-        """NEW, review. After a reboot the cron job's agent holds no key:
-        the replay points the run at https first, as sync does (sd:7676),
-        so it fetches, moves the pair and publishes hub-pin."""
-        f = self.fixture()
-        system, pack, _, news = self.behind_pair(f)
-        for repo, name in ((system, "system"), (pack, "pack")):
-            f.git(repo, "remote", "set-url", "origin", f"git@github.com:a/{name}")
-        claim = self.deferred(f)
-
-        f.run("follow", expect=0, extra_env={"REPO_SYNC_GITHUB_HTTPS": f"file://{f.tmp}/bare/"})
-
-        self.assertEqual(news, [f.head(system), f.head(pack)])
-        self.assertFalse(claim.exists())
-
-    def test_a_failed_pack_switch_puts_system_back(self):
-        """NEW, review. System moves first: a pack that then does not
-        switch puts system back, so the hub never serves a split pair."""
-        f = self.fixture()
-        system, pack, befores, _ = self.behind_pair(f)
-        (pack / "later").write_text("in the way\n")
-        claim = self.deferred(f)
-
-        result = f.run("follow", expect=1)
-
-        self.assertIn(f"put {system} back", result.stdout)
-        self.assertEqual(befores, [f.head(system), f.head(pack)])
-        self.assertIsNone(f.hub_pin(system))
-        self.assertTrue(claim.exists())
-
-    def test_a_replay_that_moved_and_then_failed_still_refreshes_the_prompts(self):
-        """NEW, review. A hub-pin that does not go out fails the replay
-        after system moved: the prompts follow the move, not the exit."""
-        f = self.fixture()
-        system, pack, _, news = self.behind_pair(f)
-        claim = self.deferred(f)
-
-        f.run("follow", expect=1, extra_env={"FENCE_RC": "1"})
-
-        self.assertEqual(news, [f.head(system), f.head(pack)])
-        self.assertEqual(["refresh --apply"], f.prompt_calls())
-        self.assertFalse(claim.exists())
-
-    def test_a_failed_replay_with_the_pair_at_origin_is_not_requeued(self):
-        """NEW, ruling round. With no key and no https login after a
-        reboot the pair moves and hub-pin does not go out. The deferral is
-        done: a kept claim replayed every five minutes, and each replay
-        stopped the hub services again. It fails once, data safe."""
-        f = self.fixture()
-        system, pack, _, news = self.behind_pair(f)
-        claim = self.deferred(f)
-
-        result = f.run("follow", expect=1, extra_env={"FENCE_RC": "1"})
-
-        self.assertEqual(news, [f.head(system), f.head(pack)])
-        self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: deferred refresh", result.stdout)
-        self.assertIn("not queued again", result.stdout)
-        self.assertFalse(claim.exists())
-        stops = len([c for c in f.make_calls() if "bootout" in c])
-        again = f.run("follow", expect=0, extra_env={"FENCE_RC": "1"})
-        self.assertIn("nothing deferred", again.stdout)
-        self.assertEqual(stops, len([c for c in f.make_calls() if "bootout" in c]))
-
-    def test_a_prompt_refresh_that_fails_fails_the_replay(self):
-        """NEW, review. post-merge fails when its prompt refresh does; the
-        replay says so too, data safe, with the commands to run by hand."""
-        f = self.fixture()
-        system, pack, _, news = self.behind_pair(f)
-        self.deferred(f)
-
-        result = f.run("follow", expect=1, extra_env={"PROMPT_RC": "1"})
-
-        self.assertEqual(news, [f.head(system), f.head(pack)])
-        self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: agent-prompt.sh refresh --apply",
-                      result.stdout)
-
-    def test_hub_follow_without_a_deferral_moves_nothing(self):
-        """PIN. No marker: the hub's follow says so and drains nothing."""
+    # tick, no marker
+    def test_hub_follow_without_marker_does_nothing(self):
+        """PIN. No marker: the hub's follow says so and moves nothing."""
         f = self.fixture()
         system, pack, befores, _ = self.behind_pair(f)
 
@@ -856,6 +669,234 @@ class HubDeferTest(unittest.TestCase):
 
         self.assertIn("nothing deferred", result.stdout)
         self.assertEqual(befores, [f.head(system), f.head(pack)])
+
+    def test_hub_follow_runs_the_paired_refresh_then_post_merge_steps(self):
+        """NEW. The tick moves system and the pack together, publishes
+        hub-pin, deletes the marker, then runs post-merge's last two
+        lines: the prompt refresh and the dashboard health check."""
+        f = self.fixture()
+        system, pack, _, news = self.behind_pair(
+            f, {"dashboard/dashboard.sh": 'echo "$*" >> "$DASH_LOG"\n'})
+        dash_log = f.tmp / "dash.log"
+        self.deferred(f)
+
+        result = f.run("follow", expect=0, extra_env={"DASH_LOG": str(dash_log)})
+
+        self.assertIn("refresh : done", result.stdout)
+        self.assertEqual(news, [f.head(system), f.head(pack)])
+        self.assertEqual((f.head(system), f.head(pack)), f.hub_pin(system))
+        self.assertFalse(self.marker(f).exists())
+        self.assertEqual(["refresh --apply"], f.prompt_calls())
+        self.assertEqual("health --wait 30\n", dash_log.read_text())
+
+    # tick drain: lanes busy past 60 s
+    def test_hub_follow_busy_keeps_marker(self):
+        """NEW. A busy lane: the marker stays, follow says deferred, exits
+        0, and moves nothing and refreshes no prompts."""
+        f = self.fixture()
+        system, pack, befores, _ = self.behind_pair(f)
+        self.deferred(f)
+        self.busy(f)
+
+        result = f.run("follow", expect=0, extra_env={"REPO_SYNC_DRAIN_WAIT": "1"})
+
+        self.assertIn("deferred, nothing moved", result.stdout)
+        self.assertEqual(["refresh-deferred"], sorted(p.name for p in self.marker(f).parent.iterdir()
+                                                      if p.name.startswith("refresh-deferred")))
+        self.assertEqual(befores, [f.head(system), f.head(pack)])
+        self.assertEqual([], f.prompt_calls())
+
+    def test_hub_follow_old_marker_reports_once(self):
+        """NEW. A marker over 6 h old gets one attention line, not one
+        every five minutes."""
+        f = self.fixture()
+        self.behind_pair(f)
+        marker = self.deferred(f)
+        old = marker.stat().st_mtime - 7 * 3600
+        os.utime(marker, (old, old))
+        self.busy(f)
+        env = {"REPO_SYNC_DRAIN_WAIT": "1"}
+
+        first = f.run("follow", expect=0, extra_env=env)
+        second = f.run("follow", expect=0, extra_env=env)
+
+        self.assertIn("SD_REPORT_ATTENTION: a deferred refresh has waited over 6 h", first.stdout)
+        self.assertNotIn("SD_REPORT_ATTENTION", second.stdout)
+
+    # tick fetch: SSH agent empty after a reboot
+    def test_hub_follow_empty_agent_fails_fast_and_keeps_marker(self):
+        """NEW. No key and no https: the tick's ssh runs in batch mode, so
+        it fails at once rather than hang; the marker stays for the next."""
+        f = self.fixture()
+        system, pack, befores, _ = self.behind_pair(f)
+        for repo, name in ((system, "system"), (pack, "pack")):
+            f.git(repo, "remote", "set-url", "origin", f"git@github.com:a/{name}")
+        ssh_log = f.tmp / "ssh.log"
+        ssh = f.bin / "ssh-stub"
+        # Without batch mode, ssh would wait on a passphrase prompt.
+        ssh.write_text(f'#!/bin/sh\necho "$*" >> {ssh_log}\n'
+                       'case "$*" in *BatchMode=yes*) exit 255 ;; esac\nsleep 60\n')
+        ssh.chmod(0o755)
+        self.deferred(f)
+
+        result = f.run("follow", expect=1, extra_env={"GIT_SSH_COMMAND": str(ssh)})
+
+        self.assertTrue(self.marker(f).exists())
+        self.assertEqual(befores, [f.head(system), f.head(pack)])
+        self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: deferred refresh", result.stdout)
+        self.assertTrue(all("BatchMode=yes" in line for line in ssh_log.read_text().splitlines()))
+
+    def test_a_replay_with_no_ssh_key_fetches_and_publishes_over_https(self):
+        """NEW. After a reboot the cron job's agent holds no key: the tick
+        retries over https, as sync does (sd:7676), so the pair moves."""
+        f = self.fixture()
+        system, pack, _, news = self.behind_pair(f)
+        for repo, name in ((system, "system"), (pack, "pack")):
+            f.git(repo, "remote", "set-url", "origin", f"git@github.com:a/{name}")
+        self.deferred(f)
+
+        f.run("follow", expect=0, extra_env={"REPO_SYNC_GITHUB_HTTPS": f"file://{f.tmp}/bare/"})
+
+        self.assertEqual(news, [f.head(system), f.head(pack)])
+        self.assertFalse(self.marker(f).exists())
+
+    # tick refresh, plan: one hub checkout refused
+    def test_hub_follow_one_refused_moves_neither(self):
+        """NEW. A dirty pack holds system too; the marker stays."""
+        f = self.fixture()
+        system, pack, befores, _ = self.behind_pair(f)
+        (pack / "dirty").write_text("uncommitted\n")
+        f.git(pack, "add", "dirty")
+        self.deferred(f)
+
+        result = f.run("follow", expect=1)
+
+        self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: deferred refresh", result.stdout)
+        self.assertTrue(self.marker(f).exists())
+        self.assertEqual(befores, [f.head(system), f.head(pack)])
+        self.assertEqual([], f.prompt_calls())
+
+    def test_an_unrelated_pinned_checkout_failure_holds_nothing(self):
+        """PIN. The tick refreshes system and the pack alone: another
+        pinned checkout that refuses is not touched and keeps no marker."""
+        f = self.fixture()
+        system, pack, _, news = self.behind_pair(f)
+        other, other_before, _ = f.pinned_behind("a/other")
+        (other / "README").write_text("uncommitted\n")
+        f.git(other, "add", "README")
+        self.deferred(f)
+
+        result = f.run("follow", expect=0)
+
+        self.assertEqual(news, [f.head(system), f.head(pack)])
+        self.assertEqual(other_before, f.head(other))
+        self.assertNotIn(str(other), result.stdout)
+        self.assertFalse(self.marker(f).exists())
+
+    # tick refresh, move and settle: failed mid-move
+    def test_hub_follow_killed_mid_move_retries(self):
+        """NEW. The pack's make setup fails after the move: the refresh
+        exits 1, so the marker stays, and the next tick sets it up again
+        and ends the deferral."""
+        f = self.fixture()
+        system, pack, _, news = self.behind_pair(f)
+        self.deferred(f)
+
+        f.run("follow", expect=1, extra_env={"MAKE_RC": "2"})
+        self.assertTrue(self.marker(f).exists())
+        setups = [c for c in f.make_calls() if c == f"-C {pack} setup"]
+
+        f.run("follow", expect=0)
+
+        self.assertFalse(self.marker(f).exists())
+        self.assertEqual(news, [f.head(system), f.head(pack)])
+        self.assertEqual(len(setups) + 1, len([c for c in f.make_calls() if c == f"-C {pack} setup"]))
+
+    # tick refresh, restart: start_consumers fails with the pair at origin
+    def test_hub_follow_failed_restart_keeps_marker_and_restarts(self):
+        """NEW, blocker 2184. A failed restart with the pair at origin
+        kept no recovery: the dashboard stayed down. The marker stays, and
+        the next tick's refresh starts what refresh-stopped lists."""
+        f = self.fixture()
+        self.behind_pair(f, self.SCHEMA)
+        self.services(f)
+        self.deferred(f)
+
+        f.run("follow", expect=1, extra_env={"LAUNCHCTL_FAIL": f"bootstrap {DASHBOARD}"})
+        self.assertNotIn(DASHBOARD, self.loaded(f))
+        self.assertTrue(self.marker(f).exists())
+
+        f.run("follow", expect=0)
+
+        self.assertEqual([DASHBOARD, SERVE], self.loaded(f))
+        self.assertFalse(self.marker(f).exists())
+
+    # tick, after the refresh: the delete fails
+    def test_hub_follow_marker_delete_fails_reports(self):
+        """NEW. A marker the refresh cannot delete is named; the move and
+        the post-merge steps stand, and the next tick refreshes again."""
+        f = self.fixture()
+        system, pack, _, news = self.behind_pair(f)
+        # A folder: `rm -f` cannot delete it.
+        (self.marker(f) / "stuck").mkdir(parents=True)
+
+        result = f.run("follow", expect=0)
+
+        self.assertIn("could not delete", result.stdout)
+        self.assertTrue(self.marker(f).exists())
+        self.assertEqual(news, [f.head(system), f.head(pack)])
+        self.assertEqual(["refresh --apply"], f.prompt_calls())
+
+    # tick, prompt refresh: refused or failed
+    def test_hub_follow_prompt_failure_reports_once(self):
+        """NEW. A failed prompt refresh says so once, data safe, and does
+        not queue the refresh again."""
+        f = self.fixture()
+        system, pack, _, news = self.behind_pair(f)
+        self.deferred(f)
+
+        result = f.run("follow", expect=1, extra_env={"PROMPT_RC": "1"})
+        again = f.run("follow", expect=0, extra_env={"PROMPT_RC": "1"})
+
+        self.assertEqual(news, [f.head(system), f.head(pack)])
+        self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: agent-prompt.sh refresh --apply",
+                      result.stdout)
+        self.assertFalse(self.marker(f).exists())
+        self.assertIn("nothing deferred", again.stdout)
+        self.assertEqual(["refresh --apply"], f.prompt_calls())
+
+    # hand refresh of both hub checkouts
+    def test_hand_refresh_clears_marker(self):
+        """NEW. A hand refresh that moves both hub checkouts and exits 0
+        serves what the deferral asked for: the marker goes."""
+        f = self.fixture()
+        self.behind_pair(f)
+        self.deferred(f)
+
+        f.run("refresh", expect=0)
+
+        self.assertFalse(self.marker(f).exists())
+
+    def test_a_refresh_of_system_alone_keeps_marker(self):
+        """NEW. The deferral asks for the pair: system alone is not it."""
+        f = self.fixture()
+        system, _, _, _ = self.behind_pair(f)
+        self.deferred(f)
+
+        f.run("refresh", str(system), expect=0)
+
+        self.assertTrue(self.marker(f).exists())
+
+    def test_a_deferral_written_during_the_refresh_stays(self):
+        """NEW. A merge that deferred while the refresh ran may not be in
+        what it fetched: its marker stays for the next tick."""
+        f = self.fixture()
+        self.behind_pair(f)
+        marker = self.deferred(f)
+
+        f.run("refresh", expect=0, extra_env={"MAKE_HOOK": f"echo later > {marker}"})
+
+        self.assertEqual("later\n", marker.read_text())
 
 
 class FollowTest(unittest.TestCase):

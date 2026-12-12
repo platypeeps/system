@@ -215,21 +215,16 @@ lane locks alone, as follow does: a gate run by hand outlasted that cap, and the
 the old commit. Any value but 1 or unset refuses. `make post-merge` also sets
 `REPO_SYNC_DEFER_BUSY=1`: past the bound, refresh writes
 `<state>/repo-sync/refresh-deferred`, moves nothing and exits 0, so a busy
-unrelated lane fails no merge (sd:13508). It defers only where launchd holds
-the `repo-sync-follow` job, which machine-setup's cron stage installs on a
-hub; elsewhere a busy lane refuses as before. On the hub, `follow` replays it
-as one refresh of system and the pack alone, so the pair moves together and
-another pinned checkout's failure holds nothing, waiting 60 s on the lanes;
-busy again, it defers again. A system that does not switch holds the pack,
-and a pack that does not switch puts system back. With no ssh key in the
-agent, as after a reboot, the replay runs over https, as sync does (sd:7676).
-A replay that fails with system and the pack at origin (a hub-pin that did
-not go out, a failed make setup) is not queued again: it fails once, data
-safe, as a post-merge does, and a kept claim would stop the services again
-on every run. Every replay that ran, a failed one too, runs `agent-prompt.sh refresh
---apply`, as post-merge would have; a refresh that passed whose prompt
-refresh failed exits 1 once, data safe, naming the commands to run by hand. A failed replay keeps the marker and
-prints the cron runner's data-safe line unless a refresh intent record is left. It prints what it waits on
+unrelated lane fails no merge (sd:13508). On the hub, the `repo-sync-follow`
+job's `follow` then runs one refresh of system and the pack, waiting 60 s on
+the lanes, in batch mode with an https retry for an empty ssh agent. Any
+refresh of both that exits 0 deletes the marker; a failed one, a failed
+service start included, leaves it for the next run, with the cron runner's
+data-safe line unless a refresh intent record is left. After a refresh that
+passed, follow runs `agent-prompt.sh refresh --apply` and `dashboard.sh
+health --wait 30`, as post-merge does; a failure there reports once and is
+not retried. A marker over 6 h old gets one attention line. Design:
+`docs/work/2026-12-12-deferred-post-merge-refresh/design.md`. It prints what it waits on
 when the wait starts and once a minute after that. Past the bound, refresh
 refuses with nothing moved and names the busy lane or the gate. When `sd`
 itself fails, as a broken pack would make it, the refusal prints the manual
