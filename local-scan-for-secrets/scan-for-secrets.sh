@@ -1633,13 +1633,14 @@ if [ -n "$S4S_PAIRS" ]; then
       [ -n "$pair" ] || continue
       name=${pair%%=*}
       val=${pair#*=}
-      # The value reaches rg and grep on fd 3, a pipe, never as an
-      # argument: `ps` shows every argument list (sd:13543).
+      # The value reaches rg and grep on stdin, never as an argument: `ps`
+      # shows every argument list (sd:13543). Each rg xargs starts reads it
+      # from the environment, as S4S_PAIRS travels, so a split list still
+      # searches every file.
       if [ "$HAVE_RG" = 1 ]; then
-        HITS=$(printf '%s\n' "$val" | {
-                 exec 3<&0
-                 { rg_args; printf -- '-F\n-f\n/dev/fd/3\n'; rg_targets; } </dev/null | tr '\n' '\0' \
-                 | xargs -0 rg -l 2>/dev/null || true; } )
+        HITS=$( { rg_args; printf -- '-F\n-f\n-\n'; rg_targets; } | tr '\n' '\0' \
+               | S4S_VAL=$val xargs -0 sh -c 'printf "%s\n" "$S4S_VAL" | exec rg -l "$@"' sh \
+                 2>/dev/null || true )
       else
         EX_D=""; for d in $EXCLUDE_DIRS; do EX_D="$EX_D --exclude-dir=$d"; done
         EX_G=""; for g in $EXCLUDE_GLOBS; do EX_G="$EX_G --exclude=$g"; done
