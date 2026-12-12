@@ -264,18 +264,6 @@ environment:
                      (off when unset; local-telemetry takes
                      http://127.0.0.1:4338/v1/traces)
   JEV_TRACES_TIMEOUT seconds for that post (default 0.5)
-  JEV_CORPUS         0/off: store no trace corpus (unset means on)
-  JEV_CORPUS_DIR     where it goes (default ~/.local/share/sd/jev-corpus);
-                     one JSON line per call per arm, with the request and
-                     the response, so a run can be redone from stored data
-  JEV_CORPUS_DAYS    UTC days of corpus files kept before today's (default 30)
-  JEV_COMPARE_STAGES stages that run the arms, separated by commas: the Kev
-                     arm, and the Haiku arm when a transport is named
-                     (unset means none)
-  JEV_COMPARE_HAIKU_VIA  anthropic, openrouter, claude-cli or baseten: run
-                     the second comparison arm (unset means off)
-  JEV_COMPARE_*      keys, endpoints, prices and timeout of the arms;
-                     see .env.example and the README
 Defaults for these may also sit in <config>/jev/.env (<config> is
 $SYSTEM_TOOLS_CONFIG, default ~/.config/system; copy local-jev/.env.example);
 an exported value wins over the file.

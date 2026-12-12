@@ -60,8 +60,7 @@ moving a nightly job whose real work is one judgment out of `JOB_PROMPT`.
 `jev.sh` sends every call to the local Kev (`local-kev`, on loopback) unless
 `JEV_LOCAL_ONLY=0` is exported or set in `<config>/jev/.env`; then it asks
 Jev. Shadow mode keeps its switch: `jev shadow on` applies to Kev calls
-too, and no shadow file means off. With Kev as the one live
-arm, no comparison arm starts: those run only on calls that reach Jev.
+too, and no shadow file means off.
 The pack's `sd-review` and `sd-task-add` are the volume; the system tools
 other than `local-adversarial-gate` no longer call it.
 
@@ -273,7 +272,7 @@ exports once per run so its calls group together; `threshold`, the
 question definition without the state, so a reworded question or reordered
 criteria start a new series; and `load_avg`, the one-minute load when the
 row was written. `threshold` and `prompt_hash` describe a question, so only
-the Jev row and the comparison arms' rows carry them; a baseline row joins
+the Jev or Kev row carries them; a baseline row joins
 its judgment through `pair`, and a gate or `jev record` row asked nothing.
 A failed call adds why, beside `cause`: `error_class`, the exception's class
 such as `ConnectionRefusedError` or `HTTPError`, and `error_detail`, its errno
@@ -289,8 +288,7 @@ raises, and waits `JEV_TRACES_TIMEOUT` seconds (default 0.5) at most.
 Unset sends nothing.
 
 **Nothing you submit reaches the ledger or a span.** No prompt, no state, no
-path, no subject, no body. The [trace corpus](#trace-corpus) is the one place
-that keeps them, in a private file on this machine. The ledger holds
+path, no subject, no body. The ledger holds
 identifiers and counts, and the two columns that
 could carry content by accident are **shaped**, not merely capped: a length
 cap keeps a paragraph out and lets `/Users/someone/private.txt` straight in. The
@@ -413,15 +411,14 @@ is answered as if Jev were down:
   already reads as "take the old path";
 - a call given `--shadow` is unchanged.
 
-So every caller runs its old mechanism with no edit, and the comparison arms
-still get the request. `jev status` prints `shadow=on`, and `jev enabled --why`
+So every caller runs its old mechanism with no edit. `jev status` prints `shadow=on`, and `jev enabled --why`
 says so too.
 
 **A satellite runs shadow by setup.** Its rows reach the hub's ledger, and a
 missing file means live, so a satellite once ran `sd-review` on Jev's answer
 (sd:2838). `machine-setup.sh update satellite` reports a missing shadow file
 as `MISSING` and, with `--apply`, runs `jev shadow on`. It leaves a written
-`off` alone, sets no comparison arm, and skips silently where `jev` is not on
+`off` alone and skips silently where `jev` is not on
 `PATH`. The hub has no `.satellite`, so the stage never touches its file.
 
 **The agreement needs the old answer, and a fallback is a marker.**
@@ -439,9 +436,7 @@ one records no old answer, and its `changed` is `unknown`.
 `--local-only` is for text that may not leave this machine. The contract:
 
 - The request goes to the local Kev alone, at `JEV_COMPARE_KEV_URL`
-  (default `http://127.0.0.1:8009/v1/systemone`). It never goes to Jev or to
-  a comparison arm, whatever `JEV_COMPARE_HAIKU_VIA` and `JEV_COMPARE_STAGES`
-  say.
+  (default `http://127.0.0.1:8009/v1/systemone`). It never goes to Jev.
 - A Kev URL whose host is not a literal loopback address is refused before
   anything is sent; `localhost` is refused too, since a name is resolved. The
   request uses no proxy and follows no redirect.
@@ -486,161 +481,9 @@ No labeller ships yet. A label must come from independent evidence of the
 right answer, never from the prediction under test; a later fix in a shared
 file is not that evidence for a review tier (sd:2107).
 
-### The comparison arms
-
-Two comparison arms can ask other models the same question as each live
-Jev call, so the ledger holds paired answers for the Jev evaluation. **Both
-are off unless switched on**, one at a time:
-
-- **Kev**, the open-weights model `local-kev` serves on `127.0.0.1:8009`.
-  Its rows record provider `local`, the checkpoint from `KEV_MODEL`, and a
-  cost of 0.
-- **Haiku**, Claude Haiku 4.5 through one transport that
-  `JEV_COMPARE_HAIKU_VIA` names: `anthropic` (keyed by
-  `JEV_COMPARE_ANTHROPIC_KEY`), `openrouter`, `claude-cli` (`claude -p
-  --model haiku`, under the operator's own `claude` login), or `baseten`, which
-  serves no Haiku and so needs `JEV_COMPARE_BASETEN_MODEL` and its own
-  prices. The row records the transport as provider and the model name.
-  Haiku's list price is the default only for the transport's own Haiku model;
-  `JEV_COMPARE_HAIKU_MODEL` naming another model needs
-  `JEV_COMPARE_HAIKU_USD_IN` and `_OUT`, or its rows carry no cost.
-
-**Do not compare `claude-cli` latency or tokens with the other transports.**
-Its latency includes the start-up of a `claude` process, and its input tokens
-include Claude Code's own system prompt. `judgments compare` reports each
-provider on its own line; use `anthropic`, `openrouter` or `baseten` when
-those numbers matter.
-
-The arms get the request after redaction, exactly as Jev gets it. They run in
-a detached child process that `jev.py` starts once per call, before the first
-attempt, and does not wait for: the caller's output, exit code and timing are
-Jev's alone, and a hung arm costs the caller nothing. The child writes one
-judgment row per arm, with arm `kev` or `haiku`, the same pair id as the Jev
-row, the answer, the probabilities, the model's own latency where it reports
-one, tokens and cost. An unreachable or unkeyed arm records a decline, and
-so does a reply that does not carry exactly the options asked about.
-Before any arm calls out, the child checks that the ledger would take its
-row: the pack's `lib/sd_db` naming the arm, and the database at the
-library's schema. Without that, the arm does not run, so no paid call goes
-unrecorded.
-
-Haiku answers one question per request, with a JSON schema for the answer's
-probabilities, so no question sees another's answer: the isolation Jev's
-batch gives. A batch of more than 8 questions (`MAX_HAIKU_QUESTIONS`) is
-declined as `invalid` before any request, so one call never fans out into a
-pile of paid ones. So is a question with more than 255 options, the most the
-ledger records. An exported empty switch (`JEV_COMPARE_HAIKU_VIA=`) is off,
-and it beats an on-value in `<config>/jev/.env`. A fallback answer, `enabled`, a meter that is off, and a call
-Jev never gets start no arm.
-
-**The arms run only for a stage `JEV_COMPARE_STAGES` lists**, stage names
-separated by commas: `JEV_COMPARE_STAGES=JEV_SD_REVIEW_TRIAGE`. Unset or empty lists
-none: unlike a Jev stage, where unset means on, an arm sends every live
-request to a second endpoint, so it is opt-in. A listed stage runs the Kev
-arm, and the Haiku arm when `JEV_COMPARE_HAIKU_VIA` names a transport
-(`anthropic`); unset or an off-word leaves Haiku out. The list is the one
-switch for Kev (sd:3011); a `JEV_COMPARE_KEV` line left in a config file is
-not read. A local-only stage stays out of every arm even when listed.
-
-**Put a comparison key in `<config>/jev/.env`.** `jev.sh` reads that file on
-every call, so a key there reaches every caller at once. A key exported from
-the shell profile (`~/.config/shell/env.sh`) reaches only shells started after
-the edit; a caller started before it records the Haiku arm as `unkeyed`.
-
-A Kev row arrives when Kev answers or when `JEV_COMPARE_TIMEOUT` (60 s by
-default) runs out, whichever is first. A Kev that hangs leaves its `timeout`
-row a minute after the Jev row, not beside it. Install the Kev server (`local-kev/kev.sh install`,
-then `agent-install`) when you switch the Kev arm on, not before. The rest of
-the settings are in `.env.example`. Read the comparison with:
-
-    sd-db judgments compare [--stage S] [--since 2026-10] [--json]
-
-### Trace corpus
-
-Every call also writes what it sent and what came back, so the experiment
-can be rerun and relabelled from stored data when the success criteria
-change. One JSON line per call per arm, appended to
-`~/.local/share/sd/jev-corpus/YYYY-MM-DD.jsonl` (the UTC day), or under
-`JEV_CORPUS_DIR`. The folder is held to 0700 and each file to 0600, and a
-symlink, a FIFO or another user's file is refused. Keep it on the
-system disk: a volume mounted `noowners` ignores both modes. The corpus is
-never committed, and nothing here sends it anywhere.
-
-**It keeps 30 days.** A day's first line removes the day files more than
-`JEV_CORPUS_DAYS` UTC days older than today's (default 30; a value that is
-not a positive whole number means 30). The sweep runs on that one append, so
-nothing else is scheduled, and it removes only this user's regular files
-named `YYYY-MM-DD.jsonl`. Raise the value before a run whose corpus must
-outlive the bound, or copy those files elsewhere.
-
-A record carries:
-
-- `schema`, `id` and `time`, and `call`: one id shared by the Jev record,
-  the baseline's and each arm's, with or without a pair;
-- `caller`, `location`, `run_id`, `threshold`, `prompt_hash`, `load_avg`, `error_class`, `error_detail`, `stage`, `arm`, `provider`, `model`, `primitive`, `pair`,
-  `shadow`, and the ledger's fields: answer, confidence, distribution,
-  outcome, cause, tokens, duration, `changed`;
-- `request`: the payload as sent, after redaction, keys in the order sent:
-  Jev's answer depends on it. A `schema` 1 line sorted every key, so its
-  order says nothing. A local-only call sends
-  its payload unredacted, so the corpus redacts its copy. The Haiku arm
-  adds `prompts`, the message and schema each question became;
-- `response`: the whole parsed response, every distribution included; for
-  the Haiku arm, each question's reply text. Redacted, since a model can
-  echo what it was asked;
-- `settings`: the flags that shape the printed answer (`CORPUS_SETTINGS`
-  in `jev.py`), such as `--gate`, `--unsure-below` and `--model`, the one
-  that takes text and is redacted; the instructions and criteria are in
-  `request`, redacted;
-- `printed`: exactly what reached the caller's stdout, without its final
-  newline, or null when nothing did. In shadow mode that is the caller's
-  own answer; the judgment is `answer`;
-- `fallback` and `baseline`: the `--fallback` marker and the caller's own
-  answer;
-- `ledger`: the `judgment` row's id, or null when the meter wrote none.
-
-**A call that sent nothing stores no request.** Switched off, unkeyed, a
-setting that does not parse, or a redaction that refused the request: the
-record is written with `request` null, because the corpus keeps what was
-sent and nothing was. Building the request anyway would read stdin after
-the caller's answer is printed, which blocks a caller whose stdin is open.
-`jev enabled --record` and `jev record` store nothing here: they send
-nothing, and the ledger already holds all they know.
-
-**Every content field is redacted, or for the secret scanner hashed.**
-`request`, `response`, `prompts`, `answer`, `printed`, `fallback`,
-`baseline`, `model` and `settings.model` (`CORPUS_CONTENT` in `jev.py`;
-`--model` takes any text) go through the redaction a
-hosted request gets, on every record, so a local-only call stays
-replayable. A field the pass refuses, or every one when the pattern file
-does not load, is stored as null. A stage in `CORPUS_HASHED_STAGES`
-(`JEV_SECRET_SCAN`) stores each of those fields as `{"sha256": …}`
-instead, and the request adds `state_sha256`. A candidate credential
-copied into a file is what the scanner exists to find. Equal states hash
-equal, so a hit can be found again and labelled.
-
-A record that waits more than a second for another writer's lock is
-dropped, so a stuck writer never holds up a call.
-
-`JEV_CORPUS=0` (or another off-word) stores nothing, and redacts nothing
-first; unset means on. The
-arms write their records from their own child, so they need the meter on
-as before. A folder that cannot be written loses the record and changes
-nothing a caller sees.
-
-Read it with `jq`; for example, every call of one stage with its arms:
-
-    jq -c 'select(.stage == "JEV_NOTIFY") | {call, arm, answer, outcome}' \
-        ~/.local/share/sd/jev-corpus/*.jsonl
-
 ## What it never does
 
 It never prints the key, never logs it, and never puts it in an error message.
-
-**It keeps what it sends.** Every call's request and response go to the
-[trace corpus](#trace-corpus), a private file on this machine. That copy is
-local, but it is a copy: switch it off with `JEV_CORPUS=0` where it is not
-wanted.
 
 **Nothing sensitive should be piped into it.** Every call leaves the machine,
 except a `--local-only` one. That is why `local-scan-for-secrets` calls only
@@ -660,12 +503,6 @@ refused whole, nothing is sent, and a `--fallback` is honoured. A pattern file t
 compiled is a setting that does not parse: nothing is sent, `enabled` exits 3,
 and a `--fallback` is honoured. Patterns catch shapes and listed values; they
 do not make a sensitive input safe to send.
-
-**The comparison arms widen who sees a request.** With the Haiku arm on, every
-redacted request Jev gets also goes to Anthropic, or to OpenRouter and
-Anthropic, or to Baseten, depending on the transport. The Kev arm stays on
-this machine. Switch the Haiku arm off where that second recipient is not
-acceptable; it never receives a request that redaction refused.
 
 ## Tests
 

@@ -49,7 +49,6 @@ RULES = {
             "local-aws-setup/tests/test_audit.py": "asserts the label its pinned TZ prints",
             "local-cron-jobs/examples/nas-full-copy.job":
                 "a measured run's times, the reason for its timeout",
-            "local-jev/jev_experiment.py": "names a dated, sealed experiment window",
             "local-mirror-sync/tests/test_mirror_sync.py": "regression notes on dated runs",
         },
     ),
