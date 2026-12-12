@@ -317,6 +317,11 @@ file to see the rest; the scanner never prints a full secret).
    file is skipped), takes the values of every exported variable whose name
    contains `KEY|TOKEN|SECRET|PASS|PAT|CRED`, and searches for those literal
    strings.
+   It also reads every name in the local-secrets registry through that
+   tool's reader (`store_pairs.py`, sd:13543) and searches for those values,
+   named `secret:<name>`; `mask` masks them too. A store that does not read
+   is named on stderr and the scan goes on. The values stay in memory: each
+   reaches `rg` or `grep` on a pipe, never as an argument or a file.
    Catches a personal key pasted into a config even when its format isn't in
    the pattern list. Values never appear in output — findings are reported by
    variable name.
@@ -420,7 +425,8 @@ legible rather than re-argued each Monday.
 - With `-a`, findings in gitignored `.env` files are *expected* — that's the
   sanctioned place for secrets here. Worry when a finding is in a tracked
   file, which is exactly what the default (no `-a`) mode shows.
-- Pass 2 only knows keys exported in `~/.bash_profile`; keys that live only
-  in `.env` files are covered by pass 1's format patterns.
+- Pass 2 only knows keys exported in env.sh or `~/.bash_profile` and the
+  local-secrets values; a key that lives only in a plaintext `.env` file is
+  covered by pass 1's format patterns.
 - `grep` fallback has no file-size cap (grep can't); with ripgrep installed
   (it is, via homebrew) this never applies.

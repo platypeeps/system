@@ -459,6 +459,19 @@ if [ -n "$S4S_KEY_SOURCES" ]; then
       done
   )
 fi
+# The store's values too (sd:13543): a key moved into local-secrets has no
+# export left above, and most carry no prefix the pattern pass knows.
+# store_pairs.py prints them to this substitution alone: memory only, never
+# a file or an argument. Refresh keeps to env.sh: it writes what it reads.
+if [ "$MODE" != refresh ] && [ "$MODE" != prune ]; then
+  export S4S_PAIRS
+  S4S_STORE_PAIRS=$(python3 "$DIR/store_pairs.py") || S4S_STORE_PAIRS=""
+  if [ -n "$S4S_STORE_PAIRS" ]; then
+    S4S_PAIRS="${S4S_PAIRS:+$S4S_PAIRS
+}$S4S_STORE_PAIRS"
+  fi
+  unset S4S_STORE_PAIRS
+fi
 export S4S_PAIRS
 
 # --- mask mode: rewrite YOUR key values in safe files ----------------------
@@ -1613,16 +1626,20 @@ judge_hits() {
 [ -n "$OUT" ] && { judge_hits "$OUT" </dev/null || :; }
 
 # --- pass 2: your keys anywhere, regardless of format ---------------------
-echo "== your keys (shell env exports)"
+echo "== your keys (shell env exports and local-secrets values)"
 if [ -n "$S4S_PAIRS" ]; then
   printf '%s\n' "$S4S_PAIRS" \
   | while IFS= read -r pair; do
       [ -n "$pair" ] || continue
       name=${pair%%=*}
       val=${pair#*=}
+      # The value reaches rg and grep on fd 3, a pipe, never as an
+      # argument: `ps` shows every argument list (sd:13543).
       if [ "$HAVE_RG" = 1 ]; then
-        HITS=$( { rg_args; printf -- '-F\n%s\n' "$val"; rg_targets; } | tr '\n' '\0' \
-               | xargs -0 rg -l 2>/dev/null || true )
+        HITS=$(printf '%s\n' "$val" | {
+                 exec 3<&0
+                 { rg_args; printf -- '-F\n-f\n/dev/fd/3\n'; rg_targets; } </dev/null | tr '\n' '\0' \
+                 | xargs -0 rg -l 2>/dev/null || true; } )
       else
         EX_D=""; for d in $EXCLUDE_DIRS; do EX_D="$EX_D --exclude-dir=$d"; done
         EX_G=""; for g in $EXCLUDE_GLOBS; do EX_G="$EX_G --exclude=$g"; done
@@ -1636,7 +1653,7 @@ $(targets)
 TARGETS_EOF
         [ $# -gt 0 ] || set -- .
         # shellcheck disable=SC2086
-        HITS=$(grep -rIlF $EX_D $EX_G -e "$val" "$@" 2>/dev/null || true)
+        HITS=$(printf '%s\n' "$val" | grep -rIlF $EX_D $EX_G -f /dev/fd/0 "$@" 2>/dev/null || true)
         if [ "$MODE" = critical ]; then
           HITS=$(printf '%s\n' "$HITS" | drop_critical_excludes)
         fi
@@ -1666,7 +1683,7 @@ TARGETS_EOF
     && { TRANSIENT_FOUND=$((TRANSIENT_FOUND+1)); rm -f "${TMPDIR:-/tmp}/.scan4s.t.$$"; } \
     || :
 else
-  echo "  no key-like exports found in ~/.bash_profile, skipped"
+  echo "  no key-like exports or local-secrets values found, skipped"
 fi
 
 echo "== done"

@@ -20,6 +20,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1365,6 +1366,90 @@ class ManualMask(unittest.TestCase):
         self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
         self.assertIn(self.TOKEN, (self.home / ".gemini/jetski-standalone-oauth-token").read_text())
         self.assertNotIn(self.TOKEN, (self.home / ".gemini/tmp/session.jsonl").read_text())
+
+class StoreValues(unittest.TestCase):
+    """sd:13543: a secret held only in local-secrets, in no format the
+    pattern pass knows and absent from env.sh, is still found by Pass 2 and
+    masked, and its value reaches no argument list. A fake `security` plays
+    the Keychain store; rg and grep shims record every argument they get."""
+
+    #: No known prefix; joined here, so this file is not a finding.
+    SECRET = "zz" + "Qx7mP2" * 4
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name).resolve()
+        self.home = self.root / "home"
+        (self.home / ".config" / "shell").mkdir(parents=True)
+        (self.root / "scratch").mkdir()
+        (self.root / "tree").mkdir()
+        registry = self.root / "config" / "secrets" / "secrets.list"
+        registry.parent.mkdir(parents=True)
+        registry.write_text("example-store-token keychain:system-tools/example-store-token"
+                            " local-notify personal -\n", encoding="utf-8")
+        self.stub = self.root / "stub"
+        self.stub.mkdir()
+        self.argv_log = self.root / "argv.log"
+        self.write_stub("security", "case \"$*\" in *system-tools/example-store-token*) "
+                                    "printf '%s\\n' \"$FAKE_STORE_VALUE\"; exit 0 ;; esac\nexit 44\n")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def write_stub(self, name, body):
+        path = self.stub / name
+        path.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        path.chmod(0o755)
+
+    def env(self, searcher_path):
+        # Each searcher records its argv, then runs the real one.
+        for tool in ("rg", "grep"):
+            real = shutil.which(tool, path=searcher_path)
+            if real:
+                self.write_stub(tool, f'printf \'%s\\n\' "$@" >> "{self.argv_log}"\nexec "{real}" "$@"\n')
+            else:
+                (self.stub / tool).unlink(missing_ok=True)
+        env = dict(os.environ, HOME=str(self.home), SYSTEM_TOOLS_CONFIG=str(self.root / "config"),
+                   PATH=f"{self.stub}:{searcher_path}", S4S_SCRATCH_ROOTS=str(self.root / "scratch"),
+                   JEV_SECRET_SCAN="0", FAKE_STORE_VALUE=self.SECRET)
+        env.pop("S4S_CONF", None)
+        env.pop("S4S_PAIRS", None)
+        isolate_jev(env)
+        return env
+
+    def test_scan_finds_a_store_only_value_and_never_passes_it_as_an_argument(self):
+        (self.root / "tree" / "notes.txt").write_text("pasted %s here\n" % self.SECRET, encoding="utf-8")
+        for searcher, path in UrlCredentials.SEARCHERS.items():
+            with self.subTest(searcher=searcher):
+                self.argv_log.unlink(missing_ok=True)
+                result = subprocess.run(["sh", str(SCRIPT), "scan"], cwd=self.root / "tree", env=self.env(path),
+                                        capture_output=True, text=True, timeout=120)
+                self.assertIn("YOURS: $secret:example-store-token found in", result.stdout, result.stderr)
+                self.assertNotIn(self.SECRET, result.stdout + result.stderr)
+                self.assertTrue(self.argv_log.exists())
+                self.assertNotIn(self.SECRET, self.argv_log.read_text())
+
+    def test_mask_redacts_a_store_only_value_in_place(self):
+        session = self.home / ".codex" / "sessions" / "rollout.jsonl"
+        session.parent.mkdir(parents=True)
+        session.write_text('{"text": "value %s"}\n' % self.SECRET, encoding="utf-8")
+        result = subprocess.run(["sh", str(SCRIPT), "mask", "--apply", "--no-prune"], cwd=self.root,
+                                env=self.env(os.environ.get("PATH", "/usr/bin:/bin")),
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        text = session.read_text()
+        self.assertNotIn(self.SECRET, text)
+        self.assertIn("*" * len(self.SECRET), text)
+        self.assertNotIn(self.SECRET, result.stdout + result.stderr)
+
+    def test_an_unreadable_store_is_named_and_the_scan_goes_on(self):
+        self.write_stub("security", "exit 44\n")
+        (self.root / "tree" / "notes.txt").write_text("nothing\n", encoding="utf-8")
+        result = subprocess.run(["sh", str(SCRIPT), "scan"], cwd=self.root / "tree",
+                                env=self.env("/usr/bin:/bin"), capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("local-secrets values not read:", result.stderr)
+
 
 class RefreshTargetsDropCodexbar(unittest.TestCase):
     """sd:12611: codexbar is gone, so refresh names no codexbar config."""
