@@ -37,7 +37,7 @@ alone. Metric names and labels are in `push.py`'s docstring and code.
 
 `./telemetry.sh push` reads the host, and on the hub the workflow
 database (read-only, no new store), and sends one OTLP/HTTP request.
-Run it every five minutes with
+Run it every ten minutes (sd:13542) with
 `local-cron-jobs/examples/telemetry-push.job`, copied to
 `<config>/cron-jobs/jobs/`. Build and ship events go once each:
 `state/push-cursor.json` moves only after the collector took the request

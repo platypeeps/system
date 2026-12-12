@@ -1209,7 +1209,7 @@ class BackupVerifyDailyTest(unittest.TestCase):
 
 
 class TelemetryPushTest(unittest.TestCase):
-    """The five-minute push (sd:12652) passes `push`'s exit 3, mode off,
+    """The ten-minute push (sd:12652, sd:13542) passes `push`'s exit 3, mode off,
     as 0; a collector that did not take the points, exit 1, fails it."""
 
     def test_the_job_runs_push_and_passes_only_exit_3(self):
@@ -1228,6 +1228,33 @@ class TelemetryPushTest(unittest.TestCase):
                     "PUSH_MARKER": str(marker), "PUSH_RC": str(push_rc)})
                 self.assertEqual(result.returncode, job_rc, result.stdout + result.stderr)
                 self.assertEqual(marker.read_text().splitlines(), ["push"])
+
+
+class PollerCadenceTest(unittest.TestCase):
+    """The frequent pollers' audited schedules (sd:13542): each wakes
+    launchd, and on the hub most read the workflow database.
+
+    service-status stays at 5: the Usage page reads its rows stale after
+    15 minutes, and a 10-minute run with a 4-minute bound leaves one late
+    run short of that. repo-sync-follow stays at 5: satellites run it, it
+    costs one tag fetch, and cswap's refusal count waits on it.
+    workspace-mcp-watch stays at 10 (operator, sd:13542). telemetry-push
+    goes to 10: its events move once by cursor, so a wider slot loses
+    none; only the gauges sample half as often."""
+
+    WANT = {
+        "cswap-sync": "*/5 * * * *",
+        "service-status": "*/5 * * * *",
+        "repo-sync-follow": "*/5 * * * *",
+        "telemetry-push": "*/10 * * * *",
+        "workspace-mcp-watch": "*/10 * * * *",
+    }
+
+    def test_each_poller_runs_on_its_audited_schedule(self):
+        for job, schedule in self.WANT.items():
+            with self.subTest(job):
+                text = (EXAMPLES / f"{job}.job").read_text()
+                self.assertIn(f'\nJOB_SCHEDULE="{schedule}"\n', text)
 
 
 if __name__ == "__main__":
