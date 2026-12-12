@@ -2463,8 +2463,9 @@ class Live(unittest.TestCase):
 
 
 #: A body nested past json's depth: json.loads raises RecursionError.
-#: Python 3.15 parses 100000 levels and raises by 200000; older ones
-#: raise near 1000. DEEP, 10000 levels, is a field's value.
+#: Python 3.14 and 3.15 parse 100000 levels and raise by 200000; 3.13
+#: raises near 1000. DEEP, 10000 levels, is a field's value; its label
+#: is a name, as repr() overflows 3.13's stack (sd:13553).
 LEVELS = 200000
 DEEP_TEXT = "[" * LEVELS + "]" * LEVELS
 DEEP = []
@@ -2502,7 +2503,8 @@ def hostile(answer, deep=True):
     every number in the answer set to each magnitude at once."""
     for path in list(paths(answer)):
         for new in MAGNITUDES + WRONG + ((DEEP,) if deep else ()):
-            yield "%s=%s" % ("/".join(map(str, path)), repr(new)[:20]), put(answer, path, new)
+            shown = "DEEP" if new is DEEP else repr(new)[:20]
+            yield "%s=%s" % ("/".join(map(str, path)), shown), put(answer, path, new)
     for magnitude in MAGNITUDES:
         yield "every number=%r" % (magnitude,), replace_numbers(answer, magnitude)
 

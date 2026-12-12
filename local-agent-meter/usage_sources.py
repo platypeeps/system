@@ -760,8 +760,10 @@ def read_provider(name, env, fetch, now, cap=None, fixed=None):
         fields = reader(env, fetch, now)
     except ReadFailed as e:
         return reading(name, "unknown", "api", error=str(e))
-    except (AttributeError, TypeError, ValueError, OverflowError) as e:
-        # One provider's answer never costs the run (sd:9256 review).
+    except (AttributeError, TypeError, ValueError, OverflowError, RecursionError) as e:
+        # One provider's answer never costs the run (sd:9256 review); on
+        # 3.13 a field nested past the stack raises RecursionError
+        # (sd:13553).
         return reading(name, "unknown", "api", error="another shape: %s" % type(e).__name__)
     if cap is not None and fields.get("spend"):
         fields["spend"].setdefault("limit", cap)

@@ -39,7 +39,7 @@ case "${1:-}" in
 esac
 
 cd "$CI_SYSTEM_ROOT"
-python3 -c 'import sys; assert sys.version_info[:2] == (3, 15), sys.version'
+python3 -c 'import sys; assert sys.version_info[:2] >= (3, 13), sys.version'
 test -f "$SD_ACCEPTANCE_PACK/bin/sd-ship"
 test -f "$SD_ACCEPTANCE_PACK/bin/sd-docs-lint"
 
