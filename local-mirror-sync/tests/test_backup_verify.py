@@ -1,6 +1,9 @@
 """backup-verify.py: one freshness and readability check per target (sd:13528)."""
+import gzip
 import importlib.util
 import io
+import json
+import sqlite3
 import os
 import subprocess
 import sys
@@ -14,6 +17,16 @@ SCRIPT = Path(__file__).resolve().parents[1] / "backup-verify.py"
 spec = importlib.util.spec_from_file_location("backup_verify", SCRIPT)
 bv = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bv)
+
+
+def real_db(path: Path, rows: int = 1) -> None:
+    with sqlite3.connect(path) as db:
+        db.execute("create table items (id integer primary key, body text)")
+        db.executemany("insert into items (body) values (?)", [("x" * 200,)] * rows)
+    db.close()
+
+
+MANIFEST = json.dumps({"counts": {"items": 1}, "entries": {"sd.db": "0" * 64}}).encode()
 
 
 class Targets(unittest.TestCase):
@@ -33,7 +46,7 @@ class Targets(unittest.TestCase):
             rc = bv.main(list(argv), self.env)
         return rc, out.getvalue()
 
-    def copy(self, name: str, age_hours: float, body: bytes = b"x") -> Path:
+    def copy(self, name: str, age_hours: float, body: bytes = gzip.compress(b"x")) -> Path:
         path = self.tmp / "roots" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(body)
@@ -64,13 +77,40 @@ class Targets(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("FAIL  nightly: ", out)
         self.assertIn("sd.db", out)
-        (snap / "sd.db").write_bytes(b"x")
+        real_db(snap / "sd.db")
         rc, out = self.run_main()
         self.assertEqual(rc, 1, out)
         self.assertIn("backup-manifest.json", out)
-        (snap / "backup-manifest.json").write_bytes(b"{}")
+        (snap / "backup-manifest.json").write_bytes(MANIFEST)
         rc, out = self.run_main()
         self.assertEqual((rc, out), (0, "ok    nightly\n"))
+
+    def test_a_damaged_newest_copy_fails(self) -> None:
+        """sd:13700: a one-byte gzip, a truncated sd.db or a {} manifest
+        passed, as only a byte was read; a real copy passes."""
+        whole = gzip.compress(b"payload" * 1000)
+        self.copy("cut/system-config-a.tar.gz", 1, whole[: len(whole) // 2])
+        self.copy("byte/system-config-a.tar.gz", 1, whole[:1])
+        self.copy("good/system-config-a.tar.gz", 1, whole)
+        snaps = {}
+        for name in ("onebyte", "truncated", "emptyjson", "good"):
+            snap = self.tmp / "snaps" / name / "2026-12-11"
+            snap.mkdir(parents=True)
+            real_db(snap / "sd.db", rows=200)
+            (snap / "backup-manifest.json").write_bytes(MANIFEST)
+            snaps[name] = snap
+        (snaps["onebyte"] / "sd.db").write_bytes(b"x")
+        db = snaps["truncated"] / "sd.db"
+        db.write_bytes(db.read_bytes()[: db.stat().st_size // 2])
+        (snaps["emptyjson"] / "backup-manifest.json").write_bytes(b"{}")
+        self.conf("".join(f"{n}|{self.tmp}/roots/{n}|30|*.tar.gz\n" for n in ("cut", "byte", "good"))
+                  + "".join(f"s-{n}|{self.tmp}/snaps/{n}|30|20*\n" for n in snaps))
+        rc, out = self.run_main()
+        self.assertEqual(rc, 1, out)
+        for name in ("cut", "byte", "s-onebyte", "s-truncated", "s-emptyjson"):
+            self.assertIn(f"FAIL  {name}: ", out)
+        self.assertIn("ok    good\n", out)
+        self.assertIn("ok    s-good\n", out)
 
     def test_an_unreadable_snapshot_part_fails(self) -> None:
         """Lead review of sd:13528: a part that exists but cannot be read passed."""
