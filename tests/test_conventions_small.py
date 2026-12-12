@@ -79,6 +79,51 @@ class GraphitiPassword(Scratch):
         done = self.start()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
+    def secret(self, value):
+        """A registry line and a `security` stub: `graphiti-pw` reads `value`."""
+        folder = self.config / "secrets"
+        folder.mkdir(parents=True)
+        (folder / "secrets.list").write_text(
+            "graphiti-pw keychain:example-graphiti graphiti-mcp machine -\n")
+        self.stub("security", f"printf '%s' '{value}'")
+
+    def docker_saw(self):
+        """`docker` records its arguments and the password it was given."""
+        self.stub("docker", f'printf "%s\\n" "$*" >> "{self.root}/args"\n'
+                            f'printenv FALKORDB_PASSWORD > "{self.root}/password"')
+
+    def test_a_secret_reference_reaches_compose_resolved(self):
+        """sd:13530: compose read the .env raw, so `@secret:` reached the
+        container as text and the import refused the tool."""
+        self.write_env("@secret:graphiti-pw")
+        self.secret("resolved-example")
+        self.docker_saw()
+        done = run(["sh", str(REPO_ROOT / "local-graphiti-mcp/graphiti-mcp.sh"), "start"],
+                   self.env, self.root)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((self.root / "password").read_text().strip(), "resolved-example")
+        self.assertNotIn(str(self.config), (self.root / "args").read_text())
+
+    def test_compose_reads_no_env_file(self):
+        compose = (REPO_ROOT / "local-graphiti-mcp/docker-compose.yml").read_text()
+        self.assertNotIn("env_file", compose)
+
+    def test_a_reference_that_does_not_resolve_starts_nothing(self):
+        self.write_env("@secret:graphiti-pw")
+        self.secret("")
+        self.docker_saw()
+        done = run(["sh", str(REPO_ROOT / "local-graphiti-mcp/graphiti-mcp.sh"), "start"],
+                   self.env, self.root)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertFalse((self.root / "args").exists())
+
+    def test_an_exported_password_needs_no_file(self):
+        self.docker_saw()
+        done = run(["sh", str(REPO_ROOT / "local-graphiti-mcp/graphiti-mcp.sh"), "start"],
+                   dict(self.env, FALKORDB_PASSWORD="exported-example"), self.root)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((self.root / "password").read_text().strip(), "exported-example")
+
 
 class LlamaDir(Scratch):
     def test_the_checkout_is_overridable(self):

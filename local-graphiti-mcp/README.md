@@ -23,13 +23,16 @@ cp .env.example ~/.config/system/graphiti-mcp/.env   # once, fill in GOOGLE_API_
   Container-internal ports are still `6379`/`3000`. Override the host side
   with `GRAPHITI_FALKORDB_PORT` / `GRAPHITI_UI_PORT`.
 - API keys live only in `~/.config/system/graphiti-mcp/.env` (`$SYSTEM_TOOLS_CONFIG/graphiti-mcp/` when that is set), outside the
-  checkout. The script passes that path to compose (`--env-file` and
-  `GRAPHITI_ENV_FILE`) and refuses to start without it; a `./.env` here is ignored.
+  checkout, or in the environment. The script loads it with `st_source_env`,
+  so a `@secret:<name>` value resolves through `local-secrets` (sd:13530),
+  and compose fills the container's `environment:` list from the result; it
+  reads no env file, and a `./.env` here is ignored. Start refuses without a
+  `FALKORDB_PASSWORD`. A variable the container needs goes in that list.
 
 ## Auth
 
 `FALKORDB_PASSWORD` in that `.env` protects the embedded FalkorDB (published on
 host `:6381`). The upstream image only feeds it to the MCP client, so
 `docker-compose.yml` overrides the entrypoint to patch `--requirepass` into
-the server at container start. Empty password = no auth. Connect with
+the server at container start. Connect with
 `redis://default:<password>@localhost:6381`; UI on `:3004` takes the same.
