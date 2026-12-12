@@ -659,6 +659,23 @@ class HubDeferTest(unittest.TestCase):
         self.assertTrue(self.marker(f).with_name("refresh-deferred.claimed").exists())
         self.assertEqual(befores, [f.head(system), f.head(pack)])
 
+    def test_a_claim_that_cannot_be_made_fails_and_keeps_the_marker(self):
+        """NEW. A marker follow cannot rename is not read as nothing
+        deferred: follow exits 1, names it and moves nothing."""
+        f = self.fixture()
+        system, pack, befores, _ = self.behind_pair(f)
+        folder = self.marker(f).parent
+        folder.mkdir(parents=True, exist_ok=True)
+        self.marker(f).write_text("deferred\n")
+        folder.chmod(0o500)
+        self.addCleanup(folder.chmod, 0o700)
+
+        result = f.run("follow", expect=1)
+
+        self.assertIn("cannot claim the deferred refresh", result.stderr)
+        self.assertTrue(self.marker(f).exists())
+        self.assertEqual(befores, [f.head(system), f.head(pack)])
+
     def test_hub_follow_without_a_deferral_moves_nothing(self):
         """PIN. No marker: the hub's follow says so and drains nothing."""
         f = self.fixture()
