@@ -54,8 +54,8 @@ def parse_line(line: str) -> tuple[str, Path, float, str]:
         raise ConfError("the name is empty")
     if not path.startswith("/"):
         raise ConfError(f"{name}: the path must be absolute")
-    if "change-me" in path:
-        raise ConfError(f"{name}: the path is still the change-me placeholder")
+    if "change-me" in path or "change-me" in glob:
+        raise ConfError(f"{name}: a field is still the change-me placeholder")
     try:
         if not hours.isascii():
             raise ValueError(hours)
@@ -148,7 +148,15 @@ def main(argv: list[str], environ: dict[str, str] | None = None) -> int:
     if not conf.is_file():
         print(f"backup-verify: nothing to check, no {conf}")
         return 3
-    targets, errors = read_conf(conf.read_text(encoding="utf-8", errors="replace"))
+    try:
+        text = conf.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        # A conf that does not read is a conf error, not a bad backup: the
+        # report opens and nothing pages (lead review of sd:13528).
+        print(f"FAIL  {conf.name} cannot be read ({exc.strerror})")
+        print(f"SD_REPORT_ATTENTION: data safe, one step failed: {conf.name} needs fixing")
+        return 1
+    targets, errors = read_conf(text)
     if not targets and not errors:
         print(f"backup-verify: nothing to check, {conf} names no target")
         return 3

@@ -104,6 +104,22 @@ class Targets(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertNotIn("data safe", out)
 
+    def test_a_change_me_glob_or_an_unreadable_conf_is_a_conf_error(self) -> None:
+        """Lead review of sd:13528: a change-me glob failed as a missing
+        backup, and an unreadable conf raised before the data-safe marker."""
+        (self.tmp / "roots").mkdir()
+        self.conf(f"cfg|{self.tmp}/roots|30|system-config-change-me-host-*.tar.gz\n")
+        rc, out = self.run_main()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("change-me placeholder", out)
+        self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: ", out)
+        from unittest import mock
+        with mock.patch.object(Path, "read_text", side_effect=PermissionError(13, "Permission denied")):
+            rc, out = self.run_main()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("cannot be read", out)
+        self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: ", out)
+
     def test_a_stale_newest_copy_fails_by_name(self) -> None:
         self.copy("2026-12-01", 40)
         self.conf(f"nightly|{self.tmp}/roots|30\n")
