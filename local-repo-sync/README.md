@@ -214,7 +214,10 @@ another pinned checkout's failure holds nothing, waiting 60 s on the lanes;
 busy again, it defers again. A system that does not switch holds the pack,
 and a pack that does not switch puts system back. With no ssh key in the
 agent, as after a reboot, the replay runs over https, as sync does (sd:7676).
-Every replay that ran, a failed one too, runs `agent-prompt.sh refresh
+A replay that fails with system and the pack at origin (a hub-pin that did
+not go out, a failed make setup) is not queued again: it fails once, data
+safe, as a post-merge does, and a kept claim would stop the services again
+on every run. Every replay that ran, a failed one too, runs `agent-prompt.sh refresh
 --apply`, as post-merge would have; a refresh that passed whose prompt
 refresh failed exits 1 once, data safe, naming the commands to run by hand. A failed replay keeps the marker and
 prints the cron runner's data-safe line unless a refresh intent record is left. It prints what it waits on

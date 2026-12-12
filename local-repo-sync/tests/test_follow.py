@@ -812,7 +812,27 @@ class HubDeferTest(unittest.TestCase):
 
         self.assertEqual(news, [f.head(system), f.head(pack)])
         self.assertEqual(["refresh --apply"], f.prompt_calls())
-        self.assertTrue(claim.exists())
+        self.assertFalse(claim.exists())
+
+    def test_a_failed_replay_with_the_pair_at_origin_is_not_requeued(self):
+        """NEW, ruling round. With no key and no https login after a
+        reboot the pair moves and hub-pin does not go out. The deferral is
+        done: a kept claim replayed every five minutes, and each replay
+        stopped the hub services again. It fails once, data safe."""
+        f = self.fixture()
+        system, pack, _, news = self.behind_pair(f)
+        claim = self.deferred(f)
+
+        result = f.run("follow", expect=1, extra_env={"FENCE_RC": "1"})
+
+        self.assertEqual(news, [f.head(system), f.head(pack)])
+        self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: deferred refresh", result.stdout)
+        self.assertIn("not queued again", result.stdout)
+        self.assertFalse(claim.exists())
+        stops = len([c for c in f.make_calls() if "bootout" in c])
+        again = f.run("follow", expect=0, extra_env={"FENCE_RC": "1"})
+        self.assertIn("nothing deferred", again.stdout)
+        self.assertEqual(stops, len([c for c in f.make_calls() if "bootout" in c]))
 
     def test_a_prompt_refresh_that_fails_fails_the_replay(self):
         """NEW, review. post-merge fails when its prompt refresh does; the

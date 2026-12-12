@@ -2123,6 +2123,16 @@ follow_fetch() {
 # and exits 0 with a new marker, which covers the claim. A crash leaves the
 # claim, and the next run replays it; a refresh at origin moves nothing.
 # Each replay that ran refreshes the agent prompts, as post-merge would.
+# Whether checkout $1 is at its origin's default branch, fetched now: a
+# stale ref would read a checkout the merge has not reached as done. No
+# checkout ($1 empty) holds nothing.
+at_origin() {
+  [ -n "$1" ] || return 0
+  bound_step 300 git -C "$1" $FG_GIT fetch -q origin < /dev/null 2> /dev/null || return 1
+  o_def=$(pin_default "$1") || return 1
+  [ "$(git -C "$1" rev-parse HEAD)" = "$(git -C "$1" rev-parse -q --verify "refs/remotes/origin/$o_def")" ]
+}
+
 follow_hub() {
   if [ -e "$REFRESH_DEFERRED" ] && ! mv -f "$REFRESH_DEFERRED" "$REFRESH_DEFERRED.claimed" \
       && [ -e "$REFRESH_DEFERRED" ]; then
@@ -2166,6 +2176,15 @@ follow_hub() {
   fi
   # Data safe only when no refresh intent record is left: one left means
   # a restore that did not finish, services stopped, and that pages.
+  # With the pair at origin, freshly fetched, the deferral is done and what
+  # failed is a later step (a hub-pin not published, a make setup): a kept
+  # claim would stop the services again every run, so it fails once, as a
+  # post-merge does, and the flagged line above names the remedy.
+  if [ ! -e "$REFRESH_INTENT" ] && at_origin "$h_sys" && at_origin "$h_pack"; then
+    rm -f "$REFRESH_DEFERRED.claimed"
+    echo "SD_REPORT_ATTENTION: data safe, one step failed: deferred refresh exited $h_rc with system and the pack at origin; not queued again: fix the step above, then refresh"
+    return "$h_rc"
+  fi
   if [ ! -e "$REFRESH_INTENT" ]; then
     echo "SD_REPORT_ATTENTION: data safe, one step failed: deferred refresh exited $h_rc; it stays queued ($REFRESH_DEFERRED.claimed) and the next run retries"
   fi
