@@ -1851,6 +1851,7 @@ refresh() {
       r_failed=$((r_failed + 1)) r_hub_failed=$((r_hub_failed + 1))
     else
       r_held=""
+      : > "$TMPD/moved"
       while IFS=$US read -r r_dir r_rev <&3; do
         # System moves first: one that did not switch holds the pack, so
         # the pair never splits (sd:13508).
@@ -1863,13 +1864,23 @@ refresh() {
         # checkout's lib/, so the hub serves the new HEAD and hub-pin must
         # name it; withholding it refused the satellites for hours (sd:10986).
         r_rc=0
+        r_old=$(git -C "$r_dir" rev-parse HEAD)
         pin_move "$r_dir" "$r_rev" refresh refreshed || r_rc=$?
+        if [ "$r_rc" -ne 1 ] && hub_checkout "$r_dir" > /dev/null; then
+          printf '%s\n' "$r_dir$US$r_old" >> "$TMPD/moved"
+        fi
         # 0 or 2: the pack is at the planned commit.
         if [ "$r_rc" -ne 1 ] && [ "$(hub_checkout "$r_dir" || true)" = pack ]; then r_pack_moved=1; fi
         if [ "$r_rc" -ne 0 ]; then
           r_failed=$((r_failed + 1))
           if [ "$r_rc" -ne 2 ] && hub_checkout "$r_dir" > /dev/null; then
             r_hub_failed=$((r_hub_failed + 1)) r_held=1
+            # The pack moves last: one that did not switch puts system
+            # back, so the hub never serves a split pair (sd:13508).
+            while IFS=$US read -r r_was r_sha <&4; do
+              back_to "$r_was" "$r_sha" || r_failed=$((r_failed + 1))
+            done 4< "$TMPD/moved"
+            : > "$TMPD/moved"
           fi
         fi
         echo
@@ -2083,6 +2094,7 @@ follow_prompt() {
   p_refused=$(sed -nE 's/^  (DIFFERS|UNKNOWN) ([^ ]+) .*/\2/p' "$TMPD/prompt" | tr '\n' ' ')
   p_refused=${p_refused% }
   if [ -n "$p_refused" ]; then p_what="refused $p_refused"; else p_what=failed; fi
+  PROMPT_FAILED="$p_what; by hand: sh '$p_ap' diff, then capture <target> --apply or refresh --force"
   flag "!!! agent-prompt.sh refresh --apply $p_what; the move stands; by hand: sh '$p_ap' diff, then capture <target> --apply or refresh --force"
 }
 
@@ -2103,13 +2115,14 @@ follow_fetch() {
 # before any move, so a refusal moves nothing; a failed move puts back every
 # checkout this run moved, so the two never stay out of step.
 # On the hub, follow replays a refresh `make post-merge` deferred
-# (sd:13508) as one refresh of every pinned checkout: it fetches and
-# checks system and the pack before it moves either, so the pair moves
-# together. The marker is renamed to its claim first: a deferral written
+# (sd:13508) as one refresh of system and the pack: it fetches and
+# checks both before it moves either, and a checkout that does not switch
+# holds or puts back the other, so the pair moves together. The marker is renamed to its claim first: a deferral written
 # while the replay runs keeps its own marker for the next run. A claim
 # goes only once a refresh exits 0; a busy lane defers again (60 s bound)
 # and exits 0 with a new marker, which covers the claim. A crash leaves the
 # claim, and the next run replays it; a refresh at origin moves nothing.
+# Each replay that ran refreshes the agent prompts, as post-merge would.
 follow_hub() {
   if [ -e "$REFRESH_DEFERRED" ] && ! mv -f "$REFRESH_DEFERRED" "$REFRESH_DEFERRED.claimed" \
       && [ -e "$REFRESH_DEFERRED" ]; then
@@ -2133,14 +2146,23 @@ follow_hub() {
   set --
   [ -z "$h_sys" ] || set -- "$h_sys"
   [ -z "$h_pack" ] || set -- "$@" "$h_pack"
+  # The cron job's agent holds no key after a reboot: with none, the run
+  # fetches and publishes over https, as sync does (sd:7676).
+  ssh_preflight || true
   REPO_SYNC_LANES_ONLY=1 REPO_SYNC_DEFER_BUSY=1 REPO_SYNC_DRAIN_WAIT="${REPO_SYNC_DRAIN_WAIT:-60}" \
     sh "$DIR/repo-sync.sh" refresh "$@" < /dev/null || h_rc=$?
+  # post-merge's prompt refresh ran against the old system, so every
+  # replay that ran runs it, a failed one too: system may have moved. A
+  # replay deferred again left a new marker and moved nothing.
+  PROMPT_FAILED=""
+  if [ -n "$h_sys" ] && [ ! -e "$REFRESH_DEFERRED" ]; then follow_prompt "$h_sys"; fi
   if [ "$h_rc" -eq 0 ]; then
     rm -f "$REFRESH_DEFERRED.claimed"
-    # post-merge's prompt refresh ran against the old system; a replay
-    # deferred again moved nothing, and the next one runs it.
-    if [ -n "$h_sys" ] && [ ! -e "$REFRESH_DEFERRED" ]; then follow_prompt "$h_sys"; fi
-    return 0
+    [ -n "$PROMPT_FAILED" ] || return 0
+    # As post-merge does, fail once and name the remedy: a refused target
+    # stays refused until someone captures it, so no retry is queued.
+    echo "SD_REPORT_ATTENTION: data safe, one step failed: agent-prompt.sh refresh --apply $PROMPT_FAILED"
+    return 1
   fi
   # Data safe only when no refresh intent record is left: one left means
   # a restore that did not finish, services stopped, and that pages.

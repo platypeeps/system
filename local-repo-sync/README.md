@@ -211,9 +211,12 @@ the `repo-sync-follow` job, which machine-setup's cron stage installs on a
 hub; elsewhere a busy lane refuses as before. On the hub, `follow` replays it
 as one refresh of system and the pack alone, so the pair moves together and
 another pinned checkout's failure holds nothing, waiting 60 s on the lanes;
-busy again, it defers again. A system that does not switch holds the pack.
-After a replay that moved, it runs `agent-prompt.sh refresh --apply`, as
-post-merge would have. A failed replay keeps the marker and
+busy again, it defers again. A system that does not switch holds the pack,
+and a pack that does not switch puts system back. With no ssh key in the
+agent, as after a reboot, the replay runs over https, as sync does (sd:7676).
+Every replay that ran, a failed one too, runs `agent-prompt.sh refresh
+--apply`, as post-merge would have; a refresh that passed whose prompt
+refresh failed exits 1 once, data safe, naming the commands to run by hand. A failed replay keeps the marker and
 prints the cron runner's data-safe line unless a refresh intent record is left. It prints what it waits on
 when the wait starts and once a minute after that. Past the bound, refresh
 refuses with nothing moved and names the busy lane or the gate. When `sd`

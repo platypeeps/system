@@ -766,6 +766,67 @@ class HubDeferTest(unittest.TestCase):
         self.assertNotIn(str(other), result.stdout)
         self.assertEqual([], list(self.marker(f).parent.glob("refresh-deferred*")))
 
+    def deferred(self, f):
+        self.marker(f).parent.mkdir(parents=True, exist_ok=True)
+        self.marker(f).write_text("deferred\n")
+        return self.marker(f).with_name("refresh-deferred.claimed")
+
+    def test_a_replay_with_no_ssh_key_fetches_and_publishes_over_https(self):
+        """NEW, review. After a reboot the cron job's agent holds no key:
+        the replay points the run at https first, as sync does (sd:7676),
+        so it fetches, moves the pair and publishes hub-pin."""
+        f = self.fixture()
+        system, pack, _, news = self.behind_pair(f)
+        for repo, name in ((system, "system"), (pack, "pack")):
+            f.git(repo, "remote", "set-url", "origin", f"git@github.com:a/{name}")
+        claim = self.deferred(f)
+
+        f.run("follow", expect=0, extra_env={"REPO_SYNC_GITHUB_HTTPS": f"file://{f.tmp}/bare/"})
+
+        self.assertEqual(news, [f.head(system), f.head(pack)])
+        self.assertFalse(claim.exists())
+
+    def test_a_failed_pack_switch_puts_system_back(self):
+        """NEW, review. System moves first: a pack that then does not
+        switch puts system back, so the hub never serves a split pair."""
+        f = self.fixture()
+        system, pack, befores, _ = self.behind_pair(f)
+        (pack / "later").write_text("in the way\n")
+        claim = self.deferred(f)
+
+        result = f.run("follow", expect=1)
+
+        self.assertIn(f"put {system} back", result.stdout)
+        self.assertEqual(befores, [f.head(system), f.head(pack)])
+        self.assertIsNone(f.hub_pin(system))
+        self.assertTrue(claim.exists())
+
+    def test_a_replay_that_moved_and_then_failed_still_refreshes_the_prompts(self):
+        """NEW, review. A hub-pin that does not go out fails the replay
+        after system moved: the prompts follow the move, not the exit."""
+        f = self.fixture()
+        system, pack, _, news = self.behind_pair(f)
+        claim = self.deferred(f)
+
+        f.run("follow", expect=1, extra_env={"FENCE_RC": "1"})
+
+        self.assertEqual(news, [f.head(system), f.head(pack)])
+        self.assertEqual(["refresh --apply"], f.prompt_calls())
+        self.assertTrue(claim.exists())
+
+    def test_a_prompt_refresh_that_fails_fails_the_replay(self):
+        """NEW, review. post-merge fails when its prompt refresh does; the
+        replay says so too, data safe, with the commands to run by hand."""
+        f = self.fixture()
+        system, pack, _, news = self.behind_pair(f)
+        self.deferred(f)
+
+        result = f.run("follow", expect=1, extra_env={"PROMPT_RC": "1"})
+
+        self.assertEqual(news, [f.head(system), f.head(pack)])
+        self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: agent-prompt.sh refresh --apply",
+                      result.stdout)
+
     def test_hub_follow_without_a_deferral_moves_nothing(self):
         """PIN. No marker: the hub's follow says so and drains nothing."""
         f = self.fixture()
