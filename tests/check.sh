@@ -37,7 +37,8 @@ Usage: check.sh run
          the rest, and the run exits 1
   suite  the one suite named by a run_suite line in tests/ci-native.sh
          or a line of tests/macos-only-suites.txt, in the same environment
-         and venv, without the preflight's repository-wide checks;
+         and venv, after the preflight's fast guards and its lint scoped
+         to the suite's folders, without its slow repository-wide checks;
          `make test SUITE=<name>` runs this
   pack   fetch the pack at the pin into .ci/pack and run nothing; a
          hand run with a *_TEST_SCRIPT override takes it (lib/hand-run.sh)
@@ -308,6 +309,23 @@ isolated() {
 # macOS runner builds its venv itself.
 if [ "$1" = suite ]; then
   job=suite
+  # sd:13507: the preflight's fast guards and its lint first, the lint
+  # scoped to the folders the suite's line runs from, so a lint or
+  # contract break fails here and not in the lane. Its name is matched
+  # whole, or with a part number (repo-sync-1), never as a pattern.
+  folders="$(
+    { sed -n 's/^[[:space:]]*run_suite[[:space:]]//p' "$DIR/ci-native.sh"; sh "$DIR/run-macos-only.sh" list; } \
+    | awk -v n="$2" '$1 == n || (index($1, n "-") == 1 && substr($1, length(n) + 2) ~ /^[1-9]$/) {
+        for (i = 2; i <= NF; i++) if ($i ~ /\//) { split($i, p, "/"); print p[1]; break } }' \
+    | sort -u | tr '\n' ' ')"
+  folders="${folders% }"
+  if [ -n "$folders" ]; then
+    echo "== quick preflight: $folders"
+    scope_saved="$SUITE_FOLDERS"
+    SUITE_FOLDERS="$folders"
+    isolated /bin/bash --noprofile --norc "$DIR/ci-native.sh" quick
+    SUITE_FOLDERS="$scope_saved"
+  fi
   if sh "$DIR/run-macos-only.sh" list | awk '{ print $1 }' | grep -qxF "$2"; then
     isolated sh "$DIR/run-macos-only.sh" "$2"
   else

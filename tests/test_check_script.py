@@ -553,6 +553,43 @@ class OneSuite(CheckFixture):
         self.assertIn("check.sh: suite repo-sync passed", done.stdout)
         self.assertEqual(git("rev-parse", "HEAD", cwd=self.root / ".ci/pack"), self.pin)
 
+    def with_suite_lines(self, *lines):
+        """The stub plus run_suite lines after an exit, as check.sh reads
+        them, and a `quick` mode that records its scope and fails when
+        quick-fails exists."""
+        stub = self.root / "tests/ci-native.sh"
+        quick = ('if [ "$1" = quick ]; then echo "$SUITE_FOLDERS" > "$CI_SYSTEM_ROOT/quick-ran"; '
+                 '[ ! -f "$CI_SYSTEM_ROOT/quick-fails" ] || exit 5; exit 0; fi\n')
+        body = stub.read_text().replace("#!/bin/sh\n", "#!/bin/sh\n" + quick, 1)
+        stub.write_text(body + "exit 0\n" + "".join(f"    run_suite {line}\n" for line in lines))
+
+    def test_a_suite_runs_the_quick_preflight_scoped_to_its_folder(self):
+        """NEW (sd:13507): half the lane's gate failures were the
+        preflight's lint and contract guards, which a suite run skipped."""
+        self.with_suite_lines("example sh local-example/example.sh test -v",
+                              "example-wide sh local-other/other.sh test -v")
+        (self.root / "holds-shared-example").touch()
+        done = self.check("suite", "example")
+        self.assertEqual("local-example", (self.root / "quick-ran").read_text().strip())
+        self.assertIn("== quick preflight: local-example", done.stdout)
+        self.assertFalse((self.root / "preflight-ran").exists(), "a suite run ran the full preflight")
+        self.assertIn("SUITE_FOLDERS=*", (self.root / "scopes").read_text())
+
+    def test_a_suite_in_parts_lints_the_folder_of_each_part(self):
+        self.with_suite_lines("split-1 sh local-split/split.sh test -v -p 'a*.py'",
+                              "split-2 sh local-split/split.sh test -v -p 'b*.py'")
+        (self.root / "parts-repo-sync-split").touch()
+        self.check("suite", "split")
+        self.assertEqual("local-split", (self.root / "quick-ran").read_text().strip())
+
+    def test_a_failing_quick_preflight_fails_before_the_suite(self):
+        self.with_suite_lines("example sh local-example/example.sh test -v")
+        (self.root / "holds-shared-example").touch()
+        (self.root / "quick-fails").touch()
+        done = self.check("suite", "example", expect=5)
+        self.assertEqual([], self.ran())
+        self.assertNotIn("passed", done.stdout)
+
     def test_a_suite_in_parts_runs_by_its_whole_name(self):
         """NEW (sd:3962). repo-sync runs as repo-sync-1 and repo-sync-2;
         `make test SUITE=repo-sync` still names it, and runs both."""

@@ -13,6 +13,7 @@ usage() {
   cat <<'USAGE'
 Usage: ci-native.sh preflight
        ci-native.sh venv
+       ci-native.sh quick
        ci-native.sh leg repo-sync|tools|shared
 
   preflight  sd-docs-lint, the citation, Jev contract,
@@ -20,6 +21,9 @@ Usage: ci-native.sh preflight
              $CI_WORK_ROOT/venv with the pack's lib/ (sd_db) installed
   venv       only that venv, without the repository-wide checks: what
              `check.sh suite` (`make test SUITE=<name>`) runs (sd:10177)
+  quick      the preflight's fast guards and its lint, the lint scoped
+             to SUITE_FOLDERS: what `check.sh suite` runs before the
+             suite (sd:13507); the slow full-tree probes stay in preflight
   leg NAME   every run_suite line of one leg, under the preflight's venv
 
 Run it through tests/check.sh (or `make check`) on a workstation; it expects
@@ -29,7 +33,7 @@ USAGE
 
 case "${1:-}" in
   -h|--help|help) usage; exit 0 ;;
-  preflight|venv) [ "$#" -eq 1 ] || { usage >&2; exit 1; } ;;
+  preflight|venv|quick) [ "$#" -eq 1 ] || { usage >&2; exit 1; } ;;
   leg) [ "$#" -eq 2 ] || { usage >&2; exit 1; }; SUITE_LEG="$2" ;;
   *) usage >&2; exit 1 ;;
 esac
@@ -38,6 +42,17 @@ cd "$CI_SYSTEM_ROOT"
 python3 -c 'import sys; assert sys.version_info[:2] >= (3, 13), sys.version'
 test -f "$SD_ACCEPTANCE_PACK/bin/sd-ship"
 test -f "$SD_ACCEPTANCE_PACK/bin/sd-docs-lint"
+
+# sd:13507: half the lane's gate failures came from these, which
+# `make test SUITE=` skipped. Stdlib and git (and the lint's Homebrew
+# tools) only, a few seconds in all; the preflight runs each again.
+if [ "$1" = quick ]; then
+  for guard in tests/test_jev_contract.py tests/test_instruction_caps.py tests/test_ports.py \
+      tests/test_product_name.py tests/test_operator_specifics.py tests/test_lint.py; do
+    python3 "$guard"
+  done
+  exit 0
+fi
 
 if [ "$1" = leg ]; then
   # The preflight built it; a leg never builds its own.
