@@ -20,7 +20,8 @@ usage: sd_steps.py shadow-sync|skill-intake|runner STEP...|help
                 the cron stage does not want on this machine is skipped and
                 named: its record, ~/.local/state/cron-jobs/wanted, holds
                 the jobs it decided by profile, hub role and `!` line
-                (sd:13704). With no usable record every step runs. A failed
+                (sd:13704). With no usable record, every step with a job
+                file runs and one with none is skipped and named. A failed
                 step does not stop the next; the runner exits 1 when any
                 failed.
 
@@ -141,6 +142,20 @@ def wanted_jobs(environ) -> set[str] | None:
     return {line for line in text.split("\n") if JOB_NAME.fullmatch(line)} or None
 
 
+def defined(step: str, run=subprocess.run) -> bool:
+    """Whether a job file defines the step in a folder cron-jobs.sh reads.
+    True when the folders cannot be asked: no answer is no licence to skip."""
+    try:
+        asked = run(["sh", str(HERE / "cron-jobs.sh"), "dirs"], stdout=subprocess.PIPE,
+                    stdin=subprocess.DEVNULL)
+    except OSError:
+        return True
+    if asked.returncode != 0:
+        return True
+    folders = asked.stdout.decode("utf-8", "surrogateescape").splitlines()
+    return any(Path(folder, f"{step}.job").is_file() for folder in folders if folder)
+
+
 def runner(environ, steps: list[str], run=subprocess.run) -> int:
     bad = [step for step in steps if not JOB_NAME.fullmatch(step)]
     if not steps or bad:
@@ -151,8 +166,15 @@ def runner(environ, steps: list[str], run=subprocess.run) -> int:
         # cron stage rewrites the record.
         wanted = wanted_jobs(environ)
         if wanted is None:
-            print(f"no record of this machine's jobs (~/{WANTED}); running {step} as listed",
-                  flush=True)
+            # No cron stage has applied here yet, or the machine is set up
+            # by hand: a step with a job file is one it can run; one with
+            # none it never ran, and the call would only fail (sd:13704).
+            if not defined(step, run):
+                print(f"skipped: {step} has no job file here, and there is no record "
+                      f"of this machine's jobs (~/{WANTED})", flush=True)
+                continue
+            print(f"no record of this machine's jobs (~/{WANTED}); running {step}, "
+                  "which has a job file", flush=True)
         elif step not in wanted:
             print(f"skipped: {step} is not one of this machine's jobs (~/{WANTED})", flush=True)
             continue

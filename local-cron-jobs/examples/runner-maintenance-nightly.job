@@ -8,8 +8,9 @@
 # A step the cron stage does not want here is skipped and named: a
 # profile that lists only some of the steps (the laptop example) gets
 # those (sd:13704). The stage's record,
-# ~/.local/state/cron-jobs/wanted, decides, not a plist: with no
-# record every step runs, and a lost plist skips nothing.
+# ~/.local/state/cron-jobs/wanted, decides, not a plist: a lost
+# plist skips nothing. With no record, as on a machine set up by
+# hand, every step with a job file runs.
 #
 # Nightly at 02:45, repo-sync-nightly's old slot; the step jobs are
 # manual since sd:13704, so each runs once a night, from here. Each

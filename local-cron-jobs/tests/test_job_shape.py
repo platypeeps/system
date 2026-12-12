@@ -118,11 +118,13 @@ class OrderedRunners(unittest.TestCase):
     runs only the steps the cron stage wants here, by profile, role and
     `!` line, from the stage's record, and reports the others as skipped."""
 
-    def run_runner(self, name: str, fail: str = "",
-                   wanted: str | None = None) -> tuple[int, list[str], str]:
+    def run_runner(self, name: str, fail: str = "", wanted: str | None = None,
+                   defined: list[str] | None = None, dirs_rc: int = 0) -> tuple[int, list[str], str]:
         """Run the runner's command. `wanted` is the cron stage's record of
-        this machine's jobs, as text; None leaves no record. No plist is
-        installed in any case: a run needs none."""
+        this machine's jobs, as text; None leaves no record. `defined` names
+        the steps with a job file here (default: every step); `dirs_rc` is
+        what `cron-jobs.sh dirs` exits. No plist is installed in any case:
+        a run needs none."""
         import shutil
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
@@ -131,7 +133,13 @@ class OrderedRunners(unittest.TestCase):
             folder.mkdir()
             shutil.copy(FOLDER / "sd_steps.py", folder / "sd_steps.py")
             log = root / "calls"
-            (folder / "cron-jobs.sh").write_text('echo "$*" >> "$CALLS"\n[ "$2" != "$FAIL" ] || exit 7\n')
+            (folder / "cron-jobs.sh").write_text(
+                'if [ "$1" = dirs ]; then echo "$JOBS/host name"; echo "$JOBS"; exit "$DIRS_RC"; fi\n'
+                'echo "$*" >> "$CALLS"\n[ "$2" != "$FAIL" ] || exit 7\n')
+            jobs = root / "config jobs"
+            (jobs / "host name").mkdir(parents=True)
+            for step in RUNNERS[name] if defined is None else defined:
+                (jobs / f"{step}.job").write_text('JOB_COMMAND="true"\n')
             state = root / "home/.local/state/cron-jobs"
             state.mkdir(parents=True)
             if wanted is not None:
@@ -140,7 +148,8 @@ class OrderedRunners(unittest.TestCase):
             run = subprocess.run(["/bin/bash", "-c", command], capture_output=True, text=True,
                                  timeout=30, env={"PATH": os.environ.get("PATH", ""),
                                                   "HOME": str(root / "home"),
-                                                  "CALLS": str(log), "FAIL": fail})
+                                                  "CALLS": str(log), "FAIL": fail,
+                                                  "JOBS": str(jobs), "DIRS_RC": str(dirs_rc)})
             calls = log.read_text().splitlines() if log.exists() else []
             return run.returncode, calls, run.stdout + run.stderr
 
@@ -195,15 +204,40 @@ class OrderedRunners(unittest.TestCase):
                 self.assertEqual(calls, [f"run {step}" for step in steps], out)
                 self.assertNotIn("skipped", out)
 
-    def test_no_usable_record_runs_every_step(self) -> None:
-        """No record is no licence to skip: every step runs, and one this
-        machine lacks fails by name."""
+    def test_no_usable_record_runs_every_step_with_a_job_file(self) -> None:
+        """No record is no licence to skip a step this machine defines."""
         for wanted in (None, "", "\n\n", "# only a comment\n", "../x\nNOT A JOB\n", "\xff\xfe"):
             with self.subTest(wanted=wanted):
                 rc, calls, out = self.run_runner("runner-backup-nightly", wanted=wanted)
                 self.assertEqual(calls, [f"run {step}" for step in RUNNERS["runner-backup-nightly"]], out)
                 self.assertIn("no record of this machine's jobs", out)
                 self.assertNotIn("skipped", out)
+
+    def test_no_record_skips_a_step_with_no_job_file(self) -> None:
+        """Review round 3 of sd:13704: a laptop set up by hand, or one whose
+        cron stage has not applied yet, has no record and two of the four
+        step files. The runner called all four and exited 1 every night;
+        the step that would write the record is one it lacks."""
+        mine = ["repo-sync-nightly", "health-check-nightly"]
+        rc, calls, out = self.run_runner("runner-maintenance-nightly", defined=mine)
+        self.assertEqual(calls, [f"run {step}" for step in mine], out)
+        self.assertEqual(rc, 0, out)
+        for step in ("machine-setup-update-nightly", "maintenance-nightly"):
+            self.assertIn(f"skipped: {step} has no job file here", out)
+
+    def test_no_record_and_unreadable_folders_run_every_step(self) -> None:
+        """Folders that cannot be listed say nothing: every step is tried."""
+        rc, calls, out = self.run_runner("runner-backup-nightly", defined=[], dirs_rc=1)
+        self.assertEqual(calls, [f"run {step}" for step in RUNNERS["runner-backup-nightly"]], out)
+
+    def test_a_recorded_step_with_no_job_file_is_still_run(self) -> None:
+        """The record says the machine wants it: the run fails by name in
+        cron-jobs.sh, never a quiet skip."""
+        steps = RUNNERS["runner-backup-nightly"]
+        rc, calls, out = self.run_runner("runner-backup-nightly", defined=[], fail="sd-db-backup",
+                                         wanted="".join(f"{j}\n" for j in steps))
+        self.assertEqual(calls, [f"run {step}" for step in steps], out)
+        self.assertEqual(rc, 1, out)
 
 
 PROFILES = REPO / "local-machine-setup/examples/profiles"

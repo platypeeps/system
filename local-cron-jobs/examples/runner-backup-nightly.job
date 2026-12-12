@@ -7,8 +7,9 @@
 # A step the cron stage does not want here is skipped and named: a
 # promoted standby wants no mirror-sync-nas (SD_HUB_ROLE_EXCEPT), and
 # a hub may drop it with `!mirror-sync-nas` (sd:13704). The stage's
-# record, ~/.local/state/cron-jobs/wanted, decides, not a plist: with
-# no record every step runs, and a lost plist skips nothing.
+# record, ~/.local/state/cron-jobs/wanted, decides, not a plist: a
+# lost plist skips nothing. With no record, as before the stage first
+# applies, every step with a job file runs.
 #
 # Nightly at 05:05, sd-db-backup's old slot, after nas-full-copy leaves
 # the share at 05:00 (sd:11551). The step jobs are manual since
