@@ -623,6 +623,18 @@ class TestEnvFile(StubServer):
         done = self.run_link(link, ["status"], env)
         self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
 
+    def test_status_counts_an_export_only_machine_as_set_up(self):
+        """Lead review of sd:13552: a machine with no config root that sets
+        jev up by exports alone (convention 3) still gets its status checked;
+        with no such export it has nothing to check."""
+        missing = str(Path(tempfile.mkdtemp()) / "no-config-root")
+        self.assertFalse(jev.set_up_here({"SYSTEM_TOOLS_CONFIG": missing, "JEV_LOCAL_ONLY": "1"}))
+        self.assertTrue(jev.set_up_here({"SYSTEM_TOOLS_CONFIG": missing, "JEV_COMPARE_KEV_URL": self.url}))
+        root = Path(tempfile.mkdtemp())
+        self.assertFalse(jev.set_up_here({"SYSTEM_TOOLS_CONFIG": str(root), "JEV_ENABLED": "1"}))
+        (root / "jev").mkdir()
+        self.assertTrue(jev.set_up_here({"SYSTEM_TOOLS_CONFIG": str(root)}))
+
     def test_jev_shadow_on_through_the_wrapper_takes_effect(self):
         """sd:13552 review: `jev shadow on` reported success while the
         wrapper's JEV_SHADOW=off default kept every call live."""
