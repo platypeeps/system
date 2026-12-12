@@ -965,6 +965,14 @@ index_lock_note() { # checkout [clear]
   fi
 }
 
+# Makes pinned checkout $1's tracked files read-only (pin_lock.py,
+# sd:13541); flags a failure and returns 1. The move, if any, stands.
+pin_lock() {
+  python3 "$DIR/pin_lock.py" "$1" && return 0
+  flag "!!! failed: read-only lock of $1 at $(git -C "$1" rev-parse --short HEAD); rerun: python3 $DIR/pin_lock.py $1"
+  return 1
+}
+
 # Moves checkout $1 to commit $2, detached, as `refresh` or `follow` ($3),
 # which reports "$4: <old> -> <new>". Then `make setup` in the pack, and the
 # migrate steps when lib/sd_db's SCHEMA_VERSION changed. Returns 2 when
@@ -1010,10 +1018,7 @@ pin_move() {
   # After the move: git writes a replaced file writable. A failure leaves the
   # move standing, and the next move locks again.
   m_lock=0
-  if ! python3 "$DIR/pin_lock.py" "$m_dir"; then
-    flag "!!! failed: read-only lock of $m_dir; the checkout is at $m_new, rerun: python3 $DIR/pin_lock.py $m_dir"
-    m_lock=3
-  fi
+  pin_lock "$m_dir" || m_lock=3
   # The command pack installs its commands from the checkout.
   if [ -f "$m_dir/bin/sd_install.py" ]; then
     echo "--- make setup"
@@ -2037,6 +2042,10 @@ FOLLOW_PROOF_satellite='^  ok +sd_db .* matches the hub'
 # lost the pack line behind them (sd:4721).
 follow_want() {
   if is_pinned "$3" && [ "$(git -C "$3" rev-parse HEAD)" = "$2" ]; then
+    # Already at the pin moves nothing, so pin_move never locks it: a
+    # satellite whose old repo-sync moved it here stayed writable (review
+    # of sd:13541). A failure fails the run once the rest is done.
+    pin_lock "$3" >> "$TMPD/says" || f_unlocked=1
     if [ "$1" = pack ] && [ -e "$FOLLOW_INTENT" ]; then
       echo "follow: pack at the hub's pin, but a follow stopped before its make setup finished, or its machine-setup update failed ($FOLLOW_INTENT); setting up again" >> "$TMPD/says"
       printf '%s\n' "setup$US$2$US$3" >> "$TMPD/moves"
@@ -2121,6 +2130,7 @@ follow() {
   : > "$TMPD/moves"
   : > "$TMPD/says"
   f_failed=0
+  f_unlocked=
   follow_want system "$f_sys_sha" "$f_sys"
   f_pack=$(hub_dir pack)
   if [ -z "$f_pack" ]; then
@@ -2140,7 +2150,11 @@ follow() {
   if [ ! -s "$TMPD/moves" ]; then
     # Nothing to move or set up (no pack in the conf). A marker left is still
     # an update not proven, so it runs the stages again.
-    [ -e "$FOLLOW_INTENT" ] || { cat "$TMPD/says"; return 0; }
+    if [ ! -e "$FOLLOW_INTENT" ]; then
+      cat "$TMPD/says"
+      [ -z "$f_unlocked" ] || { echo "follow  : at the hub's pin; a read-only lock failed, named above"; return 1; }
+      return 0
+    fi
     echo "follow: at the hub's pin, but a follow's update was not proven ($FOLLOW_INTENT); updating again" >> "$TMPD/says"
   fi
   if [ "${REPO_SYNC_LANES_HELD:-}" != 1 ]; then
@@ -2150,7 +2164,6 @@ follow() {
   # A marker left means an earlier run may have moved system past a
   # shared.md change and stopped before its refresh: refresh again.
   f_prompt=0
-  f_unlocked=
   [ ! -e "$FOLLOW_INTENT" ] || f_prompt=1
   mkdir -p "${FOLLOW_INTENT%/*}" && printf 'system=%s\npack=%s\n' "$f_sys_sha" "$f_pack_sha" \
     > "$FOLLOW_INTENT.tmp" && mv -f "$FOLLOW_INTENT.tmp" "$FOLLOW_INTENT" \
