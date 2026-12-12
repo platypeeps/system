@@ -49,6 +49,7 @@ SCRIPT = pathlib.Path(os.environ.get("CRON_JOBS_TEST_SCRIPT") or FOLDER / "cron-
 LIB_CONFIG = FOLDER.parent / "lib" / "config.sh"
 LIB_BOUNDED = FOLDER.parent / "lib" / "bounded.sh"
 LIB_QUARANTINE = FOLDER.parent / "lib" / "claude_quarantine.sh"
+MIRROR_SYNC_DIR = FOLDER.parent / "local-mirror-sync"
 
 # The fake agent: one file for argv and one for the environment it was
 # started with, NUL-separated so a value holding a newline cannot split. It
@@ -88,6 +89,10 @@ class Fixture:
         shutil.copy(LIB_CONFIG, self.tmp / "lib" / "config.sh")
         shutil.copy(LIB_BOUNDED, self.tmp / "lib" / "bounded.sh")
         shutil.copy(LIB_QUARANTINE, self.tmp / "lib" / "claude_quarantine.sh")
+        # The backup jobs run these tracked scripts beside them (sd:13528).
+        (self.tmp / "local-mirror-sync").mkdir()
+        for name in ("sd-backup-publish.sh", "system-config-backup.sh"):
+            shutil.copy(MIRROR_SYNC_DIR / name, self.tmp / "local-mirror-sync" / name)
         self.config = self.tmp / "config"
         self.conf_dir = self.config / "cron-jobs"
         self.jobs = self.conf_dir / "jobs"

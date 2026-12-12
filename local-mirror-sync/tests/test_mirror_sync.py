@@ -3212,8 +3212,14 @@ class NasCopy(unittest.TestCase):
         # not have; an exact mirror would delete it on its first pass. The
         # operator wants no "replaced" folder on the NAS (2026-09-26).
         # The snapshot copy and the bulk copy are two jobs (sd:10899).
-        for jobs, name in ((self.JOBS, "sd-db-backup"), (CRON_EXAMPLES, "sd-db-backup"),
-                           (CRON_EXAMPLES, "mirror-sync-nas")):
+        # The example snapshot job hands its copy to sd-backup-publish.sh
+        # (sd:13528), so the script carries the flag for it.
+        publish = (MIRROR_SYNC.parent / "sd-backup-publish.sh").read_text()
+        self.assertIn("export MIRROR_SYNC_ADDITIVE=1", publish)
+        self.assertNotIn("MIRROR_SYNC_BACKUP_ROOT", publish)
+        _schedule, command = self.job("sd-db-backup", CRON_EXAMPLES)
+        self.assertIn("sd-backup-publish.sh", command)
+        for jobs, name in ((self.JOBS, "sd-db-backup"), (CRON_EXAMPLES, "mirror-sync-nas")):
             with self.subTest(job=f"{jobs.name}/{name}"):
                 _schedule, command = self.job(name, jobs)
                 self.assertIn("MIRROR_SYNC_ADDITIVE=1", command)

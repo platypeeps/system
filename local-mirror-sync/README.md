@@ -301,6 +301,23 @@ that suffix **as a number**: sorted as text, `2026-09-21.9` would win over
 `2026-09-21.10` and the verifier would restore the ninth run of the day while
 calling it the newest.
 
+## The backup scripts and the local check (sd:13528)
+
+The backup jobs call tracked scripts here, not inline shell:
+
+- `sd-backup-publish.sh nightly|hourly SNAPSHOT_ROOT NAS_FOLDER` copies
+  sd-db snapshots to the NAS, each whole or not at all, for
+  `sd-db-backup.job` and `sd-db-backup-hourly.job`.
+- `system-config-backup.sh run` writes the config folder tarball for
+  `system-config-backup.job`.
+
+`backup-verify.py run` checks each target in
+`<config>/mirror-sync/backup-verify.conf` (format in
+`backup-verify.conf.example`): the newest copy exists, is inside its
+age bound, is not dated ahead of the clock, and reads. It exits 0 when
+all pass, 1 when one fails, 3 with nothing configured. The example job
+is `backup-verify-daily.job`.
+
 ## Evicted iCloud files and files that vanish mid-pass
 
 An iCloud Drive destination evicts files it keeps only in the cloud. openrsync

@@ -620,14 +620,15 @@ class HourlyBackupJobTest(unittest.TestCase):
         runs under st_step with a 2700 s bound; the run shrinks it to 2 s.
         Nothing is pruned after a copy that did not finish."""
         text = self.JOB.read_text()
-        self.assertIn("st_step 2700 sh -c '$SD_DB_BACKUP_HOURLY_PUBLISH' sh ", text)
+        self.assertIn('st_step 2700 sh \\"$ROOT/../local-mirror-sync/sd-backup-publish.sh\\" hourly ', text)
         started = time.monotonic()
         result, calls = self.run_job(text.replace("st_step 2700 ", "st_step 2 "), MIRROR_SLEEP="20")
         self.assertLess(time.monotonic() - started, 15, result.stdout + result.stderr)
         self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
         self.assertEqual([call.split()[0] for call in calls], ["sd-db", "python", "mirror"])
         log = result.stdout + result.stderr + "".join(p.read_text() for p in (self.fx.folder / "logs").glob("*.log"))
-        self.assertIn("timed out after 2s: sh -c set -e;", log)
+        self.assertIn("timed out after 2s: sh ", log)
+        self.assertIn("sd-backup-publish.sh hourly ", log)
 
     def test_the_bounded_steps_end_inside_the_job_limit(self):
         """sd:4912: each bounded step ends before JOB_TIMEOUT, with five
@@ -1286,7 +1287,7 @@ class HourlyBackupGradeTest(unittest.TestCase):
         fx = Fixture()
         self.addCleanup(fx.destroy)
         mirror = fx.tmp / "local-mirror-sync/mirror-sync.sh"
-        mirror.parent.mkdir(parents=True)
+        mirror.parent.mkdir(parents=True, exist_ok=True)
         mirror.write_text(
             '#!/bin/sh\n'
             '[ -n "$MIRROR_SYNC_PAIRS" ] || exit 9; src=${MIRROR_SYNC_PAIRS%%|*}\n'
@@ -1493,7 +1494,7 @@ class NightlyBackupGradeTest(unittest.TestCase):
             minute %= 24 * 60
             return minute >= start or minute < end if start > end else start <= minute < end
 
-        bound = int(re.search(r"st_step (\d+) sh -c '\$SD_DB_BACKUP_PUBLISH'",
+        bound = int(re.search(r'st_step (\d+) sh \\"\$ROOT/\.\./local-mirror-sync/sd-backup-publish\.sh\\" nightly',
                               self.JOB.read_text()).group(1))
         run = at(self.JOB.name)
         self.assertFalse(busy(run), f"sd-db-backup starts at minute {run}, inside "
@@ -1531,7 +1532,7 @@ class NightlyBackupGradeTest(unittest.TestCase):
         fx = Fixture()
         self.addCleanup(fx.destroy)
         mirror = fx.tmp / "local-mirror-sync/mirror-sync.sh"
-        mirror.parent.mkdir(parents=True)
+        mirror.parent.mkdir(parents=True, exist_ok=True)
         calls = fx.tmp / "calls"
         mirror.write_text(
             '#!/bin/sh\n'
@@ -1575,7 +1576,7 @@ class NightlyBackupGradeTest(unittest.TestCase):
         fx = Fixture()
         self.addCleanup(fx.destroy)
         mirror = fx.tmp / "local-mirror-sync/mirror-sync.sh"
-        mirror.parent.mkdir(parents=True)
+        mirror.parent.mkdir(parents=True, exist_ok=True)
         mirror.write_text(
             '#!/bin/sh\n'
             'src=${MIRROR_SYNC_PAIRS%%|*}; rest=${MIRROR_SYNC_PAIRS#*|}; dst=${rest%%|*}\n'
@@ -1813,7 +1814,7 @@ class NasBulkCopyJobTest(unittest.TestCase):
         fx = Fixture()
         self.addCleanup(fx.destroy)
         mirror = fx.tmp / "local-mirror-sync/mirror-sync.sh"
-        mirror.parent.mkdir(parents=True)
+        mirror.parent.mkdir(parents=True, exist_ok=True)
         self.calls = fx.tmp / "calls"
         mirror.write_text(
             '#!/bin/sh\n'

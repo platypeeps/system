@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Check that each backup target holds a fresh, readable newest copy.
+
+One line per target in <config>/mirror-sync/backup-verify.conf:
+
+    name|absolute path|max age in hours[|glob]
+
+The path is a folder of dated copies (a snapshot root, a tarball folder)
+or one file. For a folder, the newest entry the glob matches (default
+`*`, dot names skipped) is judged; for a file, the file itself. A target
+passes when that entry exists, is no older than the bound, is not dated
+more than an hour ahead of this clock, and can be read: a file is opened
+and its first byte read (an empty file fails), a folder is listed.
+
+offsite-verify restores the NAS snapshots; this checks the rest
+(sd:13528). It reads only. Exit 0 when every target passes, 1 when one
+fails, 3 when no target is configured.
+"""
+from __future__ import annotations
+
+import fnmatch
+import math
+import os
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import system_tools_config  # noqa: E402
+
+CONF_NAME = "backup-verify.conf"
+SKEW_HOURS = 1.0
+
+USAGE = """usage: backup-verify.py [run|help]
+
+  run   check every target in <config>/mirror-sync/backup-verify.conf
+        (backup-verify.conf.example shows the format). Exit 0 all pass,
+        1 one fails, 3 nothing configured.
+"""
+
+
+class ConfError(ValueError):
+    pass
+
+
+def parse_line(line: str) -> tuple[str, Path, float, str]:
+    """One conf line as (name, path, max_hours, glob); ConfError if bad."""
+    fields = line.split("|")
+    if len(fields) not in (3, 4):
+        raise ConfError("needs name|path|max hours[|glob]")
+    name, path, hours = (f.strip() for f in fields[:3])
+    glob = fields[3].strip() if len(fields) == 4 and fields[3].strip() else "*"
+    if not name:
+        raise ConfError("the name is empty")
+    if not path.startswith("/"):
+        raise ConfError(f"{name}: the path must be absolute")
+    if "change-me" in path:
+        raise ConfError(f"{name}: the path is still the change-me placeholder")
+    try:
+        if not hours.isascii():
+            raise ValueError(hours)
+        bound = float(hours)
+    except ValueError:
+        raise ConfError(f"{name}: max hours {hours!r} is not a number") from None
+    if not math.isfinite(bound) or bound <= 0 or bound > 24 * 366:
+        raise ConfError(f"{name}: max hours {hours!r} is not between 0 and a year")
+    return name, Path(path), bound, glob
+
+
+def read_conf(text: str) -> tuple[list[tuple[str, Path, float, str]], list[str]]:
+    targets, errors = [], []
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        try:
+            targets.append(parse_line(line))
+        except ConfError as exc:
+            errors.append(f"line {number}: {exc}")
+    return targets, errors
+
+
+def newest(path: Path, glob: str) -> Path | None:
+    if not path.is_dir():
+        return path if path.exists() else None
+    best, best_time = None, -math.inf
+    for entry in os.scandir(path):
+        if entry.name.startswith(".") or not fnmatch.fnmatchcase(entry.name, glob):
+            continue
+        try:
+            mtime = entry.stat().st_mtime
+        except OSError:
+            continue
+        if mtime > best_time:
+            best, best_time = Path(entry.path), mtime
+    return best
+
+
+def check(path: Path, bound: float, glob: str, now: float) -> str | None:
+    """None when the target passes, else the reason it fails."""
+    try:
+        entry = newest(path, glob)
+    except OSError as exc:
+        return f"{path} cannot be listed ({exc.strerror})"
+    if entry is None:
+        return f"{path} holds no copy" if path.is_dir() else f"{path} is missing"
+    try:
+        age = (now - entry.stat().st_mtime) / 3600
+        if entry.is_dir():
+            os.listdir(entry)
+        else:
+            with open(entry, "rb") as handle:
+                if not handle.read(1):
+                    return f"{entry} is empty"
+    except OSError as exc:
+        return f"{entry} cannot be read ({exc.strerror})"
+    if age < -SKEW_HOURS:
+        return f"{entry} is dated {-age:.1f} h in the future"
+    if age > bound:
+        return f"{entry} is {age:.1f} h old, over {bound:g} h"
+    return None
+
+
+def main(argv: list[str], environ: dict[str, str] | None = None) -> int:
+    if argv and argv[0] in ("-h", "--help", "help"):
+        print(USAGE, end="")
+        return 0
+    if argv not in ([], ["run"]):
+        print(USAGE, end="", file=sys.stderr)
+        return 1
+    conf = system_tools_config.config_dir("mirror-sync", environ) / CONF_NAME
+    if not conf.is_file():
+        print(f"backup-verify: nothing to check, no {conf}")
+        return 3
+    targets, errors = read_conf(conf.read_text(encoding="utf-8", errors="replace"))
+    if not targets and not errors:
+        print(f"backup-verify: nothing to check, {conf} names no target")
+        return 3
+    failed = [f"{conf.name} {e}" for e in errors]
+    now = time.time()
+    for name, path, bound, glob in targets:
+        reason = check(path, bound, glob, now)
+        if reason is None:
+            print(f"ok    {name}")
+        else:
+            failed.append(f"{name}: {reason}")
+    for line in failed:
+        print(f"FAIL  {line}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

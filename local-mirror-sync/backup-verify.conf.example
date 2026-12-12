@@ -1,0 +1,7 @@
+# backup-verify targets, one per line: name|absolute path|max hours[|glob]
+# Copy to <config>/mirror-sync/backup-verify.conf and replace each
+# change-me path; a change-me line fails the run until it is set.
+# The NAS snapshots are offsite-verify's; list the rest here.
+sd-db-nightly|/Volumes/change-me-backup-disk/Backup/sd-backups|30|20*
+sd-db-hourly|/Volumes/change-me-backup-disk/Backup Local/sd-backups|3|20*
+system-config|/Volumes/change-me-backup-disk/Backup Local/system-config|30|system-config-*.tar.gz
