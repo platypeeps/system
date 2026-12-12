@@ -563,6 +563,34 @@ class FollowTest(unittest.TestCase):
         self.assertEqual([], f.gate_calls())  # sd:4046
         self.assertEqual([f"-C {pack} setup"], f.make_calls())
 
+    def test_follow_leaves_both_checkouts_read_only(self):
+        """NEW (sd:13541). A satellite's pinned checkouts lock as the hub's."""
+        f = self.fixture()
+        system, pack, _ = self.pair(f)
+        pinned = (f.advance_origin(system), f.advance_origin(pack))
+        f.set_hub_pin(system, pinned[0], pack=pinned[1])
+
+        f.run("follow", expect=0)
+
+        for repo in (system, pack):
+            for name in f.git(repo, "ls-files").splitlines():
+                self.assertFalse(os.stat(repo / name).st_mode & 0o222, f"{repo}/{name}")
+
+    def test_a_failed_lock_fails_follow_and_moves_nothing_back(self):
+        """NEW (sd:13541). The lock is protection, not the move: a failed one
+        keeps the pins and fails the run, naming it."""
+        f = self.fixture()
+        system, pack, _ = self.pair(f)
+        pinned = (f.advance_origin(system), f.advance_origin(pack))
+        f.set_hub_pin(system, pinned[0], pack=pinned[1])
+        (f.folder / "pin_lock.py").write_text("import sys\nsys.exit(1)\n")
+
+        result = f.run("follow", expect=1)
+
+        self.assertEqual(pinned, (f.head(system), f.head(pack)))
+        self.assertIn("read-only lock", result.stdout)
+        self.assertNotIn("put ", result.stdout)
+
     def test_follow_moves_the_local_hub_pin_tag_too(self):
         """NEW (sd:4683). promote's hub-ready reads the local hub-pin tag, so
         follow moves it to origin's, over an older one and backwards too."""

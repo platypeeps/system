@@ -639,8 +639,10 @@ class RefreshMigrateTest(unittest.TestCase):
         f = self.f
         f.upstream_migrations(f.good("one"), f.bad("two"))
         # A tracked change the target holds makes the switch back refuse.
+        # The move locked the file read-only (sd:13541); the edit unlocks it.
         dirty = ('grep -q fixture-dirty "$2/lib/sd_db/schema.py" '
-                 '|| echo "# fixture-dirty" >> "$2/lib/sd_db/schema.py"; ' + CAPTURE)
+                 '|| { chmod u+w "$2/lib/sd_db/schema.py"; '
+                 'echo "# fixture-dirty" >> "$2/lib/sd_db/schema.py"; }; ' + CAPTURE)
         result = f.run("refresh", expect=1, extra_env={"MAKE_HOOK": dirty})
         self.assertIn("!!! failed: " + str(f.pack) + "/bin/sd-db migrate", result.stdout)
         self.assertIn(f"!!! failed: cannot put {f.pack} back at {f.a_pack}", result.stdout)
