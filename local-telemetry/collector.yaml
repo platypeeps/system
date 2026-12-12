@@ -10,6 +10,12 @@ receivers:
         endpoint: 0.0.0.0:4318
 
 processors:
+  # Refuses data before the container's mem_limit (docker-compose.yml)
+  # kills the collector: senders retry a refusal, not a dead endpoint.
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 20
   batch:
     timeout: 5s
 
@@ -53,14 +59,14 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
+      processors: [memory_limiter, batch]
       exporters: [otlp/phoenix, file/raw]
     # Phoenix takes traces only.
     metrics:
       receivers: [otlp]
-      processors: [batch]
+      processors: [memory_limiter, batch]
       exporters: [file/metrics]
     logs:
       receivers: [otlp]
-      processors: [batch]
+      processors: [memory_limiter, batch]
       exporters: [file/logs]

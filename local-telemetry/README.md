@@ -118,7 +118,7 @@ partly running or failing. `local-health-check` reads those codes.
 
 ## The permanent record
 
-Phoenix keeps 30 days. The raw traces are kept for good in `GENAI_TRACES_ARCHIVE_DIR`, set in
+Phoenix keeps 14 days. The raw traces are kept for good in `GENAI_TRACES_ARCHIVE_DIR`, set in
 `<config>/telemetry/.env`; a NAS share suits it. Create the folder once:
 `archive` never creates it.
 
@@ -153,7 +153,7 @@ are sent again:
 mkdir -p restore
 gunzip -c "<archive>/traces-<UTC time>-<reason>.jsonl.gz" > restore/traces.jsonl
 docker run --rm --network local-genai-traces_default \
-  -v "$PWD/restore:/in:ro" otel/opentelemetry-collector-contrib:latest \
+  -v "$PWD/restore:/in:ro" otel/opentelemetry-collector-contrib:0.163.2 \
   --config='yaml:receivers::otlpjsonfile::include: [/in/*.jsonl]' \
   --config='yaml:receivers::otlpjsonfile::start_at: beginning' \
   --config='yaml:exporters::otlp::endpoint: phoenix:4317' \
@@ -226,11 +226,17 @@ traces-only, so a config written for it sends no more than it did.
   the raw file. `aura.sh server` does not, unless that variable is exported.
   Both stores live under `storage/`, which git ignores. Do not point
   production traffic here.
-- `update` pulls the latest images and recreates a started service on them.
+- **Pinned images.** `docker-compose.yml` names release tags, never
+  `latest` (sd:13548); bump a tag there to upgrade. `update` pulls the
+  pinned images and recreates a started service on them.
   It deletes no image: `local-opentelemetry-collector` runs the same
   collector image. Phoenix data in `storage/phoenix` survives.
 - **Retention.** Phoenix deletes traces older than
-  `GENAI_TRACES_RETENTION_DAYS` (default 30; 0 keeps them forever), checked
+  `GENAI_TRACES_RETENTION_DAYS` (default 14; 0 keeps them forever), checked
   weekly. Phoenix reads the value only when it creates its default policy,
   on a new `storage/phoenix`; on an existing store, change the policy in
   the Phoenix UI under data retention. The raw file rotates on its own.
+- **Limits.** The collector runs capped at `GENAI_TRACES_COLLECTOR_MEM`
+  (512m) and refuses data at 80% of it; Phoenix at
+  `GENAI_TRACES_PHOENIX_MEM` (2g). Both run as user 10001, not root:
+  Docker Desktop maps the bind mounts' files to that user.

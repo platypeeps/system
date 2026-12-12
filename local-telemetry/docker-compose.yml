@@ -6,16 +6,20 @@ name: local-genai-traces
 
 services:
   collector:
-    image: otel/opentelemetry-collector-contrib:latest
+    # Release tags, never latest (sd:13548): `update` moves only when a
+    # tag here moves, so bump it here to upgrade.
+    image: otel/opentelemetry-collector-contrib:0.163.2
     container_name: local-genai-collector
     # The mode this container was created under; telemetry.sh reads it
     # back to tell a changed config from a running one.
     labels:
       local.genai-traces.mode: ${GENAI_TRACES_MODE:-local}
     command: ["--config=/etc/otelcol-contrib/config.yaml"]
-    # The file exporter writes as the container user; root keeps the bind
-    # mount writable without a chown on the host.
-    user: "0:0"
+    # The image's own non-root user. Docker Desktop maps a bind mount's
+    # files to the user that writes them, so storage/raw stays writable.
+    user: "10001:10001"
+    # The memory_limiter in collector.yaml refuses data at 80% of this.
+    mem_limit: ${GENAI_TRACES_COLLECTOR_MEM:-512m}
     restart: unless-stopped
     volumes:
       - ./collector.yaml:/etc/otelcol-contrib/config.yaml:ro
@@ -27,13 +31,16 @@ services:
     depends_on: [phoenix]
 
   phoenix:
-    image: arizephoenix/phoenix:latest
+    image: arizephoenix/phoenix:version-20.25.0
     container_name: local-genai-phoenix
+    # The image runs as root by default; its store needs no root.
+    user: "10001:10001"
+    mem_limit: ${GENAI_TRACES_PHOENIX_MEM:-2g}
     restart: unless-stopped
     environment:
       PHOENIX_WORKING_DIR: /data
       # Phoenix keeps traces forever by default; telemetry.sh sets this.
-      PHOENIX_DEFAULT_RETENTION_POLICY_DAYS: ${GENAI_TRACES_RETENTION_DAYS:-30}
+      PHOENIX_DEFAULT_RETENTION_POLICY_DAYS: ${GENAI_TRACES_RETENTION_DAYS:-14}
     volumes:
       - ./storage/phoenix:/data
     ports:

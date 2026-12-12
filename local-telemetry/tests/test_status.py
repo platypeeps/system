@@ -166,7 +166,7 @@ class TheUsage(StatusCase):
         # PR #61 review: Phoenix keeps traces forever unless told otherwise.
         compose = (FOLDER / "docker-compose.yml").read_text(encoding="utf-8")
         self.assertIn(
-            "PHOENIX_DEFAULT_RETENTION_POLICY_DAYS: ${GENAI_TRACES_RETENTION_DAYS:-30}",
+            "PHOENIX_DEFAULT_RETENTION_POLICY_DAYS: ${GENAI_TRACES_RETENTION_DAYS:-14}",
             compose)
 
 

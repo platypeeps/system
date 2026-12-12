@@ -29,9 +29,12 @@ GENAI_TRACES_HEALTH_PORT="${GENAI_TRACES_HEALTH_PORT:-13137}"
 GENAI_TRACES_TAILNET_PORT="${GENAI_TRACES_TAILNET_PORT:-4339}"
 # Phoenix deletes traces older than this many days (0 keeps them forever).
 # It reads the value only when it creates its default policy, on a new store.
-GENAI_TRACES_RETENTION_DAYS="${GENAI_TRACES_RETENTION_DAYS:-30}"
+GENAI_TRACES_RETENTION_DAYS="${GENAI_TRACES_RETENTION_DAYS:-14}"
+# The containers' memory caps (docker-compose.yml, sd:13548).
+GENAI_TRACES_COLLECTOR_MEM="${GENAI_TRACES_COLLECTOR_MEM:-512m}"
+GENAI_TRACES_PHOENIX_MEM="${GENAI_TRACES_PHOENIX_MEM:-2g}"
 export GENAI_TRACES_GRPC_PORT GENAI_TRACES_HTTP_PORT GENAI_TRACES_UI_PORT GENAI_TRACES_HEALTH_PORT
-export GENAI_TRACES_RETENTION_DAYS
+export GENAI_TRACES_RETENTION_DAYS GENAI_TRACES_COLLECTOR_MEM GENAI_TRACES_PHOENIX_MEM
 
 # What runs on this machine (sd:12651): local, the collector and Phoenix;
 # off, nothing; external, the collector alone, sending every signal to
@@ -707,7 +710,8 @@ environment: GENAI_TRACES_GRPC_PORT (4337), GENAI_TRACES_HTTP_PORT (4338),
              GENAI_TRACES_UI_PORT (6016), GENAI_TRACES_HEALTH_PORT (13137),
              GENAI_TRACES_TAILNET_PORT (4339; the hub's tailscale serve
              HTTPS port to the OTLP HTTP one),
-             GENAI_TRACES_RETENTION_DAYS (30; Phoenix reads it on a new store)
+             GENAI_TRACES_RETENTION_DAYS (14; Phoenix reads it on a new store),
+             GENAI_TRACES_COLLECTOR_MEM (512m), GENAI_TRACES_PHOENIX_MEM (2g)
 
 config:      <config>/telemetry/.env (else <config>/genai-traces/.env, its
              name before sd:12652), or the environment; see .env.example
