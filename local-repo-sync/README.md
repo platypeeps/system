@@ -212,7 +212,21 @@ locks and the gate together, not 45 minutes each. `REPO_SYNC_DRAIN_WAIT` overrid
 seconds (default 2700); `make post-merge` sets 420, under the lane's 600-second cap on
 the target (sd:5799). It also sets `REPO_SYNC_LANES_ONLY=1`, which makes refresh wait on the
 lane locks alone, as follow does: a gate run by hand outlasted that cap, and the hub kept
-the old commit. Any value but 1 or unset refuses. It prints what it waits on
+the old commit. Any value but 1 or unset refuses. `make post-merge` also sets
+`REPO_SYNC_DEFER_BUSY=1`: past the bound, refresh writes
+`<state>/repo-sync/refresh-deferred`, moves nothing and exits 0, so a busy
+unrelated lane fails no merge (sd:13508). On the hub, the `repo-sync-follow`
+job's `follow` then runs one refresh of system and the pack, waiting 60 s on
+the lanes, in batch mode with an https retry for an empty ssh agent. In
+any refresh, a system that does not switch holds the pack, and a pack that
+does not switch puts system back, so the hub never serves a split pair. Any
+refresh of both that exits 0 deletes the marker; a failed one, a failed
+service start included, leaves it for the next run, with the cron runner's
+data-safe line unless a refresh intent record is left. After a refresh that
+passed, follow runs `agent-prompt.sh refresh --apply` and `dashboard.sh
+health --wait 30`, as post-merge does; a failure there reports once and is
+not retried. A marker over 6 h old gets one attention line. Design:
+`docs/work/2026-12-12-deferred-post-merge-refresh/design.md`. It prints what it waits on
 when the wait starts and once a minute after that. Past the bound, refresh
 refuses with nothing moved and names the busy lane or the gate. When `sd`
 itself fails, as a broken pack would make it, the refusal prints the manual
