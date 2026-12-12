@@ -57,7 +57,6 @@ local-milvus/standalone_embed.sh
 local-mirror-sync/mirror-sync.sh
 local-mirror-sync/nas-full-copy.sh
 local-mock-mcp/mock-mcp.sh
-local-msgsnap/msgsnap.sh
 local-notify/notify.sh
 local-obsidian-review/obsidian-review.sh
 local-opentelemetry-collector/opentelemetry-collector.sh
