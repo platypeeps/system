@@ -51,6 +51,7 @@ Area rules load from `.claude/rules/` when you touch matching files (index at th
 - The `mezmo-*` helpers moved to their own repository (sd:11400); no tracked file here names that product.
   - `tests/test_product_name.py` enforces it in the `make check` preflight; its `ALLOWED` entries carry their reasons.
 - `lib/` holds the shared config resolver (`lib/config.sh` for shell, `lib/system_tools_config.py` for Python), `lib/bounded.sh`, the bounded step for unattended jobs (`st_bounded`, `st_step`), and `lib/claude_quarantine.sh`, the claude and codex casks' verify-then-clear.
+  - Keep it lean: Python tools use the stdlib per tool; move a helper (timeouts, flock, atomic writes) to `lib/` once three modules duplicate it.
   - Code a cron job runs calls brew, mas, softwareupdate and remote git only through `st_step`, and curl with `--max-time`; `lib/tests/test_bounded.py` fails a bare call (sd:3536).
 
 ## Conventions — keep these when adding or changing anything
@@ -62,6 +63,8 @@ Area rules load from `.claude/rules/` when you touch matching files (index at th
    - Every script answers `-h|--help|help` with its subcommands and options, and exits 0.
 2. **POSIX sh** (`#!/bin/sh`, `set -e`); resolve the folder with `DIR="$(cd "$(dirname "$0")" && pwd)"`, never a hardcoded path.
    - A script that `local-bin-links` links must walk `$0` to its real path first (`while [ -L "$SELF" ]` loop, with a comment); through the symlink, sibling files are missing.
+   - Keep a new shell script at or under 150 lines, a thin entrypoint or wrapper; write logic that touches JSON, locks, retries or state in Python with fast unit tests (sd:13526).
+   - Longer scripts are grandfathered in `LONG_SHELL` of `tests/test_instruction_caps.py`; move logic you touch there into a sibling Python module, not a rewrite.
 3. **Secrets and personal values never go into tracked files.** They live in the config folder, outside the checkout.
    - The root is `SYSTEM_TOOLS_CONFIG`, default `${XDG_CONFIG_HOME:-$HOME/.config}/system`.
    - Each tool reads `<root>/<tool>/`; `<tool>` is the folder minus `local-`, and a `mezmo-*` folder keeps its full name.

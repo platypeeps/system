@@ -22,6 +22,13 @@ SRC="$DIR/prompt/shared.md"
 # The operator's own rules (sd:11267): shared.md stays neutral, and this
 # file, when present, follows it inside the block.
 OVERLAY="$(st_config_dir agent-prompt)/local.md"
+# Rules only Claude Code can follow (sd:13539): the claude target's block
+# holds them after shared.md, so other tools' blocks stay small.
+CLAUDE_ONLY="$DIR/prompt/claude-only.md"
+# Antigravity cut a longer block without a word (sd:13539); Claude Code cuts
+# none, so its block, with claude-only.md, gets more room.
+CAP_BYTES=16384
+CLAUDE_CAP_BYTES=24576
 
 if [ "${1:-}" = test ]; then
   shift
@@ -60,9 +67,9 @@ opencode|$HOME/.config/opencode/AGENTS.md
 EOF
 }
 
-# The block as it should appear in every target.
-block() {
-  managed block "$SRC"
+# The block as it should appear in one target.
+block() { # label
+  managed block "$SRC" "$1"
 }
 
 # Whether a target's tool is present at all. Three ways to count, because no
@@ -110,10 +117,10 @@ state() { # label, path
 # One byte parser serves comparison, extraction, and hashing. Unmanaged bytes
 # need no text encoding. Read or marker failures must not become empty hashes.
 managed() { # operation, path, optional label
-  python3 - "$1" "$2" "$BEGIN" "$END" "$SRC" "$GENERATED" "$STATE_DIR" "${3:-}" "$OVERLAY" <<'PYEOF'
+  python3 - "$1" "$2" "$BEGIN" "$END" "$SRC" "$GENERATED" "$STATE_DIR" "${3:-}" "$OVERLAY" "$CLAUDE_ONLY" <<'PYEOF'
 import hashlib, pathlib, sys
 
-operation, filename, begin, end, source, notice, state_dir, label, overlay = sys.argv[1:]
+operation, filename, begin, end, source, notice, state_dir, label, overlay, claude_only = sys.argv[1:]
 begin, end = begin.encode(), end.encode()
 target = pathlib.Path(filename)
 
@@ -130,6 +137,19 @@ def overlay_text():
     if not text.strip():
         return b""
     return text + (b"" if text.endswith(b"\n") else b"\n")
+
+def claude_part():
+    # The claude target's own rules: one blank line, then claude-only.md.
+    path = pathlib.Path(claude_only)
+    if label != "claude" or not path.is_file():
+        return b""
+    text = path.read_bytes()
+    if not text.strip():
+        return b""
+    return b"\n" + text + (b"" if text.endswith(b"\n") else b"\n")
+
+def source_bytes():
+    return pathlib.Path(source).read_bytes() + claude_part()
 
 def tail():
     # One blank line after shared.md, the marker, then the overlay, which
@@ -169,17 +189,30 @@ def based(captured):
     if not record.is_file():
         raise ValueError("no record of the shared.md this block was written from;"
                          " nothing captured: run refresh --apply --force (it saves the edited block in the state folder), then edit again")
-    if record.read_text(encoding="ascii").strip() != hashlib.sha256(pathlib.Path(source).read_bytes()).hexdigest():
+    if record.read_text(encoding="ascii").strip() != hashlib.sha256(source_bytes()).hexdigest():
         raise ValueError("shared.md moved since this block was written;"
                          " nothing captured: run refresh --apply --force (it saves the edited block in the state folder), then edit again")
     return captured
 
 def desired():
-    return begin + b"\n" + notice.encode() + b"\n" + pathlib.Path(source).read_bytes() + tail() + end
+    return begin + b"\n" + notice.encode() + b"\n" + source_bytes() + tail() + end
+
+def own(captured):
+    # shared.md's part of a captured body. claude-only.md's part must be
+    # there once, byte for byte, or an edit in it would be dropped or leak
+    # into shared.md; a line added after it (a /memory append) is kept.
+    captured = based(captured)
+    part = claude_part()
+    if part and captured.count(part) != 1:
+        raise ValueError(f"the block's Claude part differs from {claude_only}; edit it there, then refresh")
+    return captured.replace(part, b"", 1) if part else captured
 
 def run():
     if operation == "block":
         sys.stdout.buffer.write(desired() + b"\n")
+        return
+    if operation == "size":
+        print(len(desired()))
         return
     if operation == "strip":
         # A captured body without the overlay. The target is editable, so
@@ -195,7 +228,7 @@ def run():
             if (pathlib.Path(state_dir) / (label + ".overlay")).exists():
                 raise ValueError("the block was installed with a local overlay and its marker line is gone;"
                                  " nothing captured: run refresh --apply --force (it saves the edited block in the state folder), then edit again")
-            sys.stdout.buffer.write(based(body))
+            sys.stdout.buffer.write(own(body))
             return
         start = body.rfind(b"\n", 0, at) + 1
         if start != at:
@@ -219,7 +252,7 @@ def run():
             if shared.endswith(blank + blank):
                 shared = shared[:-len(blank)]
                 break
-        sys.stdout.buffer.write(based(shared))
+        sys.stdout.buffer.write(own(shared))
         return
     if operation == "base":
         # The hash of the shared.md bytes the installed block was written
@@ -323,7 +356,7 @@ record_hash() { # label, path
 write_block() {
   f="$1"
   tmp=$(mktemp) || return 1
-  block > "$tmp" || { rm -f "$tmp"; return 1; }
+  block "$2" > "$tmp" || { rm -f "$tmp"; return 1; }
   python3 - "$f" "$BEGIN" "$END" "$tmp" <<'PYEOF'
 import os, sys, pathlib, tempfile
 p, b, e, blockfile = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
@@ -379,17 +412,21 @@ PYEOF
 # sections twice — once from the block, once through the include. It went
 # unnoticed in two targets before anyone read the rendered result. So resolve
 # includes one level and judge them by the headings they pull in.
-dupes() {
+dupes() { # path, label
   f="$1"
   [ -f "$f" ] || return 0
-  python3 - "$f" "$BEGIN" "$END" "$SRC" <<'PYEOF'
+  own_src=""
+  [ "$2" != claude ] || own_src="$CLAUDE_ONLY"
+  python3 - "$f" "$BEGIN" "$END" "$SRC" "$own_src" <<'PYEOF'
 import sys, pathlib, re
-p, b, e, src = sys.argv[1:5]
+p, b, e, src, extra = sys.argv[1:6]
 target = pathlib.Path(p)
 t = target.read_text(errors="surrogateescape")
 i, j = t.find(b), t.find(e)
 outside = (t[:i] + t[j + len(e):]) if (i >= 0 and j >= 0) else t
 heads = set(re.findall(r'^#+ (.+)$', pathlib.Path(src).read_text(), re.M))
+if extra and pathlib.Path(extra).is_file():
+    heads |= set(re.findall(r'^#+ (.+)$', pathlib.Path(extra).read_text(), re.M))
 
 found = {}
 for h in heads & set(re.findall(r'^#+ (.+)$', outside, re.M)):
@@ -426,13 +463,22 @@ cmd_status() {
     st=$(state "$label" "$path")
     case "$st" in
       current) echo "  ok      $label $path" ;;
-      stale)   echo "  STALE   $label $path — shared.md moved; 'refresh --apply' writes it" ;;
+      stale)   echo "  STALE   $label $path — its source moved; 'refresh --apply' writes it" ;;
       edited)  echo "  DIFFERS $label $path — block edited in place since it was written" ;;
       unknown) echo "  UNKNOWN $label $path — differs, and no record of what was last written" ;;
       absent)  echo "  ABSENT  $label $path — file exists, no managed block yet" ;;
       missing) echo "  MISSING $label $path — file does not exist yet" ;;
     esac
-    dupes "$path" | while read -r h; do
+    # Over the cap a tool may cut the block without a word (sd:13539); the
+    # repo files are capped by tests/test_instruction_caps.py, so local.md
+    # is what pushes a block over here.
+    size=$(managed size "$path" "$label")
+    cap=$CAP_BYTES
+    [ "$label" != claude ] || cap=$CLAUDE_CAP_BYTES
+    if [ "$size" -gt "$cap" ]; then
+      echo "  DIFFERS $label block is $size bytes, over the $cap-byte cap; trim local.md"
+    fi
+    dupes "$path" "$label" | while read -r h; do
       echo "          duplicate section outside the block: \"$h\" — remove it by hand"
     done
     # shared.md holds the user-level rules (sd:3005), so a Claude rule file
@@ -526,7 +572,7 @@ cmd_refresh() {
           fi
           echo "  saved   $label's replaced block in $saved"
         fi
-        write_block "$path" || exit 1
+        write_block "$path" "$label" || exit 1
         record_hash "$label" "$path" || exit 1
         echo "  wrote   $label $path ($st)"
       else
@@ -546,7 +592,7 @@ cmd_diff() {
       continue
     fi
     have=$(mktemp); want=$(mktemp)
-    if ! extract "$path" > "$have" || ! block > "$want"; then
+    if ! extract "$path" > "$have" || ! block "$label" > "$want"; then
       rm -f "$have" "$want"
       return 1
     fi
@@ -617,9 +663,12 @@ for a in "$@"; do
 usage: agent-prompt.sh status|refresh [--apply] [--force]|diff|capture [target] [--apply]|targets|test [-v]
 
 One shared system prompt, distributed into every coding agent's global
-instructions file. The source of truth is prompt/shared.md in this folder,
+instructions file. The source of truth is prompt/shared.md in this folder;
+the claude target also gets prompt/claude-only.md after it. Both are
 followed by <config>/agent-prompt/local.md when that file exists: the
-operator's own rules, kept out of this public repository.
+operator's own rules, kept out of this public repository. status reports
+a block over 16384 bytes (24576 for claude) as DIFFERS: a tool may cut
+it without a word.
 
   status     per-target report: is the managed block present and current
   refresh    write the block into every target (dry run without --apply)

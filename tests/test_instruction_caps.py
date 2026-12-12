@@ -1,5 +1,12 @@
 """Instruction caps (sd:3005): the repo AGENTS.md stays at or under 150 lines, the shared agent block at or under 200.
 
+Byte caps (sd:13539): shared.md stays at or under 16 KB, as Antigravity
+cut a longer block without a word; shared.md with claude-only.md, the
+claude block, at or under 24 KB, as Claude Code cuts none.
+
+Shell size cap (sd:13526): a shell script stays at or under 150 lines;
+the scripts already longer are grandfathered by name in `LONG_SHELL`.
+
 AGENTS.md holds the rules and CLAUDE.md is the one line `@AGENTS.md`
 (sd:11325): codex and opencode read AGENTS.md, Claude Code follows the import.
 
@@ -7,6 +14,8 @@ Stdlib only, so it runs in the `tests/ci-native.sh` preflight before the venv.
 `python3 tests/test_instruction_caps.py` from the repository root is the whole invocation.
 """
 
+import re
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -14,6 +23,75 @@ ROOT = Path(__file__).resolve().parents[1]
 CAPS = {"AGENTS.md": 150, "local-agent-prompt/prompt/shared.md": 200}
 # Global rules the shared agent block already states; a repo copy drifts (sd:11322).
 GLOBAL_COPIES = ("the one required check", "Actions CI is off")
+PROMPT = ROOT / "local-agent-prompt/prompt"
+BYTE_CAP = 16384
+CLAUDE_BYTE_CAP = 24576
+SHELL_CAP = 150
+SHEBANG = re.compile(rb"#!(/bin/(ba)?sh|/usr/bin/env (ba)?sh)\b")
+# Grandfathered scripts over SHELL_CAP (sd:13526): extract touched logic into
+# a sibling Python module; drop a name once its script fits the cap.
+LONG_SHELL = frozenset("""
+lib/config.sh
+local-adversarial-gate/adversarial-gate.sh
+local-agent-prompt/agent-prompt.sh
+local-ai-apps/ai-apps.sh
+local-aws-setup/aws-setup.sh
+local-bin-links/bin-links.sh
+local-brew-doctor/brew-doctor.sh
+local-claude/claude.sh
+local-config-check/config-check.sh
+local-cron-jobs/cron-jobs.sh
+local-cswap/cswap.sh
+local-fluentbit/fluentbit.sh
+local-fseventsd/fseventsd.sh
+local-ha-mcp/ha-mcp.sh
+local-health-check/health-check.sh
+local-herdr/tests/doubles/herdr
+local-jev/jev.sh
+local-kev/kev.sh
+local-leak-guard/leak-guard.sh
+local-llama-cpp/llama-cpp.sh
+local-machine-setup/machine-setup.sh
+local-maintenance/maintenance.sh
+local-milvus/standalone_embed.sh
+local-mirror-sync/mirror-sync.sh
+local-mirror-sync/nas-full-copy.sh
+local-mock-mcp/mock-mcp.sh
+local-msgsnap/msgsnap.sh
+local-notify/notify.sh
+local-obsidian-review/obsidian-review.sh
+local-opentelemetry-collector/opentelemetry-collector.sh
+local-opentelemetry-demo/opentelemetry-demo.sh
+local-repo-sync/repo-sync.sh
+local-scan-for-secrets/scan-for-secrets.sh
+local-secrets/secrets.sh
+local-statusline/statusline.sh
+local-telemetry/telemetry.sh
+local-trellis/trellis.sh
+local-weekly-digest/weekly-digest.sh
+local-workspace-mcp/workspace-mcp.sh
+tests/check.sh
+tests/ci-native.sh
+""".split())
+
+
+def shell_scripts(root):
+    """Tracked and untracked, not ignored, shell scripts under root."""
+    out = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--cached", "--others",
+                          "--exclude-standard"], capture_output=True, check=True).stdout
+    for name in sorted(set(out.decode("utf-8", "surrogateescape").split("\0")) - {""}):
+        path = root / name
+        if path.is_symlink() or not path.is_file():
+            continue
+        with path.open("rb") as fh:
+            head = fh.read(64)
+        if name.endswith(".sh") or SHEBANG.match(head):
+            yield name, path
+
+
+def line_count(path):
+    with path.open("rb") as fh:
+        return sum(1 for _ in fh)
 
 
 class InstructionCaps(unittest.TestCase):
@@ -22,6 +100,14 @@ class InstructionCaps(unittest.TestCase):
             count = len((ROOT / name).read_text(encoding="utf-8").splitlines())
             with self.subTest(file=name):
                 self.assertLessEqual(count, cap, f"{name} has {count} lines; the cap is {cap}")
+
+    def test_each_prompt_block_body_is_within_the_byte_cap(self):
+        shared = (PROMPT / "shared.md").read_bytes()
+        claude = shared + b"\n" + (PROMPT / "claude-only.md").read_bytes()
+        for name, body, cap in (("shared.md", shared, BYTE_CAP),
+                                ("shared.md + claude-only.md", claude, CLAUDE_BYTE_CAP)):
+            with self.subTest(block=name):
+                self.assertLessEqual(len(body), cap, f"{name} is {len(body)} bytes; the cap is {cap}")
 
     def test_agents_md_copies_no_global_rule(self):
         text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
@@ -32,6 +118,22 @@ class InstructionCaps(unittest.TestCase):
     def test_claude_md_only_imports_agents_md(self):
         text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
         self.assertEqual("@AGENTS.md\n", text, "CLAUDE.md must be the one line @AGENTS.md")
+
+
+class ShellSizeCap(unittest.TestCase):
+    def test_no_new_shell_script_exceeds_the_cap(self):
+        long = {name: n for name, path in shell_scripts(ROOT)
+                if (n := line_count(path)) > SHELL_CAP}
+        for name in sorted(set(long) - LONG_SHELL):
+            with self.subTest(file=name):
+                self.fail(f"{name} has {long[name]} lines; a new shell script stays at or "
+                          f"under {SHELL_CAP}: write its logic in Python (AGENTS.md convention 2)")
+
+    def test_grandfather_list_only_shrinks(self):
+        long = {name for name, path in shell_scripts(ROOT) if line_count(path) > SHELL_CAP}
+        for name in sorted(LONG_SHELL - long):
+            with self.subTest(file=name):
+                self.fail(f"{name} is gone or fits the cap; drop it from LONG_SHELL")
 
 
 if __name__ == "__main__":

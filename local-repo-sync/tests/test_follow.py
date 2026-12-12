@@ -1509,6 +1509,16 @@ class FollowPromptTest(unittest.TestCase):
                         result.stdout.index("follow  : done"))
         self.assertEqual(pinned[0], f.head(system))
 
+    def test_a_move_that_changes_the_claude_only_rules_refreshes_the_prompts(self):
+        """REGRESSION (sd:13539). The claude block also holds
+        prompt/claude-only.md, so a move changing only it refreshes too."""
+        f = self.fixture()
+        self.moved_pair(f, path="local-agent-prompt/prompt/claude-only.md")
+
+        f.run("follow", expect=0)
+
+        self.assertEqual(["refresh --apply"], f.prompt_calls())
+
     def test_a_move_that_leaves_shared_md_alone_runs_no_refresh(self):
         """PIN. Only a change to shared.md calls agent-prompt.sh."""
         f = self.fixture()

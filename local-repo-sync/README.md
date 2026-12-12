@@ -287,7 +287,7 @@ the satellite's `ok sd_db ... matches the hub's`, which only a hub that
 accepted this build prints. A failed stage, drift in its dry run, a dry run
 that cannot answer, or one without its proof line exits 1 and names the
 command to run by hand; the move and the marker stay. When the system move
-changed `local-agent-prompt/prompt/shared.md`, follow then runs that
+changed a file in `local-agent-prompt/prompt/`, follow then runs that
 checkout's `agent-prompt.sh refresh --apply`, bounded at 120 s, with the
 lanes still held (sd:3262). A run that finds the marker below refreshes too,
 since the run that left it may have moved system and stopped first. The
