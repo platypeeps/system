@@ -1682,6 +1682,11 @@ def cmd_status(args, conf, out, env=None, **kw) -> int:
     if local:
         conf = local_settings(conf, env)
     reason = unusable(conf, env)
+    if not reason and local and not system_tools_config.config_dir("jev", env).is_dir():
+        # Convention 6: the local route needs no key, so with no jev folder in
+        # the config root this machine never set jev up: nothing to check (3),
+        # whatever answers on loopback (lane gate of sd:13552).
+        reason = "nothing to check: no %s" % system_tools_config.config_dir("jev", env)
     if not reason and local and not kev_listens(conf["url"]):
         # No Kev runs here: nothing to check, as Kev's own status says (3),
         # not an outage the health sweep reports (lead review of sd:13552).
