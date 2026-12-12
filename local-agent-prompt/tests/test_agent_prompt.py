@@ -818,13 +818,29 @@ class SharedPolicy(unittest.TestCase):
 
     def test_hub_sessions_leave_alerts_night_triage_holds(self):
         # sd:13539 (operator 2026-12-11, grill Q20): night-triage owns routine triage.
-        source = all_rules()
-        start = next(line for line in source.splitlines() if "sd reports list" in line)
-        # Review round 1: night-triage's claim, release and not-settled notes
-        # start the same way, so only a settling note hands an alert over.
-        self.assertIn("settles it", start)
-        for left in ("a claim", "`claim released`", "`not settled`"):
-            self.assertIn(left, start)
+        # Review rounds 1-3: the rule restated the job's notes by hand and
+        # missed a kind each time. Every note the job writes is read from
+        # its source and sorted here, so a new kind fails until the rule
+        # places it.
+        settled = {"filed as", "needs the operator", "waits until"}  # the job is done with it
+        held = {"claims it"}  # a run holds it: the claim rule's 24 h applies
+        yours = {"unparked", "claim released", "not settled", "not parked", "not acknowledged",
+                 "fixed it"}  # no verdict stands, or its acknowledge never landed
+        job = (FOLDER.parent / "local-night-triage/night_triage.py").read_text()
+        kinds = set()
+        for text in re.findall(r'f"\{(?:WHO\} on \{host|mine\(host\))\}:? ?([^"]+)"', job):
+            kinds.add("claim released" if "claim released" in text else re.match(r"[a-z ]+", text).group().strip())
+        self.assertEqual(settled | held | yours, kinds)
+        start = next(line for line in all_rules().splitlines() if "sd reports list" in line)
+        self.assertIn("latest `night-triage on` note", start)
+        self.assertIn("under 24 h old", start)
+        for kind in settled | held:
+            with self.subTest(named=kind):
+                self.assertIn(f"`{kind}`", start)
+        for kind in yours:
+            with self.subTest(left_out=kind):
+                self.assertNotIn(kind, start)
+        self.assertIn("any other leaves it yours", start)
         self.assertIn("teammates", start)
 
     def test_the_condensed_prompt_keeps_every_rule(self):
