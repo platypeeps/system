@@ -1,9 +1,8 @@
 """Regression tests for profile-autocapture.sh.
 
-The job records additive roster changes with nobody watching. The rosters
-live in the config folder and keep no git history, so the job writes them and
-stops: it stages, commits and pushes nothing, even when the config folder
-happens to be a git checkout.
+The job records additive roster changes with nobody watching. When the
+config folder is a git checkout it commits the roster files capture added
+to, and only those, and pushes nothing (sd:13556).
 
 The fixture is a throwaway config folder (standing in for
 $SYSTEM_TOOLS_CONFIG) and a tools folder holding the job beside a stub
@@ -74,6 +73,7 @@ class Fixture(unittest.TestCase):
         tool_dir.mkdir(parents=True)
         self.script = tool_dir / "profile-autocapture.sh"
         shutil.copy(SCRIPT, self.script)
+        shutil.copy(FOLDER / "profile_commit.py", tool_dir / "profile_commit.py")
         self.script.chmod(0o755)
         stub = tool_dir / "machine-setup.sh"
         stub.write_text(STUB_MACHINE_SETUP)
@@ -87,7 +87,7 @@ class Fixture(unittest.TestCase):
             cwd=self.tmp,
             capture_output=True,
             text=True,
-            env={**os.environ, "SYSTEM_TOOLS_CONFIG": str(self.config),
+            env={**fixture_config.git_env(), "SYSTEM_TOOLS_CONFIG": str(self.config),
                  "MACHINE_SETUP_STATE": str(pathlib.Path(self.tmp) / "state"),
                  **(env or {})},
         )
@@ -189,34 +189,92 @@ class Arguments(Fixture):
         self.assertFalse((self.config / "stub-args").exists(), "the job ran a capture")
 
 
-class NoGitHistory(Fixture):
-    def test_a_config_checkout_gets_no_commit_and_no_push(self):
-        """PIN: the rosters keep no git history.
+class Commit(Fixture):
+    """The job commits the rosters capture added to, and nothing else (sd:13556)."""
 
-        A config folder that is a git checkout with an upstream is left as
-        the job found it: the roster is rewritten on disk, HEAD does not
-        move, nothing is staged and the remote gets nothing.
-        """
-        bare = os.path.join(self.tmp, "origin.git")
+    def setUp(self):
+        super().setUp()
+        self.bare = os.path.join(self.tmp, "origin.git")
         env = fixture_config.git_env()
-        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", bare], check=True, env=env)
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.bare], check=True, env=env)
         subprocess.run(["git", "init", "-q", "-b", "main", str(self.config)], check=True, env=env)
         git(self.config, "config", "user.name", "fixture")
         git(self.config, "config", "user.email", "fixture@localhost")
+        (self.config / SCOPE / "work.cask").write_text("one\n")
         git(self.config, "add", "-A")
         git(self.config, "commit", "-qm", "seed")
-        git(self.config, "remote", "add", "origin", bare)
+        git(self.config, "remote", "add", "origin", self.bare)
         git(self.config, "push", "-q", "-u", "origin", "main")
-        head = git(self.config, "rev-parse", "HEAD").strip()
+        self.head = git(self.config, "rev-parse", "HEAD").strip()
 
+    def committed(self):
+        return git(self.config, "diff", "--name-only", self.head, "HEAD").split()
+
+    def test_an_added_entry_is_committed_and_not_pushed(self):
+        """REGRESSION: the job left every roster edit uncommitted (sd:13556)."""
         result = self.run_job()
-
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("captured-entry", self.roster())
-        self.assertEqual(git(self.config, "rev-parse", "HEAD").strip(), head)
-        self.assertEqual(git(bare, "rev-parse", "main").strip(), head)
+        self.assertEqual(self.committed(), [ROSTER])
+        self.assertEqual(git(self.config, "status", "--porcelain", "--", SCOPE), "")
+        self.assertEqual(git(self.bare, "rev-parse", "main").strip(), self.head)
+
+    def test_a_held_removal_still_commits_the_additions(self):
+        """PIN: exit 3 keeps its alert, and the entries it did add are kept."""
+        result = self.run_job(env={"STUB_RC": "3", "STUB_OUT": HELD_CASK})
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertEqual(self.committed(), [ROSTER])
+
+    def test_pre_staged_changes_skip_the_commit(self):
+        """PIN: a person's staged work is never committed by the job."""
+        (self.config / "shared.env").write_text("X=1\n")
+        git(self.config, "add", "shared.env")
+        result = self.run_job()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("already staged", result.stdout)
+        self.assertEqual(git(self.config, "rev-parse", "HEAD").strip(), self.head)
+        self.assertEqual(git(self.config, "diff", "--cached", "--name-only").split(), ["shared.env"])
+
+    def test_an_edit_made_before_capture_is_left_alone(self):
+        """PIN: only files capture changed this run are committed."""
+        (self.config / SCOPE / "work.cask").write_text("hand-edit\n")
+        (self.config / "shared.env").write_text("X=1\n")
+        result = self.run_job()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.committed(), [ROSTER])
+        self.assertIn(f"{SCOPE}/work.cask was edited before capture", result.stdout)
+        self.assertIn("work.cask", git(self.config, "status", "--porcelain"))
+
+    def test_a_lost_entry_is_not_committed(self):
+        """PIN: a file that lost an entry HEAD had is left for a person."""
+        stub = self.script.parent / "machine-setup.sh"
+        stub.write_text(STUB_MACHINE_SETUP.replace(
+            'echo "captured-entry" >>', 'echo "captured-entry" >'))
+        result = self.run_job()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.committed(), [])
+        self.assertIn("would remove 1 entry(s)", result.stdout)
+
+    def test_a_new_comment_layout_with_the_same_entries_commits(self):
+        """PIN: entries compare as capture compares them, not line by line."""
+        stub = self.script.parent / "machine-setup.sh"
+        stub.write_text(STUB_MACHINE_SETUP.replace(
+            'echo "captured-entry" >>',
+            'printf "# header\\ncaptured-entry\\n  seed-entry  # kept\\n" >'))
+        result = self.run_job()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.committed(), [ROSTER])
+
+    def test_a_failed_commit_exits_1_and_unstages(self):
+        """REGRESSION: a failed commit must alert and leave the index clean."""
+        hook = self.config / ".git" / "hooks" / "pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        result = self.run_job()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("cannot commit the rosters", result.stderr)
+        self.assertNotIn("capture failed", result.stderr)
         self.assertEqual(git(self.config, "diff", "--cached", "--name-only"), "")
-        self.assertIn(ROSTER, git(self.config, "status", "--porcelain"))
+        self.assertEqual(git(self.config, "rev-parse", "HEAD").strip(), self.head)
 
 
 class FastForward(Fixture):
@@ -249,11 +307,17 @@ class FastForward(Fixture):
     def run_isolated(self):
         return self.run_job(env=fixture_config.GIT_ISOLATION)
 
+    def head_before_commit(self):
+        """HEAD as the update left it, below the job's own roster commit (sd:13556)."""
+        subject = git(self.config, "log", "-1", "--format=%s").strip()
+        ref = "HEAD^" if subject == "profile-autocapture: record additive roster changes" else "HEAD"
+        return git(self.config, "rev-parse", ref).strip()
+
     def test_a_checkout_behind_its_upstream_is_fast_forwarded_first(self):
         """REGRESSION (sd:11058): the job ran capture on the stale checkout."""
         result = self.run_isolated()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(git(self.config, "rev-parse", "HEAD").strip(), self.upstream,
+        self.assertEqual(self.head_before_commit(), self.upstream,
                          result.stdout + result.stderr)
         self.assertIn("captured-entry", self.roster())
         self.assertEqual(git(self.bare, "rev-parse", "main").strip(), self.upstream)
@@ -284,7 +348,7 @@ class FastForward(Fixture):
         """PIN: a merge that would conflict leaves HEAD and the tree as found."""
         head = self.commit_local("shared.env", "local line\n")
         result = self.run_isolated()
-        self.assertEqual(git(self.config, "rev-parse", "HEAD").strip(), head)
+        self.assertEqual(self.head_before_commit(), head)
         self.assertFalse((self.config / ".git" / "MERGE_HEAD").exists())
         self.assertEqual((self.config / "shared.env").read_text(), "local line\n")
         self.assertIn("could not bring", result.stderr)
@@ -310,14 +374,14 @@ class FastForward(Fixture):
         self.ignore_local("shared.env", "ignored local\n")
         result = self.run_isolated()
         self.assertEqual((self.config / "shared.env").read_text(), "ignored local\n")
-        self.assertEqual(git(self.config, "rev-parse", "HEAD").strip(), head)
+        self.assertEqual(self.head_before_commit(), head)
         self.assertIn("could not bring", result.stderr)
 
     def test_an_unrelated_ignored_file_does_not_block_the_update(self):
         """PIN: only an ignored file the update would write blocks it."""
         self.ignore_local("local-cache", "kept\n")
         result = self.run_isolated()
-        self.assertEqual(git(self.config, "rev-parse", "HEAD").strip(), self.upstream,
+        self.assertEqual(self.head_before_commit(), self.upstream,
                          result.stdout + result.stderr)
         self.assertEqual((self.config / "local-cache").read_text(), "kept\n")
         self.assertNotIn("could not bring", result.stderr)
@@ -358,7 +422,7 @@ exec "{real}" "$@"
                     self.ignore_local("shared.env", "ignored local\n")
                 result = self.run_with_failing_git(verb)
                 self.assertEqual((self.config / "shared.env").read_text(), "ignored local\n")
-                self.assertEqual(git(self.config, "rev-parse", "HEAD").strip(), head)
+                self.assertEqual(self.head_before_commit(), head)
                 self.assertIn("could not bring", result.stderr)
 
     def test_an_ignored_file_where_the_upstream_puts_a_folder_survives(self):
@@ -391,7 +455,7 @@ exec "{real}" "$@"
         self.push_from_other("odd\tname", "x\n")
         head = git(self.config, "rev-parse", "HEAD").strip()
         result = self.run_isolated()
-        self.assertEqual(git(self.config, "rev-parse", "HEAD").strip(), head)
+        self.assertEqual(self.head_before_commit(), head)
         self.assertIn("could not bring", result.stderr)
 
     def test_a_merge_opened_during_the_run_is_not_aborted(self):
