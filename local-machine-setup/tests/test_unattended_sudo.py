@@ -7,8 +7,9 @@ known repair commands. The operator creates the item and installs the
 drop-in on each machine; doctor says on each machine whether both are there.
 
 `security` is a stub here: no case reads a real Keychain. The drop-in's
-brew line follows this machine's brew prefix (sd:6475): /opt/homebrew on
-Apple silicon, /usr/local on Intel. `sudo` and `brew` are stubs too.
+firewall lines follow this machine's brew prefix (sd:6475): /opt/homebrew
+on Apple silicon, /usr/local on Intel. Tailscale restarts through launchd,
+not a root brew (sd:13549). `sudo` and `brew` are stubs too.
 """
 
 import pathlib
@@ -47,14 +48,17 @@ echo "brew $*" >> "$CALL_LOG"
 [ "$*" = --prefix ] && [ -n "$BREW_PREFIX" ] && echo "$BREW_PREFIX"
 """
 RESTART = "services restart tailscale"
+#: The restarts the brew stage runs, one per brew label (sd:13549).
+KICKS = [f"/bin/launchctl kickstart -k system/{label}"
+         for label in ("sh.brew.tailscale", "homebrew.mxcl.tailscale")]
+KICK_RULES = "".join(f"    (root) NOPASSWD: {k}\n" for k in KICKS)
 #: The TERM local-fseventsd sends through sudo (sd:8579).
 TERM = "/usr/bin/pkill -TERM -x fseventsd"
 
 
 class Doctor(Case):
     def run_doctor(self, keychain="", sudoers=False, prefix="/usr/local",
-               rule=f"    (root) NOPASSWD: /usr/local/bin/brew {RESTART}\n"
-                    f"    (root) NOPASSWD: {TERM}", **extra):
+               rule=f"{KICK_RULES}    (root) NOPASSWD: {TERM}", **extra):
         write_exec(self.stubs / "security-stub", SECURITY_STUB)
         write_exec(self.stubs / "sudo", SUDO_STUB)
         write_exec(self.stubs / "brew", BREW_STUB)
@@ -77,24 +81,43 @@ class Doctor(Case):
         self.assertNotIn("example-password", out)
         self.assertNotIn(" -w", self.call_log.read_text())
 
-    def test_a_drop_in_for_another_brew_prefix_is_a_finding(self):
-        """sd:6475: terra's drop-in allowed /opt/homebrew/bin/brew, which an
-        Intel Mac does not have; the repair asked for a password while
-        doctor said ok."""
+    def test_a_drop_in_with_only_the_brew_restart_is_a_finding(self):
+        """sd:13549: the restart is a launchd kickstart now; a drop-in
+        installed before it allows only the root brew, so the repair asks
+        for a password, and its brew line is one to drop."""
         out = self.doctor(keychain="example-password", sudoers=True,
-                          rule=f"    (root) NOPASSWD: /opt/homebrew/bin/brew {RESTART}")
+                          rule=f"    (root) NOPASSWD: /usr/local/bin/brew {RESTART}\n"
+                               f"    (root) NOPASSWD: {TERM}")
         self.assertRegex(out, r"  WARN    repair sudoers drop-in \S+machine-setup-repairs does not "
-                              rf"allow /usr/local/bin/brew {RESTART} without a password — "
-                              r"fix its brew path: sudo visudo -f \S+machine-setup-repairs\n")
-        self.assertNotIn("  ok      repair sudoers drop-in", out)
+                              rf"allow {KICKS[0]}, {KICKS[1]} without a password — add its lines "
+                              r"from \S+machine-setup-repairs\.sudoers\.example: "
+                              r"sudo visudo -f \S+machine-setup-repairs\n")
+        self.assertRegex(out, r"  WARN    repair sudoers drop-in \S+ allows brew services restart "
+                              r"tailscale, a root brew the restart takes only while no kickstart "
+                              r"line is there — drop that line once both are: sudo visudo")
+        self.assertNotRegex(out, r"  ok      repair sudoers drop-in \S+machine-setup-repairs\n")
+
+    def test_each_kickstart_line_is_needed(self):
+        for kick in KICKS:
+            with self.subTest(kick=kick):
+                out = self.doctor(keychain="example-password", sudoers=True,
+                                  rule=f"    (root) NOPASSWD: {kick}\n    (root) NOPASSWD: {TERM}")
+                other = [k for k in KICKS if k != kick][0]
+                self.assertIn(f"does not allow {other} without a password", out)
+                self.assertNotIn("does not allow /bin/launchctl kickstart -k system/sh.brew.tailscale, ", out)
+
+    def test_the_kickstart_check_needs_no_brew(self):
+        out = self.doctor(keychain="example-password", sudoers=True, prefix="")
+        self.assertRegex(out, r"  ok      repair sudoers drop-in \S+machine-setup-repairs\n")
+        self.assertNotIn("brew --prefix", out)
 
     def test_the_restart_line_is_dead_with_the_tailscale_app_cask(self):
         """sd:6554, sd:6475: the app's daemon is no brew service, so the
         drop-in's restart line repairs nothing there."""
         (self.profiles / "personal.cask").write_text("tailscale-app\n")
         out = self.doctor(keychain="example-password", sudoers=True)
-        self.assertRegex(out, r"  WARN    repair sudoers drop-in \S+ allows brew services restart "
-                              r"tailscale, dead with the tailscale-app cask — drop that line")
+        self.assertIn(f" allows {KICKS[0]}, {KICKS[1]}, dead with the tailscale-app "
+                      "cask — drop that line", out)
         out = self.doctor(keychain="example-password", sudoers=True,
                           rule=f"    (root) NOPASSWD: /sbin/pfctl -sr\n    (root) NOPASSWD: {TERM}")
         self.assertIn("  ok      repair sudoers drop-in ", out)
@@ -104,7 +127,7 @@ class Doctor(Case):
         """sd:8598: a drop-in installed before sd:8579 has no TERM line, so
         local-fseventsd's repair asks for a password; doctor said ok."""
         out = self.doctor(keychain="example-password", sudoers=True,
-                          rule=f"    (root) NOPASSWD: /usr/local/bin/brew {RESTART}")
+                          rule=KICK_RULES)
         self.assertRegex(out, r"  WARN    repair sudoers drop-in \S+machine-setup-repairs does not "
                               rf"allow {TERM} without a password — add its line from "
                               r"\S+machine-setup-repairs\.sudoers\.example: "
@@ -123,7 +146,7 @@ class Doctor(Case):
                      "    (root) NOPASSWD: /usr/bin/pkill -TERM -x fseventsdx"):
             with self.subTest(rule=rule):
                 out = self.doctor(keychain="example-password", sudoers=True,
-                                  rule=f"    (root) NOPASSWD: /usr/local/bin/brew {RESTART}\n{rule}")
+                                  rule=f"{KICK_RULES}{rule}")
                 self.assertIn(f"does not allow {TERM} without a password", out)
 
     def test_the_term_check_needs_no_brew_and_never_prompts(self):
@@ -151,8 +174,6 @@ class Doctor(Case):
     def test_an_unread_sudo_listing_is_unknown_not_ok(self):
         out = self.doctor(keychain="example-password", sudoers=True, SUDO_RC="1")
         self.assertRegex(out, r"  WARN    repair sudoers drop-in \S+ unknown: sudo -n -l exited 1\n")
-        out = self.doctor(keychain="example-password", sudoers=True, prefix="")
-        self.assertRegex(out, r"  WARN    repair sudoers drop-in \S+ unknown: brew --prefix gave no answer\n")
 
     def test_each_missing_one_is_a_finding_naming_the_step(self):
         """A missing item or drop-in is a WARN, not a FAIL: the operator's
@@ -301,37 +322,41 @@ class Sudoers(unittest.TestCase):
         """Exact arguments only: an absolute path, its arguments, no
         wildcard; sudoers then allows those arguments and no others."""
         rules = self.rendered("/opt/homebrew")
-        self.assertEqual(len(rules), 9, rules)
+        self.assertEqual(len(rules), 10, rules)
         # Every rule that names no version takes the exact-arguments check:
-        # the three originals, and the TERM local-fseventsd sends (sd:8579).
-        for rule in rules[:3] + rules[8:]:
+        # the two restarts, pfctl, the AutoUpdate write, and the TERM
+        # local-fseventsd sends (sd:8579).
+        for rule in rules[:4] + rules[9:]:
             self.assertRegex(rule, r"^example ALL=\(root\) NOPASSWD: /\S+( [^*?\[\]\\,:=]+)+$")
-        self.assertTrue(rules[0].endswith("NOPASSWD: /opt/homebrew/bin/brew services restart tailscale"))
-        self.assertTrue(rules[1].endswith("NOPASSWD: /sbin/pfctl -sr"), rules[1])
-        self.assertTrue(rules[2].endswith("NOPASSWD: /usr/bin/defaults write "
+        # launchd restarts tailscaled, under either brew label; root runs
+        # no brew (sd:13549).
+        self.assertEqual(rules[:2], [f"example ALL=(root) NOPASSWD: {k}" for k in KICKS])
+        self.assertNotIn("bin/brew", "\n".join(rules))
+        self.assertTrue(rules[2].endswith("NOPASSWD: /sbin/pfctl -sr"), rules[2])
+        self.assertTrue(rules[3].endswith("NOPASSWD: /usr/bin/defaults write "
                                           "/Library/Preferences/com.apple.commerce "
-                                          "AutoUpdate -bool false"), rules[2])
+                                          "AutoUpdate -bool false"), rules[3])
         # Wildcards only in a version, by the operator's rulings: each mosh
         # upgrade is a new folder (sd:6538); python is no longer pinned, so
         # each python@X.Y is a new Python.app (sd:7059).
         fw = "/usr/libexec/ApplicationFirewall/socketfilterfw"
         exe = "/opt/homebrew/Cellar/mosh/*/bin/mosh-server"
         app = "/opt/homebrew/opt/python@*/Frameworks/Python.framework/Versions/*/Resources/Python.app"
-        self.assertEqual(rules[3:6], [f"example ALL=(root) NOPASSWD: {fw} --{verb} {exe}"
+        self.assertEqual(rules[4:7], [f"example ALL=(root) NOPASSWD: {fw} --{verb} {exe}"
                                       for verb in ("remove", "add", "unblockapp")])
-        self.assertEqual(rules[6:8], [f"example ALL=(root) NOPASSWD: {fw} --{verb} {app}"
+        self.assertEqual(rules[7:9], [f"example ALL=(root) NOPASSWD: {fw} --{verb} {app}"
                                       for verb in ("add", "unblockapp")])
         # local-fseventsd TERMs a runaway fseventsd; pkill by name, because a
         # pid argument would need a wildcard here and allow any pid (sd:8579).
-        self.assertEqual(rules[8:],
+        self.assertEqual(rules[9:],
                          ["example ALL=(root) NOPASSWD: /usr/bin/pkill -TERM -x fseventsd"])
 
-    def test_the_brew_rule_follows_the_machines_brew_prefix(self):
-        """sd:6475: the example named /opt/homebrew/bin/brew, dead on an
-        Intel Mac, where brew is /usr/local/bin/brew."""
+    def test_the_brew_rules_follow_the_machines_brew_prefix(self):
+        """sd:6475: the example named /opt/homebrew, dead on an Intel Mac,
+        where brew is /usr/local."""
         self.assertNotIn("/opt/homebrew", SUDOERS.read_text())
         rules = self.rendered("/usr/local")
-        self.assertEqual(rules[0], "example ALL=(root) NOPASSWD: /usr/local/bin/brew services restart tailscale")
+        self.assertTrue(rules[4].endswith(" /usr/local/Cellar/mosh/*/bin/mosh-server"), rules[4])
 
 
 class EveryMachine(unittest.TestCase):

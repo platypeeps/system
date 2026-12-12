@@ -4,7 +4,10 @@
 # sudo", puts this machine's admin account for change-me and its
 # `brew --prefix` for HOMEBREW_PREFIX (sd:6475), then checks it with
 # visudo -cf. Install it on each machine.
-change-me ALL=(root) NOPASSWD: HOMEBREW_PREFIX/bin/brew services restart tailscale
+# The brew stage restarts a stale tailscaled through launchd, under either
+# brew label; a root brew left root-owned files in its keg (sd:13549).
+change-me ALL=(root) NOPASSWD: /bin/launchctl kickstart -k system/sh.brew.tailscale
+change-me ALL=(root) NOPASSWD: /bin/launchctl kickstart -k system/homebrew.mxcl.tailscale
 change-me ALL=(root) NOPASSWD: /sbin/pfctl -sr
 # App Store auto-update off; maintenance-nightly installs (sd:6958).
 change-me ALL=(root) NOPASSWD: /usr/bin/defaults write /Library/Preferences/com.apple.commerce AutoUpdate -bool false

@@ -6,9 +6,10 @@
 #
 # The environment is built here, not borrowed from the caller. The command
 # pack is fetched into `.ci/pack` (gitignored) at the SHA in `.sd-pack-rev`,
-# the one pin. `.ci/bin/python3` is the machine's python3.15. Each suite then
-# runs under `env -i` with an isolated HOME and TMPDIR outside the tree and a
-# PATH of that bin plus the system directories.
+# the one pin. `.ci/bin/python3` is the machine's python 3.13 or later,
+# 3.15 first. Each suite then runs under `env -i` with an isolated HOME and
+# TMPDIR outside the tree and a PATH of that bin plus the system
+# directories.
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$DIR/.." && pwd)"
@@ -61,8 +62,8 @@ Environment:
   XDG_CACHE_HOME     where the gate venv is cached, under system-check/,
                      one per pack lib/ and python (default: ~/.cache)
 
-`make check` runs `check.sh run`. Each needs python3.15, git, sqlite3, lsof,
-ps, rsync, shellcheck and ruff on PATH, and network access when no local
+`make check` runs `check.sh run`. Each needs python 3.13 or later (3.15
+first), git, sqlite3, lsof, ps, rsync, shellcheck and ruff on PATH, and network access when no local
 clone holds the pin.
 USAGE
 }
@@ -110,8 +111,17 @@ if [ "$1" = pack ]; then
   exit 0
 fi
 
-python="$(command -v python3.15 || true)"
-[ -n "$python" ] || { echo "check.sh: python3.15 is not on PATH; the suites need 3.15" >&2; exit 1; }
+# Any python 3.13 or later runs the suites, 3.15 first (sd:13553). A name
+# on PATH counts only when its own version probe says so.
+python=
+for name in python3.15 python3.14 python3.13 python3; do
+  found="$(command -v "$name" || true)"
+  if [ -n "$found" ] && "$found" -I -c 'import sys; sys.exit(sys.version_info[:2] < (3, 13))' 2> /dev/null; then
+    python="$found"
+    break
+  fi
+done
+[ -n "$python" ] || { echo "check.sh: no python 3.13 or later on PATH (python3.15, python3.14, python3.13 or python3); the suites need one" >&2; exit 1; }
 for tool in git sqlite3 lsof ps rsync; do
   command -v "$tool" > /dev/null || { echo "check.sh: $tool is not on PATH; the suites call it" >&2; exit 1; }
 done

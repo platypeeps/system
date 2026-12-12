@@ -23,7 +23,7 @@ build="$venv.build.$$"
 rm -rf "$build"
 trap 'rm -rf "$build"' EXIT
 # No --copies: a copied uv-managed python cannot find its libpython, and
-# check.sh takes the first python3.15 on the caller's PATH. The venv is
+# check.sh takes the caller's python 3.13 or later, 3.15 first. The venv is
 # built by python3's real path: check.sh links python3 in the gate's own
 # worktree, venv points bin/python at the path it ran as, and the cached
 # venv dangled once that worktree went (sd:9926 review).
