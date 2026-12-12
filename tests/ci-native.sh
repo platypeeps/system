@@ -324,15 +324,23 @@ run_suite() {
   suite="$1"
   shift
   suite_in_scope "$@" || return 0
-  "$@" 2>&1 | tee "$CI_WORK_ROOT/$suite.log"
-  if grep -Eq 'skipped=[1-9][0-9]*' "$CI_WORK_ROOT/$suite.log"; then
+  started=$SECONDS
+  status=0
+  "$@" 2>&1 | tee "$CI_WORK_ROOT/$suite.log" || status=$?
+  if [ "$status" -ne 0 ]; then
+    :
+  elif grep -Eq 'skipped=[1-9][0-9]*' "$CI_WORK_ROOT/$suite.log"; then
     echo "$suite: skipped tests are not permitted in native CI" >&2
-    return 1
-  fi
-  if ! grep -Eq '^Ran [1-9][0-9]* tests? in ' "$CI_WORK_ROOT/$suite.log"; then
+    status=1
+  elif ! grep -Eq '^Ran [1-9][0-9]* tests? in ' "$CI_WORK_ROOT/$suite.log"; then
     echo "$suite: no unittest execution summary" >&2
-    return 1
+    status=1
   fi
+  [ "$status" -ne 0 ] || return 0
+  # sd:13509: the pack's sd-check and `sd reports health` name a failed
+  # suite by this line; check.sh prints the job's log whole.
+  echo "shard $suite: $((SECONDS - started))s exit=$status"
+  return "$status"
 }
 
 # The run_suite lines stay literal, one per folder, inside a case on

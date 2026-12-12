@@ -356,7 +356,13 @@ fi
 
 echo "== preflight"
 job=preflight
-isolated /bin/bash --noprofile --norc "$DIR/ci-native.sh" preflight
+started=$(date +%s)
+status=0
+isolated /bin/bash --noprofile --norc "$DIR/ci-native.sh" preflight || status=$?
+if [ "$status" -ne 0 ]; then
+  echo "shard preflight: $(($(date +%s) - started))s exit=$status"
+  exit "$status"
+fi
 
 # Every leg and, on a Mac, every macOS-only suite run at once, unless a gate
 # cap below lowers that. Run one after another they took 24 minutes here,
@@ -468,9 +474,18 @@ fi
 
 if [ -n "$failed$stopped" ]; then
   # sd-check keeps only the end of the output, so the end names the failure.
+  # sd:13509: the pack's sd-check and `sd reports health` name a failure
+  # by `shard <name>: <n>s exit=<code>`. A suite's run_suite line names it
+  # in the log above; a job with none is named here, a macOS job by its
+  # suite.
   for job in $failed; do
     echo "== tail of $job"
     [ ! -f "$work/$job.log" ] || grep -E '^(FAIL|ERROR):|^[A-Za-z]*Error|: (skipped tests|no unittest)|FAILED' "$work/$job.log" | tail -n 20
+    [ "$job" != launchctl-guard ] || continue
+    ! grep -Eq '^shard [^ ]+: [0-9]+s exit=[1-9][0-9]*$' "$work/$job.log" 2>/dev/null || continue
+    status=1 seconds=0
+    [ ! -f "$work/$job.status" ] || read -r status seconds < "$work/$job.status"
+    echo "shard ${job#macos-}: ${seconds}s exit=$status"
   done
   # Each job's whole log is printed above, and sd-check keeps a failing
   # check's whole output, so the EXIT trap removes $work here too.
