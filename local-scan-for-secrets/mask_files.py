@@ -85,17 +85,27 @@ def fit(label: bytes, n: int) -> bytes:
     return label + b"*" * (n - len(label)) if n >= len(label) else b"*" * n
 
 
+#: A `\\uXXXX` escape with its hex, after an even run of backslashes: an
+#: escaped backslash followed by `u` is literal text, not an escape.
+UNICODE_ESCAPE = re.compile(r"(?<!\\)((?:\\\\)*)\\u([0-9a-f]{4})")
+
+
 def json_forms(val: bytes) -> list[bytes]:
-    """`val` raw, then as a JSON string holds it, with and without ensure_ascii."""
+    """`val` raw, then each way a JSON writer holds it: with and without
+    ensure_ascii, `/` as `\\/`, and upper-case `\\u` hex. Pass 2, the mask
+    file list and the masker all read this one list (sd:13543)."""
     forms = [val]
     try:
         text = val.decode("utf-8")
     except UnicodeDecodeError:
         return forms
     for ascii_only in (False, True):
-        form = json.dumps(text, ensure_ascii=ascii_only)[1:-1].encode()
-        if form not in forms:
-            forms.append(form)
+        dumped = json.dumps(text, ensure_ascii=ascii_only)[1:-1]
+        for form in (dumped, dumped.replace("/", "\\/")):
+            upper = UNICODE_ESCAPE.sub(lambda m: m.group(1) + "\\u" + m.group(2).upper(), form)
+            for each in (form, upper):
+                if each.encode() not in forms:
+                    forms.append(each.encode())
     return forms
 
 
@@ -201,7 +211,18 @@ def mask_file(path: str, pairs, pats, apply: bool) -> Result:
     return Result(count, pcount)
 
 
+def print_forms() -> int:
+    """`--forms`: each stdin line's forms, one per line, on stdout. The value
+    comes on stdin, never argv (sd:13543)."""
+    for line in sys.stdin.buffer.read().split(b"\n"):
+        for form in json_forms(line) if line else []:
+            sys.stdout.buffer.write(form + b"\n")
+    return 0
+
+
 def main() -> int:
+    if sys.argv[1:] == ["--forms"]:
+        return print_forms()
     apply = os.environ.get("S4S_APPLY") == "1"
     pairs = parse_pairs(os.environ.get("S4S_PAIRS", ""))
     pats = parse_patterns(os.environ.get("S4S_PATTERNS", ""))

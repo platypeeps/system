@@ -1312,6 +1312,39 @@ class StoreValues(unittest.TestCase):
                     self.assertIn(seen, result.stdout + result.stderr)
                     self.assertNotIn(self.SECRET, result.stdout + result.stderr)
 
+    #: A store value with a slash, a quote and a non-ASCII letter, and the
+    #: ways a JSON writer can hold it (review of build 3603): ensure_ascii,
+    #: an escaped slash, upper-case hex.
+    ESCAPED = 'Qx7mP2/abc"123\u00e9zz'
+
+    def escaped_records(self):
+        text = "value " + self.ESCAPED
+        plain = json.dumps({"text": text}, ensure_ascii=True)
+        return {"ascii": plain, "slash": plain.replace("/", "\\/"), "upper": plain.replace("\\u00e9", "\\u00E9")}
+
+    def test_scan_finds_a_value_in_every_json_escape_form(self):
+        self.value = self.ESCAPED
+        for form, record in self.escaped_records().items():
+            for searcher, path in UrlCredentials.SEARCHERS.items():
+                with self.subTest(form=form, searcher=searcher):
+                    (self.root / "tree" / "notes.json").write_text(record + "\n", encoding="utf-8")
+                    result = self.run_script("scan", path=path)
+                    self.assertIn("YOURS: $secret:example-store-token found in", result.stdout, result.stderr)
+
+    def test_mask_masks_a_value_in_every_json_escape_form(self):
+        self.value = self.ESCAPED
+        session = self.home / ".codex" / "sessions" / "rollout.jsonl"
+        session.parent.mkdir(parents=True)
+        for form, record in self.escaped_records().items():
+            with self.subTest(form=form):
+                session.write_text(record + "\n", encoding="utf-8")
+                result = self.run_script("mask", "--apply", "--no-prune", path=os.environ.get("PATH", "/usr/bin:/bin"),
+                                         cwd=self.home)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                masked = json.loads(session.read_text())["text"]
+                self.assertNotIn(self.ESCAPED, masked)
+                self.assertIn("*" * 12, masked)
+
     def test_one_unreadable_item_costs_that_item_only(self):
         # Review of sd:13543: one missing item failed the batch read, and
         # every readable store value went unsearched and unmasked.
@@ -1416,6 +1449,20 @@ class JsonAwareMask(unittest.TestCase):
                     new, count = self.mask(data, value)
                     self.assertEqual(1, count, data)
                     self.assertNotIn(value.decode(), json.loads(new)["t"])
+
+    def test_json_forms_cover_the_ascii_escapes(self):
+        forms = self.mod.json_forms("a/é\\u00e9zzzz".encode())
+        for form in (b"a/\\u00e9\\\\u00e9zzzz", b"a\\/\\u00e9\\\\u00e9zzzz", b"a/\\u00E9\\\\u00e9zzzz",
+                     "a/é\\\\u00e9zzzz".encode()):
+            self.assertIn(form, forms)
+        # An escaped backslash followed by `u00e9` is literal text: its hex stays as written.
+        self.assertNotIn(b"a/\\u00e9\\\\u00E9zzzz", forms)
+
+    def test_forms_mode_prints_each_value_s_forms_from_stdin(self):
+        done = subprocess.run([sys.executable, str(FOLDER / "mask_files.py"), "--forms"], input='Qx7mP2/abc"\n',
+                              capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(['Qx7mP2/abc"', 'Qx7mP2/abc\\"', 'Qx7mP2\\/abc\\"'], done.stdout.splitlines())
 
     def test_a_plain_file_is_masked_raw(self):
         new, count = self.mask(b'export X="Qx7mP2"abc123"\n', b'Qx7mP2"abc123', json_aware=False)

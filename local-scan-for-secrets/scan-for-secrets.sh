@@ -484,13 +484,11 @@ if [ "$MODE" != refresh ] && [ "$MODE" != prune ]; then
 fi
 export S4S_PAIRS
 
-# Each value as a search line, then as a JSON string holds it when that
-# differs: a quote, a backslash or a tab escaped (sd:13543). printf is a
-# builtin and sed reads the value on stdin, so it reaches no argument list.
+# Each value as a search line, then each way a JSON writer holds it:
+# mask_files.py's one list, ensure_ascii and `\/` forms included
+# (sd:13543). Values reach python on stdin, never an argument list.
 value_forms() {
-  printf '%s\n' "$1"
-  vf_esc=$(printf '%s\n' "$1" | sed -e 's/[\\"]/\\&/g' -e 's/	/\\t/g')
-  [ "$vf_esc" = "$1" ] || printf '%s\n' "$vf_esc"
+  printf '%s\n' "$1" | python3 "$DIR/mask_files.py" --forms
 }
 
 # --- mask mode: rewrite YOUR key values in safe files ----------------------
@@ -661,8 +659,7 @@ PRUNE_EOF
   fi
   fi
   echo "== mask: your key values + known credential patterns"
-  VALS=$(printf '%s\n' "$S4S_PAIRS" | while IFS= read -r pair; do
-    [ -z "$pair" ] || value_forms "${pair#*=}"; done)
+  VALS=$(printf '%s\n' "$S4S_PAIRS" | sed 's/^[^=]*=//' | python3 "$DIR/mask_files.py" --forms)
   mask_file_list() { # $1 = fixed|regex; pattern list on stdin (fd 0)
     # Keep the caller's argument before the first set --: that call replaces
     # the positional parameters, so a later "$1" is the first rg flag, not
