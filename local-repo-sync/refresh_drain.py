@@ -55,7 +55,7 @@ A refresh with REPO_SYNC_LANES_ONLY=1 that finds a lane still busy at the
 bound defers instead of refusing (sd:13508, operator ruling): it adds its
 paths to REPO_SYNC_DEFERRED, moves nothing and exits 0, so a busy lane of
 another repository files no post-merge failure. repo-sync.sh names that
-marker only where the follow job is installed to replay each path's
+marker only where launchd holds the follow job to replay each path's
 `make post-merge`; unnamed, a busy lane refuses as before. So does a
 refresh with no path, or one that is not an absolute path (an option such
 as --to). Writers of the marker take its `.lock`, at most 30 s.
@@ -410,7 +410,7 @@ def main(argv):
             return 0
         print(f"repo-sync.sh {verb}: refused, nothing moved: {refusal}", file=sys.stderr)
         if verb == "refresh" and refusal.busy and lanes_only == "1" and not env.get("REPO_SYNC_DEFERRED"):
-            print("not deferred: no repo-sync-follow job is installed here to replay it", file=sys.stderr)
+            print("not deferred: no repo-sync-follow job is installed and loaded here to replay it", file=sys.stderr)
         if refusal.manual:
             print(MANUAL, file=sys.stderr)
         return 1

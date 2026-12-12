@@ -2,6 +2,3 @@
 health-check-nightly
 repo-sync-nightly
 night-triage
-# On the hub, follow replays the `make post-merge` a busy lane deferred
-# (sd:13508); without it installed, a busy lane refuses the post-merge.
-repo-sync-follow

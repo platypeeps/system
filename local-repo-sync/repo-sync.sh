@@ -2027,18 +2027,23 @@ FOLLOW_INTENT="${XDG_STATE_HOME:-$HOME/.local/state}/repo-sync/follow-intent"
 # never a copy and a delete, and keeps the paths whose replay failed in that
 # file, never appending to the marker. A taken file a killed run left is
 # taken up next time. The drain defers only where this machine has the
-# follow job installed (deferral_replayed): with nothing to replay a path,
-# a busy lane still refuses, and the lane files its note.
+# follow job installed and loaded (deferral_replayed): a plist launchd does
+# not hold, or gives no answer for, replays nothing, so there, as with no
+# plist, a busy lane still refuses and the lane files its note. A plain hub
+# gets the job from machine-setup's cron stage with no profile line
+# (SD_HUB_ROLE_SEEDED). A `.run` file, the name the first queue format gave
+# its taken paths, is taken up like a `.taken.<pid>` file.
 REFRESH_DEFERRED="${XDG_STATE_HOME:-$HOME/.local/state}/repo-sync/refresh-deferred"
 deferral_replayed() {
-  [ -f "$HOME/Library/LaunchAgents/$LABEL_PREFIX.cron.repo-sync-follow.plist" ]
+  [ -f "$HOME/Library/LaunchAgents/$LABEL_PREFIX.cron.repo-sync-follow.plist" ] &&
+    [ "$(svc_state "$LABEL_PREFIX.cron.repo-sync-follow" || :)" = loaded ]
 }
 deferred_refresh() {
   d_mine="$REFRESH_DEFERRED.taken.$$"
   if [ -f "$REFRESH_DEFERRED" ]; then
     mv -f "$REFRESH_DEFERRED" "$d_mine"
   fi
-  for d_file in "$REFRESH_DEFERRED".taken.*; do
+  for d_file in "$REFRESH_DEFERRED".taken.* "$REFRESH_DEFERRED".run; do
     [ -f "$d_file" ] && [ "$d_file" != "$d_mine" ] || continue
     cat "$d_file" >> "$d_mine" && rm -f "$d_file"
   done

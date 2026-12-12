@@ -4481,7 +4481,10 @@ SD_HUB_ONLY_AGENTS="sd-dashboard sd-serve cron.sd-db-backup cron.sd-db-backup-ho
 # stage seeds it; the other role jobs need the machine's own file
 # (sd:9764 review). mirror-sync-nas left sd-db-backup, which every hub
 # profile names, for its own job, which none does (sd:10899).
-SD_HUB_ROLE_SEEDED="needs-sweep-nightly mirror-sync-nas skill-intake-weekly"
+# repo-sync-follow is not hub-only, a satellite runs it from its host
+# folder: on the hub it replays the `make post-merge` a busy lane deferred,
+# and a hub without it refuses that post-merge instead (sd:13508).
+SD_HUB_ROLE_SEEDED="needs-sweep-nightly mirror-sync-nas skill-intake-weekly repo-sync-follow"
 sd_hub_only() { # label
   for sho in $SD_HUB_ONLY_AGENTS; do [ "$1" = "$LABEL_PREFIX.$sho" ] && return 0; done
   return 1

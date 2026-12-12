@@ -16,8 +16,9 @@
 # the bounds, not the job limit, decide. A slot that finds this job's own run
 # still active logs `skipped` and exits 0. On the hub, `follow` moves no
 # pin: it replays `make -C <path> post-merge` for each path a busy lane made
-# a post-merge defer (sd:13508), so the hub runs this job too; with it not
-# installed there, a busy lane refuses the post-merge instead.
+# a post-merge defer (sd:13508), so machine-setup's cron stage installs this
+# job on a plain hub with no profile line; where launchd does not hold it,
+# a busy lane refuses the post-merge instead.
 JOB_SCHEDULE="*/5 * * * *"
 JOB_TIMEOUT="90m"
 JOB_COMMAND="sh \"$ROOT/../local-repo-sync/repo-sync.sh\" follow"

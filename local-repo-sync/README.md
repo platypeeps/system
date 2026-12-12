@@ -13,7 +13,7 @@ Clone-or-pull the whole repo fleet in one sweep. Symlinked as `repo-sync` in `~/
 ./repo-sync.sh hygiene --apply  # act on the safe classes, list the rest
 ./repo-sync.sh nightly    # reconcile + sync + hygiene --apply, reporting (cron)
 ./repo-sync.sh refresh    # move every pinned checkout to origin's default branch
-./repo-sync.sh follow     # satellite: move system and pack to the hub's pins
+./repo-sync.sh follow     # satellite: move to the hub's pins; hub: replay a deferred post-merge
 ./repo-sync.sh test       # regression suite (tests/), run by make check
 repo-sync                 # symlink in ~/bin/common, works from anywhere
 ```
@@ -205,7 +205,14 @@ the target (sd:5799). It also sets `REPO_SYNC_LANES_ONLY=1`, which makes refresh
 lane locks alone, as follow does: a gate run by hand outlasted that cap, and the hub kept
 the old commit. Any value but 1 or unset refuses. It prints what it waits on
 when the wait starts and once a minute after that. Past the bound, refresh
-refuses with nothing moved and names the busy lane or the gate. When `sd`
+refuses with nothing moved and names the busy lane or the gate. A
+`make post-merge` refresh that finds a lane still busy defers instead
+(sd:13508): it records its path, moves nothing and exits 0, and the hub's
+`repo-sync-follow` job replays the whole `make -C <path> post-merge` at the
+next gap, every five minutes. machine-setup's cron stage installs that job
+on a plain hub with no profile line; a `!repo-sync-follow` profile line
+drops it. Where launchd does not hold the job, nothing would replay the
+path, so the refresh refuses as before. When `sd`
 itself fails, as a broken pack would make it, the refusal prints the manual
 move: `git -C <checkout> switch --detach origin/main`, then `make setup` in
 the pack.
@@ -316,7 +323,7 @@ are proven at the pin (sd:3168). A rollback leaves it: its `make setup` at the
 old sha proves no update. While the marker is left, the next run drains,
 finishes the move and runs `make setup` and the update again, even with HEAD
 at the pin or with no pack checkout in the conf. With no `hub-pin` tag yet, or with every checkout already there, it
-does nothing and drains nothing. On the hub it says so and does nothing. If
+does nothing and drains nothing. On the hub it says so, moves no pin, and replays any deferred post-merge (above). If
 the move changed `SCHEMA_VERSION`,
 `follow` prints the hub's migrate note. A satellite never migrates: the hub's
 refresh migrated the hub's database before it pushed `hub-pin`.

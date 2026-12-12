@@ -336,16 +336,21 @@ class DrainTest(unittest.TestCase):
         """Every path still waiting for a replay: the marker and each taken file."""
         found = set()
         for path in self.marker(f).parent.glob("refresh-deferred*"):
-            if path.name == "refresh-deferred" or ".taken." in path.name:
+            if path.name in ("refresh-deferred", "refresh-deferred.run") or ".taken." in path.name:
                 found |= set(path.read_text().splitlines())
         return found
 
     @staticmethod
-    def replayer(f):
-        """Install the follow job's plist, as the hub's cron stage does."""
-        plist = f.tmp / "home" / "Library" / "LaunchAgents" / "local.system-tools.cron.repo-sync-follow.plist"
+    def replayer(f, loaded=True):
+        """Install the follow job's plist and load it, as the hub's cron
+        stage does; with `loaded` false, the plist alone."""
+        label = "local.system-tools.cron.repo-sync-follow"
+        plist = f.tmp / "home" / "Library" / "LaunchAgents" / f"{label}.plist"
         plist.parent.mkdir(parents=True, exist_ok=True)
         plist.write_text("<plist/>\n")
+        if loaded:
+            (f.launchd / label).touch()
+        return label
 
     def replay_env(self, f, **extra):
         """`make -C <path> post-merge` as the stub runs it: the lanes-only
@@ -395,10 +400,48 @@ class DrainTest(unittest.TestCase):
         proc.kill()
         proc.wait()
 
-    def test_the_hub_roster_sample_names_the_follow_job(self):
-        """NEW, review of sd:13508: the hub sample installs the replay job."""
-        roster = FOLDER.parent / "local-machine-setup" / "examples" / "profiles" / "laptop.cron"
-        self.assertIn("repo-sync-follow", roster.read_text().split())
+    def test_a_follow_job_launchd_does_not_hold_replays_nothing_so_it_refuses(self):
+        """NEW, round 3 of sd:13508. The gate read the plist file alone: a
+        job booted out, or one launchd gives no answer for, replays nothing
+        either, so a deferral there was a success nothing completed."""
+        for case, env in (("unloaded", {}),
+                          ("no answer", {"LAUNCHCTL_PRINT_FAIL": "local.system-tools.cron.repo-sync-follow"})):
+            with self.subTest(case=case):
+                f = self.fixture()
+                label = self.replayer(f, loaded=case == "no answer")
+                self.assertEqual("local.system-tools.cron.repo-sync-follow", label)
+                repo, before, _ = f.pinned_behind()
+                proc = self.holder(f, f.lane("busy-repo"), 30)
+
+                result = f.run("refresh", str(repo), expect=1, extra_env={
+                    "REPO_SYNC_DRAIN_WAIT": "2", "REPO_SYNC_LANES_ONLY": "1", **env})
+
+                self.assertIn("refused, nothing moved", result.stderr)
+                self.assertIn("no repo-sync-follow job is installed", result.stderr)
+                self.assertFalse(self.marker(f).exists())
+                self.assertEqual(before, f.head(repo))
+                proc.kill()
+                proc.wait()
+
+    def test_a_run_file_in_the_first_queue_format_is_still_replayed(self):
+        """NEW, round 3 of sd:13508. The first format kept the paths a
+        follow had taken in `refresh-deferred.run`; the loop that replaced
+        it read only `.taken.<pid>` files and left such a file for ever."""
+        f = self.fixture()
+        self.replayer(f)
+        repo, _, new = f.pinned_behind()
+        left = self.marker(f).with_name("refresh-deferred.run")
+        left.parent.mkdir(parents=True)
+        left.write_text(f"{repo}\n")
+        env, steps = self.replay_env(f)
+
+        f.run("follow", expect=0, extra_env=env)
+
+        self.assertIn(f"-C {repo} post-merge", f.make_calls())
+        self.assertEqual(new, f.head(repo))
+        self.assertEqual([f"{repo} {new}"], steps.read_text().splitlines())
+        self.assertFalse(left.exists())
+        self.assertEqual(set(), self.pending(f))
 
     def test_a_refresh_without_lanes_only_still_refuses_a_busy_lane(self):
         """NEW, sd:13508. Only the post-merge switch defers: a hand refresh

@@ -27,7 +27,8 @@ pack:
 # the target at 600 s, so the refresh waits on the lanes alone, not on
 # gates run by hand, and at most 420 s (sd:5799); then it defers with
 # nothing moved, naming the busy lane, and exits 0, and the hub's follow
-# job moves the checkout at the next gap (sd:13508).
+# job, which machine-setup installs on a hub, replays this target at the
+# next gap (sd:13508); with that job not loaded, the refresh refuses.
 .PHONY: post-merge
 post-merge:
 	REPO_SYNC_LANES_ONLY=1 REPO_SYNC_DRAIN_WAIT=420 sh local-repo-sync/repo-sync.sh refresh "$(CURDIR)"
