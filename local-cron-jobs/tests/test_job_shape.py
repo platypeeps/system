@@ -37,11 +37,11 @@ BACKUP_JOBS = {
 # Example jobs whose JOB_COMMAND still spans lines, each with its reason.
 # Remove an entry once its command moves into a tracked script.
 ALLOWED_MULTILINE = {
-    # Moves with its rename in sd:13527's rollout: two moves of one
-    # installed job would cost two config-copy refreshes.
+    # Moves with its rename in sd:13704: two moves of one installed
+    # job would cost two config-copy refreshes.
     "shadow-sync-nightly",
     # Its JSON check belongs in a Python module with tests (convention 2);
-    # not moved yet (sd:13527 question note).
+    # moves in sd:13704.
     "skill-intake-weekly",
 }
 
@@ -103,6 +103,47 @@ class BackupJobsCallTrackedScripts(unittest.TestCase):
                 bare = subprocess.run(["/bin/sh", str(path)], capture_output=True, text=True, timeout=30)
                 self.assertEqual(bare.returncode, 1)
                 self.assertIn("usage:", bare.stderr)
+
+
+RUNNERS = {
+    "runner-maintenance-nightly": ["repo-sync-nightly", "machine-setup-update-nightly",
+                                   "maintenance-nightly", "health-check-nightly"],
+    "runner-backup-nightly": ["sd-db-backup", "mirror-sync-nas", "offsite-verify"],
+}
+
+
+class OrderedRunners(unittest.TestCase):
+    """sd:13527: a runner runs its step jobs in order, each through `run`."""
+
+    def run_runner(self, name: str, fail: str = "") -> tuple[int, list[str]]:
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "calls"
+            stub = Path(tmp) / "cron-jobs.sh"
+            stub.write_text('echo "$*" >> "$CALLS"\n[ "$2" != "$FAIL" ] || exit 7\n')
+            command = job_command(EXAMPLES / f"{name}.job").replace(str(FOLDER), tmp)
+            run = subprocess.run(["/bin/bash", "-c", command], capture_output=True, text=True,
+                                 timeout=30, env={"PATH": os.environ.get("PATH", ""),
+                                                  "CALLS": str(log), "FAIL": fail})
+            return run.returncode, log.read_text().splitlines()
+
+    def test_each_runner_is_manual_and_runs_its_steps_in_order(self) -> None:
+        for name, steps in RUNNERS.items():
+            with self.subTest(runner=name):
+                text = (EXAMPLES / f"{name}.job").read_text()
+                self.assertIn('JOB_SCHEDULE="manual"', text)
+                for step in steps:
+                    self.assertTrue((EXAMPLES / f"{step}.job").exists(), step)
+                rc, calls = self.run_runner(name)
+                self.assertEqual(rc, 0)
+                self.assertEqual(calls, [f"run {step}" for step in steps])
+
+    def test_a_failed_step_runs_the_rest_and_fails_the_runner(self) -> None:
+        for name, steps in RUNNERS.items():
+            with self.subTest(runner=name):
+                rc, calls = self.run_runner(name, fail=steps[0])
+                self.assertEqual(calls, [f"run {step}" for step in steps])
+                self.assertEqual(rc, 1)
 
 
 if __name__ == "__main__":

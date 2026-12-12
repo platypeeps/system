@@ -1722,8 +1722,10 @@ if attrs:
   OTEL_RESOURCE_ATTRIBUTES="${OTEL_RESOURCE_ATTRIBUTES:+$OTEL_RESOURCE_ATTRIBUTES,}sd.job=$job"
   export OTEL_RESOURCE_ATTRIBUTES
   # The workload knows which job it runs: a reinstall of that job from
-  # inside it is handed to a helper (defer_install, sd:9826).
-  CRON_JOBS_RUN="$job"; export CRON_JOBS_RUN
+  # inside it is handed to a helper (defer_install, sd:9826). A runner's
+  # step (`run` inside a run, sd:13527) appends its name, so it defers
+  # the runner's reinstall too: the runner holds its lock.
+  CRON_JOBS_RUN="${CRON_JOBS_RUN:+$CRON_JOBS_RUN }$job"; export CRON_JOBS_RUN
   echo "[$job] $(date '+%Y-%m-%dT%H:%M:%S%z') starting (cwd: $PWD)"
   local rc=0 claude_bin debug_file="$LOG_DIR/$job.debug.$report_run.log"
   if [ -n "$JOB_COMMAND" ]; then
@@ -2172,7 +2174,7 @@ recover_interrupted() { # job
 
 cmd_install() {
   local job="$1" err plist new accepted pending unrecorded
-  if [ "${CRON_JOBS_RUN:-}" = "$job" ]; then
+  if case " ${CRON_JOBS_RUN:-} " in *" $job "*) true ;; *) false ;; esac; then
     load_job "$job"
     ensure_job_launch || return 1
     defer_install "$job"

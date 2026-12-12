@@ -138,6 +138,11 @@ cp examples/health-check-nightly.job ~/.config/system/cron-jobs/jobs/
 ./cron-jobs.sh install health-check-nightly
 ```
 
+A runner job runs other jobs in order, each through `cron-jobs.sh run`:
+`runner-maintenance-nightly` and `runner-backup-nightly` (sd:13527).
+They ship manual; sd:13704 schedules them and makes their steps
+manual, so no step runs twice a night.
+
 A copy does not follow later fixes to its example. A PR that changes an
 example names, in its body, the commit that ports the change to the
 installed copy, or says why none needs it (sd:9112).

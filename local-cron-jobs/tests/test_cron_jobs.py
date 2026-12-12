@@ -1824,6 +1824,19 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
         self.assertIn("demo: a run is in progress; retry after it ends", result.stderr)
         self.assertFalse(self.helper_plist().exists())
 
+    def test_a_step_of_a_runner_defers_the_runners_reinstall(self):
+        """sd:13527: a runner job runs its steps with `run`, so a step's
+        CRON_JOBS_RUN names the runner first. machine-setup-update, a
+        step of the maintenance runner, reinstalls a stale runner plist
+        under the runner's own lock: it defers, as the job's own run does."""
+        self.plist().write_text("the plist launchd holds\n")
+        self.hold()
+        result = self.run_script("install", "demo",
+                                 env={"CRON_JOBS_RUN": "demo machine-step"})
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, out)
+        self.assertIn("deferred: demo", result.stdout)
+
     def test_the_helper_installs_once_the_run_ends_and_removes_itself(self):
         self.helper_plist().write_text("helper\n")
         result = self.run_script("reinstall-after-run", "demo")

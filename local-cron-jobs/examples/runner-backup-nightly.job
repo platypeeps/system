@@ -1,0 +1,14 @@
+# Ordered nightly backup (sd:13527): sd-db-backup, then mirror-sync-nas,
+# then offsite-verify, each through `cron-jobs.sh run`, so each step
+# keeps its own log, lock, outcome record and data-safe grading. A
+# failed step does not stop the next: offsite-verify still checks the
+# share after a failed copy. The runner exits 1 when any step failed.
+#
+# Manual until sd:13704 makes the step jobs manual in one change:
+# scheduled beside them, sd-db-backup would take two snapshots a night
+# and halve --keep 14's two weeks. Add this job to each machine's
+# profile .cron first (operator ruling, sd:13527).
+JOB_SCHEDULE="manual"
+# Three steps of up to 2 h each.
+JOB_TIMEOUT="6h"
+JOB_COMMAND="rc=0; for step in sd-db-backup mirror-sync-nas offsite-verify; do sh \"$ROOT/cron-jobs.sh\" run \"\$step\" || rc=1; done; exit \$rc"
