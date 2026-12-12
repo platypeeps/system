@@ -51,6 +51,14 @@ seconds. Past it, refresh refuses with nothing moved and names what was
 busy. Follow skips instead and exits 0 (sd:5111): it runs every five
 minutes, so the next slot tries again, and a busy lane is no failure.
 
+A refresh with REPO_SYNC_LANES_ONLY=1 that finds a lane still busy at the
+bound defers instead of refusing (sd:13508, operator ruling): it adds its
+paths to REPO_SYNC_DEFERRED, which repo-sync.sh names, moves nothing and
+exits 0, so a busy lane of another repository files no post-merge failure.
+The hub's follow job, every five minutes, refreshes those paths at the next
+gap, with every lane still held. A refresh with no path, or one that is not
+an absolute path (an option such as --to), refuses as before.
+
 Usage: refresh_drain.py <repo-sync.sh> refresh|follow [path ...], or <machine-setup.sh> promote [args ...]
 """
 
@@ -331,6 +339,27 @@ def drain(env, names=(), gate=True, promote=False):
     return {refresh: handle, **held}
 
 
+def defer(env, paths):
+    """Add `paths` to the REPO_SYNC_DEFERRED marker, one a line, through a
+    temp file and a rename; True when they are recorded."""
+    marker = env.get("REPO_SYNC_DEFERRED", "")
+    if not marker or not paths or not all(os.path.isabs(path) and "\n" not in path for path in paths):
+        return False
+    marker = pathlib.Path(marker)
+    tmp = marker.with_name(f"{marker.name}.{os.getpid()}.tmp")
+    try:
+        old = marker.read_text(encoding="utf-8").splitlines() if marker.exists() else []
+        lines = sorted({line for line in old if os.path.isabs(line)} | set(paths))
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+        os.replace(tmp, marker)
+    except (OSError, UnicodeError) as error:
+        tmp.unlink(missing_ok=True)
+        print(f"repo-sync.sh refresh: could not record the deferral in {marker}: {error}", file=sys.stderr)
+        return False
+    return True
+
+
 def main(argv):
     # promote is machine-setup.sh's (hub failover, sd:4012): no ship may run
     # while the database moves onto this machine.
@@ -339,6 +368,7 @@ def main(argv):
         return 2
     script, verb, args = argv[1], argv[2], argv[3:]
     env = dict(os.environ)
+    lanes_only = ""
     try:
         names = env.get("REPO_SYNC_LANE_NAMES", "").split()
         # Not on a satellite: `lane run` refuses there, and its sd_db may be
@@ -357,6 +387,10 @@ def main(argv):
     except Refused as refusal:
         if verb == "follow" and refusal.busy:
             print(f"repo-sync.sh follow: skipped, nothing moved: {refusal}; the next run tries again")
+            return 0
+        if verb == "refresh" and refusal.busy and lanes_only == "1" and defer(env, args):
+            print(f"repo-sync.sh refresh: deferred, nothing moved: {refusal}; the hub's follow job "
+                  f"refreshes {' '.join(args)} at the next gap ({env['REPO_SYNC_DEFERRED']})")
             return 0
         print(f"repo-sync.sh {verb}: refused, nothing moved: {refusal}", file=sys.stderr)
         if refusal.manual:

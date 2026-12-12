@@ -25,8 +25,9 @@ pack:
 # report service health so a stale build shows (sd:3568), waiting up to
 # 30 s for the dashboard the refresh restarted (sd:9120). The lane ends
 # the target at 600 s, so the refresh waits on the lanes alone, not on
-# gates run by hand, and at most 420 s; then it refuses with nothing moved,
-# naming the busy lane, and the next refresh moves the checkout (sd:5799).
+# gates run by hand, and at most 420 s (sd:5799); then it defers with
+# nothing moved, naming the busy lane, and exits 0, and the hub's follow
+# job moves the checkout at the next gap (sd:13508).
 .PHONY: post-merge
 post-merge:
 	REPO_SYNC_LANES_ONLY=1 REPO_SYNC_DRAIN_WAIT=420 sh local-repo-sync/repo-sync.sh refresh "$(CURDIR)"

@@ -297,7 +297,8 @@ class DrainTest(unittest.TestCase):
 
     def test_lanes_only_still_waits_on_a_busy_lane_within_the_bound(self):
         """NEW, sd:5799. The switch skips the gate wait only: a lane's runner
-        lock still holds refresh, bounded by REPO_SYNC_DRAIN_WAIT."""
+        lock still holds refresh, bounded by REPO_SYNC_DRAIN_WAIT. With no
+        path there is nothing to defer (sd:13508), so it refuses."""
         f = self.fixture()
         repo, before, _ = f.pinned_behind()
         proc = self.holder(f, f.lane("busy-repo"), 30)
@@ -307,8 +308,103 @@ class DrainTest(unittest.TestCase):
         self.assertIn("busy-repo", result.stdout + result.stderr)
         self.assertIn("nothing moved", result.stdout + result.stderr)
         self.assertEqual(before, f.head(repo))
+        self.assertFalse(self.marker(f).exists())
         proc.kill()
         proc.wait()
+
+    @staticmethod
+    def marker(f):
+        return f.tmp / "state" / "repo-sync" / "refresh-deferred"
+
+    def test_a_post_merge_refresh_defers_past_an_unrelated_busy_lane(self):
+        """NEW, sd:13508. `make post-merge` refreshes its own checkout with
+        REPO_SYNC_LANES_ONLY=1; a busy lane of another repository made it
+        fail and file a post-merge note. It now records the path, moves
+        nothing and exits 0."""
+        f = self.fixture()
+        repo, before, _ = f.pinned_behind()
+        proc = self.holder(f, f.lane("busy-repo"), 30)
+
+        result = f.run("refresh", str(repo), expect=0,
+                       extra_env={"REPO_SYNC_DRAIN_WAIT": "2", "REPO_SYNC_LANES_ONLY": "1"})
+
+        self.assertIn("deferred, nothing moved", result.stdout)
+        self.assertIn("busy-repo", result.stdout)
+        self.assertEqual(before, f.head(repo))
+        self.assertEqual([str(repo)], self.marker(f).read_text().splitlines())
+        proc.kill()
+        proc.wait()
+
+    def test_a_refresh_without_lanes_only_still_refuses_a_busy_lane(self):
+        """NEW, sd:13508. Only the post-merge switch defers: a hand refresh
+        still refuses, naming the lane."""
+        f = self.fixture()
+        repo, before, _ = f.pinned_behind()
+        proc = self.holder(f, f.lane("busy-repo"), 30)
+
+        result = f.run("refresh", str(repo), expect=1, extra_env={"REPO_SYNC_DRAIN_WAIT": "2"})
+
+        self.assertIn("refused, nothing moved", result.stderr)
+        self.assertFalse(self.marker(f).exists())
+        self.assertEqual(before, f.head(repo))
+        proc.kill()
+        proc.wait()
+
+    def test_the_hub_follow_job_refreshes_a_deferred_path_at_the_next_gap(self):
+        """NEW, sd:13508. The deferred path moves on the next follow run
+        once the lane is free, with every lane held, and the marker goes."""
+        f = self.fixture()
+        repo, _, new = f.pinned_behind()
+        f.lane("busy-repo")
+        self.marker(f).parent.mkdir(parents=True)
+        self.marker(f).write_text(f"{repo}\n")
+
+        result = f.run("follow", expect=0, extra_env={"REPO_SYNC_DRAIN_WAIT": "2"})
+
+        self.assertIn("refreshing what a busy post-merge deferred", result.stdout)
+        self.assertIn("lanes held", result.stdout)
+        self.assertEqual(new, f.head(repo))
+        self.assertFalse(self.marker(f).exists())
+        self.assertFalse(self.marker(f).with_name("refresh-deferred.run").exists())
+
+    def test_a_lane_still_busy_keeps_the_deferral_and_follow_passes(self):
+        f = self.fixture()
+        repo, before, _ = f.pinned_behind()
+        proc = self.holder(f, f.lane("busy-repo"), 30)
+        self.marker(f).parent.mkdir(parents=True)
+        self.marker(f).write_text(f"{repo}\n")
+
+        result = f.run("follow", expect=0, extra_env={"REPO_SYNC_DRAIN_WAIT": "2"})
+
+        self.assertIn("deferred, nothing moved", result.stdout)
+        self.assertEqual(before, f.head(repo))
+        self.assertEqual([str(repo)], self.marker(f).read_text().splitlines())
+        proc.kill()
+        proc.wait()
+
+    def test_a_failed_deferred_refresh_keeps_the_path_and_fails_follow(self):
+        f = self.fixture()
+        missing = f.tmp / "no-such-checkout"
+        self.marker(f).parent.mkdir(parents=True)
+        self.marker(f).write_text(f"{missing}\n")
+
+        result = f.run("follow", expect=None, extra_env={"REPO_SYNC_DRAIN_WAIT": "2"})
+
+        self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual([str(missing)], self.marker(f).read_text().splitlines())
+        self.assertFalse(self.marker(f).with_name("refresh-deferred.run").exists())
+
+    def test_a_run_file_a_killed_follow_left_is_taken_up(self):
+        f = self.fixture()
+        repo, _, new = f.pinned_behind()
+        run = self.marker(f).with_name("refresh-deferred.run")
+        run.parent.mkdir(parents=True)
+        run.write_text(f"{repo}\n")
+
+        f.run("follow", expect=0, extra_env={"REPO_SYNC_DRAIN_WAIT": "2"})
+
+        self.assertEqual(new, f.head(repo))
+        self.assertFalse(run.exists())
 
     def test_a_lanes_only_value_other_than_1_refuses(self):
         """NEW, sd:5799. A value the switch does not know is no answer: it

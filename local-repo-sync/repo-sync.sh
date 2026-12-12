@@ -1994,6 +1994,9 @@ drain_exec() {
   # lanes too, before a first runner makes their folder.
   REPO_SYNC_LANE_NAMES=$(repo_list | while read -r subdir full_repo; do printf '%s ' "${full_repo##*/}"; done)
   export REPO_SYNC_LANE_NAMES
+  # A busy post-merge refresh records its paths here (sd:13508).
+  REPO_SYNC_DEFERRED=$REFRESH_DEFERRED
+  export REPO_SYNC_DEFERRED
   # exec runs no EXIT trap; the child reads its own list.
   rm -rf "$TMPD"
   exec python3 "$DIR/refresh_drain.py" "$DIR/repo-sync.sh" "$@"
@@ -2004,6 +2007,43 @@ drain_exec() {
 # pin (sd:3168). A killed or rolled-back follow leaves it, so the next run
 # finishes, sets up and updates again.
 FOLLOW_INTENT="${XDG_STATE_HOME:-$HOME/.local/state}/repo-sync/follow-intent"
+
+# sd:13508 (operator ruling): a `make post-merge` refresh that found a lane
+# busy at its bound left its paths in REFRESH_DEFERRED and exited 0, so an
+# unrelated busy lane files no post-merge failure. The hub's follow job,
+# every five minutes, refreshes them at the next gap with the same
+# lanes-only drain, bounded by REPO_SYNC_DRAIN_WAIT (default 60 s here). A
+# lane busy again records them again and exits 0; a failed refresh puts
+# them back, so the next run retries and this run's report shows the
+# failure. They move to `.run` first, so a post-merge that defers meanwhile
+# writes a new marker and loses nothing; a `.run` a killed run left is
+# taken up next time.
+REFRESH_DEFERRED="${XDG_STATE_HOME:-$HOME/.local/state}/repo-sync/refresh-deferred"
+deferred_refresh() {
+  d_run="$REFRESH_DEFERRED.run"
+  if [ -f "$REFRESH_DEFERRED" ]; then
+    cat "$REFRESH_DEFERRED" >> "$d_run" && rm -f "$REFRESH_DEFERRED"
+  fi
+  if [ ! -s "$d_run" ]; then
+    rm -f "$d_run"
+    return 0
+  fi
+  set --
+  while IFS= read -r d_path; do
+    [ -z "$d_path" ] || set -- "$@" "$d_path"
+  done <<PATHS
+$(sort -u "$d_run")
+PATHS
+  echo "follow: refreshing what a busy post-merge deferred: $*"
+  d_rc=0
+  REPO_SYNC_LANES_ONLY=1 REPO_SYNC_DRAIN_WAIT="${REPO_SYNC_DRAIN_WAIT:-60}" \
+    sh "$DIR/repo-sync.sh" refresh "$@" || d_rc=$?
+  if [ "$d_rc" -ne 0 ]; then
+    cat "$d_run" >> "$REFRESH_DEFERRED"
+  fi
+  rm -f "$d_run"
+  return "$d_rc"
+}
 
 # The words machine-setup's `status` counts as drift (its status_stage grep);
 # test_follow holds the two equal. A FAILED probe proves nothing (sd:8810).
@@ -2078,7 +2118,8 @@ follow_fetch() {
 follow() {
   if ! is_satellite; then
     echo "follow: this machine is the hub (no $HOME/.config/sd/hub.json); nothing to do, refresh moves its checkouts"
-    return 0
+    deferred_refresh
+    return
   fi
   f_sys=$(hub_dir system)
   if [ -z "$f_sys" ]; then
