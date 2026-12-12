@@ -111,8 +111,11 @@ class Sandbox:
             (stubs / name).chmod(0o755)
         (tmp / "home").mkdir()
         self.root, self.cwd = root, tmp
+        # An empty machine runs no local service: jev's local route (sd:13552) reaches a Kev on loopback,
+        # and a Kev the test host runs would answer, so the probe asks a closed port, as no Kev would answer.
         self.env = {"PATH": f"{stubs}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(tmp / "home"),
-                    "SYSTEM_TOOLS_CONFIG": str(tmp / "config"), "TMPDIR": str(tmp)}
+                    "SYSTEM_TOOLS_CONFIG": str(tmp / "config"), "TMPDIR": str(tmp),
+                    "JEV_COMPARE_KEV_URL": "http://127.0.0.1:9/v1/systemone"}
 
     def run(self, path, *args):
         """(exit code, stdout, stderr) of `sh <path> <args>`."""

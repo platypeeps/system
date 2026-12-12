@@ -1674,22 +1674,6 @@ def path_state(env):
     return "", found
 
 
-#: Exports that set jev up on a machine with no config root (convention 3).
-#: JEV_LOCAL_ONLY is not one: jev.sh sets it on every machine.
-SET_UP_EXPORTS = ("JEV_ENABLED", "JEV_COMPARE_KEV_URL", "KEV_API_KEY", "KEV_PORT", "KEV_MODEL",
-                  "TYPESAFE_API_KEY")
-
-
-def set_up_here(env) -> bool:
-    """Whether this machine set jev up: with a config root, a jev folder in
-    it (as st_not_here reads it, sd:11883); with none, an export that names
-    jev or Kev (convention 3)."""
-    root = system_tools_config.root(env)
-    if root.is_dir():
-        return (root / "jev").is_dir()
-    return any((env.get(name) or "").strip() for name in SET_UP_EXPORTS)
-
-
 def cmd_status(args, conf, out, env=None, **kw) -> int:
     env = os.environ if env is None else env
     # The route `enabled` and the judgment verbs take, so status probes the
@@ -1698,11 +1682,6 @@ def cmd_status(args, conf, out, env=None, **kw) -> int:
     if local:
         conf = local_settings(conf, env)
     reason = unusable(conf, env)
-    if not reason and local and not set_up_here(env):
-        # Convention 6: the local route needs no key, so a machine that never
-        # set jev up has nothing to check (3), whatever answers on loopback
-        # (lane gate of sd:13552).
-        reason = "nothing to check: jev is not set up on this machine"
     if not reason and local and not kev_listens(conf["url"]):
         # No Kev runs here: nothing to check, as Kev's own status says (3),
         # not an outage the health sweep reports (lead review of sd:13552).
