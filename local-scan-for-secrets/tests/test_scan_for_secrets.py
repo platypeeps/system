@@ -1236,7 +1236,7 @@ class StoreValues(unittest.TestCase):
             with self.subTest(searcher=searcher):
                 self.argv_log.unlink(missing_ok=True)
                 result = self.run_script("scan", path=path)
-                self.assertIn("YOURS: $secret:example-store-token found in", result.stdout, result.stderr)
+                self.assertIn("YOURS: $secret:line-1 found in", result.stdout, result.stderr)
                 self.assertNotIn(self.SECRET, result.stdout + result.stderr)
                 self.assertTrue(self.argv_log.exists())
                 self.assertNotIn(self.SECRET, self.argv_log.read_text())
@@ -1249,14 +1249,14 @@ class StoreValues(unittest.TestCase):
         for searcher, path in UrlCredentials.SEARCHERS.items():
             with self.subTest(searcher=searcher):
                 result = self.run_script("scan", path=path)
-                self.assertIn("YOURS: $secret:example-store-token found in", result.stdout, result.stderr)
+                self.assertIn("YOURS: $secret:line-1 found in", result.stdout, result.stderr)
 
     def test_critical_finds_a_store_only_value(self):
         notes = self.home / "repos" / "example" / "notes.txt"
         notes.parent.mkdir(parents=True)
         notes.write_text("pasted %s here\n" % self.SECRET, encoding="utf-8")
         result = self.run_script("critical", cwd=self.home)
-        self.assertIn("YOURS: $secret:example-store-token found in", result.stdout, result.stderr)
+        self.assertIn("YOURS: $secret:line-1 found in", result.stdout, result.stderr)
         self.assertNotIn(self.SECRET, result.stdout + result.stderr)
 
     def test_mask_redacts_a_store_only_value_in_place(self):
@@ -1268,8 +1268,8 @@ class StoreValues(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         text = session.read_text()
         self.assertNotIn(self.SECRET, text)
-        # The label is longer than the value, so the mask is all stars.
-        self.assertIn("*" * len(self.SECRET), text)
+        # The mask names the registry line, never the name column.
+        self.assertIn("<masked:$secret:line-1>", text)
         self.assertNotIn(self.SECRET, result.stdout + result.stderr)
         self.assertNotIn(self.SECRET, self.argv_log.read_text() if self.argv_log.exists() else "")
 
@@ -1295,7 +1295,7 @@ class StoreValues(unittest.TestCase):
         notes = self.home / "repos" / "example" / "notes.txt"
         notes.parent.mkdir(parents=True)
         notes.write_text("pasted %s here\n" % self.SECRET, encoding="utf-8")
-        found = "YOURS: $secret:example-store-token"
+        found = "YOURS: $secret:line-1"
         for how in ("sh -x", "SHELLOPTS"):
             # The inherited PATH has rg, whose `xargs sh -c` child holds the value too.
             inherited = os.environ.get("PATH", "/usr/bin:/bin")
@@ -1329,7 +1329,7 @@ class StoreValues(unittest.TestCase):
                 with self.subTest(form=form, searcher=searcher):
                     (self.root / "tree" / "notes.json").write_text(record + "\n", encoding="utf-8")
                     result = self.run_script("scan", path=path)
-                    self.assertIn("YOURS: $secret:example-store-token found in", result.stdout, result.stderr)
+                    self.assertIn("YOURS: $secret:line-1 found in", result.stdout, result.stderr)
 
     def test_mask_masks_a_value_in_every_json_escape_form(self):
         self.value = self.ESCAPED
@@ -1343,7 +1343,7 @@ class StoreValues(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 masked = json.loads(session.read_text())["text"]
                 self.assertNotIn(self.ESCAPED, masked)
-                self.assertIn("*" * 12, masked)
+                self.assertIn("<masked:$secret:line-1>", masked)
 
     def test_one_unreadable_item_costs_that_item_only(self):
         # Review of sd:13543: one missing item failed the batch read, and
@@ -1353,9 +1353,22 @@ class StoreValues(unittest.TestCase):
                             " local-notify personal -\n" + registry.read_text(), encoding="utf-8")
         (self.root / "tree" / "notes.txt").write_text("pasted %s here\n" % self.SECRET, encoding="utf-8")
         result = self.run_script("scan")
-        self.assertIn("YOURS: $secret:example-store-token found in", result.stdout, result.stderr)
-        self.assertIn("local-secrets value not read: example-missing-token:", result.stderr)
+        self.assertIn("YOURS: $secret:line-2 found in", result.stdout, result.stderr)
+        self.assertIn("local-secrets value not read: registry line 1:", result.stderr)
         self.assertNotIn(self.SECRET, result.stdout + result.stderr)
+
+    def test_a_credential_in_the_name_column_reaches_no_output(self):
+        # Lane review of sd:13543: a credential pasted into the registry's
+        # name column reached the scan's stderr, its report and the mask.
+        pasted = "ghp" + "Qx7mP2" * 6
+        registry = self.root / "config" / "secrets" / "secrets.list"
+        registry.write_text(f"{pasted} keychain:system-tools/example-store-token\n"
+                            f"{pasted}x keychain:system-tools/example-missing\n", encoding="utf-8")
+        (self.root / "tree" / "notes.txt").write_text("pasted %s here\n" % self.SECRET, encoding="utf-8")
+        result = self.run_script("scan")
+        self.assertIn("YOURS: $secret:line-1 found in", result.stdout, result.stderr)
+        self.assertIn("local-secrets value not read: registry line 2:", result.stderr)
+        self.assertNotIn(pasted, result.stdout + result.stderr)
 
     def test_a_helper_that_exits_non_zero_keeps_the_values_it_printed(self):
         # Review of sd:13543: `$(helper) || VAR=""` dropped every value the
@@ -1365,7 +1378,7 @@ class StoreValues(unittest.TestCase):
                                    f'exec "{real}" "$@"\n')
         (self.root / "tree" / "notes.txt").write_text("pasted %s here\n" % self.SECRET, encoding="utf-8")
         result = self.run_script("scan")
-        self.assertIn("YOURS: $secret:example-store-token found in", result.stdout, result.stderr)
+        self.assertIn("YOURS: $secret:line-1 found in", result.stdout, result.stderr)
         self.assertIn("store_pairs.py exited 1", result.stderr)
 
     def test_an_unreadable_store_is_named_and_the_scan_goes_on(self):
@@ -1373,7 +1386,7 @@ class StoreValues(unittest.TestCase):
         (self.root / "tree" / "notes.txt").write_text("nothing\n", encoding="utf-8")
         result = self.run_script("scan")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("local-secrets value not read: example-store-token:", result.stderr)
+        self.assertIn("local-secrets value not read: registry line 1:", result.stderr)
 
 
 class StorePairs(unittest.TestCase):
@@ -1395,9 +1408,68 @@ class StorePairs(unittest.TestCase):
         err = io.StringIO()
         with mock.patch.object(store_pairs.sc, "read_all", side_effect=read_all), \
                 mock.patch.object(store_pairs.sc, "ref_for", side_effect=lambda name, ref, env: ref):
-            store_pairs.read_each([("example", secret), ("other", "op://v/i/f")], {}, err)
-        self.assertIn("local-secrets value not read: example", err.getvalue())
+            store_pairs.read_each([("example", secret, 1), ("other", "op://v/i/f", 2)], {}, err)
+        self.assertIn("local-secrets value not read: registry line 1:", err.getvalue())
         self.assertNotIn(secret, err.getvalue())
+
+    #: A credential pasted into the registry's name column; it matches
+    #: NAME, so only the output can keep it out of the log. Joined here,
+    #: so this file is not a finding.
+    PASTED = "ghp" + "Qx7mP2" * 6
+
+    def test_a_credential_in_the_name_column_never_reaches_the_diagnostic(self):
+        # Lane review of sd:13543: the per-item diagnostic (and the op-down
+        # one after it) printed the name column, where a pasted credential
+        # lands in the weekly scan's log. Both name the registry line.
+        store_pairs = load_store_pairs()
+
+        def read_all(names, env, why):
+            if len(names) > 1:
+                return None
+            print(f"CACHE {names[0][0]}: op inject timed out; nothing written", file=why)
+            return None
+
+        err = io.StringIO()
+        names = [(self.PASTED, "op://v/i/f", 1), ("other-token", "op://v/j/f", 2)]
+        with mock.patch.object(store_pairs.sc, "read_all", side_effect=read_all), \
+                mock.patch.object(store_pairs.sc, "ref_for", side_effect=lambda name, ref, env: ref):
+            store_pairs.read_each(names, {}, err)
+        self.assertNotIn(self.PASTED, err.getvalue())
+        self.assertIn("local-secrets value not read: registry line 1:", err.getvalue())
+        self.assertIn("local-secrets value not read: registry line 2: op did not answer", err.getvalue())
+
+    def test_a_short_name_leaves_the_reason_readable(self):
+        # The name is replaced as a whole word only: a one-letter name must
+        # not garble the words that hold its letter.
+        store_pairs = load_store_pairs()
+
+        def read_all(names, env, why):
+            if len(names) > 1:
+                return None
+            print(f"CACHE {names[0][0]}: op inject timed out; op returned 0 of 1 names (lacks {names[0][0]})",
+                  file=why)
+            return None
+
+        err = io.StringIO()
+        with mock.patch.object(store_pairs.sc, "read_all", side_effect=read_all), \
+                mock.patch.object(store_pairs.sc, "ref_for", side_effect=lambda name, ref, env: ref):
+            store_pairs.read_each([("e", "op://v/i/f", 1), ("n", "op://v/j/f", 2)], {}, err)
+        self.assertIn("local-secrets value not read: registry line 1: CACHE <name>: op inject timed out;"
+                      " op returned 0 of 1 names (lacks <name>)", err.getvalue())
+
+    def test_a_credential_in_the_name_column_never_becomes_a_label(self):
+        # The label goes to Pass 2's report and into every mask written in
+        # a file: it names the registry line, never the name column.
+        store_pairs = load_store_pairs()
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = Path(tmp) / "secrets" / "secrets.list"
+            registry.parent.mkdir()
+            registry.write_text(f"# comment\n{self.PASTED} op://v/i/f\n", encoding="utf-8")
+            env = {"SYSTEM_TOOLS_CONFIG": tmp}
+            with mock.patch.object(store_pairs.sc, "read_all",
+                                   return_value={self.PASTED: b"Qx7mP2abc123zz"}):
+                out = store_pairs.pairs(env, io.StringIO())
+        self.assertEqual(["secret:line-2=Qx7mP2abc123zz"], out)
 
     def test_which_values_become_pairs(self):
         # A quote or a backslash stays: Pass 2 must still find it (lead
@@ -1407,11 +1479,11 @@ class StorePairs(unittest.TestCase):
         values = {"slash": b"Qx7mP2abc123\\", "quote": b'Qx7mP2abc12"3', "plain": b"Qx7mP2abc123zz",
                   "short": b"Qx7mP2", "lines": b"Qx7mP2abc123\nzz", "nul": b"Qx7mP2abc123\0zz",
                   "binary": b"\xff" * 20, "known": b"Qx7mP2known1234", "empty": b""}
-        with mock.patch.object(store_pairs, "registry_names", return_value=[(n, "op://v/i/f") for n in values]), \
+        with mock.patch.object(store_pairs, "registry_names", return_value=[(n, "op://v/i/f", i) for i, n in enumerate(values, 1)]), \
                 mock.patch.object(store_pairs, "read_each", return_value=values):
             out = store_pairs.pairs({"S4S_PAIRS": "EXAMPLE_KEY=Qx7mP2known1234"}, io.StringIO())
-        self.assertEqual(["secret:slash=Qx7mP2abc123\\", 'secret:quote=Qx7mP2abc12"3',
-                          "secret:plain=Qx7mP2abc123zz"], out)
+        self.assertEqual(["secret:line-1=Qx7mP2abc123\\", 'secret:line-2=Qx7mP2abc12"3',
+                          "secret:line-3=Qx7mP2abc123zz"], out)
 
 
 class JsonAwareMask(unittest.TestCase):
