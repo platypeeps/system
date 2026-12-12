@@ -171,6 +171,9 @@ class StubServer(unittest.TestCase):
                "JEV_RETRIES": "3", "JEV_TIMEOUT": "10",
                "JEV_METER": "0", "JEV_CORPUS_DIR": str(self.corpus),
                "JEV_COMPARE_HAIKU_VIA": "off",
+               # The stub is hosted Jev: pin that route, or jev.sh's local
+               # default sends status to this machine's real Kev.
+               "JEV_LOCAL_ONLY": "0",
                "JEV_FLAG_FILE": self.switch,
                "SYSTEM_TOOLS_CONFIG": str(self.config)}
         env.update(extra)
@@ -590,6 +593,26 @@ class TestEnvFile(StubServer):
         done = self.run_link(link, ["enabled", "--why"], env)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(done.stdout, "jev: enabled\n")
+
+    def test_the_local_default_is_off_while_no_kev_answers(self):
+        """Lane review of sd:13552: with no key and no Kev listening, the
+        local default said `enabled`, so a gated caller turned on."""
+        link = self.copy("#JEV_MODEL=unset\n")
+        env = {"JEV_LOCAL_ONLY": None, "JEV_SHADOW": None,
+               "JEV_COMPARE_KEV_URL": "http://127.0.0.1:9/v1/systemone"}
+        done = self.run_link(link, ["enabled", "--why"], env)
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        self.assertIn("does not answer", done.stdout)
+
+    def test_status_on_the_local_default_asks_kev_not_jev(self):
+        """Lane review of sd:13552: status checked hosted Jev (exit 3, no
+        key) while enabled and every judgment went to Kev."""
+        link = self.copy("#JEV_MODEL=unset\n")
+        env = {"JEV_LOCAL_ONLY": None, "JEV_SHADOW": None,
+               "JEV_COMPARE_KEV_URL": self.url}
+        done = self.run_link(link, ["status"], env)
+        self.assertNotIn("TYPESAFE_API_KEY", done.stdout + done.stderr)
+        self.assertIn(self.url, done.stdout + done.stderr)
 
     def test_jev_shadow_on_through_the_wrapper_takes_effect(self):
         """sd:13552 review: `jev shadow on` reported success while the

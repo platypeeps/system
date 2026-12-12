@@ -96,6 +96,10 @@ def newest(path: Path, glob: str) -> Path | None:
     return best
 
 
+#: What a snapshot directory must hold (offsite-verify.py reads the same two).
+SNAPSHOT_PARTS = ("sd.db", "backup-manifest.json")
+
+
 def check(path: Path, bound: float, glob: str, now: float) -> str | None:
     """None when the target passes, else the reason it fails."""
     try:
@@ -108,6 +112,13 @@ def check(path: Path, bound: float, glob: str, now: float) -> str | None:
         age = (now - entry.stat().st_mtime) / 3600
         if entry.is_dir():
             os.listdir(entry)
+            # A snapshot directory holds the database and its manifest, as
+            # offsite-verify reads them: a fresh but empty or partial one is
+            # no copy (lane review of sd:13528).
+            for part in SNAPSHOT_PARTS:
+                held = entry / part
+                if not held.is_file() or held.stat().st_size == 0:
+                    return f"{entry} holds no {part}"
         else:
             with open(entry, "rb") as handle:
                 if not handle.read(1):

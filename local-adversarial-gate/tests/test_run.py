@@ -248,7 +248,10 @@ class RunAgainstAFakeCodex(unittest.TestCase):
         result, _ = self.run_gate(
             "--repo", str(self.repo), "--out", str(self.tmp / "adversarial.md"),
             extra={"HOME": str(home), "PYTHON": sys.executable,
-                   "PYTHONPATH": str(pathlib.Path(sd_db.__file__).parents[1])},
+                   "PYTHONPATH": str(pathlib.Path(sd_db.__file__).parents[1]),
+                   # jev.sh defaults to the local Kev (sd:13552); a closed port
+                   # keeps this machine's own Kev out of the run.
+                   "JEV_COMPARE_KEV_URL": "http://127.0.0.1:9/v1/systemone"},
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         # The control: the run reached `jev`, so the stores below were exposed.

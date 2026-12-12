@@ -53,6 +53,25 @@ class Targets(unittest.TestCase):
         rc, out = self.run_main("run")
         self.assertEqual((rc, out), (0, "ok    cfg\n"))
 
+    def test_a_snapshot_directory_must_hold_its_database_and_manifest(self) -> None:
+        """Lane review of sd:13528: a fresh dated snapshot with no sd.db passed, as only its
+        timestamp was read. A snapshot holds sd.db and backup-manifest.json, as offsite-verify
+        reads them; an empty or partial one fails."""
+        snap = self.tmp / "roots" / "2026-12-11"
+        snap.mkdir(parents=True)
+        self.conf(f"nightly|{self.tmp}/roots|30|20*\n")
+        rc, out = self.run_main()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL  nightly: ", out)
+        self.assertIn("sd.db", out)
+        (snap / "sd.db").write_bytes(b"x")
+        rc, out = self.run_main()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("backup-manifest.json", out)
+        (snap / "backup-manifest.json").write_bytes(b"{}")
+        rc, out = self.run_main()
+        self.assertEqual((rc, out), (0, "ok    nightly\n"))
+
     def test_a_stale_newest_copy_fails_by_name(self) -> None:
         self.copy("2026-12-01", 40)
         self.conf(f"nightly|{self.tmp}/roots|30\n")

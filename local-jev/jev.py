@@ -38,6 +38,7 @@ import math
 import os
 import re
 import shutil
+import socket
 import sys
 import time
 import urllib.error
@@ -262,6 +263,19 @@ def kev_key(key: str, env=None, timeout: float | None = None) -> str:
         return ""
 
 
+def kev_listens(url: str, timeout: float = 0.5) -> bool:
+    """Whether something accepts a connection at `url`'s host and port. The
+    local route's URL is a literal loopback address (`loopback`), so this is
+    one connect on this machine, never a lookup."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        with socket.create_connection((parts.hostname, port), timeout=timeout):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
 def local_settings(conf: dict, env) -> dict:
     """`conf` pointed at Kev. A URL that is not loopback is a `problem`, so
     the call declines before anything is sent."""
@@ -359,6 +373,11 @@ def cmd_enabled(args, conf, out, env=None, **kw) -> int:
     if local_only(args, env):
         conf = local_settings(conf, env)
     word, reason = why_unusable(conf, env)
+    # The local route needs a Kev that answers: without one, a caller gated
+    # on `jev enabled` turned on with nothing to ask (lane review of
+    # sd:13552). Only here: a judgment still sends, and records its refusal.
+    if not reason and conf.get("local") and not kev_listens(conf["url"]):
+        word, reason = "unavailable", "the local Kev at %s does not answer" % conf["url"]
     if not reason and args.stage and stage_off(args.stage, env):
         word = "switched-off"
         reason = "%s switched this stage off here" % args.stage
@@ -1656,12 +1675,18 @@ def path_state(env):
 
 
 def cmd_status(args, conf, out, env=None, **kw) -> int:
+    env = os.environ if env is None else env
+    # The route `enabled` and the judgment verbs take, so status probes the
+    # backend calls go to: on the local route, Kev (lane review of sd:13552).
+    local = local_only(args, env)
+    if local:
+        conf = local_settings(conf, env)
     reason = unusable(conf, env)
     if reason:
         # 3 and not 1: a tool switched off on purpose, or never keyed here, is
         # not a broken tool, and local-health-check must stay quiet about it.
         out.write("jev: %s\n" % reason)
-        if not conf["key"]:
+        if not local and not conf["key"]:
             out.write("jev: %s\n" % system_tools_config.missing(
                 "TYPESAFE_API_KEY", "jev", ".env", environ=env))
         return EXIT_UNCONFIGURED
