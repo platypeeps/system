@@ -8,5 +8,8 @@
 # (exit 1 on drift, as machine-setup-drift did). Output in
 # logs/machine-setup-update-nightly.log.
 # Until machine-setup-drift is uninstalled, it still runs at 03:30 as well.
-JOB_SCHEDULE="15 3 * * *"
+# Manual since sd:13704: runner-maintenance-nightly runs it in order;
+# a schedule here would run it twice a night. The times above are
+# its old slot.
+JOB_SCHEDULE="manual"
 JOB_COMMAND="rc=0; sh \"$ROOT/../local-machine-setup/machine-setup.sh\" update --apply || rc=\$?; sh \"$ROOT/../local-machine-setup/machine-setup.sh\" status --fail-on-drift || rc=\$?; exit \$rc"

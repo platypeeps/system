@@ -140,8 +140,10 @@ cp examples/health-check-nightly.job ~/.config/system/cron-jobs/jobs/
 
 A runner job runs other jobs in order, each through `cron-jobs.sh run`:
 `runner-maintenance-nightly` and `runner-backup-nightly` (sd:13527).
-They ship manual; sd:13704 schedules them and makes their steps
-manual, so no step runs twice a night.
+Since sd:13704 the runners are scheduled (02:45 and 05:05, their first
+step's old slots) and their steps are manual, so no step runs twice a
+night. A config copy of a step edited by hand keeps its own schedule:
+set its `JOB_SCHEDULE="manual"` too.
 
 A copy does not follow later fixes to its example. A PR that changes an
 example names, in its body, the commit that ports the change to the

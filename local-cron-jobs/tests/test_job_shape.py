@@ -16,8 +16,13 @@ REPO = FOLDER.parent
 
 def job_command(job: Path) -> str:
     """JOB_COMMAND after sourcing the job with ROOT set, as cron-jobs does."""
+    return job_value(job, "JOB_COMMAND")
+
+
+def job_value(job: Path, name: str) -> str:
+    """One variable after sourcing the job with ROOT set, as cron-jobs does."""
     run = subprocess.run(
-        ["/bin/bash", "-c", '. "$1" >/dev/null; printf "%s" "$JOB_COMMAND"', "sh", str(job)],
+        ["/bin/bash", "-c", '. "$1" >/dev/null; printf "%s" "${!2}"', "sh", str(job), name],
         capture_output=True, text=True, timeout=30,
         env={"HOME": os.environ.get("HOME", "/tmp"), "PATH": os.environ.get("PATH", ""),
              "ROOT": str(FOLDER)},
@@ -35,15 +40,9 @@ BACKUP_JOBS = {
 
 
 # Example jobs whose JOB_COMMAND still spans lines, each with its reason.
-# Remove an entry once its command moves into a tracked script.
-ALLOWED_MULTILINE = {
-    # Moves with its rename in sd:13704: two moves of one installed
-    # job would cost two config-copy refreshes.
-    "shadow-sync-nightly",
-    # Its JSON check belongs in a Python module with tests (convention 2);
-    # moves in sd:13704.
-    "skill-intake-weekly",
-}
+# Remove an entry once its command moves into a tracked script; the last
+# two moved into sd_steps.py in sd:13704.
+ALLOWED_MULTILINE: set[str] = set()
 
 
 def spanning_values(job: Path) -> list[str]:
@@ -127,11 +126,19 @@ class OrderedRunners(unittest.TestCase):
                                                   "CALLS": str(log), "FAIL": fail})
             return run.returncode, log.read_text().splitlines()
 
-    def test_each_runner_is_manual_and_runs_its_steps_in_order(self) -> None:
+    def test_each_runner_is_scheduled_and_its_steps_are_manual(self) -> None:
+        """sd:13704: scheduled beside its runner, a step would run twice a
+        night, and sd-db-backup would take two snapshots."""
         for name, steps in RUNNERS.items():
             with self.subTest(runner=name):
-                text = (EXAMPLES / f"{name}.job").read_text()
-                self.assertIn('JOB_SCHEDULE="manual"', text)
+                schedule = job_value(EXAMPLES / f"{name}.job", "JOB_SCHEDULE")
+                self.assertRegex(schedule, r"^\d+ \d+ \* \* \*$")
+                for step in steps:
+                    self.assertEqual(job_value(EXAMPLES / f"{step}.job", "JOB_SCHEDULE"), "manual", step)
+
+    def test_each_runner_runs_its_steps_in_order(self) -> None:
+        for name, steps in RUNNERS.items():
+            with self.subTest(runner=name):
                 for step in steps:
                     self.assertTrue((EXAMPLES / f"{step}.job").exists(), step)
                 rc, calls = self.run_runner(name)

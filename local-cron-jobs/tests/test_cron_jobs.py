@@ -85,6 +85,8 @@ class Fixture:
         self.folder.mkdir()
         (self.folder / "logs").mkdir()
         shutil.copy(script, self.folder / "cron-jobs.sh")
+        # The steps two example jobs call (sd:13704).
+        shutil.copy(FOLDER / "sd_steps.py", self.folder / "sd_steps.py")
         (self.tmp / "lib").mkdir()
         shutil.copy(LIB_CONFIG, self.tmp / "lib" / "config.sh")
         shutil.copy(LIB_BOUNDED, self.tmp / "lib" / "bounded.sh")

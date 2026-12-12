@@ -56,7 +56,10 @@
 # and offsite-verify found the newest NAS snapshot 51.8 h old. Alone on
 # the share the copy takes a few minutes, so offsite-verify at 06:00
 # reads tonight's; the bulk copy, mirror-sync-nas, starts at 05:20.
-JOB_SCHEDULE="5 5 * * *"
+# Manual since sd:13704: runner-backup-nightly runs it in order;
+# a schedule here would run it twice a night. The times above are
+# its old slot.
+JOB_SCHEDULE="manual"
 SD_DB_BACKUP_ROOT="${SD_DB_BACKUP_DESTINATION:-/Volumes/change-me-backup-disk/Backup/sd-backups}"
 # A root under /Volumes is on a disk that can be detached, named or not:
 # sd-db asks that disk is mounted and serves the root before it writes.

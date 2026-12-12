@@ -432,7 +432,7 @@ class CronJobFromRepoExample(Case):
         (self.profiles / "personal.cron").write_text(
             "".join(f"!{j}\n" for j in (FLEET_JOB, "machine-health-hourly", "secrets-cache-daily",
                                         "needs-sweep-nightly", "mirror-sync-nas",
-                                        "skill-intake-weekly")))
+                                        "skill-intake-weekly", "runner-backup-nightly")))
         self.install_plist("gone-job")
         result = self.run_script("update", "cron", "--apply")
         out = result.stdout

@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Cron steps that call the pack's `sd`, kept out of inline job shell.
+
+usage: sd_steps.py shadow-sync|skill-intake|help
+
+  shadow-sync   `sd shadow sync --strict`; a run still locked out after
+                sd's own wait retries up to SHADOW_SYNC_RETRIES times
+                (default 4), SHADOW_SYNC_RETRY_WAIT seconds apart (default
+                120): about 10 minutes in all (sd:8437, sd:8550). Any other
+                failure fails at once with sd's exit code.
+  skill-intake  `sd skill intake --review-watched --json` (system sd:13408).
+                A pack without the flag logs one `skipped` line and exits
+                0; a pack whose help fails fails the run. The verb exits 0
+                when one repository's review fails, so its report is read:
+                a failed entry, an unknown outcome or an unreadable report
+                fails the run.
+
+The pack is SD_PACK_ROOT, default ~/repos/platypeeps/sd-workflow, read
+when the step runs: the job runs this after ~/.config/shell/env.sh.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+
+#: The outcomes `--review-watched` reports for a repository that is fine.
+FINE = ("reviewed", "unchanged", "lost")
+
+
+def sd_path(environ) -> str:
+    root = environ.get("SD_PACK_ROOT") or os.path.join(
+        environ.get("HOME", os.path.expanduser("~")), "repos/platypeeps/sd-workflow")
+    return os.path.join(root, "bin", "sd")
+
+
+def count(environ, name: str, default: int) -> int:
+    """A nonnegative whole number from the environment; the default when unset."""
+    raw = environ.get(name, "")
+    if not raw:
+        return default
+    if not (raw.isascii() and raw.isdigit()):
+        raise ValueError(f"{name}={raw!r} is not a whole number of 0 or more")
+    return int(raw)
+
+
+def shadow_sync(environ, run=subprocess.run, sleep=time.sleep) -> int:
+    sd = sd_path(environ)
+    pause = count(environ, "SHADOW_SYNC_RETRY_WAIT", 120)
+    left = count(environ, "SHADOW_SYNC_RETRIES", 4)
+    while True:
+        done = run([sd, "shadow", "sync", "--strict"], stdout=subprocess.PIPE,
+                   stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        out = done.stdout.decode("utf-8", "replace")
+        print(out, end="" if out.endswith("\n") or not out else "\n", flush=True)
+        if done.returncode == 0:
+            return 0
+        if "database is locked" not in out or left <= 0:
+            return done.returncode
+        print(f"shadow sync: database is locked; retry in {pause}s, {left} left", flush=True)
+        left -= 1
+        sleep(pause)
+
+
+def flat(value) -> str:
+    """One line of at most 300 characters: a report field can carry newlines."""
+    return " ".join(str(value or "").split())[:300]
+
+
+def read_report(text: str) -> list[dict]:
+    entries = json.loads(text)["reviewed"]
+    if not isinstance(entries, list) or not all(isinstance(each, dict) for each in entries):
+        raise TypeError("reviewed is not a list of objects")
+    return entries
+
+
+def skill_intake(environ, run=subprocess.run) -> int:
+    sd = sd_path(environ)
+    helped = run([sd, "skill", "intake", "--help"], stdout=subprocess.PIPE,
+                 stdin=subprocess.DEVNULL)
+    if helped.returncode != 0:
+        print(f"failed: {sd} skill intake --help", file=sys.stderr)
+        return 1
+    if "--review-watched" not in helped.stdout.decode("utf-8", "replace"):
+        print("skipped: the pack has no sd skill intake --review-watched (pack sd:13302)")
+        return 0
+    done = run([sd, "skill", "intake", "--review-watched", "--json"], stdout=subprocess.PIPE,
+               stdin=subprocess.DEVNULL)
+    if done.returncode != 0:
+        return done.returncode
+    try:
+        entries = read_report(done.stdout.decode("utf-8", "replace"))
+    except (ValueError, LookupError, TypeError):
+        print("failed: unreadable --review-watched report", file=sys.stderr)
+        return 1
+    bad = 0
+    for each in entries:
+        outcome = each.get("outcome")
+        bad += outcome not in FINE
+        print(flat(each.get("url")), flat(outcome), flat(each.get("why") or each.get("result")))
+    if bad:
+        print(f"failed: {bad} of {len(entries)} watched repositories", file=sys.stderr)
+        return 1
+    print(f"ok: {len(entries)} watched repositories")
+    return 0
+
+
+STEPS = {"shadow-sync": shadow_sync, "skill-intake": skill_intake}
+
+
+def main(argv: list[str], environ=os.environ) -> int:
+    if argv and argv[0] in ("-h", "--help", "help"):
+        print(__doc__.split("\n\n")[1])
+        return 0
+    if len(argv) != 1 or argv[0] not in STEPS:
+        print(__doc__.split("\n\n")[1], file=sys.stderr)
+        return 1
+    try:
+        return STEPS[argv[0]](environ)
+    except (OSError, ValueError) as exc:
+        print(f"failed: {argv[0]}: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -4488,14 +4488,16 @@ SD_HUB_CONFIG="$HOME/.config/sd/hub.json"
 # so the role no longer moves them (sd:11919). The hub's other host jobs stay
 # off the list: they pause until the hub returns (#31095). build-dispatch is off it too: each lane host
 # runs its own tick for its own lanes (sd:7932); the role still moves it.
-SD_HUB_ONLY_AGENTS="sd-dashboard sd-serve cron.sd-db-backup cron.sd-db-backup-hourly cron.offsite-verify cron.mirror-sync-nightly cron.mirror-sync-nas cron.shadow-sync-nightly cron.night-build cron.needs-sweep-nightly cron.skill-intake-weekly"
+# runner-backup-nightly runs sd-db-backup and offsite-verify, manual
+# since sd:13704: without it a promoted hub took no nightly backup.
+SD_HUB_ONLY_AGENTS="sd-dashboard sd-serve cron.sd-db-backup cron.sd-db-backup-hourly cron.offsite-verify cron.mirror-sync-nightly cron.mirror-sync-nas cron.shadow-sync-nightly cron.runner-backup-nightly cron.night-build cron.needs-sweep-nightly cron.skill-intake-weekly"
 # Hub jobs whose bundled example runs as it is: a plain hub installs them
 # with no profile line, seeded from local-cron-jobs/examples. A role job
 # here also reads ready on a standby with no job file, since step 8's cron
 # stage seeds it; the other role jobs need the machine's own file
 # (sd:9764 review). mirror-sync-nas left sd-db-backup, which every hub
 # profile names, for its own job, which none does (sd:10899).
-SD_HUB_ROLE_SEEDED="needs-sweep-nightly mirror-sync-nas skill-intake-weekly"
+SD_HUB_ROLE_SEEDED="needs-sweep-nightly mirror-sync-nas skill-intake-weekly runner-backup-nightly"
 sd_hub_only() { # label
   for sho in $SD_HUB_ONLY_AGENTS; do [ "$1" = "$LABEL_PREFIX.$sho" ] && return 0; done
   return 1
@@ -8159,8 +8161,18 @@ cmd_doctor_sd() {
 # and leaves the record as it was, so a later try never hides an earlier
 # failure. hub-ready reads it.
 DOCTOR_GATE_RECORD="${XDG_STATE_HOME:-$HOME/.local/state}/machine-setup/doctor-gate-last"
-# The weekly job's stamp (cron-jobs.sh record_stamp); a test points it elsewhere.
-DOCTOR_GATE_STAMP="${DOCTOR_GATE_STAMP:-$ROOT/local-cron-jobs/logs/.doctor-gate-weekly.stamp}"
+# The nightly job's stamp (cron-jobs.sh record_stamp); a test points it elsewhere.
+DOCTOR_GATE_STAMP="${DOCTOR_GATE_STAMP:-$ROOT/local-cron-jobs/logs/.doctor-gate-nightly.stamp}"
+# The stamp to read: the job was doctor-gate-weekly before sd:13704, and
+# a config copy not yet renamed writes that name's stamp beside it.
+doctor_gate_stamp() {
+  dgs_old="$(dirname "$DOCTOR_GATE_STAMP")/.doctor-gate-weekly.stamp"
+  if [ ! -f "$DOCTOR_GATE_STAMP" ] && [ -f "$dgs_old" ]; then
+    echo "$dgs_old"
+  else
+    echo "$DOCTOR_GATE_STAMP"
+  fi
+}
 DOCTOR_GATE_WAIT=3600
 
 cmd_doctor_gate() {
@@ -8234,7 +8246,7 @@ doctor_gate_record() {
 # for a pass that ended under 8 days ago. A stamp whose run started after the
 # record's end adds a note, and changes nothing else.
 gate_ready_line() {
-  python3 - "$DOCTOR_GATE_RECORD" "$DOCTOR_GATE_STAMP" "$(basename "$SELF")" <<'PYEOF'
+  python3 - "$DOCTOR_GATE_RECORD" "$(doctor_gate_stamp)" "$(basename "$SELF")" <<'PYEOF'
 import datetime, re, sys
 record, stamp, script = sys.argv[1:4]
 STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")

@@ -4,11 +4,12 @@
 # failed step does not stop the next: offsite-verify still checks the
 # share after a failed copy. The runner exits 1 when any step failed.
 #
-# Manual until sd:13704 makes the step jobs manual in one change:
-# scheduled beside them, sd-db-backup would take two snapshots a night
-# and halve --keep 14's two weeks. Add this job to each machine's
-# profile .cron first (operator ruling, sd:13527).
-JOB_SCHEDULE="manual"
+# Nightly at 05:05, sd-db-backup's old slot, after nas-full-copy leaves
+# the share at 05:00 (sd:11551). The step jobs are manual since
+# sd:13704: scheduled beside this, sd-db-backup would take two
+# snapshots a night and halve --keep 14's two weeks. The hub's profile
+# .cron names this job (operator ruling, sd:13527).
+JOB_SCHEDULE="5 5 * * *"
 # Three steps of up to 2 h each.
 JOB_TIMEOUT="6h"
 JOB_COMMAND="rc=0; for step in sd-db-backup mirror-sync-nas offsite-verify; do sh \"$ROOT/cron-jobs.sh\" run \"\$step\" || rc=1; done; exit \$rc"

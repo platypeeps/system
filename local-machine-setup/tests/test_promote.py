@@ -27,7 +27,7 @@ def utc_today():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
 ROLE_AGENTS = [f"{PREFIX}.sd-dashboard", f"{PREFIX}.sd-serve"]
 ROLE_JOBS = ["sd-db-backup", "sd-db-backup-hourly", "offsite-verify", "shadow-sync-nightly",
-             "night-build", "build-dispatch", "needs-sweep-nightly", "skill-intake-weekly"]
+             "runner-backup-nightly", "night-build", "build-dispatch", "needs-sweep-nightly", "skill-intake-weekly"]
 # The logins the role needs and no machine copies (sd:5986, #31094): promote
 # lists each login, the hand-back each sign-out.
 # The Google logins are listed again (sd:11928): the promoted hub serves
@@ -266,7 +266,7 @@ class PromoteCase(unittest.TestCase):
         (f.home / ".config/jev/enabled").write_text("off\n")
         # A weekly gate pass from an hour ago; the job's stamp is not there.
         self.gate_record = f.home / ".local/state/machine-setup/doctor-gate-last"
-        self.gate_stamp = self.tmp / "logs" / ".doctor-gate-weekly.stamp"
+        self.gate_stamp = self.tmp / "logs" / ".doctor-gate-nightly.stamp"
         self.write_gate_record("pass", datetime.timedelta(hours=1))
 
     def write_gate_record(self, verdict, ago, system_exit=0, pack_exit=0):

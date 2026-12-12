@@ -5,10 +5,10 @@
 # its own before, and health-check still reports after a failed sync.
 # The runner exits 1 when any step failed; the step's own report names it.
 #
-# Manual until sd:13704 makes the step jobs manual in one change:
-# scheduled beside them, each step would run twice a night. Add this job
-# to each machine's profile .cron first (operator ruling, sd:13527).
-JOB_SCHEDULE="manual"
+# Nightly at 02:45, repo-sync-nightly's old slot; the step jobs are
+# manual since sd:13704, so each runs once a night, from here. Each
+# machine's profile .cron names this job (operator ruling, sd:13527).
+JOB_SCHEDULE="45 2 * * *"
 # Four steps of up to 2 h each.
 JOB_TIMEOUT="8h"
 JOB_COMMAND="rc=0; for step in repo-sync-nightly machine-setup-update-nightly maintenance-nightly health-check-nightly; do sh \"$ROOT/cron-jobs.sh\" run \"\$step\" || rc=1; done; exit \$rc"
