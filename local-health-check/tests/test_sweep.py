@@ -26,7 +26,6 @@ import tempfile
 import time
 import unittest
 
-from . import jev_pins
 from .procgroup import kill_group
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -74,11 +73,6 @@ def _fixture(root, folder, stem, body):
     path.write_text("#!/bin/sh\n" + body)
     path.chmod(0o755)
     return path
-
-
-def setUpModule():
-    # Every `check` here runs with this machine's HOME (sd:2799).
-    unittest.addModuleCleanup(jev_pins.isolate())
 
 
 class SweepAgainstFixtures(unittest.TestCase):
@@ -205,10 +199,6 @@ esac
         env["HEALTH_CHECK_TOOLS_ROOT"] = str(cls.root)
         env["HEALTH_CHECK_STATE"] = str(cls.state)
         env["HEALTH_CHECK_STATUS_BOUND"] = str(STATUS_BOUND)
-        # The Jev ordering is on unless switched off, and this suite is about
-        # the sweep and not about Jev: left on, it labels the findings this
-        # file compares byte for byte, and it spends real tokens doing it.
-        env["JEV_HEALTH_CHECK"] = "0"
         # Its own session, so the process group is the script's pid and
         # everything the run spawned can be found -- or killed -- by it.
         proc = subprocess.Popen(
@@ -427,7 +417,6 @@ class StatusBoundIsValidated(unittest.TestCase):
         env["HEALTH_CHECK_STATUS_BOUND"] = bound
         # mktemp -d lands here, so a run killed below leaves nothing behind.
         env["TMPDIR"] = str(self.tmp / "tmp")
-        env["JEV_HEALTH_CHECK"] = "0"
         proc = subprocess.Popen(
             ["sh", str(SCRIPT), "check"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,

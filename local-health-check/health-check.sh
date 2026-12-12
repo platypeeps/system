@@ -65,17 +65,6 @@ checks:
     tool joins by adding the sentence to its help. The report's notes carry
     `status sweep: N tool(s) declared, M checked`.
 
-optional, on unless switched off: local-jev orders the findings loudest-first
-when `jev enabled JEV_HEALTH_CHECK` exits 0. It reorders and labels, and
-that is all it does: no finding is dropped, no exit code moves, no line a
-stage printed is reworded. With JEV_HEALTH_CHECK set to 0, off, false, no or disabled, or
-with Jev switched off, unkeyed or failing, this report is byte for byte the
-one it has always been.
-One request carries every finding. What leaves the machine is a shareable
-form of each finding: the stage's own words and numbers, with a placeholder
-where a launchd label, an app, a process or a tool's verdict line was. The
-headline itself never leaves. See the README for the whole payload.
-
 state (fault baseline, launchd baseline) lives in ~/.config/health-check;
 the first run seeds it and reports "baseline seeded" instead of findings.
 
@@ -85,12 +74,6 @@ environment:
                             probes (default: this checkout)
   SYSTEM_TOOLS_LABEL_PREFIX launchd label prefix of this repository's jobs
                             (default local.system-tools)
-  JEV_HEALTH_CHECK          0, off, false, no or disabled switches this ordering off;
-                            unset means on. local-jev orders findings by "does
-                            this need a human tonight?" (Jev must also
-                            answer `enabled` with 0)
-  HEALTH_CHECK_JEV          local-jev's entrypoint (default: the
-                            local-jev folder of this checkout)
 HELPEOF
     exit 0
     ;;
@@ -128,7 +111,7 @@ INFO="$TMPD/info"
 KEYS="$TMPD/keys"
 : > "$FINDINGS"; : > "$INFO"; : > "$KEYS"
 
-# finding HEADLINE FIX SHAREABLE [KEY]
+# finding HEADLINE FIX [KEY]
 #
 # KEY is the headline without a measure that moves while the finding stays
 # the same (a load average, a crash count), so its attention line does not
@@ -136,36 +119,11 @@ KEYS="$TMPD/keys"
 # errors) stays in it: its growth is a new finding (sd:4664). One line per item where a finding lists several (a
 # crashing app, a panic report), so one item gone leaves a subset (sd:4664).
 # Omitted, it is the headline.
-#
-# SHAREABLE is the only form of the finding Jev may see (sd:1362). The
-# headline stays on this machine: it names launchd labels, crashing apps,
-# faulting processes and installed software, and a label such as
-# <prefix>.cron.<routine> is a private routine in plain words. So SHAREABLE
-# is built from this script's own words, numbers and this repository's tool
-# folder names -- a placeholder stands where a machine-supplied name was.
-# `=` means the headline already is that: it interpolates nothing else.
-# Omitted or empty, the finding has no shareable form and the Jev ordering
-# does not run at all, so a new finding that forgets it fails closed.
-JEVLINES="$TMPD/jev.shareable"
-: > "$JEVLINES"
 finding() {
   printf -- '- %s\n  fix: %s\n' "$1" "$2" >> "$FINDINGS"
-  printf '%s\n' "${4:-$1}" >> "$KEYS"
-  case "${3:-}" in
-    =) printf '%s\n' "$1" ;;
-    *) printf '%s\n' "${3:-}" ;;
-  esac | tr -d '\r' | head -1 >> "$JEVLINES"
+  printf '%s\n' "${3:-$1}" >> "$KEYS"
 }
 info()    { printf -- '- %s\n' "$1" >> "$INFO"; }
-
-# What stands for a launchd label in the shareable form: its kind, never its
-# name. Jev ranks "does this need a human tonight?" and the name adds nothing.
-jev_label() {
-  case "$1" in
-    "$LABEL_PREFIX".cron.*) echo "<cron job>" ;;
-    *) echo "<agent>" ;;
-  esac
-}
 
 # bounded SECS cmd... — run cmd under a wall-clock bound; exit 124 when it
 # expires, the command's own code otherwise. 124 is also a code a command can
@@ -330,7 +288,6 @@ done
 if [ -s "$TMPD/panics" ]; then
   finding "kernel panic report(s) in the last 7 days: $(tr '\n' ' ' < "$TMPD/panics")" \
     "open the .panic file in Console.app; recurring panics usually mean bad RAM, a kext, or failing hardware — run Apple Diagnostics (hold D at boot)" \
-    "kernel panic report(s) in the last 7 days: $(wc -l < "$TMPD/panics" | tr -d ' ')" \
     "$(sed 's|.*/||; s/^/kernel panic report(s) in the last 7 days: /' "$TMPD/panics")"
 fi
 if [ -s "$TMPD/crashes" ]; then
@@ -338,7 +295,6 @@ if [ -s "$TMPD/crashes" ]; then
   apps=$(sort "$TMPD/crashes" | uniq -c | sort -rn | awk '{ n = $1; sub(/^ *[0-9]+ /, ""); printf "%s(%s) ", $0, n }')
   finding "app crash report(s) in the last day: $apps" \
     "read the report in Console.app > Crash Reports; if one app repeats, update or reinstall it" \
-    "app crash report(s) in the last day: $(wc -l < "$TMPD/crashes" | tr -d ' ') report(s) from $(sort -u "$TMPD/crashes" | wc -l | tr -d ' ') app(s)" \
     "$(sort -u "$TMPD/crashes" | sed 's/^/app crash report(s) in the last day: /')"
 fi
 # An upstream codex defect nothing here can fix: a note with the names and
@@ -357,8 +313,7 @@ for plist in "$HOME"/Library/LaunchAgents/"$LABEL_PREFIX".*.plist; do
   label=$(basename "$plist" .plist)
   out=$(launchctl print "gui/$uid/$label" 2>/dev/null) || {
     finding "launchd: $label has a plist but is not loaded" \
-      "launchctl bootstrap gui/$uid $plist — or remove the plist if retired" \
-      "launchd: $(jev_label "$label") has a plist but is not loaded"
+      "launchctl bootstrap gui/$uid $plist — or remove the plist if retired"
     continue
   }
   # A cron job's exit code is not launchd's to report — when a later run has
@@ -409,8 +364,7 @@ for plist in "$HOME"/Library/LaunchAgents/"$LABEL_PREFIX".*.plist; do
       case "$cron_rc" in
         0) continue ;;
         1) finding "launchd: $label reports a failed run that nothing has superseded" \
-             "read local-cron-jobs/logs/$cron_job.log and the outcome recorded beside it in logs/.$cron_job.runs; re-run the job by hand to clear it (where launchd prints no coalition, the next passing scheduled run clears it)" \
-             "launchd: $(jev_label "$label") reports a failed run that nothing has superseded"
+             "read local-cron-jobs/logs/$cron_job.log and the outcome recorded beside it in logs/.$cron_job.runs; re-run the job by hand to clear it (where launchd prints no coalition, the next passing scheduled run clears it)"
            continue ;;
       esac ;;
   esac
@@ -425,8 +379,7 @@ for plist in "$HOME"/Library/LaunchAgents/"$LABEL_PREFIX".*.plist; do
   case "$code" in
     ''|0) ;;
     *) [ -n "$pid" ] || finding "launchd: $label last exited $code" \
-         "check its log — cron jobs: local-cron-jobs/logs/, others: the plist's StandardErrorPath" \
-         "launchd: $(jev_label "$label") last exited $code" ;;
+         "check its log — cron jobs: local-cron-jobs/logs/, others: the plist's StandardErrorPath" ;;
   esac
 done
 
@@ -436,7 +389,7 @@ smart=$(diskutil info disk0 2>/dev/null | sed -n 's/.*SMART Status: *//p')
 case "$smart" in
   Verified|"Not Supported"|"") ;;
   *) finding "disk0 SMART status: $smart" \
-       "back up NOW (CCC) and plan a disk replacement — 'Failing' is terminal" = ;;
+       "back up NOW (CCC) and plan a disk replacement — 'Failing' is terminal" ;;
 esac
 
 # NVMe wear via smartmontools when installed (diskutil SMART is binary).
@@ -451,16 +404,16 @@ if command -v smartctl >/dev/null 2>&1; then
     # awk, not $(( )): sh reads a leading zero (085) as octal.
     wear_step=$(awk -v w="$wear" 'BEGIN { s = int(w / 5) * 5; print (s > 100 ? 100 : s) }')
     finding "SSD wear at ${wear}% of rated life" \
-      "plan a replacement/new machine before it hits 100; keep backups tight" = \
+      "plan a replacement/new machine before it hits 100; keep backups tight" \
       "SSD wear at ${wear_step}% of rated life or more"
   fi
   if [ -n "$media" ] && [ "$media" -gt 0 ] 2>/dev/null; then
     finding "SSD media/data integrity errors: $media" \
-      "back up NOW and watch this number — any growth means the disk is dying" =
+      "back up NOW and watch this number — any growth means the disk is dying"
   fi
   case "$cw" in ''|0x00) ;; *)
     finding "SSD critical warning flag: $cw" \
-      "smartctl -a disk0 for details; treat as pre-failure" = ;;
+      "smartctl -a disk0 for details; treat as pre-failure" ;;
   esac
 fi
 
@@ -469,19 +422,19 @@ fi
 pressure=$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null || echo 1)
 if [ "$pressure" -gt 1 ] 2>/dev/null; then
   finding "memory pressure level $pressure (1=normal, 2=warning, 4=critical)" \
-    "check Activity Monitor > Memory for the culprit; a leaking process grows without bound" =
+    "check Activity Monitor > Memory for the culprit; a leaking process grows without bound"
 fi
 ncpu=$(sysctl -n hw.ncpu 2>/dev/null || echo 8)
 load5=$(sysctl -n vm.loadavg 2>/dev/null | awk '{ print int($3) }')
 if [ -n "$load5" ] && [ "$load5" -gt $(( ncpu * 2 )) ] 2>/dev/null; then
   finding "5-minute load average $load5 on $ncpu cores" \
-    "something is pegging the CPU — Activity Monitor > CPU, sort by % CPU" = \
+    "something is pegging the CPU — Activity Monitor > CPU, sort by % CPU" \
     "5-minute load average over $(( ncpu * 2 )) on $ncpu cores"
 fi
 swap_used=$(sysctl -n vm.swapusage 2>/dev/null | sed -n 's/.*used = \([0-9.]*\)M.*/\1/p')
 if [ -n "$swap_used" ] && [ "$(printf '%.0f' "$swap_used")" -gt 8192 ] 2>/dev/null; then
   finding "swap in use: ${swap_used}MB" \
-    "something is leaking or the workload outgrew RAM — Activity Monitor > Memory, sort by memory" = \
+    "something is leaking or the workload outgrew RAM — Activity Monitor > Memory, sort by memory" \
     "swap in use over 8192MB"
 fi
 
@@ -503,7 +456,6 @@ elif [ "$faults" -gt $(( prev * 2 )) ] && [ "$faults" -gt 50000 ]; then
     | head -3 | awk '{ n=$1; $1=""; sub(/^ /,""); printf "%s(%s) ", $0, n }')
   finding "log faults jumped: $faults in 24h (baseline $prev); top: $top" \
     "the top process is misbehaving — check for an update, or restart it and watch tomorrow's count" \
-    "log faults jumped: $faults in 24h (baseline $prev)" \
     "log faults jumped; top: $(printf '%s' "$top" | sed 's/([0-9]*) /\n/g' | sort | tr '\n' ' ')"
 fi
 echo "$faults" > "$STATE/fault-count"
@@ -532,8 +484,7 @@ if [ -f "$STATE/launchd-baseline" ]; then
   mv "$TMPD/launchd.theirs" "$TMPD/launchd.new"
   if [ -s "$TMPD/launchd.new" ]; then
     finding "new launch daemon(s)/agent(s) since last run: $(tr '\n' ' ' < "$TMPD/launchd.new")" \
-      "if you did not install this, inspect the plist and the binary it points at before removing it" \
-      "new launch daemon(s)/agent(s) since last run: $(wc -l < "$TMPD/launchd.new" | tr -d ' ')"
+      "if you did not install this, inspect the plist and the binary it points at before removing it"
   fi
 else
   info "launchd persistence baseline seeded: $(wc -l < "$TMPD/launchd.now" | tr -d ' ') entries"
@@ -545,15 +496,14 @@ cp "$TMPD/launchd.now" "$STATE/launchd-baseline"
 gw=$(route -n get default 2>/dev/null | awk '/gateway/ { print $2 }')
 if [ -z "$gw" ]; then
   finding "no default gateway" \
-    "network is down or DHCP failed — check the cable/Wi-Fi and the router" =
+    "network is down or DHCP failed — check the cable/Wi-Fi and the router"
 elif ! ping -c 1 -t 3 "$gw" >/dev/null 2>&1; then
   finding "default gateway $gw not answering ping" \
-    "local network problem — check switch/router (some gateways drop ICMP; verify before rebooting anything)" \
-    "default gateway not answering ping"
+    "local network problem — check switch/router (some gateways drop ICMP; verify before rebooting anything)"
 fi
 if ! dscacheutil -q host -a name apple.com 2>/dev/null | grep -q ip_address; then
   finding "DNS cannot resolve apple.com" \
-    "check DNS servers in System Settings > Network; try dscacheutil -flushcache" =
+    "check DNS servers in System Settings > Network; try dscacheutil -flushcache"
 fi
 
 # --- status sweep ------------------------------------------------------------
@@ -599,8 +549,7 @@ for d in "$TOOLS_ROOT"/*/; do
   bounded "$HELP_BOUND" sh "$e" help > "$TMPD/sweep.help" 2>&1 || rc=$?
   if [ "$BOUNDED_EXPIRED" -eq 1 ]; then
     finding "$name: help did not answer in ${HELP_BOUND}s" \
-      "sh $e help should print a heredoc and exit 0; whatever it is doing first belongs behind a subcommand" \
-      "$name: help did not answer in ${HELP_BOUND}s"
+      "sh $e help should print a heredoc and exit 0; whatever it is doing first belongs behind a subcommand"
     continue
   fi
   grep -q 'local-health-check' "$TMPD/sweep.help" || continue
@@ -609,8 +558,7 @@ for d in "$TOOLS_ROOT"/*/; do
   bounded "$STATUS_BOUND" sh "$e" status > "$TMPD/sweep.out" 2> "$TMPD/sweep.err" || rc=$?
   if [ "$BOUNDED_EXPIRED" -eq 1 ]; then
     finding "$name: status did not answer in ${STATUS_BOUND}s" \
-      "run $e status by hand and see what it waits on; a nightly check cannot wait for it" \
-      "$name: status did not answer in ${STATUS_BOUND}s"
+      "run $e status by hand and see what it waits on; a nightly check cannot wait for it"
     continue
   fi
   checked=$((checked + 1))
@@ -620,225 +568,13 @@ for d in "$TOOLS_ROOT"/*/; do
   case "$first" in "$name: "*) first=${first#"$name: "} ;; esac
   case "$rc" in
     0|3) ;;
-    # The shareable form keeps the tool's folder name and drops its verdict
-    # line: that line is the tool's own text, and local-cron-jobs names the
-    # failed jobs in it.
     1) finding "$name: ${first:-status exited 1 without a word}" \
-         "run $e status by hand for the full response" \
-         "$name: status reports broken (exit 1)" ;;
+         "run $e status by hand for the full response" ;;
     *) finding "$name: status exited $rc, which convention 6 does not define (0 healthy, 3 nothing to check, 1 broken)${first:+ — $first}" \
-         "run $e status by hand; the tool declares the contract in its help and should keep it" \
-         "$name: status exited $rc, which convention 6 does not define (0 healthy, 3 nothing to check, 1 broken)" ;;
+         "run $e status by hand; the tool declares the contract in its help and should keep it" ;;
   esac
 done
 info "status sweep: $declared tool(s) declared, $checked checked"
-
-# --- Jev: order the findings, loudest first (on unless switched off) ---------
-
-# `local-jev` answers one narrow question about some state -- here "does this
-# finding need a human tonight?" -- and nothing may depend on the answer. So
-# this stage is additive and subtractive only: with JEV_HEALTH_CHECK switching
-# it off, or with Jev switched off, unkeyed or failing, the report is the
-# report it has always been. Unset means on. When Jev does answer, the findings are sorted by that
-# probability and each headline carries the number.
-#
-# It never suppresses a finding, never moves an exit code, and never changes a
-# word a stage printed: it reorders pairs of lines and appends a label. The
-# count `run` puts in the subject line is the same count either way.
-#
-# One request and not one per finding: `ask` runs its questions in parallel.
-#
-# The sweep above asks `local-jev status`, and that probe is a real request.
-# When it raised the finding, this stage does not run: a judge that just said
-# it is broken cannot usefully rank its own failure, and asking anyway would
-# spend a second request to learn nothing. That is why this sits after the
-# sweep and not before it, and it is the whole of the loop story -- `jev ask`
-# runs nothing in this repository, so there is no recursion to stop, only a
-# doubled bill to avoid.
-JEV="${HEALTH_CHECK_JEV:-$DIR/../local-jev/jev.sh}"
-# One id for every jev call this run makes,
-# so the ledger groups them (sd:2953). A run that started this one keeps its own.
-[ -n "${JEV_RUN:-}" ] || \
-  JEV_RUN="health-check-$(date -u +%Y%m%dT%H%M%S)-$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')"
-export JEV_RUN
-
-# Bookkeeping only: one row saying the stages' own order -- the control arm --
-# is what the report carried, under the same stage key the switch reads. It
-# can never fail this script; `jev record` sends nothing and needs no key.
-#
-# `--outcome ok` always: the old path completed, and that this row exists at
-# all is the fact nothing else carries. No `--decline`, because this script
-# puts no deadline on the ask: it waits for jev, so jev returned, and a jev
-# that returned has already written the cause on its own row. Repeating it
-# here would count one decision as two -- DECLINES groups by stage and cause
-# across both arms with no deduplication. A caller that kills jev instead
-# does pass a cause, because a killed jev never reaches its flush; see
-# `local-notify/notify.sh`.
-jev_record_baseline() {
-  [ -f "$JEV" ] || return 0
-  sh "$JEV" record --caller local-health-check --stage JEV_HEALTH_CHECK \
-    --arm baseline --outcome ok ${JEV_SUBJECT:+--subject "$JEV_SUBJECT"} \
-    >/dev/null 2>&1 || true
-  return 0
-}
-
-# Every Jev call leaves the machine, so what goes out is built here and never
-# assembled from whatever a stage happened to print: each finding's shareable
-# form only (see `finding`), with paths, addresses and host names replaced
-# as a second net. The headlines and fix lines never leave -- the headlines
-# name private jobs and apps, the fix lines are full of absolute paths, and
-# Jev needs neither to answer. The redaction over-reaches on purpose (a clock
-# time can read as an address); losing a timestamp costs the judgment
-# nothing, and a leaked tailnet name cannot be taken back. A path runs to the
-# end of its line: a folder name can hold a space, and nothing in a line says
-# where such a path ends, so stopping at the space sent the words after it
-# (sd:1224). Whatever followed the path is lost with it, which is the same
-# trade.
-jev_write_redactions() {
-  cat > "$TMPD/redact.sed" <<'SEDEOF'
-s|/Users/.*|<path>|
-s|/private/.*|<path>|
-s/[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*/<ip>/g
-s/[0-9a-fA-F:]*::[0-9a-fA-F:]*/<ip>/g
-s/[A-Za-z0-9._-]*\.ts\.net/<host>/g
-s/[A-Za-z0-9._-]*\.local/<host>/g
-SEDEOF
-  printf 's|%s.*|<path>|\n' "$HOME" >> "$TMPD/redact.sed"
-  for _h in "$(hostname -s 2>/dev/null || true)" "$(hostname 2>/dev/null || true)"; do
-    if [ -n "$_h" ]; then printf 's|%s|<host>|g\n' "$_h" >> "$TMPD/redact.sed"; fi
-  done
-}
-
-# local-weekly-digest/weekly-digest.sh carries the same program over its own
-# failure lines. The two folders are independent tools and share no file, for
-# the reason convention 2's symlink loop is copied into every script that
-# needs one: a sibling reaching into another tool's internals is the coupling
-# this layout exists to avoid.
-jev_order() {
-  [ -f "$JEV" ] || return 0
-  # One call asks both halves: can Jev answer on this machine, and has
-  # JEV_HEALTH_CHECK been used to switch this stage off? Unset means on --
-  # a per-caller switch that defaults to off makes every integration added
-  # after it silently never run, which is the failure `jev off` exists for.
-  _n=$(grep -c '^- ' "$FINDINGS" || true)
-  [ "${_n:-0}" -ge 2 ] || return 0
-  # Costs nothing and calls nothing. A machine with the switch off and a
-  # machine that was never keyed answer this the same way, on purpose.
-  # `--record` so the decline is counted: this is where most nights end, and
-  # the stages' own order running is the only fact the control arm has.
-  if ! sh "$JEV" enabled JEV_HEALTH_CHECK --record --caller local-health-check \
-       >/dev/null 2>&1; then
-    # No second row here. The gate above wrote one in the process this call
-    # already started, and `judgment.py` counts gate events on their own line;
-    # a `jev record` subprocess per decline would double the cost of the path
-    # that declines on every run, which is the one path that must stay cheap.
-    return 0
-  fi
-  if grep -q '^- local-jev: ' "$FINDINGS"; then
-    info "jev ordering skipped: local-jev raised the finding it would be asked about"
-    return 0
-  fi
-  # Only the shareable forms go out, one per finding and in the same order.
-  # A finding without one stops the whole ordering: sending the others would
-  # rank a report that is not the one printed, and sending its headline is
-  # the leak sd:1362 closed.
-  _shared=$(grep -c . "$JEVLINES" || true)
-  if [ "$(wc -l < "$JEVLINES" | tr -d ' ')" -ne "$_n" ] || [ "${_shared:-0}" -ne "$_n" ]; then
-    info "jev ordering skipped: $(( _n - ${_shared:-0} )) finding(s) have no shareable form"
-    jev_record_baseline
-    return 0
-  fi
-  jev_write_redactions
-  sed -f "$TMPD/redact.sed" "$JEVLINES" > "$TMPD/jev.headlines"
-  # The ledger's name for this ordering (sd:2953): the first 16 hex of the
-  # sha256 of the redacted shareable forms, sorted, one per line. No finding
-  # leaves in it; an outcome recomputes it from those same lines.
-  JEV_SUBJECT="health-check:$(LC_ALL=C sort "$TMPD/jev.headlines" | shasum -a 256 | cut -c1-16)"
-  # Findings whose shareable forms are identical -- two cron jobs that both
-  # failed, say -- are one question, not several. Asked twice, the same
-  # evidence gets two answers, and any difference between them is noise that
-  # a larger group has more chances to draw high. jev.map keeps, per finding
-  # in report order, the id of the one question its form became.
-  awk -v sfile="$TMPD/jev.state" -v qfile="$TMPD/jev.questions" -v mfile="$TMPD/jev.map" '
-    BEGIN { SQ = sprintf("%c", 39); state = "{\"findings\":{"; qs = "{"; u = 0 }
-    {
-      line = $0
-      # Sanitised and not escaped: a quote or a backslash in a finding would
-      # have to be escaped into the JSON, and getting that wrong is how a
-      # payload stops being the payload you read. The judgment needs neither
-      # character.
-      gsub(/\\/, "/", line); gsub(/"/, SQ, line); gsub(/[\t\r]/, " ", line)
-      if (line in seen) { print seen[line] > mfile; next }
-      id = "f" (++u); seen[line] = id; print id > mfile
-      if (u > 1) { state = state ","; qs = qs "," }
-      state = state "\"" id "\":\"" line "\""
-      qs = qs "\"" id "\":{\"type\":\"noul\",\"instructions\":\"State findings." id \
-           " is one line from a nightly health check on a personal Mac." \
-           " Does it need a human tonight, rather than whenever someone next looks?" \
-           " Judge findings." id " only.\"}"
-    }
-    END { print state "}}" > sfile; print qs "}" > qfile }
-  ' "$TMPD/jev.headlines"
-  if ! sh "$JEV" ask --questions "$TMPD/jev.questions" --state "$TMPD/jev.state" \
-       --state-format json --caller local-health-check --stage JEV_HEALTH_CHECK \
-       --subject "$JEV_SUBJECT" > "$TMPD/jev.answers" 2> "$TMPD/jev.err"; then
-    _why=$(head -1 "$TMPD/jev.err" 2>/dev/null | cut -c1-120 || true)
-    info "jev ordering skipped: ask failed${_why:+ -- $_why}"
-    jev_record_baseline
-    return 0
-  fi
-  # The answer shape is local-jev's own `ask` output: an "answers" object of
-  # one object per question id, each carrying a "noul". Anything else -- a
-  # short answer set, a probability outside 0..1, a reshaped response -- means
-  # this stage does not run, because a half-ordered report is worse than the
-  # order the stages produced.
-  awk '
-    match($0, /^[ \t]*"[^"]+"[ ]*:[ ]*\{/) {
-      id = $0; sub(/^[ \t]*"/, "", id); sub(/"[ ]*:[ ]*\{.*/, "", id); next
-    }
-    /"noul"[ ]*:/ && id != "" {
-      v = $0; sub(/.*"noul"[ ]*:[ ]*/, "", v); sub(/[^0-9.eE+-].*$/, "", v)
-      if (v != "" && v + 0 >= 0 && v + 0 <= 1) { print v "\t" id }
-      id = ""
-    }
-  ' "$TMPD/jev.answers" > "$TMPD/jev.probs"
-  _got=$(wc -l < "$TMPD/jev.probs" | tr -d ' ')
-  _asked=$(sort -u "$TMPD/jev.map" | wc -l | tr -d ' ')
-  if [ "${_got:-0}" -ne "$_asked" ]; then
-    info "jev ordering skipped: ${_got:-0} usable answer(s) for $_asked question(s)"
-    jev_record_baseline
-    return 0
-  fi
-  # The right count is not the right answers: an id nobody asked, or one id
-  # answered twice, leaves a question with no answer of its own at the same
-  # count. The ids answered must be the ids asked, each exactly once
-  # (sd:1224).
-  cut -f2 "$TMPD/jev.probs" | sort > "$TMPD/jev.answered"
-  sort -u "$TMPD/jev.map" > "$TMPD/jev.asked"
-  if ! cmp -s "$TMPD/jev.answered" "$TMPD/jev.asked"; then
-    info "jev ordering skipped: the answer ids are not the $_asked question id(s) asked"
-    jev_record_baseline
-    return 0
-  fi
-  # Each finding carries the one answer its question got, so findings that
-  # sent the same line tie, and the tie-break below keeps the stages' order
-  # inside the group.
-  awk -F'	' 'NR == FNR { p[$2] = $1; next } { print p[$1] "\t" "f" FNR }
-  ' "$TMPD/jev.probs" "$TMPD/jev.map" > "$TMPD/jev.grouped"
-  # Highest first, ties broken by the finding's number so two equal
-  # probabilities keep the stages' order from one night to the next.
-  sort -t'	' -k1,1rn -k2.2,2n "$TMPD/jev.grouped" > "$TMPD/jev.order"
-  : > "$TMPD/findings.jev"
-  while IFS='	' read -r _p _id; do
-    _i=${_id#f}
-    printf '%s  [jev: needs a human tonight %s]\n' \
-      "$(sed -n "$(( _i * 2 - 1 ))p" "$FINDINGS")" "$_p" >> "$TMPD/findings.jev"
-    sed -n "$(( _i * 2 ))p" "$FINDINGS" >> "$TMPD/findings.jev"
-  done < "$TMPD/jev.order"
-  cp "$TMPD/findings.jev" "$FINDINGS"
-  info "jev ordered $_n finding(s) by \"needs a human tonight\" (one request)"
-}
-jev_order || :
 
 # --- report ------------------------------------------------------------------
 
@@ -860,8 +596,8 @@ fi
 
 # The report above is the job log; this line makes the run's report one that
 # needs attention, so Reports and Today carry the findings (sd:3454).
-# One line per finding, its key, not the date and not the printed list, which
-# Jev may reorder and tag. The ingest's reason is the run's set of lines: the
+# One line per finding, its key, not the date and not the printed list.
+# The ingest's reason is the run's set of lines: the
 # same set folds into the open report, a smaller one folds into it too (pack
 # sd:4658), and a new finding opens its own report and closes the older one on
 # this host, with the exceptions local-cron-jobs/README.md names (pack

@@ -75,16 +75,9 @@ TYPESAFE_API_KEY=change-me
 # `profile:region,region` entries, such as `dev:us-east-1,us-west-2`.
 SD_AWS_READ=change-me
 
-# Jev stage switches (local-jev/README.md). Unset means on, once
-# TYPESAFE_API_KEY is set; 0 keeps the stage off. Each caller's help names
-# its own variable.
+# Jev stage switches (local-jev/README.md). Unset means on: jev.sh asks
+# the local Kev by default (sd:13552); 0 keeps the stage off. Each
+# caller's help names its own variable.
 JEV_ADVERSARIAL_GATE=0
-JEV_DRIVE_INTAKE=0
-JEV_HEALTH_CHECK=0
 JEV_JOB_TRIAGE=0
-JEV_MAIL_INTAKE=0
-JEV_NOTIFY=0
-JEV_OBSIDIAN_REVIEW=0
-JEV_REPO_SYNC_HYGIENE=0
-JEV_SECRET_SCAN=0
 __SHELL_ENV_LOADED=change-me

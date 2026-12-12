@@ -68,30 +68,17 @@ RESERVED = ("yes", "no", "unsure")
 #: Every folder that calls Jev. A row is a decision: each of these degrades
 #: to the mechanism it had, and each was checked against a real `jev.sh` when
 #: it landed. Adding a caller means adding a row and reading the rules below.
+#: sd:13552 dropped the glue from the low-volume system tools; the pack's
+#: sd-review and sd-task-add carry the volume.
 KNOWN_CALLERS = frozenset({
     "local-adversarial-gate",
-    "local-drive-intake",
-    "local-health-check",
-    "local-mail-intake",
-    "local-notify",
-    "local-obsidian-review",
-    "local-repo-sync",
-    "local-scan-for-secrets",
 })
-
-#: Callers whose input may not leave the machine: every `jev` call they make
-#: passes `--local-only`, so it reaches the local Kev or nothing. Their hits
-#: are candidate credentials (sd:2761).
-LOCAL_ONLY_CALLERS = frozenset({"local-scan-for-secrets"})
 
 #: Folders whose `--criteria` is built at runtime, so no literal exists for
 #: `test_no_fallback_token_is_a_name_its_own_criteria_offers` to compare a
 #: fallback against. Each is a place that rule cannot see, written down so it
-#: cannot grow silently. `drive_intake.py` reads its route names from the
-#: user's conf on purpose -- a hand-kept list would offer a route the conf no
-#: longer defines -- so the collision it risks is a runtime one, and
-#: `jev_routes` refuses it there instead.
-RUNTIME_CRITERIA = frozenset({"local-drive-intake"})
+#: cannot grow silently. Empty since sd:13552 removed `local-drive-intake`.
+RUNTIME_CRITERIA = frozenset()
 
 #: This file names `jev` on nearly every line, so discovery finds it and
 #: reports `tests` as a caller. `test_one_double.py` has the same
@@ -711,22 +698,6 @@ class AFallbackNeverReadsAsAJudgment(unittest.TestCase):
         )
 
 
-class ALocalOnlyCallerNeverAsksAHostedModel(unittest.TestCase):
-    """A folder in LOCAL_ONLY_CALLERS passes `--local-only` on every call."""
-
-    def test_every_call_passes_local_only(self):
-        bad, calls = [], 0
-        for folder in sorted(LOCAL_ONLY_CALLERS):
-            for rel, rows in folder_files(folder):
-                for number, text in shell_calls(rows):
-                    if re.search(r"""(?:\bjev|["']\$\{?JEV\}?["'])\s+(?:noul|choice|score|ask|enabled)\b""", text):
-                        calls += 1
-                        if "--local-only" not in text:
-                            bad.append(f"{rel}:{number}")
-        self.assertGreater(calls, 0, "no call found, so the rule checked nothing")
-        self.assertEqual(bad, [], f"a call without --local-only: {bad}")
-
-
 class OnlyOneOptionReadsStdin(unittest.TestCase):
     """`--state` defaults to `-`, so piping into `--questions -` is refused."""
 
@@ -922,12 +893,6 @@ class EveryCallerNamesItselfInTheLedger(unittest.TestCase):
         The rule is folder-level and says so. `deadlines` cannot tell which
         branch a timeout fires on, only that one exists; the per-branch facts
         are pinned in each caller's own suite, where the argv is visible.
-
-        `local-drive-intake` is in neither case and is skipped by
-        `records_baseline`: it writes no control-arm row anywhere, because
-        `jev_routes` asks once per batch of unmatched paths and a `jev record`
-        subprocess per path is the cost that shape exists to avoid. Its
-        timeouts are unrecorded, which is a known gap and not this rule's.
         """
         wrong = []
         for folder in sorted(KNOWN_CALLERS):
@@ -948,20 +913,18 @@ class EveryCallerNamesItselfInTheLedger(unittest.TestCase):
     def test_the_cause_rule_is_never_silently_dormant(self):
         """Both halves of the rule above must have something to stand on.
 
-        A corpus where nothing kills `jev`, or where nothing waits for it,
-        would leave one half passing on the empty set -- the same failure
+        A corpus where nothing kills `jev` would leave case 3 passing on the
+        empty set -- the same failure
         `test_the_gate_rule_is_never_silently_dormant` guards against for
-        gates. Assert that both cases are populated.
+        gates. Assert that case is populated.
         """
         arms = [f for f in sorted(KNOWN_CALLERS) if records_baseline(f)]
         killers = [f for f in arms if deadlines(f)]
-        waiters = [f for f in arms if not deadlines(f)]
         self.assertTrue(
             killers, "no caller kills jev, so case 3 of the rule above "
                      "checked nothing at all")
-        self.assertTrue(
-            waiters, "every caller kills jev, so case 2 of the rule above "
-                     "checked nothing at all")
+        # Case 2 has no caller since sd:13552 left one: every remaining
+        # caller kills jev at a deadline. A waiter added later is checked.
 
     def test_every_name_satisfies_the_grammar_the_ledger_enforces(self):
         """A name the ledger refuses is dropped to `unknown`, not raised.

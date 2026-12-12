@@ -1,8 +1,7 @@
 """A whole fake repo root in a temp dir, so the suite never touches a real store.
 
-The tool resolves its siblings from its own directory (`$DIR/../local-jev`),
-so the cheapest way to stub `local-jev` is to copy the entrypoint next to a
-stub of it; a stub `sd` first on PATH takes the brief. The base rows live in
+The tool is copied into the fake root; a stub `sd` first on PATH takes the
+brief. The base rows live in
 a fixture workflow database under a temporary HOME, the default path
 `sd_db.database.connect` opens, built with the pack's own `sd_db` from
 SD_PACK_ROOT. That keeps the shipped script free of test-only seams: nothing
@@ -58,7 +57,7 @@ QUEUE_NOTES = {
 EXPECTED_SECTIONS = ["Blog Ideas", "Skill Proposals", "Tips and Tricks",
                      "Topics", "Market Watch"]
 # Blog Ideas is over the twelve-card cap on purpose: the cap must pick the
-# same twelve whether or not Jev ranked the digest.
+# highest-scored twelve.
 EXPECTED_SHOWN = {
     "Blog Ideas": ["blog-%02d" % i for i in range(14, 2, -1)],
     "Skill Proposals": ["skill-two", "skill-one"],
@@ -77,56 +76,6 @@ cp "$last" "$SD_RECORD.brief"
 exit "${SD_EXIT:-0}"
 """
 
-STUB_JEV = """#!/bin/sh
-[ -z "${JEV_STUB_CALLS:-}" ] || printf '%s run=%s\\n' "$*" "${JEV_RUN:-}" >> "$JEV_STUB_CALLS"
-case "$1" in
-  enabled)
-    # `jev enabled STAGE` reads the stage variable itself, so the stub has to
-    # as well: without this a caller that switched its stage off is ordered.
-    if [ -n "${2:-}" ]; then
-      eval "word=\\${$2:-}"
-      case "$(printf %s "$word" | tr 'A-Z' 'a-z')" in
-        0|off|false|no|disabled) exit 3 ;;
-      esac
-    fi
-    exit "${JEV_STUB_ENABLED_EXIT:-0}" ;;
-  ask)
-    if [ "${JEV_STUB_ASK_FAIL:-0}" = 1 ]; then
-      echo "jev: stubbed failure" >&2
-      exit 1
-    fi
-    shift
-    exec python3 "$(dirname "$0")/answer.py" "$@"
-    ;;
-esac
-echo "stub jev: unexpected verb $1" >&2
-exit 1
-"""
-
-# Answers every question with a score, ranking the state's items in exactly
-# the reverse of the order they arrived in. A reversal is the clearest thing
-# to assert against: if the digest is reordered at all, it is reordered by
-# what came back and not by chance.
-STUB_ANSWER = """import json, os, sys
-
-args = sys.argv[1:]
-opts = {}
-while args:
-    key = args.pop(0)
-    if key.startswith("--"):
-        opts[key] = args.pop(0) if args and not args[0].startswith("--") else ""
-questions = json.load(open(opts["--questions"]))
-state = json.load(open(opts["--state"]))
-record = os.environ.get("JEV_STUB_RECORD")
-if record:
-    json.dump({"questions": questions, "state": state}, open(record, "w"))
-items = state["items"]
-scores = {it["id"]: float(i + 1) for i, it in enumerate(items)}
-answers = {qid: {"score": scores.get(qid, 0.0)} for qid in questions}
-json.dump({"answers": answers}, sys.stdout)
-"""
-
-
 def build_root(tmp: str, today: datetime.date = TODAY) -> pathlib.Path:
     """A fake repo root holding the tool, its stubbed siblings and a database of base rows."""
     from sd_db import create_item
@@ -140,13 +89,11 @@ def build_root(tmp: str, today: datetime.date = TODAY) -> pathlib.Path:
     shutil.copy(TOOL.parents[1] / "lib" / "config.sh", root / "lib" / "config.sh")
     for folder, name, text in (
         ("bin", "sd", STUB_SD),
-        ("local-jev", "jev.sh", STUB_JEV),
     ):
         (root / folder).mkdir()
         path = root / folder / name
         path.write_text(text)
         path.chmod(0o755)
-    (root / "local-jev" / "answer.py").write_text(STUB_ANSWER)
 
     (root / "home").mkdir()
     database = local_path(root / "home")
@@ -194,9 +141,6 @@ def run_proc(root: pathlib.Path, env_extra=None, today: datetime.date = TODAY):
         **sd_stub(root),
         "OBSIDIAN_REVIEW_TODAY": today.isoformat(),
     })
-    for key in ("JEV_OBSIDIAN_REVIEW", "JEV_STUB_ENABLED_EXIT",
-                "JEV_STUB_ASK_FAIL", "JEV_STUB_RECORD", "JEV_STUB_CALLS", "JEV_RUN"):
-        env.pop(key, None)
     env.update({k: v for k, v in (env_extra or {}).items() if v is not None})
     for key, value in (env_extra or {}).items():
         if value is None:

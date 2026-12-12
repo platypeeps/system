@@ -72,7 +72,6 @@ class EmailRetryTest(unittest.TestCase):
         env = {
             "HOME": os.environ.get("HOME", "/tmp"),
             "PATH": os.environ["PATH"],
-            "JEV_NOTIFY": "0",
             "EMAIL_FROM": "sender@example.com",
             "WORKSPACE_MCP_URL": stub.url,
             "NOTIFY_MCP_RETRY_WAIT": "0",

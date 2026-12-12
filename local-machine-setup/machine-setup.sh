@@ -1905,7 +1905,7 @@ jev_switched_off() {
 # Jev calls leave the machine, so it stays off unless the profile opts in.
 # A removed link is not enough: notify.sh runs this checkout's jev.sh.
 # So switch it off at Jev's own switch, which every caller reads
-# (sd:11294). The bin stage and a satellite's shadow step both call this:
+# (sd:11294). The bin stage and the satellite stage both call this:
 # `update satellite` runs no bin stage. An opted-in machine keeps its
 # switch: it is the operator's, as is a session's own JEV_ENABLED=1.
 jev_profile_off() {
@@ -4811,35 +4811,6 @@ stage_sd() {
   fi
 }
 
-# A satellite's Jev rows reach the hub's ledger, and no shadow file means live
-# (source:local-jev/jev.py::shadow_on), so its sd-review ran on Jev's answer
-# (sd:2838). Only a missing file is drift: a written `off` is the operator's.
-# The comparison arms stay off: nothing here sets JEV_COMPARE_STAGES. Jev is
-# opt-in (the profile's `.optional`, sd:11296): a profile that does not
-# name it gets the kill switch off, and the shadow file stays the
-# safeguard until that switch reads off (sd:11294). An opted-in machine
-# with no jev on PATH skips the shadow silently; on one that skips jev the
-# bin stage removed the link, but notify.sh still runs this checkout's
-# jev.sh, so the shadow goes through it.
-stage_satellite_jev_shadow() {
-  jev_profile_off
-  if ! optional_on jev && jev_switched_off; then return 0; fi
-  jev=jev
-  if ! command -v jev >/dev/null 2>&1; then
-    optional_on jev && return 0
-    jev="$ROOT/local-jev/jev.sh"
-    [ -x "$jev" ] || return 0
-  fi
-  # Where jev.py's shadow_file puts it: beside the kill switch.
-  shadow="$(dirname "$(jev_flag_file)")/shadow"
-  if [ -e "$shadow" ]; then
-    echo "  ok      jev shadow file $shadow ($(head -1 "$shadow"))"
-  else
-    echo "  MISSING $shadow — Jev would answer live on this satellite"
-    run "$jev" shadow on
-  fi
-}
-
 # A satellite of the sd hub (step 9 of the second-machine plan): the
 # profile's `.satellite` names the hub as `host` or `host:port`. The checks
 # run in the pack's lib/ (`sd_db.satellite`, under `-I`), because the build
@@ -4882,7 +4853,9 @@ stage_satellite() {
   host=${hubs%%:*}
   port=
   case "$hubs" in *:*) port=${hubs##*:} ;; esac
-  stage_satellite_jev_shadow
+  # `update satellite` runs no bin stage; Jev's own switch goes off here too.
+  # No shadow file: jev.sh defaults to the local Kev, shadow off (sd:13552).
+  jev_profile_off
   if [ ! -x "$SD_DB_PYTHON" ]; then
     echo "  MISSING sd_db: no interpreter at $SD_DB_PYTHON — install the pack (python3 bin/sd_install.py --user), then rerun"
     return 0

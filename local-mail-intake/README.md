@@ -123,76 +123,6 @@ write it. As a standing worklist it would be wrong, so nothing presents it as
 one. Fixing it properly needs the body text and an intent judgement, which is
 an agent's job and not this module's.
 
-## `asks` is a second signal, and it never touches `waiting_on`
-
-`waiting_on` keeps meaning exactly what it meant: who spoke last. The failure
-above is not that the rule is wrong, it is that "you did not answer" and
-"somebody wants something from you" are two different questions being asked
-of one field. So the second question got its own field rather than a smarter
-version of the first.
-
-`asks` is a Jev `noul` over one thread: *does the newest message in this email
-thread ask its recipients for a decision or an action?* Gated at 0.7, it is
-`yes` or `no`; `unknown` is the fallback word, and means Jev did not answer. `report` uses it for one thing — ordering. Threads
-that ask for something print first **inside the group they were already in**,
-marked `(asks)`. Nothing is dropped, nothing is hidden, and no thread moves
-between `WAITING ON YOU` and `waiting on them`. A wrong answer therefore costs
-a line of reading order and cannot cost a missed message, which is the only
-reason a probabilistic signal is allowed near this report at all.
-
-### It is on unless something switches it off
-
-    JEV_MAIL_INTAKE=0 ./mail-intake.sh report   # today's report, for one run
-
-`local-jev/jev.sh enabled JEV_MAIL_INTAKE` decides, and it exits 0 only when a
-key is present, the fleet switch is on, and this stage has not been switched
-off. With any of those missing nothing is spawned and the report is
-byte-for-byte what it was before this existed — asserted by capturing that
-output and comparing every other case against it, not by inspection.
-
-**Unset means on.** `0`, `off`, `false`, `no` and `disabled` switch this stage
-off, in any case; every other value leaves it on, the `1` this used to require
-included. It only ever subtracts: `jev enabled` reads the fleet switch and the
-key first, so this variable can take the stage out and can never put it back in
-on a machine that cannot answer.
-
-`jev.sh` is reached **by path**, resolved from this module's own directory as
-`../local-jev/jev.sh`. `local-bin-links` puts `jev` on an interactive shell's
-`PATH` and neither cron nor CI has it, so a caller written against the bare
-name is a caller that quietly stops running in the place this actually runs.
-
-Every failure — Jev off, no key, a timeout, a non-answer, the folder missing —
-falls back to today's ordering, prints the reason on **stderr**, and leaves
-the exit code alone. Stderr rather than stdout so a degraded run's report is
-identical to a clean one's, and loud rather than silent because a lane that
-quietly stops running is the defect this repo has already been bitten by.
-It is all or nothing: one thread without an answer drops the answers already
-given, so a report is never half in Jev's order and half in today's (sd:2551).
-`report --all` stops asking after 25 questions and leaves the rest in today's
-order.
-
-Threads are asked in batches of up to eight, one `jev ask` per batch (sd:1160);
-a batch of one is the `noul` above, gated the same way. The state is each
-thread's own payload under the keys `q1`, `q2`, ..., so a batch sends what one
-question per thread sent. A batch answer counts only when every thread in it
-has a probability and nothing else came back; anything less is a failure, and
-the all-or-nothing rule above puts the whole report back in today's order.
-
-### What leaves the machine
-
-Every Jev call goes to a third party, and this mailbox carries real names and
-addresses that the repo's rules keep out of git. Exactly two things are sent
-per thread: **the subject line**, whitespace-collapsed, and **the single word
-`inbound` or `outbound`**. No address, no display name, no body, no snippet,
-no thread id and no message id — bodies are never fetched in the first place.
-
-`state_for_jev` builds that whole string and nothing else contributes to it,
-which is what makes the sentence above checkable rather than a promise:
-`TestNothingPrivateLeavesTheMachine` runs a report through a stubbed `jev` and
-fails if an address, a name or an id appears in any argument or any payload.
-
-**Ledger subject and run (sd:2953).** Each call passes `--subject mail-intake:<16 hex>`: the first 16 hex of the sha256 of the asked threads' `message_id` values, sorted, one per line. That is one id for a `noul` and the batch for an `ask`. An outcome recomputes it from the report rows with `printf '%s\n' ID... | LC_ALL=C sort | shasum -a 256 | cut -c1-16`. No subject line or address leaves in it. Every call of one run shares `JEV_RUN=mail-intake-<UTC yyyymmddThhmmss>-<4 hex>`, or the run's inherited one.
-
 ## Config
 
 The conf is private: it names real addresses. It lives outside the checkout, at
@@ -220,7 +150,6 @@ into the digest the day after you clear it.
 | `MAIL_INTAKE_CONFIG` | `<config>/mail-intake/mail-intake.conf` |
 | `MAIL_INTAKE_STATE` | `~/.local/share/mail-intake` |
 | `WORKSPACE_MCP_URL` | `http://127.0.0.1:8083/mcp` |
-| `JEV_MAIL_INTAKE` | unset means on — `0`/`off`/`false`/`no`/`disabled` stops `report` asking Jev for the `asks` ordering |
 
 ## Where it fits
 
@@ -253,7 +182,7 @@ half (sd:4191). A repo names the alias labels it owns in its channels
 settings), and the dashboard's Today shows each thread that waits on you under
 that repo: the newest arrival of each thread, from the last 48 hours. Today
 reads `threads.csv` and `mail-arrivals.csv` and nothing else; it never fetches,
-stamps or calls Jev. A missing state folder, a file it cannot read, a label
+or stamps. A missing state folder, a file it cannot read, a label
 this conf does not define, or a last fetch over 36 hours old shows as "mail not
 read" under the repo, never as no mail.
 

@@ -542,7 +542,11 @@ class TestEnvFile(StubServer):
         environ.pop("JEV_CORPUS", None)
         environ["JEV_CORPUS_DIR"] = str(self.corpus)
         environ["SYSTEM_TOOLS_CONFIG"] = str(self.config)
+        # These cases are about Jev's own settings: ask Jev, not the local
+        # Kev the wrapper defaults to (sd:13552). A case may set it back.
+        environ["JEV_LOCAL_ONLY"] = "0"
         environ.update(env)
+        environ = {k: v for k, v in environ.items() if v is not None}
         return subprocess.run([str(link)] + args, capture_output=True,
                               text=True, env=environ, input="a sentence")
 
@@ -576,6 +580,23 @@ class TestEnvFile(StubServer):
         link = self.copy("TYPESAFE_API_KEY=k\nJEV_SHADOW=0\n")
         self.assertIn("shadow=on",
                       self.run_link(link, ["status"], {"JEV_SHADOW": "1"}).stdout)
+
+    def test_the_wrapper_defaults_to_the_local_kev_with_shadow_off(self):
+        """sd:13552: unset, a call goes to the local Kev alone, needs no
+        Jev key, and a shadow file left on a satellite no longer counts."""
+        link = self.copy("#JEV_MODEL=unset\n")
+        Path(self.switch).with_name("shadow").write_text("on\n")
+        env = {"JEV_LOCAL_ONLY": None, "JEV_COMPARE_KEV_URL": self.url}
+        done = self.run_link(link, ["enabled", "--why"], env)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        # Shadow on would read "jev: enabled; shadow on (...)".
+        self.assertEqual(done.stdout, "jev: enabled\n")
+
+    def test_jev_local_only_zero_in_the_env_file_asks_jev_again(self):
+        link = self.copy("JEV_LOCAL_ONLY=0\n")
+        done = self.run_link(link, ["enabled", "--why"], {"JEV_LOCAL_ONLY": None})
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        self.assertIn("TYPESAFE_API_KEY", done.stdout)
 
     def test_without_a_key_anywhere_the_link_exits_three(self):
         link = self.copy("#JEV_MODEL=unset\n")

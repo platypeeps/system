@@ -29,6 +29,15 @@ DIR="$(cd "$(dirname "$SELF")" && pwd)"
 # $SYSTEM_TOOLS_CONFIG, default ~/.config/system).
 st_source_env jev
 
+# The local Kev is the one live arm, and shadow mode is off (sd:13552):
+# every call goes to Kev on loopback, never Jev or a comparison arm, and a
+# shadow file a satellite still holds no longer counts. A value exported or
+# set in <config>/jev/.env wins: JEV_LOCAL_ONLY=0 asks Jev again, and
+# JEV_SHADOW=on brings shadow mode back.
+[ -n "${JEV_LOCAL_ONLY+set}" ] || JEV_LOCAL_ONLY=1
+[ -n "${JEV_SHADOW+set}" ] || JEV_SHADOW=off
+export JEV_LOCAL_ONLY JEV_SHADOW
+
 # The Kev arm asks the server local-kev runs, so it also reads that service's
 # <config>/kev/.env: a checkpoint, port or key changed for `kev.sh serve` is
 # the one the arm asks and records. Those values are defaults below everything
@@ -157,7 +166,9 @@ to do with the number.
   on | off                set the switch, fleet-wide for this machine
   shadow on|off           every call is still made and recorded, and the
                           caller gets its --fallback, or exit 3 without one,
-                          so its old mechanism runs. Off unless switched on
+                          so its old mechanism runs. The file counts only
+                          with JEV_SHADOW unset, and this wrapper sets it
+                          off (sd:13552)
   record                  write one event for a decision this tool did not
                           make: what your own mechanism answered, how long it
                           took, and why Jev was not used. Sends nothing, needs
@@ -249,7 +260,9 @@ environment:
   JEV_ENABLED        1/0 for one call or one session; beats the switch file
   JEV_FLAG_FILE      switch file (default ~/.config/jev/enabled)
   JEV_SHADOW         1/0 for one call or one session; beats the shadow file,
-                     which sits beside the switch file
+                     which sits beside the switch file. Default off
+  JEV_LOCAL_ONLY     1 (the default here) sends every call to the local Kev
+                     alone, as --local-only does; 0 asks Jev (sd:13552)
   JEV_TRACES_URL     OTLP/HTTP traces endpoint; one metadata-only span per call
                      (off when unset; local-telemetry takes
                      http://127.0.0.1:4338/v1/traces)

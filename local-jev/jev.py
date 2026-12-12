@@ -225,7 +225,11 @@ KEV_MODEL = "jaredpalmer/kev-4b@v1.0"
 
 
 def local_only(args, env) -> bool:
+    """`--local-only`, a local-only stage, or `JEV_LOCAL_ONLY` on. `jev.sh`
+    sets that on unless the environment or `<config>/jev/.env` names a
+    value: the local Kev is the one live arm (sd:13552)."""
     return bool(getattr(args, "local_only", False)) or \
+        (env.get("JEV_LOCAL_ONLY") or "").strip().lower() in FLAG_ON or \
         whose(args, env, "stage") in LOCAL_ONLY_STAGES
 
 

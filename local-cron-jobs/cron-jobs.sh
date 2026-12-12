@@ -664,7 +664,7 @@ push_at_risk() { # job, exit code, log offset of this run's own output, [cause; 
     return 0
   fi
   [ ! -f "$pushed" ] || return 0
-  # -c and -p: no Jev routing, and nothing from the log leaves the machine.
+  # -c and -p: the channels and priority are this job's own choice.
   # ntfy alone and no -b, so exit 0 means the phone push went out: notify.sh
   # counts a banner, or a skipped channel beside one, as delivered.
   # Without the job's lock (fd 8), as tee: a notifier child left behind must

@@ -2686,11 +2686,8 @@ class TheScannerBenchmark(CompareCase):
         self.assertEqual(code, 0, out)
         self.assertEqual([a["outcome"] for a in self.answers()], ["unavailable"] * 2 + ["ok"] * 4)
 
-    def test_the_caller_form_sends_what_the_scanner_s_caller_sends(self):
-        script = (experiment.FOLDER.parent / "local-scan-for-secrets" / "scan-for-secrets.sh").read_text()
-        self.assertIn(f"noul '{experiment.CALLER_QUESTION}'", script)
-        self.assertIn("--gate 0.5", script)
-        self.assertIn("--state-format text", script)
+    def test_the_caller_form_sends_the_scanner_question(self):
+        # The scanner's own call went with sd:13552; the question stays here.
         corpus = self.small()
         self.assertEqual(self.scanner("generate", corpus=corpus)[0], 0)
         code, out = self.scanner("run", "--form", "caller")

@@ -158,78 +158,6 @@ A rule written `*/meetings/*` matches at the top of a root as well as below it.
 `fnmatch` alone would make that pattern mean "at least one folder deep", so
 each path is tested in both its bare and leading-slash forms.
 
-## Jev can name what no rule matched, and it is on
-
-A path no rule matches is noise. That is a routing decision and not a failure,
-but it is also where a genuinely new kind of file goes to be invisible until
-somebody reads the count and writes a rule. Jev can name a route for those
-paths instead.
-
-It runs unless one of these stops it:
-
-- `JEV_DRIVE_INTAKE` switches this stage off, or
-- Jev cannot answer on this machine — unkeyed, or the switch thrown.
-
-Either one and this module behaves byte for byte as it did before Jev existed.
-
-**Unset means on.** `0`, `off`, `false`, `no` and `disabled` switch this stage
-off, in any case; every other value leaves it on, the `1` this used to require
-included. It only ever subtracts: `jev enabled` reads the fleet switch and the
-key first, so this variable can take the stage out and can never put it back in
-on a machine that cannot answer.
-
-This used to be an opt-in, on the reasoning that an integration which has to be
-switched off to be safe is the wrong way round. The opposite failure costs
-more: a per-caller switch that defaults to off makes every integration added
-after it silently never run. Nothing depends on Jev either way — the rules run
-first and are unchanged, and every way of missing falls to `noise`.
-
-The rules run first and unchanged. Jev is asked only after they all miss, and
-the question is a `choice` over **the route names the loaded conf defines**,
-plus an explicit `none-of-these`. The names are read from the rules at runtime
-rather than written down in the module, because a hand-kept list of routes is
-right on the day it is typed and wrong the first time somebody edits the conf.
-The no-match option is there so an unplaceable path has somewhere to go other
-than the least wrong route.
-
-Every degradation ends in `noise` — the answer today — and says why on stderr:
-Jev switched off, unkeyed, timing out, failing, or naming something that is not
-a route here. None of it changes an exit code, and none of it is silent, because
-a lane that quietly stops running is the defect this shape exists to avoid.
-
-What `--fallback` prints is **not** `noise`, though `noise` is where a
-degradation ends. It is `not-judged`, which `ROUTES` does not contain and
-`parse_config` rejects, so no conf can define it. It used to be `noise`: the
-route check below is `answer in routes`, and `noise` is a route, so a call
-that judged nothing returned the same string as a call that judged
-confidently. The marker is read first and mapped to `noise` here, which keeps
-the outcome identical and the two cases distinguishable.
-
-**Only the relative path is sent. Never a file's contents.** Every call leaves
-the machine, and these two Drives are full of governance paper.
-
-The entrypoint is resolved from this folder — `../local-jev/jev.sh` — and not
-from `PATH`. Cron and CI run with a `PATH` that `local-bin-links` never
-touched, and a caller that only works from an interactive shell is a caller
-that quietly stops running at 06:45. `DRIVE_INTAKE_JEV` overrides the path,
-which is how the test suite injects a fake and stays offline.
-
-Unmatched paths are asked in batches of up to eight, one `jev ask` per batch
-(sd:1160); a batch of one is the `choice` above. Eight is the most the Haiku
-comparison arm takes. The state is the batch's paths under the keys `p1`,
-`p2`, ..., and nothing else; the questions file names the keys and the routes.
-A batch answer is used whole or not at all. One that misses a path, answers a
-key nobody asked, or names something outside the criteria routes every path in
-that batch to noise and says so, so no answer is ever read against the wrong
-path. A failed batch leaves the other batches alone: each path's route depends
-only on its own answer.
-
-A first run against a large tree is still a lot of calls. That is the reason to
-reach for `JEV_DRIVE_INTAKE=0` on one, and the reason a declined probe says so
-once per run rather than once per path.
-
-**Ledger subject and run (sd:2953).** Each call passes `--subject drive-intake:<16 hex>`: the first 16 hex of the sha256 of its relative paths, sorted, one per line. That is one path for a `choice` and the batch for an `ask`. An outcome recomputes it with `printf '%s\n' PATH... | LC_ALL=C sort | shasum -a 256 | cut -c1-16`. No path leaves in it. Every call of one run shares `JEV_RUN=drive-intake-<UTC yyyymmddThhmmss>-<4 hex>`, or the run's inherited one.
-
 ## Config
 
 Pipe-separated, three fields, because a Drive path contains spaces and an `@`
@@ -259,8 +187,6 @@ sees and the 2,892 this walks: 448 files, 2,892 + 448 = 3,340.
 | `DRIVE_INTAKE_CONFIG` | `<config>/drive-intake/drive-intake.conf` |
 | `DRIVE_INTAKE_STATE` | `~/.local/share/drive-intake` |
 | `DRIVE_INTAKE_STALE_HOURS` | `36` |
-| `JEV_DRIVE_INTAKE` | unset means on — `0`/`off`/`false`/`no`/`disabled` stops Jev routing what no rule matched |
-| `DRIVE_INTAKE_JEV` | `../local-jev/jev.sh` beside this folder |
 
 ## Where it fits
 

@@ -23,14 +23,6 @@ allowed and anything leaving the machine is the owner's call.
 addresses, and those stay out of git. The conf lives in the config folder,
 <config>/mail-intake/mail-intake.conf, and state lives in the state directory,
 and nowhere else.
-
-**One optional signal leaves the machine, and only the subject line does.**
-`report` can ask Jev whether a thread's newest message asks for a decision or
-an action, and use the answer to order the report. It runs unless
-`jev enabled JEV_MAIL_INTAKE` declines, it never changes
-`waiting_on` and never drops a thread, and the payload is a subject line and
-the word inbound or outbound. Sending an address to a third party would be
-worse than committing one, so nothing else is sent. See `state_for_jev`.
 """
 
 from __future__ import annotations
@@ -38,14 +30,10 @@ from __future__ import annotations
 import contextlib
 import csv
 import fcntl
-import hashlib
 import json
 import os
 import re
-import secrets
-import subprocess
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -379,298 +367,6 @@ def waiting_on(message: Message, config: Config) -> str:
     return "them" if message.sender in config.me else "you"
 
 
-# ------------------------------------------------- does it ask for something
-
-# A second, separate signal, and deliberately not part of `waiting_on`. Whose
-# move it is stays decided by who spoke last, because that rule is checkable.
-# This one answers a different question — does the newest message actually ask
-# its recipients for a decision or an action — and is used for one thing only:
-# floating those threads to the top of the group they were already in. It
-# never drops a row, never hides one, and never moves one between groups.
-#
-# It runs unless `jev enabled JEV_MAIL_INTAKE` declines: an unkeyed machine,
-# the fleet switch off, or that variable switching this stage off. Unset means
-# on, and the variable only ever subtracts. Jev is experimental and
-# the repo's rule is that the machine runs the same without it as with it, so
-# every failure here falls back to today's ordering, says why on stderr, and
-# leaves the exit code alone.
-#
-# WHAT LEAVES THE MACHINE: the subject line, and the single word "inbound" or
-# "outbound". No address, no display name, no body, no snippet, no thread id
-# and no message id is ever sent. `state_for_jev` builds the whole payload and
-# nothing else contributes to it, which is what makes that sentence checkable.
-
-JEV_STAGE = "JEV_MAIL_INTAKE"
-
-#: Who this is in the judgment ledger. The folder name, which the ledger's
-#: identifier grammar accepts as it stands; a name it refuses is filed under
-#: `unknown`, and a ledger of `unknown` rows compares nothing.
-JEV_CALLER = "local-mail-intake"
-JEV_QUESTION = ("Does the newest message in this email thread ask its "
-                "recipients for a decision or an action?")
-#: The same question inside a batch, which names its thread by the neutral key
-#: `state_for_batch` files it under: one state carries every thread.
-JEV_BATCH_QUESTION = ("In the state, {key} is one email thread. Does its newest "
-                      "message ask its recipients for a decision or an action?")
-JEV_GATE = 0.7
-JEV_TIMEOUT = 20        # seconds for one call; jev does its own retries
-JEV_MAX_QUESTIONS = 25  # a bound, so `report --all` cannot turn into a bill
-#: Threads per `jev ask`. Eight is the most the Haiku comparison arm takes
-#: (`MAX_HAIKU_QUESTIONS` in `local-jev/jev_compare.py`); a bigger batch declines it.
-JEV_BATCH = 8
-#: What `--fallback` prints when the call degrades. Not `yes` or `no`, so it
-#: can never read as a judgment, and not JSON, so a batch cannot parse it.
-JEV_DEGRADED = "unknown"
-
-
-def jev_script() -> Path:
-    """The sibling entrypoint, by path.
-
-    Resolved from this file rather than looked up on `PATH`. `local-bin-links`
-    puts `jev` on an interactive shell's PATH and neither cron nor CI has it,
-    so a caller written against the name is a caller that quietly stops
-    running exactly where this module actually runs.
-    """
-    return Path(__file__).resolve().parent.parent / "local-jev" / "jev.sh"
-
-
-def jev_subject(rows: list[dict]) -> str:
-    """The ledger's name for one call: `mail-intake:<16 hex>` (sd:2953).
-
-    No subject line and no address leaves in it. The key is the first 16 hex
-    of the sha256 of the asked threads' `message_id` values, sorted, each
-    followed by a newline: one for a `noul`, the batch for an `ask`. An
-    outcome recomputes it from the report rows' `message_id` column, as
-    `printf '%s\\n' ID... | LC_ALL=C sort | shasum -a 256 | cut -c1-16`.
-    """
-    text = "".join(f"{mid}\n" for mid in sorted(row.get("message_id") or "" for row in rows))
-    return f"mail-intake:{hashlib.sha256(text.encode()).hexdigest()[:16]}"
-
-
-def jev_run(environ: dict[str, str] | None) -> str:
-    """This run's `JEV_RUN`, one id for every `jev` call it makes (sd:2953).
-
-    The one the run inherited, else `mail-intake-<UTC yyyymmddThhmmss>-<4 hex>`,
-    made on the first call and kept in this process for the rest of it.
-    """
-    if not ((environ or {}).get("JEV_RUN") or os.environ.get("JEV_RUN")):
-        os.environ["JEV_RUN"] = (f"mail-intake-{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}"
-                                 f"-{secrets.token_hex(2)}")
-    return (environ or {}).get("JEV_RUN") or os.environ["JEV_RUN"]
-
-
-def state_for_jev(row: dict) -> str:
-    """The entire payload: a subject line and a direction word.
-
-    Read this against the README's privacy sentence. If anything else ever
-    needs to go to Jev, it goes in here, in the open, and the test that greps
-    this payload for an address fails first.
-    """
-    subject = " ".join((row.get("subject") or "").split())
-    direction = "outbound" if (row.get("direction") or "") == "sent" else "inbound"
-    return f"direction: {direction}\nsubject: {subject}\n"
-
-
-def state_for_batch(rows: list[dict]) -> str:
-    """Several threads in one state: `state_for_jev` of each, under `q1`, `q2`, ...
-
-    The keys are ordinals and nothing else, so a batch sends exactly what one
-    question per thread sent, and no thread id.
-    """
-    return json.dumps({f"q{n}": state_for_jev(row)
-                       for n, row in enumerate(rows, start=1)})
-
-
-def read_batch(answer: str, count: int) -> list[str] | None:
-    """`yes` or `no` per thread from a `jev ask` response, or None.
-
-    None unless every thread asked has a probability and nothing else came
-    back. A partial answer is no answer: the caller drops the whole batch.
-    """
-    try:
-        answers = json.loads(answer)["answers"]
-    except (ValueError, TypeError, KeyError):
-        return None
-    keys = [f"q{n}" for n in range(1, count + 1)]
-    if not isinstance(answers, dict) or set(answers) != set(keys):
-        return None
-    verdicts = []
-    for key in keys:
-        p = answers[key].get("noul") if isinstance(answers[key], dict) else None
-        if isinstance(p, bool) or not isinstance(p, (int, float)) or not 0 <= p <= 1:
-            return None
-        verdicts.append("yes" if p >= JEV_GATE else "no")
-    return verdicts
-
-
-def run_jev(args: list[str], state: str,
-            environ: dict[str, str] | None = None) -> tuple[int, str]:
-    """Invoke the sibling command. The one place a subprocess is spawned.
-
-    `environ` is layered over `os.environ` rather than replacing it: the child
-    still needs PATH and HOME, and this module's own `environ` is an injected
-    dict, not the process environment.
-
-    Passing it matters more since the flip. `jev enabled JEV_MAIL_INTAKE` reads
-    the variable in the *child*, so a caller that sets it in the dict this
-    module was handed -- which is the only way a test or an embedding caller
-    can set it -- would otherwise find the kill switch does nothing. A switch
-    that looks set and is not is the failure this whole shape exists to avoid.
-    """
-    completed = subprocess.run(args, input=state, capture_output=True,
-                               text=True, timeout=JEV_TIMEOUT,
-                               env={**os.environ, **(environ or {}),
-                                    "JEV_RUN": jev_run(environ)})
-    return completed.returncode, completed.stdout.strip()
-
-
-def record_baseline(script: Path,
-                    environ: dict[str, str] | None = None,
-                    cause: str | None = None,
-                    subject: str | None = None) -> None:
-    """Say today's order -- the control arm -- is what the report carried.
-
-    `--outcome ok` always: the old path completed, and that this row exists at
-    all is the fact nothing else carries.
-
-    `cause` is the word only when `jev` never wrote its own row: the caller
-    killed it on a deadline, or it could not be started. `jev` flushes its
-    measurement after the answer is printed and installs no signal handler, so
-    a call ended by SIGTERM leaves nothing behind and this row is the only
-    record there will be. When `jev` did return -- a non-zero exit, an answer
-    this cannot read -- it has already written the cause, and repeating it
-    here counts one decision as two: `judgment.py`'s DECLINES groups by stage
-    and cause across both arms with no deduplication.
-
-    Bookkeeping only: `jev record` sends nothing, needs no key, prints
-    nothing and always exits 0. Every failure is swallowed, because a report
-    must never fail over its own measurement.
-    """
-    try:
-        run_jev([str(script), "record", "--caller", JEV_CALLER,
-                 "--stage", JEV_STAGE, "--arm", "baseline",
-                 "--outcome", "ok"]
-                + (["--decline", cause] if cause else [])
-                + (["--subject", subject] if subject else []), "", environ)
-    except Exception:  # noqa: BLE001 - bookkeeping may never fail the caller
-        pass
-
-
-def judge_asks(rows: list[dict], environ: dict[str, str], err) -> None:
-    """Annotate rows with `asks` (yes or no), in place.
-
-    A row this cannot answer for keeps no `asks` key at all, and
-    `asks_first` leaves it where it was. Returning early is always safe: the
-    report is complete either way.
-
-    All or nothing (sd:2551). One thread Jev could not answer -- a failed
-    call, an unreadable answer, a batch that answers some threads and not
-    others (sd:1160) -- drops every answer already given, so the
-    report is today's order exactly. Keeping them would sort some threads by
-    Jev and the rest by arrival, an order neither arm of the comparison is.
-    """
-    script = jev_script()
-    if not script.exists():
-        print(f"jev: no {script}; ordering unchanged", file=err)
-        return
-    try:
-        # Both halves in one call: Jev can answer here, and JEV_MAIL_INTAKE
-        # has not been used to switch this stage off. Unset means on.
-        # `--record` so the decline is counted: most reports end here, and
-        # today's order running is the only fact the control arm has.
-        code, _ = run_jev([str(script), "enabled", JEV_STAGE,
-                           "--record", "--caller", JEV_CALLER], "", environ)
-    except Exception as error:  # a missing interpreter, a timeout, anything
-        print(f"jev: enabled check failed ({error}); ordering unchanged", file=err)
-        return
-    if code != 0:
-        print(f"jev: not enabled here (try {script} enabled {JEV_STAGE} --why); "
-              "ordering unchanged", file=err)
-        # No second row: the gate above wrote one in the process this call
-        # already started, and `judgment.py` counts gate events on their own.
-        return
-
-    if len(rows) > JEV_MAX_QUESTIONS:
-        print(f"jev: asking about the first {JEV_MAX_QUESTIONS} threads only; "
-              "the rest keep today's order", file=err)
-    asked = rows[:JEV_MAX_QUESTIONS]
-    for start in range(0, len(asked), JEV_BATCH):
-        batch = asked[start:start + JEV_BATCH]
-        try:
-            code, verdicts = ask_batch(script, batch, environ)
-        except Exception as error:
-            print(f"jev: {error}; the report keeps today's order", file=err)
-            # A call was made and did not answer, so the old path -- today's
-            # order -- is what the report carries. That is the control arm,
-            # and it is worth a row; the gate decline above is not, because
-            # `jev enabled --record` already wrote one there.
-            #
-            # This branch is only ever reached when the process itself failed:
-            # `run_jev` puts `JEV_TIMEOUT` on the call and the timeout kills
-            # it, or it never started. Either way `jev` wrote nothing, so the
-            # cause belongs here. A `jev` that returns unusably goes to the
-            # `verdicts is None` branch below, where it has already written its own.
-            record_baseline(
-                script, environ,
-                "timeout" if isinstance(error, subprocess.TimeoutExpired)
-                else "unavailable", jev_subject(batch))
-            _drop_answers(rows)
-            return
-        if verdicts is None:
-            print(f"jev: no answer for every thread in a batch of {len(batch)} "
-                  f"(rc={code}); the report keeps today's order", file=err)
-            # `jev` returned, so it has written its own cause; this row says
-            # only that today's order is what the report carried.
-            record_baseline(script, environ, subject=jev_subject(batch))
-            _drop_answers(rows)
-            return
-        for row, verdict in zip(batch, verdicts):
-            row["asks"] = verdict
-
-
-def ask_batch(script: Path, batch: list[dict],
-              environ: dict[str, str]) -> tuple[int, list[str] | None]:
-    """One call for up to JEV_BATCH threads: the exit code and a verdict each, or None.
-
-    A batch of one is the `noul` it always was, so its ledger row keeps the
-    answer; `ask` records only how many questions a call carried. Several go
-    in one `ask`, the questions in a private temporary file because the state
-    holds stdin. The file holds the question and the keys, never a subject.
-    """
-    if len(batch) == 1:
-        code, answer = run_jev(
-            [str(script), "noul", JEV_QUESTION, "--state", "-",
-             "--gate", str(JEV_GATE), "--caller", JEV_CALLER,
-             "--stage", JEV_STAGE, "--subject", jev_subject(batch),
-             "--fallback", JEV_DEGRADED],
-            state_for_jev(batch[0]), environ)
-        return code, [answer] if code == 0 and answer in ("yes", "no") else None
-    questions = {f"q{n}": {"type": "noul",
-                           "instructions": JEV_BATCH_QUESTION.format(key=f"q{n}")}
-                 for n in range(1, len(batch) + 1)}
-    with tempfile.TemporaryDirectory(prefix="mail-intake-jev-") as folder:
-        path = Path(folder) / "questions.json"
-        path.write_text(json.dumps(questions), encoding="utf-8")
-        code, answer = run_jev(
-            [str(script), "ask", "--questions", str(path), "--state", "-",
-             "--state-format", "json", "--caller", JEV_CALLER,
-             "--stage", JEV_STAGE, "--subject", jev_subject(batch),
-             "--fallback", JEV_DEGRADED],
-            state_for_batch(batch), environ)
-    return code, read_batch(answer, len(batch)) if code == 0 else None
-
-
-def _drop_answers(rows: list[dict]) -> None:
-    """Forget every answer, so `asks_first` returns today's order and nothing is marked."""
-    for row in rows:
-        row.pop("asks", None)
-
-
-def asks_first(rows: list[dict]) -> list[dict]:
-    """Threads that ask for something first. Stable, so nothing else moves."""
-    return sorted(rows, key=lambda row: 0 if row.get("asks") == "yes" else 1)
-
-
 # -------------------------------------------------------------------- state
 
 
@@ -974,10 +670,7 @@ def cmd_fetch(config_path: Path, state_dir: Path, url: str, out, dry_run: bool =
         return EXIT_FOUND
 
 
-def cmd_report(state_dir: Path, out, show_all: bool = False,
-               environ: dict[str, str] | None = None, err=None) -> int:
-    err = sys.stderr if err is None else err
-    environ = dict(os.environ if environ is None else environ)
+def cmd_report(state_dir: Path, out, show_all: bool = False) -> int:
     log_path = state_dir / "mail-arrivals.csv"
     if not log_path.exists():
         # An absent log is two different situations and only one is an error.
@@ -995,18 +688,13 @@ def cmd_report(state_dir: Path, out, show_all: bool = False,
     if not rows:
         print("nothing undelivered" if not show_all else "the log is empty", file=out)
         return EXIT_NONE
-    # Optional and additive. Switched off, unkeyed or failing, this is a no-op
-    # and every row keeps the `asks` key it does not have, so the loop below
-    # prints exactly what it printed before Jev existed.
-    judge_asks(rows, environ, err)
     for label, heading in (("you", "WAITING ON YOU"), ("them", "waiting on them")):
         group = [r for r in rows if r["waiting_on"] == label]
         if not group:
             continue
         print(f"\n{heading} ({len(group)})", file=out)
-        for row in asks_first(group):
-            mark = "  (asks)" if row.get("asks") == "yes" else ""
-            print(f"  [{row['alias']}] {row['subject']}{mark}", file=out)
+        for row in group:
+            print(f"  [{row['alias']}] {row['subject']}", file=out)
             print(f"      {row['who']}, {row['sent_at'][:16]}", file=out)
     return EXIT_FOUND
 
@@ -1090,8 +778,7 @@ def main(argv: list[str], environ: dict[str, str] | None = None, out=None) -> in
     if verb == "peek":
         return cmd_fetch(config_path, state_dir, url, out, dry_run=True)
     if verb == "report":
-        return cmd_report(state_dir, out, show_all="--all" in rest,
-                          environ=environ)
+        return cmd_report(state_dir, out, show_all="--all" in rest)
     if verb == "stamp":
         through = None
         if "--through" in rest:

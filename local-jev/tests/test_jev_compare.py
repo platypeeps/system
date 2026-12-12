@@ -191,6 +191,9 @@ class CompareCase(MeteringCase):
         settings = {
             # Every stage these cases call under; an unlisted one runs no arm.
             "JEV_COMPARE_STAGES": "unknown, JEV_NOTIFY,JEV_SD_REVIEW_TRIAGE",
+            # The arms start only on calls that reach Jev: not jev.sh's
+            # local Kev default (sd:13552).
+            "JEV_LOCAL_ONLY": "0",
             "JEV_COMPARE_KEV_URL": self.base + "/v1/systemone",
             "JEV_COMPARE_HAIKU_VIA": "off",
             "JEV_COMPARE_ANTHROPIC_URL": self.base + "/v1/messages",

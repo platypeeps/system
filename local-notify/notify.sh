@@ -21,9 +21,7 @@ NOTIFY_ENV_FILE="$(st_config_dir notify)/.env"
 
 # <config>/notify/.env provides defaults only — values already in the environment
 # win, an empty one too (st_source_env, sd:3553), so `NTFY_TOPIC=other notify.sh ...`
-# targets a different topic, and a caller's `JEV_NOTIFY=0` keeps one message off
-# the wire whatever the file says. The file's values are exported, so a
-# `JEV_NOTIFY=0` line there reaches `jev enabled JEV_NOTIFY`, a subprocess.
+# targets a different topic whatever the file says.
 # A `@secret:` value that does not resolve is unset and named on stderr. Only
 # a channel that reads it fails, with 1, not 2: an unconfigured channel is
 # skipped, a failed read is a failed delivery (sd:11312). The others go on.
@@ -50,10 +48,6 @@ FORMAT="plain"
 BEST_EFFORT=0
 KIND=""
 FOLLOWUP=0
-# Did the caller decide these itself? Only "no" lets the optional Jev routing
-# below touch them: an explicit flag is an instruction, not a suggestion.
-CHANNELS_SET=0
-PRIORITY_SET=0
 # Looked up by NAME at send time, not stored as an id. The modify API takes
 # ids, but an id is per-mailbox: hardcoding one worked until the mail turned
 # out to be landing in a different account than the label lived in, and the
@@ -102,25 +96,6 @@ channels:
 configuration: export the variables or copy local-notify/.env.example to
 <config>/notify/.env (<config> is $SYSTEM_TOOLS_CONFIG, default ~/.config/system).
 
-Jev routing (experimental, on unless JEV_NOTIFY switches it off):
-  JEV_NOTIFY=0  do not ask the sibling local-jev/jev.sh to pick the channel set and
-                the priority from the title and the message -- but only for
-                the ones the caller left to the defaults. An explicit -c or
-                -p wins and skips the call entirely. Jev never adds imessage
-                (reaching someone's phone messages is a human's decision) and
-                never chooses "no channel". Anything that fails -- the switch
-                off, no key on this machine, an error, or no answer within
-                JEV_TIMEOUT seconds (default 5) -- falls back to the defaults
-                above and says why on stderr. The notification still goes out.
-                Only the title and the message leave the machine, and they
-                are redacted on the way out: credential shapes and machine
-                identifiers become <redacted> or <path>. The delivery keeps
-                the raw text. The ntfy topic, the ntfy token, the iMessage
-                recipient and everything else in .env never leave at all.
-                Redaction catches shapes, not meaning, so it is the second
-                line: every Jev call is a network call to a third party, and
-                a caller handling secret material should pass -c/-p or set
-                JEV_NOTIFY=0.
 HELPEOF
 }
 
@@ -131,8 +106,8 @@ while getopts "t:k:p:c:f:bF" opt; do
     t) TITLE="$OPTARG" ;;
     k) KIND="$OPTARG" ;;
     F) FOLLOWUP=1 ;;
-    p) PRIORITY="$OPTARG"; PRIORITY_SET=1 ;;
-    c) CHANNELS="$OPTARG"; CHANNELS_SET=1 ;;
+    p) PRIORITY="$OPTARG" ;;
+    c) CHANNELS="$OPTARG" ;;
     f) FORMAT="$OPTARG" ;;
     b) BEST_EFFORT=1 ;;
     *) usage >&2; exit 1 ;;
@@ -182,270 +157,6 @@ esac
 if [ "$FOLLOWUP" = 1 ] && [ "$KIND" = brief ]; then
   echo "notify.sh: -F is for status mail, not briefs" >&2
   exit 1
-fi
-
-# --- optional Jev routing ---------------------------------------------------
-# Experimental, additive, and on unless switched off. Nothing below may change what
-# this script does unless JEV_NOTIFY switches the stage off, or Jev cannot
-# answer on this machine;
-# every other path leaves CHANNELS and PRIORITY exactly as they were set
-# above. `jev enabled` costs nothing and calls nothing, so the check itself is
-# safe in a hot path -- and a machine with no TYPESAFE_API_KEY answers it the
-# same way as one with the switch off.
-#
-# Resolved from DIR, not from PATH: notify.sh is linked into ~/bin/common by
-# local-bin-links, and a `jev` on PATH is the same link farm one `install` out
-# of date. DIR is already walked through $0's symlinks at the top of the file.
-JEV_SH="$DIR/../local-jev/jev.sh"
-# One id for every jev call this run makes, so the ledger groups them
-# (sd:2953). A run that called this one -- a health check, a repo sync --
-# keeps its own, so its notification joins its run.
-[ -n "${JEV_RUN:-}" ] || \
-  JEV_RUN="notify-$(date -u +%Y%m%dT%H%M%S)-$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')"
-export JEV_RUN
-
-# One question, with a hard wall-clock cap. An alert must never wait on an
-# experimental judgment, and jev's own JEV_TIMEOUT is per attempt and retried,
-# so the cap lives here too. Prints the answer; any failure returns nonzero and
-# the caller keeps its default. The poll is 1s-grained, which is under the
-# round trip it is racing.
-# The payload is redacted before it leaves, and this tool needs it more than
-# its siblings do. local-health-check and local-weekly-digest each carry their
-# own copy of a program like this over their own findings; notify.sh carries
-# the alert text of every other tool in the repository, including tools nobody
-# has written yet, so what turns up in $MESSAGE is not enumerable in advance.
-#
-# Two classes. Credential shapes come from local-scan-for-secrets' PATTERNS --
-# copied, not sourced, for the reason convention 2's symlink loop is copied
-# into every script that needs one: a sibling reaching into another tool's
-# internals is the coupling this repo avoids, and that tool must never become
-# a Jev caller. Machine identifiers are health-check's set.
-#
-# A path runs to the end of its line: a folder name can hold a space, and
-# nothing in a line says where such a path ends, so stopping at the space sent
-# the words after it (sd:1608). Whatever followed the path is lost with it:
-# a routing needs none of it, and a leaked folder name cannot be taken back.
-#
-# An IPv6 address needs a `::` or all eight groups, so a clock time such as
-# 12:34:56 stays; a `::` in other text (a Rust path) goes, which is the same
-# over-reach health-check accepts.
-# An IPv6 address ending in a dotted quad (::ffff:192.0.2.1) has its own
-# rules ahead of the IPv4 one; after it, the hex groups would stay behind.
-#
-# This is a second line and not the first. The first is that a caller handling
-# secret material passes -c/-p, which skips the call, or sets JEV_NOTIFY=0.
-jev_write_redactions() {
-  cat > "$1" <<'SEDEOF'
-s/sk-proj-[A-Za-z0-9_-]{20,}/<redacted>/g
-s/sk-ant-[A-Za-z0-9_-]{20,}/<redacted>/g
-s/sk-[A-Za-z0-9]{40,}/<redacted>/g
-s/github_pat_[A-Za-z0-9_]{20,}/<redacted>/g
-s/gh[pousr]_[A-Za-z0-9]{36,}/<redacted>/g
-s/glpat-[A-Za-z0-9_-]{20,}/<redacted>/g
-s/(AKIA|ASIA)[0-9A-Z]{16}/<redacted>/g
-s/AIza[0-9A-Za-z_-]{35}/<redacted>/g
-s/ya29\.[0-9A-Za-z_-]{30,}/<redacted>/g
-s/xox[baprs]-[0-9A-Za-z-]{10,}/<redacted>/g
-s/xapp-[0-9]-[0-9A-Za-z-]{10,}/<redacted>/g
-s/hf_[A-Za-z0-9]{30,}/<redacted>/g
-s/npm_[A-Za-z0-9]{36}/<redacted>/g
-s/apikey_[A-Za-z0-9]{16,}/<redacted>/g
-s/r8_[A-Za-z0-9]{30,}/<redacted>/g
-s/(pk|sk)_live_[0-9A-Za-z]{20,}/<redacted>/g
-s/SG\.[0-9A-Za-z_-]{20,}\.[0-9A-Za-z_-]{20,}/<redacted>/g
-s/eyJ[A-Za-z0-9_-]{20,}\.eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}/<redacted>/g
-s/-----BEGIN ([A-Z]+ )?PRIVATE KEY( BLOCK)?-----/<redacted>/g
-s/[Aa]uthorization[^A-Za-z0-9]{1,4}([Bb]earer[^A-Za-z0-9]{1,3})?[A-Za-z0-9+/]{24,}={0,2}/<redacted>/g
-s/[A-Za-z0-9_]*(KEY|TOKEN|SECRET|PASS|PAT|CRED)[A-Za-z0-9_]*=[^[:space:]]+/<redacted>/g
-s|[a-z][a-z0-9+.-]*://[^/[:space:]:@"]{3,}:[^/[:space:]:@"]{8,}@|<redacted>@|g
-s|/Users/.*|<path>|
-s|/private/.*|<path>|
-s/([0-9a-fA-F]{1,4}:){6}[0-9]{1,3}(\.[0-9]{1,3}){3}/<ip>/g
-s/[0-9a-fA-F:]*::([0-9a-fA-F]{1,4}:)*[0-9]{1,3}(\.[0-9]{1,3}){3}/<ip>/g
-s/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}/<ip>/g
-s/([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}/<ip>/g
-s/[0-9a-fA-F:]*::[0-9a-fA-F:]*/<ip>/g
-s/[A-Za-z0-9._-]*\.ts\.net/<host>/g
-s/[A-Za-z0-9._-]*\.local/<host>/g
-SEDEOF
-  printf 's|%s.*|<path>|\n' "$HOME" >> "$1"
-  for _h in "$(hostname -s 2>/dev/null || true)" "$(hostname 2>/dev/null || true)"; do
-    [ -z "$_h" ] || printf 's|%s|<host>|g\n' "$_h" >> "$1"
-  done
-}
-
-# Bookkeeping only: one row saying the defaults -- the control arm -- are
-# what routed this notification, under the same stage key the switch reads.
-# `jev record` sends nothing, needs no key, prints nothing and always exits 0.
-#
-# `--outcome ok` always: the old path completed, and that this row exists at
-# all is the fact nothing else carries.
-#
-# $1 is the cause, and it is passed only when jev never wrote its own row --
-# here, only when this script killed it at the deadline. jev flushes its
-# measurement after the answer is printed and installs no signal handler, so
-# a SIGTERM leaves nothing behind and this row is the only record there will
-# be. When jev did answer unusably it has already written the cause, and
-# repeating it counts one decision as two: DECLINES groups by stage and cause
-# across both arms with no deduplication.
-jev_record_baseline() {
-  [ -x "$JEV_SH" ] || return 0
-  if [ -n "${1:-}" ]; then
-    "$JEV_SH" record --caller local-notify --stage JEV_NOTIFY \
-      --arm baseline --outcome ok --decline "$1" --subject "$jev_subject" \
-      >/dev/null 2>&1 || true
-  else
-    "$JEV_SH" record --caller local-notify --stage JEV_NOTIFY \
-      --arm baseline --outcome ok --subject "$jev_subject" >/dev/null 2>&1 || true
-  fi
-  return 0
-}
-
-# $1 is the half being asked, `route` or `priority`; the rest is jev's argv.
-# The ledger names the call `notify:<16 hex>:<half>` (sd:2953): the first 16
-# hex of the sha256 of the title and the message, each followed by a newline,
-# before redaction. No text leaves in it; an outcome recomputes it from the
-# notification as `printf '%s\n%s\n' TITLE MESSAGE | shasum -a 256 | cut -c1-16`.
-jev_ask() {
-  jev_subject="notify:$(printf '%s\n%s\n' "$TITLE" "$MESSAGE" | shasum -a 256 | cut -c1-16):$1"
-  shift
-  jev_limit="${JEV_TIMEOUT:-5}"
-  case "$jev_limit" in ''|*[!0-9]*) jev_limit=5 ;; esac
-  jev_out=$(mktemp) || return 1
-  # Only the title and the message. Nothing sourced from .env is in scope
-  # here, and nothing else may be added to this state without saying so in
-  # the README: every call leaves the machine.
-  printf 'Title: %s\nMessage: %s\n' "$TITLE" "$MESSAGE" \
-    | sed -E -f "$JEV_REDACT" \
-    | "$JEV_SH" "$@" --state - --caller local-notify --stage JEV_NOTIFY \
-        --subject "$jev_subject" \
-        >"$jev_out" 2>/dev/null &
-  jev_pid=$!
-  jev_waited=0
-  while kill -0 "$jev_pid" 2>/dev/null; do
-    if [ "$jev_waited" -ge "$jev_limit" ]; then
-      kill -TERM "$jev_pid" 2>/dev/null || :
-      wait "$jev_pid" 2>/dev/null || :
-      rm -f "$jev_out"
-      echo "notify.sh: jev did not answer in ${jev_limit}s; using the defaults" >&2
-      # The SIGTERM above is why the cause is passed: jev was killed before
-      # it could flush, so nothing else will record this timeout.
-      jev_record_baseline timeout
-      return 1
-    fi
-    sleep 1
-    jev_waited=$((jev_waited + 1))
-  done
-  wait "$jev_pid" 2>/dev/null && jev_rc=0 || jev_rc=$?
-  jev_answer=$(cat "$jev_out")
-  rm -f "$jev_out"
-  if [ "$jev_rc" != 0 ] || [ -z "$jev_answer" ]; then
-    echo "notify.sh: jev gave no usable answer; using the defaults" >&2
-    jev_record_baseline
-    return 1
-  fi
-  printf '%s\n' "$jev_answer"
-}
-
-# Returns 0 only when it asked and both halves answered. A non-zero return
-# means the stage declined -- no jev.sh, Jev off or unkeyed, or JEV_NOTIFY
-# switched it off -- or Jev gave only part of a route, and the caller must
-# not then announce a routing that never happened.
-jev_route() {
-  # Every decline says why on stderr, as the README promises (sd:1364).
-  if [ ! -x "$JEV_SH" ]; then
-    echo "notify.sh: jev not asked: $JEV_SH is missing; using the defaults" >&2
-    return 1
-  fi
-  # One call asks both halves: can Jev answer on this machine, and has
-  # JEV_NOTIFY been used to switch this stage off? Unset means on -- a
-  # per-caller switch that defaults to off makes every integration added
-  # after it silently never run.
-  # `--record` so the decline is counted: most notifications end here, and
-  # the defaults routing them is the only fact the control arm has.
-  # `--why` prints the reason on stdout, prefixed `jev: `; it calls nothing.
-  if ! jev_why=$("$JEV_SH" enabled JEV_NOTIFY --record --why \
-       --caller local-notify 2>/dev/null); then
-    jev_why="${jev_why#jev: }"
-    echo "notify.sh: jev not asked: ${jev_why:-jev enabled declined}; using the defaults" >&2
-    # No second row here. The gate above wrote one in the process this call
-    # already started, and `judgment.py` counts gate events on their own line;
-    # a `jev record` subprocess per decline would double the cost of the path
-    # that declines on every run, which is the one path that must stay cheap.
-    return 1
-  fi
-
-  # Fail closed. A routing nobody got is a notification delivered on the
-  # defaults; a payload sent because its redaction could not be built is a
-  # secret on somebody else's server, and those are not the same mistake.
-  JEV_REDACT=$(mktemp) && jev_write_redactions "$JEV_REDACT" || {
-    rm -f "${JEV_REDACT:-}"
-    echo "notify.sh: could not build the redaction; not asking jev" >&2
-    return 1
-  }
-
-  # Both halves or neither (sd:1238). The caller runs this only when neither
-  # -c nor -p was given, so both are asked; a pick applied without its score,
-  # or a score without its pick, is a route nobody chose.
-  #
-  # Two routes, and imessage is in neither. Escalating to someone's phone
-  # messages is a decision a human makes; an ordinary push is the ceiling.
-  # Neither route is empty either -- Jev chooses among channels, it never
-  # chooses none. Descriptions carry no commas: --criteria splits on them.
-  jev_channels=""
-  if jev_pick=$(jev_ask route choice 'Which route fits this notification?' \
-      --id notify-route \
-      --criteria 'desk=routine or informational; a banner on the screen the person is already at is enough,phone=needs attention away from the desk; banner plus a push to the phone' \
-      --unsure-below 0.7); then
-    case "$jev_pick" in
-      desk)   jev_channels="local" ;;
-      phone)  jev_channels="local,ntfy" ;;
-      # `unsure` is an answer: today's default route.
-      unsure) jev_channels="$CHANNELS" ;;
-      # A name outside the three above is not an answer. It is never pasted
-      # into CHANNELS, which is the other half of why imessage cannot arrive
-      # this way.
-      *) ;;
-    esac
-  fi
-
-  # `score` prints a position on the levels, 0-based, as a float. Only a
-  # whole decimal number counts: round, clamp, and map back through the same
-  # list, so the value handed to ntfy is always one of the five names. awk's
-  # `^` and `$` anchor the whole value, so a second line fails the match too.
-  jev_priority=""
-  if jev_raw=$(jev_ask priority score 'How urgently does this need a person?' \
-      --id notify-priority \
-      --levels 'min,low,default,high,urgent'); then
-    jev_idx=$(awk -v s="$jev_raw" 'BEGIN{
-      if (s !~ /^-?([0-9]+(\.[0-9]*)?|\.[0-9]+)$/) exit
-      i=int(s+0.5); if(i<0)i=0; if(i>4)i=4; print i}')
-    case "$jev_idx" in
-      0) jev_priority="min" ;;
-      1) jev_priority="low" ;;
-      2) jev_priority="default" ;;
-      3) jev_priority="high" ;;
-      4) jev_priority="urgent" ;;
-      *) ;;
-    esac
-  fi
-  rm -f "$JEV_REDACT"
-  if [ -z "$jev_channels" ] || [ -z "$jev_priority" ]; then
-    echo "notify.sh: jev gave no complete route; using the defaults" >&2
-    return 1
-  fi
-  CHANNELS="$jev_channels"
-  PRIORITY="$jev_priority"
-  return 0
-}
-
-# Both, not either: an explicit -c or -p means the caller has already made
-# the routing decision, and a half-decided route is a worse answer than the
-# one it asked for.
-if [ "$CHANNELS_SET" = 0 ] && [ "$PRIORITY_SET" = 0 ]; then
-  if jev_route; then
-    echo "notify.sh: jev routing on: channels=$CHANNELS priority=$PRIORITY" >&2
-  fi
 fi
 
 FAILED=""

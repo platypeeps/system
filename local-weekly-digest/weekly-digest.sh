@@ -77,15 +77,16 @@ cutoff=$(date -v-7d '+%Y-%m-%d' 2>/dev/null || date -d '7 days ago' '+%Y-%m-%d')
 
 note() { printf -- '%s\n' "$1" >> "$NOTES"; }
 
-# One line per stage from `sd-db judgments compare --json`: the Jev arm's
-# calls, and how often its verdict differed from the old mechanism's answer of
-# the same pair. The comparison arms (Kev, Haiku) stay in that report.
+# One line per stage from `sd-db judgments compare --json`: the live arm's
+# calls, Jev or the local Kev (the default since sd:13552), and how often its
+# verdict differed from the old mechanism's answer of the same pair. A Kev
+# line names the arm. Other arms stay in that report.
 DIVERGENCE='
 import json, sys
 lines = []
 for stage in json.load(sys.stdin)["stages"]:
     for arm in stage["arms"]:
-        if arm["arm"] != "jev":
+        if arm["arm"] not in ("jev", "kev"):
             continue
         pairs, compared = arm["old_pairs"], arm["old_compared"]
         if compared:
@@ -98,7 +99,8 @@ for stage in json.load(sys.stdin)["stages"]:
             tail = "no comparable fallback answer in %d pair(s)" % pairs
         else:
             tail = "no fallback answer recorded"
-        lines.append("  %-28s %d call(s), %s" % (stage["stage"], arm["calls"], tail))
+        name = stage["stage"] + (" (kev)" if arm["arm"] == "kev" else "")
+        lines.append("  %-28s %d call(s), %s" % (name, arm["calls"], tail))
 print("\n".join(lines) or "  no Jev calls recorded")
 '
 
