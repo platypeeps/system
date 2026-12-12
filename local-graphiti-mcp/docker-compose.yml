@@ -19,7 +19,8 @@ services:
     # environment (sd:13530). A variable the container needs is listed here.
     environment:
       # FalkorDB configuration
-      - FALKORDB_PASSWORD=${FALKORDB_PASSWORD:?run through graphiti-mcp.sh}
+      # Empty only for `down` and `pull`: start refuses an empty one.
+      - FALKORDB_PASSWORD=${FALKORDB_PASSWORD:-}
       - BROWSER=${BROWSER:-1}  # Enable FalkorDB Browser UI (set to 0 to disable)
       # MCP Server configuration
       - FALKORDB_URI=redis://localhost:6379

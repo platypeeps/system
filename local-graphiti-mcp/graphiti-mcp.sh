@@ -18,20 +18,33 @@ compose() {
   docker compose --env-file /dev/null "$@"
 }
 
-need_env() {
+# Loads the .env for `start`; `stop` and `update` read none, so a secret
+# store that is down never keeps the stack from stopping. Tracing stays off
+# while values load and are checked: `sh -x` printed each assignment and
+# the password the placeholder check compared (review of sd:13530).
+load_env() {
   # A reference that does not resolve has already named itself and both
   # remedies; nothing starts on a half-read file.
-  st_source_env graphiti-mcp || exit 1
+  st_source_env graphiti-mcp || return 1
   if [ -z "${FALKORDB_PASSWORD:-}" ]; then
     st_missing FALKORDB_PASSWORD graphiti-mcp .env
-    exit 1
+    return 1
   fi
   # The example's placeholder is a known password on a service that holds data.
   case "$FALKORDB_PASSWORD" in
     change-me*)
       echo "$(basename "$0"): FALKORDB_PASSWORD is still the change-me placeholder; set a password." >&2
-      exit 1 ;;
+      return 1 ;;
   esac
+}
+
+need_env() {
+  case $- in *x*) n_x=1 ;; *) n_x= ;; esac
+  set +x
+  n_rc=0
+  load_env || n_rc=$?
+  [ -z "$n_x" ] || set -x
+  [ "$n_rc" = 0 ] || exit 1
 }
 
 case "$1" in
@@ -40,11 +53,9 @@ case "$1" in
     compose up -d
     ;;
   stop)
-    need_env
     compose down
     ;;
   update)
-    need_env
     compose down
     docker images -aq --filter "reference=zepai/knowledge-graph-mcp" | sort -u | xargs docker rmi
     compose pull
