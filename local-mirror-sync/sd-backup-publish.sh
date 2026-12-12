@@ -38,7 +38,9 @@ share() { rc=0; st_bounded "${MIRROR_SYNC_PROBE_TIMEOUT:-60}" "$@" || rc=$?
 
 case "$mode" in
   nightly)
-    n=$(ls -1 "$1" | grep -E "^[0-9]{4}-[0-9]{2}-[0-9]{2}([.][0-9]+)?\$" | sort -t. -k1,1 -k2,2n | tail -n 1) || n=
+    n=$(for d in "$1"/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*; do
+          d=${d##*/}; printf '%s\n' "$d" | grep -E "^[0-9]{4}-[0-9]{2}-[0-9]{2}([.][0-9]+)?\$"
+        done | sort -t. -k1,1 -k2,2n | tail -n 1) || n=
     if [ -n "$n" ]; then
       s=0; share sh -c "set -e; [ ! -e \"\$1/\$2\" ] || exit 3; mkdir -p \"\$1/.incoming\"
         printf %s \"\$3\" > \"\$1/.incoming/\$2.owner\"; mkdir -p \"\$1/.incoming/\$2\"" sh "$2" "$n" "$1" || s=$?

@@ -72,6 +72,24 @@ class Targets(unittest.TestCase):
         rc, out = self.run_main()
         self.assertEqual((rc, out), (0, "ok    nightly\n"))
 
+    def test_an_unreadable_snapshot_part_fails(self) -> None:
+        """Lead review of sd:13528: a part that exists but cannot be read passed."""
+        snap = self.tmp / "roots" / "2026-12-11"
+        snap.mkdir(parents=True)
+        (snap / "sd.db").write_bytes(b"x")
+        (snap / "backup-manifest.json").write_bytes(b"{}")
+        self.conf(f"nightly|{self.tmp}/roots|30|20*\n")
+        real = open
+        def refuse(path, *a, **k):
+            if str(path).endswith("sd.db"):
+                raise PermissionError(13, "Permission denied")
+            return real(path, *a, **k)
+        from unittest import mock
+        with mock.patch("builtins.open", refuse):
+            rc, out = self.run_main()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("cannot be read", out)
+
     def test_a_stale_newest_copy_fails_by_name(self) -> None:
         self.copy("2026-12-01", 40)
         self.conf(f"nightly|{self.tmp}/roots|30\n")

@@ -614,6 +614,15 @@ class TestEnvFile(StubServer):
         self.assertNotIn("TYPESAFE_API_KEY", done.stdout + done.stderr)
         self.assertIn(self.url, done.stdout + done.stderr)
 
+    def test_status_on_the_local_default_with_no_kev_is_nothing_to_check(self):
+        """Lead review of sd:13552: with no Kev listening, status said
+        unreachable (1) and the health sweep reported an outage."""
+        link = self.copy("#JEV_MODEL=unset\n")
+        env = {"JEV_LOCAL_ONLY": None, "JEV_SHADOW": None,
+               "JEV_COMPARE_KEV_URL": "http://127.0.0.1:9/v1/systemone"}
+        done = self.run_link(link, ["status"], env)
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+
     def test_jev_shadow_on_through_the_wrapper_takes_effect(self):
         """sd:13552 review: `jev shadow on` reported success while the
         wrapper's JEV_SHADOW=off default kept every call live."""

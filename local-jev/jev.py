@@ -1682,6 +1682,10 @@ def cmd_status(args, conf, out, env=None, **kw) -> int:
     if local:
         conf = local_settings(conf, env)
     reason = unusable(conf, env)
+    if not reason and local and not kev_listens(conf["url"]):
+        # No Kev runs here: nothing to check, as Kev's own status says (3),
+        # not an outage the health sweep reports (lead review of sd:13552).
+        reason = "the local Kev at %s does not answer; nothing runs here to check" % conf["url"]
     if reason:
         # 3 and not 1: a tool switched off on purpose, or never keyed here, is
         # not a broken tool, and local-health-check must stay quiet about it.

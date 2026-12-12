@@ -117,8 +117,13 @@ def check(path: Path, bound: float, glob: str, now: float) -> str | None:
             # no copy (lane review of sd:13528).
             for part in SNAPSHOT_PARTS:
                 held = entry / part
-                if not held.is_file() or held.stat().st_size == 0:
+                if not held.is_file():
                     return f"{entry} holds no {part}"
+                # Read a byte, as a file copy is checked: a part that exists
+                # but cannot be read is no copy (lead review of sd:13528).
+                with open(held, "rb") as handle:
+                    if not handle.read(1):
+                        return f"{entry}/{part} is empty"
         else:
             with open(entry, "rb") as handle:
                 if not handle.read(1):
