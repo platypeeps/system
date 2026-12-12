@@ -110,8 +110,10 @@ class Entrypoints(Scratch):
 class ConventionText(unittest.TestCase):
     def test_convention_4_names_state(self):
         text = (REPO_ROOT / "AGENTS.md").read_text()
-        line = next(l for l in text.splitlines() if l.startswith("4. **Data and log folders**"))
-        self.assertTrue(re.search(r"`state/`", line), line)
+        # sd:13544: convention 4 puts active data and records under HOME.
+        line = next(l for l in text.splitlines() if l.startswith("4. **Active data and logs"))
+        self.assertIn("`~/.local/state/system/<tool>/`", line)
+        self.assertIn("`~/.local/share/system/<tool>/`", line)
 
     def test_the_aura_handoff_names_the_collector_setting(self):
         # sd:11400 review: the Aura helper left this repository, so it finds
