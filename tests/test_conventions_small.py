@@ -20,6 +20,19 @@ def run(args, env, cwd):
                           stdin=subprocess.DEVNULL, timeout=60)
 
 
+class SuiteFilesExist(unittest.TestCase):
+    """A run_suite line names files that exist (sd:13552 review): a suite
+    file deleted with its feature left the gate running a missing file."""
+
+    def test_every_file_a_run_suite_line_names_exists(self):
+        text = (REPO_ROOT / "tests" / "ci-native.sh").read_text()
+        missing = [f"{line.strip()} -> {path}"
+                   for line in text.splitlines() if line.strip().startswith("run_suite ")
+                   for path in re.findall(r"(?<!\S)[\w.-]+/[\w./-]+\.(?:py|sh)\b", line)
+                   if not (REPO_ROOT / path).exists()]
+        self.assertEqual(missing, [])
+
+
 class Scratch(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
