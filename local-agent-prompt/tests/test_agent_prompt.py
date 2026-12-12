@@ -822,10 +822,12 @@ class SharedPolicy(unittest.TestCase):
         # missed a kind each time. Every note the job writes is read from
         # its source and sorted here, so a new kind fails until the rule
         # places it.
-        settled = {"filed as", "needs the operator", "waits until"}  # the job is done with it
+        settled = {"filed as", "waits until"}  # the job is done with it
         held = {"claims it"}  # a run holds it: the claim rule's 24 h applies
+        # Lead ruling on sd:13539: `needs the operator` waits on the person whose session this is
+        # (an interactive login), so the hub session takes it.
         yours = {"unparked", "claim released", "not settled", "not parked", "not acknowledged",
-                 "fixed it"}  # no verdict stands, or its acknowledge never landed
+                 "fixed it", "needs the operator"}  # no verdict stands, or the operator must act
         job = (FOLDER.parent / "local-night-triage/night_triage.py").read_text()
         kinds = set()
         for text in re.findall(r'f"\{(?:WHO\} on \{host|mine\(host\))\}:? ?([^"]+)"', job):

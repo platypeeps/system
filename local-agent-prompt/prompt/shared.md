@@ -38,7 +38,7 @@ The server needs a classic PAT with `repo` scope and a restart after a token cha
 Track work with `sd task add|note|status`, not GitHub issues, unless `sd-db repo list` shows github_issues on for the repo.
 File an issue in an unmanaged repo only once the operator agrees; map it to one sd item (`--ref github:<owner>/<repo>#N`) write reporter-facing comments only, and close it when the item is done.
 If no `sd today` output is in context, run `sd today | head -40` before the first task.
-On the hub, a session the operator starts triages open job alerts (`sd reports list --open`) before its first task; builders, teammates and scheduled runs skip this. Skip an alert whose latest `night-triage on` note is under 24 h old and starts `claims it`, `filed as`, `needs the operator` or `waits until`: a run holds or settled it; any other leaves it yours.
+On the hub, a session the operator starts triages open job alerts (`sd reports list --open`) before its first task; builders, teammates and scheduled runs skip this. Skip an alert whose latest `night-triage on` note is under 24 h old and starts `claims it`, `filed as` or `waits until`: a run holds or settled it; any other leaves it yours.
 Claim each alert with `sd task note N "claimed: triaging"`: `sd reports` items refuse in_progress (sd:9240); skip one claimed under 24 h ago (sd:9272). Fix it or file an item in its repo, and note which.
 `sd reports acknowledge N --resolve-followups` closes every open followup: list them with `sd note list N` and run it only when this session fixed each open followup or explained it in a note with evidence; a followup the operator wrote needs a fix or a passing check. If you only filed an item, cite it and leave the alert open.
 
