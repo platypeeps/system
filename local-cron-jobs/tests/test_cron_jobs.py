@@ -49,6 +49,7 @@ SCRIPT = pathlib.Path(os.environ.get("CRON_JOBS_TEST_SCRIPT") or FOLDER / "cron-
 LIB_CONFIG = FOLDER.parent / "lib" / "config.sh"
 LIB_BOUNDED = FOLDER.parent / "lib" / "bounded.sh"
 LIB_QUARANTINE = FOLDER.parent / "lib" / "claude_quarantine.sh"
+LIB_MOVE = FOLDER.parent / "lib" / "runtime_move.py"
 MIRROR_SYNC_DIR = FOLDER.parent / "local-mirror-sync"
 
 # The fake agent: one file for argv and one for the environment it was
@@ -89,6 +90,8 @@ class Fixture:
         shutil.copy(LIB_CONFIG, self.tmp / "lib" / "config.sh")
         shutil.copy(LIB_BOUNDED, self.tmp / "lib" / "bounded.sh")
         shutil.copy(LIB_QUARANTINE, self.tmp / "lib" / "claude_quarantine.sh")
+        if LIB_MOVE.exists():
+            shutil.copy(LIB_MOVE, self.tmp / "lib" / "runtime_move.py")
         # The backup jobs run these tracked scripts beside them (sd:13528).
         (self.tmp / "local-mirror-sync").mkdir()
         for name in ("sd-backup-publish.sh", "system-config-backup.sh"):
@@ -514,7 +517,10 @@ class PromptJobDebugFileTest(unittest.TestCase):
     def setUp(self):
         self.fx = Fixture()
         self.addCleanup(self.fx.destroy)
-        self.logs = self.fx.folder / "logs"
+        # The real folder, not the checkout's link to it (sd:13544): the
+        # runner names debug files by this path.
+        self.logs = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
+        self.logs.mkdir(parents=True)
 
     def stub_path(self, name, text="#!/bin/sh\nexit 0\n"):
         """A PATH with a stub `name` first on it, and return that PATH."""
@@ -1095,7 +1101,9 @@ class StatusExitCodeTest(unittest.TestCase):
         self.assertIn("demo FAILED", out)
 
     def test_help_declares_the_codes(self):
+        # HOME of the fixture's own: the run moves logs/ under HOME (sd:13544).
         out = subprocess.run(["sh", str(self.fx.folder / "cron-jobs.sh"), "help"],
+                             env={**os.environ, "HOME": str(self.fx.home)},
                              capture_output=True, text=True, timeout=60).stdout
         self.assertIn("local-health-check reads these codes", out)
 
@@ -1177,6 +1185,32 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         base.update(env or {})
         return subprocess.run(["sh", str(self.fx.folder / "cron-jobs.sh"), *args],
                               env=base, capture_output=True, text=True, timeout=60)
+
+    def test_the_checkout_logs_move_to_the_state_folder_once(self):
+        # sd:13544: 82 MB of logs and run records sat in the checkout. The
+        # first run moves them under ~/.local/state and links the old path,
+        # so a run that started before, or an old plist, finds its files.
+        (self.fx.folder / "logs" / "failures.log").write_text("old failure\n")
+        (self.fx.folder / "logs" / ".gitkeep").write_text("")
+        (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        result = self.fx.exec_job("private", extra_env=self.extra_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
+        self.assertTrue((self.fx.folder / "logs").is_symlink())
+        self.assertEqual((state / "failures.log").read_text(), "old failure\n")
+        self.assertIn("[private]", (state / "private.log").read_text())
+
+    def test_a_log_in_both_places_fails_the_run_naming_it(self):
+        state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
+        state.mkdir(parents=True)
+        (state / "failures.log").write_text("new\n")
+        (self.fx.folder / "logs" / "failures.log").write_text("old\n")
+        (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        result = self.fx.exec_job("private", extra_env=self.extra_env())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("failures.log is in both", result.stderr)
+        self.assertEqual((state / "failures.log").read_text(), "new\n")
+        self.assertEqual((self.fx.folder / "logs" / "failures.log").read_text(), "old\n")
 
     def test_a_job_in_an_extra_dir_runs(self):
         (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')

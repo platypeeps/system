@@ -81,7 +81,7 @@ class Local(Mode):
         self.external()
         self.run_verb("update", expect=0)
         self.assertEqual(self.run_verb("mode", "--applied", expect=0).stdout, "external\n")
-        self.assertEqual(sorted(p.name for p in (self.folder / "state").iterdir()),
+        self.assertEqual(sorted(p.name for p in self.state.iterdir()),
                          ["forward.yaml", "started"])
 
     def test_docker_down_applies_nothing_and_does_not_fail(self):

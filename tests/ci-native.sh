@@ -429,6 +429,7 @@ case "$SUITE_LEG" in
     run_suite network-testing sh network-testing/network-testing.sh test -v
     run_suite lib "$PYTHON" lib/tests/test_config.py -v
     run_suite lib-bounded "$PYTHON" lib/tests/test_bounded.py -v
+    run_suite lib-runtime-move "$PYTHON" lib/tests/test_runtime_move.py -v
     # machine-setup alone took 887 s against sd-check's 900 s (sd:6504):
     # [p-z] took 569 s and [!p-z] 301 s, so promote's modules run on
     # their own. test_doctor_gate runs promote too, and promote's cron

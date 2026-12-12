@@ -15,6 +15,10 @@ Metrics and log events, such as Claude Code's native OTel export, go to
 `storage/raw/metrics.jsonl` and `storage/raw/logs.jsonl` with the same
 rotation and archive rules. Phoenix takes traces only.
 
+`storage/` below is `~/.local/share/system/telemetry` and `state/` is
+`~/.local/state/system/telemetry`, out of the checkout (sd:13544); the
+compose files mount them.
+
 ```
 experiment --OTLP grpc :4337 / http :4338--> collector --> Phoenix :6016 (traces)
                                                     \--> storage/raw/{traces,metrics,logs}.jsonl
@@ -65,7 +69,9 @@ so a running service and its clients need no edit.
 - Config: `<config>/telemetry/` wins; a machine without it still reads
   `<config>/genai-traces/`. Rename the folder to move.
 - Data: the first `start` or `update` stops the containers and moves the
-  `storage/` and `state/` the old folder kept here, one entry at a time.
+  `storage/` and `state/` the old folder, or this one (sd:13544), kept
+  under HOME, one entry at a time. Until then `push` keeps the cursor
+  there, and `status`, `archive` and `tail` read both places.
   A stopped move finishes on the next run; an entry in both places is
   refused and kept, never written over.
 
@@ -224,7 +230,7 @@ traces-only, so a config written for it sends no more than it did.
 - **Content may be recorded.** `aura.sh experiment` sets
   `OTEL_RECORD_CONTENT=true`, so its prompts and answers sit in Phoenix and
   the raw file. `aura.sh server` does not, unless that variable is exported.
-  Both stores live under `storage/`, which git ignores. Do not point
+  Both stores live under `storage/`, outside the checkout. Do not point
   production traffic here.
 - **Pinned images.** `docker-compose.yml` names release tags, never
   `latest` (sd:13548); bump a tag there to upgrade. `update` pulls the

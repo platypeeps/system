@@ -1,8 +1,9 @@
 #!/bin/sh
 # Kev: a small open-weights System One model, served on this Mac by Kev's own
-# server (MLX on Apple Silicon). The checkout lives in kev/ beside this
-# script by default, ignored by git; this folder holds the wrapper and the
-# LaunchAgent template. The server binds 127.0.0.1:8009.
+# server (MLX on Apple Silicon). The checkout lives in ~/.local/share/system/kev
+# and the agent's logs in ~/.local/state/system/kev, out of this repository
+# (sd:13544); this folder holds the wrapper and the LaunchAgent template.
+# The server binds 127.0.0.1:8009.
 # Usage: kev.sh install|serve|agent-install|agent-uninstall|status|test|help
 #
 # status exits 0 healthy, 3 not installed or not running, 1 up and broken.
@@ -19,7 +20,22 @@ st_source_env kev
 
 KEV_MODEL="${KEV_MODEL:-jaredpalmer/kev-4b@v1.0}"
 KEV_PORT="${KEV_PORT:-8009}"
-KEV_DIR="${KEV_DIR:-$DIR/kev}"
+LOGS="$HOME/.local/state/system/kev"
+# An unset KEV_DIR is the default one. A checkout or logs/ still beside this
+# script moves there once, by rename, and leaves a link: the venv's editable
+# install and a loaded plist name the old paths. A refused move exits 1.
+if [ -z "${KEV_DIR+set}" ]; then
+  KEV_DIR="$HOME/.local/share/system/kev"
+  for pair in "$DIR/kev $KEV_DIR" "$DIR/logs $LOGS"; do
+    old="${pair%% *}" new="${pair#* }"
+    if [ -d "$old" ] && [ ! -L "$old" ]; then
+      python3 -I "$DIR/../lib/runtime_move.py" --link "$old" "$new" || {
+        echo "kev: could not move $old to $new; settle it by hand" >&2
+        exit 1
+      }
+    fi
+  done
+fi
 KEV_REPO_URL="${KEV_REPO_URL:-https://github.com/jaredpalmer/kev.git}"
 case "${KEV_API_KEY:-}" in
   change-me|changeme) KEV_API_KEY="" ;;
@@ -95,11 +111,11 @@ cmd_serve() {
 
 cmd_agent_install() {
   require_checkout
-  mkdir -p "$AGENT_DIR" "$DIR/logs"
+  mkdir -p "$AGENT_DIR" "$LOGS"
   # launchd passes the agent only the environment the plist names, so the
   # config root this install read goes in it, or `serve` would read another.
   sed -e "s|@LABEL@|$LABEL|g" -e "s|@DIR@|$DIR|g" -e "s|@HOME@|$HOME|g" \
-    -e "s|@CONFIG@|$SYSTEM_TOOLS_CONFIG|g" \
+    -e "s|@CONFIG@|$SYSTEM_TOOLS_CONFIG|g" -e "s|@LOGS@|$LOGS|g" \
     "$SRC_PLIST" > "$DST_PLIST"
   if is_loaded; then
     launchctl bootout "$SERVICE" 2>/dev/null || true
@@ -120,7 +136,7 @@ cmd_agent_install() {
   launchctl kickstart "$SERVICE" >/dev/null
   echo "kev: started $LABEL ($URL, $KEV_MODEL)"
   echo "  plist: $DST_PLIST"
-  echo "  log:   $DIR/logs/kev.err.log"
+  echo "  log:   $LOGS/kev.err.log"
 }
 
 cmd_agent_uninstall() {

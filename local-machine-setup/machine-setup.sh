@@ -8160,7 +8160,7 @@ cmd_doctor_sd() {
 # failure. hub-ready reads it.
 DOCTOR_GATE_RECORD="${XDG_STATE_HOME:-$HOME/.local/state}/machine-setup/doctor-gate-last"
 # The weekly job's stamp (cron-jobs.sh record_stamp); a test points it elsewhere.
-DOCTOR_GATE_STAMP="${DOCTOR_GATE_STAMP:-$ROOT/local-cron-jobs/logs/.doctor-gate-weekly.stamp}"
+DOCTOR_GATE_STAMP="${DOCTOR_GATE_STAMP:-$HOME/.local/state/system/cron-jobs/logs/.doctor-gate-weekly.stamp}"
 DOCTOR_GATE_WAIT=3600
 
 cmd_doctor_gate() {

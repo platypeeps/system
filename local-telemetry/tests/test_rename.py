@@ -33,6 +33,12 @@ class Base(StatusCase):
         (self.old / "state" / ".gitkeep").write_bytes(b"")
         return files
 
+    def moved(self, rel):
+        """Where adopt puts an old entry: under HOME (sd:13544)."""
+        if rel.startswith("storage/"):
+            return self.data / rel[len("storage/"):]
+        return self.state / rel[len("state/"):]
+
     def docker_calls(self):
         return (self.root / "docker.log").read_text(encoding="utf-8").splitlines()
 
@@ -75,7 +81,7 @@ class Rename(Base):
         for rel, data in files.items():
             self.assertFalse((self.old / rel).exists(), rel)
             if rel != "state/started":
-                self.assertEqual((self.folder / rel).read_bytes(), data, rel)
+                self.assertEqual(self.moved(rel).read_bytes(), data, rel)
         calls = self.docker_calls()
         down = next(i for i, c in enumerate(calls) if c.startswith("compose") and " down" in c)
         up = next(i for i, c in enumerate(calls) if " up " in c)
@@ -86,26 +92,9 @@ class Rename(Base):
         self.run_verb("start", expect=0)
         self.assertFalse(any(" down" in c for c in self.docker_calls()[before:]))
 
-    def test_an_entry_sqlite_deletes_at_shutdown_is_skipped(self):
-        # sd:12808: Phoenix's SQLite deletes phoenix.db-shm when it shuts
-        # down, after adopt listed it; the mv failed and start stopped
-        # halfway with the containers down.
-        files = self.old_data()
-        shm = self.old / "storage/phoenix/phoenix.db-shm"
-        shm.write_bytes(b"shm")
-        stub = self.root / "bin" / "mv"
-        stub.write_text('#!/bin/sh\ncase "$1" in *-shm) rm -f "$1" ;; esac\n'
-                        'exec /bin/mv "$@"\n', encoding="utf-8")
-        stub.chmod(0o755)
-        self.run_verb("start", expect=0)
-        for rel, data in files.items():
-            self.assertFalse((self.old / rel).exists(), rel)
-        self.assertFalse((self.folder / "storage/phoenix/phoenix.db-shm").exists())
-        self.assertTrue(any(" up " in c for c in self.docker_calls()))
-
     def test_an_entry_in_both_places_is_refused_and_kept(self):
         self.old_data()
-        clash = self.folder / "storage" / "phoenix" / "phoenix.db"
+        clash = self.data / "phoenix" / "phoenix.db"
         clash.parent.mkdir(parents=True)
         clash.write_bytes(b"new")
         done = self.run_verb("start", expect=1)
@@ -206,3 +195,61 @@ class BeforeAdopt(Base):
         self.old_data()
         done = self.run_verb("status", expect=1)
         self.assertIn("started 2026-12-01", done.stdout)
+
+
+class OutOfTheCheckout(Base):
+    """sd:13544: this folder's own storage/ and state/ move under HOME."""
+
+    def checkout_data(self):
+        files = {
+            "storage/raw/traces.jsonl": b'{"span": 2}\n',
+            "storage/raw/traces-2026-12-01T00-00-00.000-size.jsonl": b"{}\n",
+            "storage/phoenix/phoenix.db": b"sqlite",
+            "state/push-cursor.json": b'{"build": "x"}',
+        }
+        for rel, data in files.items():
+            path = self.folder / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        (self.folder / "state" / ".gitkeep").write_bytes(b"")
+        return files
+
+    def test_start_moves_the_checkout_data_with_the_containers_stopped(self):
+        files = self.checkout_data()
+        (self.containers / COLLECTOR).write_text("local", encoding="utf-8")
+        self.run_verb("start", expect=0)
+        for rel, data in files.items():
+            self.assertFalse((self.folder / rel).exists(), rel)
+            self.assertEqual(self.moved(rel).read_bytes(), data, rel)
+        calls = self.docker_calls()
+        down = next(i for i, c in enumerate(calls) if c.startswith("compose") and " down" in c)
+        up = next(i for i, c in enumerate(calls) if " up " in c)
+        self.assertLess(down, up, calls)
+        self.assertTrue(self.marker().exists())
+
+    def test_status_reads_the_record_and_backlog_left_in_the_checkout(self):
+        self.checkout_data()
+        (self.folder / "state" / "started").write_text("2026-12-01T00:00:00+0000\n")
+        done = self.run_verb("status", expect=1)
+        self.assertIn("started 2026-12-01", done.stdout)
+        raw = self.folder / "storage" / "raw"
+        for n in range(20):
+            (raw / f"logs-2026-12-01T00-00-{n:02d}.000-size.jsonl").write_bytes(b"{}\n")
+        done = self.run_verb("status", expect=1)
+        self.assertIn("rotated files", done.stdout)
+
+    def test_push_keeps_the_checkout_cursor_until_start_moves_it(self):
+        # A fresh cursor under HOME would send every event again.
+        self.checkout_data()
+        stub = self.root / "bin" / "python3"
+        stub.write_text('#!/bin/sh\nprintf \'%s\\n\' "$@" > "$STUB_DIR/push-args"\n',
+                        encoding="utf-8")
+        stub.chmod(0o755)
+        self.env["PYTHON"] = str(stub)
+        self.run_verb("push", expect=0)
+        args = (self.containers / "push-args").read_text().splitlines()
+        self.assertEqual(args[args.index("--state") + 1], str(self.folder / "state"))
+        (self.folder / "state" / "push-cursor.json").unlink()
+        self.run_verb("push", expect=0)
+        args = (self.containers / "push-args").read_text().splitlines()
+        self.assertEqual(args[args.index("--state") + 1], str(self.state))

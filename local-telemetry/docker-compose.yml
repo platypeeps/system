@@ -16,14 +16,14 @@ services:
       local.genai-traces.mode: ${GENAI_TRACES_MODE:-local}
     command: ["--config=/etc/otelcol-contrib/config.yaml"]
     # The image's own non-root user. Docker Desktop maps a bind mount's
-    # files to the user that writes them, so storage/raw stays writable.
+    # files to the user that writes them, so raw/ stays writable.
     user: "10001:10001"
     # The memory_limiter in collector.yaml refuses data at 80% of this.
     mem_limit: ${GENAI_TRACES_COLLECTOR_MEM:-512m}
     restart: unless-stopped
     volumes:
       - ./collector.yaml:/etc/otelcol-contrib/config.yaml:ro
-      - ./storage/raw:/out
+      - ${TELEMETRY_DATA:?run telemetry.sh}/raw:/out
     ports:
       - "127.0.0.1:${GENAI_TRACES_GRPC_PORT:-4337}:4317"
       - "127.0.0.1:${GENAI_TRACES_HTTP_PORT:-4338}:4318"
@@ -42,6 +42,6 @@ services:
       # Phoenix keeps traces forever by default; telemetry.sh sets this.
       PHOENIX_DEFAULT_RETENTION_POLICY_DAYS: ${GENAI_TRACES_RETENTION_DAYS:-14}
     volumes:
-      - ./storage/phoenix:/data
+      - ${TELEMETRY_DATA:?run telemetry.sh}/phoenix:/data
     ports:
       - "127.0.0.1:${GENAI_TRACES_UI_PORT:-6016}:6006"

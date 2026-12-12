@@ -4,6 +4,11 @@ Headless Claude Code jobs on a schedule, run by macOS launchd — no Claude
 Desktop, no open terminal, no cloud routine required. Each job is a headless
 `claude -p "<prompt>"` invocation using the CLI's stored credentials.
 
+`logs/` below is `~/.local/state/system/cron-jobs/logs`, out of the checkout
+(sd:13544). A checkout that still holds `logs/` moves it there on its first
+run, in one rename, and leaves a link; a file in both places fails every run,
+naming it, until you move or remove one.
+
 ## Usage
 
 ```sh

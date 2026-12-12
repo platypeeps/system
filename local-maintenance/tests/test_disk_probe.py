@@ -8,6 +8,7 @@ records free bytes before and after.
 """
 
 import fcntl
+import pathlib
 
 from tests.test_report import Harness, _stub
 
@@ -35,7 +36,8 @@ class DiskProbeTest(Harness):
         self.first.mkdir()
         self.second.mkdir()
         self.conf = f"disk|{self.first}|10\ndisk|{self.second}|15\n"
-        self.lock_dir = self.tmp / "local-cron-jobs" / "logs"
+        # cron-jobs' LOG_DIR, under HOME since sd:13544.
+        self.lock_dir = pathlib.Path(self.env["HOME"]) / ".local/state/system/cron-jobs/logs"
         self.lock_dir.mkdir(parents=True)
 
     def logged(self, tool):

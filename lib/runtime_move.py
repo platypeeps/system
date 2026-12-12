@@ -1,0 +1,108 @@
+"""Move a tool's runtime folder out of the checkout, once (sd:13544).
+
+    python3 -I lib/runtime_move.py [--link] OLD NEW [OLD NEW ...]
+
+Each pair moves OLD, a folder in the checkout, to NEW under ~/.local.
+Nothing happens when OLD is missing or already a symlink. A missing NEW
+takes OLD in one rename, so open files, locks and FIFOs keep their inodes.
+An existing NEW takes OLD's entries one rename each; an entry already in
+NEW is refused, never merged or written over, and stays in OLD. An entry
+gone since the listing is skipped. `.gitkeep` never moves.
+
+--link replaces an emptied OLD with a symlink to NEW, so a run that
+started on the old path, or a plist that names it, still finds its files.
+
+One lock per NEW (NEW's parent/.NEW-name.move.lock, flock) makes a
+second caller wait, then find the work done. Rename only: a move across
+disks is refused, as copying gigabytes is not this helper's job.
+
+Exit 0 when every pair is moved or had nothing to move; 1 with one line
+per refusal on stderr; 2 on bad arguments.
+"""
+
+import errno
+import fcntl
+import os
+import sys
+
+KEEP = ".gitkeep"
+
+
+def refuse(old, new, why):
+    print(f"runtime_move: {old} -> {new}: {why}", file=sys.stderr)
+
+
+def move_pair(old, new, link):
+    """Move one pair; True when nothing is left to refuse."""
+    if os.path.islink(old) or not os.path.lexists(old):
+        return True
+    if not os.path.isdir(old):
+        refuse(old, new, "the old path is no folder; nothing moved")
+        return False
+    if os.path.islink(new) or (os.path.lexists(new) and not os.path.isdir(new)):
+        refuse(old, new, "the new path is no plain folder; nothing moved")
+        return False
+    try:
+        if not os.path.lexists(new):
+            os.rename(old, new)
+        else:
+            left = []
+            for name in sorted(os.listdir(old)):
+                if name == KEEP:
+                    continue
+                if os.path.lexists(os.path.join(new, name)):
+                    left.append(name)
+                    continue
+                try:
+                    os.rename(os.path.join(old, name), os.path.join(new, name))
+                except FileNotFoundError:
+                    pass  # gone since the listing, as SQLite's -wal and -shm go
+            if left:
+                for name in left:
+                    refuse(old, new, f"{name} is in both; nothing written over: "
+                                     "move or remove one, then run again")
+                return False
+            if link:
+                if os.path.lexists(os.path.join(old, KEEP)):
+                    os.unlink(os.path.join(old, KEEP))
+                os.rmdir(old)
+        if link:
+            os.symlink(new, old)
+    except OSError as exc:
+        if exc.errno == errno.EXDEV:
+            refuse(old, new, "on another disk; move it by hand")
+        elif exc.errno == errno.ENOTEMPTY:
+            refuse(old, new, "an entry arrived during the move; run again")
+        else:
+            refuse(old, new, f"{exc.strerror} ({exc.filename})")
+        return False
+    return True
+
+
+def main(argv):
+    link = bool(argv) and argv[0] == "--link"
+    pairs = argv[1:] if link else argv
+    if not pairs or len(pairs) % 2:
+        print(__doc__.strip().splitlines()[2].strip(), file=sys.stderr)
+        return 2
+    for path in pairs:
+        if not os.path.isabs(path) or "\n" in path:
+            print(f"runtime_move: {path!r}: give an absolute path on one line", file=sys.stderr)
+            return 2
+    ok = True
+    for old, new in zip(pairs[::2], pairs[1::2]):
+        old, new = os.path.normpath(old), os.path.normpath(new)
+        if old == new or new.startswith(old + os.sep) or old.startswith(new + os.sep):
+            print(f"runtime_move: {old} and {new} overlap", file=sys.stderr)
+            return 2
+        parent = os.path.dirname(new)
+        os.makedirs(parent, exist_ok=True)
+        lock = os.path.join(parent, f".{os.path.basename(new)}.move.lock")
+        with open(lock, "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            ok = move_pair(old, new, link) and ok
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -26,7 +26,7 @@ def base_exporters():
 
 class Forwarding(StatusCase):
     def overlay(self):
-        return self.folder / "state" / "forward.yaml"
+        return self.state / "forward.yaml"
 
     def compose_calls(self):
         log = self.root / "docker.log"
@@ -186,7 +186,7 @@ class TrackedFiles(unittest.TestCase):
 
     def test_the_override_passes_no_value_in_the_environment(self):
         text = (FOLDER / OVERRIDE).read_text(encoding="utf-8")
-        self.assertIn("./state/forward.yaml:", text)
+        self.assertIn("${TELEMETRY_STATE:?run telemetry.sh}/forward.yaml:", text)
         self.assertNotIn("environment:", text)
         self.assertNotIn("${TRACES_FORWARD", text)
         for name in ("collector.yaml", "docker-compose.yml"):

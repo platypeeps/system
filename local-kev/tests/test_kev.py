@@ -22,6 +22,7 @@ FOLDER = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = FOLDER / "kev.sh"
 TEMPLATE = FOLDER / "kev.plist.template"
 LIB_CONFIG = FOLDER.parent / "lib" / "config.sh"
+LIB_MOVE = FOLDER.parent / "lib" / "runtime_move.py"
 
 # launchd holds no label: `launchctl print` fails, anything else succeeds.
 LAUNCHCTL = """#!/bin/sh
@@ -73,6 +74,8 @@ class KevCase(unittest.TestCase):
         shutil.copy(TEMPLATE, folder / "kev.plist.template")
         (self.tmp / "lib").mkdir()
         shutil.copy(LIB_CONFIG, self.tmp / "lib" / "config.sh")
+        if LIB_MOVE.exists():
+            shutil.copy(LIB_MOVE, self.tmp / "lib" / "runtime_move.py")
         self.folder = folder
         self.script = folder / "kev.sh"
         self.config = self.tmp / "config"
@@ -142,12 +145,45 @@ class TheEntrypoint(KevCase):
 
 
 class TheDefaultCheckout(KevCase):
-    def test_unset_kev_dir_runs_the_checkout_beside_the_wrapper(self):
-        beside = self.folder / "kev"
-        self.installed(beside)
+    def test_unset_kev_dir_runs_the_checkout_under_local_share(self):
+        data = self.home / ".local" / "share" / "system" / "kev"
+        self.installed(data)
         result = self.run_script("serve", env={"KEV_DIR": None})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"python [{beside}] -m kev.serve", self.calls.read_text())
+        self.assertIn(f"python [{data}] -m kev.serve", self.calls.read_text())
+
+    def test_a_checkout_beside_the_wrapper_moves_once_and_leaves_a_link(self):
+        # sd:13544: the 2 GB checkout sat in the system checkout. The link
+        # keeps the venv's editable install, which names the old path.
+        beside = self.folder / "kev"
+        self.installed(beside)
+        (self.folder / "logs").mkdir()
+        (self.folder / "logs" / "kev.err.log").write_text("old\n")
+        result = self.run_script("serve", env={"KEV_DIR": None})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = self.home / ".local" / "share" / "system" / "kev"
+        state = self.home / ".local" / "state" / "system" / "kev"
+        self.assertIn(f"python [{data}] -m kev.serve", self.calls.read_text())
+        self.assertTrue(beside.is_symlink())
+        self.assertTrue((data / "pyproject.toml").exists())
+        self.assertEqual((state / "kev.err.log").read_text(), "old\n")
+        self.assertTrue((self.folder / "logs").is_symlink())
+
+    def test_a_kev_dir_from_the_config_moves_nothing(self):
+        beside = self.folder / "kev"
+        self.installed(beside)
+        self.installed()
+        result = self.run_script("serve")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(beside.is_symlink())
+
+    def test_a_move_that_is_refused_fails_naming_it(self):
+        beside = self.folder / "kev"
+        self.installed(beside)
+        self.installed(self.home / ".local" / "share" / "system" / "kev")
+        result = self.run_script("status", env={"KEV_DIR": None})
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("pyproject.toml is in both", result.stderr)
 
 
 class TheStatus(KevCase):
@@ -242,7 +278,9 @@ class TheAgent(KevCase):
         calls = self.calls.read_text()
         self.assertIn(f"launchctl bootstrap gui/{os.getuid()} {plist}", calls)
         self.assertIn(f"launchctl kickstart gui/{os.getuid()}/example.test.kev", calls)
-        self.assertTrue((self.folder / "logs").is_dir())
+        logs = self.home / ".local" / "state" / "system" / "kev"
+        self.assertTrue(logs.is_dir())
+        self.assertIn(f"<string>{logs}/kev.err.log</string>", text)
 
     def test_the_agent_runs_at_standard_priority(self):
         # sd:3175. launchd's Background process type throttles the agent under

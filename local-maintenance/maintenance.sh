@@ -565,7 +565,8 @@ else
     grep -q '^ok' "$TMPD/disk.before" || exit 1
     exit 0
   fi
-  lock="$DIR/../local-cron-jobs/logs/.maintenance-nightly.flock"
+  # cron-jobs.sh run lock for the job, in its LOG_DIR (sd:13544).
+  lock="$HOME/.local/state/system/cron-jobs/logs/.maintenance-nightly.flock"
   exec 9>>"$lock" || { echo "maintenance.sh probe: cannot open the lock file $lock" >&2; exit 1; }
   taken=0
   # shellcheck disable=SC2016 # perl source

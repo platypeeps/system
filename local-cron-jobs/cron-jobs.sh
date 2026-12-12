@@ -103,7 +103,9 @@ JOBS_DIR="$CONF_DIR/jobs"
 JOB_HOST="$(printf '%s' "${CRON_JOBS_HOST:-$(hostname -s 2>/dev/null || hostname)}" | tr '[:upper:]' '[:lower:]')"
 HOST_JOBS_DIR="$JOBS_DIR/$JOB_HOST"
 EXTRA_JOB_DIRS="${CRON_JOBS_EXTRA_DIRS:-}"
-LOG_DIR="$ROOT/logs"
+# Logs and run records live under HOME, out of the checkout (sd:13544),
+# beside STATE_DIR and for the same reason: never XDG_STATE_HOME.
+LOG_DIR="$HOME/.local/state/system/cron-jobs/logs"
 FAIL_LOG="$LOG_DIR/failures.log"
 AGENT_DIR="$HOME/Library/LaunchAgents"
 # Per-label state: a LaunchAgent belongs to the user, not to a checkout, so
@@ -148,6 +150,16 @@ JOB_PATH="$JOB_PATH$HOME/.local/bin"
 [ "$BREW_PREFIX" = /usr/local ] || JOB_PATH="$JOB_PATH:/usr/local/bin"
 JOB_PATH="$JOB_PATH:/usr/bin:/bin:/usr/sbin:/sbin"
 
+# A checkout that still holds logs/ moves it to LOG_DIR once, in one
+# rename under a lock, and links the old path: a run that started before,
+# or a plist that names it, finds its files there. A file in both places
+# is refused, so every run fails naming it until the operator settles it.
+if [ -d "$ROOT/logs" ] && [ ! -L "$ROOT/logs" ]; then
+  python3 -I "$ROOT/../lib/runtime_move.py" --link "$ROOT/logs" "$LOG_DIR" || {
+    echo "cron-jobs.sh: could not move $ROOT/logs to $LOG_DIR; nothing runs until it moves" >&2
+    exit 1
+  }
+fi
 mkdir -p "$LOG_DIR"
 
 # Where the agent is, not what it is called. Same problem as the PATH above,
@@ -671,7 +683,7 @@ push_at_risk() { # job, exit code, log offset of this run's own output, [cause; 
   # not hold the next run off.
   if st_bounded 60 sh "$ROOT/../local-notify/notify.sh" \
       -t "$job failed on $(hostname -s): data at risk" -p high -c ntfy \
-      "${cause}exit $rc, and the run did not grade its data safe. Today has the report; log: local-cron-jobs/logs/$job.log" \
+      "${cause}exit $rc, and the run did not grade its data safe. Today has the report; log: ~/.local/state/system/cron-jobs/logs/$job.log" \
       >/dev/null 2>&1 8>&-; then
     date '+%Y-%m-%dT%H:%M:%S%z' > "$pushed" || true
   else
@@ -820,13 +832,13 @@ report_unrecorded() { # job, log offset, run identity, start, end, exit
   local saved=0
   queue_append "$LOG_DIR/.$1.unreported" "$2 $3 $4 $5 $6
 " || saved=1
-  osascript -e "display notification \"Job '$1': report not recorded. See local-cron-jobs/logs/$1.log.\" with title \"cron-jobs report\"" 2>/dev/null || true
+  osascript -e "display notification \"Job '$1': report not recorded. See ~/.local/state/system/cron-jobs/logs/$1.log.\" with title \"cron-jobs report\"" 2>/dev/null || true
   # Optional phone push via ntfy.sh: set NTFY_TOPIC in <config>/cron-jobs/notify.conf.
   local NTFY_TOPIC=""
   # shellcheck source=/dev/null
   [ ! -f "$CONF_DIR/notify.conf" ] || . "$CONF_DIR/notify.conf"
   [ -z "$NTFY_TOPIC" ] || curl -s -m 10 -H "Title: cron-jobs: $1 report not recorded" -H "Priority: high" \
-    -d "On $(hostname -s). Log: local-cron-jobs/logs/$1.log from byte $2." \
+    -d "On $(hostname -s). Log: ~/.local/state/system/cron-jobs/logs/$1.log from byte $2." \
     "https://ntfy.sh/$NTFY_TOPIC" >/dev/null || true
   return "$saved"
 }

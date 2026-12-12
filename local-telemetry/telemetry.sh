@@ -51,18 +51,23 @@ PHOENIX=local-genai-phoenix
 # `start` leaves this marker and `stop` removes it. The containers restart
 # with Docker (`restart: unless-stopped`), so a missing container while the
 # marker exists is a failure, not a service nobody started.
-STARTED="$DIR/state/started"
+# Data and records live under HOME, out of the checkout (sd:13544); the
+# compose files mount these two, so they are exported.
+TELEMETRY_DATA="$HOME/.local/share/system/telemetry"
+TELEMETRY_STATE="$HOME/.local/state/system/telemetry"
+export TELEMETRY_DATA TELEMETRY_STATE
+STARTED="$TELEMETRY_STATE/started"
 
-# The folder this service ran from before sd:12652. A checkout that moves
-# past the rename keeps its untracked storage/ and state/ there, and the
-# containers keep writing them, until adopt moves them here. Every reader of
-# the raw files and the start record reads both until then.
+# The folders this service kept its storage/ and state/ in before: this
+# one until sd:13544, and the one it ran from before the sd:12652 rename.
+# The containers keep writing there until adopt moves both under HOME, so
+# every reader of the raw files and the start record reads all three.
 OLD="$(cd "$DIR/.." && pwd)/local-genai-traces"
 
 # started_record: the start record that exists, here or in the old folder;
 # nothing when neither does.
 started_record() {
-  for rec in "$STARTED" "$OLD/state/started"; do
+  for rec in "$STARTED" "$DIR/state/started" "$OLD/state/started"; do
     [ -f "$rec" ] && { echo "$rec"; return 0; }
   done
   return 0
@@ -83,7 +88,7 @@ applied_mode() {
 # The collector overlay that adds the second OTLP destination. start writes
 # it from TRACES_FORWARD_OTLP_ENDPOINT and _HEADERS; it holds the header
 # values, so it is the owner's alone and nothing prints it.
-FORWARD="$DIR/state/forward.yaml"
+FORWARD="$TELEMETRY_STATE/forward.yaml"
 
 compose() {
   docker compose -f "$DIR/docker-compose.yml" "$@"
@@ -182,7 +187,7 @@ render_forward() {
   esac
   # check_up asks for the checks alone: nothing is written.
   [ -z "${CHECK_ONLY:-}" ] || return 0
-  mkdir -p "$DIR/state"
+  mkdir -p "$TELEMETRY_STATE"
   # Docker makes a directory of a bind source that is missing.
   [ -d "$FORWARD" ] && rmdir "$FORWARD"
   rm -f "$FORWARD.tmp"
@@ -273,7 +278,9 @@ ARCHIVE_ALARM=20
 # backlog_fault: print why the backlog is a fault and return 0, else 1.
 backlog_fault() {
   count=0
-  for src in "$DIR"/storage/raw/traces-*.jsonl "$DIR"/storage/raw/metrics-*.jsonl \
+  for src in "$TELEMETRY_DATA"/raw/traces-*.jsonl "$TELEMETRY_DATA"/raw/metrics-*.jsonl \
+      "$TELEMETRY_DATA"/raw/logs-*.jsonl \
+      "$DIR"/storage/raw/traces-*.jsonl "$DIR"/storage/raw/metrics-*.jsonl \
       "$DIR"/storage/raw/logs-*.jsonl "$OLD"/storage/raw/traces-*.jsonl \
       "$OLD"/storage/raw/metrics-*.jsonl "$OLD"/storage/raw/logs-*.jsonl; do
     [ -f "$src" ] && count=$((count + 1))
@@ -316,7 +323,9 @@ archive() {
   esac
   moved=0
   failed=0
-  for src in "$DIR"/storage/raw/traces-*.jsonl "$DIR"/storage/raw/metrics-*.jsonl \
+  for src in "$TELEMETRY_DATA"/raw/traces-*.jsonl "$TELEMETRY_DATA"/raw/metrics-*.jsonl \
+      "$TELEMETRY_DATA"/raw/logs-*.jsonl \
+      "$DIR"/storage/raw/traces-*.jsonl "$DIR"/storage/raw/metrics-*.jsonl \
       "$DIR"/storage/raw/logs-*.jsonl "$OLD"/storage/raw/traces-*.jsonl \
       "$OLD"/storage/raw/metrics-*.jsonl "$OLD"/storage/raw/logs-*.jsonl; do
     [ -f "$src" ] || continue
@@ -327,7 +336,7 @@ archive() {
     fi
   done
   if [ "$failed" -gt 0 ]; then
-    echo "local-telemetry: FAIL — archived $moved, $failed failed and stay in storage/raw"
+    echo "local-telemetry: FAIL — archived $moved, $failed failed and stay where they were"
     exit 1
   fi
   echo "local-telemetry: OK — archived $moved rotated file(s) to $dest"
@@ -393,45 +402,43 @@ up() {
 }
 
 
-# old_entries: print each data or record entry left in the old folder, one
-# per line; nothing when there is none.
+# old_entries: print each data or record entry left in a legacy folder
+# (this one, or ../local-genai-traces), one per line; nothing when none is.
 old_entries() {
-  for sub in storage/raw storage/phoenix state; do
-    for e in "$OLD/$sub"/* "$OLD/$sub"/.[!.]* "$OLD/$sub"/..?*; do
-      [ -e "$e" ] || [ -L "$e" ] || continue
-      [ "${e##*/}" = .gitkeep ] && continue
-      printf '%s\n' "$sub/${e##*/}"
+  for root in "$DIR" "$OLD"; do
+    for sub in storage/raw storage/phoenix state; do
+      [ -L "$root/$sub" ] && continue
+      for e in "$root/$sub"/* "$root/$sub"/.[!.]* "$root/$sub"/..?*; do
+        [ -e "$e" ] || [ -L "$e" ] || continue
+        [ "${e##*/}" = .gitkeep ] && continue
+        printf '%s\n' "$e"
+      done
     done
   done
 }
 
-# adopt: move what old_entries names into this folder, once. The
-# containers stop first (the compose project and container names did not
-# change), so Phoenix's store is not moved while it writes. One mv per
-# entry, a rename on the same disk: a stopped run leaves each entry in one
-# place, and the next start or update moves the rest. An entry in both
-# places is refused, never merged or written over.
+# adopt: move what old_entries names under HOME, once. The containers stop
+# first (the compose project and container names did not change), so
+# Phoenix's store is not moved while it writes. lib/runtime_move.py renames
+# each entry on the same disk, so a stopped run leaves each entry in one
+# place and the next start or update moves the rest; an entry in both
+# places is refused, never merged or written over, and nothing starts.
 adopt() {
-  left=$(old_entries)
-  [ -n "$left" ] || return 0
+  [ -n "$(old_entries)" ] || return 0
   if ! compose down; then
-    echo "local-telemetry: could not stop the containers to move $OLD/storage and state here; nothing moved (is Docker up?)" >&2
+    echo "local-telemetry: could not stop the containers to move storage/ and state/ under $HOME/.local; nothing moved (is Docker up?)" >&2
     exit 1
   fi
-  printf '%s\n' "$left" | while IFS= read -r rel; do
-    if [ -e "$DIR/$rel" ] || [ -L "$DIR/$rel" ]; then
-      echo "local-telemetry: $rel is in both $OLD and $DIR; nothing written over: move or remove one, then run start" >&2
-      exit 1
-    fi
-    mkdir -p "$DIR/${rel%/*}"
-    # An entry gone since the listing is skipped: SQLite deletes
-    # phoenix.db-shm and -wal as Phoenix shuts down (sd:12808).
-    if ! mv "$OLD/$rel" "$DIR/$rel"; then
-      if [ -e "$OLD/$rel" ] || [ -L "$OLD/$rel" ]; then exit 1; fi
-      echo "local-telemetry: $rel went away before the move; skipped" >&2
-    fi
-  done || exit 1
-  echo "local-telemetry: moved the data and records of local-genai-traces here"
+  set --
+  for root in "$OLD" "$DIR"; do
+    set -- "$@" "$root/storage/raw" "$TELEMETRY_DATA/raw" \
+      "$root/storage/phoenix" "$TELEMETRY_DATA/phoenix" "$root/state" "$TELEMETRY_STATE"
+  done
+  if ! python3 -I "$DIR/../lib/runtime_move.py" "$@"; then
+    echo "local-telemetry: settle what is in both, then run start" >&2
+    exit 1
+  fi
+  echo "local-telemetry: moved storage/ and state/ to $TELEMETRY_DATA and $TELEMETRY_STATE"
 }
 
 running() {
@@ -481,7 +488,7 @@ esac
 case "$1" in
   start)
     check_up
-    mkdir -p "$DIR/storage/raw" "$DIR/storage/phoenix" "$DIR/state"
+    mkdir -p "$TELEMETRY_DATA/raw" "$TELEMETRY_DATA/phoenix" "$TELEMETRY_STATE"
     adopt
     up
     date '+%Y-%m-%dT%H:%M:%S%z' > "$STARTED"
@@ -494,7 +501,7 @@ case "$1" in
       echo "local-telemetry: stop failed; the containers may still run (is Docker up?)" >&2
       exit 1
     fi
-    rm -f "$STARTED" "$OLD/state/started"
+    rm -f "$STARTED" "$DIR/state/started" "$OLD/state/started"
     ;;
   status)
     # Exit 3 means nothing to check: never started here. 1 means started and
@@ -575,9 +582,10 @@ case "$1" in
       echo "local-telemetry: update failed; pull did not complete (is Docker up?)" >&2
       exit 1
     fi
-    if [ -f "$STARTED" ] || [ -f "$OLD/state/started" ]; then
+    if [ -n "$(started_record)" ]; then
       check_up
     fi
+    mkdir -p "$TELEMETRY_DATA/raw" "$TELEMETRY_DATA/phoenix" "$TELEMETRY_STATE"
     adopt
     if [ -f "$STARTED" ]; then
       up
@@ -592,8 +600,12 @@ case "$1" in
       echo "local-telemetry: SKIP — GENAI_TRACES_MODE is off; nothing to send to"
       exit 3
     fi
+    # The cursor stays in this folder's state/ until start or update moves
+    # it: a fresh one under HOME would send every event again.
+    pstate="$TELEMETRY_STATE"
+    [ -f "$DIR/state/push-cursor.json" ] && [ ! -L "$DIR/state" ] && pstate="$DIR/state"
     exec "${PYTHON:-python3}" -I "$DIR/push.py" \
-      --endpoint "http://127.0.0.1:$GENAI_TRACES_HTTP_PORT" --state "$DIR/state"
+      --endpoint "http://127.0.0.1:$GENAI_TRACES_HTTP_PORT" --state "$pstate"
     ;;
   endpoint)
     # The standard OTel SDK pair an experiment exports to send traces here:
@@ -640,10 +652,10 @@ print(hub)' "$HOME/.config/sd/hub.json" 2>/dev/null) || hub=
     esac
     ;;
   tail)
-    live="$DIR/storage/raw/traces.jsonl"
-    if [ ! -e "$live" ] && [ -e "$OLD/storage/raw/traces.jsonl" ]; then
-      live="$OLD/storage/raw/traces.jsonl"
-    fi
+    live="$TELEMETRY_DATA/raw/traces.jsonl"
+    for f in "$DIR/storage/raw/traces.jsonl" "$OLD/storage/raw/traces.jsonl"; do
+      [ ! -e "$live" ] && [ -e "$f" ] && live="$f"
+    done
     exec tail -n "${2:-5}" -F "$live"
     ;;
   test)
@@ -659,14 +671,17 @@ usage: telemetry.sh start|stop|status|update|archive|push|endpoint|mode|tail|tes
 
   start        run what GENAI_TRACES_MODE names (docker compose, restart
                unless-stopped, so they come back with Docker) and record
-               that they were started (state/started). local: the
+               that they were started (~/.local/state/system/telemetry/
+               started). local: the
                collector and Phoenix; the collector also sends traces to
                TRACES_FORWARD_OTLP_ENDPOINT, or traces, metrics and logs
                to GENAI_TRACES_OTLP_ENDPOINT, when one is set. external: the collector
                alone, sending everything to GENAI_TRACES_OTLP_ENDPOINT.
                off: refuses; nothing runs. start and update first move
-               the storage/ and state/ that ../local-genai-traces kept
-               before the rename here, the containers stopped, once
+               the storage/ and state/ that this folder or
+               ../local-genai-traces kept to ~/.local/share/system/
+               telemetry and ~/.local/state/system/telemetry, the
+               containers stopped, once
   stop         stop and remove both containers, and clear that record
   status       report whether the mode's containers are up, the collector
                health check answers, and Phoenix /healthz answers with HTTP
@@ -681,7 +696,7 @@ usage: telemetry.sh start|stop|status|update|archive|push|endpoint|mode|tail|tes
                when the service was started; Phoenix data survives
                (start and update always recreate the collector, so it
                reads the current collector.yaml)
-  archive      move each rotated raw file (storage/raw/traces-*.jsonl,
+  archive      move each rotated raw file (raw/traces-*.jsonl,
                metrics-*.jsonl, logs-*.jsonl; never a live one) into GENAI_TRACES_ARCHIVE_DIR,
                gzipped and checked; the only deleter of rotated files, it
                deletes nothing there. Exits 0 done, 3 nothing to do (unset,
@@ -703,7 +718,7 @@ usage: telemetry.sh start|stop|status|update|archive|push|endpoint|mode|tail|tes
   mode [--applied]
                print the mode: local, off or external; --applied, the one
                the collector container runs (nothing without one)
-  tail [n]     follow the raw OTLP JSON file (storage/raw/traces.jsonl)
+  tail [n]     follow the raw OTLP JSON file (raw/traces.jsonl)
   test         run this folder's tests
 
 environment: GENAI_TRACES_GRPC_PORT (4337), GENAI_TRACES_HTTP_PORT (4338),
