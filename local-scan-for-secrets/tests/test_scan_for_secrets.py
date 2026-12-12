@@ -1717,6 +1717,16 @@ class JsonAwareMask(unittest.TestCase):
         self.assertEqual(1, count)
         self.assertNotIn(value.decode(), json.loads(new)["t"])
 
+    def test_a_json_payload_in_a_plain_line_is_masked_in_its_escaped_form(self):
+        # Ruled on purpose (build 3603): a history line holds the value as
+        # a JSON writer wrote it, and leaving it leaves a decodable copy.
+        value = b"Qx7mP2/abc123zz"
+        data = b"curl -d '{\"password\":\"Qx7mP2\\/abc123zz\"}' example.test\n"
+        new, count, _, left = self.masked_json(data, [("secret:x", value)])
+        self.assertEqual((1, []), (count, left))
+        self.assertNotIn(b"Qx7mP2", new)
+        self.assertTrue(new.startswith(b"curl -d '{\"password\":\"") and new.endswith(b"\"}' example.test\n"))
+
     def test_mask_file_reads_a_jsonl_suffix_as_json(self):
         with tempfile.TemporaryDirectory() as tmp:
             for name, aware in (("a.jsonl", True), ("a.json", True), ("a.txt", False)):
