@@ -1218,6 +1218,42 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         self.assertTrue((self.fx.folder / "logs").is_symlink())
         self.assertIn("[private]", (state / "private.log").read_text())
 
+    def test_a_pending_report_is_never_parked_or_moved_beside_another_log(self):
+        # Review round 4: `.<job>.unreported` holds a byte offset into the
+        # checkout's <job>.log. Parking that log and moving the record made
+        # replay read the offset in HOME's log; parking the record put it
+        # outside replay's scan. With a report pending and a file in both,
+        # the move is refused, as before parking existed.
+        state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
+        state.mkdir(parents=True)
+        (state / "private.log").write_text("other bytes\n")
+        old = self.fx.folder / "logs"
+        (old / "private.log").write_text("the run the record names\n")
+        (old / ".private.unreported").write_text("0 run-1 1 2 1\n")
+        (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        result = self.fx.exec_job("private", extra_env=self.extra_env())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("private.log is in both", result.stderr)
+        self.assertIn("a report waits", result.stderr)
+        self.assertFalse(old.is_symlink())
+        self.assertEqual((old / ".private.unreported").read_text(), "0 run-1 1 2 1\n")
+        self.assertEqual((old / "private.log").read_text(), "the run the record names\n")
+        self.assertEqual((state / "private.log").read_text(), "other bytes\n")
+        self.assertFalse((state / ".private.unreported").exists())
+        self.assertEqual(list(state.parent.glob("logs.from-checkout-*")), [])
+
+    def test_a_pending_report_moves_with_its_log_when_nothing_is_in_both(self):
+        state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
+        state.mkdir(parents=True)
+        old = self.fx.folder / "logs"
+        (old / "other.log").write_text("the run the record names\n")
+        (old / ".other.unreported").write_text("0 run-1 1 2 1\n")
+        (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        result = self.fx.exec_job("private", extra_env=self.extra_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((state / "other.log").read_text(), "the run the record names\n")
+        self.assertEqual((state / ".other.unreported").read_text(), "0 run-1 1 2 1\n")
+
     def test_a_checkout_without_the_move_helper_logs_where_its_own_code_does(self):
         # The checkout moved back under a run that had started: the helper
         # is gone, and the checkout's logs/ is where its code writes.

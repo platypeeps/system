@@ -16,6 +16,8 @@ started on the old path, or a plist that names it, still finds its files.
 NEW.from-checkout-<UTC time>, beside NEW, named on stderr. For logs,
 where a refusal would stop every run: a checkout that moved back (a pin
 a satellite follows, a revert) lets older code fill OLD again.
+Entries that name each other (a record with an offset in a log) do not
+stay together: a caller that holds such runs --check first (cron-jobs).
 
 --check moves nothing: it names each entry in both and exits 1, so a
 caller can refuse before it stops what writes there.

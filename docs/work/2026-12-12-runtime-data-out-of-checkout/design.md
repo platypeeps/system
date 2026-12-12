@@ -31,6 +31,9 @@ started before.
 
 - cron-jobs: every run moves `logs/` first, with `--link --aside`: a file
   in both places is parked beside the target, so no run stops.
+  With a report waiting in the checkout's `logs/` and a file in both, the
+  run checks first (`--check`) and stops with nothing moved: the record
+  names a byte offset in its own log.
 - kev: with `KEV_DIR` unset, every run moves the checkout and `logs/`, with
   `--link`; the venv's editable install names the old path.
 - telemetry: `start` and `update` stop the containers, then move without a
@@ -70,6 +73,8 @@ in the checkout, as that checkout's code does.
 | maintenance probe before the cron-jobs move | the job's flock | a lock made under HOME | the probe locks the checkout's logs/ until the move | `test_before_cron_jobs_moved_its_logs_the_probe_locks_there` |
 | maintenance probe, fresh clone | the job's flock | no logs/ anywhere | the probe makes the HOME folder | `test_with_no_logs_folder_anywhere_the_probe_makes_its_own` |
 | cron-jobs run after the checkout moved back and forward | logs/ filled again by older code | files in both | the checkout's copy is parked in logs.from-checkout-<time>; the run goes on; a lock an older run still holds is parked with it | `test_a_log_in_both_places_is_set_aside_and_the_run_goes_on` |
+| cron-jobs run, a report waits in the checkout's logs/ | none | a file in both | refused before any rename (`--check`); record and log stay together; nothing runs until the operator settles it | `test_a_pending_report_is_never_parked_or_moved_beside_another_log` |
+| cron-jobs run, a report waits, nothing in both | record and log renamed | none | both move; replay reads its own log | `test_a_pending_report_moves_with_its_log_when_nothing_is_in_both` |
 | cron-jobs run, checkout moved back under it | none | the move helper is gone | the run logs in the checkout's logs/, as that checkout's code does | `test_a_checkout_without_the_move_helper_logs_where_its_own_code_does` |
 | kev run after the checkout moved back and forward | logs/ filled again | log files in both | parked in kev.from-checkout-<time>; kev starts | `test_logs_in_both_places_are_set_aside` |
 | kev run, checkout moved back under it | none | the move helper is gone | kev runs the checkout and logs/ beside the wrapper | `test_a_checkout_without_the_move_helper_runs_the_checkout_beside_it` |
