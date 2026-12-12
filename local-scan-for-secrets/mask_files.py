@@ -23,17 +23,26 @@ length of every match not yet fully written, because a half-masked value no
 longer matches and the next run cannot find it. A failed fsync lists them
 all. `git show 8aef46ba:docs/work/2026-10-08-mask-rewrite/design.md` has the failure table.
 
-In a JSON file (a name holding `.json`, or text that opens with `{` or `[`)
-a value is matched as a JSON writer holds it (`json_forms`, sd:13543), and
-every mask stays inside one JSON string and starts and ends on an escape
-boundary: a raw match on the tail of an escape (`\\n` then a value starting
-`n`), inside `\\uXXXX` hex, in a number or across a quote would break the
-record. A value match that does not fit is left and named with its offset
-(`LEFT`), never cut, and fails the run; a pattern match is cut at the end of
-its string, so it never reaches the next field or record, and one that
-starts outside any string is left and named too. Re-encoding a
-record would change its length, so the encoded form is searched instead,
-and the mask stays in place.
+JSON is decided per record, never per file (sd:13543): the whole text
+when it parses as one JSON document, else each line that parses, and a last
+line still being written after one that did. Its name and first byte say
+nothing: a shell history that opens with `[ -f x ]` is plain text. Any
+other line is plain text and is masked raw.
+
+In a record, a value is matched as a JSON writer holds it (`json_forms`),
+and every mask stays inside JSON strings, on escape boundaries: a raw match
+on the tail of an escape (`\\n` then a value starting `n`), inside
+`\\uXXXX` hex, in a number or across a quote would break the record. A
+value match that does not fit one string is left and named with its offset
+(`LEFT`), never cut, and fails the run. A pattern is tried string by
+string: a match that would run past its string's end is tried again inside
+that string (a PEM header with no END there masks as the header, and the
+search goes on right after it, so a later complete key is still found);
+one that needs more than one string (`"Authorization": "Bearer ..."`) is
+kept inside its record and masks its part of every string it covers. A
+match no string holds any part of is `LEFT` too. Re-encoding a record would
+change its length, so the encoded form is searched instead, and the mask
+stays in place.
 """
 
 from __future__ import annotations
@@ -120,11 +129,6 @@ def json_forms(val: bytes) -> list[bytes]:
 STRING = re.compile(rb'"((?:[^"\\\n]|\\[^\n])*)"')
 
 
-def string_regions(data: bytes) -> list[tuple[int, int]]:
-    """The content span of every JSON string in `data`, in order."""
-    return [m.span(1) for m in STRING.finditer(data)]
-
-
 def escape_start(data: bytes, i: int) -> int:
     """The start of the escape that covers byte `i`, or `i` when none does."""
     run = 0
@@ -139,66 +143,142 @@ def escape_start(data: bytes, i: int) -> int:
     return i
 
 
-def region_of(regions: list[tuple[int, int]], at: int) -> tuple[int, int] | None:
-    """The string region that holds byte `at`, if any."""
-    i = bisect.bisect_right(regions, (at, float("inf"))) - 1
-    if i >= 0 and regions[i][0] <= at < regions[i][1]:
-        return regions[i]
+def parses(text: bytes) -> bool:
+    try:
+        json.loads(text)
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
+def json_spans(data: bytes) -> list[tuple[int, int]]:
+    """The byte spans read as JSON, in order: the whole text when it is one
+    JSON document, else each line that parses, and a last line with no
+    newline yet (a record being written) after a line that did."""
+    if data.lstrip()[:1] in (b"{", b"[") and parses(data):
+        return [(0, len(data))]
+    spans, start = [], 0
+    while start < len(data):
+        newline = data.find(b"\n", start)
+        end = len(data) if newline < 0 else newline
+        if data[start:end].lstrip()[:1] in (b"{", b"[") and (parses(data[start:end]) or (newline < 0 and spans)):
+            spans.append((start, end))
+        start = end + 1
+    return spans
+
+
+def span_of(spans: list[tuple[int, int]], at: int) -> tuple[int, int] | None:
+    """The span that holds byte `at`, if any: a JSON span or a string region."""
+    i = bisect.bisect_right(spans, (at, float("inf"))) - 1
+    if i >= 0 and spans[i][0] <= at < spans[i][1]:
+        return spans[i]
     return None
 
 
-def fitted(data: bytes, regions, start: int, end: int, cut: bool) -> tuple[int, int] | None:
-    """[start, end) inside one JSON string, both ends on escape boundaries;
-    with `cut`, its end moved back until it fits. None when it cannot."""
-    region = region_of(regions, start)
-    if region is None or escape_start(data, start) != start:
-        return None
-    if end > region[1]:
-        if not cut:
-            return None
-        end = region[1]
-    if end < region[1] and escape_start(data, end) != end:
-        if not cut:
-            return None
-        end = escape_start(data, end)
-    return (start, end) if end > start else None
+def fitted(data: bytes, regions, start: int, end: int) -> bool:
+    """Whether [start, end) lies in one JSON string, on escape boundaries."""
+    region = span_of(regions, start)
+    return (region is not None and end <= region[1] and escape_start(data, start) == start
+            and (end == region[1] or escape_start(data, end) == end))
 
 
-def literal_spans(data: bytes, val: bytes, regions, left: list) -> list[tuple[int, int]]:
-    """Each span of `val` to mask, none overlapping; `regions` None reads the
-    data as plain text. A JSON match that does not fit goes to `left`."""
+def parts(data: bytes, regions, start: int, end: int) -> list[tuple[int, int]]:
+    """The part of [start, end) inside each JSON string it covers, widened to
+    whole escapes."""
+    found = []
+    i = max(bisect.bisect_right(regions, (start, float("inf"))) - 1, 0)
+    while i < len(regions) and regions[i][0] < end:
+        low, high = max(start, regions[i][0]), min(end, regions[i][1])
+        if low < high:
+            low = escape_start(data, low)
+            at = escape_start(data, high)
+            if high < regions[i][1] and at != high:
+                high = min(regions[i][1], at + (6 if data[at + 1:at + 2] == b"u" else 2))
+            found.append((low, high))
+        i += 1
+    return found
+
+
+def literal_spans(data: bytes, val: bytes, spans, regions, left: list) -> list[tuple[int, int]]:
+    """Each span of `val` to mask, none overlapping, in every form a JSON
+    writer holds it. In plain text every match is one; in a record a match
+    that does not fit one string goes to `left`."""
     found: list[tuple[int, int]] = []
     missed: list[tuple[int, int]] = []
-    for form in json_forms(val) if regions is not None else [val]:
+    for form in json_forms(val):
         at = data.find(form)
         while at >= 0:
             end = at + len(form)
             if all(end <= s or at >= e for s, e in found):
-                if regions is None or fitted(data, regions, at, end, cut=False):
+                if span_of(spans, at) is None or fitted(data, regions, at, end):
                     found.append((at, end))
                     at = data.find(form, end)
                     continue
                 missed.append((at, end))
             at = data.find(form, at + 1)
-    # A miss that a later form's match covers is no leftover.
+    # A miss that another form's match covers is no leftover.
     left += [m for m in missed if m not in left and not any(s <= m[0] < e for s, e in found)]
     return sorted(found)
+
+
+def pattern_spans(data: bytes, pat, spans, regions, left: list) -> tuple[int, list[tuple[int, int]]]:
+    """The matches of `pat` and the spans to mask for them. Plain text is
+    matched up to the next record. In a record a match is tried inside its
+    string first, then inside its record, and the search goes on where that
+    match ended, never where a longer one would have."""
+    count, found, pos = 0, [], 0
+    while True:
+        m = pat.search(data, pos)
+        if m is None:
+            return count, found
+        start, end = m.span()
+        pos = max(end, start + 1)
+        if end == start:
+            continue
+        record = span_of(spans, start)
+        if record is None:
+            i = bisect.bisect_right(spans, (start, float("inf")))
+            limit = spans[i][0] if i < len(spans) else len(data)
+            m = m if end <= limit else pat.match(data, start, limit)
+            if m is None or m.end() == start:
+                pos = start + 1
+                continue
+            pos = m.end()
+            count += 1
+            found.append((start, m.end()))
+            continue
+        region = span_of(regions, start)
+        inner = None if region is None else (m if end <= region[1] else pat.match(data, start, region[1]))
+        if inner is None or inner.end() == start:
+            inner = m if end <= record[1] else pat.match(data, start, record[1])
+        if inner is None or inner.end() == start:
+            pos = start + 1
+            continue
+        pos = inner.end()
+        cover = parts(data, regions, start, inner.end())
+        if cover:
+            count += 1
+            found += cover
+        elif inner.span() not in left:
+            left.append(inner.span())
 
 
 def masked(data: bytes, pairs, pats, json_aware: bool = False,
            left: list | None = None) -> tuple[bytes, int, int, list[tuple[int, int]]]:
     """Return the masked bytes, as long as `data`, the your-key count, the
     pattern count, and the sorted spans that changed, overlaps merged.
-    `json_aware` keeps every mask inside one JSON string; each value match
-    that does not fit goes to `left`. A mask adds no quote, backslash or
-    newline, so the string regions found first stay true."""
+    `json_aware` reads each record of `json_spans` as JSON and keeps every
+    mask there inside JSON strings; a match that does not fit goes to
+    `left`. Without it, all of `data` is plain text. A mask adds no quote,
+    backslash or newline, so the records and strings found first stay true."""
     left = [] if left is None else left
-    regions = string_regions(data) if json_aware else None
+    records = json_spans(data) if json_aware else []
+    regions = [m.span(1) for start, end in records for m in STRING.finditer(data, start, end)]
     new, count, spans = data, 0, []
     for name, val in pairs:
         if not val:
             continue
-        found = literal_spans(new, val, regions, left)
+        found = literal_spans(new, val, records, regions, left)
         if found:
             buf = bytearray(new)
             for start, end in found:
@@ -208,16 +288,12 @@ def masked(data: bytes, pairs, pats, json_aware: bool = False,
             spans += found
     pcount = 0
     for pat in pats:
-        found = [m.span() for m in pat.finditer(new)]
-        if regions is not None:
-            cut = [fitted(new, regions, s, e, cut=True) for s, e in found]
-            left += [span for span, fits in zip(found, cut) if not fits and span not in left]
-            found = [span for span in cut if span]
+        matches, found = pattern_spans(new, pat, records, regions, left)
         buf = bytearray(new)
         for start, end in found:
             buf[start:end] = fit(MARK, end - start)
         new = bytes(buf)
-        pcount += len(found)
+        pcount += matches
         spans += found
     merged: list[tuple[int, int]] = []
     for start, end in sorted(spans):
@@ -226,12 +302,6 @@ def masked(data: bytes, pairs, pats, json_aware: bool = False,
         elif end > start:
             merged.append((start, end))
     return new, count, pcount, merged
-
-
-def is_json(path: str, data: bytes) -> bool:
-    """A JSON or JSONL file: by a name holding `.json` (a rotated `.jsonl.1`
-    too), or by text that opens with `{` or `[` (a state file, no suffix)."""
-    return ".json" in os.path.basename(path) or data.lstrip()[:1] in (b"{", b"[")
 
 
 def mask_file(path: str, pairs, pats, apply: bool) -> Result:
@@ -246,7 +316,7 @@ def mask_file(path: str, pairs, pats, apply: bool) -> Result:
     with os.fdopen(fd, "rb") as f:
         data = f.read()
         left: list = []
-        new, count, pcount, spans = masked(data, pairs, pats, is_json(path, data), left)
+        new, count, pcount, spans = masked(data, pairs, pats, True, left)
         if not (count or pcount) or not apply:
             return Result(count, pcount, left)
         if not writable:

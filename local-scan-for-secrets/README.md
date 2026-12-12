@@ -323,8 +323,11 @@ file to see the rest; the scanner never prints a full secret).
    backslash or a tab escaped); `mask` masks them too. A store that does not
    read is named on stderr and the scan goes on. The values stay in memory:
    each reaches `rg` or `grep` on a pipe, never as an argument or a file.
-   In a `.json` or `.jsonl` file, `mask` masks a value only where its span
-   keeps every JSON escape and string end whole, so a record still parses.
+   `mask` decides JSON per record, not per file: a line that parses (or the
+   whole text, when it is one document) keeps every mask inside its JSON
+   strings, so the record still parses; any other line is plain text and
+   is masked raw. A match it cannot mask safely is printed as `LEFT` with
+   its offset, and the run exits 1.
    Catches a personal key pasted into a config even when its format isn't in
    the pattern list. Values never appear in output — findings are reported by
    variable name.

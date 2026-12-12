@@ -1521,13 +1521,14 @@ class JsonAwareMask(unittest.TestCase):
         self.assertNotIn(begin, first["t"])
         self.assertEqual("unrelated text " + end, second["t"])
 
-    def test_a_pattern_match_across_a_quote_is_cut_at_the_string_end(self):
-        data = b'{"a": "zzQx7mP2", "b": "abc yy"}\n'
-        new, _, pcount, _ = self.masked_json(data, pats=[re.compile(rb"zz[\s\S]{0,40}yy")])
-        record = json.loads(new)
-        self.assertEqual(1, pcount)
-        self.assertEqual("abc yy", record["b"])
-        self.assertNotIn("zz", record["a"])
+    def test_a_pattern_match_across_strings_masks_its_part_of_each(self):
+        # Never the bytes between the strings, and nothing past the match.
+        data = b'{"a": "zzQx7mP2", "b": "abc yy", "c": "kept yy"}' + b"\n"
+        new, _, pcount, left = self.masked_json(data, pats=[re.compile(rb"zz[\s\S]{0,40}?yy")])
+        self.assertEqual((1, []), (pcount, left))
+        self.assertEqual("kept yy", json.loads(new)["c"])
+        self.assertNotIn(b"zz", new)
+        self.assertNotIn(b"abc yy", new)
 
     def test_a_json_file_with_another_suffix_is_read_as_json(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1539,10 +1540,11 @@ class JsonAwareMask(unittest.TestCase):
                 json.loads(path.read_bytes())
 
     def test_a_pattern_match_outside_any_string_is_left_and_reported(self):
-        data = b'{"n": 1} ghp_' + b"x" * 36 + b"\n"
-        new, _, pcount, left = self.masked_json(data, pats=self.mod.parse_patterns("ghp_[A-Za-z0-9]{36}"))
+        # In a record that parses, a match no string holds any part of.
+        data = b'{"n": 123456789012345}\n'
+        new, _, pcount, left = self.masked_json(data, pats=[re.compile(rb"[0-9]{15}")])
         self.assertEqual((data, 0), (new, pcount))
-        self.assertEqual([(9, 49)], left)
+        self.assertEqual([(6, 21)], left)
 
     def test_a_left_match_is_named_and_fails_the_apply(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1578,8 +1580,115 @@ class JsonAwareMask(unittest.TestCase):
                 self.assertEqual(123456789012, record["n"])
                 self.assertNotIn(value, record["t"])
                 if record["t"] != before:
-                    # A pattern match is cut at its string's end, so "zz" alone may start one.
-                    self.assertTrue(value in before or "zz" in before, (before, record))
+                    self.assertTrue(value in before or ("zz" in before and "yy" in before), (before, record))
+
+    # Last review round of build 3603, class "the JSON mode guesses": what
+    # a file is from its name or first byte, what a match is by cutting at
+    # the first string end. Each record and each string now decides.
+
+    TOKEN = "ghp_" + "Zq7" * 12
+    PEM_BEGIN, PEM_END = "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----"
+
+    def real_patterns(self):
+        text = SCRIPT.read_text(encoding="utf-8")
+        return self.mod.parse_patterns(re.search(r"^PATTERNS='(.*?)'$", text, re.MULTILINE | re.DOTALL).group(1))
+
+    def test_a_pasted_pem_header_does_not_hide_a_later_complete_key(self):
+        key = self.PEM_BEGIN + "\nMIIabc123\n" + self.PEM_END
+        data = "".join(json.dumps({"t": t}) + "\n" for t in
+                       ("see " + self.PEM_BEGIN + " in the docs", "unrelated text", "my key " + key)).encode()
+        new, _, pcount, left = self.masked_json(data, pats=self.real_patterns())
+        first, second, third = (json.loads(line)["t"] for line in new.decode().splitlines())
+        self.assertNotIn(self.PEM_BEGIN, first)
+        self.assertEqual("unrelated text", second)
+        self.assertNotIn("MIIabc123", third)
+        self.assertNotIn(self.PEM_BEGIN, third)
+        self.assertEqual((2, []), (pcount, left))
+
+    def test_an_authorization_key_and_its_token_are_both_masked(self):
+        token = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo" + "="
+        data = (json.dumps({"headers": {"Authorization": "Bearer " + token}, "t": "kept"}) + "\n").encode()
+        new, _, pcount, left = self.masked_json(data, pats=self.real_patterns())
+        record = json.loads(new)
+        self.assertEqual((1, []), (pcount, left))
+        self.assertEqual("kept", record["t"])
+        self.assertNotIn(token, new.decode())
+        self.assertNotIn(token[:24], new.decode())
+
+    def masked_file(self, name, data, pairs=()):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / name
+            path.write_bytes(data)
+            result = self.mod.mask_file(str(path), list(pairs), self.real_patterns(), True)
+            return path.read_bytes(), result
+
+    def test_a_history_that_opens_with_a_bracket_or_brace_is_masked_raw(self):
+        value = b'Qx7mP2"abc123zz'
+        for opening in (b"[ -f notes ] && cat notes\n", b"{ echo a; echo b; }\n"):
+            for name in (".zsh_history", "notes.json", "old.jsonl.1"):
+                with self.subTest(opening=opening, name=name):
+                    data = opening + b"export GH=" + self.TOKEN.encode() + b"\ncurl -u x:" + value + b" example.test\n"
+                    new, result = self.masked_file(name, data, [("secret:x", value)])
+                    self.assertNotIn(self.TOKEN.encode(), new)
+                    self.assertNotIn(value, new)
+                    self.assertEqual((1, 1, []), (result.count, result.pcount, result.left))
+
+    def test_a_mixed_file_masks_each_line_by_its_own_kind(self):
+        value = b"nQx7mP2abc123"
+        plain = b"echo a\\" + value + b"\n"                       # plain text: masked raw
+        broken = b'{"t": "a"b ' + value + b'"}\n'                 # no JSON: masked raw
+        record = b'{"t": "a\\' + value + b'", "k": "' + value + b'"}\n'   # an escape tail, then a real copy
+        new, count, _, left = self.masked_json(plain + record + broken + record, [("secret:x", value)])
+        lines = new.split(b"\n")
+        self.assertNotIn(value, lines[0])
+        self.assertNotIn(value, lines[2])
+        for line in (lines[1], lines[3]):
+            parsed = json.loads(line)
+            self.assertEqual("a\nQx7mP2abc123", parsed["t"])
+            self.assertNotIn(value.decode(), parsed["k"])
+        self.assertEqual(4, count)
+        self.assertEqual(2, len(left))
+
+    def test_a_record_still_being_written_is_left_not_broken(self):
+        value = b"Qx7mP2abc123zz"
+        done = b'{"t": "' + value + b'"}\n'
+        open_ = b'{"t": "a\\n' + value
+        new, count, _, left = self.masked_json(done + open_, [("secret:x", value)])
+        self.assertEqual(1, count)
+        self.assertEqual(open_, new[len(done):])
+        self.assertEqual(1, len(left))
+
+    def test_any_mixed_file_keeps_its_records_and_masks_its_plain_lines(self):
+        # Property test: plain lines and records in any order, values over
+        # the bytes that escape. Every record parses, and no plain line
+        # keeps the value.
+        rng = random.Random(36030)
+        alphabet = ['"', "\\", "n", "u", "0", "a", "\t", "é", "/", " ", "{", "[", ":"]
+        for _ in range(300):
+            value = "".join(rng.choice(alphabet) for _ in range(rng.randint(12, 20)))
+            kinds, lines = [], []
+            for _ in range(rng.randint(1, 5)):
+                text = "".join(rng.choice(alphabet + [value]) for _ in range(rng.randint(0, 6)))
+                if rng.random() < 0.5:
+                    kinds.append("json")
+                    lines.append(json.dumps({"t": text}, ensure_ascii=rng.random() < 0.5))
+                else:
+                    kinds.append("plain")
+                    lines.append(rng.choice(["[ ", "{ ", "x "]) + text)
+            data = ("\n".join(lines) + "\n").encode()
+            if self.mod.json_spans(data) == [(0, len(data))]:
+                continue    # the plain lines happened to make one JSON document
+            new, _, _, _ = self.masked_json(data, [("secret:x", value.encode())])
+            for kind, before, after in zip(kinds, lines, new.decode().splitlines()):
+                parsed = None
+                try:
+                    parsed = json.loads(before)
+                except ValueError:
+                    pass
+                if parsed is not None:
+                    self.assertNotIn(value, json.dumps(json.loads(after), ensure_ascii=False), (before, after))
+                else:
+                    self.assertNotIn(value, after, (before, after))
 
     def test_mask_file_reads_a_jsonl_suffix_as_json(self):
         with tempfile.TemporaryDirectory() as tmp:
