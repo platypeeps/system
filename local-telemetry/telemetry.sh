@@ -600,10 +600,14 @@ case "$1" in
       echo "local-telemetry: SKIP — GENAI_TRACES_MODE is off; nothing to send to"
       exit 3
     fi
-    # The cursor stays in this folder's state/ until start or update moves
-    # it: a fresh one under HOME would send every event again.
+    # push writes its cursor and lock in this folder's state/ while that
+    # holds anything: a fresh cursor under HOME would send every event
+    # again, and a lock there would be a file in both, which adopt refuses
+    # at every start. start or update moves it all.
     pstate="$TELEMETRY_STATE"
-    [ -f "$DIR/state/push-cursor.json" ] && [ ! -L "$DIR/state" ] && pstate="$DIR/state"
+    for e in "$DIR/state"/* "$DIR/state"/.[!.]*; do
+      [ -e "$e" ] && [ "${e##*/}" != .gitkeep ] && [ ! -L "$DIR/state" ] && pstate="$DIR/state"
+    done
     exec "${PYTHON:-python3}" -I "$DIR/push.py" \
       --endpoint "http://127.0.0.1:$GENAI_TRACES_HTTP_PORT" --state "$pstate"
     ;;

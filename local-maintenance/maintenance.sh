@@ -565,8 +565,16 @@ else
     grep -q '^ok' "$TMPD/disk.before" || exit 1
     exit 0
   fi
-  # cron-jobs.sh run lock for the job, in its LOG_DIR (sd:13544).
-  lock="$HOME/.local/state/system/cron-jobs/logs/.maintenance-nightly.flock"
+  # cron-jobs.sh's run lock for the job, in its LOG_DIR (sd:13544). Until
+  # cron-jobs moves the checkout's logs/ there, the lock is the checkout's:
+  # one made under HOME first would be a file in both, and the move would
+  # refuse every run.
+  lock_dir="$DIR/../local-cron-jobs/logs"
+  if [ ! -d "$lock_dir" ] || [ -L "$lock_dir" ]; then
+    lock_dir="$HOME/.local/state/system/cron-jobs/logs"
+    mkdir -p "$lock_dir"
+  fi
+  lock="$lock_dir/.maintenance-nightly.flock"
   exec 9>>"$lock" || { echo "maintenance.sh probe: cannot open the lock file $lock" >&2; exit 1; }
   taken=0
   # shellcheck disable=SC2016 # perl source

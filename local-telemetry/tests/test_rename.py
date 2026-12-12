@@ -253,3 +253,28 @@ class OutOfTheCheckout(Base):
         self.run_verb("push", expect=0)
         args = (self.containers / "push-args").read_text().splitlines()
         self.assertEqual(args[args.index("--state") + 1], str(self.state))
+
+    def test_a_push_before_start_leaves_nothing_in_both_places(self):
+        # Review of sd:13544: the checkout's state/ held push.lock and no
+        # cursor, so push wrote its lock under HOME, and every start then
+        # refused "push.lock is in both". While the checkout's state/
+        # holds anything, push writes there; start moves it all.
+        state = self.folder / "state"
+        state.mkdir()
+        (state / "push.lock").write_text("")
+        (state / "started").write_text("2026-12-01T00:00:00+0000\n")
+        # Not named python3: adopt runs the real one for the move.
+        stub = self.root / "bin" / "push-python"
+        stub.write_text('#!/bin/sh\nwhile [ "$1" != --state ]; do shift; done\n'
+                        'mkdir -p "$2" && : > "$2/push.lock"\n', encoding="utf-8")
+        stub.chmod(0o755)
+        self.env["PYTHON"] = str(stub)
+        self.run_verb("push", expect=0)
+        self.assertFalse((self.state / "push.lock").exists())
+        done = self.run_verb("start", expect=0)
+        self.assertNotIn("in both", done.stderr)
+        self.assertTrue((self.state / "push.lock").exists())
+        self.assertFalse((state / "push.lock").exists())
+        # After the move, push writes under HOME.
+        self.run_verb("push", expect=0)
+        self.assertFalse((state / "push.lock").exists())

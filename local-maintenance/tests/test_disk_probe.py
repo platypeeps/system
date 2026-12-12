@@ -90,6 +90,29 @@ class DiskProbeTest(Harness):
         self.assertEqual(self.logged("brew"), [])
         self.assertIn("maintenance-nightly holds its lock", run.stdout)
 
+    def test_before_cron_jobs_moved_its_logs_the_probe_locks_there(self):
+        # Review of sd:13544: a lock made under HOME before cron-jobs moved
+        # its logs/ is a file in both places, and the move then refuses
+        # every run. Until the move, the probe takes the checkout's lock.
+        self.lock_dir.rmdir()
+        legacy = self.tmp / "local-cron-jobs" / "logs"
+        legacy.mkdir(parents=True)
+        with open(legacy / ".maintenance-nightly.flock", "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            run = self.maintenance(self.conf, "probe")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("maintenance-nightly holds its lock", run.stdout)
+        self.assertFalse(self.lock_dir.exists())
+
+    def test_with_no_logs_folder_anywhere_the_probe_makes_its_own(self):
+        # The tracked logs/.gitkeep is gone (sd:13544): a fresh clone has
+        # neither folder, and the probe still takes its lock.
+        self.lock_dir.rmdir()
+        run = self.maintenance(self.conf, "probe")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(self.logged("brew"), ["brew cleanup -s"])
+        self.assertTrue((self.lock_dir / ".maintenance-nightly.flock").exists())
+
     def test_a_held_lock_still_names_a_path_that_failed(self):
         missing = self.tmp / "missing"
         _stub(self.bin / "df", 'case "$2" in *missing) exit 1 ;; esac\n'
