@@ -436,6 +436,10 @@ class PromptJobPermissionsTest(unittest.TestCase):
         text = (pathlib.Path(__file__).resolve().parents[1] / "examples" / "dependabot-daily.job").read_text()
         self.assertRegex(text, r'(?m)^JOB_ALLOWED_TOOLS=')
         self.assertNotRegex(text, r'(?m)^JOB_UNRESTRICTED=')
+        # Lead review of sd:13576: the stored routine wraps sd-ship and git in
+        # st_step, which the allowlist refuses; the prompt says what replaces it.
+        self.assertIn("where the routine writes \\`st_step <seconds> <command>\\`", text)
+        self.assertIn("run \\`<command>\\` bare in its place", text)
 
 
 class PromptJobResultLineTest(unittest.TestCase):
