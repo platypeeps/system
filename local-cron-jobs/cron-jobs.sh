@@ -17,6 +17,14 @@
 #   JOB_DIR        optional working directory for the run (default: $HOME)
 #   JOB_MODEL      optional model override (JOB_PROMPT jobs only)
 #   JOB_CLAUDE_ARGS optional extra flags for the claude CLI
+#   JOB_ALLOWED_TOOLS permission rules (JOB_PROMPT jobs): claude runs with
+#                  --permission-mode dontAsk, --restricted and
+#                  --strict-mcp-config, gets only the tools these rules name,
+#                  and never --dangerously-skip-permissions (sd:13576)
+#   JOB_DISALLOWED_TOOLS optional deny rules, passed as --disallowedTools
+#   JOB_UNRESTRICTED=1 a legacy prompt job's explicit opt-in to
+#                  --dangerously-skip-permissions; `watchdog` flags a prompt
+#                  job that sets neither this nor JOB_ALLOWED_TOOLS
 #   JOB_RESULT_OK  optional ERE (JOB_PROMPT jobs only): the reply's last
 #                  `RESULT: ` line must match it, or the run fails
 #   JOB_TIMEOUT    optional run limit: seconds, or N followed by s, m or h;
@@ -294,6 +302,7 @@ load_job() {
   [ -f "$f" ] || { echo "ERROR: no such job '$1' (expected $f)" >&2; exit 1; }
   JOB_SCHEDULE="" JOB_PROMPT="" JOB_COMMAND="" JOB_DIR="" JOB_MODEL="" JOB_CLAUDE_ARGS=""
   JOB_RESULT_OK="" JOB_TIMEOUT="" CRON_JOBS_TIMEOUT_GRACE="$BASE_TIMEOUT_GRACE"
+  JOB_ALLOWED_TOOLS="" JOB_DISALLOWED_TOOLS="" JOB_UNRESTRICTED=""
   # shellcheck source=/dev/null
   # shellcheck disable=SC1090
   . "$f"
@@ -303,6 +312,13 @@ load_job() {
   if [ -n "$JOB_PROMPT" ] && [ -n "$JOB_COMMAND" ]; then
     echo "ERROR: $f sets both JOB_PROMPT and JOB_COMMAND — pick one" >&2; exit 1
   fi
+  if [ -n "$JOB_ALLOWED_TOOLS" ] && [ -n "$JOB_UNRESTRICTED" ]; then
+    echo "ERROR: $f sets both JOB_ALLOWED_TOOLS and JOB_UNRESTRICTED — pick one" >&2; exit 1
+  fi
+  case "$JOB_UNRESTRICTED" in
+    ""|1) ;;
+    *) echo "ERROR: $f: JOB_UNRESTRICTED is '$JOB_UNRESTRICTED'; set it to 1 or leave it unset" >&2; exit 1 ;;
+  esac
   # One decimal value for all three waits: Perl's, stop_workload's (cut
   # to the installed plist, keep_grace_in_plist) and the plist's ExitTimeOut. Checked here, before any plist is opened.
   JOB_GRACE="$(decimal "${CRON_JOBS_TIMEOUT_GRACE:-30}" 3600)" || {
@@ -1741,6 +1757,19 @@ if attrs:
     # line judged. The reply is kept in a file for the check and printed
     # after the agent exits, so such a job's log fills at the end, not live.
     local reply="$LOG_DIR/.$job.reply"
+    # JOB_ALLOWED_TOOLS: dontAsk denies what the rules do not name, and
+    # --restricted drops the inherited settings files (their Bash and MCP
+    # grants) and every code-running tool --tools does not name, so --tools
+    # is the rules' tool names: `Bash(gh pr view:*) Read` gives Bash,Read.
+    # --strict-mcp-config drops every MCP server (sd:13576).
+    local skip_permissions="--dangerously-skip-permissions" job_tools=""
+    if [ -n "$JOB_ALLOWED_TOOLS" ]; then
+      skip_permissions=""
+      job_tools="$(printf '%s\n' "$JOB_ALLOWED_TOOLS" | sed 's/([^)]*)//g' \
+        | tr ' ,\t' '\n\n\n' | grep -v '^$' | sort -u | paste -sd, -)"
+    else
+      echo "[$job] $(date '+%Y-%m-%dT%H:%M:%S%z') permissions: unrestricted (no JOB_ALLOWED_TOOLS)"
+    fi
     # The child opens the reply, not this shell: a signal to the runner runs
     # exec_exit with this shell's stdout, which has to be the log, and a
     # hand-run's tee waited for ever on the copy of the FIFO that bash kept
@@ -1753,7 +1782,9 @@ if attrs:
         sh -c 'reply="$1"; shift; exec "$@" > "$reply"' sh "$reply" \
         env SD_HANDOFF_RESTORE=0 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 \
         "$claude_bin" -p "$JOB_PROMPT" \
-        --dangerously-skip-permissions \
+        ${skip_permissions:+"$skip_permissions"} \
+        ${JOB_ALLOWED_TOOLS:+--permission-mode dontAsk --restricted --strict-mcp-config --tools "$job_tools" --allowedTools "$JOB_ALLOWED_TOOLS"} \
+        ${JOB_DISALLOWED_TOOLS:+--disallowedTools "$JOB_DISALLOWED_TOOLS"} \
         --debug-file "$debug_file" \
         ${JOB_MODEL:+--model "$JOB_MODEL"} \
         ${otel_settings:+--settings "$otel_settings"} \
@@ -1775,7 +1806,9 @@ if attrs:
       run_bounded "$job" "$JOB_TIMEOUT_SECONDS" \
         env SD_HANDOFF_RESTORE=0 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 \
         "$claude_bin" -p "$JOB_PROMPT" \
-        --dangerously-skip-permissions \
+        ${skip_permissions:+"$skip_permissions"} \
+        ${JOB_ALLOWED_TOOLS:+--permission-mode dontAsk --restricted --strict-mcp-config --tools "$job_tools" --allowedTools "$JOB_ALLOWED_TOOLS"} \
+        ${JOB_DISALLOWED_TOOLS:+--disallowedTools "$JOB_DISALLOWED_TOOLS"} \
         --debug-file "$debug_file" \
         ${JOB_MODEL:+--model "$JOB_MODEL"} \
         ${otel_settings:+--settings "$otel_settings"} \
@@ -2549,6 +2582,14 @@ cmd_watchdog() {
     [ -f "$(plist_for "$job")" ] || continue  # not installed on this machine
     [ "$job" = "watchdog-daily" ] && continue # its own log is this run
     load_job "$job"
+    # A prompt job that neither names its tools nor opts in runs with every
+    # permission skipped: flag it until it migrates (sd:13576).
+    if [ -n "$JOB_PROMPT" ] && [ -z "$JOB_ALLOWED_TOOLS" ] && [ -z "$JOB_UNRESTRICTED" ]; then
+      echo "- $job: prompt job runs unrestricted; set JOB_ALLOWED_TOOLS, or JOB_UNRESTRICTED=1 to opt in" >> "$stale"
+      since="$since$job: unrestricted prompt job, no JOB_ALLOWED_TOOLS
+"
+      echo "UNRESTRICTED $job"
+    fi
     # A manual job has no cadence to fall behind.
     if [ "$JOB_SCHEDULE" = manual ]; then echo "manual  $job"; continue; fi
     set -f

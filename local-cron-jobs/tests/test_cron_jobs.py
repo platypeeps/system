@@ -379,6 +379,65 @@ class JobTelemetryTagTest(unittest.TestCase):
         self.assertIn("OTEL_RESOURCE_ATTRIBUTES=host.name=hub,sd.job=plain\n", marker.read_text())
 
 
+class PromptJobPermissionsTest(unittest.TestCase):
+    """JOB_ALLOWED_TOOLS: a prompt job gets only the tools it names (sd:13576)."""
+
+    def setUp(self):
+        self.fx = Fixture()
+        self.addCleanup(self.fx.destroy)
+
+    def flag(self, argv, name):
+        self.assertIn(name, argv, argv)
+        return argv[argv.index(name) + 1]
+
+    def test_an_allowlisted_job_runs_under_dont_ask(self):
+        rules = "Read Grep Bash(gh pr view:*) Bash(sd-ship:*),Agent"
+        self.fx.write_job("nightly", PROMPT_JOB + f'JOB_ALLOWED_TOOLS="{rules}"\n'
+                          'JOB_DISALLOWED_TOOLS="Write Edit"\n')
+        result = self.fx.exec_job("nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = self.fx.claude_argv()
+        self.assertNotIn("--dangerously-skip-permissions", argv)
+        self.assertEqual(self.flag(argv, "--permission-mode"), "dontAsk")
+        self.assertEqual(self.flag(argv, "--allowedTools"), rules)
+        self.assertEqual(self.flag(argv, "--disallowedTools"), "Write Edit")
+        self.assertEqual(self.flag(argv, "--tools"), "Agent,Bash,Grep,Read")
+        self.assertIn("--restricted", argv)
+        self.assertIn("--strict-mcp-config", argv)
+
+    def test_an_allowlisted_result_job_runs_under_dont_ask(self):
+        self.fx.write_job("nightly", PROMPT_JOB + 'JOB_ALLOWED_TOOLS="Read"\n'
+                          'JOB_RESULT_OK="^RESULT: ok$"\n')
+        result = self.fx.exec_job("nightly", {"FAKE_CLAUDE_SAY": "RESULT: ok"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = self.fx.claude_argv()
+        self.assertNotIn("--dangerously-skip-permissions", argv)
+        self.assertEqual(self.flag(argv, "--permission-mode"), "dontAsk")
+
+    def test_a_legacy_job_keeps_its_skip_and_says_so(self):
+        self.fx.write_job("nightly", PROMPT_JOB)
+        result = self.fx.exec_job("nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = self.fx.claude_argv()
+        self.assertIn("--dangerously-skip-permissions", argv)
+        self.assertNotIn("--permission-mode", argv)
+        log = (self.fx.folder / "logs" / "nightly.log").read_text()
+        self.assertIn("permissions: unrestricted", log)
+
+    def test_both_declarations_are_refused(self):
+        self.fx.write_job("nightly", PROMPT_JOB + 'JOB_ALLOWED_TOOLS="Read"\nJOB_UNRESTRICTED=1\n')
+        result = self.fx.exec_job("nightly")
+        self.assertNotEqual(result.returncode, 0)
+        log = (self.fx.folder / "logs" / "nightly.log").read_text()
+        self.assertIn("pick one", result.stderr + log)
+        self.assertFalse(self.fx.claude_was_called())
+
+    def test_dependabot_daily_names_its_tools(self):
+        text = (pathlib.Path(__file__).resolve().parents[1] / "examples" / "dependabot-daily.job").read_text()
+        self.assertRegex(text, r'(?m)^JOB_ALLOWED_TOOLS=')
+        self.assertNotRegex(text, r'(?m)^JOB_UNRESTRICTED=')
+
+
 class PromptJobResultLineTest(unittest.TestCase):
     """JOB_RESULT_OK: a prompt job judged by its reply's last RESULT: line.
 
@@ -5241,6 +5300,24 @@ class WatchdogTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn("ok      demo", run.stdout)
         self.assertNotIn("SD_REPORT_ATTENTION", run.stdout)
+
+    def test_an_unrestricted_prompt_job_needs_attention(self):
+        # sd:13576: a prompt job with no JOB_ALLOWED_TOOLS runs with every
+        # permission skipped; the watchdog names it until it migrates.
+        self.install("demo", 3600)
+        self.fx.write_job("demo", PROMPT_JOB)
+        run = self.watchdog()
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("UNRESTRICTED demo", run.stdout)
+        self.assertRegex(run.stdout, r"(?m)^SD_REPORT_ATTENTION: watchdog on \S+: demo: unrestricted")
+
+    def test_an_opted_in_or_allowlisted_prompt_job_needs_nothing(self):
+        for extra in ("JOB_UNRESTRICTED=1\n", 'JOB_ALLOWED_TOOLS="Read"\n'):
+            self.install("demo", 3600)
+            self.fx.write_job("demo", PROMPT_JOB + extra)
+            run = self.watchdog()
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertNotIn("UNRESTRICTED", run.stdout)
 
     @staticmethod
     def stamp(ago):
