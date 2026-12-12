@@ -102,7 +102,7 @@ unfinished setup, a rembg not swapped, no token or the DINOv3 licence not
 accepted, `FAILED` when a probe itself fails: `einops`, the token, the
 licence or `sd.bulk_storage_root`. It exits 0
 when all is in place, 3 when nothing is installed and 1 otherwise.
-`local-health-check` reads those codes.
+`local-health-check` reads these codes.
 
 ## Moving a pin
 

@@ -49,7 +49,8 @@ usage: drive-intake.sh fetch|peek|report|stamp|status|test
             exit 0 stamped, 3 nothing to stamp, 1 no log
   status    config soundness, each root's presence, undelivered count, and how
             old the state is
-            exit 0 fresh, 3 stale or never run, 1 unusable
+            exit 0 fresh, 3 stale or never run, 1 unusable;
+            local-health-check reads these codes
   test      run the unittest suite in tests/
 
 Routes: data-export, document, correspondence, noise. Rules live in

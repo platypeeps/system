@@ -1,6 +1,6 @@
 """`machine-setup.sh promote` and the hub role as a state (hub failover slice 4, sd:4012).
 
-docs/work/2026-10-10-hub-failover/design.md, "The verb and its steps" and its
+docs/work/archive/2026-10/2026-10-10-hub-failover/design.md, "The verb and its steps" and its
 failure table. Every case runs the script against a fixture home with stubs:
 `sd-db` (fence and restore --newest), `sd`, `tailscale`, `launchctl` and the
 step-9 session never reach this Mac, its Tailscale node or a hub. Each step's

@@ -6,7 +6,7 @@ inject` call and writes the lines `env.sh` evals, encrypted, to one 0600
 file; the key sits in the Keychain item `system-tools/shell-cache`.
 `security -i` drops a command line over about 4 KB, too short for the
 lines themselves (measured on sd:11683). Design and failure table:
-docs/work/2026-11-30-secrets-one-reader/design.md, slice 4.
+docs/work/archive/2026-11/2026-11-30-secrets-one-reader/design.md, slice 4.
 
 No value is printed and none goes on an argument list: the template op
 reads holds references, the key goes to `security -i` and `openssl` on

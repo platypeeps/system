@@ -673,7 +673,7 @@ usage: telemetry.sh start|stop|status|update|archive|push|endpoint|mode|tail|tes
                started, or mode off), 1 when started and since gone or
                failing, containers run in mode off, or
                when 20 rotated files wait unarchived on the system disk —
-               local-health-check reads those codes.
+               local-health-check reads these codes.
   update       pull the latest images, and recreate the containers on them
                when the service was started; Phoenix data survives
                (start and update always recreate the collector, so it

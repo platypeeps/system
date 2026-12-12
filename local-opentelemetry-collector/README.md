@@ -16,7 +16,7 @@ cp .env.example ~/.config/system/opentelemetry-collector/.env   # first run: fil
 `status` exits 0 when the container is up and the health_check
 extension answers `/` with HTTP 2xx, 3 when there is nothing to check (not
 configured, or stopped), and 1 when it is up and failing or was started and
-is gone; `local-health-check` reads those codes. `start` writes
+is gone; `local-health-check` reads these codes. `start` writes
 `state/started` (gitignored) and `stop` removes it: the container runs with
 `--rm`, so a crash leaves nothing to find, and the marker is how `status`
 tells a crash from a deliberate stop. After a reboot or a Docker restart, a

@@ -1,6 +1,6 @@
 """`machine-setup.sh promote --undo`: a promoted satellite hands the role back (sd:4048).
 
-docs/work/2026-10-10-hub-failover/design.md, "How the records leave" and the
+docs/work/archive/2026-10/2026-10-10-hub-failover/design.md, "How the records leave" and the
 failure table's undo rows. Each case starts from a promoted satellite: no
 hub.json, the restored database, the fence reading holder and the hub role
 installed. The new hub's session is the pack's own `remote.connect`, answering

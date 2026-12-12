@@ -4,7 +4,7 @@
 # the operator approves or rejects in the dashboard.
 # Usage: nightly-review.sh run|test|help
 #
-# Design: docs/work/2026-10-12-review-queue/design.md, "Nightly review job".
+# Design: docs/work/archive/2026-10/2026-10-12-review-queue/design.md, "Nightly review job".
 # The store is the pack's (`sd-db review file|export|apply`); this script
 # opens no database. Each step is bounded (lib/bounded.sh), and a step that
 # fails stops the run with its exit code: a failed run is unknown, never

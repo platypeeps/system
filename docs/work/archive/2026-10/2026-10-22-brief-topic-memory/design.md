@@ -14,7 +14,7 @@ plugin's `sd-plugin.json`, the live workflow database read-only, and the `intel-
 ## What exists today
 
 - **Briefs.** The `intel-brief` vault routine (daily) and `intel-weekly` (Saturday) file each brief as an `item` row,
-  kind `report`, source `brief`, through `sd reports brief add` (sd:3459, `docs/work/2026-10-13-briefs-in-database/`).
+  kind `report`, source `brief`, through `sd reports brief add` (sd:3459, `docs/work/archive/2026-10/2026-10-13-briefs-in-database/`).
   The pack's `routine_briefs.counts` keeps series, day, words, lead and sha256 in `fields.brief`; the frontmatter's
   `signal-topics` and `quiet-topics` stay in the text only. The database holds 158 brief rows.
 - **The Briefs page.** `local-project-dashboard/sd_dashboard/briefs_screen.py:198` (`document`) lists them; Read opens

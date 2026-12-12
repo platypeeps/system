@@ -92,10 +92,11 @@ Deliberate deviations: each ends with its reason (`Why:`); conform a tool once t
 - No-arg runs the action: `local-ha-mcp` serves; `local-agent-meter` records a reading; `local-scan-for-secrets` scans the cwd. Why: MCP clients, installed cron job copies and the operator's shell aliases run the bare command from their own config.
 - Bash, not POSIX sh: `local-cswap` and `tests/ci-native.sh`. Why: both need arrays and `pipefail`.
 - Compose, not `--rm` and `docker run`: `local-telemetry` and `local-graphiti-mcp`. Why: local-telemetry needs `restart: unless-stopped`; graphiti runs upstream's multi-container stack.
-- Config outside `<root>/<tool>/`: `local-gito` sources `~/.gito/.env`; `local-prism` reads `~/.prism/.env`. Why: each wrapped tool reads its own documented file.
+- Config outside `<root>/<tool>/`: `local-gito` sources `~/.gito/.env`; `local-prism` reads `~/.prism/.env`; `local-trellis` reads one key from `TRELLIS_ENV_FILE` (the shell's `env.sh`). Why: each reads the file that already holds its value; a copy would be a second store.
 - `local-cswap` reads the tracked `cswap-auto.conf`. Why: it holds defaults only, and the environment overrides each.
 - `local-cron-jobs` uses `local`. Why: every `sh` it runs under has it, and its helpers recurse.
 - Not a shell entrypoint: `local-agent-meter` runs `agent-meter.py`. Why: it runs under its own runtime; a wrapper adds nothing.
+- `status` exits 0 or 3, never 1, so it declares nothing: `local-mock-mcp`, `local-opentelemetry-demo`. Why: each is a test fixture or demo started by hand; the sweep would run `claude` or `kubectl` on every machine for it.
 - `status` reports state and exits 0, so it declares nothing: `local-agent-prompt`, `local-ai-apps`, `local-bin-links`. Why: each is a report a person or machine-setup reads, with no service to be broken.
 
 ## Planned work lives in `docs/work/`

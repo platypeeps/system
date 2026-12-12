@@ -45,7 +45,7 @@ usage: herdr.sh start|resume|launch <dir> <label> <prompt>|snapshot|record <pane
              its recorded agent session; 3 when there is nothing to check
              (herdr not installed, or no state file for the session); 1 when
              the state file is present and the session or a pane is gone --
-             local-health-check reads those codes.
+             local-health-check reads these codes.
   test       run the unittest suite (tests/) against a fake `herdr` on
              PATH; extra arguments go to unittest (-v).
 

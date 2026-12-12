@@ -718,7 +718,10 @@ exec /bin/mv "$@"
                       f"the next run makes it again; holders: lsof +f -- {self.mount}", lines)
         # The exit stays 0 (a nonzero one pages as data at risk), so the
         # attention line carries the failed reclaim to Today's report.
-        self.assertIn(f"SD_REPORT_ATTENTION: sd-tmp reclaim did not run: {self.mount} is busy: "
+        # sd:13477: `on <host>:` files it under this machine's Operations
+        # on Today, as the pack's report reader matches it.
+        host = subprocess.run(["hostname", "-s"], capture_output=True, text=True, check=True).stdout.strip()
+        self.assertIn(f"SD_REPORT_ATTENTION: sd-tmp reclaim on {host}: did not run: {self.mount} is busy: "
                       f"hdiutil detach {dev} exited 16; the next run makes it again; "
                       f"holders: lsof +f -- {self.mount}", lines)
         self.assertTrue((self.mount / ".tmpdisk-ready").is_file())

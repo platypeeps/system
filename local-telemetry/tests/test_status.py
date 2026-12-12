@@ -128,7 +128,7 @@ class TheUsage(StatusCase):
 
     def test_help_exits_zero_and_declares_the_codes(self):
         done = self.run_verb("help", expect=0)
-        self.assertIn("local-health-check reads those codes", done.stdout)
+        self.assertIn("local-health-check reads these codes", done.stdout)
 
     def test_endpoint_prints_the_default_ports(self):
         done = self.run_verb("endpoint", expect=0)

@@ -3,7 +3,7 @@
 The dry run lists each one by file, line and name, with the secret name it
 gets; `--write` moves the values of the tool .env files into 1Password and
 rewrites their lines as `VAR=@secret:<name>` (sd:11641). Design and failure
-table: docs/work/2026-11-30-secrets-one-reader/design.md.
+table: docs/work/archive/2026-11/2026-11-30-secrets-one-reader/design.md.
 
 No value is printed, and none goes on an argument list: `op` takes it on
 stdin. Naming (ruling on sd:11641): `<tool>-<var>`, and a var inside a

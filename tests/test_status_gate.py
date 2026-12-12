@@ -93,5 +93,31 @@ class StatusAsksForItsConfigFolder(unittest.TestCase):
                 self.assertNotIn("no " + str(self.root / "config" / folder), done.stdout)
 
 
+class StatusDeclarations(unittest.TestCase):
+    """Convention 6's one sentence, worded one way (sd:13511): the intake
+    tools' `status` keeps 0/3/1, so the sweep reads them."""
+
+    DECLARED = ("local-drive-intake/drive-intake.sh", "local-mail-intake/mail-intake.sh")
+
+    def help_text(self, entry):
+        with tempfile.TemporaryDirectory() as tmp:
+            done = subprocess.run(["/bin/sh", str(ROOT / entry), "help"], capture_output=True, text=True,
+                                  timeout=30, stdin=subprocess.DEVNULL, check=False,
+                                  env={"PATH": "/usr/bin:/bin", "HOME": tmp,
+                                       "SYSTEM_TOOLS_CONFIG": str(Path(tmp) / "config")})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def test_the_intake_tools_declare_their_status(self):
+        for entry in self.DECLARED:
+            with self.subTest(entry=entry):
+                self.assertIn("local-health-check reads these codes", " ".join(self.help_text(entry).split()))
+
+    def test_no_script_words_it_those_codes(self):
+        found = [str(path.relative_to(ROOT)) for path in ROOT.glob("*/*.sh")
+                 if "reads those codes" in path.read_text(encoding="utf-8", errors="replace")]
+        self.assertEqual([], found)
+
+
 if __name__ == "__main__":
     unittest.main()

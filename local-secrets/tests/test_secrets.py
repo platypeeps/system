@@ -347,7 +347,7 @@ class Secrets(Fixture):
 
 class ImportWrite(Fixture):
     """`import --write` (sd:11641), one test per failure table row of
-    docs/work/2026-11-30-secrets-one-reader/design.md."""
+    docs/work/archive/2026-11/2026-11-30-secrets-one-reader/design.md."""
 
     def setUp(self):
         super().setUp()

@@ -1,6 +1,6 @@
 """`doctor gate` and the hub-ready lines it and the backups feed (sd:5986, slice 2).
 
-docs/work/2026-10-25-hub-failover-full-role/design.md, "Weekly gate run",
+docs/work/archive/2026-10/2026-10-25-hub-failover-full-role/design.md, "Weekly gate run",
 "Readiness inputs" and the failure table's weekly gate and backup age rows.
 `sd gate run`, `make` and `git` are stubs: no check runs and no gate slot is
 taken. The job's stamp is written here as cron-jobs.sh writes it. The backup

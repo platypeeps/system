@@ -9,7 +9,7 @@ branch: designs-5986
 
 This page covers system sd:6013. Binding ruling: the lead drafts, and the operator approves (Q33, note #28839).
 The lead here is the headless lead: the build dispatcher of system sd:6012 (Q34, note #28838),
-designed in `docs/work/2026-10-24-build-dispatcher/design.md`.
+designed in `docs/work/archive/2026-10/2026-10-24-build-dispatcher/design.md`.
 The operator decided this design's two questions in #31096 and #31097; "Decided questions" lists them.
 
 ## Problem
