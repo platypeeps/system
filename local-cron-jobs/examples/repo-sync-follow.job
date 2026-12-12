@@ -1,6 +1,7 @@
-# Satellite only (sd:3100): move the system and pack checkouts to the pair
+# On a satellite (sd:3100): move the system and pack checkouts to the pair
 # the hub-pin tag names, which the hub's last `repo-sync.sh refresh` pushed.
-# Install it in `<config>/cron-jobs/jobs/<satellite host>/`;
+# On the hub: replay a refresh a busy lane made `make post-merge` defer
+# (sd:13508). Install it in `<config>/cron-jobs/jobs/<host>/` on both;
 # local-repo-sync/README.md, "Satellites follow the hub", has the steps.
 #
 # At the hub's pin, `follow` does nothing and drains nothing, so most runs
@@ -13,8 +14,8 @@
 # request adds a full machine-setup update, bounded at 1200 s (sd:5108).
 # JOB_TIMEOUT sits above them all, so
 # the bounds, not the job limit, decide. A slot that finds this job's own run
-# still active logs `skipped` and exits 0. On the hub, `follow` says so and
-# exits 0.
+# still active logs `skipped` and exits 0. On the hub with nothing deferred,
+# `follow` says so and exits 0.
 JOB_SCHEDULE="*/5 * * * *"
 JOB_TIMEOUT="90m"
 JOB_COMMAND="sh \"$ROOT/../local-repo-sync/repo-sync.sh\" follow"

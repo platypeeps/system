@@ -203,7 +203,14 @@ locks and the gate together, not 45 minutes each. `REPO_SYNC_DRAIN_WAIT` overrid
 seconds (default 2700); `make post-merge` sets 420, under the lane's 600-second cap on
 the target (sd:5799). It also sets `REPO_SYNC_LANES_ONLY=1`, which makes refresh wait on the
 lane locks alone, as follow does: a gate run by hand outlasted that cap, and the hub kept
-the old commit. Any value but 1 or unset refuses. It prints what it waits on
+the old commit. Any value but 1 or unset refuses. `make post-merge` also sets
+`REPO_SYNC_DEFER_BUSY=1`: past the bound, refresh writes
+`<state>/repo-sync/refresh-deferred`, moves nothing and exits 0, so a busy
+unrelated lane fails no merge (sd:13508). On the hub, `follow` (the
+`repo-sync-follow` job, installed there too) replays it as one refresh of
+every pinned checkout, so system and the pack move as a pair, waiting 60 s on
+the lanes; busy again, it defers again. A failed replay keeps the marker and
+prints the cron runner's data-safe line unless a refresh intent record is left. It prints what it waits on
 when the wait starts and once a minute after that. Past the bound, refresh
 refuses with nothing moved and names the busy lane or the gate. When `sd`
 itself fails, as a broken pack would make it, the refusal prints the manual

@@ -1173,6 +1173,9 @@ REFRESH_INTENT="${XDG_STATE_HOME:-$HOME/.local/state}/repo-sync/refresh-intent"
 # Each refresh backup gets its own folder here, outside the backup root that
 # the pack's retention prunes; prune_backups keeps the newest three.
 REFRESH_BACKUPS="${XDG_STATE_HOME:-$HOME/.local/state}/repo-sync/refresh-backups"
+# A `make post-merge` refresh that a busy lane held past its bound writes
+# this and exits 0 (sd:13508); the hub's follow replays it. See follow_hub.
+REFRESH_DEFERRED="${XDG_STATE_HOME:-$HOME/.local/state}/repo-sync/refresh-deferred"
 REFRESH_DB="${REPO_SYNC_SD_DB:-$HOME/.local/share/sd/sd.db}"
 
 # Prints the schema version, the user_version, of database file $1. Returns 1
@@ -1993,7 +1996,8 @@ drain_exec() {
   # A lane folder is named after its checkout: the drain holds these
   # lanes too, before a first runner makes their folder.
   REPO_SYNC_LANE_NAMES=$(repo_list | while read -r subdir full_repo; do printf '%s ' "${full_repo##*/}"; done)
-  export REPO_SYNC_LANE_NAMES
+  REPO_SYNC_DEFER_MARKER=$REFRESH_DEFERRED
+  export REPO_SYNC_LANE_NAMES REPO_SYNC_DEFER_MARKER
   # exec runs no EXIT trap; the child reads its own list.
   rm -rf "$TMPD"
   exec python3 "$DIR/refresh_drain.py" "$DIR/repo-sync.sh" "$@"
@@ -2075,10 +2079,44 @@ follow_fetch() {
 # system origin, never to origin's default branch (sd:3100). Every check runs
 # before any move, so a refusal moves nothing; a failed move puts back every
 # checkout this run moved, so the two never stay out of step.
+# On the hub, follow replays a refresh `make post-merge` deferred
+# (sd:13508) as one refresh of every pinned checkout: it fetches and
+# checks system and the pack before it moves either, so the pair moves
+# together. The marker is renamed to its claim first: a deferral written
+# while the replay runs keeps its own marker for the next run. A claim
+# goes only once a refresh exits 0; a busy lane defers again (60 s bound)
+# and exits 0 with a new marker, which covers the claim. A crash leaves the
+# claim, and the next run replays it; a refresh at origin moves nothing.
+follow_hub() {
+  if [ -e "$REFRESH_DEFERRED" ] && ! mv -f "$REFRESH_DEFERRED" "$REFRESH_DEFERRED.claimed" \
+      && [ -e "$REFRESH_DEFERRED" ]; then
+    echo "follow: failed: cannot claim the deferred refresh $REFRESH_DEFERRED; refresh by hand: local-repo-sync/repo-sync.sh refresh" >&2
+    return 1
+  fi
+  if [ ! -e "$REFRESH_DEFERRED.claimed" ]; then
+    echo "follow: this machine is the hub (no $HOME/.config/sd/hub.json); nothing deferred, refresh moves its checkouts"
+    return 0
+  fi
+  echo "follow: replaying the refresh make post-merge deferred ($REFRESH_DEFERRED.claimed)"
+  h_rc=0
+  REPO_SYNC_LANES_ONLY=1 REPO_SYNC_DEFER_BUSY=1 REPO_SYNC_DRAIN_WAIT="${REPO_SYNC_DRAIN_WAIT:-60}" \
+    sh "$DIR/repo-sync.sh" refresh < /dev/null || h_rc=$?
+  if [ "$h_rc" -eq 0 ]; then
+    rm -f "$REFRESH_DEFERRED.claimed"
+    return 0
+  fi
+  # Data safe only when no refresh intent record is left: one left means
+  # a restore that did not finish, services stopped, and that pages.
+  if [ ! -e "$REFRESH_INTENT" ]; then
+    echo "SD_REPORT_ATTENTION: data safe, one step failed: deferred refresh exited $h_rc; it stays queued ($REFRESH_DEFERRED.claimed) and the next run retries"
+  fi
+  return "$h_rc"
+}
+
 follow() {
   if ! is_satellite; then
-    echo "follow: this machine is the hub (no $HOME/.config/sd/hub.json); nothing to do, refresh moves its checkouts"
-    return 0
+    follow_hub
+    return
   fi
   f_sys=$(hub_dir system)
   if [ -z "$f_sys" ]; then
@@ -3604,8 +3642,12 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              after it wrote $XDG_STATE_HOME/repo-sync/follow-intent leaves
              it, and the next run finishes, sets the pack up and updates
              again, even at the pin; only a proven update deletes it.
-             Already there, or no hub-pin tag, is a no-op. On the hub it says so and
-             does nothing. On a satellite, sync and nightly never pull system or
+             Already there, or no hub-pin tag, is a no-op. On the hub it
+             replays a refresh `make post-merge` deferred past a busy lane
+             (REPO_SYNC_DEFER_BUSY=1) as one refresh of every pinned
+             checkout, waiting 60 s on the lanes; busy again, it defers
+             again and exits 0; with none deferred it says so and does
+             nothing (sd:13508). On a satellite, sync and nightly never pull system or
              pack; only follow moves them. When the dashboard's Refresh
              satellites wrote a request this satellite has not answered,
              follow drains first, follows, then runs machine-setup.sh
