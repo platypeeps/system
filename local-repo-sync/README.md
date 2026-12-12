@@ -206,10 +206,14 @@ lane locks alone, as follow does: a gate run by hand outlasted that cap, and the
 the old commit. Any value but 1 or unset refuses. `make post-merge` also sets
 `REPO_SYNC_DEFER_BUSY=1`: past the bound, refresh writes
 `<state>/repo-sync/refresh-deferred`, moves nothing and exits 0, so a busy
-unrelated lane fails no merge (sd:13508). On the hub, `follow` (the
-`repo-sync-follow` job, installed there too) replays it as one refresh of
-every pinned checkout, so system and the pack move as a pair, waiting 60 s on
-the lanes; busy again, it defers again. A failed replay keeps the marker and
+unrelated lane fails no merge (sd:13508). It defers only where launchd holds
+the `repo-sync-follow` job, which machine-setup's cron stage installs on a
+hub; elsewhere a busy lane refuses as before. On the hub, `follow` replays it
+as one refresh of system and the pack alone, so the pair moves together and
+another pinned checkout's failure holds nothing, waiting 60 s on the lanes;
+busy again, it defers again. A system that does not switch holds the pack.
+After a replay that moved, it runs `agent-prompt.sh refresh --apply`, as
+post-merge would have. A failed replay keeps the marker and
 prints the cron runner's data-safe line unless a refresh intent record is left. It prints what it waits on
 when the wait starts and once a minute after that. Past the bound, refresh
 refuses with nothing moved and names the busy lane or the gate. When `sd`

@@ -1,7 +1,8 @@
 # On a satellite (sd:3100): move the system and pack checkouts to the pair
 # the hub-pin tag names, which the hub's last `repo-sync.sh refresh` pushed.
 # On the hub: replay a refresh a busy lane made `make post-merge` defer
-# (sd:13508). Install it in `<config>/cron-jobs/jobs/<host>/` on both;
+# (sd:13508); machine-setup's cron stage installs it on a plain hub with no
+# profile line. On a satellite install it in `<config>/cron-jobs/jobs/<host>/`;
 # local-repo-sync/README.md, "Satellites follow the hub", has the steps.
 #
 # At the hub's pin, `follow` does nothing and drains nothing, so most runs

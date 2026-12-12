@@ -1176,6 +1176,12 @@ REFRESH_BACKUPS="${XDG_STATE_HOME:-$HOME/.local/state}/repo-sync/refresh-backups
 # A `make post-merge` refresh that a busy lane held past its bound writes
 # this and exits 0 (sd:13508); the hub's follow replays it. See follow_hub.
 REFRESH_DEFERRED="${XDG_STATE_HOME:-$HOME/.local/state}/repo-sync/refresh-deferred"
+# Whether launchd holds the follow job that replays a deferral: a plist it
+# does not hold, or gives no answer for, replays nothing (sd:13508).
+deferral_replayed() {
+  [ -f "$HOME/Library/LaunchAgents/$(st_label_prefix).cron.repo-sync-follow.plist" ] &&
+    [ "$(svc_state "$(st_label_prefix).cron.repo-sync-follow" || :)" = loaded ]
+}
 REFRESH_DB="${REPO_SYNC_SD_DB:-$HOME/.local/share/sd/sd.db}"
 
 # Prints the schema version, the user_version, of database file $1. Returns 1
@@ -1844,7 +1850,15 @@ refresh() {
     if [ "$r_point" -ne 0 ]; then
       r_failed=$((r_failed + 1)) r_hub_failed=$((r_hub_failed + 1))
     else
+      r_held=""
       while IFS=$US read -r r_dir r_rev <&3; do
+        # System moves first: one that did not switch holds the pack, so
+        # the pair never splits (sd:13508).
+        if [ -n "$r_held" ] && hub_checkout "$r_dir" > /dev/null; then
+          flag "!!! held: $r_dir stays at $(git -C "$r_dir" rev-parse --short HEAD): the other hub checkout did not move"
+          r_failed=$((r_failed + 1)) r_hub_failed=$((r_hub_failed + 1))
+          continue
+        fi
         # 2 is a failed make setup after the switch: sd-serve runs the
         # checkout's lib/, so the hub serves the new HEAD and hub-pin must
         # name it; withholding it refused the satellites for hours (sd:10986).
@@ -1854,7 +1868,9 @@ refresh() {
         if [ "$r_rc" -ne 1 ] && [ "$(hub_checkout "$r_dir" || true)" = pack ]; then r_pack_moved=1; fi
         if [ "$r_rc" -ne 0 ]; then
           r_failed=$((r_failed + 1))
-          if [ "$r_rc" -ne 2 ] && hub_checkout "$r_dir" > /dev/null; then r_hub_failed=$((r_hub_failed + 1)); fi
+          if [ "$r_rc" -ne 2 ] && hub_checkout "$r_dir" > /dev/null; then
+            r_hub_failed=$((r_hub_failed + 1)) r_held=1
+          fi
         fi
         echo
       done 3< "$TMPD/plan"
@@ -1996,8 +2012,15 @@ drain_exec() {
   # A lane folder is named after its checkout: the drain holds these
   # lanes too, before a first runner makes their folder.
   REPO_SYNC_LANE_NAMES=$(repo_list | while read -r subdir full_repo; do printf '%s ' "${full_repo##*/}"; done)
-  REPO_SYNC_DEFER_MARKER=$REFRESH_DEFERRED
-  export REPO_SYNC_LANE_NAMES REPO_SYNC_DEFER_MARKER
+  export REPO_SYNC_LANE_NAMES
+  # A deferral needs its reader: launchd holding the follow job. Without
+  # it the drain gets no marker, so a busy lane refuses as before.
+  if deferral_replayed; then
+    REPO_SYNC_DEFER_MARKER=$REFRESH_DEFERRED
+    export REPO_SYNC_DEFER_MARKER
+  else
+    unset REPO_SYNC_DEFER_MARKER
+  fi
   # exec runs no EXIT trap; the child reads its own list.
   rm -rf "$TMPD"
   exec python3 "$DIR/refresh_drain.py" "$DIR/repo-sync.sh" "$@"
@@ -2097,12 +2120,26 @@ follow_hub() {
     echo "follow: this machine is the hub (no $HOME/.config/sd/hub.json); nothing deferred, refresh moves its checkouts"
     return 0
   fi
+  h_sys=$(hub_dir system) h_pack=$(hub_dir pack)
+  if [ -z "$h_sys$h_pack" ]; then
+    echo "follow: a refresh was deferred, and no system or pack checkout is in the conf; dropped"
+    rm -f "$REFRESH_DEFERRED.claimed"
+    return 0
+  fi
   echo "follow: replaying the refresh make post-merge deferred ($REFRESH_DEFERRED.claimed)"
   h_rc=0
+  # The pair alone: another pinned checkout that fails would keep the
+  # claim, and every run would stop the services again for it.
+  set --
+  [ -z "$h_sys" ] || set -- "$h_sys"
+  [ -z "$h_pack" ] || set -- "$@" "$h_pack"
   REPO_SYNC_LANES_ONLY=1 REPO_SYNC_DEFER_BUSY=1 REPO_SYNC_DRAIN_WAIT="${REPO_SYNC_DRAIN_WAIT:-60}" \
-    sh "$DIR/repo-sync.sh" refresh < /dev/null || h_rc=$?
+    sh "$DIR/repo-sync.sh" refresh "$@" < /dev/null || h_rc=$?
   if [ "$h_rc" -eq 0 ]; then
     rm -f "$REFRESH_DEFERRED.claimed"
+    # post-merge's prompt refresh ran against the old system; a replay
+    # deferred again moved nothing, and the next one runs it.
+    if [ -n "$h_sys" ] && [ ! -e "$REFRESH_DEFERRED" ]; then follow_prompt "$h_sys"; fi
     return 0
   fi
   # Data safe only when no refresh intent record is left: one left means
@@ -3644,10 +3681,11 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              again, even at the pin; only a proven update deletes it.
              Already there, or no hub-pin tag, is a no-op. On the hub it
              replays a refresh `make post-merge` deferred past a busy lane
-             (REPO_SYNC_DEFER_BUSY=1) as one refresh of every pinned
-             checkout, waiting 60 s on the lanes; busy again, it defers
-             again and exits 0; with none deferred it says so and does
-             nothing (sd:13508). On a satellite, sync and nightly never pull system or
+             (REPO_SYNC_DEFER_BUSY=1, only where launchd holds this job)
+             as one refresh of system and the pack, then runs
+             agent-prompt.sh refresh --apply; it waits 60 s on the lanes,
+             and busy again, it defers again and exits 0; with none
+             deferred it says so and does nothing (sd:13508). On a satellite, sync and nightly never pull system or
              pack; only follow moves them. When the dashboard's Refresh
              satellites wrote a request this satellite has not answered,
              follow drains first, follows, then runs machine-setup.sh

@@ -533,9 +533,18 @@ class HubDeferTest(unittest.TestCase):
     past the bound leaves a marker and exits 0, nothing moved; the hub's
     follow replays it as one refresh of system and the pack together."""
 
-    def fixture(self):
+    FOLLOW_JOB = "local.system-tools.cron.repo-sync-follow"
+
+    def fixture(self, follow_job=True):
+        """A hub; with `follow_job`, launchd holds the follow job's plist,
+        the reader that replays a deferral."""
         f = FollowFixture()
         self.addCleanup(f.destroy)
+        if follow_job:
+            agents = f.tmp / "home" / "Library" / "LaunchAgents"
+            agents.mkdir(parents=True, exist_ok=True)
+            (agents / f"{self.FOLLOW_JOB}.plist").write_text("<plist/>\n")
+            (f.launchd / self.FOLLOW_JOB).touch()
         return f
 
     @staticmethod
@@ -675,6 +684,87 @@ class HubDeferTest(unittest.TestCase):
         self.assertIn("cannot claim the deferred refresh", result.stderr)
         self.assertTrue(self.marker(f).exists())
         self.assertEqual(befores, [f.head(system), f.head(pack)])
+
+    def test_no_loaded_follow_job_refuses_rather_than_defers(self):
+        """NEW, review. With no reader to replay it, a deferral is a lost
+        refresh: a busy lane refuses the post-merge, as before."""
+        for plist in (False, True):
+            with self.subTest(plist_without_launchd=plist):
+                f = self.fixture(follow_job=False)
+                system, _, befores, _ = self.behind_pair(f)
+                if plist:
+                    agents = f.tmp / "home" / "Library" / "LaunchAgents"
+                    agents.mkdir(parents=True, exist_ok=True)
+                    (agents / f"{self.FOLLOW_JOB}.plist").write_text("<plist/>\n")
+                self.busy(f)
+
+                result = f.run("refresh", str(system), expect=1, extra_env={
+                    "REPO_SYNC_DRAIN_WAIT": "1", "REPO_SYNC_LANES_ONLY": "1", "REPO_SYNC_DEFER_BUSY": "1"})
+
+                self.assertIn("no repo-sync-follow job is installed and loaded", result.stderr)
+                self.assertFalse(self.marker(f).exists())
+                self.assertEqual(befores[0], f.head(system))
+
+    def test_a_replay_refreshes_the_agent_prompts_post_merge_would_have(self):
+        """NEW, review. post-merge's prompt refresh ran against the old
+        checkout when it deferred; the replay runs it after the move."""
+        f = self.fixture()
+        system, _, _, news = self.behind_pair(f)
+        self.marker(f).parent.mkdir(parents=True, exist_ok=True)
+        self.marker(f).write_text("deferred\n")
+
+        f.run("follow", expect=0)
+
+        self.assertEqual(news[0], f.head(system))
+        self.assertEqual(["refresh --apply"], f.prompt_calls())
+
+    def test_a_replay_deferred_again_runs_no_prompt_refresh(self):
+        """NEW, review. Nothing moved: the prompt refresh waits for the
+        replay that moves system."""
+        f = self.fixture()
+        self.behind_pair(f)
+        self.marker(f).parent.mkdir(parents=True, exist_ok=True)
+        self.marker(f).write_text("deferred\n")
+        self.busy(f)
+
+        f.run("follow", expect=0, extra_env={"REPO_SYNC_DRAIN_WAIT": "1"})
+
+        self.assertEqual([], f.prompt_calls())
+
+    def test_a_failed_system_switch_holds_the_pack(self):
+        """NEW, review. The pair moves together: a system switch that fails
+        leaves the pack at its old commit and publishes no hub-pin."""
+        f = self.fixture()
+        system, pack, befores, _ = self.behind_pair(f)
+        # Untracked, so the plan passes; the switch would overwrite it.
+        (system / "later").write_text("in the way\n")
+        self.marker(f).parent.mkdir(parents=True, exist_ok=True)
+        self.marker(f).write_text("deferred\n")
+
+        result = f.run("follow", expect=1)
+
+        self.assertIn("held", result.stdout)
+        self.assertEqual(befores, [f.head(system), f.head(pack)])
+        self.assertIsNone(f.hub_pin(system))
+
+    def test_an_unrelated_pinned_checkout_failure_ends_the_replay(self):
+        """NEW, review. The replay moves system and the pack alone: another
+        pinned checkout that refuses neither holds the claim nor is touched,
+        so no later run stops the services again for it."""
+        f = self.fixture()
+        system, pack, _, news = self.behind_pair(f)
+        other, other_before, _ = f.pinned_behind("a/other")
+        (other / "README").write_text("uncommitted\n")
+        f.git(other, "add", "README")
+        self.marker(f).parent.mkdir(parents=True, exist_ok=True)
+        self.marker(f).write_text("deferred\n")
+
+        result = f.run("follow", expect=0)
+
+        self.assertEqual(news, [f.head(system), f.head(pack)])
+        self.assertEqual(other_before, f.head(other))
+        self.assertNotIn(str(other), result.stdout)
+        self.assertEqual([], list(self.marker(f).parent.glob("refresh-deferred*")))
 
     def test_hub_follow_without_a_deferral_moves_nothing(self):
         """PIN. No marker: the hub's follow says so and drains nothing."""

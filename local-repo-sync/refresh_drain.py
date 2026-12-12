@@ -52,7 +52,8 @@ busy. Follow skips instead and exits 0 (sd:5111): it runs every five
 minutes, so the next slot tries again, and a busy lane is no failure. A
 refresh with REPO_SYNC_DEFER_BUSY=1, as `make post-merge` runs it, writes
 the marker REPO_SYNC_DEFER_MARKER names and exits 0; the hub's follow
-replays it (sd:13508).
+replays it (sd:13508). repo-sync.sh names a marker only where launchd
+holds that follow job; with none named, a busy lane refuses as before.
 
 Usage: refresh_drain.py <repo-sync.sh> refresh|follow [path ...], or <machine-setup.sh> promote [args ...]
 """
@@ -391,7 +392,11 @@ def defer(env, refusal):
     pinned checkout, so system and the pack move as a pair. The marker holds
     no paths: the replay fetches origin itself, so it reads nothing stale.
     A marker that cannot be written refuses, as the busy lane alone did."""
-    marker = pathlib.Path(env.get("REPO_SYNC_DEFER_MARKER", ""))
+    if "REPO_SYNC_DEFER_MARKER" not in env:
+        print(f"repo-sync.sh refresh: refused, nothing moved: {refusal}; not deferred: no "
+              f"repo-sync-follow job is installed and loaded here to replay it", file=sys.stderr)
+        return 1
+    marker = pathlib.Path(env["REPO_SYNC_DEFER_MARKER"])
     try:
         if not marker.is_absolute():
             raise OSError(f"REPO_SYNC_DEFER_MARKER is not an absolute path: {str(marker)!r}")

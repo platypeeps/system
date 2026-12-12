@@ -333,6 +333,17 @@ class CronJobFromRepoExample(Case):
         self.assertEqual(self.seeded(job).read_text(),
                          (self.examples / f"{job}.job").read_text())
 
+    def test_a_hub_profile_installs_the_follow_job_with_no_profile_line(self):
+        """NEW, review of sd:13508: a busy lane defers the hub's post-merge
+        for the follow job to replay, and no hub profile named that job."""
+        job = "repo-sync-follow"
+        result = self.run_script("update", "cron", "--apply")
+        out = result.stdout
+        self.assertEqual(result.returncode, 0, out + result.stderr)
+        self.assertIn(f"install {job}", self.cron_calls(), out)
+        self.assertEqual(self.seeded(job).read_text(),
+                         (self.examples / f"{job}.job").read_text())
+
     def test_a_hub_profile_installs_the_nas_bulk_copy_with_no_profile_line(self):
         """Review (sd:10899): the bulk NAS copy left sd-db-backup for its
         own job, which no hub profile names. A plain hub seeds and
@@ -432,7 +443,7 @@ class CronJobFromRepoExample(Case):
         (self.profiles / "personal.cron").write_text(
             "".join(f"!{j}\n" for j in (FLEET_JOB, "machine-health-hourly", "secrets-cache-daily",
                                         "needs-sweep-nightly", "mirror-sync-nas",
-                                        "skill-intake-weekly")))
+                                        "skill-intake-weekly", "repo-sync-follow")))
         self.install_plist("gone-job")
         result = self.run_script("update", "cron", "--apply")
         out = result.stdout
