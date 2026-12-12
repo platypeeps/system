@@ -1285,6 +1285,33 @@ class StoreValues(unittest.TestCase):
         self.assertNotIn(self.value, record["text"])
         self.assertIn("*" * 12, record["text"])
 
+    def test_shell_tracing_prints_no_value(self):
+        # Review of build 3603: `sh -x`, or an exported SHELLOPTS=xtrace,
+        # traced every assignment and printf that held a store value.
+        (self.root / "tree" / "notes.txt").write_text("pasted %s here\n" % self.SECRET, encoding="utf-8")
+        session = self.home / ".codex" / "sessions" / "rollout.jsonl"
+        session.parent.mkdir(parents=True)
+        session.write_text('{"text": "value %s"}\n' % self.SECRET, encoding="utf-8")
+        notes = self.home / "repos" / "example" / "notes.txt"
+        notes.parent.mkdir(parents=True)
+        notes.write_text("pasted %s here\n" % self.SECRET, encoding="utf-8")
+        found = "YOURS: $secret:example-store-token"
+        for how in ("sh -x", "SHELLOPTS"):
+            # The inherited PATH has rg, whose `xargs sh -c` child holds the value too.
+            inherited = os.environ.get("PATH", "/usr/bin:/bin")
+            for mode, cwd, seen, path in ((["scan"], None, found, inherited), (["scan"], None, found, "/usr/bin:/bin"),
+                                          (["critical"], self.home, found, inherited),
+                                          (["mask", "--no-prune"], self.home, "1 your-key value(s)", inherited)):
+                with self.subTest(how=how, mode=mode, path=path):
+                    env = self.env(path)
+                    argv = ["sh", "-x", str(SCRIPT), *mode] if how == "sh -x" else ["sh", str(SCRIPT), *mode]
+                    if how == "SHELLOPTS":
+                        env["SHELLOPTS"] = "xtrace"
+                    result = subprocess.run(argv, cwd=cwd or self.root / "tree", env=env, capture_output=True,
+                                            text=True, timeout=120, stdin=subprocess.DEVNULL, check=False)
+                    self.assertIn(seen, result.stdout + result.stderr)
+                    self.assertNotIn(self.SECRET, result.stdout + result.stderr)
+
     def test_one_unreadable_item_costs_that_item_only(self):
         # Review of sd:13543: one missing item failed the batch read, and
         # every readable store value went unsearched and unmasked.

@@ -12,6 +12,11 @@
 #      matches are reported by variable name, findings masked.
 # Uses ripgrep (fast, skips binaries by default) with grep -rEI fallback.
 set -eu
+# Never trace: this script holds your key and store values in variables,
+# and `sh -x` or an exported SHELLOPTS=xtrace would print each one. Off
+# here, and so off in every child shell, which reads the updated
+# SHELLOPTS (review of build 3603, sd:13543).
+set +x
 
 usage() {
   cat <<EOF
