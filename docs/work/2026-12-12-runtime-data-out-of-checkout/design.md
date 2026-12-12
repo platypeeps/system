@@ -60,6 +60,10 @@ two copies take writes.
 | telemetry start | entries renamed | SQLite drops `-shm` mid-move | entry skipped | `test_an_entry_gone_since_the_listing_is_skipped` |
 | telemetry start | entries renamed | entry in both | refused; nothing starts | `test_an_entry_in_both_places_is_refused_and_kept` |
 | telemetry push before start | none | a cursor under HOME | push uses the checkout's cursor until start moves it | `test_push_keeps_the_checkout_cursor_until_start_moves_it` |
+| telemetry push before start | push.lock, cursor | a lock under HOME while state/ holds one | push writes in the checkout's state/ while it holds anything; start moves all | `test_a_push_before_start_leaves_nothing_in_both_places` |
+| maintenance probe before the cron-jobs move | the job's flock | a lock made under HOME | the probe locks the checkout's logs/ until the move | `test_before_cron_jobs_moved_its_logs_the_probe_locks_there` |
+| maintenance probe, fresh clone | the job's flock | no logs/ anywhere | the probe makes the HOME folder | `test_with_no_logs_folder_anywhere_the_probe_makes_its_own` |
+| cron-jobs run from another checkout first | files under HOME | the hub's move finds one in both | refused naming it, nothing lost; move or remove one | `test_a_log_in_both_places_fails_the_run_naming_it` |
 
 ## Acceptance criteria
 
