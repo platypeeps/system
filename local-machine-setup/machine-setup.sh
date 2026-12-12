@@ -1320,7 +1320,19 @@ tailscale_daemon_match() {
     return 0
   fi
   echo "  DIFFERS tailscaled runs $tm_dmn, its binary is $tm_cli"
-  run_ok bound_step 120 sudo -n /bin/launchctl kickstart -k "system/$tm_label" || return 1
+  # A drop-in installed before the kickstart lines allows only the root
+  # brew restart: until it is reinstalled, that line restarts the daemon,
+  # and says so (sd:13549 review). The listing, read once here, picks
+  # one restart; sudo -n -l <command> would pass any (ALL) ALL command.
+  tm_kick="/bin/launchctl kickstart -k system/$tm_label"
+  tm_old="$tm_brew/bin/brew services restart tailscale"
+  ds_list=$(bound_step 30 sudo -n -l 2>/dev/null) || ds_list=
+  if ! ds_allows "$tm_kick" && ds_allows "$tm_old"; then
+    run_ok bound_step 120 sudo -n "$tm_brew/bin/brew" services restart tailscale || return 1
+    echo "  WARN    tailscaled restarted through the drop-in's old brew line; reinstall it from machine-setup-repairs.sudoers.example"
+  else
+    run_ok bound_step 120 sudo -n /bin/launchctl kickstart -k "system/$tm_label" || return 1
+  fi
   [ "$APPLY" -eq 1 ] || return 0
   # A restart that did not take must say so, not repeat silently each
   # night (lane review). The binary's version is the one from before:
@@ -9068,11 +9080,12 @@ doctor_unattended_sudo() {
   fi
   # The brew stage restarts tailscaled through launchd, under whichever
   # brew label runs it, so both lines name no brew path (sd:13549). The
-  # old root brew restart left root-owned files in the keg: a dead line.
+  # old root brew restart left root-owned files in the keg; the stage
+  # falls back to it only while the kickstart line is missing.
   ds_kicks="/bin/launchctl kickstart -k system/sh.brew.tailscale
 /bin/launchctl kickstart -k system/homebrew.mxcl.tailscale"
   if printf '%s\n' "$ds_list" | grep -qF "services restart tailscale"; then
-    echo "  WARN    repair sudoers drop-in $REPAIRS_SUDOERS allows brew services restart tailscale, a root brew no step runs — drop that line: sudo visudo -f $REPAIRS_SUDOERS"
+    echo "  WARN    repair sudoers drop-in $REPAIRS_SUDOERS allows brew services restart tailscale, a root brew the restart takes only while no kickstart line is there — drop that line once both are: sudo visudo -f $REPAIRS_SUDOERS"
   fi
   if tailscale_runs_app; then
     # The app's daemon is no brew service: the lines repair nothing here

@@ -405,7 +405,7 @@ class BrewStageTest(unittest.TestCase):
                            "MACHINE_SETUP_LAUNCHDAEMONS_DIR": str(self.home / "LaunchDaemons")}
 
     def tailscale_daemon(self, daemon, client="1.104.7-tabc", takes=True, after=None, service="running",
-                         args=(), socket="/var/run/tailscaled.socket"):
+                         args=(), socket="/var/run/tailscaled.socket", listing=""):
         prefix = self.home / "brewprefix"
         write_exec(prefix / "opt/tailscale/bin/tailscaled", "#!/bin/sh\n")
         daemons = self.home / "LaunchDaemons"
@@ -452,8 +452,12 @@ class BrewStageTest(unittest.TestCase):
                    f'\\tpid = 9197\\n}}\\n"\n')
         sudo_log = self.home / "sudo.log"
         after = client if after is None else after
-        restart = f'case "$*" in *"/bin/launchctl kickstart -k system/sh.brew.tailscale"*) printf %s "{after}" > "{running}" ;; esac\n'
+        # `sudo -n -l` prints LISTING, the drop-in's rules; either restart
+        # takes.
+        restart = (f'case "$*" in *"/bin/launchctl kickstart -k system/sh.brew.tailscale"*'
+                   f'|*"/bin/brew services restart tailscale"*) printf %s "{after}" > "{running}" ;; esac\n')
         write_exec(self.stubs / "sudo", f'#!/bin/sh\necho "$*" >> "{sudo_log}"\n'
+                   f'if [ "$*" = "-n -l" ]; then printf "%s\\n" "{listing}"; exit 0; fi\n'
                    + (restart if takes else ""))
         return sudo_log
 
@@ -715,6 +719,41 @@ class BrewStageTest(unittest.TestCase):
         self.assertIn("-n /bin/launchctl kickstart -k system/sh.brew.tailscale", sudo_log.read_text())
         # sd:13549: brew runs as root no more; launchd restarts the daemon.
         self.assertNotIn("bin/brew", sudo_log.read_text())
+
+    # sd:13549 review: a drop-in installed before the kickstart lines
+    # allows only the brew restart; the restart must not stop working
+    # when the checkout updates before the drop-in does.
+    def restarts(self, listing):
+        _, _, env = self.tailscale_profile(brew="tailscale\n", cask="")
+        sudo_log = self.tailscale_daemon("1.104.5-tdef", listing=listing)
+        sudo_log.unlink(missing_ok=True)
+        result = self.run_verb("update", "brew", "--apply", **env)
+        self.assertIn("ok      tailscaled restarted on 1.104.7-tabc", result.stdout)
+        return [l for l in sudo_log.read_text().splitlines() if l != "-n -l"], result.stdout
+
+    def test_an_old_drop_in_still_restarts_through_brew(self):
+        brew = f"{self.home}/brewprefix/bin/brew"
+        ran, out = self.restarts(f"    (root) NOPASSWD: {brew} services restart tailscale")
+        self.assertEqual(ran, [f"-n {brew} services restart tailscale"])
+        self.assertIn("  WARN    tailscaled restarted through the drop-in's old brew line; "
+                      "reinstall it from machine-setup-repairs.sudoers.example\n", out)
+
+    def test_a_new_drop_in_restarts_through_launchd(self):
+        brew = f"{self.home}/brewprefix/bin/brew"
+        kick = "/bin/launchctl kickstart -k system/sh.brew.tailscale"
+        for listing in (f"    (root) NOPASSWD: {kick}",
+                        f"    (root) NOPASSWD: {brew} services restart tailscale\n"
+                        f"    (root) NOPASSWD: {kick}",
+                        ""):
+            with self.subTest(listing=listing):
+                ran, out = self.restarts(listing)
+                self.assertEqual(ran, [f"-n {kick}"])
+                self.assertNotIn("old brew line", out)
+
+    def test_a_brew_line_that_wants_a_password_is_no_fallback(self):
+        brew = f"{self.home}/brewprefix/bin/brew"
+        ran, _ = self.restarts(f"    (root) {brew} services restart tailscale")
+        self.assertEqual(ran, ["-n /bin/launchctl kickstart -k system/sh.brew.tailscale"])
 
     def test_a_daemon_that_matches_is_left_alone(self):
         _, _, env = self.tailscale_profile(brew="tailscale\n", cask="")

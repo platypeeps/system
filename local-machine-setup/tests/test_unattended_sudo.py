@@ -93,7 +93,8 @@ class Doctor(Case):
                               r"from \S+machine-setup-repairs\.sudoers\.example: "
                               r"sudo visudo -f \S+machine-setup-repairs\n")
         self.assertRegex(out, r"  WARN    repair sudoers drop-in \S+ allows brew services restart "
-                              r"tailscale, a root brew no step runs — drop that line: sudo visudo")
+                              r"tailscale, a root brew the restart takes only while no kickstart "
+                              r"line is there — drop that line once both are: sudo visudo")
         self.assertNotRegex(out, r"  ok      repair sudoers drop-in \S+machine-setup-repairs\n")
 
     def test_each_kickstart_line_is_needed(self):

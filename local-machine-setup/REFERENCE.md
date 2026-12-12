@@ -730,9 +730,10 @@ the shell it is pasted into. So is a drop-in without both password-free
 tailscaled through launchd, never a root brew (sd:13549). So is a
 drop-in with no password-free `/usr/bin/pkill -TERM -x fseventsd`, the
 TERM that `local-fseventsd` sends (sd:8598): one installed before that
-line. A drop-in that still allows `brew services restart tailscale` gets
-a `WARN` to drop that line. Doctor reads the listing with `sudo -n`; it
-never prompts.
+line. Until a drop-in has the kickstart line, the brew stage restarts
+through its old `brew services restart tailscale` line and prints a
+`WARN` to reinstall it; doctor warns on that line until both are there.
+Doctor reads the listing with `sudo -n`; it never prompts.
 
 A step that needs sudo and gets none is deferred, not failed: the run
 prints `DEFER   needs sudo: <command>` and repeats every one at the end
