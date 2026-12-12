@@ -936,6 +936,12 @@ class ThePostMergeTarget(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertRegex(run.stdout.splitlines()[0], r"\bREPO_SYNC_LANES_ONLY=1 ")
 
+    def test_a_busy_lane_defers_the_refresh_to_the_hub_follow_job(self):
+        # A busy unrelated lane past the bound failed the merge's post-merge and starved system (sd:13508).
+        run = subprocess.run(["make", "-n", "post-merge"], cwd=ROOT, capture_output=True, text=True, check=False)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertRegex(run.stdout.splitlines()[0], r"\bREPO_SYNC_DEFER_BUSY=1 ")
+
     def test_the_health_check_waits_for_the_restarted_dashboard(self):
         # The refresh restarts the dashboard; one try at --wait 0 failed while the new process started (sd:9120).
         run = subprocess.run(["make", "-n", "post-merge"], cwd=ROOT, capture_output=True, text=True, check=False)
