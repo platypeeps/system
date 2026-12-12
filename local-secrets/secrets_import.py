@@ -44,7 +44,6 @@ OP_TIMEOUT = 120
 # once its reader resolves through st_secret. Unknown readers elsewhere are
 # why `--write` moves only the tools the operator names.
 RAW_READERS = {
-    "graphiti-mcp": "docker compose reads it as env_file (local-graphiti-mcp)",
     "kev": "jev.sh sources it raw for KEV_API_KEY (local-jev/jev.sh)",
     "notify": "machine-setup reads it with read_env_file; the pack's read_env",
 }

@@ -574,7 +574,8 @@ class ImportWrite(Fixture):
         sys.path.insert(0, str(FOLDER))
         self.addCleanup(sys.path.remove, str(FOLDER))
         import secrets_import
-        for tool in ("ha-mcp", "shared-upload", "cron-jobs", "sd-db"):
+        # sd:13530: graphiti-mcp.sh resolves its .env before compose.
+        for tool in ("ha-mcp", "shared-upload", "cron-jobs", "sd-db", "graphiti-mcp"):
             with self.subTest(tool=tool):
                 self.assertNotIn(tool, secrets_import.RAW_READERS)
 
@@ -582,7 +583,7 @@ class ImportWrite(Fixture):
         sys.path.insert(0, str(FOLDER))
         self.addCleanup(sys.path.remove, str(FOLDER))
         import secrets_import
-        self.assertIn("graphiti-mcp", secrets_import.RAW_READERS)
+        self.assertIn("kev", secrets_import.RAW_READERS)
         for tool in secrets_import.RAW_READERS:
             with self.subTest(tool=tool):
                 self.dotenv(tool, "OPENAI_API_KEY=raw-reader-value\n")

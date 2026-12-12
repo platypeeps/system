@@ -177,6 +177,9 @@ class Fixture:
         self.folder = self.tmp / "local-repo-sync"
         self.folder.mkdir()
         shutil.copy(script, self.folder / "repo-sync.sh")
+        # refresh and follow lock a moved checkout through it (sd:13541).
+        if (FOLDER / "pin_lock.py").exists():
+            shutil.copy(FOLDER / "pin_lock.py", self.folder / "pin_lock.py")
         (self.tmp / "lib").mkdir()
         shutil.copy(LIB / "config.sh", self.tmp / "lib" / "config.sh")
         shutil.copy(LIB / "bounded.sh", self.tmp / "lib" / "bounded.sh")

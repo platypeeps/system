@@ -12,7 +12,6 @@ import contextlib
 import io
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -135,8 +134,6 @@ class StubServer(unittest.TestCase):
         # The config root is pinned too, so the operator's own
         # privacy-patterns never shape what this suite sends.
         self.config = Path(tempfile.mkdtemp())
-        self.corpus = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.corpus, ignore_errors=True)
         Stub.status = 200
         Stub.throttle_first = 0
         Stub.noul_value = 0.97
@@ -160,17 +157,9 @@ class StubServer(unittest.TestCase):
         # to a temp path: without it every call in this suite would write a
         # `judgment` row into the operator's own sd.db. The metering tests
         # below turn it back on against a database of their own.
-        # The comparison arms are pinned off as well. Unset is already off;
-        # the pin keeps a change of that default from sending this suite to
-        # a real Kev or Haiku endpoint. `test_jev_compare` turns them on
-        # against stubs of its own.
-        # JEV_CORPUS_DIR is pinned to a temp folder: the corpus is on by
-        # default, and unpinned this suite wrote 217 records of test calls
-        # into the operator's own ~/.local/share/sd/jev-corpus.
         env = {"TYPESAFE_API_KEY": "test-key", "JEV_URL": self.url,
                "JEV_RETRIES": "3", "JEV_TIMEOUT": "10",
-               "JEV_METER": "0", "JEV_CORPUS_DIR": str(self.corpus),
-               "JEV_COMPARE_HAIKU_VIA": "off",
+               "JEV_METER": "0",
                # The stub is hosted Jev: pin that route, or jev.sh's local
                # default sends status to this machine's real Kev.
                "JEV_LOCAL_ONLY": "0",
@@ -542,8 +531,6 @@ class TestEnvFile(StubServer):
         environ["JEV_URL"] = self.url
         environ["JEV_FLAG_FILE"] = self.switch
         environ["JEV_METER"] = "0"
-        environ.pop("JEV_CORPUS", None)
-        environ["JEV_CORPUS_DIR"] = str(self.corpus)
         environ["SYSTEM_TOOLS_CONFIG"] = str(self.config)
         # These cases are about Jev's own settings: ask Jev, not the local
         # Kev the wrapper defaults to (sd:13552). A case may set it back.
