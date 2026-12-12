@@ -1,32 +1,50 @@
 #!/bin/sh
 # Graphiti knowledge-graph MCP server + FalkorDB backend via docker compose.
 # API keys come from <config>/graphiti-mcp/.env (see lib/config.sh and
-# .env.example); compose gets that path explicitly, never ./.env.
+# .env.example), or the environment. st_source_env resolves `@secret:`
+# references (local-secrets), so compose reads values from this process's
+# environment, never the file: as env_file it took a reference as text
+# (sd:13530).
 # Usage: graphiti-mcp.sh start|stop|update
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$DIR"
 # shellcheck source=../lib/config.sh
 . "$DIR/../lib/config.sh"
-# docker-compose.yml reads GRAPHITI_ENV_FILE for env_file; --env-file makes
-# compose interpolate from the same file instead of a ./.env beside it.
-GRAPHITI_ENV_FILE="$(st_config_dir graphiti-mcp)/.env"
-export GRAPHITI_ENV_FILE
 
+# /dev/null as the env file keeps compose from interpolating a ./.env
+# beside docker-compose.yml.
 compose() {
-  docker compose --env-file "$GRAPHITI_ENV_FILE" "$@"
+  docker compose --env-file /dev/null "$@"
+}
+
+# Loads the .env for `start`; `stop` and `update` read none, so a secret
+# store that is down never keeps the stack from stopping. Tracing stays off
+# while values load and are checked: `sh -x` printed each assignment and
+# the password the placeholder check compared (review of sd:13530).
+load_env() {
+  # A reference that does not resolve has already named itself and both
+  # remedies; nothing starts on a half-read file.
+  st_source_env graphiti-mcp || return 1
+  if [ -z "${FALKORDB_PASSWORD:-}" ]; then
+    st_missing FALKORDB_PASSWORD graphiti-mcp .env
+    return 1
+  fi
+  # The example's placeholder is a known password on a service that holds data.
+  case "$FALKORDB_PASSWORD" in
+    change-me*)
+      echo "$(basename "$0"): FALKORDB_PASSWORD is still the change-me placeholder; set a password." >&2
+      return 1 ;;
+  esac
 }
 
 need_env() {
-  if [ ! -f "$GRAPHITI_ENV_FILE" ]; then
-    st_missing "$GRAPHITI_ENV_FILE" graphiti-mcp .env
-    exit 1
-  fi
-  # The example's placeholder is a known password on a service that holds data.
-  if grep -Eq '^(export[[:space:]]+)?FALKORDB_PASSWORD=["'"'"']?change-me' "$GRAPHITI_ENV_FILE"; then
-    echo "$(basename "$0"): FALKORDB_PASSWORD in $GRAPHITI_ENV_FILE is still the change-me placeholder; set a password." >&2
-    exit 1
-  fi
+  case $- in *x*) n_x=1 ;; *) n_x= ;; esac
+  set +x
+  n_rc=0
+  load_env || n_rc=$?
+  [ -z "$n_x" ] || set -x
+  [ "$n_rc" = 0 ] || exit 1
 }
 
 case "$1" in
@@ -35,11 +53,9 @@ case "$1" in
     compose up -d
     ;;
   stop)
-    need_env
     compose down
     ;;
   update)
-    need_env
     compose down
     docker images -aq --filter "reference=zepai/knowledge-graph-mcp" | sort -u | xargs docker rmi
     compose pull
@@ -48,9 +64,10 @@ case "$1" in
     cat <<'HELPEOF'
 usage: graphiti-mcp.sh start|stop|update
 
-  start        docker compose up -d (needs <config>/graphiti-mcp/.env, where
-               <config> is $SYSTEM_TOOLS_CONFIG, default
-               ~/.config/system; copy .env.example there)
+  start        docker compose up -d (needs FALKORDB_PASSWORD, exported or
+               in <config>/graphiti-mcp/.env, where <config> is
+               $SYSTEM_TOOLS_CONFIG, default ~/.config/system; copy
+               .env.example there; @secret: references resolve)
   stop         docker compose down
   update       compose down, delete the knowledge-graph-mcp images by image
                ID, compose pull (next start runs the fresh image)

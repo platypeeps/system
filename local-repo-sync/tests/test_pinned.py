@@ -638,6 +638,51 @@ class RefreshTest(unittest.TestCase):
         self.assertEqual("", f.branch(repo))
         self.assertIn(f"{old} -> {new[:len(old)]}", result.stdout)
 
+    def test_refresh_leaves_the_tracked_files_read_only(self):
+        """NEW (sd:13541). Any agent's edit of a pinned checkout fails at the
+        OS; the folders stay writable for the files tools write there."""
+        f = self.fixture()
+        repo = f.repo()
+        f.pin(repo)
+        f.advance_origin(repo, path="tool/run.sh", content="echo\n")
+
+        result = f.run("refresh", expect=0)
+
+        for name in f.git(repo, "ls-files").splitlines():
+            self.assertFalse(os.stat(repo / name).st_mode & 0o222, name)
+        self.assertTrue(os.stat(repo / "tool").st_mode & 0o200)
+        self.assertIn("read-only:", result.stdout)
+
+    def test_a_locked_checkout_refreshes_again_and_stays_locked(self):
+        """NEW (sd:13541). git replaces a read-only file, and the rerun locks
+        the file it wrote."""
+        f = self.fixture()
+        repo = f.repo()
+        f.pin(repo)
+        f.advance_origin(repo, path="later", content="one\n")
+        f.run("refresh", expect=0)
+        new = f.advance_origin(repo, path="later", content="two\n")
+
+        f.run("refresh", expect=0)
+
+        self.assertEqual(new, f.head(repo))
+        self.assertEqual("two\n", (repo / "later").read_text())
+        self.assertFalse(os.stat(repo / "later").st_mode & 0o222)
+
+    def test_a_lock_that_fails_fails_the_refresh_after_the_move(self):
+        """NEW (sd:13541). The move stands and the run exits 1, naming it."""
+        f = self.fixture()
+        repo = f.repo()
+        f.pin(repo)
+        new = f.advance_origin(repo)
+        (f.folder / "pin_lock.py").write_text(
+            "import sys\nsys.stderr.write('pin_lock: not read-only: x\\n')\nsys.exit(1)\n")
+
+        result = f.run("refresh", expect=1)
+
+        self.assertEqual(new, f.head(repo))
+        self.assertIn("read-only lock", result.stdout)
+
     def test_refresh_takes_a_path(self):
         """NEW. A named path is refreshed even when no conf lists it."""
         f = self.fixture()

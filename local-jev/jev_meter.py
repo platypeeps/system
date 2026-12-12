@@ -152,8 +152,7 @@ def record(event: dict, env=None) -> str:
 
 
 def write(event: dict, env=None) -> tuple:
-    """`record`, and the row's id when one was written, else None. The corpus
-    keeps the id, so a stored request joins its ledger row."""
+    """`record`, and the row's id when one was written, else None."""
     env = os.environ if env is None else env
     if not switched_on(env):
         return SWITCHED_OFF, None
