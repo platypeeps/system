@@ -51,10 +51,22 @@
 # sources this file at run time rather than embedding it. So this file has to
 # be on whatever branch the checkout is sitting on at 06:20 -- installing a job
 # from an unmerged branch produces one that breaks the moment you switch away.
+# Its tools are named, not skipped (sd:13576): the run reads third-party
+# changelogs and Dependabot PR prose, so it gets read tools, subagents, and
+# the gh, git and sd verbs the routine names, under dontAsk, with no MCP
+# server and no file writes. Each Bash rule matches a command's prefix, and
+# each part of a `;` or `&&` chain on its own, so the prompt asks for bare
+# calls: a source of lib/bounded.sh or an st_step wrapper is not allowed,
+# as allowing it would allow any command it wraps. A routine step those
+# rules refuse fails that step, and the sweep reports it.
+DEPENDABOT_SH="${ROOT%/*}/local-dependabot/dependabot.sh"
+JOB_ALLOWED_TOOLS="Read Grep Glob Agent Bash(find:*) Bash(gh repo view:*) Bash(gh pr:*) Bash(gh api:*) Bash(git:*) Bash(sd store get:*) Bash(sd-db repo list:*) Bash(sd-ship:*) Bash(echo:*) Bash($DEPENDABOT_SH allowed)"
+JOB_DISALLOWED_TOOLS="Write Edit NotebookEdit WebFetch WebSearch Bash(git push --force:*) Bash(git push -f:*) Bash(gh pr merge --admin:*)"
 JOB_SCHEDULE="20 6 * * *"
 JOB_DIR="$HOME/repos"
-JOB_PROMPT="You are an unattended scheduled run of the 'dependabot-daily' routine. Run \`sd store get sys.routine dependabot-daily --field body\` and carry out its output exactly as written. If that command fails or prints nothing, merge nothing, and end your reply with the line \`RESULT: failed: <its error>\`. Start every subagent in the foreground, all in one message so they still run in parallel, never in the background: a reply that ends while one runs carries no RESULT line and fails the run. Tell each subagent to wait for every command it starts, sd-ship prepare above all, before it reports: a command left in the background is stopped when the run ends. When the sweep has run, end your reply with the line \`RESULT: swept\`. It is a contract, not a suggestion: the four merge conditions are all required, both repository gates are required, and anything failing one of them is reported rather than merged. You are running with permissions skipped and nobody is watching, so do not widen any rule to cover a case it does not name."
+JOB_PROMPT="You are an unattended scheduled run of the 'dependabot-daily' routine. Run \`sd store get sys.routine dependabot-daily --field body\` and carry out its output exactly as written. If that command fails or prints nothing, merge nothing, and end your reply with the line \`RESULT: failed: <its error>\`. Start every subagent in the foreground, all in one message so they still run in parallel, never in the background: a reply that ends while one runs carries no RESULT line and fails the run. Tell each subagent to wait for every command it starts, sd-ship prepare above all, before it reports: a command left in the background is stopped when the run ends. When the sweep has run, end your reply with the line \`RESULT: swept\`. It is a contract, not a suggestion: the four merge conditions are all required, both repository gates are required, and anything failing one of them is reported rather than merged. Your tools are limited to the allowlist this job names, and nobody is watching, so do not widen any rule to cover a case it does not name. Run each command bare, one per call, with no st_step wrapper and no sourced file: where the routine writes \`st_step <seconds> <command>\` or sources lib/bounded.sh, run \`<command>\` bare in its place, which this job's allowlist overrides; a command longer than the Bash tool's timeout runs in the background and you wait for its exit. Use \`sd-db\` from PATH, run the allowed list as \`$DEPENDABOT_SH allowed\`, and remove a worktree with \`git worktree remove --force\`. A command the allowlist refuses fails that step: report it, never work around it."
 # claude -p exits 0 whatever the run concluded: only a sweep that ran passes.
 JOB_RESULT_OK="^RESULT: swept$"
 JOB_MODEL=""
 JOB_CLAUDE_ARGS=""
+unset DEPENDABOT_SH
