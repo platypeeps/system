@@ -1,6 +1,6 @@
 """Jev experiment, journal entry 2 (sd:2764): one verb per step of its plan.
 
-The plan is `docs/work/archive/2026-10/2026-10-05-jev-experiment-entry-2/` and the binding
+The plan is `docs/work/2026-10-05-jev-experiment-entry-2/` and the binding
 rules are `docs/experiments/2026-10-05-jev-entry-2-preregistration.md`. This
 file holds the steps built so far:
 
