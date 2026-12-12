@@ -14,6 +14,7 @@ without it.
 
 import os
 import pathlib
+import shutil
 import signal
 import subprocess
 import sys
@@ -41,6 +42,21 @@ try:
     print("free")
 except BlockingIOError:
     print("held")
+"""
+
+# Another post-merge's deferral: it reads the marker under the lock, then,
+# once told, writes it back with its own path added and lets the lock go.
+WRITER = """
+import fcntl, os, pathlib, sys
+marker = pathlib.Path(sys.argv[1])
+lock = open(str(marker) + ".lock", "a")
+fcntl.flock(lock, fcntl.LOCK_EX)
+seen = marker.read_text().splitlines() if marker.exists() else []
+print("locked", flush=True)
+sys.stdin.readline()
+tmp = marker.with_name("writer.tmp")
+tmp.write_text("".join(line + "\\n" for line in sorted(set(seen) | {sys.argv[2]})))
+os.replace(tmp, marker)
 """
 
 # Answers `sd gate status --json` busy for the first two calls, then idle.
@@ -316,12 +332,37 @@ class DrainTest(unittest.TestCase):
     def marker(f):
         return f.tmp / "state" / "repo-sync" / "refresh-deferred"
 
+    def pending(self, f):
+        """Every path still waiting for a replay: the marker and each taken file."""
+        found = set()
+        for path in self.marker(f).parent.glob("refresh-deferred*"):
+            if path.name == "refresh-deferred" or ".taken." in path.name:
+                found |= set(path.read_text().splitlines())
+        return found
+
+    @staticmethod
+    def replayer(f):
+        """Install the follow job's plist, as the hub's cron stage does."""
+        plist = f.tmp / "home" / "Library" / "LaunchAgents" / "local.system-tools.cron.repo-sync-follow.plist"
+        plist.parent.mkdir(parents=True, exist_ok=True)
+        plist.write_text("<plist/>\n")
+
+    def replay_env(self, f, **extra):
+        """`make -C <path> post-merge` as the stub runs it: the lanes-only
+        refresh, then one later step that records the checkout's head."""
+        steps = f.tmp / "steps.log"
+        hook = ('case "$*" in *post-merge*) REPO_SYNC_LANES_ONLY=1 REPO_SYNC_DRAIN_WAIT=2 '
+                f'sh "{f.folder / "repo-sync.sh"}" refresh "$2" || exit $?; '
+                f'echo "$2 $(git -C "$2" rev-parse HEAD)" >> "{steps}" ;; esac')
+        return {"REPO_SYNC_DRAIN_WAIT": "2", "MAKE_HOOK": hook, **extra}, steps
+
     def test_a_post_merge_refresh_defers_past_an_unrelated_busy_lane(self):
         """NEW, sd:13508. `make post-merge` refreshes its own checkout with
         REPO_SYNC_LANES_ONLY=1; a busy lane of another repository made it
         fail and file a post-merge note. It now records the path, moves
         nothing and exits 0."""
         f = self.fixture()
+        self.replayer(f)
         repo, before, _ = f.pinned_behind()
         proc = self.holder(f, f.lane("busy-repo"), 30)
 
@@ -335,10 +376,35 @@ class DrainTest(unittest.TestCase):
         proc.kill()
         proc.wait()
 
+    def test_with_no_follow_job_installed_a_busy_lane_still_refuses(self):
+        """NEW, review of sd:13508. The hub's documented roster had no job to
+        replay a deferral, so a deferred post-merge reported success and
+        nothing ever moved the checkout. With no follow job installed it
+        refuses as before, and the lane files its note."""
+        f = self.fixture()
+        repo, before, _ = f.pinned_behind()
+        proc = self.holder(f, f.lane("busy-repo"), 30)
+
+        result = f.run("refresh", str(repo), expect=1,
+                       extra_env={"REPO_SYNC_DRAIN_WAIT": "2", "REPO_SYNC_LANES_ONLY": "1"})
+
+        self.assertIn("refused, nothing moved", result.stderr)
+        self.assertIn("no repo-sync-follow job is installed", result.stderr)
+        self.assertFalse(self.marker(f).exists())
+        self.assertEqual(before, f.head(repo))
+        proc.kill()
+        proc.wait()
+
+    def test_the_hub_roster_sample_names_the_follow_job(self):
+        """NEW, review of sd:13508: the hub sample installs the replay job."""
+        roster = FOLDER.parent / "local-machine-setup" / "examples" / "profiles" / "laptop.cron"
+        self.assertIn("repo-sync-follow", roster.read_text().split())
+
     def test_a_refresh_without_lanes_only_still_refuses_a_busy_lane(self):
         """NEW, sd:13508. Only the post-merge switch defers: a hand refresh
         still refuses, naming the lane."""
         f = self.fixture()
+        self.replayer(f)
         repo, before, _ = f.pinned_behind()
         proc = self.holder(f, f.lane("busy-repo"), 30)
 
@@ -350,61 +416,159 @@ class DrainTest(unittest.TestCase):
         proc.kill()
         proc.wait()
 
-    def test_the_hub_follow_job_refreshes_a_deferred_path_at_the_next_gap(self):
-        """NEW, sd:13508. The deferred path moves on the next follow run
-        once the lane is free, with every lane held, and the marker goes."""
+    def test_follow_replays_the_whole_post_merge_at_the_next_gap(self):
+        """NEW, review of sd:13508. follow replays `make -C <path>
+        post-merge`, so the steps after the refresh (the agent prompt
+        refresh, the health check) run on the new revision, not only the
+        refresh; the marker goes."""
         f = self.fixture()
+        self.replayer(f)
         repo, _, new = f.pinned_behind()
         f.lane("busy-repo")
         self.marker(f).parent.mkdir(parents=True)
         self.marker(f).write_text(f"{repo}\n")
+        env, steps = self.replay_env(f)
 
-        result = f.run("follow", expect=0, extra_env={"REPO_SYNC_DRAIN_WAIT": "2"})
+        result = f.run("follow", expect=0, extra_env=env)
 
-        self.assertIn("refreshing what a busy post-merge deferred", result.stdout)
-        self.assertIn("lanes held", result.stdout)
+        self.assertIn(f"-C {repo} post-merge", f.make_calls())
+        self.assertIn("replaying the post-merge", result.stdout)
         self.assertEqual(new, f.head(repo))
-        self.assertFalse(self.marker(f).exists())
-        self.assertFalse(self.marker(f).with_name("refresh-deferred.run").exists())
+        self.assertEqual([f"{repo} {new}"], steps.read_text().splitlines())
+        self.assertEqual(set(), self.pending(f))
 
     def test_a_lane_still_busy_keeps_the_deferral_and_follow_passes(self):
         f = self.fixture()
+        self.replayer(f)
         repo, before, _ = f.pinned_behind()
         proc = self.holder(f, f.lane("busy-repo"), 30)
         self.marker(f).parent.mkdir(parents=True)
         self.marker(f).write_text(f"{repo}\n")
+        env, _ = self.replay_env(f)
 
-        result = f.run("follow", expect=0, extra_env={"REPO_SYNC_DRAIN_WAIT": "2"})
+        result = f.run("follow", expect=0, extra_env=env)
 
         self.assertIn("deferred, nothing moved", result.stdout)
         self.assertEqual(before, f.head(repo))
-        self.assertEqual([str(repo)], self.marker(f).read_text().splitlines())
+        self.assertEqual({str(repo)}, self.pending(f))
         proc.kill()
         proc.wait()
 
-    def test_a_failed_deferred_refresh_keeps_the_path_and_fails_follow(self):
+    def test_a_failed_replay_keeps_the_path_and_fails_follow(self):
         f = self.fixture()
-        missing = f.tmp / "no-such-checkout"
+        self.replayer(f)
+        repo, _, new = f.pinned_behind()
         self.marker(f).parent.mkdir(parents=True)
-        self.marker(f).write_text(f"{missing}\n")
+        self.marker(f).write_text(f"{repo}\n")
 
-        result = f.run("follow", expect=None, extra_env={"REPO_SYNC_DRAIN_WAIT": "2"})
+        result = f.run("follow", expect=None, extra_env={"MAKE_RC": "2"})
 
         self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
-        self.assertEqual([str(missing)], self.marker(f).read_text().splitlines())
-        self.assertFalse(self.marker(f).with_name("refresh-deferred.run").exists())
+        self.assertEqual({str(repo)}, self.pending(f))
+        env, _ = self.replay_env(f)
+        f.run("follow", expect=0, extra_env=env)
+        self.assertEqual(new, f.head(repo))
+        self.assertEqual(set(), self.pending(f))
 
-    def test_a_run_file_a_killed_follow_left_is_taken_up(self):
+    def test_a_taken_file_a_killed_follow_left_is_taken_up(self):
         f = self.fixture()
+        self.replayer(f)
         repo, _, new = f.pinned_behind()
-        run = self.marker(f).with_name("refresh-deferred.run")
-        run.parent.mkdir(parents=True)
-        run.write_text(f"{repo}\n")
+        left = self.marker(f).with_name("refresh-deferred.taken.99999")
+        left.parent.mkdir(parents=True)
+        left.write_text(f"{repo}\n")
+        env, _ = self.replay_env(f)
 
-        f.run("follow", expect=0, extra_env={"REPO_SYNC_DRAIN_WAIT": "2"})
+        f.run("follow", expect=0, extra_env=env)
 
         self.assertEqual(new, f.head(repo))
-        self.assertFalse(run.exists())
+        self.assertEqual(set(), self.pending(f))
+
+    # A post-merge deferring while follow works: the writer replaces the
+    # marker through a temp file and a rename, as refresh_drain.py does.
+    RACE = """#!/bin/sh
+case " $* " in *refresh-deferred*)
+  if [ ! -e "$RACE_FLAG" ] && {{ [ -z "$RACE_ON" ] || case " $* " in *"$RACE_ON"*) true ;; *) false ;; esac; }}; then
+    : > "$RACE_FLAG"
+    printf '%s\\n' "$RACE_PATH" > "$RACE_MARKER.w" && {mv} "$RACE_MARKER.w" "$RACE_MARKER"
+  fi ;;
+esac
+exec {real} "$@"
+"""
+
+    def race(self, f, tool, on=""):
+        real = shutil.which(tool)
+        (f.bin / tool).write_text(self.RACE.format(mv=shutil.which("mv"), real=real))
+        (f.bin / tool).chmod(0o755)
+        return {"RACE_FLAG": str(f.tmp / "race-flag"), "RACE_MARKER": str(self.marker(f)),
+                "RACE_PATH": str(f.tmp / "landed-meanwhile"), "RACE_ON": on}
+
+    def test_a_deferral_that_lands_while_follow_takes_the_marker_is_kept(self):
+        """NEW, review of sd:13508. follow took the marker as a copy and a
+        delete; a post-merge that deferred between the two lost its path to
+        the delete. The marker now moves by one rename."""
+        f = self.fixture()
+        self.replayer(f)
+        repo, _, new = f.pinned_behind()
+        self.marker(f).parent.mkdir(parents=True)
+        self.marker(f).write_text(f"{repo}\n")
+        env, _ = self.replay_env(f)
+        env.update(self.race(f, "rm"))
+        env.update(self.race(f, "mv"))
+
+        f.run("follow", expect=None, extra_env=env)
+
+        made = [line for line in f.make_calls() if "landed-meanwhile" in line]
+        self.assertTrue(made or str(f.tmp / "landed-meanwhile") in self.pending(f),
+                        "the path that landed meanwhile was neither replayed nor kept")
+
+    def test_a_failed_replay_never_writes_into_a_marker_a_writer_replaces(self):
+        """NEW, review of sd:13508. A failed replay appended its paths to the
+        marker; a post-merge replacing the marker meanwhile dropped them
+        with the old file. They now stay in follow's own taken file."""
+        f = self.fixture()
+        self.replayer(f)
+        repo, _, _ = f.pinned_behind()
+        self.marker(f).parent.mkdir(parents=True)
+        self.marker(f).write_text(f"{repo}\n")
+        env = self.race(f, "cat", on=".run")
+        env["MAKE_RC"] = "2"
+        env["MAKE_HOOK"] = ('case "$*" in *post-merge*) '
+                            f'REPO_SYNC_LANES_ONLY=1 REPO_SYNC_DRAIN_WAIT=2 sh "{f.folder / "repo-sync.sh"}" '
+                            'refresh "$2"; exit 2 ;; esac')
+
+        f.run("follow", expect=None, extra_env=env)
+
+        self.assertIn(str(repo), self.pending(f))
+
+    def test_two_deferrals_at_once_keep_both_paths(self):
+        """NEW, review of sd:13508. Two writers each read the marker, then
+        replaced it with their own path added: the later dropped the
+        earlier's path. A writer now holds the marker's lock throughout."""
+        f = self.fixture()
+        self.replayer(f)
+        repo, _, _ = f.pinned_behind()
+        proc = self.holder(f, f.lane("busy-repo"), 60)
+        self.marker(f).parent.mkdir(parents=True)
+        other = f.tmp / "other-checkout"
+        writer = subprocess.Popen([sys.executable, "-c", WRITER, str(self.marker(f)), str(other)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (writer.kill(), writer.wait()))
+        f.assert_line(writer.stdout.readline(), "locked")
+        refresh = f.start("refresh", str(repo),
+                          extra_env={"REPO_SYNC_DRAIN_WAIT": "2", "REPO_SYNC_LANES_ONLY": "1"})
+        self.addCleanup(lambda: (refresh.kill(), refresh.wait(), refresh.stdout.close()))
+        try:
+            refresh.wait(timeout=6)
+        except subprocess.TimeoutExpired:
+            pass
+        writer.communicate("go\n", timeout=20)
+        output = refresh.communicate(timeout=60)[0]
+
+        self.assertEqual(0, refresh.returncode, output)
+        self.assertEqual(sorted([str(repo), str(other)]), self.marker(f).read_text().splitlines())
+        proc.kill()
+        proc.wait()
 
     def test_a_lanes_only_value_other_than_1_refuses(self):
         """NEW, sd:5799. A value the switch does not know is no answer: it

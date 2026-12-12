@@ -1994,9 +1994,14 @@ drain_exec() {
   # lanes too, before a first runner makes their folder.
   REPO_SYNC_LANE_NAMES=$(repo_list | while read -r subdir full_repo; do printf '%s ' "${full_repo##*/}"; done)
   export REPO_SYNC_LANE_NAMES
-  # A busy post-merge refresh records its paths here (sd:13508).
-  REPO_SYNC_DEFERRED=$REFRESH_DEFERRED
-  export REPO_SYNC_DEFERRED
+  # A busy post-merge refresh records its paths here (sd:13508), only
+  # where the follow job will replay them.
+  if deferral_replayed; then
+    REPO_SYNC_DEFERRED=$REFRESH_DEFERRED
+    export REPO_SYNC_DEFERRED
+  else
+    unset REPO_SYNC_DEFERRED
+  fi
   # exec runs no EXIT trap; the child reads its own list.
   rm -rf "$TMPD"
   exec python3 "$DIR/refresh_drain.py" "$DIR/repo-sync.sh" "$@"
@@ -2011,38 +2016,54 @@ FOLLOW_INTENT="${XDG_STATE_HOME:-$HOME/.local/state}/repo-sync/follow-intent"
 # sd:13508 (operator ruling): a `make post-merge` refresh that found a lane
 # busy at its bound left its paths in REFRESH_DEFERRED and exited 0, so an
 # unrelated busy lane files no post-merge failure. The hub's follow job,
-# every five minutes, refreshes them at the next gap with the same
-# lanes-only drain, bounded by REPO_SYNC_DRAIN_WAIT (default 60 s here). A
-# lane busy again records them again and exits 0; a failed refresh puts
-# them back, so the next run retries and this run's report shows the
-# failure. They move to `.run` first, so a post-merge that defers meanwhile
-# writes a new marker and loses nothing; a `.run` a killed run left is
-# taken up next time.
+# every five minutes, replays each path's whole `make -C <path> post-merge`
+# at the next gap: the refresh and the steps after it (the agent prompt
+# refresh, the dashboard health check), which the deferred run took on the
+# old revision. A lane busy again defers again and the target exits 0.
+#
+# No pending path is lost to a writer (review of sd:13508). refresh_drain.py
+# writes the marker under its .lock, through a temp file and a rename. This
+# takes the marker with one rename to a `.taken.<pid>` file of its own,
+# never a copy and a delete, and keeps the paths whose replay failed in that
+# file, never appending to the marker. A taken file a killed run left is
+# taken up next time. The drain defers only where this machine has the
+# follow job installed (deferral_replayed): with nothing to replay a path,
+# a busy lane still refuses, and the lane files its note.
 REFRESH_DEFERRED="${XDG_STATE_HOME:-$HOME/.local/state}/repo-sync/refresh-deferred"
+deferral_replayed() {
+  [ -f "$HOME/Library/LaunchAgents/$LABEL_PREFIX.cron.repo-sync-follow.plist" ]
+}
 deferred_refresh() {
-  d_run="$REFRESH_DEFERRED.run"
+  d_mine="$REFRESH_DEFERRED.taken.$$"
   if [ -f "$REFRESH_DEFERRED" ]; then
-    cat "$REFRESH_DEFERRED" >> "$d_run" && rm -f "$REFRESH_DEFERRED"
+    mv -f "$REFRESH_DEFERRED" "$d_mine"
   fi
-  if [ ! -s "$d_run" ]; then
-    rm -f "$d_run"
+  for d_file in "$REFRESH_DEFERRED".taken.*; do
+    [ -f "$d_file" ] && [ "$d_file" != "$d_mine" ] || continue
+    cat "$d_file" >> "$d_mine" && rm -f "$d_file"
+  done
+  if [ ! -s "$d_mine" ]; then
+    rm -f "$d_mine"
     return 0
   fi
-  set --
+  d_failed=""
   while IFS= read -r d_path; do
-    [ -z "$d_path" ] || set -- "$@" "$d_path"
+    [ -n "$d_path" ] || continue
+    echo "follow: replaying the post-merge a busy lane deferred: make -C $d_path post-merge"
+    if ! make -C "$d_path" post-merge < /dev/null; then
+      echo "follow: make -C $d_path post-merge failed; the next run replays it"
+      d_failed="$d_failed$d_path
+"
+    fi
   done <<PATHS
-$(sort -u "$d_run")
+$(sort -u "$d_mine")
 PATHS
-  echo "follow: refreshing what a busy post-merge deferred: $*"
-  d_rc=0
-  REPO_SYNC_LANES_ONLY=1 REPO_SYNC_DRAIN_WAIT="${REPO_SYNC_DRAIN_WAIT:-60}" \
-    sh "$DIR/repo-sync.sh" refresh "$@" || d_rc=$?
-  if [ "$d_rc" -ne 0 ]; then
-    cat "$d_run" >> "$REFRESH_DEFERRED"
+  if [ -z "$d_failed" ]; then
+    rm -f "$d_mine"
+    return 0
   fi
-  rm -f "$d_run"
-  return "$d_rc"
+  printf '%s' "$d_failed" > "$d_mine.tmp" && mv -f "$d_mine.tmp" "$d_mine"
+  return 1
 }
 
 # The words machine-setup's `status` counts as drift (its status_stage grep);
