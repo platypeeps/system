@@ -217,7 +217,9 @@ the old commit. Any value but 1 or unset refuses. `make post-merge` also sets
 `<state>/repo-sync/refresh-deferred`, moves nothing and exits 0, so a busy
 unrelated lane fails no merge (sd:13508). On the hub, the `repo-sync-follow`
 job's `follow` then runs one refresh of system and the pack, waiting 60 s on
-the lanes, in batch mode with an https retry for an empty ssh agent. Any
+the lanes, in batch mode with an https retry for an empty ssh agent. In
+any refresh, a system that does not switch holds the pack, and a pack that
+does not switch puts system back, so the hub never serves a split pair. Any
 refresh of both that exits 0 deletes the marker; a failed one, a failed
 service start included, leaves it for the next run, with the cron runner's
 data-safe line unless a refresh intent record is left. After a refresh that

@@ -793,6 +793,65 @@ class HubDeferTest(unittest.TestCase):
         self.assertNotIn(str(other), result.stdout)
         self.assertFalse(self.marker(f).exists())
 
+    # tick refresh, move: the hub pair split within one refresh
+    def test_a_failed_system_switch_holds_the_pack(self):
+        """NEW, review. System moves first: one that does not switch holds
+        the pack, so the hub never serves a split pair; the marker stays."""
+        f = self.fixture()
+        system, pack, befores, _ = self.behind_pair(f)
+        # Untracked, so the plan passes; the switch would overwrite it.
+        (system / "later").write_text("in the way\n")
+        self.deferred(f)
+
+        result = f.run("follow", expect=1)
+
+        self.assertIn("held", result.stdout)
+        self.assertEqual(befores, [f.head(system), f.head(pack)])
+        self.assertIsNone(f.hub_pin(system))
+        self.assertTrue(self.marker(f).exists())
+
+    def test_a_failed_pack_switch_puts_system_back(self):
+        """NEW, review. The pack moves last: one that does not switch puts
+        system back, so the hub never serves a split pair."""
+        f = self.fixture()
+        system, pack, befores, _ = self.behind_pair(f)
+        (pack / "later").write_text("in the way\n")
+        self.deferred(f)
+
+        result = f.run("follow", expect=1)
+
+        self.assertIn(f"put {system} back", result.stdout)
+        self.assertEqual(befores, [f.head(system), f.head(pack)])
+        self.assertIsNone(f.hub_pin(system))
+        self.assertTrue(self.marker(f).exists())
+
+    def test_a_failed_put_back_publishes_nothing_and_keeps_marker(self):
+        """NEW, review. System cannot go back after the pack failed: the
+        split is named with its hand command, no hub-pin goes out, and
+        the marker stays for the next tick, which moves the pack."""
+        f = self.fixture()
+        system, pack, befores, news = self.behind_pair(f)
+        (pack / "later").write_text("in the way\n")
+        real = f.bin / "git"
+        (f.bin / "git.real").write_text(real.read_text())
+        (f.bin / "git.real").chmod(0o755)
+        real.write_text('#!/bin/sh\ncase "$*" in *switch*' + befores[0] + '*) exit 1 ;; esac\n'
+                        f'exec {f.bin / "git.real"} "$@"\n')
+        self.deferred(f)
+
+        result = f.run("follow", expect=1)
+
+        self.assertIn(f"cannot put {system} back", result.stdout)
+        self.assertEqual([news[0], befores[1]], [f.head(system), f.head(pack)])
+        self.assertIsNone(f.hub_pin(system))
+        self.assertTrue(self.marker(f).exists())
+        (pack / "later").unlink()
+
+        f.run("follow", expect=0)
+
+        self.assertEqual(news, [f.head(system), f.head(pack)])
+        self.assertFalse(self.marker(f).exists())
+
     # tick refresh, move and settle: failed mid-move
     def test_hub_follow_killed_mid_move_retries(self):
         """NEW. The pack's make setup fails after the move: the refresh

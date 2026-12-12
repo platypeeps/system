@@ -1864,17 +1864,43 @@ refresh() {
     if [ "$r_point" -ne 0 ]; then
       r_failed=$((r_failed + 1)) r_hub_failed=$((r_hub_failed + 1))
     else
+      # System and the pack move together within the run too (sd:13508):
+      # system moves first, so one that did not switch holds the pack, and
+      # a pack that did not switch puts system back. A put-back that fails
+      # counts as a hub failure: no hub-pin, and a deferral stays.
+      r_held=""
+      : > "$TMPD/moved"
       while IFS=$US read -r r_dir r_rev <&3; do
+        if [ -n "$r_held" ] && hub_checkout "$r_dir" > /dev/null; then
+          flag "!!! held: $r_dir stays at $(git -C "$r_dir" rev-parse --short HEAD): the other hub checkout did not move"
+          r_failed=$((r_failed + 1))
+          echo
+          continue
+        fi
+        r_old=$(git -C "$r_dir" rev-parse HEAD)
         # 2 is a failed make setup after the switch: sd-serve runs the
         # checkout's lib/, so the hub serves the new HEAD and hub-pin must
         # name it; withholding it refused the satellites for hours (sd:10986).
         r_rc=0
         pin_move "$r_dir" "$r_rev" refresh refreshed || r_rc=$?
+        if [ "$r_rc" -ne 1 ] && hub_checkout "$r_dir" > /dev/null; then
+          printf '%s\n' "$r_dir$US$r_old" >> "$TMPD/moved"
+        fi
         # 0, 2 or 3: the pack is at the planned commit.
         if [ "$r_rc" -ne 1 ] && [ "$(hub_checkout "$r_dir" || true)" = pack ]; then r_pack_moved=1; fi
         if [ "$r_rc" -ne 0 ]; then
           r_failed=$((r_failed + 1))
-          if [ "$r_rc" -eq 1 ] && hub_checkout "$r_dir" > /dev/null; then r_hub_failed=$((r_hub_failed + 1)); fi
+          if [ "$r_rc" -eq 1 ] && hub_checkout "$r_dir" > /dev/null; then
+            r_hub_failed=$((r_hub_failed + 1)) r_held=1
+            while IFS=$US read -r r_was r_sha <&4; do
+              if back_to "$r_was" "$r_sha"; then
+                pin_lock "$r_was" || r_failed=$((r_failed + 1))
+              else
+                r_failed=$((r_failed + 1))
+              fi
+            done 4< "$TMPD/moved"
+            : > "$TMPD/moved"
+          fi
         fi
         echo
       done 3< "$TMPD/plan"
