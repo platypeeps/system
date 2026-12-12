@@ -893,6 +893,75 @@ class FollowTest(unittest.TestCase):
         self.assertEqual([], f.gate_calls())  # sd:4046
         self.assertEqual([f"-C {pack} setup"], f.make_calls())
 
+    def test_follow_leaves_both_checkouts_read_only(self):
+        """NEW (sd:13541). A satellite's pinned checkouts lock as the hub's."""
+        f = self.fixture()
+        system, pack, _ = self.pair(f)
+        pinned = (f.advance_origin(system), f.advance_origin(pack))
+        f.set_hub_pin(system, pinned[0], pack=pinned[1])
+
+        f.run("follow", expect=0)
+
+        for repo in (system, pack):
+            for name in f.git(repo, "ls-files").splitlines():
+                self.assertFalse(os.stat(repo / name).st_mode & 0o222, f"{repo}/{name}")
+
+    def test_a_failed_lock_fails_follow_and_moves_nothing_back(self):
+        """NEW (sd:13541). The lock is protection, not the move: a failed one
+        keeps the pins and fails the run, naming it."""
+        f = self.fixture()
+        system, pack, _ = self.pair(f)
+        pinned = (f.advance_origin(system), f.advance_origin(pack))
+        f.set_hub_pin(system, pinned[0], pack=pinned[1])
+        (f.folder / "pin_lock.py").write_text("import sys\nsys.exit(1)\n")
+
+        result = f.run("follow", expect=1)
+
+        self.assertEqual(pinned, (f.head(system), f.head(pack)))
+        self.assertIn("read-only lock", result.stdout)
+        self.assertNotIn("put ", result.stdout)
+
+    def locked(self, f, repo):
+        return all(not os.stat(repo / name).st_mode & 0o222
+                   for name in f.git(repo, "ls-files").splitlines())
+
+    def test_checkouts_already_at_the_pin_are_locked(self):
+        """NEW (review of sd:13541). A satellite whose old repo-sync moved it
+        to this change stays at the pin; follow locks it all the same."""
+        f = self.fixture()
+        system, pack, _ = self.pair(f)
+        f.set_hub_pin(system, f.head(system), pack=f.head(pack))
+
+        f.run("follow", expect=0)
+
+        self.assertTrue(self.locked(f, system))
+        self.assertTrue(self.locked(f, pack))
+
+    def test_a_checkout_at_the_pin_is_locked_when_the_other_moves(self):
+        """NEW (review of sd:13541)."""
+        f = self.fixture()
+        system, pack, _ = self.pair(f)
+        moved = f.advance_origin(pack)
+        f.set_hub_pin(system, f.head(system), pack=moved)
+
+        f.run("follow", expect=0)
+
+        self.assertEqual(moved, f.head(pack))
+        self.assertTrue(self.locked(f, system))
+        self.assertTrue(self.locked(f, pack))
+
+    def test_a_failed_lock_at_the_pin_fails_follow(self):
+        """NEW (review of sd:13541). Nothing moves, and the run says so."""
+        f = self.fixture()
+        system, pack, heads = self.pair(f)
+        f.set_hub_pin(system, heads[0], pack=heads[1])
+        (f.folder / "pin_lock.py").write_text("import sys\nsys.exit(1)\n")
+
+        result = f.run("follow", expect=1)
+
+        self.assertEqual(heads, (f.head(system), f.head(pack)))
+        self.assertIn("read-only lock", result.stdout)
+
     def test_follow_moves_the_local_hub_pin_tag_too(self):
         """NEW (sd:4683). promote's hub-ready reads the local hub-pin tag, so
         follow moves it to origin's, over an older one and backwards too."""

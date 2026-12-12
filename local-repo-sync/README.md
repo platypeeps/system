@@ -90,6 +90,15 @@ checkout failed. When a `make setup` fails, it also runs `brew doctor`
 and names any unlinked brew python with its `brew link` fix (sd:4864); it
 relinks nothing itself, `local-brew-doctor` does.
 
+After each move, and in `follow` for a checkout already at the hub's pin,
+`refresh` and `follow` make every tracked file in the checkout read-only (`pin_lock.py`, sd:13541), so an edit by any agent, not
+only Claude Code, fails at the OS. Folders stay writable: tools write
+git-ignored files beside tracked ones, and git replaces a read-only file
+on the next move. A symlink is never followed. A lock that fails leaves the
+move standing and the run exits 1; `follow` moves nothing back for it. The
+next move locks again, or run `python3 pin_lock.py <checkout>`. A new
+untracked file still lands; `checkout_guard.py` refuses that for Claude.
+
 Every check and fetch runs first, while the services still serve: a
 refused checkout, a failed fetch or a kill in that phase moves nothing and
 stops nothing (sd:3535). When it then moves system or the pack, refresh

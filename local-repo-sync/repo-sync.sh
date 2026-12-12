@@ -965,10 +965,20 @@ index_lock_note() { # checkout [clear]
   fi
 }
 
+# Makes pinned checkout $1's tracked files read-only (pin_lock.py,
+# sd:13541); flags a failure and returns 1. The move, if any, stands.
+pin_lock() {
+  python3 "$DIR/pin_lock.py" "$1" && return 0
+  flag "!!! failed: read-only lock of $1 at $(git -C "$1" rev-parse --short HEAD); rerun: python3 $DIR/pin_lock.py $1"
+  return 1
+}
+
 # Moves checkout $1 to commit $2, detached, as `refresh` or `follow` ($3),
 # which reports "$4: <old> -> <new>". Then `make setup` in the pack, and the
 # migrate steps when lib/sd_db's SCHEMA_VERSION changed. Returns 2 when
-# only make setup failed, the checkout moved; 1 when another step failed.
+# make setup failed, the checkout moved; 3 when only the read-only lock
+# failed (sd:13541), the checkout moved and set up; 1 when another step
+# failed.
 pin_move() {
   m_dir=$1; m_rev=$2
   m_old=$(git -C "$m_dir" rev-parse HEAD)
@@ -1004,6 +1014,11 @@ pin_move() {
     echo "$4: $m_short -> $m_new ($m_rev)"
   fi
   m_rc=0
+  # Tracked files read-only, so any agent's edit fails at the OS (sd:13541).
+  # After the move: git writes a replaced file writable. A failure leaves the
+  # move standing, and the next move locks again.
+  m_lock=0
+  pin_lock "$m_dir" || m_lock=3
   # The command pack installs its commands from the checkout.
   if [ -f "$m_dir/bin/sd_install.py" ]; then
     echo "--- make setup"
@@ -1025,6 +1040,7 @@ pin_move() {
     echo "    $m_dir/bin/sd-db migrate"
     echo "  and start them again. $3 migrates nothing."
   fi
+  [ "$m_rc" -ne 0 ] || m_rc=$m_lock
   return "$m_rc"
 }
 
@@ -1869,11 +1885,11 @@ refresh() {
         if [ "$r_rc" -ne 1 ] && hub_checkout "$r_dir" > /dev/null; then
           printf '%s\n' "$r_dir$US$r_old" >> "$TMPD/moved"
         fi
-        # 0 or 2: the pack is at the planned commit.
+        # 0, 2 or 3: the pack is at the planned commit.
         if [ "$r_rc" -ne 1 ] && [ "$(hub_checkout "$r_dir" || true)" = pack ]; then r_pack_moved=1; fi
         if [ "$r_rc" -ne 0 ]; then
           r_failed=$((r_failed + 1))
-          if [ "$r_rc" -ne 2 ] && hub_checkout "$r_dir" > /dev/null; then
+          if [ "$r_rc" -eq 1 ] && hub_checkout "$r_dir" > /dev/null; then
             r_hub_failed=$((r_hub_failed + 1)) r_held=1
             # The pack moves last: one that did not switch puts system
             # back, so the hub never serves a split pair (sd:13508).
@@ -2064,6 +2080,10 @@ FOLLOW_PROOF_satellite='^  ok +sd_db .* matches the hub'
 # lost the pack line behind them (sd:4721).
 follow_want() {
   if is_pinned "$3" && [ "$(git -C "$3" rev-parse HEAD)" = "$2" ]; then
+    # Already at the pin moves nothing, so pin_move never locks it: a
+    # satellite whose old repo-sync moved it here stayed writable (review
+    # of sd:13541). A failure fails the run once the rest is done.
+    pin_lock "$3" >> "$TMPD/says" || f_unlocked=1
     if [ "$1" = pack ] && [ -e "$FOLLOW_INTENT" ]; then
       echo "follow: pack at the hub's pin, but a follow stopped before its make setup finished, or its machine-setup update failed ($FOLLOW_INTENT); setting up again" >> "$TMPD/says"
       printf '%s\n' "setup$US$2$US$3" >> "$TMPD/moves"
@@ -2226,6 +2246,7 @@ follow() {
   : > "$TMPD/moves"
   : > "$TMPD/says"
   f_failed=0
+  f_unlocked=
   follow_want system "$f_sys_sha" "$f_sys"
   f_pack=$(hub_dir pack)
   if [ -z "$f_pack" ]; then
@@ -2245,7 +2266,11 @@ follow() {
   if [ ! -s "$TMPD/moves" ]; then
     # Nothing to move or set up (no pack in the conf). A marker left is still
     # an update not proven, so it runs the stages again.
-    [ -e "$FOLLOW_INTENT" ] || { cat "$TMPD/says"; return 0; }
+    if [ ! -e "$FOLLOW_INTENT" ]; then
+      cat "$TMPD/says"
+      [ -z "$f_unlocked" ] || { echo "follow  : at the hub's pin; a read-only lock failed, named above"; return 1; }
+      return 0
+    fi
     echo "follow: at the hub's pin, but a follow's update was not proven ($FOLLOW_INTENT); updating again" >> "$TMPD/says"
   fi
   if [ "${REPO_SYNC_LANES_HELD:-}" != 1 ]; then
@@ -2274,7 +2299,13 @@ follow() {
     fi
     f_old=$(git -C "$f_dir" rev-parse HEAD)
     printf '%s\n' "$f_old$US$f_dir" >> "$TMPD/moved"
-    if ! pin_move "$f_dir" "$f_sha" follow followed; then
+    f_rc=0
+    pin_move "$f_dir" "$f_sha" follow followed || f_rc=$?
+    # 3: moved and set up, only the read-only lock failed (sd:13541). No
+    # rollback for that; the run still fails, and the next move locks again.
+    if [ "$f_rc" -eq 3 ]; then
+      f_unlocked=1
+    elif [ "$f_rc" -ne 0 ]; then
       f_failed=1
       break
     fi
@@ -2326,6 +2357,10 @@ follow() {
     done
     [ "$f_prompt" = 0 ] || follow_prompt "$f_sys"
     rm -f "$FOLLOW_INTENT"
+    if [ -n "$f_unlocked" ]; then
+      echo "follow  : moved and updated; a read-only lock failed, named above"
+      return 1
+    fi
     echo "follow  : done"
     return 0
   fi
