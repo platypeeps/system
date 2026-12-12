@@ -465,7 +465,12 @@ fi
 # a file or an argument. Refresh keeps to env.sh: it writes what it reads.
 if [ "$MODE" != refresh ] && [ "$MODE" != prune ]; then
   export S4S_PAIRS
-  S4S_STORE_PAIRS=$(python3 "$DIR/store_pairs.py") || S4S_STORE_PAIRS=""
+  # Its output stands even when it exits non-zero: a failure after some
+  # values read keeps those (review of sd:13543).
+  s4s_store_rc=0
+  S4S_STORE_PAIRS=$(python3 "$DIR/store_pairs.py") || s4s_store_rc=$?
+  [ "$s4s_store_rc" -eq 0 ] \
+    || echo "local-secrets values: store_pairs.py exited $s4s_store_rc; searching the values it printed" >&2
   if [ -n "$S4S_STORE_PAIRS" ]; then
     S4S_PAIRS="${S4S_PAIRS:+$S4S_PAIRS
 }$S4S_STORE_PAIRS"

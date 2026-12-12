@@ -1442,13 +1442,40 @@ class StoreValues(unittest.TestCase):
         self.assertIn("*" * len(self.SECRET), text)
         self.assertNotIn(self.SECRET, result.stdout + result.stderr)
 
+    def test_one_unreadable_item_costs_that_item_only(self):
+        # Review of sd:13543: one missing item failed the batch read, and
+        # every readable store value went unsearched and unmasked.
+        registry = self.root / "config" / "secrets" / "secrets.list"
+        registry.write_text("example-missing-token keychain:system-tools/example-missing-token"
+                            " local-notify personal -\n" + registry.read_text(), encoding="utf-8")
+        (self.root / "tree" / "notes.txt").write_text("pasted %s here\n" % self.SECRET, encoding="utf-8")
+        result = subprocess.run(["sh", str(SCRIPT), "scan"], cwd=self.root / "tree", env=self.env("/usr/bin:/bin"),
+                                capture_output=True, text=True, timeout=120)
+        self.assertIn("YOURS: $secret:example-store-token found in", result.stdout, result.stderr)
+        self.assertIn("local-secrets value not read: example-missing-token:", result.stderr)
+        self.assertNotIn(self.SECRET, result.stdout + result.stderr)
+
+    def test_a_helper_that_exits_non_zero_keeps_the_values_it_printed(self):
+        # Review of sd:13543: `$(helper) || VAR=""` dropped every value the
+        # helper had printed when it then exited non-zero.
+        real = shutil.which("python3", path="/usr/bin:/bin")
+        self.write_stub("python3", f'case "$1" in */store_pairs.py) "{real}" "$@"; exit 1 ;; esac\n'
+                                   f'exec "{real}" "$@"\n')
+        (self.root / "tree" / "notes.txt").write_text("pasted %s here\n" % self.SECRET, encoding="utf-8")
+        env = self.env("/usr/bin:/bin")
+        (self.stub / "python3").chmod(0o755)
+        result = subprocess.run(["sh", str(SCRIPT), "scan"], cwd=self.root / "tree", env=env,
+                                capture_output=True, text=True, timeout=120)
+        self.assertIn("YOURS: $secret:example-store-token found in", result.stdout, result.stderr)
+        self.assertIn("store_pairs.py exited 1", result.stderr)
+
     def test_an_unreadable_store_is_named_and_the_scan_goes_on(self):
         self.write_stub("security", "exit 44\n")
         (self.root / "tree" / "notes.txt").write_text("nothing\n", encoding="utf-8")
         result = subprocess.run(["sh", str(SCRIPT), "scan"], cwd=self.root / "tree",
                                 env=self.env("/usr/bin:/bin"), capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("local-secrets values not read:", result.stderr)
+        self.assertIn("local-secrets value not read: example-store-token:", result.stderr)
 
 
 class RefreshTargetsDropCodexbar(unittest.TestCase):

@@ -11,7 +11,8 @@ written to disk or put on an argument list; a value env.sh already exports
 shorter than 12 characters, or holding a newline or a NUL.
 
 A store that does not read is no failure: the scan goes on with env.sh's
-values, and stderr names why, never a value.
+values and every store value that did read, and stderr names each name
+that did not and why, never a value.
 """
 
 from __future__ import annotations
@@ -34,7 +35,11 @@ def registry_names(env) -> list[tuple[str, str]]:
     if not registry.is_file():
         return []
     found, seen = [], set()
-    for line in registry.read_text(errors="replace").splitlines():
+    try:
+        text = registry.read_text(errors="replace")
+    except OSError as error:
+        raise Unread(f"{registry}: {error.strerror or error}") from None
+    for line in text.splitlines():
         cols = line.split()
         if not cols or cols[0].startswith("#") or cols[0] in seen or not NAME.fullmatch(cols[0]):
             continue
@@ -43,16 +48,49 @@ def registry_names(env) -> list[tuple[str, str]]:
     return found
 
 
-def pairs(env, err) -> list[str]:
-    names = registry_names(env)
-    if not names:
-        return []
+class Unread(Exception):
+    """The registry itself did not read."""
+
+
+#: read_all's words for a failure no single read can avoid: op cannot sign
+#: in, or it timed out; reading the rest one by one would only wait again.
+WHOLE = ("no terminal", "timed out")
+
+
+def read_each(names, env, err) -> dict[str, bytes]:
+    """Every value that reads. One batch first; when it fails, each name
+    alone, so one missing or broken item costs that item only (review of
+    sd:13543). Each name that does not read is named on `err`, never a
+    value; after a failure no single read avoids, op is not asked again."""
     why = io.StringIO()
     values = sc.read_all(names, env, why)
-    if values is None:
-        for line in why.getvalue().splitlines():
-            print(f"local-secrets values not read: {line}", file=err)
+    if values is not None:
+        return values
+    values, op_down = {}, False
+    for name, ref in names:
+        if op_down and not sc.ref_for(name, ref, env).startswith("keychain:"):
+            print(f"local-secrets value not read: {name}: op did not answer for an earlier name", file=err)
+            continue
+        why = io.StringIO()
+        got = sc.read_all([(name, ref)], env, why)
+        if got is None:
+            reason = " ".join(why.getvalue().split()).removesuffix("; nothing written") or "no reason given"
+            op_down = op_down or any(word in reason for word in WHOLE)
+            print(f"local-secrets value not read: {name}: {reason}", file=err)
+            continue
+        values.update(got)
+    return values
+
+
+def pairs(env, err) -> list[str]:
+    try:
+        names = registry_names(env)
+    except Unread as error:
+        print(f"local-secrets values not read: {error}", file=err)
         return []
+    if not names:
+        return []
+    values = read_each(names, env, err)
     known = {line.split("=", 1)[1] for line in env.get("S4S_PAIRS", "").split("\n") if "=" in line}
     out = []
     for name, raw in values.items():
