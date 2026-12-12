@@ -15,7 +15,7 @@ paths:
 - Caller rules (local-only callers, `--subject`/`JEV_RUN`, stage name, fallback tokens): `tests/test_jev_contract.py` enforces them; read its failure.
 - Hash a content-derived subject key (first 16 hex of sha256); document the key and its recompute in the caller's README.
 - `jev.py` redacts credentials and `privacy-patterns` matches before sending; that is a backstop, never a reason to send.
-- `jev.sh` defaults to the local Kev and shadow off (`JEV_LOCAL_ONLY=1`, `JEV_SHADOW=off`): Kev is the one live arm (sd:13552).
+- `jev.sh` defaults to the local Kev (`JEV_LOCAL_ONLY=1`): Kev is the one live arm (sd:13552); `jev shadow on|off` still decides shadow mode, so set no `JEV_SHADOW` default.
 - Add no Jev call to a low-volume system tool: sd:13552 removed them; the pack's sd-review and sd-task-add carry the volume.
 - A suite that runs a caller end to end switches its stage off; unset reaches the live endpoint.
 - Stub `jev enabled STAGE` in suites by reading that stage's variable, as the real command does; a stub that ignores the argument cannot express "switched off".

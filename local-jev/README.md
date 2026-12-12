@@ -59,8 +59,8 @@ moving a nightly job whose real work is one judgment out of `JOB_PROMPT`.
 
 `jev.sh` sends every call to the local Kev (`local-kev`, on loopback) unless
 `JEV_LOCAL_ONLY=0` is exported or set in `<config>/jev/.env`; then it asks
-Jev. It also sets `JEV_SHADOW=off` unless a value is given, so a shadow
-file a satellite still holds no longer counts. With Kev as the one live
+Jev. Shadow mode keeps its switch: `jev shadow on` applies to Kev calls
+too, and no shadow file means off. With Kev as the one live
 arm, no comparison arm starts: those run only on calls that reach Jev.
 The pack's `sd-review` and `sd-task-add` are the volume; the system tools
 other than `local-adversarial-gate` no longer call it.
@@ -357,8 +357,7 @@ Ask anyway, record both answers, and print the caller's own. The stage
 behaves exactly as it did, including on the run where the call failed, and it
 produces a paired sample -- which is the only thing a delta can be computed
 from. It costs a real call, so it is off unless the flag is given, and the
-report counts it separately. The shadow file applies only with `JEV_SHADOW`
-unset, and `jev.sh` sets it off (sd:13552).
+report counts it separately. `JEV_SHADOW`, when set, beats the shadow file.
 
 A shadow `choice` records the caller's answer as its position in the
 criteria, the same shape as the judgment's. A `noul` records `yes` as 1 and

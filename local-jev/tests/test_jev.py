@@ -581,16 +581,26 @@ class TestEnvFile(StubServer):
         self.assertIn("shadow=on",
                       self.run_link(link, ["status"], {"JEV_SHADOW": "1"}).stdout)
 
-    def test_the_wrapper_defaults_to_the_local_kev_with_shadow_off(self):
-        """sd:13552: unset, a call goes to the local Kev alone, needs no
-        Jev key, and a shadow file left on a satellite no longer counts."""
+    def test_the_wrapper_defaults_to_the_local_kev(self):
+        """sd:13552: unset, a call goes to the local Kev alone and needs no
+        Jev key; shadow mode is off while no shadow file says on."""
         link = self.copy("#JEV_MODEL=unset\n")
-        Path(self.switch).with_name("shadow").write_text("on\n")
-        env = {"JEV_LOCAL_ONLY": None, "JEV_COMPARE_KEV_URL": self.url}
+        env = {"JEV_LOCAL_ONLY": None, "JEV_SHADOW": None,
+               "JEV_COMPARE_KEV_URL": self.url}
         done = self.run_link(link, ["enabled", "--why"], env)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        # Shadow on would read "jev: enabled; shadow on (...)".
         self.assertEqual(done.stdout, "jev: enabled\n")
+
+    def test_jev_shadow_on_through_the_wrapper_takes_effect(self):
+        """sd:13552 review: `jev shadow on` reported success while the
+        wrapper's JEV_SHADOW=off default kept every call live."""
+        link = self.copy("#JEV_MODEL=unset\n")
+        env = {"JEV_LOCAL_ONLY": None, "JEV_SHADOW": None,
+               "JEV_COMPARE_KEV_URL": self.url}
+        on = self.run_link(link, ["shadow", "on"], env)
+        self.assertEqual(on.returncode, 0, on.stdout + on.stderr)
+        done = self.run_link(link, ["enabled", "--why"], env)
+        self.assertIn("shadow on", done.stdout)
 
     def test_jev_local_only_zero_in_the_env_file_asks_jev_again(self):
         link = self.copy("JEV_LOCAL_ONLY=0\n")

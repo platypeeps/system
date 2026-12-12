@@ -4854,7 +4854,7 @@ stage_satellite() {
   port=
   case "$hubs" in *:*) port=${hubs##*:} ;; esac
   # `update satellite` runs no bin stage; Jev's own switch goes off here too.
-  # No shadow file: jev.sh defaults to the local Kev, shadow off (sd:13552).
+  # No shadow file: jev.sh defaults to the local Kev; no file, shadow off.
   jev_profile_off
   if [ ! -x "$SD_DB_PYTHON" ]; then
     echo "  MISSING sd_db: no interpreter at $SD_DB_PYTHON — install the pack (python3 bin/sd_install.py --user), then rerun"

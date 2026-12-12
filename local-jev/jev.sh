@@ -29,14 +29,12 @@ DIR="$(cd "$(dirname "$SELF")" && pwd)"
 # $SYSTEM_TOOLS_CONFIG, default ~/.config/system).
 st_source_env jev
 
-# The local Kev is the one live arm, and shadow mode is off (sd:13552):
-# every call goes to Kev on loopback, never Jev or a comparison arm, and a
-# shadow file a satellite still holds no longer counts. A value exported or
-# set in <config>/jev/.env wins: JEV_LOCAL_ONLY=0 asks Jev again, and
-# JEV_SHADOW=on brings shadow mode back.
+# The local Kev is the one live arm (sd:13552): every call goes to Kev on
+# loopback, never Jev or a comparison arm. A value exported or set in
+# <config>/jev/.env wins: JEV_LOCAL_ONLY=0 asks Jev again. Shadow mode
+# keeps its own switch, `jev shadow on|off`, off while no file says on.
 [ -n "${JEV_LOCAL_ONLY+set}" ] || JEV_LOCAL_ONLY=1
-[ -n "${JEV_SHADOW+set}" ] || JEV_SHADOW=off
-export JEV_LOCAL_ONLY JEV_SHADOW
+export JEV_LOCAL_ONLY
 
 # The Kev arm asks the server local-kev runs, so it also reads that service's
 # <config>/kev/.env: a checkpoint, port or key changed for `kev.sh serve` is
@@ -166,9 +164,8 @@ to do with the number.
   on | off                set the switch, fleet-wide for this machine
   shadow on|off           every call is still made and recorded, and the
                           caller gets its --fallback, or exit 3 without one,
-                          so its old mechanism runs. The file counts only
-                          with JEV_SHADOW unset, and this wrapper sets it
-                          off (sd:13552)
+                          so its old mechanism runs. JEV_SHADOW, when
+                          set, beats the file
   record                  write one event for a decision this tool did not
                           make: what your own mechanism answered, how long it
                           took, and why Jev was not used. Sends nothing, needs
