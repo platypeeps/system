@@ -90,6 +90,20 @@ class Targets(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("cannot be read", out)
 
+    def test_a_conf_error_alone_says_the_data_is_safe(self) -> None:
+        """Lead review of sd:13528: a change-me conf failed the run with no
+        backup read, and the runner paged data at risk. A conf error alone
+        prints the data-safe marker; a bad copy beside it does not."""
+        self.conf("nightly|/Volumes/change-me-disk/sd-backups|30|20*\n")
+        rc, out = self.run_main()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: ", out)
+        self.copy("2026-12-01", 40)
+        self.conf(f"nightly|/Volumes/change-me-disk/sd-backups|30|20*\nold|{self.tmp}/roots|30\n")
+        rc, out = self.run_main()
+        self.assertEqual(rc, 1, out)
+        self.assertNotIn("data safe", out)
+
     def test_a_stale_newest_copy_fails_by_name(self) -> None:
         self.copy("2026-12-01", 40)
         self.conf(f"nightly|{self.tmp}/roots|30\n")

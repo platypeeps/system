@@ -154,14 +154,20 @@ def main(argv: list[str], environ: dict[str, str] | None = None) -> int:
         return 3
     failed = [f"{conf.name} {e}" for e in errors]
     now = time.time()
+    bad_copy = False
     for name, path, bound, glob in targets:
         reason = check(path, bound, glob, now)
         if reason is None:
             print(f"ok    {name}")
         else:
             failed.append(f"{name}: {reason}")
+            bad_copy = True
     for line in failed:
         print(f"FAIL  {line}")
+    if failed and not bad_copy:
+        # Only the conf is wrong: no backup was found bad, so the report opens
+        # and the runner pages nothing (lead review of sd:13528).
+        print(f"SD_REPORT_ATTENTION: data safe, one step failed: {conf.name} needs fixing")
     return 1 if failed else 0
 
 
