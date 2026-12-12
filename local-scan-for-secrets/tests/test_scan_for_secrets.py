@@ -1690,6 +1690,33 @@ class JsonAwareMask(unittest.TestCase):
                 else:
                     self.assertNotIn(value, after, (before, after))
 
+    # Rulings round of build 3603.
+
+    def test_a_document_with_a_byte_order_mark_or_a_bare_number_is_json(self):
+        # A first byte that is no brace sent these to plain text, and the
+        # number was starred: the document no longer parsed.
+        value = b"1797081123456"
+        for data in (b"\xef\xbb\xbf" + b'{"timestamp":1797081123456}', b"1797081123456\n",
+                     b"\xef\xbb\xbf" + b'{"timestamp":1797081123456}\n{"t": "x"}\n',
+                     b'{"t": "x"}\n1797081123456\n'):
+            with self.subTest(data=data):
+                new, count, _, left = self.masked_json(data, [("secret:x", value)])
+                self.assertEqual((data, 0), (new, count))
+                self.assertEqual(1, len(left))
+
+    def test_a_raw_form_json_cannot_hold_is_not_searched_in_a_record(self):
+        # The value is a backslash, then "nQx7...". The record holds a
+        # newline escape and other text: no copy of the value.
+        value = b"\\nQx7mP2abc123"
+        data = b'{"t": "hello\\nQx7mP2abc123"}\n'
+        new, count, _, left = self.masked_json(data, [("secret:x", value)])
+        self.assertEqual((data, 0, []), (new, count, left))
+        # Its real copy, the backslash escaped, is still masked.
+        data = (json.dumps({"t": "hello " + value.decode()}) + "\n").encode()
+        new, count, _, _ = self.masked_json(data, [("secret:x", value)])
+        self.assertEqual(1, count)
+        self.assertNotIn(value.decode(), json.loads(new)["t"])
+
     def test_mask_file_reads_a_jsonl_suffix_as_json(self):
         with tempfile.TemporaryDirectory() as tmp:
             for name, aware in (("a.jsonl", True), ("a.json", True), ("a.txt", False)):

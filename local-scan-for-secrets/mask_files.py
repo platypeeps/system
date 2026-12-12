@@ -25,11 +25,13 @@ all. `git show 8aef46ba:docs/work/2026-10-08-mask-rewrite/design.md` has the fai
 
 JSON is decided per record, never per file (sd:13543): the whole text
 when it parses as one JSON document, else each line that parses, and a last
-line still being written after one that did. Its name and first byte say
-nothing: a shell history that opens with `[ -f x ]` is plain text. Any
+line still being written after one that did. Parsing alone decides, so a
+document behind a byte-order mark or a bare number is JSON, and a shell
+history that opens with `[ -f x ]` is plain text. Any
 other line is plain text and is masked raw.
 
-In a record, a value is matched as a JSON writer holds it (`json_forms`),
+In a record, a value is matched in the forms that decode back to it
+(`record_forms`; plain text is searched in every form of `json_forms`),
 and every mask stays inside JSON strings, on escape boundaries: a raw match
 on the tail of an escape (`\\n` then a value starting `n`), inside
 `\\uXXXX` hex, in a number or across a quote would break the record. A
@@ -155,13 +157,16 @@ def json_spans(data: bytes) -> list[tuple[int, int]]:
     """The byte spans read as JSON, in order: the whole text when it is one
     JSON document, else each line that parses, and a last line with no
     newline yet (a record being written) after a line that did."""
-    if data.lstrip()[:1] in (b"{", b"[") and parses(data):
+    # Parsing alone decides: a first-byte test sent a document behind a
+    # byte-order mark, or a bare number, to plain text (sd:13543).
+    if parses(data):
         return [(0, len(data))]
     spans, start = [], 0
     while start < len(data):
         newline = data.find(b"\n", start)
         end = len(data) if newline < 0 else newline
-        if data[start:end].lstrip()[:1] in (b"{", b"[") and (parses(data[start:end]) or (newline < 0 and spans)):
+        line = data[start:end]
+        if parses(line) or (newline < 0 and spans and line.lstrip()[:1] in (b"{", b"[")):
             spans.append((start, end))
         start = end + 1
     return spans
@@ -199,16 +204,35 @@ def parts(data: bytes, regions, start: int, end: int) -> list[tuple[int, int]]:
     return found
 
 
+def record_forms(val: bytes) -> list[bytes]:
+    """The forms of `val` a JSON string can hold: those that decode back to
+    it. Its raw bytes are none when it holds a quote, a backslash or a
+    control character: in a record `\\n` then text is a newline escape, not
+    a value that starts with a backslash (sd:13543)."""
+    kept = []
+    for form in json_forms(val):
+        try:
+            if json.loads(b'"' + form + b'"').encode("utf-8", "surrogatepass") == val:
+                kept.append(form)
+        except ValueError:
+            pass
+    return kept
+
+
 def literal_spans(data: bytes, val: bytes, spans, regions, left: list) -> list[tuple[int, int]]:
     """Each span of `val` to mask, none overlapping, in every form a JSON
     writer holds it. In plain text every match is one; in a record a match
     that does not fit one string goes to `left`."""
     found: list[tuple[int, int]] = []
     missed: list[tuple[int, int]] = []
+    in_record = record_forms(val) if spans else []
     for form in json_forms(val):
         at = data.find(form)
         while at >= 0:
             end = at + len(form)
+            if span_of(spans, at) is not None and form not in in_record:
+                at = data.find(form, at + 1)    # no copy of the value: JSON cannot hold it so
+                continue
             if all(end <= s or at >= e for s, e in found):
                 if span_of(spans, at) is None or fitted(data, regions, at, end):
                     found.append((at, end))
