@@ -321,7 +321,9 @@ file to see the rest; the scanner never prints a full secret).
    tool's reader (`store_pairs.py`, sd:13543) and searches for those values,
    named `secret:line-<N>`, raw and as a JSON string holds them (a quote, a
    backslash or a tab escaped); `mask` masks them too. A store that does not
-   read is named on stderr and the scan goes on. Output names each item by
+   read is named on stderr and the scan goes on; when no store value read,
+   the summary says the values were not searched, never "no secrets found"
+   (sd:13819). Output names each item by
    its registry line, never its name or reference column: a credential
    pasted there would reach the log and every mask. The values stay in memory:
    each reaches `rg` or `grep` on a pipe, never as an argument or a file.

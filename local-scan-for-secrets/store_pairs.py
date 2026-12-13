@@ -12,9 +12,11 @@ shorter than 12 characters, or holding a newline, a CR or a NUL. A value
 holding a quote or a backslash stays: Pass 2 searches it raw and
 JSON-escaped, and mask_files.py masks it as JSON holds it (sd:13543).
 
-A store that does not read is no failure: the scan goes on with env.sh's
+An item that does not read is no failure: the scan goes on with env.sh's
 values and every store value that did read, and stderr names each item
-that did not and why, never a value.
+that did not and why, never a value. A registry that does not read, or
+registered items none of which read (op down), exits 1: the scan then
+searched no store value and must not pass as clean (sd:13819).
 
 An item is named by its registry line (`secret:line-<N>`, `registry line
 <N>`), never by its name or reference column: a credential pasted into
@@ -108,15 +110,21 @@ def redact(reason: str, marks: dict[str, str]) -> str:
     return " ".join(words)
 
 
-def pairs(env, err) -> list[str]:
+def pairs(env, err) -> tuple[list[str], bool]:
+    """The pair lines, and whether the store read: False when the registry
+    did not, or it names items and none of them read."""
     try:
         names = registry_names(env)
     except Unread as error:
         print(f"local-secrets values not read: {error}", file=err)
-        return []
+        return [], False
     if not names:
-        return []
+        return [], True
     values = read_each(names, env, err)
+    if not values:
+        print(f"local-secrets values not read: none of {len(names)} registered items read;"
+              " no store value is searched", file=err)
+        return [], False
     lines = {name: number for name, _, number in names}
     known = {line.split("=", 1)[1] for line in env.get("S4S_PAIRS", "").split("\n") if "=" in line}
     out = []
@@ -129,14 +137,14 @@ def pairs(env, err) -> list[str]:
             continue
         known.add(value)
         out.append(f"secret:line-{lines[name]}={value}")
-    return out
+    return out, True
 
 
 def main() -> int:
-    lines = pairs(dict(os.environ), sys.stderr)
+    lines, read = pairs(dict(os.environ), sys.stderr)
     if lines:
         sys.stdout.write("\n".join(lines) + "\n")
-    return 0
+    return 0 if read else 1
 
 
 if __name__ == "__main__":

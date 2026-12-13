@@ -30,6 +30,7 @@ from __future__ import annotations
 import contextlib
 import csv
 import fcntl
+import io
 import json
 import os
 import re
@@ -717,7 +718,27 @@ def cmd_stamp(state_dir: Path, through: str | None, out) -> int:
     return EXIT_FOUND
 
 
+#: The lines a failed status names its failed checks with.
+FAILED_PREFIXES = ("error: ", "config: ", "server : ERROR")
+
+
 def cmd_status(config_path: Path, state_dir: Path, url: str, out) -> int:
+    buffer = io.StringIO()
+    code = EXIT_ERROR
+    try:
+        code = _status(config_path, state_dir, url, buffer)
+    finally:
+        # A crash part way still shows what was checked.
+        lines = buffer.getvalue().splitlines(keepends=True)
+        if code == EXIT_ERROR:
+            # local-health-check alerts with the first line: lead with
+            # the failed checks, in their order (sd:13819). A stable sort.
+            lines.sort(key=lambda line: not line.startswith(FAILED_PREFIXES))
+        out.write("".join(lines))
+    return code
+
+
+def _status(config_path: Path, state_dir: Path, url: str, out) -> int:
     threads_path = state_dir / "threads.csv"
     log_path = state_dir / "mail-arrivals.csv"
     print(f"config : {config_path}", file=out)

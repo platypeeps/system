@@ -258,6 +258,22 @@ class TestConfigLocation(unittest.TestCase):
                 "WORKSPACE_MCP_URL": "http://127.0.0.1:9/mcp"})
         self.assertEqual(code, mi.EXIT_ERROR)
 
+    def test_a_failed_status_leads_with_the_failed_check(self):
+        """sd:13819. local-health-check alerts with status's first line;
+        it named the config path, not the server that did not answer."""
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "mail-intake.conf"
+            conf.write_text(CONF, encoding="utf-8")
+            output = self.status({"MAIL_INTAKE_CONFIG": str(conf)})
+        self.assertTrue(output.startswith("server : ERROR"), output)
+
+    def test_a_bad_conf_leads_with_its_problem(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "mail-intake.conf"
+            conf.mkdir()
+            output = self.status({"MAIL_INTAKE_CONFIG": str(conf)})
+        self.assertTrue(output.startswith("error: cannot read"), output)
+
     def test_the_variable_wins(self):
         with tempfile.TemporaryDirectory() as tmp:
             conf = Path(tmp) / "elsewhere.conf"

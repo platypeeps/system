@@ -258,6 +258,14 @@ class TestErrors(Harness):
         self.assertEqual(code, di.EXIT_ERROR)
         self.assertIn("MISSING", text)
 
+    def test_a_failed_status_leads_with_the_failed_check(self):
+        """sd:13819. local-health-check alerts with status's first line;
+        it named the config path, not the missing mount."""
+        self.config.write_text(f"root|gone|{self.base / 'not-there'}\n", encoding="utf-8")
+        code, text = self.run_verb("status")
+        self.assertEqual(code, di.EXIT_ERROR)
+        self.assertTrue(text.startswith("root   : MISSING gone"), text)
+
     def test_status_before_any_fetch(self):
         code, text = self.run_verb("status")
         self.assertEqual(code, di.EXIT_NONE)
