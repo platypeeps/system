@@ -37,7 +37,9 @@ Usage: check.sh run
          tests/macos-only-suites.txt in parallel; the first failure stops
          the rest, and the run exits 1
   preflight  the preflight alone, as `run` starts; `make precheck` runs
-         this, so sd-check and a build run's review run it (sd:13840)
+         this, so sd-check and a build run's review run it (sd:13840);
+         a pass on a clean tree records HEAD in .ci/, and `run` at that
+         HEAD skips its preflight (sd:13843)
   suite  the one suite named by a run_suite line in tests/ci-native.sh
          or a line of tests/macos-only-suites.txt, in the same environment
          and venv, after the preflight's fast guards and its lint scoped
@@ -357,11 +359,30 @@ if [ "$1" = suite ]; then
   exit 0
 fi
 
-echo "== preflight"
+# sd:13843: the lane runs `make precheck`, then `make check` in the same
+# worktree; each ran the preflight, about 3 minutes. A precheck that
+# passed on a clean tree records HEAD; `run` on a clean tree at that HEAD
+# builds the venv alone. A changed tree, another head or CHECK_FULL=1
+# runs the preflight.
+record="$env_dir/precheck-passed"
+clean_head() {
+  changes="$(git -C "$ROOT" status --porcelain 2>/dev/null)" || return 0
+  [ -z "$changes" ] || return 0
+  git -C "$ROOT" rev-parse -q --verify HEAD 2>/dev/null || :
+}
+head="$(clean_head)"
 job=preflight
 started=$(date +%s)
 status=0
-isolated /bin/bash --noprofile --norc "$DIR/ci-native.sh" preflight || status=$?
+if [ "$1" = run ] && [ "${CHECK_FULL:-}" != 1 ] && [ -n "$head" ] && [ "$(cat "$record" 2>/dev/null)" = "$head" ]; then
+  echo "check.sh: make precheck passed at $head; the preflight is skipped"
+  echo "== venv"
+  isolated /bin/bash --noprofile --norc "$DIR/ci-native.sh" venv || status=$?
+else
+  [ "$1" != preflight ] || rm -f "$record"
+  echo "== preflight"
+  isolated /bin/bash --noprofile --norc "$DIR/ci-native.sh" preflight || status=$?
+fi
 if [ "$status" -ne 0 ]; then
   echo "shard preflight: $(($(date +%s) - started))s exit=$status"
   exit "$status"
@@ -371,6 +392,10 @@ if [ "$1" = preflight ]; then
     echo "== launchctl calls that missed their stub"
     cat "$work/launchctl-leaks"
     exit 1
+  fi
+  # Recorded only when HEAD and the clean tree held through the run.
+  if [ -n "$head" ] && [ "$(clean_head)" = "$head" ]; then
+    echo "$head" > "$record.tmp" && mv "$record.tmp" "$record"
   fi
   echo "check.sh: preflight passed in $(($(date +%s) - started))s"
   exit 0
