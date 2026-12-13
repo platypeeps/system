@@ -15,6 +15,9 @@ matched exactly: a checkout path that names the org is not a target. One
 lexer models the shell (quotes, continuations, comments, redirections); a
 part it cannot read adds the text rule and never drops an owner already
 found, and a git or gh write whose target the shell computes is refused.
+A shape it does not model fully (a here-document, a wrapper or timeout
+option, a command substitution) fails closed when the command names a
+protected owner or mail domain anywhere.
 
 Exit 0 with no output = allow.
 """
@@ -67,6 +70,10 @@ BASH_WRITE = re.compile(r"\bgit\b[\s\S]*\bpush\b|\bgh\b|\bcurl\b")
 HIDDEN_WRITE = re.compile(r"\bgit\b[^;|&]*\bpush\b|\bcurl\s"
                           r"|\bgh\s+(api|pr|issue|release|repo|label|secret|variable"
                           r"|workflow|run|ruleset|cache)\b")
+
+# Shell shapes the parser does not model fully, found in the raw text.
+UNMODELED = (("a here-document", re.compile(r"(?<!<)<<(?!<)")),
+             ("a command substitution", re.compile(r"\$\(|`")))
 
 # gh command groups that name a repository, and the verbs in them that only read.
 GH_GROUPS = {"pr", "issue", "release", "repo", "label", "secret", "variable",
@@ -278,6 +285,13 @@ def text_owners(text, owners):
     return {o for o in owners if re.search(r"(?<![\w.-])%s/" % re.escape(o), low)}
 
 
+def named_anywhere(text, owners):
+    """A protected owner named anywhere in TEXT as a whole name (`/aaif/`, not `aaif-x`)."""
+    low = text.lower()
+    return next((o for o in sorted(owners)
+                 if re.search(r"(?<![\w.-])%s(?![\w-])" % re.escape(o), low)), None)
+
+
 def domain_hit(text, domains):
     """A protected mail domain or one of its subdomains, on a host boundary."""
     low = text.lower()
@@ -375,6 +389,57 @@ def substitution_end(command, i):
     raise Unknown
 
 
+def here_document(command, i, docs):
+    """Past the `<<WORD` or `<<-WORD` at I; adds (delimiter, tabs, quoted) to DOCS."""
+    i += 2
+    tabs = command.startswith("-", i)
+    i += tabs
+    while i < len(command) and command[i] in " \t":
+        i += 1
+    start = i
+    while i < len(command) and command[i] not in " \t\n;&|<>()":
+        if command[i] in "'\"":
+            end = command.find(command[i], i + 1)
+            if end < 0:
+                raise Unknown
+            i = end
+        i += 1
+    raw = command[start:i]
+    if not raw:
+        raise Unknown
+    docs.append((re.sub(r"[\\'\"]", "", raw), tabs, bool(re.search(r"[\\'\"]", raw))))
+    return i
+
+
+def document_body(command, i, delimiter, tabs):
+    """(index past the delimiter line, body) of a here-document starting at I."""
+    lines = []
+    while i < len(command):
+        end = command.find("\n", i)
+        end = len(command) if end < 0 else end
+        line = command[i:end]
+        i = end + 1
+        if (line.lstrip("\t") if tabs else line) == delimiter:
+            break
+        lines.append(line)
+    return i, "\n".join(lines)
+
+
+def substitutions(text):
+    """The commands of the `$(...)` and backtick substitutions in TEXT, as Subs."""
+    found, k = [], 0
+    while k < len(text):
+        if text[k] == "\\":
+            k += 2
+        elif text[k] == "`" or text.startswith("$(", k):
+            end = substitution_end(text, k)
+            found.append(Sub(text[k + 1:end - 1] if text[k] == "`" else text[k + 2:end - 1]))
+            k = end
+        else:
+            k += 1
+    return found
+
+
 def lex(command):
     """The command as shell Words and Ops; Unknown for an open quote.
 
@@ -384,7 +449,8 @@ def lex(command):
     operator is a Word, never an Op. A command substitution is part of one
     computed word; its command follows that word as a Sub, read on its own.
     """
-    tokens, buf, state = [], [], {"has": False, "dyn": False, "skip": False, "subs": []}
+    tokens, buf, state = [], [], {"has": False, "dyn": False, "skip": False, "subs": [],
+                              "docs": []}
     quote, i, n = None, 0, len(command)
 
     def flush():
@@ -449,6 +515,9 @@ def lex(command):
                 buf.clear()  # the file descriptor of `2>`
                 state["has"] = False
             flush()
+            if command.startswith("<<", i) and not command.startswith("<<<", i):
+                i = here_document(command, i, state["docs"])
+                continue
             i += 1 if ch == "&" else 0
             while i < n and command[i] in "<>":
                 i += 1
@@ -460,9 +529,17 @@ def lex(command):
             j = i
             while j < n and command[j] in ";&|\n":
                 j += 1
+                if command[j - 1] == "\n" and state["docs"]:
+                    break  # the line ends: its here-documents follow
             tokens.append(Op(command[i:j]))
             state["skip"] = False
             i = j
+            if command[j - 1] == "\n":
+                for delimiter, tabs, quoted in state["docs"]:
+                    i, body = document_body(command, i, delimiter, tabs)
+                    if not quoted:  # the shell expands an unquoted body
+                        tokens.extend(substitutions(body))
+                state["docs"].clear()
         elif ch in "()":
             flush()
             tokens.append(Op(ch))
@@ -535,6 +612,7 @@ class Shell:
         self.cwd, self.env, self.protected = cwd, dict(env), protected
         self.owners, self.writes, self.sent, self.urls = set(), 0, [], []
         self.unknown, self.refused, self.cwd_dynamic = False, None, False
+        self.shapes = set()  # shapes this parser does not model fully
 
     def run(self, command):
         try:
@@ -610,6 +688,8 @@ class Shell:
             rest = words[2:] if words[:2] == ["rtk", "proxy"] else words[1:]
             while rest and (rest[0].startswith("-") or (head == "env" and "=" in rest[0])):
                 first = rest.pop(0)
+                if first.startswith("-"):
+                    self.shapes.add("a wrapper or timeout option")
                 key, eq, value = first.partition("=")
                 if eq and not key.startswith("-"):
                     env[key] = word(value, is_dynamic(first))
@@ -624,6 +704,7 @@ class Shell:
             rest = [w for w in words[1:]]
             while rest and rest[0].startswith("-"):
                 rest.pop(0)
+                self.shapes.add("a wrapper or timeout option")
             if rest[1:]:
                 self.simple(rest[1:])  # past the duration
             return
@@ -631,8 +712,10 @@ class Shell:
             target = words[1] if len(words) > 1 else "~"
             self.cwd, self.cwd_dynamic = self.chdir(self.cwd, target)
             return
-        if head in SHELLS and "-c" in words:
-            inner = words[words.index("-c") + 1:words.index("-c") + 2]
+        at_c = next((k for k, w in enumerate(words[1:], 1)
+                     if re.fullmatch(r"-[A-Za-z]*c", w)), None)  # -c, -lc, -ec
+        if head in SHELLS and at_c is not None:
+            inner = words[at_c + 1:at_c + 2]
             if not inner or is_dynamic(inner[0]):
                 raise Unknown
             self.nested(inner[0], env)
@@ -669,6 +752,7 @@ class Shell:
         self.urls += inner.urls
         self.unknown = self.unknown or inner.unknown
         self.refuse(inner.refused)
+        self.shapes |= inner.shapes
 
     def git(self, args, env):
         flags, i = [], 0
@@ -744,6 +828,8 @@ class Shell:
         verb = GH_VERB_VALUE.get(f"{words[0]} {words[1]}", "").split()
         flags, words = options(args, GH_VALUE | set(verb))
         repos = [v for name, v in flags if name in ("-R", "--repo") and v]
+        if words[0] in ("secret", "variable"):  # an organization's own
+            repos += [v for name, v in flags if name in ("-o", "--org") and v]
         targets = words[2:]
         if any(is_dynamic(v) for v in repos + targets):
             self.refuse("a gh write whose repository the shell computes")
@@ -910,6 +996,14 @@ def main():
         if not BASH_WRITE.search(cmd):
             sys.exit(0)
         shell = parse_bash(cmd, str(payload.get("cwd") or os.getcwd()), owners)
+        # Lead ruling, round 6: a shape the parser does not model fully fails
+        # closed whenever a protected name appears anywhere in the command.
+        shapes = shell.shapes | {name for name, pattern in UNMODELED if pattern.search(cmd)}
+        named = named_anywhere(cmd, owners) or domain_hit(cmd, domains)
+        if shapes and named:
+            deny("Blocked: this command holds %s, which the guard does not read "
+                 "fully, and names the protected `%s`. Write it without that "
+                 "shape, or run it by hand." % (" and ".join(sorted(shapes)), named))
         if shell.refused:
             deny("Blocked: %s. The guard cannot tell whether it goes to a protected "
                  "upstream namespace; name the remote, repository and directory "

@@ -47,9 +47,12 @@ class Base(unittest.TestCase):
         result = subprocess.run([sys.executable, str(GUARD)], input=payload, env=env,
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.reason = ""
         if not result.stdout.strip():
             return "allow"
-        return json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"]
+        out = json.loads(result.stdout)["hookSpecificOutput"]
+        self.reason = out["permissionDecisionReason"]
+        return out["permissionDecision"]
 
     def bash(self, command, cwd=None):
         return self.run_guard("Bash", {"command": command}, cwd)
@@ -301,12 +304,15 @@ class TargetResolution(Base):
                     "(", ")", ";", "&&", "|", "#", "\n", "'", '"', "\\", "=", "$(", "`", "é",
                     "\x00", "aaif/x", "https://github.com/", "repos/", "cd", "..", " ", "--",
                     ">", "2>&1", "<<", "&>", "\\\n", "$X", "${", "}", "{", "!", "xargs",
-                    "timeout", "orgs/", "{owner}", "-b", "if", "then"]
+                    "timeout", "orgs/", "{owner}", "-b", "if", "then", "<<-", "EOF",
+                    "'EOF'", "\tEOF", "-lc", "-o", "--org", "secret", "env", "-u"]
         rng = random.Random(13952)
         commands = ["", " ", "\n" * 5, "(" * 500 + "git push", "git push " + "a" * 100000,
                     "git", "gh", "curl", "git -C", "gh api", "cd", "eval", "sh -c",
                     "git push origin\x00x", "git -C a\x00b push", "gh pr create",
-                    "command " * 3000 + "git push", "sh -c 'eval " * 300 + "git push"]
+                    "command " * 3000 + "git push", "sh -c 'eval " * 300 + "git push",
+                     "cat <<", "cat <<EOF\n" + "$(" * 300, "cat <<'E\n" + "x\n" * 1000,
+                     "cat <<-E\n\t\tE\n" * 300 + "git push"]
         commands += ["".join(rng.choice(alphabet) + rng.choice(["", " "]) for _ in range(40))
                      for _ in range(300)]
         for command in commands:
@@ -609,7 +615,9 @@ class RulingRound4(ShellGrammar):
             ("gh pr comment 1 -b $(gh pr merge 2 -R aaif/x) -R operator/x", "deny"),
             ("echo `git push https://github.com/aaif/x.git main`", "deny"),
             ("cat > $(gh pr merge 1 -R aaif/x)", "deny"),
-            ("echo $(gh pr view 1 -R aaif/x)", "allow"),
+            # Round 6 ruling: a substitution naming a protected owner fails closed.
+            ("echo $(gh pr view 1 -R aaif/x)", "deny"),
+            ("echo $(gh pr view 1 -R operator/x)", "allow"),
             ("gh pr comment 1 -b $(echo $((1 + 2))) -R operator/x", "allow"),
         ])
 
@@ -618,6 +626,68 @@ class RulingRound4(ShellGrammar):
             ("gh pr comment 1 -b $(cat x -R aaif/x", "deny"),
             ("gh pr comment 1 -b `cat x -R operator/x", "allow"),
         ])
+
+
+class RulingRound6(RulingRound4):
+    """Lead ruling, round 6: a shape the parser does not model fails closed.
+
+    A here-document, a wrapper or timeout option, or a substitution denies
+    when a protected owner or mail domain appears anywhere in the command,
+    and the message names the shape. gh reads `--org` on secret and
+    variable writes; `bash -lc` is `bash -c`.
+    """
+
+    test_gh_writes_to_the_default_repository_only = None
+    test_no_default_repository_keeps_every_remote = None
+    test_a_command_substitution_keeps_the_words_after_it = None
+    test_the_command_inside_a_substitution_is_read = None
+    test_an_open_substitution_falls_back_to_the_text_rule = None
+
+    def test_1_a_here_document_body_is_skipped_and_fails_closed(self):
+        self.table([
+            ("git push upstream main; cat <<'EOF'\nIt's ready.\nEOF", "deny"),
+            ("git push upstream main <<-EOF\n\tIt's ready.\n\tEOF\necho ok",
+             "deny"),
+            ("cat <<EOF\n$(git push upstream main)\nEOF", "deny"),
+            ("cat <<'EOF'\n$(git push upstream main)\nEOF\ngit push origin",
+             "allow"),
+            ("gh pr comment 1 -R operator/x -F - <<'EOF'\nIt's ready.\nEOF",
+             "allow"),
+        ], cwd=self.fork)
+        body = ("gh issue comment 1 -R operator/x --body-file - <<'EOF'\n"
+                "`gh pr comment 1 -R aaif/x`\nEOF")
+        self.assertEqual(self.bash(body), "deny")
+        self.assertIn("here-document", self.reason)
+
+    def test_2_a_wrapper_option_fails_closed_on_a_protected_name(self):
+        self.table([
+            ("env -u FOO GIT_DIR=/srv/aaif/x/.git git push", "deny"),
+            ("timeout -s KILL 5 GIT_DIR=/srv/aaif/x/.git git push", "deny"),
+            ("nice -n 5 git push origin main", "allow"),
+            ("timeout -s KILL 5 git push origin main", "allow"),
+        ])
+        self.assertEqual(self.bash("env -u FOO GIT_DIR=/srv/aaif/x/.git git push"),
+                         "deny")
+        self.assertIn("wrapper", self.reason)
+
+    def test_2_a_substitution_fails_closed_on_a_protected_name(self):
+        self.assertEqual(self.bash(
+            "git push $(echo origin) main # see lists.aaif.io"), "deny")
+        self.assertIn("substitution", self.reason)
+
+    def test_3_gh_secret_and_variable_writes_read_the_org(self):
+        self.table([
+            ("gh secret set MY_SECRET -o aaif -b val", "deny"),
+            ("gh secret delete MY_SECRET --org aaif", "deny"),
+            ("gh variable set MY_VAR -o aaif -b val", "deny"),
+            ("gh variable delete MY_VAR --org=aaif", "deny"),
+            ("gh secret set MY_SECRET -o operator -b val", "allow"),
+        ])
+
+    def test_4_combined_shell_flags_ending_in_c_are_c(self):
+        self.table([("bash -lc 'git push'", "deny"), ("sh -ec 'git push'", "deny")],
+                   cwd=self.theirs)
+        self.table([("bash -lc 'git push'", "allow")], cwd=self.fork)
 
 
 if __name__ == "__main__":
