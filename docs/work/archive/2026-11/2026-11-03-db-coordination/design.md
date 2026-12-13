@@ -38,7 +38,7 @@ The pack holds no cross-machine session hop; `ListAgents` in `sd-next` and in th
 | H2 | global file, Mail and Slack section | satellite to hub | a satellite task needs mail, Slack, Notion or Drive | what to read, draft or fetch | does it with hub credentials, replies |
 | H3 | global file, Machine roles section | satellite to hub | a satellite session finds system or pack work | the work | files or does it on the hub |
 | H4 | `shared.md:189-190` | any to any | the general rule: reach another machine through its session | anything | anything |
-| H5 | `docs/work/2026-10-25-hub-failover-full-role/design.md:158-162`, `docs/work/2026-10-13-config-to-db/design.md:96,197` | hub lead to satellite | a one-off step on a satellite: a hand edit of its instruction file, `sd-db repo seed --clones`, reading its config keys | a command | runs it, reports |
+| H5 | `docs/work/archive/2026-10/2026-10-25-hub-failover-full-role/design.md:158-162`, `docs/work/archive/2026-10/2026-10-13-config-to-db/design.md:96,197` | hub lead to satellite | a one-off step on a satellite: a hand edit of its instruction file, `sd-db repo seed --clones`, reading its config keys | a command | runs it, reports |
 | H6 | `local-cswap/cswap.sh sync` | hub to satellites | the hub's account changes | `sys.cswap_account` | done in sd:7323; the worked precedent |
 
 ## Approach

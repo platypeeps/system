@@ -4,6 +4,15 @@
 check:
 	sh tests/check.sh run
 
+# `make precheck` runs the preflight alone, in the gate's environment
+# (about 21 s with a cached venv). sd-check runs a `precheck` target before
+# its slot wait, and a build run's review runs it at each head
+# (`sd-review --precheck-only`): with none, a file-mode failure the
+# touched suites missed reached the lane (sd:13543, sd:13840).
+.PHONY: precheck
+precheck:
+	sh tests/check.sh preflight
+
 # `make test SUITE=<name>` runs one suite the way the gate runs it: that
 # run_suite or macOS-only line, against the pack pin in .ci/pack, never
 # the live checkout (sd:3534); the repository-wide checks stay in
@@ -25,10 +34,12 @@ pack:
 # report service health so a stale build shows (sd:3568), waiting up to
 # 30 s for the dashboard the refresh restarted (sd:9120). The lane ends
 # the target at 600 s, so the refresh waits on the lanes alone, not on
-# gates run by hand, and at most 420 s; then it refuses with nothing moved,
-# naming the busy lane, and the next refresh moves the checkout (sd:5799).
+# gates run by hand, and at most 420 s (sd:5799). Past that it defers, with
+# nothing moved, and exits 0: the hub's follow job refreshes system and the
+# pack together at the next gap, then the agent prompts and the health
+# check, so a busy unrelated lane fails no merge here (sd:13508).
 .PHONY: post-merge
 post-merge:
-	REPO_SYNC_LANES_ONLY=1 REPO_SYNC_DRAIN_WAIT=420 sh local-repo-sync/repo-sync.sh refresh "$(CURDIR)"
+	REPO_SYNC_LANES_ONLY=1 REPO_SYNC_DEFER_BUSY=1 REPO_SYNC_DRAIN_WAIT=420 sh local-repo-sync/repo-sync.sh refresh "$(CURDIR)"
 	sh local-agent-prompt/agent-prompt.sh refresh --apply
 	sh "$${SD_PACK_ROOT:-$$HOME/repos/platypeeps/sd-workflow}/dashboard/dashboard.sh" health --wait 30

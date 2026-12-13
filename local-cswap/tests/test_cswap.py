@@ -391,6 +391,11 @@ echo "curl $*" >> "$FAKE_CALLS"
 # write the Authorization header to a file.
 [ "$1" = -q ] || { echo "curl without -q first" >> "$FAKE_CALLS"; exit 2; }
 key=$(sed -n 's/.*Bearer \([^"]*\)".*/\1/p')
+# FAKE_PROBE_STATUS: the API refuses the request itself, whatever the key
+# (a model it does not know is a 404 or a 400).
+if [ -n "${FAKE_PROBE_STATUS:-}" ]; then
+  printf 'HTTP/2 %s \r\n\r\n' "$FAKE_PROBE_STATUS"; exit 0
+fi
 case "$key" in
   "$FAKE_GOOD_KEY") org=11111111-1111-4111-8111-111111111111 ;;
   "${FAKE_OTHER_KEY:-unset}") org=22222222-2222-4222-8222-222222222222 ;;
@@ -2670,6 +2675,60 @@ class HeadlessKeys(Machine):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.held(), {ITEM1: "sk-ant-kept"})
         self.assertIn("user1@example.test: 2 accounts share its organization", result.stdout)
+
+    def test_the_probe_uses_haiku_by_default(self):
+        result = self.keys(f"{self.GOOD}\n\n\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('"model":"claude-haiku-4-5"', self.called("curl")[0])
+
+    def test_cswap_probe_model_names_the_probe_model(self):
+        # sd:13577: the probe model can retire; the operator names another.
+        for model in ("claude-sonnet-4-5", "claude-3-5-haiku@20241022"):
+            result = self.keys(f"{self.GOOD}\n\n\n", CSWAP_PROBE_MODEL=model)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(f'"model":"{model}"', self.called("curl")[0])
+            self.assertEqual(self.held(), {ITEM1: self.GOOD})
+
+    def test_an_empty_cswap_probe_model_keeps_the_default(self):
+        result = self.keys(f"{self.GOOD}\n\n\n", CSWAP_PROBE_MODEL="")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('"model":"claude-haiku-4-5"', self.called("curl")[0])
+
+    def test_a_cswap_probe_model_that_would_break_the_json_is_refused(self):
+        # It goes into a JSON body unescaped, so only a plain name passes,
+        # and the refusal comes before any key is read or sent.
+        self.keychain.write_text(f"{ITEM1} sk-ant-kept\n")
+        for model in ('x","max_tokens":9999,"y":"', "a\nb", "a b", "-x",
+                      "mod\u00e8le", "<b>", "x" * 129):
+            result = self.keys(f"{self.GOOD}\n\n\n", CSWAP_PROBE_MODEL=model,
+                               LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8")
+            self.assertEqual(result.returncode, 1, model)
+            self.assertIn("CSWAP_PROBE_MODEL", result.stderr)
+            self.assertNotIn("Key for", result.stderr)
+            self.assertEqual(self.called("curl"), [])
+            self.assertEqual(self.held(), {ITEM1: "sk-ant-kept"})
+
+    def test_a_probe_model_the_api_refuses_fails_the_run(self):
+        # Review of sd:13577: a mistyped model read "the key did not work"
+        # for every key and exited 0. The request, not the key, was refused.
+        for status in ("404", "400"):
+            self.keychain.write_text(f"{ITEM1} sk-ant-kept\n")
+            result = self.keys(f"{self.GOOD}\n{self.GOOD}\n\n",
+                               CSWAP_PROBE_MODEL="claude-haiku-4-9", FAKE_PROBE_STATUS=status)
+            self.assertEqual(result.returncode, 1, status + result.stdout + result.stderr)
+            self.assertIn(f"HTTP {status}", result.stderr)
+            self.assertIn("CSWAP_PROBE_MODEL", result.stderr)
+            self.assertIn("claude-haiku-4-9", result.stderr)
+            self.assertNotIn("did not work", result.stdout)
+            self.assertEqual(len(self.called("curl")), 1)
+            self.assertEqual(self.held(), {ITEM1: "sk-ant-kept"})
+
+    def test_a_refused_key_still_reads_did_not_work(self):
+        for status in ("401", "403"):
+            result = self.keys(f"{self.GOOD}\n\n\n", FAKE_PROBE_STATUS=status)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("user1@example.test: the key did not work; nothing stored",
+                          result.stdout)
 
     def test_curl_reads_no_default_config(self):
         result = self.keys(f"{self.GOOD}\n\n\n")

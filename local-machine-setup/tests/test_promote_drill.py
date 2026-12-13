@@ -1,6 +1,6 @@
 """`machine-setup.sh promote --drill`: a standby rehearses promote's steps 1, 5, 6 and 9 (sd:4013).
 
-docs/work/2026-10-10-hub-failover/design.md, "Drill" and the failure table's
+docs/work/archive/2026-10/2026-10-10-hub-failover/design.md, "Drill" and the failure table's
 drill row. The restore is the stub's; the loopback server and the session are
 the pinned pack's own, so the drill's one session is real.
 """

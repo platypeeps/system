@@ -1,7 +1,7 @@
 # local-secrets
 
 One reader for every secret a tool uses, one list of them, and its checks
-(sd:11312). Design: `docs/work/2026-11-30-secrets-one-reader/design.md`.
+(sd:11312). Design: `docs/work/archive/2026-11/2026-11-30-secrets-one-reader/design.md`.
 
 A tool's `.env` holds a reference, not a value:
 
