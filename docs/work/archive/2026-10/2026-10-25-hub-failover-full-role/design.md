@@ -9,7 +9,7 @@ branch: designs-5986
 
 This page covers system sd:5986.
 It builds on the failover that exists: `machine-setup.sh promote`, `--undo`, `--drill` and the fence
-(system sd:3256, sd:4012, sd:4044, sd:4048; design `docs/work/2026-10-10-hub-failover/design.md`).
+(system sd:3256, sd:4012, sd:4044, sd:4048; design `docs/work/archive/2026-10/2026-10-10-hub-failover/design.md`).
 That page stays the reference for every promote and undo step this page does not change.
 
 Binding rulings, by note:

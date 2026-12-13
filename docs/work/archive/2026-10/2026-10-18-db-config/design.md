@@ -32,7 +32,7 @@ grammar (as `dashboard.home_tiles` did, sd:3987):
 | `<config>/adversarial-gate/.env` `ADVERSARIAL_MODEL` | `adversarial.model` | `adversarial.settings` |
 | `<config>/adversarial-gate/.env` `ADVERSARIAL_EFFORT` | `adversarial.effort` | `adversarial.settings` |
 
-**Row wins** (the transition rule of `docs/work/2026-10-13-config-to-db/design.md`). Once the database holds a row
+**Row wins** (the transition rule of `docs/work/archive/2026-10/2026-10-13-config-to-db/design.md`). Once the database holds a row
 for a list, its file is not read. A cleared row is a row too, so an old file cannot come back. The file answers only
 for a list the database has never held, so the merge needs no flag day and the operator's first Save on Settings is
 the import. A failed row read is unknown: the reader says "not read" with the reason and reads no file in its place.

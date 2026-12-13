@@ -5,7 +5,7 @@ the past day's workflow, sessions and operations. It files up to five
 suggestions as one review batch. The operator approves or rejects each one in
 the dashboard, and the next run turns an approval into a task.
 
-The design is `docs/work/2026-10-12-review-queue/design.md`, section "Nightly
+The design is `docs/work/archive/2026-10/2026-10-12-review-queue/design.md`, section "Nightly
 review job". The queue is the pack's `sd-db review file|export|apply`; this
 folder opens no database.
 

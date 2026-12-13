@@ -5717,7 +5717,7 @@ tmpdisk_unreclaimed() { # what
     return 0
   fi
   echo "  DIFFERS $1"
-  echo "SD_REPORT_ATTENTION: sd-tmp reclaim did not run: $1"
+  echo "SD_REPORT_ATTENTION: sd-tmp reclaim on $(hostname -s): did not run: $1"
 }
 
 tmpdisk_recycle() { # mount, device, sectors
@@ -8150,7 +8150,7 @@ cmd_doctor_sd() {
 }
 
 # `doctor gate`: the nightly full gate run (sd:5986; design
-# docs/work/2026-10-25-hub-failover-full-role, "Weekly gate run"). `make
+# docs/work/archive/2026-10/2026-10-25-hub-failover-full-role, "Weekly gate run"). `make
 # check` for the system checkout, then for the pack, each in the machine's gate
 # queue. CHECK_FULL=1: this is the full run the scoped lane gate leaves to the
 # nightly job (sd:11314). The record holds the newest decisive run only: a pass (both exit 0)
@@ -9863,7 +9863,7 @@ cmd_status() {
 }
 
 # ------------------------------------------------------------ promote ----
-# Hub failover slice 4 (sd:4012; docs/work/2026-10-10-hub-failover/design.md,
+# Hub failover slice 4 (sd:4012; docs/work/archive/2026-10/2026-10-10-hub-failover/design.md,
 # "The verb and its steps"): a satellite takes the hub role from the newest
 # verified snapshot it can reach. Each step moves state once, and the intent
 # marker names the next step, so a rerun after a kill or a refusal goes on

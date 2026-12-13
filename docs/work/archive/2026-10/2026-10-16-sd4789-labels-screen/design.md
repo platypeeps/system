@@ -22,7 +22,7 @@ Three labelling paths exist, and only one keeps its labels where a tool can read
   It has open, blind and sealed modes, one question at a time, digits 1 to 9, Undo, comments and a JSONL export.
 
 The item asked for two new tables and a Labels screen.
-Both would repeat the Review queue, whose design rejected "a label table" as a second store (system `docs/work/2026-10-12-review-queue/design.md`).
+Both would repeat the Review queue, whose design rejected "a label table" as a second store (system `docs/work/archive/2026-10/2026-10-12-review-queue/design.md`).
 
 ## Approach
 
