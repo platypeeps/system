@@ -62,14 +62,43 @@ def pinned_pack() -> pathlib.Path:
     return pack
 
 
+def sd_lib(pack: pathlib.Path) -> pathlib.Path:
+    """The pack's sd_lib module: lib/sd_pack since pack sd:11310, bin/ before."""
+    for where in ("lib/sd_pack", "bin"):
+        if (pack / where / "sd_lib.py").is_file():
+            return pack / where / "sd_lib.py"
+    raise AssertionError(f"{pack} holds no sd_lib.py in lib/sd_pack or bin")
+
+
 class GapVocabulary(unittest.TestCase):
     def one_side_only(self, ours: set[str], where: str) -> None:
-        pack = set(assigned(pinned_pack() / "bin" / "sd_lib.py", "ACKNOWLEDGEABLE_GAPS")) - {STATUS_GAP}
+        pack = set(assigned(sd_lib(pinned_pack()), "ACKNOWLEDGEABLE_GAPS")) - {STATUS_GAP}
         self.assertEqual((sorted(pack - ours), sorted(ours - pack)), ([], []),
                          f"(pack only, {where} only) gap ids: the pack's ACKNOWLEDGEABLE_GAPS owns them")
 
     def test_the_collector_s_gap_ids_are_the_pack_s(self) -> None:
         self.one_side_only(set(assigned(pinned_pack() / "lib" / "sd_db" / "protection.py", "GAP_IDS")), "sd_db.protection.GAP_IDS")
+
+
+class SdLibPath(unittest.TestCase):
+    def test_a_pack_with_sd_lib_in_lib_sd_pack_only_is_read_there(self) -> None:
+        """sd:13828: pack sd:11310 moves sd_lib to lib/sd_pack; bin/ has none."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pack = pathlib.Path(tmp)
+            (pack / "bin").mkdir()
+            for where, name, value in (("lib/sd_pack/sd_lib.py", "ACKNOWLEDGEABLE_GAPS", ("example", STATUS_GAP)),
+                                       ("lib/sd_db/protection.py", "GAP_IDS", ("example",))):
+                (pack / where).parent.mkdir(parents=True, exist_ok=True)
+                (pack / where).write_text(f"{name} = {value!r}\n", encoding="utf-8")
+            result = unittest.TestResult()
+            with mock.patch(f"{__name__}.pinned_pack", return_value=pack):
+                GapVocabulary("test_the_collector_s_gap_ids_are_the_pack_s").run(result)
+            self.assertEqual(([], []), (result.errors, result.failures))
+
+    def test_a_pack_with_no_sd_lib_fails_naming_both_folders(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(AssertionError) as caught:
+            sd_lib(pathlib.Path(tmp))
+        self.assertIn("lib/sd_pack or bin", str(caught.exception))
 
 
 class PinnedPack(unittest.TestCase):

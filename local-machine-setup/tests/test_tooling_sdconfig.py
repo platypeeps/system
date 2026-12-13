@@ -75,10 +75,15 @@ class ToolingSdconfigTest(unittest.TestCase):
         self.env = {}
         self.write_sd_lib()
 
-    def write_sd_lib(self, body=None):
+    def write_sd_lib(self, body=None, where="bin"):
         """The pack's key lists, as sd_lib declares them, and its machine
-        config, `{"config": {"sd": {...}}}`, read from the stub's store."""
-        (self.pack / "bin/sd_lib.py").write_text(body or (
+        config, `{"config": {"sd": {...}}}`, read from the stub's store.
+        `where` is the pack folder that holds it: bin before pack sd:11310,
+        lib/sd_pack after."""
+        for folder in ("bin", "lib/sd_pack"):
+            (self.pack / folder / "sd_lib.py").unlink(missing_ok=True)
+        (self.pack / where).mkdir(parents=True, exist_ok=True)
+        (self.pack / where / "sd_lib.py").write_text(body or (
             'import os\n'
             'CORE_CONFIG = dict.fromkeys(("gate_slots", "bundle_max", "bulk_storage_root",'
             ' "hub_name", "copilot_review", "fleet_owners"))\n'
@@ -248,6 +253,17 @@ class ToolingSdconfigTest(unittest.TestCase):
         out = self.tooling("--apply")
         self.assertEqual(self.store.read_text(), "sd.gate_slots=5\n", out)
         self.assertIn("  ok      sd setting sd.bundle_max unset", self.tooling())
+
+    def test_an_unset_line_reads_the_key_list_from_lib_sd_pack(self):
+        """sd:13828: pack sd:11310 moves sd_lib to lib/sd_pack; bin/ has none."""
+        self.write_sd_lib(where="lib/sd_pack")
+        self.store.write_text("sd.gate_slots=5\nsd.bundle_max=5\n")
+        (self.profiles / "personal.sdconfig").write_text("unset sd.bundle_max\n")
+
+        out = self.tooling("--apply")
+
+        self.assertNotIn("key list did not load", out)
+        self.assertEqual(self.store.read_text(), "sd.gate_slots=5\n", out)
 
     def test_a_bang_line_only_drops_common_and_keeps_this_machines_value(self):
         self.store.write_text("sd.gate_slots=5\nsd.bundle_max=5\n")
