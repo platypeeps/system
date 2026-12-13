@@ -114,9 +114,10 @@ class MigrateFixture(FollowFixture):
 
         self.system = self.system_repo()
         self.pack = self.repo("a/pack")
-        for name in ("sd-db", "sd_lib.py"):
-            (self.pack / "bin").mkdir(exist_ok=True)
-            shutil.copy2(source / "bin" / name, self.pack / "bin" / name)
+        # The whole bin/: sd-db needs sd_lib, in bin/ before pack sd:11310,
+        # and execs bin/sd after (pack sd:11278).
+        shutil.copytree(source / "bin", self.pack / "bin", dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__"))
         (self.pack / "bin" / "sd_install.py").write_text("")
         shutil.copytree(source / "lib", self.pack / "lib",
                         ignore=shutil.ignore_patterns("__pycache__", "*.egg-info", "build"))
