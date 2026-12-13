@@ -311,6 +311,46 @@ class OutOfTheCheckout(Base):
         chosen = (self.containers / "push-state").read_text().strip()
         self.assertEqual(chosen, str(self.state))
 
+    def test_a_rollback_and_its_push_never_stop_start(self):
+        # Lane round 3 of sd:13544: after the move, the checkout rolled back
+        # to older code, whose scheduled push made state/push.lock and a
+        # cursor in the checkout again. Rolled forward, start refused both
+        # as files in both places. Of a record in both the newer stays.
+        import os
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "push.lock").write_text("")
+        (self.state / "push-cursor.json").write_text('{"build": 1}')
+        (self.state / "started").write_text("2026-12-01T00:00:00+0000\n")
+        for name in ("push.lock", "push-cursor.json", "started"):
+            os.utime(self.state / name, (1_000_000_000, 1_000_000_000))
+        rolled = self.folder / "state"
+        rolled.mkdir(exist_ok=True)
+        (rolled / ".gitkeep").write_text("")
+        (rolled / "push.lock").write_text("")
+        (rolled / "push-cursor.json").write_text('{"build": 9}')
+        # The base's start or update wrote its record there too.
+        (rolled / "started").write_text("2026-12-12T00:00:00+0000\n")
+        done = self.run_verb("start", expect=0)
+        self.assertNotIn("settle", done.stderr)
+        self.assertEqual((self.state / "push-cursor.json").read_text(), '{"build": 9}')
+        self.assertTrue((self.state / "push.lock").exists())
+        self.assertEqual(sorted(p.name for p in rolled.iterdir()), [".gitkeep"])
+        [parked] = list(self.state.parent.glob("telemetry.from-checkout-*"))
+        self.assertEqual((parked / "push-cursor.json").read_text(), '{"build": 1}')
+
+    def test_of_two_cursors_the_newer_one_under_home_stays(self):
+        import os
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "push-cursor.json").write_text('{"build": 9}')
+        rolled = self.folder / "state"
+        rolled.mkdir(exist_ok=True)
+        (rolled / "push-cursor.json").write_text('{"build": 1}')
+        os.utime(rolled / "push-cursor.json", (1_000_000_000, 1_000_000_000))
+        self.run_verb("start", expect=0)
+        self.assertEqual((self.state / "push-cursor.json").read_text(), '{"build": 9}')
+        [parked] = list(self.state.parent.glob("telemetry.from-checkout-*"))
+        self.assertEqual((parked / "push-cursor.json").read_text(), '{"build": 1}')
+
     def test_start_waits_for_a_running_push_before_it_moves_state(self):
         # Round 6: a push holds push.lock in the checkout's state/ and
         # writes its cursor there as it ends. Moved from under it, the

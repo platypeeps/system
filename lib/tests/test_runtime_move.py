@@ -183,6 +183,24 @@ class Move(unittest.TestCase):
         kept = sorted(p.read_text() for p in self.new.parent.glob("logs.from-checkout-*/failures.log"))
         self.assertEqual(kept, ["old", "older"])
 
+    def test_newer_keeps_the_newer_record_and_parks_the_older(self):
+        # A rollback's push made a fresh cursor and lock in the checkout
+        # (sd:13544 lane round 3): neither may stop start.
+        self.new.mkdir(parents=True)
+        for name, old_time, new_time in (("cursor", 2_000_000_000, 1_000_000_000),
+                                         ("started", 1_000_000_000, 2_000_000_000)):
+            (self.old / name).write_text("old")
+            (self.new / name).write_text("new")
+            os.utime(self.old / name, (old_time, old_time))
+            os.utime(self.new / name, (new_time, new_time))
+        done = run("--newer", self.old, self.new)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((self.new / "cursor").read_text(), "old")
+        self.assertEqual((self.new / "started").read_text(), "new")
+        parked = sorted(p.read_text() for p in self.new.parent.glob("logs.from-checkout-*/*"))
+        self.assertEqual(parked, ["new", "old"])
+        self.assertEqual(list(self.old.iterdir()), [])
+
     def test_bad_arguments_exit_2(self):
         for args in ((), ("--link",), (self.old,), ("relative", self.new),
                      (self.old, self.old / "inside"), (self.old, self.old),

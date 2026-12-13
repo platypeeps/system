@@ -106,6 +106,30 @@ in the checkout, as that checkout's code does.
 | kev run after the checkout moved back and forward | logs/ filled again | log files in both | parked in kev.from-checkout-<time>; kev starts | `test_logs_in_both_places_are_set_aside` |
 | kev run, checkout moved back under it | none | the move helper is gone | kev runs the checkout and logs/ beside the wrapper | `test_a_checkout_without_the_move_helper_runs_the_checkout_beside_it` |
 | telemetry start after the checkout moved back and forward | none | a store in both | refused before the containers stop; they keep running | `test_an_entry_in_both_is_refused_before_the_containers_stop` |
+
+Readers and writers outside the moving tool that hold the old path or
+old state (lane round 3 class): an installed config, a rollback to the
+base, another tool's reader. Enumerated with a grep of the old paths
+(`local-cron-jobs/logs`, `local-kev/logs`, `local-telemetry/state`,
+`local-genai-traces/state`) and of each tool the change touched.
+
+| Holder | Old path or state | Failure | Recovery | Test |
+| --- | --- | --- | --- | --- |
+| installed maintenance.conf, `logs` rule | `~/repos/system/local-cron-jobs/logs` or `local-kev/logs` | the folder holds only `.gitkeep`: live logs grow uncapped | maintenance applies the rule to the HOME folder too (moved_home) | `test_a_rule_for_a_moved_checkout_log_folder_rotates_its_home_folder` |
+| installed maintenance.conf, `age` rule | the same folders, or a file in them | nothing writes there: a false "not touched" | touched when either place is | `test_an_age_rule_for_a_moved_checkout_log_folder_reads_its_home_folder` |
+| installed cron plists | StandardOutPath in the checkout's `logs/` | launchd makes a log there each run | parked by the run; install maps the lock; the nightly cron stage reinstalls | `test_a_log_in_both_places_is_set_aside_and_the_run_goes_on`, `test_install_refuses_while_a_run_holds_the_lock` |
+| installed kev plist | StandardErrorPath in `local-kev/logs` | launchd makes `kev.err.log` there at each start | kev.sh parks it (`--aside`); `kev.sh agent-install` re-renders the plist | `test_logs_in_both_places_are_set_aside` |
+| rollback to the base, cron-jobs runs | logs and records in `logs/` | files in both on roll forward | parked; a waiting report or held lock defers the move | `test_a_log_in_both_places_is_set_aside_and_the_run_goes_on`, `test_a_pending_report_defers_the_move_and_the_run_goes_on` |
+| rollback to the base, kev runs | `kev/` and `logs/` | the base's kev.sh needs `kev/` beside it | the link serves `kev/`; logs in both are parked | `test_the_older_pin_checks_out_over_the_moved_layout`, `test_logs_in_both_places_are_set_aside` |
+| rollback to the base, scheduled push | `state/push.lock` and a fresh cursor in the checkout | start and update refused both as in both places | adopt moves state records with `--newer`: the newer stays, the older is parked | `test_a_rollback_and_its_push_never_stop_start`, `test_of_two_cursors_the_newer_one_under_home_stays` |
+| rollback to the base, start or update | `state/started` and a new store in `storage/` | records and data in both | records: the newer stays; data: refused before the containers stop, for the operator | `test_a_rollback_and_its_push_never_stop_start`, `test_an_entry_in_both_is_refused_before_the_containers_stop` |
+| rollback to the base, repo-sync | the tracked folders | a link aborted the switch | tracked folders stay folders | `test_the_older_pin_checks_out_over_the_moved_layout` |
+| containers started before the move | bind mounts of the checkout's `storage/` | they write there until start or update | status, archive and tail read all three places | `test_status_reads_the_record_and_backlog_left_in_the_checkout` |
+| weekly digest, nightly review, doctor gate stamp | read `~/.local/state/system/cron-jobs/logs` | records still in the checkout are not read | each runs as a cron job, whose run moves the logs first; the doctor stamp only adds a note | `test_the_checkout_logs_move_to_the_state_folder_once` |
+| night triage | may clear files only under HOME | a stale file left in the checkout stays | none needed: it clears less, never a waiting report | `test_the_prompt_never_clears_a_waiting_report` |
+| kev `.env` with its own `KEV_DIR` | an operator's checkout path | none | nothing moves | `test_a_kev_dir_from_the_config_moves_nothing` |
+| pack dashboard toolbox | reads `local-cron-jobs/logs` | no last run, no failures | pack sd:13789 (P2, ready) | none here: another repository |
+| a checkout path with a space | kev.sh split its move pairs on spaces | the move named wrong paths and nothing ran | pairs by name | `test_the_checkout_and_logs_move` (ACheckoutPathWithASpace) |
 | telemetry start, checkout moved back under it | none | the move helper is gone | refused before the containers stop | `test_a_missing_move_helper_is_refused_before_the_containers_stop` |
 | cron-jobs run from another checkout first | files under HOME | the hub's move finds one in both | the checkout's copy is parked; nothing lost | `test_a_log_in_both_places_is_set_aside_and_the_run_goes_on` |
 

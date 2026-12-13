@@ -1,6 +1,6 @@
 """Move a tool's runtime folder out of the checkout, once (sd:13544).
 
-    python3 -I lib/runtime_move.py [--check|--link|--aside]... OLD NEW [OLD NEW ...]
+    python3 -I lib/runtime_move.py [--check|--link|--aside|--newer]... OLD NEW [OLD NEW ...]
 
 Each pair moves OLD, a folder in the checkout, to NEW under ~/.local.
 Nothing happens when OLD is missing or already a symlink. NEW takes OLD's
@@ -21,6 +21,12 @@ a satellite follows, a revert) lets older code fill OLD again.
 Entries that name each other (a record with an offset in a log) do not
 stay together: a caller that holds such decides first, under the locks
 of what writes there (local-cron-jobs/logs_move.py).
+
+--newer is --aside for records (a cursor, a lock, a start record): of
+an entry in both, the newer by mtime ends in NEW and the older is
+parked. A checkout rolled back to older code makes such records again,
+a push its lock and a fresh cursor; the newer cursor is the one that
+went on (sd:13544 review).
 
 --check moves nothing: it names each entry in both and exits 1, so a
 caller can refuse before it stops what writes there.
@@ -55,7 +61,7 @@ def in_both(old, new):
 
 
 def park(old, new, name):
-    """Rename OLD/name into a new folder beside NEW; its path."""
+    """Rename OLD/name (OLD may be NEW) into a new folder beside NEW; its path."""
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     count = 0
     while True:
@@ -68,7 +74,7 @@ def park(old, new, name):
     return aside
 
 
-def move_pair(old, new, link, aside=False):
+def move_pair(old, new, link, aside=False, newer=False):
     """Move one pair; True when nothing is left to refuse."""
     if os.path.islink(old) or not os.path.lexists(old):
         return True
@@ -90,7 +96,12 @@ def move_pair(old, new, link, aside=False):
                 try:
                     if not os.path.lexists(os.path.join(new, name)):
                         os.rename(os.path.join(old, name), os.path.join(new, name))
-                    elif aside:
+                    elif newer and (os.lstat(os.path.join(old, name)).st_mtime
+                                    > os.lstat(os.path.join(new, name)).st_mtime):
+                        where = park(new, new, name)
+                        os.rename(os.path.join(old, name), os.path.join(new, name))
+                        refuse(old, new, f"{name} is in both; the older one is kept in {where}")
+                    elif aside or newer:
                         where = park(old, new, name)
                         refuse(old, new, f"{name} is in both; the old one is kept in {where}")
                     else:
@@ -121,7 +132,7 @@ def move_pair(old, new, link, aside=False):
 
 def main(argv):
     flags = set()
-    while argv and argv[0] in ("--link", "--aside", "--check"):
+    while argv and argv[0] in ("--link", "--aside", "--check", "--newer"):
         flags.add(argv[0])
         argv = argv[1:]
     link, pairs = "--link" in flags, argv
@@ -149,7 +160,7 @@ def main(argv):
         lock = os.path.join(parent, f".{os.path.basename(new)}.move.lock")
         with open(lock, "a") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
-            ok = move_pair(old, new, link, "--aside" in flags) and ok
+            ok = move_pair(old, new, link, "--aside" in flags, "--newer" in flags) and ok
     return 0 if ok else 1
 
 

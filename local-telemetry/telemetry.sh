@@ -437,10 +437,15 @@ hold_push_lock() {
 # places is refused, never merged or written over, and nothing starts.
 adopt() {
   [ -n "$(old_entries)" ] || return 0
+  # Data pairs refuse an entry in both. State holds records alone (the
+  # start record, push.lock, the push cursor): a checkout rolled back to
+  # older code makes them again, a push its lock and a fresh cursor. Of
+  # one in both the newer stays and the older is parked (--newer), so a
+  # rollback never stops start (sd:13544 review).
   set --
   for root in "$OLD" "$DIR"; do
     set -- "$@" "$root/storage/raw" "$TELEMETRY_DATA/raw" \
-      "$root/storage/phoenix" "$TELEMETRY_DATA/phoenix" "$root/state" "$TELEMETRY_STATE"
+      "$root/storage/phoenix" "$TELEMETRY_DATA/phoenix"
   done
   # Every refusal comes before the containers stop: a checkout that moved
   # back let older code start a store here again, or took the helper with
@@ -480,7 +485,9 @@ adopt() {
     echo "local-telemetry: could not stop the containers to move storage/ and state/ under $HOME/.local; nothing moved (is Docker up?)" >&2
     exit 1
   fi
-  if ! python3 -I "$DIR/../lib/runtime_move.py" "$@"; then
+  if ! python3 -I "$DIR/../lib/runtime_move.py" "$@" ||
+      ! python3 -I "$DIR/../lib/runtime_move.py" --newer \
+        "$OLD/state" "$TELEMETRY_STATE" "$DIR/state" "$TELEMETRY_STATE"; then
     echo "local-telemetry: settle what is in both, then run start" >&2
     exit 1
   fi
