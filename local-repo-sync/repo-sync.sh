@@ -965,10 +965,22 @@ index_lock_note() { # checkout [clear]
   fi
 }
 
+# Copies the helpers a run calls after it moved a checkout into $TMPD and
+# points HELPERS there: a pin that moves this script's own checkout back
+# past one removes it mid-run (review of sd:13544). One the checkout lacks
+# is skipped: this older code calls none.
+keep_helpers() {
+  mkdir "$TMPD/helpers"
+  for k_name in pin_lock.py satellite_refresh.py; do
+    [ ! -f "$DIR/$k_name" ] || cp "$DIR/$k_name" "$TMPD/helpers/"
+  done
+  HELPERS=$TMPD/helpers
+}
+
 # Makes pinned checkout $1's tracked files read-only (pin_lock.py,
 # sd:13541); flags a failure and returns 1. The move, if any, stands.
 pin_lock() {
-  python3 "$DIR/pin_lock.py" "$1" && return 0
+  python3 "${HELPERS:-$DIR}/pin_lock.py" "$1" && return 0
   flag "!!! failed: read-only lock of $1 at $(git -C "$1" rev-parse --short HEAD); rerun: python3 $DIR/pin_lock.py $1"
   return 1
 }
@@ -2415,7 +2427,7 @@ REFRESH_SETUP_BOUND=${REPO_SYNC_REFRESH_BOUND:-1200}
 
 # satellite_refresh.py VERB ARGS, bounded: the hub may not answer.
 refresh_ask() {
-  st_bounded 120 python3 "$DIR/satellite_refresh.py" "$@" < /dev/null
+  st_bounded 120 python3 "${HELPERS:-$DIR}/satellite_refresh.py" "$@" < /dev/null
 }
 
 # The child a drain runs, with the lanes held: follow, then the request.
@@ -3376,6 +3388,7 @@ case "$1" in
     # pack move in this run cannot change it.
     TMPD=$(mktemp -d)
     trap 'rm -rf "$TMPD"' EXIT INT TERM
+    keep_helpers
     load_list
     refresh_opts "$@"
     # The hourly job's check drains nothing unless a hotfix pin is due.
@@ -3396,6 +3409,7 @@ case "$1" in
     fi
     TMPD=$(mktemp -d)
     trap 'rm -rf "$TMPD"' EXIT INT TERM
+    keep_helpers
     load_list
     if is_satellite && [ "${REPO_SYNC_LANES_HELD:-}" != 1 ]; then
       tiles_answer
