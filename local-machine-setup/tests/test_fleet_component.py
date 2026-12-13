@@ -496,6 +496,22 @@ class CronJobFromRepoExample(Case):
         self.assertIn("install runner-maintenance-nightly", self.cron_calls(), result.stdout)
         self.assertIn("runner-maintenance-nightly", self.wanted().read_text().splitlines())
 
+    def test_a_step_copy_with_its_own_calendar_reads_differs_on_its_runner(self):
+        """Lane review of sd:13704: an edited sd-db-backup.job keeps its
+        own 05:05 calendar, so runner-backup-nightly runs none of its
+        steps. The stage names that mixed state, a DIFFERS line, and the
+        file to set manual; a stock copy reads no such line."""
+        (self.profiles / "personal.cron").write_text("sd-db-backup\n")
+        result = self.run_script("update", "cron", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("DIFFERS runner-backup-nightly", result.stdout)
+        copy = self.jobs / "sd-db-backup.job"
+        copy.write_text('JOB_SCHEDULE="5 5 * * *"\nJOB_COMMAND="true --keep 14"\n')
+        result = self.run_script("update", "cron", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"  DIFFERS runner-backup-nightly — sd-db-backup keeps its own calendar "
+                      f"(5 5 * * *) in {copy}", result.stdout, result.stdout + result.stderr)
+
     def test_a_dropped_runner_stays_dropped(self):
         (self.profiles / "personal.cron").write_text(
             "health-check-nightly\n!runner-maintenance-nightly\n")

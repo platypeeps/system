@@ -3349,6 +3349,7 @@ stage_cron() {
   if [ -n "$cw_tmp" ] && ! mv -f "$cw_tmp" "$cw_file"; then
     echo "  FAILED  $cw_file — could not be replaced; a runner job keeps the last record"
   fi
+  runner_mixed_report "$jobs"
   # The reverse direction: a job dropped from (or renamed in) the profile
   # leaves its installed plist firing forever — nothing above ever looks at
   # it again. A plist under <prefix>.cron.* whose job the manifest no longer
@@ -4563,16 +4564,44 @@ plain_hub() { sd_in_profile && ! is_satellite; }
 # `!` line drops. Their steps are manual since sd:13704, so a profile that
 # lists a step but not its runner, as one written before then, ran that
 # step no more. The step list is the example's JOB_COMMAND.
+runner_steps() { # runner example file
+  sed -n 's/^JOB_COMMAND=.*sd_steps\.py\\" runner \([a-z0-9 -]*\)"$/\1/p' "$1"
+}
 runner_cron_jobs() { # wanted jobs
   for rnj_file in "$ROOT/local-cron-jobs/examples"/runner-*.job; do
     [ -f "$rnj_file" ] || continue
-    for rnj_step in $(sed -n 's/^JOB_COMMAND=.*sd_steps\.py\\" runner \([a-z0-9 -]*\)"$/\1/p' "$rnj_file"); do
+    for rnj_step in $(runner_steps "$rnj_file"); do
       if printf '%s\n' "$1" | grep -qxF -- "$rnj_step"; then
         basename "$rnj_file" .job
         break
       fi
     done
   done | drop_negated "$(profile_drops "$PROFILE" cron)" exact
+}
+# A wanted runner runs none of its steps while a wanted step of it keeps
+# its own calendar (local-cron-jobs/sd_steps.py runner): the steps'
+# calendars run, out of order (sd:13704 lane review). One DIFFERS line
+# per such step file, read by the runner's own code, not a second parser.
+runner_mixed_report() { # wanted jobs
+  for rmr_file in "$ROOT/local-cron-jobs/examples"/runner-*.job; do
+    rmr_job=$(basename "$rmr_file" .job)
+    printf '%s\n' "$1" | grep -qxF -- "$rmr_job" || continue
+    ! { sd_hub_only "$LABEL_PREFIX.cron.$rmr_job" && is_satellite && ! hub_holder; } || continue
+    rmr_steps=
+    for rmr_step in $(runner_steps "$rmr_file"); do
+      ! printf '%s\n' "$1" | grep -qxF -- "$rmr_step" || rmr_steps="$rmr_steps $rmr_step"
+    done
+    [ -n "$rmr_steps" ] || continue
+    # shellcheck disable=SC2086 # job names, split on purpose
+    if ! rmr_out=$(python3 "$ROOT/local-cron-jobs/sd_steps.py" calendars $rmr_steps); then
+      echo "  UNKNOWN $rmr_job — cannot read its steps' calendars"
+      continue
+    fi
+    printf '%s\n' "$rmr_out" | while IFS= read -r rmr_line; do
+      [ -z "$rmr_line" ] ||
+        echo "  DIFFERS $rmr_job — $rmr_line; it runs none of its steps until that file sets JOB_SCHEDULE=\"manual\""
+    done
+  done
 }
 # Ask the fence once, in the main shell, before any pipeline.
 hub_ask() { plain_hub || hub_holder || :; }

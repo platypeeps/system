@@ -152,10 +152,14 @@ any of its steps, so a profile that lists a step but not its runner
 still runs it; a `!runner-…` line drops the runner. A lost plist skips
 nothing. With no record, as on a
 machine set up by hand, every step with a job file runs and one with
-none is skipped and named. A step whose job file keeps a calendar, as
-a config copy edited by hand may, runs on that calendar alone: its
-runner skips and names it, so the step never runs twice a night. Set
-its `JOB_SCHEDULE="manual"` for the runner to run it in order.
+none is skipped and named. While a step it would run keeps a calendar
+of its own, as a config copy edited by hand may, the runner runs none
+of its steps and prints one `SD_REPORT_ATTENTION` line naming each
+such file; the steps' own calendars run as before. Run beside such a
+step, a later one ran before the step it needs: offsite-verify passed
+on a day-old snapshot. machine-setup's cron stage reports the same
+state as `DIFFERS <runner>`. Set `JOB_SCHEDULE="manual"` in each named
+file, and the runner runs the chain in order.
 
 A copy does not follow later fixes to its example. A PR that changes an
 example names, in its body, the commit that ports the change to the

@@ -122,7 +122,8 @@ class OrderedRunners(unittest.TestCase):
                    defined: list[str] | None = None, dirs_rc: int = 0,
                    profile: str | None = None, own: dict[str, str] | None = None,
                    host: dict[str, str] | None = None, agents: list[str] = (),
-                   env: dict[str, str] | None = None) -> tuple[int, list[str], str]:
+                   env: dict[str, str] | None = None,
+                   args: list[str] | None = None) -> tuple[int, list[str], str]:
         """Run the runner's command. `wanted` is the cron stage's record of
         this machine's jobs, as text; None leaves no record. `defined` names
         the steps with a job file here (default: every step); `dirs_rc` is
@@ -135,7 +136,8 @@ class OrderedRunners(unittest.TestCase):
         which cron-jobs.sh reads first. `agents` names the steps whose
         own plist is installed, under the default label prefix unless
         `env` sets SYSTEM_TOOLS_LABEL_PREFIX; `env` adds to the run's
-        environment."""
+        environment. `args` runs `sd_steps.py ARGS...` in place of the
+        runner's command."""
         import shutil
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
@@ -172,6 +174,8 @@ class OrderedRunners(unittest.TestCase):
                 profiles.mkdir(parents=True)
                 (profiles / "laptop.cron").write_text(profile)
             command = job_command(EXAMPLES / f"{name}.job").replace(str(FOLDER), str(folder))
+            if args is not None:
+                command = " ".join(["python3", f"'{folder}/sd_steps.py'", *args])
             run = subprocess.run(["/bin/bash", "-c", command], capture_output=True, text=True,
                                  timeout=30, env={"PATH": os.environ.get("PATH", ""),
                                                   "HOME": str(root / "home"),
@@ -256,24 +260,69 @@ class OrderedRunners(unittest.TestCase):
                 self.assertEqual(calls, [f"run {step}" for step in steps], out)
                 self.assertNotIn("skipped", out)
 
-    def test_a_step_whose_own_file_keeps_a_calendar_runs_only_from_it(self) -> None:
-        """Lead review of sd:13704: a config copy of sd-db-backup edited by
-        hand keeps its 02:10 calendar and --keep 14; the cron stage keeps
-        that calendar, and the 05:05 runner ran the step again, so two
-        snapshots a night kept about 7 days. One schedule per step: the
-        runner skips a step whose job file keeps a calendar, and names
-        it. The class holds for every step of every runner."""
-        custom = 'JOB_SCHEDULE="10 2 * * *"\nJOB_COMMAND="true --keep 14"\n'
+    def test_a_step_that_keeps_its_own_calendar_holds_the_whole_chain(self) -> None:
+        """Lane review of sd:13704: a config copy of sd-db-backup edited by
+        hand keeps its own calendar (5 5 * * *), and the runner, also at
+        05:05, ran mirror-sync-nas and offsite-verify beside the snapshot:
+        offsite-verify passed on a 36 h old copy. A runner runs its chain
+        only when no step it would run keeps an installed calendar of its
+        own; else it runs nothing and names the file in one attention
+        line, and the steps' own calendars run as before. The class holds
+        for every step of every runner."""
+        custom = 'JOB_SCHEDULE="5 5 * * *"\nJOB_COMMAND="true --keep 14"\n'
         for name, steps in RUNNERS.items():
             for step in steps:
                 for wanted in (None, "".join(f"{j}\n" for j in [name, *steps])):
                     with self.subTest(runner=name, step=step, wanted=wanted):
                         rc, calls, out = self.run_runner(name, wanted=wanted, own={step: custom},
                                                          agents=[step])
-                        self.assertEqual(calls, [f"run {s}" for s in steps if s != step], out)
+                        self.assertEqual(calls, [], out)
                         self.assertEqual(rc, 0, out)
-                        self.assertIn(f"skipped: {step} runs on its own calendar (10 2 * * *)",
-                                      out)
+                        lines = [line for line in out.splitlines()
+                                 if line.startswith("SD_REPORT_ATTENTION: ")]
+                        self.assertEqual(len(lines), 1, out)
+                        self.assertIn(f"{step} keeps its own calendar (5 5 * * *) in ", lines[0])
+                        self.assertIn(f"/config jobs/{step}.job", lines[0])
+
+    def test_every_step_with_its_own_calendar_is_named_in_the_one_line(self) -> None:
+        custom = 'JOB_SCHEDULE="20 5 * * *"\nJOB_COMMAND="true"\n'
+        steps = RUNNERS["runner-backup-nightly"]
+        rc, calls, out = self.run_runner("runner-backup-nightly",
+                                         own={s: custom for s in steps}, agents=steps)
+        self.assertEqual(calls, [], out)
+        lines = [line for line in out.splitlines() if line.startswith("SD_REPORT_ATTENTION: ")]
+        self.assertEqual(len(lines), 1, out)
+        for step in steps:
+            self.assertIn(f"{step} keeps its own calendar", lines[0])
+
+    def test_calendars_names_each_step_file_that_keeps_one(self) -> None:
+        """machine-setup's cron stage asks this to report the mixed state
+        (DIFFERS) by the runner's own reading, not a second parser."""
+        custom = 'JOB_SCHEDULE="5 5 * * *"\nJOB_COMMAND="true"\n'
+        rc, calls, out = self.run_runner("runner-backup-nightly", own={"sd-db-backup": custom},
+                                         args=["calendars", "sd-db-backup", "mirror-sync-nas",
+                                               "offsite-verify", "no-such-step"])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls, [])
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 1, out)
+        self.assertRegex(lines[0], r"^sd-db-backup keeps its own calendar \(5 5 \* \* \*\) "
+                                   r"in .*/config jobs/sd-db-backup\.job$")
+
+    def test_a_calendar_step_this_machine_does_not_run_holds_nothing(self) -> None:
+        """A step the record or a `!` line leaves out is not run here, so
+        its calendar is no part of the chain."""
+        custom = 'JOB_SCHEDULE="20 5 * * *"\nJOB_COMMAND="true"\n'
+        steps = RUNNERS["runner-backup-nightly"]
+        for wanted, profile in (("runner-backup-nightly\nsd-db-backup\noffsite-verify\n", None),
+                                (None, "!mirror-sync-nas\n")):
+            with self.subTest(wanted=wanted, profile=profile):
+                rc, calls, out = self.run_runner("runner-backup-nightly", wanted=wanted,
+                                                 profile=profile,
+                                                 own={"mirror-sync-nas": custom},
+                                                 agents=["mirror-sync-nas"])
+                self.assertEqual(calls, ["run sd-db-backup", "run offsite-verify"], out)
+                self.assertNotIn("SD_REPORT_ATTENTION", out)
 
     def test_a_calendar_step_with_no_installed_agent_runs_here(self) -> None:
         """Lead review round 2 of sd:13704: a calendar copy whose own plist
@@ -302,7 +351,7 @@ class OrderedRunners(unittest.TestCase):
         rc, calls, out = self.run_runner("runner-backup-nightly", own={"sd-db-backup": custom},
                                          agents=["sd-db-backup"],
                                          env={"SYSTEM_TOOLS_LABEL_PREFIX": "test.example"})
-        self.assertEqual(calls, [f"run {s}" for s in steps[1:]], out)
+        self.assertEqual(calls, [], out)
         rc, calls, out = self.run_runner("runner-backup-nightly", own={"sd-db-backup": custom},
                                          agents=["other-job"],
                                          env={"SYSTEM_TOOLS_LABEL_PREFIX": "test.example"})
@@ -318,7 +367,8 @@ class OrderedRunners(unittest.TestCase):
         self.assertEqual(calls, [f"run {s}" for s in steps], out)
         rc, calls, out = self.run_runner("runner-backup-nightly", host={"sd-db-backup": custom},
                                          agents=["sd-db-backup"])
-        self.assertEqual(calls, [f"run {s}" for s in steps[1:]], out)
+        self.assertEqual(calls, [], out)
+        self.assertIn("/config jobs/host name/sd-db-backup.job", out)
 
     def test_an_unreadable_calendar_runs_the_step(self) -> None:
         """A job file that fails to load says nothing of its calendar:

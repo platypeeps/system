@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Cron steps that call the pack's `sd`, kept out of inline job shell.
 
-usage: sd_steps.py shadow-sync|skill-intake|runner STEP...|help
+usage: sd_steps.py shadow-sync|skill-intake|runner STEP...|calendars STEP...|help
 
   shadow-sync   `sd shadow sync --strict`; a run still locked out after
                 sd's own wait retries up to SHADOW_SYNC_RETRIES times
@@ -25,9 +25,14 @@ usage: sd_steps.py shadow-sync|skill-intake|runner STEP...|help
                 a `!name` line in this machine's <profile>.cron drops is
                 skipped and named on every run, record or none. A failed
                 step does not stop the next; the runner exits 1 when any
-                failed. A step whose job file keeps a calendar (not
-                "manual") and whose own plist is installed runs on that
-                calendar alone: skipped and named.
+                failed. While a step it would run keeps a calendar of
+                its own (not "manual") with its plist installed, the
+                runner runs no step and prints one SD_REPORT_ATTENTION
+                line naming each such file; the steps' calendars run.
+  calendars STEP...
+                print "<step> keeps its own calendar (<cal>) in <file>"
+                for each step whose job file sets one; machine-setup's
+                cron stage reports each as DIFFERS on its runner.
 
 The pack is SD_PACK_ROOT, default ~/repos/platypeeps/sd-workflow, read
 when the step runs: the job runs this after ~/.config/shell/env.sh.
@@ -230,53 +235,97 @@ def installed_agent(step: str, environ) -> bool:
         return False
 
 
-def runner(environ, steps: list[str], run=subprocess.run) -> int:
+def job_names(steps: list[str]) -> list[str]:
     bad = [step for step in steps if not JOB_NAME.fullmatch(step)]
     if not steps or bad:
         raise ValueError(f"runner needs job names, not {bad or 'none'}")
+    return steps
+
+
+def kept_calendar(step: str, path, run=subprocess.run, say=print) -> str | None:
+    """"<step> keeps its own calendar (<cal>) in <file>" when the step's
+    job file sets one other than manual; None for a manual, missing or
+    unread one. An unread file runs nowhere: cron-jobs.sh loads it the
+    same way and fails, so it holds no calendar beside a runner."""
+    if not isinstance(path, Path):
+        return None
+    calendar = own_calendar(path, run)
+    if calendar is UNKNOWN:
+        say(f"cannot read the calendar of {step} in {path}; running it")
+        return None
+    if calendar == MANUAL:
+        return None
+    return f"{step} keeps its own calendar ({calendar}) in {path}"
+
+
+def plan(environ, step: str, run=subprocess.run, say=print) -> tuple[bool, str | None]:
+    """Whether the runner runs the step here, and the calendar it keeps,
+    if its own plist is installed to run that calendar. `say` logs why."""
+    # Read on each call: machine-setup-update is a step, and its cron
+    # stage rewrites the record; a profile pull can add a `!` line.
+    wanted = wanted_jobs(environ)
+    if step in profile_drops(environ):
+        say(f"skipped: {step} is dropped by `!{step}` in this machine's profile")
+        return False, None
+    path = job_file(step, run)
+    if wanted is None:
+        # No cron stage has applied here yet, or the machine is set up
+        # by hand: a step with a job file is one it can run; one with
+        # none it never ran, and the call would only fail (sd:13704).
+        # Folders that cannot be asked are no licence to skip.
+        if path is None:
+            say(f"skipped: {step} has no job file here, and there is no record "
+                f"of this machine's jobs (~/{WANTED})")
+            return False, None
+    elif step not in wanted:
+        say(f"skipped: {step} is not one of this machine's jobs (~/{WANTED})")
+        return False, None
+    kept = kept_calendar(step, path, run, say)
+    if kept and not installed_agent(step, environ):
+        # A lost plist runs no calendar: left out, the step ran nowhere
+        # (lead review, sd:13704).
+        say(f"runs here: {step} has a calendar but no installed agent")
+        kept = None
+    return True, kept
+
+
+def runner(environ, steps: list[str], run=subprocess.run) -> int:
+    """Run the steps in order, or none of them while one keeps its own
+    calendar: run beside it, a later step ran before the step it needs,
+    and offsite-verify passed on a 36 h old snapshot (sd:13704 lane
+    review). The steps' own calendars then run as before."""
+    quiet = lambda line: None  # the loop below logs each step once
+    kept = [k for _, k in (plan(environ, step, run, quiet) for step in job_names(steps)) if k]
+    if kept:
+        print("SD_REPORT_ATTENTION: this runner ran none of its steps: " + "; ".join(kept)
+              + f'; set JOB_SCHEDULE="{MANUAL}" there to run them in order', flush=True)
+        return 0
     rc = 0
     for step in steps:
-        # Read before each step: machine-setup-update is a step, and its
-        # cron stage rewrites the record; a profile pull can add a `!` line.
-        wanted = wanted_jobs(environ)
-        if step in profile_drops(environ):
-            print(f"skipped: {step} is dropped by `!{step}` in this machine's profile",
-                  flush=True)
+        go, kept_now = plan(environ, step, run, lambda line: print(line, flush=True))
+        if kept_now:
+            # Changed mid-chain, as machine-setup-update may: never twice.
+            print(f"SD_REPORT_ATTENTION: skipped: {kept_now}", flush=True)
             continue
-        path = job_file(step, run)
-        if wanted is None:
-            # No cron stage has applied here yet, or the machine is set up
-            # by hand: a step with a job file is one it can run; one with
-            # none it never ran, and the call would only fail (sd:13704).
-            # Folders that cannot be asked are no licence to skip.
-            if path is None:
-                print(f"skipped: {step} has no job file here, and there is no record "
-                      f"of this machine's jobs (~/{WANTED})", flush=True)
-                continue
+        if not go:
+            continue
+        if wanted_jobs(environ) is None:
             print(f"no record of this machine's jobs (~/{WANTED}); running {step}, "
                   "which has a job file", flush=True)
-        elif step not in wanted:
-            print(f"skipped: {step} is not one of this machine's jobs (~/{WANTED})", flush=True)
-            continue
-        # One schedule per step: a job file that keeps a calendar, as a
-        # config copy edited by hand may, has its own plist run it, and the
-        # runner ran it a second time: two sd-db-backup snapshots a night
-        # halved --keep 14 (sd:13704). An unread calendar runs the step,
-        # and so does one with no installed plist: a failed install loses
-        # it, and the skip left the backup to no one (lead review).
-        calendar = own_calendar(path, run) if isinstance(path, Path) else None
-        if calendar is UNKNOWN:
-            print(f"cannot read the calendar of {step} in {path}; running it", flush=True)
-        elif calendar not in (None, MANUAL) and not installed_agent(step, environ):
-            print(f"runs here: {step} has a calendar but no installed agent", flush=True)
-        elif calendar not in (None, MANUAL):
-            print(f"skipped: {step} runs on its own calendar ({calendar}) from {path}; "
-                  f'set JOB_SCHEDULE="{MANUAL}" there for this runner to run it', flush=True)
-            continue
         # `run` reads the job file and needs no plist.
         if run(["sh", str(HERE / "cron-jobs.sh"), "run", step], stdin=subprocess.DEVNULL).returncode:
             rc = 1
     return rc
+
+
+def calendars(steps: list[str], run=subprocess.run) -> int:
+    """One line per step whose job file keeps its own calendar, for
+    machine-setup's cron stage to report a runner it holds (DIFFERS)."""
+    for step in job_names(steps):
+        kept = kept_calendar(step, job_file(step, run), run, lambda line: None)
+        if kept:
+            print(kept, flush=True)
+    return 0
 
 
 STEPS = {"shadow-sync": shadow_sync, "skill-intake": skill_intake}
@@ -288,6 +337,8 @@ def main(argv: list[str], environ=os.environ) -> int:
         return 0
     if argv and argv[0] == "runner":
         call = lambda: runner(environ, argv[1:])
+    elif argv and argv[0] == "calendars":
+        call = lambda: calendars(argv[1:])
     elif len(argv) == 1 and argv[0] in STEPS:
         call = lambda: STEPS[argv[0]](environ)
     else:
