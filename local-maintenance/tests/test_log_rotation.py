@@ -6,6 +6,7 @@ report's slice was gone and the failure died unreported.
 """
 
 import fcntl
+import os
 import threading
 
 from tests.test_report import Harness
@@ -28,6 +29,23 @@ class LogRotationTest(Harness):
         run = self.rotate()
         self.assertIn(f"- rotated {self.log}", run.stdout)
         self.assertEqual(b"", self.log.read_bytes())
+
+    def test_a_log_folder_reached_through_its_symlink_rotates(self):
+        # sd:13544 leaves the old cron-jobs logs/ as a link to its HOME
+        # folder; a conf that names the old path must still rotate.
+        link = self.tmp / "old-logs"
+        link.symlink_to(self.logs)
+        run = self.maintenance(f"logs|{link}|1\n")
+        self.assertIn(f"- rotated {link}/demo.log", run.stdout)
+        self.assertEqual(b"", self.log.read_bytes())
+
+    def test_an_age_check_on_a_linked_folder_reads_the_folder(self):
+        # The link's own mtime is the move's; the folder's is the writer's.
+        link = self.tmp / "old-logs"
+        link.symlink_to(self.logs)
+        os.utime(link, (0, 0), follow_symlinks=False)
+        run = self.maintenance(f"age|{link}|1|cron logs\n")
+        self.assertNotIn("age: cron logs", run.stdout)
 
     def test_a_pending_report_defers_the_rotation(self):
         # `.reporting.<run>` is the record of a run killed while it filed its

@@ -439,7 +439,9 @@ check_age() { # file max-days label
     finding "age: $3 — $1 missing"
     return 0
   fi
-  if [ -z "$(find "$1" -mtime -"$2" 2>/dev/null)" ]; then
+  # -H: a conf path that is now a link (sd:13544 links the old logs/
+  # to HOME) reads its folder, not the link's own mtime.
+  if [ -z "$(find -H "$1" -mtime -"$2" 2>/dev/null)" ]; then
     finding "age: $3 — $1 not touched in over $2 day(s)"
   fi
 }
@@ -452,7 +454,8 @@ check_logs() { # dir-or-file max-mb
   if [ -f "$1" ]; then
     set -- "$1" "$2"; targets="$1"
   elif [ -d "$1" ]; then
-    targets=$(find "$1" -maxdepth 1 -name '*.log' 2>/dev/null)
+    # -H: the old cron-jobs logs/ is a link to HOME since sd:13544.
+    targets=$(find -H "$1" -maxdepth 1 -name '*.log' 2>/dev/null)
   else
     finding "logs: $1 missing"
     return 0
