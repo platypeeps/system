@@ -331,7 +331,6 @@ class OrderedRunners(unittest.TestCase):
         """A step the record or a `!` line leaves out is not run here, so
         its calendar is no part of the chain."""
         custom = 'JOB_SCHEDULE="20 5 * * *"\nJOB_COMMAND="true"\n'
-        steps = RUNNERS["runner-backup-nightly"]
         for wanted, profile in (("runner-backup-nightly\nsd-db-backup\noffsite-verify\n", None),
                                 (None, "!mirror-sync-nas\n")):
             with self.subTest(wanted=wanted, profile=profile):
