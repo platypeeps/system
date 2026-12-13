@@ -7,6 +7,7 @@ not by a checkout path that happens to name a protected org.
 import json
 import os
 import pathlib
+import random
 import subprocess
 import sys
 import tempfile
@@ -20,7 +21,7 @@ def git(*args, cwd):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
 
 
-class Guard(unittest.TestCase):
+class Base(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -53,6 +54,8 @@ class Guard(unittest.TestCase):
     def bash(self, command, cwd=None):
         return self.run_guard("Bash", {"command": command}, cwd)
 
+
+class Guard(Base):
     # --- the false positive -------------------------------------------------
     def test_a_path_naming_the_org_does_not_block_a_push_to_another_owner(self):
         self.assertEqual(self.bash(f"cd {self.own} && git push origin main"), "allow")
@@ -159,6 +162,168 @@ class Guard(unittest.TestCase):
         self.assertEqual(self.run_guard(None, None, raw="not json"), "allow")
         self.assertEqual(self.run_guard(None, None, raw='["list"]'), "allow")
         self.assertEqual(self.run_guard("Bash", {"command": ["not", "a", "string"]}), "allow")
+
+
+class TargetResolution(Base):
+    """Review round 1: the guard named the wrong target, or none, for a write.
+
+    The class: every syntax the client accepts for a write's target must
+    reach the owner check, matched exactly; one it cannot read refuses.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.theirs = self.checkout("work/theirs", origin="git@github.com:aaif/x.git")
+        self.fork = self.checkout("work/fork", origin="https://github.com/operator/spec.git",
+                                  upstream="https://github.com/modelcontextprotocol/spec.git")
+        self.spaced = self.checkout("work/with space", origin="https://github.com/aaif/y.git")
+
+    def table(self, rows, cwd=None):
+        for command, want in rows:
+            with self.subTest(command=command):
+                self.assertEqual(self.bash(command, cwd=cwd or self.own), want)
+
+    def test_gh_positional_urls_and_repo_names_are_targets(self):
+        self.table([
+            ("gh pr comment https://github.com/aaif/x/pull/1 -b hi", "deny"),
+            ("gh issue close https://github.com/aaif/x/issues/2", "deny"),
+            ("gh repo delete aaif/x --yes", "deny"),
+            ("gh pr comment https://github.com/operator/x/pull/1 -b hi", "allow"),
+            ("gh pr view https://github.com/aaif/x/pull/1", "allow"),
+        ])
+
+    def test_an_inferred_post_is_a_write(self):
+        api = "https://api.github.com/repos/aaif/x/issues"
+        self.table([
+            ("gh api repos/aaif/x/issues -f title=t", "deny"),
+            ("gh api repos/aaif/x/issues --raw-field=title=t", "deny"),
+            ("gh api repos/aaif/x/issues -Ftitle=t", "deny"),
+            ("gh api repos/aaif/x/issues --input body.json", "deny"),
+            ("gh api repos/aaif/x/issues -X GET -f state=open", "allow"),
+            ("gh api repos/aaif/x", "allow"),
+            (f"curl -d '{{}}' {api}", "deny"),
+            (f"curl --json '{{}}' {api}", "deny"),
+            (f"curl -sd x {api}", "deny"),
+            (f"curl -F a=b {api}", "deny"),
+            (f"curl -T f {api}", "deny"),
+            (f"curl --data-binary @f {api}", "deny"),
+            (f"curl -G -d q=1 {api}", "allow"),
+            (f"curl -s {api}", "allow"),
+        ])
+
+    def test_equals_and_clustered_flags_name_the_method_and_repo(self):
+        self.table([
+            ("gh api repos/aaif/x/issues --method=POST", "deny"),
+            ("gh api -XPOST repos/aaif/x/issues", "deny"),
+            ("curl -sXPOST https://api.github.com/repos/aaif/x/issues", "deny"),
+            ("gh pr comment 1 -b x -Raaif/x", "deny"),
+            ("gh pr comment 1 -b x -R=aaif/x", "deny"),
+        ])
+
+    def test_git_global_flags_and_push_options_reach_the_remote(self):
+        theirs = self.theirs
+        self.table([
+            ("git -c core.pager=cat push", "deny"),
+            ("git --no-pager push origin main", "deny"),
+            ("git push -o ci.skip origin main", "deny"),
+        ], cwd=theirs)
+        self.table([
+            (f'git -C "{self.spaced}" push', "deny"),
+            (f"git --git-dir={theirs}/.git push", "deny"),
+            (f"git --git-dir {theirs}/.git push", "deny"),
+            ("git -c remote.origin.pushurl=https://github.com/aaif/x push origin", "deny"),
+            (f"GIT_DIR={theirs}/.git git push", "deny"),
+            ("git push --repo=https://github.com/aaif/x", "deny"),
+            ("git push -o ci.skip origin main", "allow"),
+            ("git --no-pager push origin main", "allow"),
+        ])
+        self.table([("git push --repo upstream", "deny"),
+                    ("git push --repo origin", "allow")], cwd=self.fork)
+
+    def test_every_push_url_of_a_remote_is_judged(self):
+        git("remote", "set-url", "--add", "--push", "origin",
+            "https://github.com/operator/aaif-research.git", cwd=self.own)
+        git("remote", "set-url", "--add", "--push", "origin",
+            "https://github.com/aaif/aaif-research.git", cwd=self.own)
+        self.table([("git push origin main", "deny")])
+
+    def test_env_and_wrappers_do_not_hide_the_target(self):
+        self.table([
+            ("GH_REPO=aaif/x gh pr create --fill", "deny"),
+            ("export GH_REPO=aaif/x; gh pr create --fill", "deny"),
+            ("env GH_REPO=aaif/x gh issue create -t t", "deny"),
+            ("gh pr create --fill", "allow"),
+        ])
+        self.table([("command git push", "deny"), ("/usr/bin/git push", "deny"),
+                    ("sh -c 'git push'", "deny"), ("bash -c 'cd . && git push'", "deny"),
+                    ("eval git push", "deny"), ("(git push)", "deny")], cwd=self.theirs)
+        self.table([
+            ("git push origin main && sh -c 'git push upstream main'", "deny"),
+            ("sh -c 'git push origin main'", "allow"),
+            ("(cd ../.. && true); git push origin main", "allow"),
+        ], cwd=self.fork)
+
+    def test_comments_and_newlines_split_like_the_shell(self):
+        self.table([
+            ("# a note\ngit push", "deny"),
+            ("echo a#b && git push", "deny"),
+            ('git commit -m "a\nb" && git push', "deny"),
+        ], cwd=self.theirs)
+        self.table([
+            ("echo hi # a comment\ngit push upstream main", "deny"),
+            ("git push origin main # see aaif/x", "allow"),
+            ('git commit -m "line\n# aaif/x" && git push origin main', "allow"),
+        ], cwd=self.fork)
+
+    def test_github_tools_match_target_fields_exactly(self):
+        own = {"owner": "operator", "repo": "x"}
+        rows = [
+            ("create_or_update_file", dict(own, path="docs/aaif/notes.md",
+                                           branch="aaif/feature", content="c"), "allow"),
+            ("push_files", dict(own, branch="main", files=[{"path": "aaif/a.md",
+                                                            "content": "c"}]), "allow"),
+            ("create_pull_request", dict(own, head="aaif/feature", base="main"), "allow"),
+            ("update_issue", dict(own, url="https://github.com/aaif-goose-fork/x"), "allow"),
+            ("update_issue", dict(own, url="https://github.com/aaif/x/issues/1"), "deny"),
+            ("create_pull_request", {"owner": "operator", "repo": "aaif/x"}, "deny"),
+            ("create_repository", {"name": "x", "organization": "aaif"}, "deny"),
+            ("fork_repository", {"owner": "aaif-fork", "repo": "x"}, "allow"),
+        ]
+        for tool, args, want in rows:
+            with self.subTest(tool=tool, args=args):
+                self.assertEqual(self.run_guard("mcp__github__" + tool, args), want)
+
+    def test_extreme_input_never_crashes_the_parser(self):
+        """A crash exits non-zero, which Claude Code lets through: parse or refuse."""
+        sys.path.insert(0, str(GUARD.parent))
+        import aaif_guard
+        alphabet = ["git", "push", "gh", "api", "curl", "-X", "-d", "-R", "-C", "-c", "--repo=",
+                    "(", ")", ";", "&&", "|", "#", "\n", "'", '"', "\\", "=", "$(", "`", "é",
+                    "\x00", "aaif/x", "https://github.com/", "repos/", "cd", "..", " ", "--"]
+        rng = random.Random(13952)
+        commands = ["", " ", "\n" * 5, "(" * 500 + "git push", "git push " + "a" * 100000,
+                    "git", "gh", "curl", "git -C", "gh api", "cd", "eval", "sh -c",
+                    "git push origin\x00x", "git -C a\x00b push", "gh pr create",
+                    "command " * 3000 + "git push", "sh -c 'eval " * 300 + "git push"]
+        commands += ["".join(rng.choice(alphabet) + rng.choice(["", " "]) for _ in range(40))
+                     for _ in range(300)]
+        for command in commands:
+            with self.subTest(command=command[:80]):
+                result = aaif_guard.bash_targets(command, str(self.base), {"aaif"})
+                self.assertTrue(result is None or isinstance(result, tuple))
+        for command in commands[:18]:
+            with self.subTest(hook=command[:80]):
+                self.assertIn(self.bash(command), ("allow", "deny"))
+
+    def test_mail_domains_match_on_a_host_boundary(self):
+        send = "mcp__workspace-mcp__send_gmail_message"
+        rows = [("x@lists.aaif.io", "deny"), ("x@AAIF.IO", "deny"),
+                ("x@notaaif.io", "allow"), ("x@aaif.io.example.test", "allow")]
+        for to, want in rows:
+            with self.subTest(to=to):
+                self.assertEqual(self.run_guard(send, {"to": to, "body": "b"}), want)
+        self.table([("curl -X POST https://lists.aaif.io/api", "deny"),
+                    ("curl -X POST https://notaaif.io.example.test/", "allow")])
 
 
 if __name__ == "__main__":
