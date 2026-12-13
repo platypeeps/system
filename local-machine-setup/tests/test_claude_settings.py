@@ -14,6 +14,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+import unittest.mock
 
 from tests import fixture_config
 
@@ -545,3 +546,43 @@ class CodexHubProfile(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HudMergeKeepsData(unittest.TestCase):
+    """Review of sd:13970: hud-merge loses no bytes it did not write."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.config = pathlib.Path(self.tmp.name) / "config.json"
+        self.config.write_text('{"display": {"showDuration": true}}\n')
+
+    def test_a_file_beside_the_config_named_like_its_temporary_survives(self):
+        """write() used `<path>.tmp` as its temporary: an operator's draft
+        there was overwritten and renamed over the config."""
+        draft = self.config.with_name("config.json.tmp")
+        draft.write_text("operator draft\n")
+        subprocess.run([sys.executable, str(FOLDER / "claude_settings.py"), "hud-merge",
+                        str(self.config)], check=True, capture_output=True, text=True)
+        self.assertEqual(draft.read_text(), "operator draft\n")
+        self.assertIs(json.loads(self.config.read_text())["display"]["showEffortLevel"], True)
+        self.assertEqual(sorted(p.name for p in self.config.parent.iterdir()),
+                         ["config.json", "config.json.tmp"])
+
+    def test_an_edit_made_after_the_read_is_kept_and_the_merge_refuses(self):
+        """An edit saved between hud-merge's read and its replace was lost."""
+        import claude_settings
+
+        edited = '{"display": {"showDuration": false}}\n'
+        real = claude_settings.hud_gaps
+
+        def gaps_then_edit(display):
+            self.config.write_text(edited)
+            return real(display)
+
+        with unittest.mock.patch.object(claude_settings, "hud_gaps", gaps_then_edit), \
+                self.assertRaises(SystemExit) as stop:
+            claude_settings.main(["hud-merge", str(self.config)])
+        self.assertIn("changed while", str(stop.exception.code))
+        self.assertEqual(self.config.read_text(), edited)
+        self.assertEqual([p.name for p in self.config.parent.iterdir()], ["config.json"])

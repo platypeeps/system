@@ -34,6 +34,7 @@ import re
 import shlex
 import shutil
 import sys
+import tempfile
 
 try:
     import tomllib
@@ -617,7 +618,8 @@ def main(argv):
         path = os.path.realpath(path)
         try:
             with open(path, encoding="utf-8") as fh:
-                config, display = hud_display(fh.read())
+                text = fh.read()
+            config, display = hud_display(text)
         except (OSError, ValueError) as error:
             sys.exit(f"claude_settings.py: {path}: {error}")
         gaps = hud_gaps(display)
@@ -629,7 +631,7 @@ def main(argv):
                 if words in gaps:
                     display[key] = value
             config["display"] = display
-            write(path, json.dumps(config, indent=2, ensure_ascii=False) + "\n")
+            write(path, json.dumps(config, indent=2, ensure_ascii=False) + "\n", before=text)
         return
     if argv[:1] in (["rtk-missing"], ["rtk-merge"]):
         verb, path = argv
@@ -754,13 +756,26 @@ def main(argv):
                  f" | pref-missing|pref-merge FILE KEY VALUE (got {verb})")
 
 
-def write(path, text):
-    temporary = path + ".tmp"
-    with open(temporary, "w", encoding="utf-8") as fh:
-        fh.write(text)
-    if os.path.exists(path):
-        shutil.copymode(path, temporary)
-    os.replace(temporary, path)
+def write(path, text, before=None):
+    """Replace PATH with TEXT through a temporary file of its own, so no file
+    beside PATH is overwritten (review of sd:13970). With BEFORE, the text
+    read at the start, refuse when PATH changed since: an edit saved while
+    the merge ran would be lost."""
+    fd, temporary = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp",
+                                     dir=os.path.dirname(path) or ".")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        if os.path.exists(path):
+            shutil.copymode(path, temporary)
+        if before is not None:
+            with open(path, encoding="utf-8") as fh:
+                if fh.read() != before:
+                    sys.exit(f"claude_settings.py: {path} changed while it was merged; left as it is")
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
 
 
 if __name__ == "__main__":
