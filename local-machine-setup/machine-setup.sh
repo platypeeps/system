@@ -89,7 +89,7 @@ UNITY_TEAM=9QW8UQUTAA
 STAGES="brew release shell appstore bin dotfiles envs prompts repos tmpdisk cron sd satellite bulkmove agents services macos tooling system obsidian iterm2"
 # The verbs dispatch accepts, in help's order. Help and the no-arg usage print
 # this list; three hand copies of it disagreed (sd:3548).
-VERBS="setup update capture status doctor test upgrade upgrade-report checklist decommission compare report profiles triage candidates apps adopt promote"
+VERBS="setup update capture status doctor test upgrade upgrade-report decommission profiles candidates promote"
 KINDS="tap brew cask mas service cron agent macos app obsidian iterm2 spotlight satellite node npm mailto release sdconfig unity"
 
 # Directories that hold credentials in the clear and are created world-readable
@@ -4786,7 +4786,7 @@ stage_sd() {
     if ! command -v tailscale >/dev/null 2>&1; then
       echo "  SKIP    tailscale not installed (brew stage provides it) — no private route to the dashboard"
     elif ! tailscale status >/dev/null 2>&1; then
-      echo "  SKIP    tailscale not running or not logged in — see \`$(basename "$SELF") checklist\`, then: $(basename "$SELF") update sd --apply"
+      echo "  SKIP    tailscale not running or not logged in — run \`sudo brew services start tailscale\`, then \`sudo tailscale up --ssh --accept-routes --advertise-exit-node\` (REFERENCE.md, 'Tailscale'), then: $(basename "$SELF") update sd --apply"
     else
       serve=$(tailscale serve status 2>/dev/null || :)
       origin=$(printf '%s\n' "$serve" | sd_route_origin)
@@ -6827,12 +6827,11 @@ cmd_capture() {
     fi
   done
 
-  # Standalone app names, for cross-machine tracking. Same classification as
-  # cmd_apps but without the per-app cask search (that is a report, not
-  # state): through cmd_apps it ran one brew search per app, nightly under
-  # --additive (sd:3548). A subshell, as the scan sets its own $tmp.
+  # Standalone app names, for cross-machine tracking. No per-app cask
+  # search: that ran one brew search per app, nightly under --additive
+  # (sd:3548). A subshell, as the scan sets its own $tmp.
   app_ok=1
-  ( standalone_scan "$tmp/scan.app" names ) 2>/dev/null || app_ok=0
+  ( standalone_scan "$tmp/scan.app" ) 2>/dev/null || app_ok=0
   if [ "$app_ok" -eq 1 ]; then
     sort "$tmp/scan.app" > "$tmp/out.app"
     n=$(wc -l < "$tmp/out.app" | tr -d ' ')
@@ -6843,7 +6842,7 @@ cmd_capture() {
   if [ "$APPLY" -eq 1 ] && [ "$app_ok" -eq 1 ]; then
     write_manifest "$PROFILE_DIR/$PROFILE.app" "$tmp/out.app" \
       "# $PROFILE machine standalone apps (no App Store receipt, not brew-managed)." \
-      "# Informational: nothing installs these; see machine-setup.sh apps."
+      "# Informational: nothing installs these."
   fi
 
   echo
@@ -6878,7 +6877,7 @@ cmd_capture() {
   return 0
 }
 
-# Where to read what capture or adopt just wrote.
+# Where to read what capture just wrote.
 review_hint() {
   rh_repo=$(profile_repo)
   if [ -n "$rh_repo" ]; then
@@ -7097,7 +7096,7 @@ capture_macos() {
   f="$PROFILE_DIR/$PROFILE.macos"
   echo "  macos:"
   if [ ! -f "$f" ]; then
-    echo "    --      no $PROFILE.macos manifest; add keys by hand or with triage"
+    echo "    --      no $PROFILE.macos manifest; add keys by hand"
     return 0
   fi
   out=""
@@ -7174,8 +7173,6 @@ capture_spotlight() { # tmpdir
   fi
 }
 
-# Side-by-side profile comparison. Reads raw profile files (not layered with
-# common) so it answers "what does A have that B lacks", kind by kind.
 # The prefs folder is an observation, not a decision: the Drive mount path
 # differs per machine, so capture refreshes it like any other local value.
 capture_iterm2() { # tmpdir
@@ -7200,167 +7197,12 @@ capture_iterm2() { # tmpdir
   fi
 }
 
-cmd_compare() {
-  pa="$1"; pb="$2"
-  valid_profile "$pa"; valid_profile "$pb"
-  [ "$pa" = "$pb" ] && die "compare needs two different profiles"
-
-  tmp=$(mktemp -d)
-  trap_tmp
-
-  echo "comparing: $pa vs $pb (profile files only; common applies to both)"
-  echo
-  for kind in $KINDS; do
-    for pr in "$pa" "$pb"; do
-      profile_entries "$pr" "$kind" | sort -u > "$tmp/$pr.$kind"
-    done
-    both=$(comm -12 "$tmp/$pa.$kind" "$tmp/$pb.$kind" | wc -l | tr -d ' ')
-    onlya=$(comm -23 "$tmp/$pa.$kind" "$tmp/$pb.$kind")
-    onlyb=$(comm -13 "$tmp/$pa.$kind" "$tmp/$pb.$kind")
-    na=$(printf '%s' "$onlya" | grep -c . || true)
-    nb=$(printf '%s' "$onlyb" | grep -c . || true)
-
-    echo "== $kind (match: $both, only $pa: $na, only $pb: $nb)"
-    [ "$both" -gt 0 ] && comm -12 "$tmp/$pa.$kind" "$tmp/$pb.$kind" | sed 's/^/  =       /'
-    [ -n "$onlya" ] && printf '%s\n' "$onlya" | sed "s/^/  <$pa    /"
-    [ -n "$onlyb" ] && printf '%s\n' "$onlyb" | sed "s/^/  >$pb    /"
-    # What each drops of common's, apart: a drop is no entry (sd:4916),
-    # yet two profiles that differ only in one differ (sd:9226).
-    for pr in "$pa" "$pb"; do
-      profile_drops "$pr" "$kind" | grep . | sort -u > "$tmp/$pr.$kind.drops" || :
-    done
-    comm -12 "$tmp/$pa.$kind.drops" "$tmp/$pb.$kind.drops" | sed "s/^/  =       drops common's /"
-    comm -23 "$tmp/$pa.$kind.drops" "$tmp/$pb.$kind.drops" | sed "s/^/  <$pa    drops common's /"
-    comm -13 "$tmp/$pa.$kind.drops" "$tmp/$pb.$kind.drops" | sed "s/^/  >$pb    drops common's /"
-    echo
-  done
-}
-
-# Interactive triage: walk items that are on this machine but in NO profile
-# (and not in common), and file each into a profile — or common, or skip.
-# This is the "choose what goes where" step after a capture-less install spree.
-# The profile an answer names: the full name, or a first letter that only one
-# profile starts with. Anything else is empty, and triage skips the item.
-triage_target() {
-  if known_profiles | grep -qxF "$1"; then
-    echo "$1"
-    return 0
-  fi
-  case "$1" in ?) ;; *) return 0 ;; esac
-  tt=$(known_profiles | grep "^$1" || :)
-  [ "$(printf '%s\n' "$tt" | grep -c .)" -eq 1 ] && echo "$tt"
-  return 0
-}
-
-cmd_triage() {
-  only_kind="$1"
-  case "$only_kind" in
-    ""|brew|cask|mas|service|cron) ;;
-    agent) die "triage: agent is filled by capture, which rewrites <profile>.agent wholesale — a hand-filed label would be overwritten on the next run. See: $(basename "$0") candidates agent" ;;
-    *) die "triage: unknown kind '$only_kind' (brew, cask, mas, service, cron)" ;;
-  esac
-  # Interactive from a terminal, but answers may also be piped on stdin
-  # (`printf 'p\ns\n' | machine-setup.sh triage brew --apply`), which is what
-  # makes this testable.
-  load_profile
-  echo "triage : filing unassigned items (machine has them, no manifest does)"
-  triage_keys=$(known_profiles | tr '\n' ' ')
-  echo "keys   : c=common, a profile name or its unique first letter ($triage_keys), s=skip q=quit"
-  echo
-
-  tmp=$(mktemp -d)
-  trap_tmp
-
-  for kind in brew cask mas service cron; do
-    if [ -n "$only_kind" ] && [ "$only_kind" != "$kind" ]; then continue; fi
-    case "$kind" in
-      brew) command -v brew >/dev/null 2>&1 || continue
-            bound_step 300 brew leaves --installed-on-request 2>/dev/null | sed 's|.*/||' | sort > "$tmp/have" ;;
-      cask) command -v brew >/dev/null 2>&1 || continue
-            bound_step 300 brew list --cask 2>/dev/null | sort > "$tmp/have" ;;
-      mas)  command -v mas >/dev/null 2>&1 || continue
-            bound_step 300 mas list 2>/dev/null | sed -e 's/ *([^)]*)$//' -e 's/  */ /g' -e 's/^ *//' | sort > "$tmp/have" ;;
-      # Neither of these comes from a package manager: services are the
-      # local-* folders that can start a container, cron jobs are whatever
-      # local-cron-jobs defines. Same discovery `candidates` reports from.
-      service) discover_services | sort > "$tmp/have" ;;
-      cron)    discover_cron_jobs | sort > "$tmp/have" ;;
-    esac
-
-    # Anything any profile (or common) already lists — compared on the same
-    # normalized form as `have` — is assigned; the rest need a decision.
-    for pr in common $(known_profiles); do
-      profile_entries "$pr" "$kind"
-    done | sed 's|.*/||' | sort -u > "$tmp/assigned"
-
-    if [ "$kind" = "mas" ]; then
-      # mas lines are "<id> <name>"; match on id.
-      awk '{print $1}' "$tmp/assigned" | sort -u > "$tmp/assigned.ids"
-      awk '{print $1}' "$tmp/have" > "$tmp/have.ids"
-      unassigned=$(grep -vxF -f "$tmp/assigned.ids" "$tmp/have.ids" 2>/dev/null | while read -r id; do grep "^$id " "$tmp/have"; done)
-    else
-      unassigned=$(comm -23 "$tmp/have" "$tmp/assigned")
-    fi
-    [ -z "$unassigned" ] && { echo "== $kind: nothing unassigned"; continue; }
-
-    echo "== $kind ($(printf '%s\n' "$unassigned" | grep -c .) unassigned)"
-    # Items ride fd3 so stdin stays free for the answers; a while|pipe would
-    # also have eaten the answers as items.
-    printf '%s\n' "$unassigned" > "$tmp/items"
-    while IFS= read -r item <&3; do
-      # A service is a port decision as much as a name, so show them.
-      if [ "$kind" = "service" ]; then
-        printf '  %-30s %-16s [c/<profile>/s/q] ' "$item" "$(service_ports "$item")"
-      else
-        printf '  %-46s [c/<profile>/s/q] ' "$item"
-      fi
-      if ! read -r ans; then echo "(no more answers — stopping)"; return 0; fi
-      case "$ans" in
-        c|common) triage_file common "$kind" "$item"; triage_warn "$kind" "$item" ;;
-        q) echo "quit"; return 0 ;;
-        s|'') echo "skipped" ;;
-        *)
-          target=$(triage_target "$ans")
-          if [ -n "$target" ]; then
-            triage_file "$target" "$kind" "$item"; triage_warn "$kind" "$item"
-          else
-            echo "skipped"
-          fi ;;
-      esac
-    done 3< "$tmp/items"
-    echo
-  done
-}
-
-# Filing a service whose port a profile-mate already claims produces a config
-# that cannot start. Warn rather than refuse: the answer may be to remove the
-# other one, and triage is not the place to decide that.
-triage_warn() { # kind item
-  [ "$1" = "service" ] || return 0
-  service_clash_with_manifest "$2" | while IFS= read -r tw; do
-    [ -n "$tw" ] || continue
-    echo "        CLASH   port ${tw%%:*} is also wanted by ${tw#*:} in this profile"
-  done
-}
-
-triage_file() {
-  pr="$1"; kind="$2"; item="$3"
-  f="$PROFILE_DIR/$pr.$kind"
-  if [ "$APPLY" -eq 1 ]; then
-    printf '%s\n' "$item" >> "$f"
-    echo "        -> $pr.$kind"
-  else
-    echo "        [dry-run] would append to $pr.$kind"
-  fi
-}
-
 # ------------------------------------------------------------ candidates ----
 
 # What a machine COULD be told to run, as opposed to what it already has.
-# `triage` answers that for brew, cask and mas by diffing installed packages
-# against the manifests; service, cron and agent have no package manager to
-# ask, so they are discovered from the filesystem, from local-cron-jobs and
-# from launchd instead. Read-only in every kind — filing is a decision.
+# Service, cron and agent have no package manager to ask, so they are
+# discovered from the filesystem, from local-cron-jobs and from launchd.
+# Read-only in every kind — filing is a decision.
 
 # Is this local-* folder a startable docker service? Decided from the file,
 # not from a list kept here: an entrypoint with a `start)` arm that mentions
@@ -7517,8 +7359,8 @@ port_observation() { # port [tcp_listeners output]
     END { if (!seen) print (absent == "CLEAR" ? "CLEAR" : "UNKNOWN") }'
 }
 
-# The two discovery lists candidates and triage both need. Kept as functions
-# rather than inlined in each caller so "what is a service" has one answer.
+# The two discovery lists candidates needs. Kept as functions so "what is a
+# service" has one answer.
 discover_services() {
   for cand_dir in "$ROOT"/local-*/; do
     [ -d "$cand_dir" ] || continue
@@ -7532,22 +7374,6 @@ discover_cron_jobs() {
   cand_sh="$ROOT/local-cron-jobs/cron-jobs.sh"
   [ -x "$cand_sh" ] || return 0
   "$cand_sh" list 2>/dev/null | awk 'NR>1 && NF {print $1}' || :
-}
-
-# Ports a service wants that something already listed in <profile>.service
-# also wants. Filing both into one profile is a config that cannot start.
-service_clash_with_manifest() { # service -> "port:other" lines
-  cs_svc="$1"
-  cs_mine=$(service_ports "$cs_svc")
-  [ -n "$cs_mine" ] || return 0
-  docker_services | grep -v "^$cs_svc$" | while read -r cs_other; do
-    [ -n "$cs_other" ] || continue
-    for cs_p in $cs_mine; do
-      case " $(service_ports "$cs_other") " in
-        *" $cs_p "*) echo "$cs_p:${cs_other#local-}" ;;
-      esac
-    done
-  done
 }
 
 candidates_service() {
@@ -7693,7 +7519,6 @@ cmd_candidates() {
   cand_kind="$1"
   case "$cand_kind" in
     ""|service|cron|agent) ;;
-    brew|cask|mas) die "candidates: $cand_kind is triage's job — run: $(basename "$0") triage $cand_kind" ;;
     *) die "candidates: unknown kind '$cand_kind' (service, cron, agent)" ;;
   esac
 
@@ -7719,17 +7544,13 @@ cmd_candidates() {
   case "$cand_kind" in ""|agent)   candidates_agent ;; esac
 }
 
-# Standalone application report: what is in /Applications that neither the
-# App Store nor Homebrew put there, and which of those COULD be brew-managed.
+# Standalone application names: what is in /Applications that neither the
+# App Store nor Homebrew put there, written one per line to $1 for capture.
 # Classification is authoritative, not name-guessing: App Store apps carry a
 # _MASReceipt, cask apps appear in the installed casks' artifact lists (one
 # `brew info --json=v2` call), pkg-based casks are matched by token, and
 # com.apple.* bundles are system apps.
-# Writes "<app name>	<cask token>" (token empty when no cask exists) for
-# every standalone app to $1. Shared by cmd_apps (report) and cmd_adopt.
-# With `names` as $2 it writes the names alone and searches no cask:
-# capture's form.
-standalone_scan() { # out [names]
+standalone_scan() { # out
   out="$1"
   # Each step that could leave a partial list returns 1: capture runs this
   # where set -e is off, and writes <profile>.app from the list.
@@ -7770,171 +7591,7 @@ print("\n".join(sorted(apps)))' > "$tmp/cask-apps" || : > "$tmp/cask-apps"
     echo "$name"
   done | sort > "$tmp/standalone" || return 1
 
-  : > "$out"
-  if [ "${2:-}" = names ]; then
-    cp "$tmp/standalone" "$out" || return 1
-    return 0
-  fi
-  while IFS= read -r name; do
-    tok=$(echo "$name" | tr '[:upper:]' '[:lower:]' | sed -e 's/ /-/g' -e 's/[^a-z0-9-]//g')
-    hit=""
-    # Vendors name casks inconsistently, so try the obvious variants:
-    # cleanshot-x -> cleanshot, languagetool-for-desktop -> languagetool-desktop.
-    # No first-word fallback: it matched "GitHub Copilot" to the `github`
-    # cask, which is GitHub Desktop — a match must cover the whole name.
-    for cand in "$tok" "${tok%-x}" "$(echo "$tok" | sed 's/-for-desktop/-desktop/')"; do
-      hit=$(bound_step 120 brew search --cask "/^$cand\$/" 2>/dev/null | head -1 || :)
-      [ -n "$hit" ] && break
-    done
-    printf '%s\t%s\n' "$name" "$hit" >> "$out"
-  done < "$tmp/standalone"
-}
-
-cmd_apps() {
-  scan=$(mktemp)
-  standalone_scan "$scan"
-  echo "standalone applications (no App Store receipt, not brew-managed):"
-  while IFS="$(printf '\t')" read -r name hit; do
-    if [ -n "$hit" ]; then
-      printf '  %-28s cask available: %s (brew install --cask --adopt %s)\n' "$name" "$hit" "$hit"
-    else
-      printf '  %-28s no cask — manual install\n' "$name"
-    fi
-  done < "$scan"
-  echo
-  echo "total: $(grep -c . "$scan" || :)  (track them: capture writes <profile>.app)"
-  rm -f "$scan"
-}
-
-# Adopt every standalone app that has a cask: brew takes over the existing
-# install in place (no reinstall), the token is filed into <profile>.cask and
-# the name leaves <profile>.app, so from then on setup installs it and brew
-# upgrade maintains it. Dry-run by default like everything else. pkg-based
-# casks (Google Drive was one) prompt for sudo during --apply.
-cmd_adopt() {
-  load_profile
-  [ "$APPLY" -eq 1 ] || echo "mode    : DRY RUN — nothing will change; re-run with --apply"
-  echo "profile : $PROFILE"
-  scan=$(mktemp)
-  standalone_scan "$scan"
-  adopted=0; failed=0; manual=0
-  while IFS="$(printf '\t')" read -r name tok; do
-    if [ -z "$tok" ]; then
-      manual=$((manual + 1))
-      continue
-    fi
-    if [ "$APPLY" -eq 1 ]; then
-      if bound_step 1800 brew install --cask --adopt "$tok"; then
-        adopted=$((adopted + 1))
-        cf="$PROFILE_DIR/$PROFILE.cask"
-        if ! manifest cask | grep -qxF "$tok"; then
-          { grep '^#' "$cf" 2>/dev/null || :
-            { grep -v '^#' "$cf" 2>/dev/null || :; echo "$tok"; } | grep -v '^$' | sort -u
-          } > "$cf.tmp" && mv "$cf.tmp" "$cf"
-          echo "  filed   $tok -> $(basename "$cf")"
-        fi
-        af="$PROFILE_DIR/$PROFILE.app"
-        if [ -f "$af" ] && grep -qxF "$name" "$af"; then
-          grep -vxF "$name" "$af" > "$af.tmp" && mv "$af.tmp" "$af"
-          echo "  removed $name from $(basename "$af")"
-        fi
-      else
-        failed=$((failed + 1))
-        echo "  FAILED  $tok — adopt by hand: brew install --cask --adopt $tok"
-      fi
-    else
-      adopted=$((adopted + 1))
-      printf '  would adopt %-28s as cask %s\n' "$name" "$tok"
-    fi
-  done < "$scan"
-  rm -f "$scan"
-  echo
-  if [ "$APPLY" -eq 1 ]; then
-    echo "adopted: $adopted  failed: $failed  no-cask (stay manual): $manual"
-    [ "$adopted" -gt 0 ] && review_hint
-  else
-    echo "would adopt: $adopted  no-cask (stay manual): $manual"
-  fi
-}
-
-# Readable overview of what each profile carries: a counts matrix, then per-
-# profile sections listing every entry of every kind. Lists are columnized
-# when `column` exists; cron and macos lines stay one per line (multi-field).
-# A `!name` line is no entry (sd:4916), so no count holds it; each section
-# names what it drops after its entries, or a profile that drops common's
-# entry reads as one that keeps it (sd:9226).
-cmd_report() {
-  require_config
-  only="$1"
-  [ -n "$only" ] && valid_profile "$only"
-
-  report_list() {
-    case "$2" in
-      cron|macos|iterm2|spotlight|mailto|sdconfig|mas|service|node|release|app)
-        profile_entries "$1" "$2" | sed 's/^/      /' ;;
-      *)
-        if command -v column >/dev/null 2>&1; then
-          profile_entries "$1" "$2" | column -x -c 90 | sed 's/^/      /'
-        else
-          profile_entries "$1" "$2" | sed 's/^/      /'
-        fi ;;
-    esac
-  }
-
-  report_section() {
-    total=0
-    drops=0
-    for kind in $KINDS; do
-      n=$(profile_entries "$1" "$kind" | grep -c . || :)
-      total=$((total + n))
-      n=$(profile_drops "$1" "$kind" | grep -c . || :)
-      drops=$((drops + n))
-    done
-    if [ "$1" = "common" ]; then
-      echo "== common — applies to every profile ($total entries)"
-    else
-      echo "== $1 — on top of common ($total entries)"
-    fi
-    if [ "$total" -eq 0 ] && [ "$drops" -eq 0 ]; then
-      echo "      (empty — captured on that machine, not guessed from this one)"
-      echo
-      return 0
-    fi
-    for kind in $KINDS; do
-      n=$(profile_entries "$1" "$kind" | grep -c . || :)
-      dr=$(profile_drops "$1" "$kind" | grep . || :)
-      [ "$n" -eq 0 ] && [ -z "$dr" ] && continue
-      echo "    $kind ($n)"
-      [ "$n" -eq 0 ] || report_list "$1" "$kind"
-      [ -z "$dr" ] || printf '%s\n' "$dr" | sed "s/^/      drops common's /"
-    done
-    echo
-  }
-
-  if [ -n "$only" ]; then
-    report_section common
-    report_section "$only"
-    return 0
-  fi
-
-  echo "entries per kind (common applies to every profile)"
-  report_profiles="common $(known_profiles | tr '\n' ' ')"
-  printf '    %-9s' kind
-  for pr in $report_profiles; do printf ' %10s' "$pr"; done
-  echo
-  for kind in $KINDS; do
-    printf '    %-9s' "$kind"
-    for pr in $report_profiles; do
-      n=$(profile_entries "$pr" "$kind" | grep -c . || :)
-      printf ' %10s' "$n"
-    done
-    echo
-  done
-  echo
-
-  for pr in $report_profiles; do
-    report_section "$pr"
-  done
+  cp "$tmp/standalone" "$out" || return 1
 }
 
 # Names of the supported profiles; marks the one recorded on this machine.
@@ -9533,62 +9190,6 @@ cmd_upgrade_report() {
     [ -z "$unknown" ] || echo "outdated list failed ($unknown)"
   } > "$tmp/findings"
   upgrade_attention
-}
-
-# Manual new-machine steps that no stage can automate. Doctor checks the
-# starred ones.
-cmd_checklist() {
-  cat <<'CHECKEOF'
-manual setup checklist (nothing here is automated; * = doctor checks it)
-
-accounts and cloud
-  - Apple ID and internet accounts
-  - cloud drive sync and browser logins, extensions and flags
-  - password manager: login, add browser integration
-
-system  (useLS, firewall/stealth, sudo grace period, soft SMB mounts and the mailto handler
-are the `system` and `tooling` stages — run `update system --apply` /
-`update tooling --apply` instead of doing them by hand)
-  - login shell: the `shell` stage converges zsh -> brew bash (installs
-    brew and its bash if missing, /etc/shells, chsh) — runs in setup, or
-    alone: `machine-setup.sh update shell --apply`. Leaving zsh is also
-    fine: ~/.zshenv loads the same ~/.config/shell/env.sh
-  - network volumes and printers
-
-notifications  (nothing provisions these: the ntfy topic doubles as the
-secret on the public server, so it is never committed)
-  - NTFY_TOPIC into local-notify's .env, 0600 —  *
-    launchd jobs do not inherit the shell environment, so the .env is
-    what they read
-  - same NTFY_TOPIC exported in ~/.config/shell/env.sh, for interactive use
-  - local-notify's .env comes from the `envs` stage where the profile has
-    a template; email also needs its mail server running
-
-tooling  (fnm node versions and rtk init are the `tooling` stage)
-  - grant python3 Documents access when the vault TCC prompt appears
-    (the iTerm2 prefs pointer is the `iterm2` stage once the drive has synced)
-  - restore ~/.ssh from your password manager
-  - tailscale: the brew stage installs the formula but nothing starts it
-    (.service starts docker services, and the daemon must run as root):
-      sudo brew services start tailscale
-      sudo tailscale up --ssh --accept-routes --advertise-exit-node
-    Never the App Store app or the tailscale-app cask — sandboxed GUI
-    builds refuse to run the SSH server. Then in the admin console:
-    approve the advertised 0.0.0.0/0 + ::/0 routes, and add an `ssh`
-    block to the ACL or every Tailscale SSH connection is refused.
-
-license keys
-  - enter the license keys of the apps that need one
-
-AI apps (UI-only settings; inventories are local-ai-apps' job)
-  - desktop and web app connectors, directory grants and capability toggles
-  - then: ai-apps.sh setup <profile> --apply + adopt for skills/MCPs
-CHECKEOF
-  # The machine's own items (accounts, licenses, restores) stay private.
-  if [ -f "$CONFIG_DIR/checklist.txt" ]; then
-    echo
-    cat "$CONFIG_DIR/checklist.txt"
-  fi
 }
 
 # Decommission helper. Read-only by default: shows unpushed/dirty repos and
@@ -11523,38 +11124,19 @@ for a in "$@"; do
                    deferred step's leftovers each name the command to run
                    in a terminal; exits 1
                    when that quiet-week capture failed
-  checklist        print the manual new-machine steps no stage automates
-                   (accounts, licenses, key restores; plus checklist.txt from the config)
   decommission     retire this machine: list dirty/unpushed repos, uninstall
                    cron jobs and manifest launch agents (--apply, after
                    typing "decommission" at an interactive prompt), and
                    print the manual sign-off list; destructive steps stay
                    manual. Without a usable profile it cannot name the launch
                    agents: it says so, still prints the list and exits 1
-  compare <a> <b>  side-by-side of two profiles: matches, only-a, only-b
-  report [profile] readable overview of every profile's entries across all
-                   kinds (or just common + one profile)
   profiles         list the supported profile names
-  triage [kind]    interactively file unassigned items (present on this
-                   machine but in no manifest) into a profile; kind limits it
-                   to one of brew, cask, mas, service, cron. service and cron
-                   have no package manager behind them, so they use the same
-                   discovery `candidates` reports from; filing a service warns
-                   when a profile-mate already wants one of its ports. agent
-                   is deliberately absent — capture rewrites <profile>.agent
-                   wholesale and would overwrite a hand-filed label
   candidates [k]   read-only: what this machine COULD run that the profile
-                   does not list yet, for the kinds triage cannot see —
+                   does not list yet —
                    service (docker services discovered under local-*, with
                    their published ports and any port they would fight over),
                    cron (jobs local-cron-jobs defines), agent (LaunchAgent
                    plists present here). k limits it to one of those
-  apps             standalone /Applications report: what neither the App Store
-                   nor Homebrew installed, and which of those have a cask
-  adopt            brew adopts every standalone app that has a cask, in
-                   place (no reinstall); files each token into
-                   <profile>.cask and drops the name from <profile>.app.
-                   Dry run without --apply; pkg casks may prompt for sudo
 
   --apply          actually make changes. WITHOUT IT EVERYTHING IS A DRY RUN,
                    which is the default so an unfamiliar machine can be
@@ -11604,7 +11186,7 @@ configuration (outside this repo; nothing private is committed here):
                     and the command pack checkout ($SD_PACK_ROOT)
     machine-setup.env  optional, sourced first; see machine-setup.env.example
     shell-env.example  optional, doctor's list of shell variables
-    checklist.txt, decommission.txt  optional, appended to those verbs
+    decommission.txt  optional, appended to that verb
   Start one with: cp -R local-machine-setup/examples/. <that folder>/
 
 environment:
@@ -11680,8 +11262,8 @@ environment:
   MACHINE_SETUP_UV  tests only: the uv that installs sd-serve's python
   MACHINE_SETUP_TIMEOUT_SUDOERS  tests only: the sudo grace-period drop-in
   MACHINE_SETUP_NSMB_CONF  tests only: the file that stands in for /etc/nsmb.conf
-  MACHINE_SETUP_APPLICATIONS_DIR  tests only: the folder the apps scan and
-                          the App Store sweep read (default /Applications)
+  MACHINE_SETUP_APPLICATIONS_DIR  tests only: the folder capture's app scan
+                          and the App Store sweep read (default /Applications)
   MACHINE_SETUP_LAUNCHDAEMONS_DIR  tests only: the folder that holds brew's
                           tailscale service plist (default /Library/LaunchDaemons)
 HELPEOF
@@ -11707,15 +11289,7 @@ case "$VERB" in
   capture) cmd_capture ;;
   status)  cmd_status ;;
   promote) cmd_promote "$@" ;;
-  compare)
-    [ -n "$ARG" ] && [ -n "$ARG2" ] || die "compare needs two profiles, e.g. compare <a> <b> (see: $(basename "$0") profiles)"
-    cmd_compare "$ARG" "$ARG2"
-    ;;
-  triage)  cmd_triage "$ARG" ;;
   candidates) cmd_candidates "$ARG" ;;
-  apps)    cmd_apps ;;
-  adopt)   cmd_adopt ;;
-  report)  cmd_report "$ARG" ;;
   profiles) cmd_profiles ;;
   doctor)
     case "$ARG" in
@@ -11740,7 +11314,6 @@ case "$VERB" in
     ;;
   upgrade) cmd_upgrade ;;
   upgrade-report) cmd_upgrade_report ;;
-  checklist) cmd_checklist ;;
   decommission) cmd_decommission ;;
   *)
     echo "usage: $(basename "$0") <verb> [args] [--apply]" >&2

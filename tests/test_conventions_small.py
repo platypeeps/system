@@ -125,16 +125,20 @@ class GraphitiPassword(Scratch):
         A secret store that is down may not keep the operator from stopping
         or updating the stack; neither verb reads the .env."""
         script = str(REPO_ROOT / "local-graphiti-mcp/graphiti-mcp.sh")
+        self.write_env("@secret:graphiti-pw")
+        self.secret("")
+        # sd:13787: the secret reader is never even asked.
+        asked = self.root / "asked"
+        self.stub("security", f': > "{asked}"; exit 1')
         for verb in ("stop", "update"):
             with self.subTest(verb=verb):
-                if verb == "stop":
-                    self.write_env("@secret:graphiti-pw")
-                    self.secret("")
+                asked.unlink(missing_ok=True)
                 self.docker_saw()
                 done = self.verb(script, verb)
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertIn("compose --env-file /dev/null down",
                               (self.root / "args").read_text())
+                self.assertFalse(asked.exists(), f"{verb} called the secret reader")
 
     def test_compose_needs_no_password_to_stop(self):
         """`down` interpolates the file too: a `:?` there refuses it."""

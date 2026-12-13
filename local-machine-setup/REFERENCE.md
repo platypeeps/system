@@ -760,42 +760,11 @@ with no command at all. Each line also stands on its own: the
 content inside the command, so a line pasted days later reads nothing a
 run left behind in a temporary folder.
 
-## Comparing and filing
+## Profiles and candidates
 
-- `report [profile]` prints a readable overview: a counts matrix (kind x
-  profile), then per-profile sections listing every entry of every kind,
-  columnized. With a profile argument it shows just common plus that profile.
 - `profiles` lists the supported profile names and marks the one recorded on
   this machine.
-- `compare <a> <b>` shows each kind side by side: `=` for entries in both,
-  `<a` / `>b` for entries only one profile has. It reads the raw profile files,
-  not the layered view — `common` applies to both by definition.
-- `triage [kind]` walks everything on this machine that **no** manifest lists
-  and asks where each item belongs: `c`=common, a profile's name or its first
-  letter when no other profile shares it, `s`=skip, `q`=quit. Kinds are `brew`, `cask`, `mas`, `service`
-  and `cron` — the last two have no package manager behind them, so they reuse
-  the discovery described under `candidates` below. Filing a service shows its
-  ports while asking and warns afterwards when a service already in that
-  profile wants one of them:
-
-  ```
-    local-clickhouse   8002 8123 9000   [c/<profile>/s/q] l
-            -> laptop.service
-            CLASH   port 8002 is also wanted by redis in this profile
-  ```
-
-  No `local-*` pair actually clashes today — the defaults were separated so all
-  13 can run at once — so the warning above is illustrative. It still fires for
-  real when a port override collides with something, which is the case it
-  exists for.
-
-  It warns rather than refuses — the right fix may be to drop the other one,
-  and triage is not the place to decide that. `agent` is deliberately not a
-  triage kind: `capture` rewrites `<profile>.agent` wholesale, so a hand-filed
-  label would be gone on the next run. Dry-run by default like everything
-  else; answers can also be piped (`printf 'p\ns\n' | ./machine-setup.sh
-  triage brew --apply`), which is how it is tested.
-- `candidates [kind]` covers the three kinds `triage` cannot: there is no
+- `candidates [kind]` covers what no package manager answers: there is no
   package manager to ask what services, cron jobs or launch agents a machine
   *could* run, so each is discovered instead. `+` means the profile already
   lists it, `.` means it is available and unlisted. Read-only in every kind —
@@ -869,21 +838,30 @@ the report, as `build failure`; only a sudo refusal reads `needs sudo` (sd:7056)
 
 ## Standalone applications
 
-`apps` reports what is in `/Applications` with **no App Store receipt and no
-Homebrew management**, and which of those have a cask. Classification is
-authoritative, not name-guessing: MAS receipts, the installed casks' artifact
-lists, pkg-based casks by token, `com.apple.*` and Google Drive shortcut
-bundles excluded. On this machine that is 21 apps, 15 of them cask-covered.
-
-For an app that has a cask, `brew install --cask --adopt <token>` adopts the
-existing install in place — no reinstall, and from then on `brew upgrade`
-manages it. `adopt --apply` does that for every cask-covered standalone app
-at once and files each token into `<profile>.cask` (dropping the name from
-`<profile>.app`); pkg-based casks may prompt for sudo. The remaining
-no-cask apps (own builds, betas, vendor installers) stay manual; `capture`
-records them in `<profile>.app` so a new machine at least gets a checklist.
+`capture` records what is in `/Applications` with **no App Store receipt and
+no Homebrew management** in `<profile>.app`, so a new machine at least gets a
+list. Classification is authoritative, not name-guessing: MAS receipts, the
+installed casks' artifact lists, pkg-based casks by token, `com.apple.*` and
+Google Drive shortcut bundles excluded. To hand one to Homebrew, run
+`brew install --cask --adopt <token>`: it adopts the install in place.
 `MACHINE_SETUP_APPLICATIONS_DIR` points the scan at another folder. It exists
 for the tests only.
+
+## Tailscale
+
+The brew stage installs the tailscale formula, but nothing starts its
+daemon: it must run as root. On a new machine, run:
+
+```sh
+sudo brew services start tailscale
+sudo tailscale up --ssh --accept-routes --advertise-exit-node
+```
+
+Never the App Store app or the tailscale-app cask: sandboxed GUI builds
+refuse to run the SSH server. Then, in the admin console, approve the
+advertised `0.0.0.0/0` and `::/0` routes, and add an `ssh` block to the
+ACL, or every Tailscale SSH connection is refused. The sd stage prints
+both commands while tailscale is not running.
 
 ## Secrets
 
@@ -955,7 +933,7 @@ on this machine, and
   `leaves` omits those, which reported them as missing when they were present.
   Extras are compared against `leaves --installed-on-request`, since the full
   list would name every transitive dependency and plain `leaves` names a
-  build-only one; `capture` and `triage` read the same list (sd:5049).
+  build-only one; `capture` reads the same list (sd:5049).
 - Tap-qualified entries (`openclaw/tap/goplaces`) are listed by their bare name;
   both the install check and the drift report normalize before comparing.
 - `capture` writes only what `common` does not already provide, so profile files
@@ -1010,7 +988,7 @@ on this machine, and
   those are `do_stages`' filter and loop variables, and clobbering `want` made
   running one stage alone execute every later stage too.
 - Under `set -e`, a comment-only profile file made `grep -v` exit 1 and abort
-  the piped loop that builds triage's assigned list — everything after the
+  a piped profile loop — everything after the
   empty file was silently mislabeled unassigned. All profile reads go through
   `profile_entries()`, which ends in `|| :`.
 - BSD sed has no `\|` alternation; the GNU-ism silently matches nothing.
