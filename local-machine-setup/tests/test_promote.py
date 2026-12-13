@@ -1646,9 +1646,14 @@ class HubRole(unittest.TestCase):
                 self.assertEqual([], self.installed())
 
     def test_the_holder_gets_the_role_but_the_icloud_mirror(self):
+        """The fixture's step copies keep their own calendars, so the
+        backup runner waits and is not installed (sd:13704); its steps
+        run on those calendars."""
         self.update("agents", "holder")
         self.update("cron", "holder")
-        self.assertEqual(sorted(ROLE_AGENTS + [f"{PREFIX}.cron.{j}" for j in ROLE_JOBS]), self.installed())
+        self.assertEqual(sorted(ROLE_AGENTS + [f"{PREFIX}.cron.{j}" for j in ROLE_JOBS
+                                               if j != "runner-backup-nightly"]),
+                         self.installed())
 
     def test_the_live_hub_asks_no_fence(self):
         """A hub profile with no hub.json and no satellite: every stage runs as before the role existed."""
