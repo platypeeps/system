@@ -718,8 +718,9 @@ def cmd_stamp(state_dir: Path, through: str | None, out) -> int:
     return EXIT_FOUND
 
 
-#: The lines a failed status names its failed checks with.
-FAILED_PREFIXES = ("error: ", "config: ", "server : ERROR")
+#: Each line a failed status marks a failed check with, and the check's
+#: name. Those lines quote the conf, a path or an error text (sd:13819).
+FAILED_CHECKS = (("error: ", "config"), ("config: ", "config"), ("server : ERROR", "server"))
 
 
 def cmd_status(config_path: Path, state_dir: Path, url: str, out) -> int:
@@ -729,12 +730,16 @@ def cmd_status(config_path: Path, state_dir: Path, url: str, out) -> int:
         code = _status(config_path, state_dir, url, buffer)
     finally:
         # A crash part way still shows what was checked.
-        lines = buffer.getvalue().splitlines(keepends=True)
+        text = buffer.getvalue()
         if code == EXIT_ERROR:
-            # local-health-check alerts with the first line: lead with
-            # the failed checks, in their order (sd:13819). A stable sort.
-            lines.sort(key=lambda line: not line.startswith(FAILED_PREFIXES))
-        out.write("".join(lines))
+            # local-health-check copies the first line into its report:
+            # name the failed checks there and quote nothing, as the
+            # lines that say why can quote a value pasted into the conf
+            # (sd:13819).
+            failed = [name for line in text.splitlines()
+                      for prefix, name in FAILED_CHECKS if line.startswith(prefix)]
+            text = f"failed : {', '.join(dict.fromkeys(failed)) or 'status'}\n" + text
+        out.write(text)
     return code
 
 
