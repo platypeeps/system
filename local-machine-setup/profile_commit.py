@@ -74,9 +74,12 @@ def changes(profile_dir):
         if len(entry) < 4:
             continue
         status, path = entry[:2], entry[3:]
-        if status[0] in "RC":
-            i += 1  # the rename's source path follows; the entry is refused below
         out.append((status, path))
+        if status[0] in "RC" and i < len(fields):
+            # The source follows. A staged rename's source is a person's
+            # change too: capture recreating it must not be ours (sd:13898).
+            out.append((status, fields[i]))
+            i += 1
     return out
 
 
@@ -239,7 +242,12 @@ def undo(profile_dir, before_file, log_file):
 
 
 def dirty(profile_dir):
-    if top(profile_dir) is not None:
+    repo = top(profile_dir)
+    if repo is not None:
+        # A stale lock would defeat the undo after capture wrote (sd:13898).
+        lock = git(repo, "rev-parse", "--git-path", "index.lock").stdout.decode(errors="surrogateescape").strip()
+        if os.path.lexists(os.path.join(repo, lock)):
+            raise GitFailed(f"{os.path.join(repo, lock)} exists; remove it if no git runs")
         sys.stdout.write("".join(path + "\0" for _, path in changes(profile_dir)))
     return 0
 

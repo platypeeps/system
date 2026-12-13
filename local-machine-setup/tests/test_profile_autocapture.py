@@ -417,6 +417,29 @@ exec "{real}" "$@"
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.committed(), [ROSTER])
 
+    def test_a_staged_rename_survives_a_capture_that_recreates_its_source(self):
+        """REGRESSION: a person staged a roster rename; capture wrote the
+        old name again, and the undo unstaged the rename's deletion, so the
+        rename became an add (sd:13898)."""
+        renamed = f"{SCOPE}/renamed.cron"
+        git(self.config, "mv", ROSTER, renamed)
+        result = self.run_job()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(git(self.config, "rev-parse", "HEAD").strip(), self.head)
+        self.assertEqual(
+            git(self.config, "diff", "--cached", "--no-renames", "--name-status").splitlines(),
+            [f"D\t{ROSTER}", f"A\t{renamed}"])
+
+    def test_a_stale_index_lock_exits_1_before_capture(self):
+        """REGRESSION: with a stale index.lock the undo cannot run, so the
+        job must refuse before capture writes anything (sd:13898)."""
+        (self.config / ".git" / "index.lock").write_text("")
+        result = self.run_job()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("index.lock", result.stderr)
+        self.assertFalse((self.config / "stub-args").exists(), "the job ran a capture")
+        self.assertEqual(self.roster(), "seed-entry\n")
+
     def test_a_failed_commit_exits_1_and_unstages(self):
         """REGRESSION: a failed commit must alert and leave the index clean."""
         hook = self.config / ".git" / "hooks" / "pre-commit"
