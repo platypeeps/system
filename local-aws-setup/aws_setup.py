@@ -533,7 +533,7 @@ class Setup:
             if not self.clear_profile_key():
                 sys.stderr.write("aws-setup.sh: %s still holds a key that no longer exists; clear "
                                  "it by hand before running 'keys' again\n" % a.agent_profile)
-            raise SystemExit(1)
+            raise SystemExit(1) from error
         # The key was proved from a file of its own, which says nothing about
         # the profile: a role_arn, a source_profile or a stale session token
         # there can break the profile while the raw key works.
@@ -577,7 +577,7 @@ class Setup:
             warn(error)
             repair = self.restore_old_profile(old_id, old_secret)
             raise Die("could not store a new key for %s; %s is still active and %s"
-                      % (a.agent_user, old_id, repair))
+                      % (a.agent_user, old_id, repair)) from error
         if not self.profile_is_agent():
             repair = self.restore_old_profile(old_id, old_secret)
             self.discard_key(new_id)
@@ -814,7 +814,7 @@ def load(name):
     try:
         policy.validate(account)
     except policy.Invalid as error:
-        raise Die(str(error))
+        raise Die(str(error)) from error
     status, _ = run([sys.executable, str(HERE / "validate-policies.py"), account.policies_dir,
                      account.policy_name, account.extra_policies, account.account_id,
                      account.level, account.pass_role_arns], stdout=None)
