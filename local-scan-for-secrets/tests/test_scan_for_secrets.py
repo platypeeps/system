@@ -1677,6 +1677,19 @@ class JsonAwareMask(unittest.TestCase):
         self.assertNotIn(self.PEM_BEGIN, third)
         self.assertEqual((2, []), (pcount, left))
 
+    def test_a_pem_split_over_strings_of_one_record_is_masked_whole(self):
+        # Lead ruling #127622: the header in one string, body and footer in
+        # later ones. Main masked header..END across the record; the header
+        # alone left the key body in the session record.
+        parts = [self.PEM_BEGIN, "MIIbody123", "MIIbody456", self.PEM_END]
+        data = (json.dumps({"content": [{"text": t} for t in parts], "t": "kept"}) + "\n").encode()
+        new, result = self.masked_file("session.jsonl", data)
+        record = json.loads(new)
+        self.assertEqual((1, []), (result.pcount, result.left))
+        self.assertEqual("kept", record["t"])
+        for text in parts:
+            self.assertNotIn(text.encode(), new)
+
     def test_an_authorization_key_and_its_token_are_both_masked(self):
         token = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo" + "="
         data = (json.dumps({"headers": {"Authorization": "Bearer " + token}, "t": "kept"}) + "\n").encode()

@@ -38,8 +38,9 @@ on the tail of an escape (`\\n` then a value starting `n`), inside
 value match that does not fit one string is left and named with its offset
 (`LEFT`), never cut, and fails the run. A pattern is tried string by
 string: a match that would run past its string's end is tried again inside
-that string (a PEM header with no END there masks as the header, and the
-search goes on right after it, so a later complete key is still found);
+that string (a PEM header with no END in its record masks as the header, and the
+search goes on right after it, so a later complete key is still found;
+one whose END sits in a later string of the record masks through it);
 one that needs more than one string (`"Authorization": "Bearer ..."`) is
 kept inside its record and masks its part of every string it covers. A
 match no string holds any part of is `LEFT` too. Re-encoding a record would
@@ -273,8 +274,11 @@ def pattern_spans(data: bytes, pat, spans, regions, left: list) -> tuple[int, li
             continue
         region = span_of(regions, start)
         inner = None if region is None else (m if end <= region[1] else pat.match(data, start, region[1]))
-        if inner is None or inner.end() == start:
-            inner = m if end <= record[1] else pat.match(data, start, record[1])
+        whole = m if end <= record[1] else pat.match(data, start, record[1])
+        # A record match that reaches further (a PEM END in a later string)
+        # wins over the header alone: main masked it whole (sd:13543).
+        if inner is None or inner.end() == start or (whole is not None and whole.end() > inner.end()):
+            inner = whole
         if inner is None or inner.end() == start:
             pos = start + 1
             continue
