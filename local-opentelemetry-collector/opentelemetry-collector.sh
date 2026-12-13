@@ -152,7 +152,7 @@ usage: opentelemetry-collector.sh start|stop|status|update|test
                answering with HTTP 2xx. Exits 0 healthy, 3 when there is nothing to
                check (not configured, or stopped), 1 when up but
                failing or started and since gone —
-               local-health-check reads those codes.
+               local-health-check reads these codes.
   update       stop the container and delete its local images by image ID
                (next start pulls the latest)
   test         run this folder's tests

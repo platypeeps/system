@@ -706,7 +706,7 @@ class Watcher:
         try:
             admits = ranges_overlap(declared, wanted)
         except ValueError:
-            raise ReadFailed(f"{latest} declares {dependency} {declared!r}, which is not a range this reads")
+            raise ReadFailed(f"{latest} declares {dependency} {declared!r}, which is not a range this reads") from None
         return admits, f"{'satisfied' if admits else 'not satisfied'} by {latest} ({dependency} {declared})"
 
     # -- the lift sequence --

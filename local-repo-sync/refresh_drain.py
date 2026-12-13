@@ -49,7 +49,10 @@ The wait is bounded: 45 minutes in total for the refresh lock, the lane
 locks and the gate together (operator ruling), or REPO_SYNC_DRAIN_WAIT
 seconds. Past it, refresh refuses with nothing moved and names what was
 busy. Follow skips instead and exits 0 (sd:5111): it runs every five
-minutes, so the next slot tries again, and a busy lane is no failure.
+minutes, so the next slot tries again, and a busy lane is no failure. A
+refresh with REPO_SYNC_DEFER_BUSY=1, as `make post-merge` runs it, writes
+the marker REPO_SYNC_DEFER_MARKER names and exits 0; the hub's follow
+runs the paired refresh it asks for (sd:13508).
 
 Usage: refresh_drain.py <repo-sync.sh> refresh|follow [path ...], or <machine-setup.sh> promote [args ...]
 """
@@ -103,16 +106,19 @@ def lane_root_file(env):
     config file. Promote drains while the hub is dead, and an `sd` that reaches
     it would refuse the drain before anything moved (sd:4012). A failed read is
     no answer, so it refuses rather than guess the default."""
-    bin_dir = str(pack_root(env) / "bin")
-    sys.path.insert(0, bin_dir)
+    # sd_lib sits in lib/sd_pack since pack sd:11310, in bin/ before it.
+    dirs = [str(pack_root(env) / "lib" / "sd_pack"), str(pack_root(env) / "bin")]
+    sys.path[:0] = dirs
     try:
         import sd_lib  # noqa: PLC0415 - the pack's copy, found only here
         return sd_lib.file_setting("lane_root", env)
     except Exception as error:  # noqa: BLE001 - any failure is no answer
-        raise Refused(f"sd.lane_root was not read from this machine's pack config ({bin_dir}/sd_lib.py): "
+        raise Refused(f"sd.lane_root was not read from this machine's pack config "
+                      f"(sd_lib.py in {' or '.join(dirs)}): "
                       f"{type(error).__name__}: {error}", manual=True) from None
     finally:
-        sys.path.remove(bin_dir)
+        for folder in dirs:
+            sys.path.remove(folder)
 
 
 def lane_root_setting(env):
@@ -352,9 +358,14 @@ def main(argv):
         lanes_only = env.get("REPO_SYNC_LANES_ONLY", "") if verb == "refresh" else ""
         if lanes_only not in ("", "1"):
             raise Refused(f"REPO_SYNC_LANES_ONLY must be 1 or unset, got {lanes_only!r}")
+        if env.get("REPO_SYNC_DEFER_BUSY", "") not in ("", "1"):
+            raise Refused(f"REPO_SYNC_DEFER_BUSY must be 1 or unset, "
+                          f"got {env['REPO_SYNC_DEFER_BUSY']!r}")
         gate = verb == "promote" or (verb == "refresh" and lanes_only != "1")
         held = drain(env, names, gate=gate, promote=verb == "promote")
     except Refused as refusal:
+        if verb == "refresh" and refusal.busy and env.get("REPO_SYNC_DEFER_BUSY") == "1":
+            return defer(env, refusal)
         if verb == "follow" and refusal.busy:
             print(f"repo-sync.sh follow: skipped, nothing moved: {refusal}; the next run tries again")
             return 0
@@ -374,6 +385,34 @@ def main(argv):
 # Git settings that would leave a process behind holding the inherited locks.
 FOREGROUND_GIT = (("gc.autoDetach", "false"), ("maintenance.autoDetach", "false"),
                   ("core.fsmonitor", "false"))
+
+
+def defer(env, refusal):
+    """REPO_SYNC_DEFER_BUSY=1, as `make post-merge` sets it (sd:13508): a
+    busy lane past the bound leaves the deferred-refresh marker and exits 0,
+    nothing moved. The marker names no path and no sha: the hub's follow
+    runs the paired refresh, which fetches origin itself. Each deferral
+    writes new content, so a refresh that read the old one keeps this one,
+    and keeps the first deferral's time for the 6 h attention line. A marker
+    that cannot be written refuses, as the busy lane alone did."""
+    marker = pathlib.Path(env.get("REPO_SYNC_DEFER_MARKER", ""))
+    try:
+        if not marker.is_absolute():
+            raise OSError(f"REPO_SYNC_DEFER_MARKER is not an absolute path: {str(marker)!r}")
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        first = marker.stat().st_mtime if marker.is_file() else None
+        tmp = marker.with_name(f".{marker.name}.{os.getpid()}")
+        tmp.write_text(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {time.time_ns()} {refusal}\n")
+        if first is not None:
+            os.utime(tmp, (first, first))
+        os.replace(tmp, marker)
+    except OSError as error:
+        print(f"repo-sync.sh refresh: refused, nothing moved: {refusal}; "
+              f"and the deferral was not recorded: {error}", file=sys.stderr)
+        return 1
+    print(f"repo-sync.sh refresh: deferred, nothing moved: {refusal}; "
+          f"the hub's follow job refreshes at the next gap ({marker})")
+    return 0
 
 
 def foreground_git(env):

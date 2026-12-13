@@ -28,6 +28,7 @@ REPO_SYNC_SHARDS=2
 usage() {
   cat <<'USAGE'
 Usage: check.sh run
+       check.sh preflight
        check.sh suite <name>
        check.sh pack
        check.sh legs
@@ -35,6 +36,8 @@ Usage: check.sh run
   run    the preflight, then the legs and (on macOS) each suite of
          tests/macos-only-suites.txt in parallel; the first failure stops
          the rest, and the run exits 1
+  preflight  the preflight alone, as `run` starts; `make precheck` runs
+         this, so sd-check and a build run's review run it (sd:13840)
   suite  the one suite named by a run_suite line in tests/ci-native.sh
          or a line of tests/macos-only-suites.txt, in the same environment
          and venv, after the preflight's fast guards and its lint scoped
@@ -71,7 +74,7 @@ USAGE
 case "${1:-}" in
   -h|--help|help) usage; exit 0 ;;
   legs) echo "$LEGS"; exit 0 ;;
-  run) [ "$#" -eq 1 ] || { usage >&2; exit 1; } ;;
+  run|preflight) [ "$#" -eq 1 ] || { usage >&2; exit 1; } ;;
   suite) [ "$#" -eq 2 ] && [ -n "$2" ] || { usage >&2; exit 1; } ;;
   pack) [ "$#" -eq 1 ] || { usage >&2; exit 1; } ;;
   *) usage >&2; exit 1 ;;
@@ -356,7 +359,22 @@ fi
 
 echo "== preflight"
 job=preflight
-isolated /bin/bash --noprofile --norc "$DIR/ci-native.sh" preflight
+started=$(date +%s)
+status=0
+isolated /bin/bash --noprofile --norc "$DIR/ci-native.sh" preflight || status=$?
+if [ "$status" -ne 0 ]; then
+  echo "shard preflight: $(($(date +%s) - started))s exit=$status"
+  exit "$status"
+fi
+if [ "$1" = preflight ]; then
+  if [ -s "$work/launchctl-leaks" ]; then
+    echo "== launchctl calls that missed their stub"
+    cat "$work/launchctl-leaks"
+    exit 1
+  fi
+  echo "check.sh: preflight passed in $(($(date +%s) - started))s"
+  exit 0
+fi
 
 # Every leg and, on a Mac, every macOS-only suite run at once, unless a gate
 # cap below lowers that. Run one after another they took 24 minutes here,
@@ -468,9 +486,18 @@ fi
 
 if [ -n "$failed$stopped" ]; then
   # sd-check keeps only the end of the output, so the end names the failure.
+  # sd:13509: the pack's sd-check and `sd reports health` name a failure
+  # by `shard <name>: <n>s exit=<code>`. A suite's run_suite line names it
+  # in the log above; a job with none is named here, a macOS job by its
+  # suite.
   for job in $failed; do
     echo "== tail of $job"
     [ ! -f "$work/$job.log" ] || grep -E '^(FAIL|ERROR):|^[A-Za-z]*Error|: (skipped tests|no unittest)|FAILED' "$work/$job.log" | tail -n 20
+    [ "$job" != launchctl-guard ] || continue
+    ! grep -Eq '^shard [^ ]+: [0-9]+s exit=[1-9][0-9]*$' "$work/$job.log" 2>/dev/null || continue
+    status=1 seconds=0
+    [ ! -f "$work/$job.status" ] || read -r status seconds < "$work/$job.status"
+    echo "shard ${job#macos-}: ${seconds}s exit=$status"
   done
   # Each job's whole log is printed above, and sd-check keeps a failing
   # check's whole output, so the EXIT trap removes $work here too.
