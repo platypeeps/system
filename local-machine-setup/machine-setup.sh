@@ -5767,8 +5767,12 @@ tmpdisk_recycle() { # mount, device, sectors
     tmpdisk_reopen "$1" || return 1
     # Name the holders now: the folders they hold may be gone by the
     # time someone runs lsof by hand (sd:13712). A failed read names none.
+    # They go on a line of their own: the report folds nights by the
+    # attention text, so a pid or count in it opened a new report each
+    # night (review of build 3623).
     td_who=$(bound_step 30 lsof -F pcn +f -- "$1" 2>/dev/null | python3 "$DIR/tmpdisk_holders.py" "$1" 2>/dev/null) || td_who=
-    tmpdisk_unreclaimed "$1 is busy: hdiutil detach $2 exited 16; the next run makes it again; holders: ${td_who:+$td_who; }lsof +f -- $1"
+    [ -z "$td_who" ] || echo "  --      holders of $1: $td_who"
+    tmpdisk_unreclaimed "$1 is busy: hdiutil detach $2 exited 16; the next run makes it again; holders: lsof +f -- $1"
     return 0
   fi
   if [ "$td_rc" -ne 0 ]; then
