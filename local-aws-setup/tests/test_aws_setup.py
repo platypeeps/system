@@ -188,6 +188,18 @@ class Sandbox:
                 ini.write(handle)
         return self
 
+    def strip_misses(self):
+        """A python for aws-setup.sh whose strip_static changes nothing: a
+        static key line the strip cannot see, whatever form it takes."""
+        wrapper = self.dir / "python-strip-misses"
+        wrapper.write_text(
+            "#!%s\nimport runpy, sys\nsys.path.insert(0, %r)\nimport aws_setup_vault\n"
+            "aws_setup_vault.strip_static = lambda profile: None\n"
+            "sys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n"
+            % (sys.executable, str(HERE.parent)))
+        wrapper.chmod(0o755)
+        return wrapper
+
     @property
     def credentials(self):
         return self.dir / ".aws" / "credentials"
@@ -637,13 +649,16 @@ class CommandCase(unittest.TestCase):
                 self.assertIn("terminal", done.stderr)
                 self.assertEqual(box.state["created"], [])
 
-    def test_keys_refuses_a_profile_that_reads_a_key_from_1password(self):
+    def test_keys_again_makes_no_second_key(self):
+        # A rerun reads the key 1Password holds; it never takes the user's
+        # second key slot (review of sd:13913).
         box = self.ready()
         box.identity(NEW_KEY, AGENT_ARN)
         self.assertEqual(box.run("keys", "x").returncode, 0)
         again = box.run("keys", "x")
-        self.assertEqual(again.returncode, 1)
-        self.assertIn("already has a key", again.stderr)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("already in 1Password", again.stdout)
+        self.assertEqual(box.state["created"], [NEW_KEY])
 
     def test_a_failed_store_in_1password_deletes_the_key_and_leaves_the_profile(self):
         box = self.ready()
@@ -669,6 +684,94 @@ class CommandCase(unittest.TestCase):
         self.assertIsNotNone(box.vault_item("aws-x-agent-key-akianewkey"))
         self.assertIsNone(box.vault_item("aws-x-agent-key-akiasecond"))
         self.assertEqual(box.state["deleted"], ["AKIASECOND"])
+
+    # Review of sd:13913, class 1: a check that the profile reads the new
+    # key through a proxy (the registry, the user's ARN) and not through
+    # what the CLI uses. A static key left in the credentials file answers
+    # as the agent too, so the old key was revoked while still in use.
+    def test_a_static_key_written_with_a_colon_or_capitals_is_taken_out(self):
+        for line in ("aws_access_key_id: %s" % OLD_KEY, "AWS_ACCESS_KEY_ID = %s" % OLD_KEY):
+            with self.subTest(line=line):
+                box = self.ready()
+                self.addCleanup(box.cleanup)
+                box.identity(OLD_KEY, AGENT_ARN)
+                box.identity(NEW_KEY, AGENT_ARN)
+                box.profile("agent-x", aws_secret_access_key="old-secret")
+                box.credentials.write_text(box.credentials.read_text().replace(
+                    "[agent-x]\n", "[agent-x]\n%s\n" % line))
+                done = box.run("rotate", "x")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(box.static("agent-x"), {})
+                self.assertIn("[admin-x]", box.credentials.read_text())
+                self.assertEqual(box.state["deleted"], [OLD_KEY])
+
+    def test_rotate_never_revokes_a_static_key_the_profile_still_reads(self):
+        # Whatever the strip misses, the old key goes only once the profile
+        # holds no static key and its credential_process reads the new one.
+        box = self.ready()
+        box.profile("agent-x", aws_access_key_id=OLD_KEY, aws_secret_access_key="old-secret")
+        box.identity(OLD_KEY, AGENT_ARN)
+        box.identity(NEW_KEY, AGENT_ARN)
+        done = box.run("rotate", "x", PYTHON=str(box.strip_misses()))
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertNotIn(OLD_KEY, box.state["deleted"])
+        self.assertEqual(box.state["deleted"], [NEW_KEY])
+        self.assertEqual(box.static("agent-x"),
+                         {"aws_access_key_id": OLD_KEY, "aws_secret_access_key": "old-secret"})
+        self.assertNotIn("aws-x-agent-key ", box.registry())
+
+    def test_keys_never_keeps_a_new_key_a_static_one_shadows(self):
+        box = self.ready()
+        box.identity(NEW_KEY, AGENT_ARN)
+        box.profile("agent-x", aws_session_token="stale")
+        done = box.run("keys", "x", PYTHON=str(box.strip_misses()))
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertEqual(box.state["deleted"], [NEW_KEY])
+        self.assertNotIn("aws-x-agent-key ", box.registry())
+
+    # Class 2: a step that decides from this machine's profile alone while
+    # the registry and 1Password are shared. A second machine's `keys`
+    # made a second IAM key (the user's last slot), repointed the registry
+    # and stranded the first live.
+    def second_machine(self, box):
+        """The first machine ran keys; this one has the shared registry and
+        vault but no agent profile yet."""
+        box.identity(NEW_KEY, AGENT_ARN)
+        self.assertEqual(box.run("keys", "x").returncode, 0)
+        box.state["profiles"].pop("agent-x")
+        box.scenario["new_key"] = ["AKIASECOND", "second-secret"]
+        box.identity("AKIASECOND", AGENT_ARN)
+
+    def test_keys_on_a_second_machine_reads_the_stored_key(self):
+        box = self.ready()
+        self.second_machine(box)
+        before = box.registry()
+        done = box.run("keys", "x")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(box.state["created"], [NEW_KEY])
+        self.assertEqual(box.registry(), before)
+        self.assertIn("already in 1Password", done.stdout)
+        self.assertTrue(box.state["profiles"]["agent-x"]["credential_process"].endswith(
+            "secrets.sh get aws-x-agent-key"))
+
+    def test_keys_refuses_a_registry_line_that_does_not_read(self):
+        box = self.ready()
+        self.second_machine(box)
+        shutil.rmtree(box.op / "system-tools" / "aws-x-agent-key-akianewkey")
+        before = box.registry()
+        done = box.run("keys", "x")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("does not read", done.stderr)
+        self.assertEqual(box.state["created"], [NEW_KEY])
+        self.assertEqual(box.registry(), before)
+
+    def test_rotate_on_a_second_machine_replaces_the_stored_key(self):
+        box = self.ready()
+        self.second_machine(box)
+        done = box.run("rotate", "x")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assert_in_vault(box, "AKIASECOND", "second-secret")
+        self.assertEqual(box.state["deleted"], [NEW_KEY])
 
     def test_keys_refuses_a_dry_run(self):
         # It has no printing path: it creates a real key whatever DRY_RUN says.

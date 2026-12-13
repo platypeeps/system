@@ -366,7 +366,11 @@ Prerequisites: `aws` CLI v2, Python 3, and an admin login for the account.
    date 90 days out that `secrets.sh doctor` reports once passed. The profile
    reads it through `credential_process = <checkout>/local-secrets/secrets.sh
    get aws-<account>-<user>-key`, about a second per CLI call, and
-   `~/.aws/credentials` holds no agent key. The secret is never printed and
+   `~/.aws/credentials` holds no agent key. On a second machine, `keys`
+   finds the key 1Password already holds and points the profile at it; it
+   never makes a second key, which would take the user's last key slot.
+   Before it keeps a key, it checks the profile holds no static key and
+   runs this credential_process, which reads that key. The secret is never printed and
    never reaches a command line, so it is not readable out of `ps` while the
    command runs. A key that never
    authenticates as the agent user is deleted again rather than stored, and so

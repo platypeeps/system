@@ -163,12 +163,15 @@ def strip_static(profile: str) -> None:
     path = credentials_file()
     if not path.is_file():
         return
+    # Read as the CLI's configparser reads it: `=` or `:` separates, an
+    # option name in any case is the same option, and a header names its
+    # section exactly (review of sd:13913).
     section, out = None, []
     for line in path.read_text(encoding="utf-8").splitlines(keepends=True):
         stripped = line.strip()
         if stripped.startswith("[") and stripped.endswith("]"):
-            section = stripped[1:-1].strip()
-        elif section == profile and stripped.partition("=")[0].strip() in STATIC:
+            section = stripped[1:-1]
+        elif section == profile and re.split(r"[=:]", stripped, maxsplit=1)[0].strip().lower() in STATIC:
             continue
         out.append(line)
     tmp = path.with_name(path.name + ".aws-setup-tmp")
