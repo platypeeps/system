@@ -39,7 +39,12 @@ ROOT = Path(__file__).resolve().parent.parent
 # Each job counts the jobs running beside it as it starts, then holds its
 # place for a moment so that a job started next to it is counted.
 SUITE = """#!/bin/sh
-if [ "$1" = preflight ]; then : > "$CI_SYSTEM_ROOT/preflight-ran"; [ ! -f "$CI_SYSTEM_ROOT/fail-preflight" ] || exit 5; exit 0; fi
+if [ "$1" = preflight ]; then
+  : > "$CI_SYSTEM_ROOT/preflight-ran"
+  [ ! -f "$CI_SYSTEM_ROOT/leak-preflight" ] || launchctl list > /dev/null 2>&1 || :
+  [ ! -f "$CI_SYSTEM_ROOT/fail-preflight" ] || exit 5
+  exit 0
+fi
 if [ "$1" = venv ]; then : > "$CI_SYSTEM_ROOT/venv-ran"; exit 0; fi
 running="$CI_SYSTEM_ROOT/running"
 mkdir -p "$running"
@@ -982,6 +987,45 @@ class MacosRunnerPack(unittest.TestCase):
         done = self.run_it(SD_ACCEPTANCE_PACK=str(self.live))
         self.assertIn(f"== installing sd_db from {self.live}/lib at {git('rev-parse', 'HEAD', cwd=self.live)}",
                       done.stdout, done.stderr)
+
+
+class PreflightAlone(CheckFixture):
+    """sd:13840: `check.sh preflight`, which `make precheck` runs. sd-check runs a `precheck` target before
+    its slot wait, and a build run's review runs it at each head; system had none, so a file-mode failure
+    the touched suites missed reached the lane (sd:13543)."""
+
+    def test_it_runs_the_preflight_and_no_suite(self):
+        done = self.check("preflight")
+        self.assertTrue((self.root / "preflight-ran").exists())
+        self.assertFalse((self.root / "venv-ran").exists(), "the preflight builds its own venv; no leg ran")
+        self.assertEqual(self.ran(), [])
+        self.assertRegex(done.stdout, r"check\.sh: preflight passed in \d+s\n")
+        self.assertEqual(git("rev-parse", "HEAD", cwd=self.root / ".ci/pack"), self.pin)
+
+    def test_a_failing_preflight_fails_it_and_is_named(self):
+        (self.root / "fail-preflight").touch()
+        done = self.check("preflight", expect=5)
+        self.assertRegex(done.stdout, r"shard preflight: \d+s exit=5\n")
+        self.assertEqual(self.ran(), [])
+
+    def test_a_preflight_that_reached_the_real_launchctl_fails(self):
+        (self.root / "leak-preflight").touch()
+        done = self.check("preflight", expect=1)
+        self.assertIn("== launchctl calls that missed their stub", done.stdout)
+        self.assertNotIn("preflight passed", done.stdout)
+
+    def test_it_takes_no_argument(self):
+        self.check("preflight", "extra", expect=1)
+        self.assertFalse((self.root / "preflight-ran").exists())
+
+
+class ThePrecheckTarget(unittest.TestCase):
+    """sd:13840: the Makefile declares `precheck`, the target sd-check and a build run's review look for."""
+
+    def test_it_runs_the_preflight_in_the_gate_s_environment(self):
+        run = subprocess.run(["make", "-n", "precheck"], cwd=ROOT, capture_output=True, text=True, check=False)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual([line for line in run.stdout.splitlines() if line.strip()], ["sh tests/check.sh preflight"])
 
 
 class ThePostMergeTarget(unittest.TestCase):
