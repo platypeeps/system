@@ -45,7 +45,11 @@ if [ -z "${KEV_DIR+set}" ]; then
     for pair in "--link $DIR/kev $KEV_DIR" "--aside $DIR/logs $LOGS"; do
       how="${pair%% *}" pair="${pair#* }"
       old="${pair%% *}" new="${pair#* }"
-      [ -d "$old" ] && [ ! -L "$old" ] && ls -A "$old" 2>/dev/null | grep -qvx '\.gitkeep' || continue
+      held=""
+      for e in "$old"/* "$old"/.[!.]* "$old"/..?*; do
+        { [ -e "$e" ] || [ -L "$e" ]; } && [ "${e##*/}" != .gitkeep ] && held=1
+      done
+      [ -d "$old" ] && [ ! -L "$old" ] && [ -n "$held" ] || continue
       python3 -I "$DIR/../lib/runtime_move.py" "$how" "$old" "$new" || {
         echo "kev: could not move $old to $new; settle it by hand" >&2
         exit 1

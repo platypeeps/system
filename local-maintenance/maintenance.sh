@@ -577,8 +577,11 @@ else
   # move would park it. Once moved, logs/ stays a real folder holding only
   # its .gitkeep, and the lock is HOME's.
   lock_dir="$DIR/../local-cron-jobs/logs"
-  if [ ! -d "$lock_dir" ] || [ -L "$lock_dir" ] ||
-      ! ls -A "$lock_dir" 2>/dev/null | grep -qvx '\.gitkeep'; then
+  held=""
+  for e in "$lock_dir"/* "$lock_dir"/.[!.]* "$lock_dir"/..?*; do
+    { [ -e "$e" ] || [ -L "$e" ]; } && [ "${e##*/}" != .gitkeep ] && held=1
+  done
+  if [ ! -d "$lock_dir" ] || [ -L "$lock_dir" ] || [ -z "$held" ]; then
     lock_dir="$HOME/.local/state/system/cron-jobs/logs"
     mkdir -p "$lock_dir"
   fi

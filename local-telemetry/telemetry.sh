@@ -664,7 +664,10 @@ case "$1" in
     }
     pstate="$TELEMETRY_STATE"
     for d in "$OLD/state" "$DIR/state"; do
-      [ -d "$d" ] && [ ! -L "$d" ] && ls -A "$d" 2>/dev/null | grep -qvx '\.gitkeep' && pstate="$d"
+      [ -d "$d" ] && [ ! -L "$d" ] || continue
+      for e in "$d"/* "$d"/.[!.]* "$d"/..?*; do
+        { [ -e "$e" ] || [ -L "$e" ]; } && [ "${e##*/}" != .gitkeep ] && pstate="$d"
+      done
     done
     exec "${PYTHON:-python3}" -I "$DIR/push.py" \
       --endpoint "http://127.0.0.1:$GENAI_TRACES_HTTP_PORT" --state "$pstate"
