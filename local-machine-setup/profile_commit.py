@@ -74,12 +74,14 @@ def changes(profile_dir):
         if len(entry) < 4:
             continue
         status, path = entry[:2], entry[3:]
+        if status[0] in "RC":
+            i += 1  # the source follows; a file on disk there is its own `??` entry
+        if status == "D ":
+            # A staged deletion with nothing on disk: the index is the
+            # person's, the path holds no file to keep. A file there later
+            # is a `??` entry; restore takes back one capture wrote (sd:13898).
+            continue
         out.append((status, path))
-        if status[0] in "RC" and i < len(fields):
-            # The source follows. A staged rename's source is a person's
-            # change too: capture recreating it must not be ours (sd:13898).
-            out.append((status, fields[i]))
-            i += 1
     return out
 
 
@@ -165,25 +167,37 @@ def still_ours(repo, own):
     return kept
 
 
+def names(repo, *args):
+    """The NUL-separated path names a git listing prints."""
+    return set(git(repo, *args).stdout.decode(errors="surrogateescape").split("\0")) - {""}
+
+
 def restore(repo, own):
     """Undo the job's own uncommitted writes, so the next run starts clean.
 
     Each path was clean before capture: equal to HEAD, or absent. A path
     HEAD holds goes back to HEAD's copy (index too); one it does not hold
     leaves the index and the disk. A file that no longer holds what capture
-    wrote is someone's since; it is left as it is.
+    wrote is someone's since; it is left as it is. A path HEAD holds but
+    the index does not is a deletion the person staged: the file goes, the
+    index stays.
     """
     own = still_ours(repo, own)
     if not own:
         return
     paths = [entry[1] for entry in own]
-    git(repo, "reset", "--quiet", "--", *paths)
-    held = set(git(repo, "ls-tree", "-z", "--name-only", "HEAD", "--", *paths)
-               .stdout.decode(errors="surrogateescape").split("\0")) - {""}
-    if held:
-        git(repo, "checkout", "--quiet", "HEAD", "--", *sorted(held))
+    indexed = names(repo, "ls-files", "-z", "--", *paths)
+    held = names(repo, "ls-tree", "-z", "--name-only", "HEAD", "--", *paths)
+    # HEAD holds it, the index does not: a deletion the person staged, with
+    # a rename or git rm. Their index stays; only capture's file goes (sd:13898).
+    staged_gone = held - indexed
+    reset = [path for path in paths if path not in staged_gone]
+    if reset:
+        git(repo, "reset", "--quiet", "--", *reset)
+    if held - staged_gone:
+        git(repo, "checkout", "--quiet", "HEAD", "--", *sorted(held - staged_gone))
     for path in paths:
-        if path not in held:
+        if path not in held or path in staged_gone:
             try:
                 os.remove(os.path.join(repo, path))
             except FileNotFoundError:
