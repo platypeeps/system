@@ -25,7 +25,8 @@ usage: sd_steps.py shadow-sync|skill-intake|runner STEP...|help
                 a `!name` line in this machine's <profile>.cron drops is
                 skipped and named on every run, record or none. A failed
                 step does not stop the next; the runner exits 1 when any
-                failed.
+                failed. A step whose job file keeps a calendar (not
+                "manual") runs on it alone: skipped and named.
 
 The pack is SD_PACK_ROOT, default ~/repos/platypeeps/sd-workflow, read
 when the step runs: the job runs this after ~/.config/shell/env.sh.
@@ -174,18 +175,41 @@ def profile_drops(environ) -> set[str]:
     return drops
 
 
-def defined(step: str, run=subprocess.run) -> bool:
-    """Whether a job file defines the step in a folder cron-jobs.sh reads.
-    True when the folders cannot be asked: no answer is no licence to skip."""
+#: Not a job file's calendar: a manual job runs only when started.
+MANUAL = "manual"
+#: Unknown: the job folders or the file's calendar could not be read.
+UNKNOWN = object()
+
+
+def job_file(step: str, run=subprocess.run):
+    """The job file cron-jobs.sh runs for the step: the first in its
+    folders' lookup order, as its job_file picks; None when no folder
+    holds one; UNKNOWN when the folders cannot be asked."""
     try:
         asked = run(["sh", str(HERE / "cron-jobs.sh"), "dirs"], stdout=subprocess.PIPE,
                     stdin=subprocess.DEVNULL)
     except OSError:
-        return True
+        return UNKNOWN
     if asked.returncode != 0:
-        return True
-    folders = asked.stdout.decode("utf-8", "surrogateescape").splitlines()
-    return any(Path(folder, f"{step}.job").is_file() for folder in folders if folder)
+        return UNKNOWN
+    for folder in asked.stdout.decode("utf-8", "surrogateescape").splitlines():
+        if folder and Path(folder, f"{step}.job").is_file():
+            return Path(folder, f"{step}.job")
+    return None
+
+
+def own_calendar(path: Path, run=subprocess.run):
+    """The step file's JOB_SCHEDULE, loaded as cron-jobs.sh loads it
+    (sourced, ROOT set); UNKNOWN when the file does not load or sets
+    none."""
+    try:
+        done = run(["sh", "-c", '. "$1" >/dev/null 2>&1 || exit 1; printf %s "$JOB_SCHEDULE"',
+                    "sh", str(path)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                   stdin=subprocess.DEVNULL, env={**os.environ, "ROOT": str(HERE)}, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return UNKNOWN
+    value = done.stdout.decode("utf-8", "replace").strip()
+    return value if done.returncode == 0 and value else UNKNOWN
 
 
 def runner(environ, steps: list[str], run=subprocess.run) -> int:
@@ -201,11 +225,13 @@ def runner(environ, steps: list[str], run=subprocess.run) -> int:
             print(f"skipped: {step} is dropped by `!{step}` in this machine's profile",
                   flush=True)
             continue
+        path = job_file(step, run)
         if wanted is None:
             # No cron stage has applied here yet, or the machine is set up
             # by hand: a step with a job file is one it can run; one with
             # none it never ran, and the call would only fail (sd:13704).
-            if not defined(step, run):
+            # Folders that cannot be asked are no licence to skip.
+            if path is None:
                 print(f"skipped: {step} has no job file here, and there is no record "
                       f"of this machine's jobs (~/{WANTED})", flush=True)
                 continue
@@ -213,6 +239,17 @@ def runner(environ, steps: list[str], run=subprocess.run) -> int:
                   "which has a job file", flush=True)
         elif step not in wanted:
             print(f"skipped: {step} is not one of this machine's jobs (~/{WANTED})", flush=True)
+            continue
+        # One schedule per step: a job file that keeps a calendar, as a
+        # config copy edited by hand may, has its own plist run it, and the
+        # runner ran it a second time: two sd-db-backup snapshots a night
+        # halved --keep 14 (sd:13704). An unread calendar runs the step.
+        calendar = own_calendar(path, run) if isinstance(path, Path) else None
+        if calendar is UNKNOWN:
+            print(f"cannot read the calendar of {step} in {path}; running it", flush=True)
+        elif calendar not in (None, MANUAL):
+            print(f"skipped: {step} runs on its own calendar ({calendar}) from {path}; "
+                  f'set JOB_SCHEDULE="{MANUAL}" there for this runner to run it', flush=True)
             continue
         # `run` reads the job file and needs no plist.
         if run(["sh", str(HERE / "cron-jobs.sh"), "run", step], stdin=subprocess.DEVNULL).returncode:

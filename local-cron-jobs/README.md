@@ -152,8 +152,10 @@ any of its steps, so a profile that lists a step but not its runner
 still runs it; a `!runner-…` line drops the runner. A lost plist skips
 nothing. With no record, as on a
 machine set up by hand, every step with a job file runs and one with
-none is skipped and named. A config copy of a step edited by hand
-keeps its own schedule: set its `JOB_SCHEDULE="manual"` too.
+none is skipped and named. A step whose job file keeps a calendar, as
+a config copy edited by hand may, runs on that calendar alone: its
+runner skips and names it, so the step never runs twice a night. Set
+its `JOB_SCHEDULE="manual"` for the runner to run it in order.
 
 A copy does not follow later fixes to its example. A PR that changes an
 example names, in its body, the commit that ports the change to the

@@ -120,14 +120,18 @@ class OrderedRunners(unittest.TestCase):
 
     def run_runner(self, name: str, fail: str = "", wanted: str | None = None,
                    defined: list[str] | None = None, dirs_rc: int = 0,
-                   profile: str | None = None) -> tuple[int, list[str], str]:
+                   profile: str | None = None, own: dict[str, str] | None = None,
+                   host: dict[str, str] | None = None) -> tuple[int, list[str], str]:
         """Run the runner's command. `wanted` is the cron stage's record of
         this machine's jobs, as text; None leaves no record. `defined` names
         the steps with a job file here (default: every step); `dirs_rc` is
         what `cron-jobs.sh dirs` exits. No plist is installed in any case:
         a run needs none. `profile` is this machine's <profile>.cron
         text, its profile recorded as machine-setup records it; None
-        records no profile."""
+        records no profile. Each step's job file is manual, as its
+        example is, unless `own` maps it to the lines of a config copy
+        edited by hand; `host` writes a step's file to the host folder,
+        which cron-jobs.sh reads first."""
         import shutil
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
@@ -142,7 +146,10 @@ class OrderedRunners(unittest.TestCase):
             jobs = root / "config jobs"
             (jobs / "host name").mkdir(parents=True)
             for step in RUNNERS[name] if defined is None else defined:
-                (jobs / f"{step}.job").write_text('JOB_COMMAND="true"\n')
+                (jobs / f"{step}.job").write_text(
+                    (own or {}).get(step, 'JOB_SCHEDULE="manual"\nJOB_COMMAND="true"\n'))
+            for step, text in (host or {}).items():
+                (jobs / "host name" / f"{step}.job").write_text(text)
             state = root / "home/.local/state/cron-jobs"
             state.mkdir(parents=True)
             if wanted is not None:
@@ -236,6 +243,46 @@ class OrderedRunners(unittest.TestCase):
                 rc, calls, out = self.run_runner(name, wanted="".join(f"{j}\n" for j in steps))
                 self.assertEqual(calls, [f"run {step}" for step in steps], out)
                 self.assertNotIn("skipped", out)
+
+    def test_a_step_whose_own_file_keeps_a_calendar_runs_only_from_it(self) -> None:
+        """Lead review of sd:13704: a config copy of sd-db-backup edited by
+        hand keeps its 02:10 calendar and --keep 14; the cron stage keeps
+        that calendar, and the 05:05 runner ran the step again, so two
+        snapshots a night kept about 7 days. One schedule per step: the
+        runner skips a step whose job file keeps a calendar, and names
+        it. The class holds for every step of every runner."""
+        custom = 'JOB_SCHEDULE="10 2 * * *"\nJOB_COMMAND="true --keep 14"\n'
+        for name, steps in RUNNERS.items():
+            for step in steps:
+                for wanted in (None, "".join(f"{j}\n" for j in [name, *steps])):
+                    with self.subTest(runner=name, step=step, wanted=wanted):
+                        rc, calls, out = self.run_runner(name, wanted=wanted, own={step: custom})
+                        self.assertEqual(calls, [f"run {s}" for s in steps if s != step], out)
+                        self.assertEqual(rc, 0, out)
+                        self.assertIn(f"skipped: {step} runs on its own calendar (10 2 * * *)",
+                                      out)
+
+    def test_the_file_cron_jobs_reads_first_decides_the_calendar(self) -> None:
+        """A host folder copy overrides the shared one, as in job_file."""
+        steps = RUNNERS["runner-backup-nightly"]
+        custom = 'JOB_SCHEDULE="10 2 * * *"\nJOB_COMMAND="true"\n'
+        manual = 'JOB_SCHEDULE="manual"\nJOB_COMMAND="true"\n'
+        rc, calls, out = self.run_runner("runner-backup-nightly", own={"sd-db-backup": custom},
+                                         host={"sd-db-backup": manual})
+        self.assertEqual(calls, [f"run {s}" for s in steps], out)
+        rc, calls, out = self.run_runner("runner-backup-nightly", host={"sd-db-backup": custom})
+        self.assertEqual(calls, [f"run {s}" for s in steps[1:]], out)
+
+    def test_an_unreadable_calendar_runs_the_step(self) -> None:
+        """A job file that fails to load says nothing of its calendar:
+        the step runs, and cron-jobs.sh names the fault."""
+        steps = RUNNERS["runner-backup-nightly"]
+        for text in ("exit 3\n", "JOB_COMMAND=true\n", "\xff\xfe(\n"):
+            with self.subTest(text=text):
+                rc, calls, out = self.run_runner("runner-backup-nightly",
+                                                 own={"sd-db-backup": text})
+                self.assertEqual(calls, [f"run {s}" for s in steps], out)
+                self.assertIn("cannot read the calendar of sd-db-backup", out)
 
     def test_no_usable_record_runs_every_step_with_a_job_file(self) -> None:
         """No record is no licence to skip a step this machine defines."""

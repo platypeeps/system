@@ -14,7 +14,9 @@
 # machine's profile .cron skips that step on every run, record or none.
 #
 # Nightly at 02:45, repo-sync-nightly's old slot; the step jobs are
-# manual since sd:13704, so each runs once a night, from here. Each
+# manual since sd:13704, so each runs once a night, from here. A step
+# whose own job file keeps a calendar, as an edited config copy may,
+# runs on that calendar alone: the runner skips and names it. Each
 # machine's profile .cron names this job (operator ruling, sd:13527).
 JOB_SCHEDULE="45 2 * * *"
 # Four steps of up to 2 h each.
