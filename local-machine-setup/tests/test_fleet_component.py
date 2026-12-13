@@ -803,6 +803,46 @@ class CronRunnerWaitsForEditedStep(Case):
                 for step in steps:
                     self.assert_base_back(step, f"{runner} is not one of this machine's jobs", out)
 
+    def test_an_unread_step_is_left_as_it_is(self):
+        """Lead review of sd:13704: a step file that does not load read as
+        manual: an opted-out runner's step got a base calendar written
+        into it, and a runner beside it was not held. Unknown leaves the
+        runner and every step of it as they are, with an UNKNOWN line."""
+        broken = 'JOB_SCHEDULE="manual"\n(\n'
+        for runner, steps in RUNNER_STEPS.items():
+            for profile in ("", f"!{runner}\n"):
+                with self.subTest(runner=runner, profile=profile):
+                    copies = {s: self.olds[s][1] for s in steps}
+                    copies[steps[-1]] = broken
+                    out = self.apply(runner, copies, profile=profile)
+                    self.assertEqual((self.jobs / f"{steps[-1]}.job").read_text(), broken, out)
+                    self.assertNotIn(f"  DIFFERS {steps[-1]} — {runner}", out)
+                    self.assertIn(f"  UNKNOWN {steps[-1]} — ", out)
+                    if not profile:
+                        self.assertNotIn("base calendar", out)
+                        self.assertIn(f"  UNKNOWN {runner} — ", out)
+                        for step in steps[:-1]:
+                            self.assertEqual((self.jobs / f"{step}.job").read_text(),
+                                             self.olds[step][1], out)
+                        self.assertNotIn(f"uninstall {runner}", self.cron_calls(), out)
+
+    def test_a_dry_run_before_the_runner_is_seeded_rewrites_nothing(self):
+        """Lead review of sd:13704: in a dry run, the runner's file is not
+        seeded yet; the post-condition read it as manual and reported
+        every step's base calendar as restored."""
+        for runner, steps in RUNNER_STEPS.items():
+            with self.subTest(runner=runner):
+                (self.profiles / "personal.cron").write_text("".join(f"{s}\n" for s in steps))
+                for step in steps:
+                    (self.jobs / f"{step}.job").write_text(self.olds[step][0])
+                (self.jobs / f"{runner}.job").unlink(missing_ok=True)
+                result = self.run_script("update", "cron")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn("base calendar", result.stdout)
+                self.assertIn(f"  UNKNOWN {steps[0]} — ", result.stdout)
+                for step in steps:
+                    self.assertEqual((self.jobs / f"{step}.job").read_text(), self.olds[step][0])
+
     def test_untouched_steps_migrate_together_and_install_the_runner(self):
         for runner, steps in RUNNER_STEPS.items():
             with self.subTest(runner=runner):

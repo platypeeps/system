@@ -31,8 +31,10 @@ usage: sd_steps.py shadow-sync|skill-intake|runner STEP...|calendars STEP...|hel
                 line naming each such file; the steps' calendars run.
   calendars STEP...
                 print "<step> keeps its own calendar (<cal>) in <file>"
-                for each step whose job file sets one; machine-setup's
-                cron stage reports each as DIFFERS on its runner.
+                for each step whose job file sets one, "<step> has no
+                job file", or "<step> is unknown: <why>" (exit 3) for
+                one that cannot be read; machine-setup's cron stage
+                reads these to hold a runner and restore a calendar.
 
 The pack is SD_PACK_ROOT, default ~/repos/platypeeps/sd-workflow, read
 when the step runs: the job runs this after ~/.config/shell/env.sh.
@@ -319,13 +321,28 @@ def runner(environ, steps: list[str], run=subprocess.run) -> int:
 
 
 def calendars(steps: list[str], run=subprocess.run) -> int:
-    """One line per step whose job file keeps its own calendar, for
-    machine-setup's cron stage to report a runner it holds (DIFFERS)."""
+    """For machine-setup's cron stage: one line per step that is not plainly
+    manual. "<step> keeps its own calendar (<cal>) in <file>"; "<step> has
+    no job file"; "<step> is unknown: <why>" for folders that cannot be
+    listed or a file that does not load, which then exits 3. Silence is
+    a manual step and nothing else (sd:13704 lead review)."""
+    rc = 0
     for step in job_names(steps):
-        kept = kept_calendar(step, job_file(step, run), run, lambda line: None)
-        if kept:
-            print(kept, flush=True)
-    return 0
+        path = job_file(step, run)
+        if path is UNKNOWN:
+            print(f"{step} is unknown: cannot list the job folders", flush=True)
+            rc = 3
+            continue
+        if path is None:
+            print(f"{step} has no job file", flush=True)
+            continue
+        calendar = own_calendar(path, run)
+        if calendar is UNKNOWN:
+            print(f"{step} is unknown: {path} does not load or sets no JOB_SCHEDULE", flush=True)
+            rc = 3
+        elif calendar != MANUAL:
+            print(f"{step} keeps its own calendar ({calendar}) in {path}", flush=True)
+    return rc
 
 
 STEPS = {"shadow-sync": shadow_sync, "skill-intake": skill_intake}

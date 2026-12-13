@@ -323,9 +323,26 @@ class OrderedRunners(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(calls, [])
         lines = out.splitlines()
-        self.assertEqual(len(lines), 1, out)
+        self.assertEqual(len(lines), 2, out)
         self.assertRegex(lines[0], r"^sd-db-backup keeps its own calendar \(5 5 \* \* \*\) "
                                    r"in .*/config jobs/sd-db-backup\.job$")
+        self.assertEqual(lines[1], "no-such-step has no job file")
+
+    def test_calendars_never_reads_an_unread_step_as_manual(self) -> None:
+        """Lead review of sd:13704: a file that does not load, or job
+        folders that cannot be listed, printed nothing and exited 0, the
+        answer of a manual step; machine-setup then rewrote the step or
+        missed its runner's UNKNOWN. Each prints `is unknown`, exit 3."""
+        for text in ("exit 3\n", 'JOB_COMMAND="true"\n', 'JOB_SCHEDULE="manual"\n(\n'):
+            with self.subTest(text=text):
+                rc, _, out = self.run_runner("runner-backup-nightly", own={"sd-db-backup": text},
+                                             args=["calendars", "sd-db-backup", "offsite-verify"])
+                self.assertEqual(rc, 3, out)
+                self.assertRegex(out, r"(?m)^sd-db-backup is unknown: .*sd-db-backup\.job")
+        rc, _, out = self.run_runner("runner-backup-nightly", dirs_rc=1,
+                                     args=["calendars", "offsite-verify"])
+        self.assertEqual(rc, 3, out)
+        self.assertIn("offsite-verify is unknown: cannot list the job folders", out)
 
     def test_a_calendar_step_this_machine_does_not_run_holds_nothing(self) -> None:
         """A step the record or a `!` line leaves out is not run here, so

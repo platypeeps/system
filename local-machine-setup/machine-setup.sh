@@ -4620,6 +4620,7 @@ runner_hold() { # wanted jobs
     [ -n "$rh_steps" ] || continue
     # shellcheck disable=SC2086 # job names, split on purpose
     if ! rh_out=$(python3 "$ROOT/local-cron-jobs/sd_steps.py" calendars $rh_steps); then
+      printf '%s\n' "$rh_out" | sed -n "s/^\([a-z0-9-]*\) is unknown: /  UNKNOWN \1 — /p"
       echo "  UNKNOWN $rh_job — cannot read its steps' calendars; it and its steps are left as they are"
       unread_runners="$unread_runners $rh_job"
       held_steps="$held_steps $rh_steps"
@@ -4627,7 +4628,8 @@ runner_hold() { # wanted jobs
     fi
     rh_held=
     while IFS= read -r rh_line; do
-      [ -n "$rh_line" ] || continue
+      # A step with no file is seeded from its manual example below.
+      case "$rh_line" in ''|*" has no job file") continue ;; esac
       rh_step=${rh_line%% *}
       rh_path=${rh_line##*) in }
       # An untouched copy of an older example migrates with the others.
@@ -4662,22 +4664,33 @@ runner_unscheduled() { # wanted jobs
     for ru_step in $(runner_steps "$ru_file"); do
       printf '%s\n' "$1" | grep -qxF -- "$ru_step" || continue
       ! { sd_hub_only "$LABEL_PREFIX.cron.$ru_step" && is_satellite && ! hub_holder; } || continue
-      ru_own=$(python3 "$ROOT/local-cron-jobs/sd_steps.py" calendars "$ru_step") || continue
-      [ -z "$ru_own" ] || continue
+      # Silence alone is a manual step: a step or a runner with no file,
+      # or one that cannot be read, is left as it is (sd:13704).
+      runner_calendar "$ru_step" || continue
+      [ "$rc_kind" = manual ] || continue
       if printf '%s\n' $held_runners | grep -qxF -- "$ru_job"; then
         ru_why="$ru_job waits for a step's own calendar"
       elif ! printf '%s\n' "$1" | grep -qxF -- "$ru_job"; then
         ru_why="$ru_job is not one of this machine's jobs"
-      elif ! ru_cal=$(python3 "$ROOT/local-cron-jobs/sd_steps.py" calendars "$ru_job"); then
-        continue
-      elif [ -z "$ru_cal" ]; then
-        ru_why="$ru_job is manual in $(cron_job_file "$ru_job")"
       else
-        continue
+        runner_calendar "$ru_job" "$ru_step" || continue
+        [ "$rc_kind" = manual ] || continue
+        ru_why="$ru_job is manual in $(cron_job_file "$ru_job")"
       fi
       runner_step_base "$ru_step" "$ru_why"
     done
   done
+}
+# A job's calendar as `sd_steps.py calendars` reads it: sets rc_kind to
+# "manual" or "calendar". A job with no file or one that cannot be read
+# prints an UNKNOWN line for the step it decides ($2, else $1) and fails.
+runner_calendar() { # job, [step it decides]
+  rc_out=$(python3 "$ROOT/local-cron-jobs/sd_steps.py" calendars "$1") || rc_out="${rc_out:-$1 is unknown: sd_steps.py calendars failed}"
+  case "$rc_out" in
+    "") rc_kind=manual ;;
+    "$1 keeps its own calendar "*) rc_kind=calendar ;;
+    *) echo "  UNKNOWN ${2:-$1} — ${rc_out#"$1 is unknown: "}; left as it is"; return 1 ;;
+  esac
 }
 # Put a step's BASE_SCHEDULE back in its config copy (backup kept) and
 # reinstall it; a copy in another folder is never written: DIFFERS alone.
