@@ -6,8 +6,9 @@ rewrites their lines as `VAR=@secret:<name>` (sd:11641). Design and failure
 table: docs/work/archive/2026-11/2026-11-30-secrets-one-reader/design.md.
 
 No value is printed, and none goes on an argument list: `op` takes it on
-stdin. Naming (ruling on sd:11641): `<tool>-<var>`, and a var inside a
-`case` branch takes the branch label, `<tool>-<label>-<var>`. A name still
+stdin. Naming (ruling on sd:11641, sd:13896): `<tool>-<var>`, and a var
+inside a `case` branch takes the branch label, `<tool>-<label>-<var>`;
+env.sh takes the system from the var, `<system>-<label>-<purpose>`. A name still
 holding two values stops the write before anything moves; equal values
 share one secret, the first place's name, among the lines that move.
 """
@@ -28,13 +29,18 @@ import system_tools_config as stc  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import secrets_cache  # noqa: E402
 
-SECRET_VAR = re.compile(r"(TOKEN|SECRET|PASSWORD|PASSWD|_KEY|_PAT|CREDENTIALS?)$")
+# An access suffix (_RO, _RW, _ADMIN) ends a secret's name too (sd:13896).
+SECRET_VAR = re.compile(r"(TOKEN|SECRET|PASSWORD|PASSWD|_KEY|_PAT|CREDENTIALS?)(_RO|_RW|_ADMIN)?$")
 ASSIGN = re.compile(r"^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 # A value whose shell reading is its text: single quotes, double quotes
 # with nothing that expands or escapes, or plain safe characters.
 LITERAL = re.compile(r"""^(?:'([^']*)'|"([^"$`\\]*)"|([A-Za-z0-9_./:@+,%=-]+))(\s+#.*|\s*)$""")
 # A later assignment on the same line: `A=1 B_TOKEN=x`, `A=1; B_TOKEN=x`.
 LATER = re.compile(r"[\s;&|]+(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=")
+#: A line `import --write shell` rewrote: `VAR="${__st_s_<name>-<missing>}"`,
+#: <missing> the old `$__st_miss` mark or today's `${__st_u_VAR=}`.
+SWITCHED = re.compile(r'^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)="\$\{(__st_s_[A-Za-z0-9_]+)-'
+                      r'(\$__st_miss|\$\{__st_u_[A-Za-z0-9_]+=\})\}"(\s+#.*|\s*)$')
 CASE = re.compile(r"^\s*case\s.*\sin\s*$")
 LABEL = re.compile(r"^\s*\(?([^()\s]+)\)\s*$")
 ESAC = re.compile(r"^\s*esac\s*(;.*)?$")
@@ -53,6 +59,7 @@ class Entry:
     def __init__(self, path, number, var, value, own, prefix, tail, in_scope):
         self.path, self.number, self.var, self.value = path, number, var, value
         self.own, self.prefix, self.tail, self.in_scope = own, prefix, tail, in_scope
+        self.cached = None  # a switched line: the cache variable it reads
         self.secret = own
         self.moves = False
         self.kept = None  # why its file cannot be rewritten, or None
@@ -145,6 +152,19 @@ def parse(path: Path, tool: str, in_scope: bool, text: str, out) -> list[Entry]:
         if line.strip() == ";;":
             label = None
             continue
+        switched = SWITCHED.match(line) if tool == "shell" else None
+        if switched:
+            # A line an earlier --write shell rewrote: it moves again when
+            # it still reads the old mark (__st_miss) or a shell-* name
+            # (sd:13896 B3), its value read from the store (sd:13900).
+            prefix, var, cached, form, tail = switched.groups()
+            own = secret_name(tool, label, var)
+            legacy = cached.startswith("__st_s_shell_") and secrets_cache.var(own) != cached
+            if form != new_form(var) or legacy:
+                e = Entry(path, number, var, None, own, prefix, tail, in_scope)
+                e.cached = cached
+                entries.append(e)
+            continue
         match = ASSIGN.match(line)
         # The dry run names a secret a later assignment on the line holds,
         # which ASSIGN alone missed (sd:11502); --write keeps such a file
@@ -177,9 +197,21 @@ def parse(path: Path, tool: str, in_scope: bool, text: str, out) -> list[Entry]:
         except UnicodeEncodeError:
             print(f"{path}:{number} {var} skipped: not UTF-8", file=out)
             continue
-        own = slug(f"{tool}-{label}-{var}" if label else f"{tool}-{var}")
+        own = secret_name(tool, label, var)
         entries.append(Entry(path, number, var, value, own, prefix, literal.group(4), in_scope))
     return entries
+
+
+def secret_name(tool: str, label: str | None, var: str) -> str:
+    """`<system>-<target>-<purpose>[-<access>]` (sd:13896): a tool's .env
+    names its tool the system, `<tool>[-<label>]-<var>`; env.sh, which
+    holds every system's keys, takes the system from the variable's first
+    word, `EXAMPLE_SERVICE_KEY_RO` under `alpha-dev)` reading
+    `example-alpha-dev-service-key-ro`. A case label is the target."""
+    system, _, purpose = var.strip("_").partition("_")
+    if tool != "shell" or not purpose:
+        system, purpose = tool, var
+    return slug("-".join(part for part in (system, label, purpose) if part))
 
 
 def plan(env, out, tools: list[str] | None = None):
@@ -205,9 +237,13 @@ def plan(env, out, tools: list[str] | None = None):
         for e in found:
             e.kept = reason
         entries += found
+    if tools == ["shell"]:
+        unreadable += resolve_switched(entries, env, out)
     values: dict[str, set] = {}
     places: dict[str, list] = {}
     for e in entries:
+        if e.value is None:
+            continue  # a switched line the dry run names; it moves on --write shell
         tool = e.path.parent.name
         e.moves = (e.in_scope and tool not in RAW_READERS and not e.kept
                    and (tools is None or tool in tools))
@@ -226,9 +262,33 @@ def plan(env, out, tools: list[str] | None = None):
     return entries, collisions, unreadable, texts
 
 
+def resolve_switched(entries, env, out) -> list[str]:
+    """Each switched line's value, read through st_secret under the
+    registry name its cache variable stands for, as a job reads it. A
+    line whose name is not in the registry or does not read stops the
+    write: its places are returned."""
+    names = {secrets_cache.var(name): name for name, _ in secrets_cache.shell_names(env)}
+    stops = []
+    for e in entries:
+        if e.cached is None:
+            continue
+        old = names.get(e.cached)
+        e.value = read_as_job(old, env) if old else None
+        if not e.value:
+            print(f"UNREADABLE {e.place} {e.var}: {old or e.cached} does not read through"
+                  " the registry; nothing written", file=out)
+            e.value = None
+            stops.append(e.place)
+    return stops
+
+
 def report(entries, collisions, out):
     first: dict[str, str] = {}
     for e in sorted(entries, key=lambda e: not e.moves):
+        if e.cached is not None and e.value is None:
+            print(f"{e.place} {e.var} -> {e.secret}  (switched: --write shell renames it"
+                  f" from {e.cached})", file=out)
+            continue
         note = f"  (same value as {first[e.value]})" if e.value in first else ""
         first.setdefault(e.value, e.place)
         only = "" if e.in_scope or e.moves else "  (listed only: --write shell moves env.sh)"
@@ -349,47 +409,78 @@ class Refused(Exception):
 #: What `import --write shell` puts around env.sh (slice 4): load the
 #: cache `secrets.sh cache` fills, with xtrace off so no value reaches a
 #: trace; an absent or unreadable cache loads nothing and prints nothing.
-SHELL_HEAD = """\
-# Secrets come from the cache `secrets.sh cache` fills (local-secrets,
-# sd:11683); a missing cache leaves them unset. Xtrace and verbose stay
-# off here: verbose would echo the eval's input, the whole cache.
+#: A name the cache lacks sets the marker `__st_u_<VAR>`, and the foot
+#: unsets each marked variable: unset, never empty and never a stand-in
+#: value (sd:13900), so a switched target selector keeps no other target's key.
+_LOAD = """\
 case $- in *v*) __st_vb=1 ;; *) __st_vb= ;; esac
 set +v
 case $- in *x*) __st_x=1 ;; *) __st_x= ;; esac
 set +x
 __st_c="$HOME/.local/state/system/secrets/shell-cache.enc"
-__st_miss=__st_missing_cached_secret
-if [ -r "$__st_c" ] && __st_t=$(security find-generic-password -s %(item)s -w 2>/dev/null |
+%(miss)sif [ -r "$__st_c" ] && __st_t=$(security find-generic-password -s %(item)s -w 2>/dev/null |
     openssl %(cipher)s -d -pass stdin -in "$__st_c" 2>/dev/null); then
     case "$__st_t" in "__st_ok=1"*) eval "$__st_t" ;; esac
 fi
-""" % {"item": secrets_cache.ITEM, "cipher": " ".join(secrets_cache.CIPHER)}
+"""
+_PARAMS = {"item": secrets_cache.ITEM, "cipher": " ".join(secrets_cache.CIPHER)}
+SHELL_HEAD = """\
+# Secrets come from the cache `secrets.sh cache` fills (local-secrets,
+# sd:11683); a missing cache leaves them unset. Xtrace and verbose stay
+# off here: verbose would echo the eval's input, the whole cache.
+""" + _LOAD % dict(_PARAMS, miss="")
 SHELL_FOOT = """\
+for __st_v in $(set | sed -n 's/^__st_u_\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do
+    unset "$__st_v" "__st_u_$__st_v"
+done
+eval "unset __st_v __st_t __st_c __st_names ${__st_names:-}"
+[ -z "$__st_x" ] || set -x
+[ -z "$__st_vb" ] || set -v
+unset __st_x __st_vb
+"""
+#: The blocks before sd:13900, which marked a missing name with a value;
+#: a rerun replaces them and every line that read the mark.
+LEGACY_HEAD = """\
+# Secrets come from the cache `secrets.sh cache` fills (local-secrets,
+# sd:11683); a missing cache leaves them unset. Xtrace and verbose stay
+# off here: verbose would echo the eval's input, the whole cache.
+""" + _LOAD % dict(_PARAMS, miss="__st_miss=__st_missing_cached_secret\n")
+LEGACY_FOOT = """\
 for __st_v in $(env | sed -n "s/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*$__st_miss.*/\\1/p"); do unset "$__st_v"; done
 eval "unset __st_v __st_miss __st_t __st_c __st_names ${__st_names:-}"
 [ -z "$__st_x" ] || set -x
 [ -z "$__st_vb" ] || set -v
 unset __st_x __st_vb
 """
+
+
+def new_form(var: str) -> str:
+    """What a switched line reads when the cache lacks its name."""
+    return f"${{__st_u_{var}=}}"
+
+
 SHELL_SKIP = {"_"}
 
 
 def shell_text(before: bytes, entries: list[Entry]) -> bytes:
     """env.sh with each moving line reading its cached name. A name the
-    cache lacks leaves the variable as it was, never empty: an empty
-    export would win over a tool's .env."""
+    cache lacks leaves the variable unset, never empty: an empty export
+    would win over a tool's .env."""
     lines = before.decode("utf-8", "surrogateescape").split("\n")
     # Only the value word changes, so every line keeps its shell shape (a
     # continued line, a case branch the switch's check does not run). A
-    # name the cache lacks reads a mark, and the cleanup unsets every
-    # exported variable holding it, a copy too: an empty export would win
-    # over a tool's .env, and a branch empty on purpose stays empty.
+    # name the cache lacks sets the marker __st_u_<VAR>, and the foot
+    # unsets each marked variable; a branch empty on purpose stays empty.
+    # A line that copies a missing secret (B="x-$A") reads it empty: no
+    # value marks it any more (sd:13900).
     for e in entries:
-        lines[e.number - 1] = f'{e.prefix}{e.var}="${{{secrets_cache.var(e.secret)}-$__st_miss}}"{e.tail}'
+        lines[e.number - 1] = f'{e.prefix}{e.var}="${{{secrets_cache.var(e.secret)}-{new_form(e.var)}}}"{e.tail}'
     head = [lines.pop(0)] if lines and lines[0].startswith("#!") else []
     # A rerun over a switched file: one load block and one cleanup, the
     # cleanup last, so a line appended after it still reads the cache.
-    body = "\n".join(lines).replace(SHELL_HEAD, "", 1).replace(SHELL_FOOT, "", 1)
+    body = "\n".join(lines)
+    for block in (SHELL_HEAD, SHELL_FOOT, LEGACY_HEAD, LEGACY_FOOT):
+        body = body.replace(block, "", 1)
     text = "\n".join(head + [SHELL_HEAD + body]) + ("" if body.endswith("\n") else "\n") + SHELL_FOOT
     return text.encode("utf-8", "surrogateescape")
 
@@ -574,7 +665,7 @@ def write(env, out, tools: list[str]) -> int:
             print(f"exists  {name}: already stored", file=out)
         if name not in registered:
             users = sorted({e.path.parent.name for e in group})
-            scope = "work" if any(t.startswith("mezmo-") for t in users) else "personal"
+            scope = "work" if any(t.startswith("mezmo-") for t in users + [name]) else "personal"
             register(registry, f"{name} {ref} {','.join(users)} {scope} -")
             registered.add(name)
             print(f"registered {name}", file=out)

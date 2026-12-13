@@ -107,8 +107,11 @@ its `.env` resolves references (`st_source_env`, `read_env`):
 
 It never prints `op`'s diagnostics: they may quote the value.
 
-A name is `<tool>-<var>`; a var inside a `case` branch takes the label,
-`<tool>-<label>-<var>`. Equal values share one secret, the first place's
+A name is `<system>-<target>-<purpose>[-<access>]` (sd:13896). A tool's
+`.env` names its tool the system, `<tool>-<var>`; a var inside a `case`
+branch takes the label as the target, `<tool>-<label>-<var>`. `env.sh`
+holds every system's keys, so its system is the variable's first word:
+`EXAMPLE_SERVICE_KEY_RO` under `alpha-dev)` is `example-alpha-dev-service-key-ro`. Equal values share one secret, the first place's
 name, among the lines one run moves: a tool that stays lends no name. One
 name stands for one value; the run checks it and stops otherwise. `env.sh`, `shared.env`, other `*.env` files and a symlinked `.env`
 stay as they are. A rerun is safe: a reference is no plaintext, and a
@@ -144,5 +147,14 @@ days old, or lacks a `used-by shell` name that this machine's `env.sh`
 reads; another machine's shell names in the shared registry do not count.
 
 A missing cache or a locked Keychain loads nothing and prints nothing:
-the variables stay unset, never empty. Any process running as you can
+the variables stay unset, never empty and never a stand-in value; a line
+that copies one (`B="x-$A"`) reads it empty. A key is always set from
+the cache, so a shell that switches its target selector keeps no other
+target's key, even one its caller exported.
+
+Names from before the convention (`shell-<label>-<var>`) still read;
+`doctor` warns `LEGACY` for each. On each machine, `import --write shell`
+moves env.sh to the new names: it stores each value again under its new
+name, reading it through the old one, and rewrites the lines. Delete the
+old items and registry lines once every machine ran it. Any process running as you can
 read the Keychain item; the gain is no plaintext at rest or in backups.
