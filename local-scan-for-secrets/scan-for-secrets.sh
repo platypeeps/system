@@ -490,6 +490,11 @@ export S4S_PAIRS
 value_forms() {
   printf '%s\n' "$1" | python3 "$DIR/mask_files.py" --forms
 }
+# Report lines on stdin, each value in S4S_PAIRS masked: rg, grep and the
+# pattern report print each hit's path, and a path can hold a value.
+redact_values() {
+  python3 "$DIR/mask_files.py" --redact
+}
 
 # --- mask mode: rewrite YOUR key values in safe files ----------------------
 # Only files that are pure history/logs are touched: ~/.viminfo and the AI
@@ -1592,14 +1597,14 @@ if [ "$MODE" = critical ] && [ -n "$OUT" ]; then
   OUT=$(printf '%s\n' "$OUT" | grep -Ev "$TRANSIENT_PATH_RE" || true)
 fi
 if [ -n "$OUT" ]; then
-  printf '%s\n' "$OUT" | mask_tag
+  printf '%s\n' "$OUT" | mask_tag | redact_values
   FOUND=$((FOUND + $(printf '%s\n' "$OUT" | wc -l)))
 else
   echo "  clean"
 fi
 if [ -n "$TRANSIENT_OUT" ]; then
   echo "== transient (agent scratchpad / codex shell-snapshot cache — regenerated, not a record; not fatal)"
-  printf '%s\n' "$TRANSIENT_OUT" | mask_tag
+  printf '%s\n' "$TRANSIENT_OUT" | mask_tag | redact_values
   TRANSIENT_FOUND=$((TRANSIENT_FOUND + $(printf '%s\n' "$TRANSIENT_OUT" | wc -l)))
 fi
 
@@ -1645,14 +1650,15 @@ TARGETS_EOF
       fi
       if [ -n "$HITS" ]; then
         if [ "$S4S_TTY" = 1 ]; then
-          printf '%s\n' "$HITS" | sed "s/^/  $(printf '\033[1;31m')YOURS: \$$name$(printf '\033[0m') found in: /"
+          printf '%s\n' "$HITS" | redact_values \
+          | sed "s/^/  $(printf '\033[1;31m')YOURS: \$$name$(printf '\033[0m') found in: /"
         else
-          printf '%s\n' "$HITS" | sed "s/^/  YOURS: \$$name found in: /"
+          printf '%s\n' "$HITS" | redact_values | sed "s/^/  YOURS: \$$name found in: /"
         fi
         echo "FOUND" >> "${TMPDIR:-/tmp}/.scan4s.$$"
       fi
       if [ -n "$T_HITS" ]; then
-        printf '%s\n' "$T_HITS" | sed "s/^/  transient: \$$name found in: /"
+        printf '%s\n' "$T_HITS" | redact_values | sed "s/^/  transient: \$$name found in: /"
         echo "FOUND" >> "${TMPDIR:-/tmp}/.scan4s.t.$$"
       fi
     done
