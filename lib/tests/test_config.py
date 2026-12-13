@@ -20,6 +20,12 @@ sys.path.insert(0, str(LIB))
 import system_tools_config as stc  # noqa: E402
 
 
+def traced(script, env):
+    """Run script under `/bin/sh -x` after sourcing lib/config.sh."""
+    return subprocess.run(["/bin/sh", "-x", "-c", f'. "{LIB}/config.sh"; {script}'],
+                          env=env, capture_output=True, text=True, check=False)
+
+
 def shell(script, env):
     return subprocess.run(["/bin/sh", "-c", f'. "{LIB}/config.sh"; {script}'],
                           env=env, capture_output=True, text=True, check=False)
@@ -587,19 +593,43 @@ class EnvFile(unittest.TestCase):
     def test_xtrace_never_prints_a_value_the_file_or_the_shell_holds(self):
         # sd:13781: under `sh -x` the dot traced every assignment of the
         # file, and the restore of an exported value traced that one.
-        # Both must stay out of the trace; the caller's xtrace comes back.
+        # Both must stay out of the trace. A loaded value is a plain
+        # variable after the load, so xtrace stays off, and says so.
         (self.conf / "notify/.env").write_text(
             "TOKEN=file-secret.example.test\nexport KEPT=file-kept.example.test\n")
         script = ('st_source_env notify; case $- in *x*) echo "x=on" ;; *) echo "x=off" ;; esac; '
-                  'set +x; printf "%s|%s" "$TOKEN" "$KEPT"')
+                  'printf "%s|%s" "$TOKEN" "$KEPT"')
         env = dict(self.envv, KEPT="shell-secret.example.test")
-        done = subprocess.run(["/bin/sh", "-x", "-c", f'. "{LIB}/config.sh"; {script}'],
-                              env=env, capture_output=True, text=True, check=False)
-        self.assertEqual(done.stdout, "x=on\nfile-secret.example.test|shell-secret.example.test",
+        done = traced(script, env)
+        self.assertEqual(done.stdout, "x=off\nfile-secret.example.test|shell-secret.example.test",
                          done.stderr)
         self.assertNotIn("file-secret.example.test", done.stderr)
         self.assertNotIn("file-kept.example.test", done.stderr)
         self.assertNotIn("shell-secret.example.test", done.stderr)
+        self.assertIn("config.sh: xtrace off:", done.stderr)
+
+    def test_xtrace_honors_a_set_plus_x_in_the_file(self):
+        # Lane review of sd:13781: the file turned tracing off itself; a
+        # restore after the dot turned it back on, and the next command
+        # that used the token printed it (notify.sh's bearer header).
+        (self.conf / "notify/.env").write_text("set +x\nNTFY_TOKEN=file-token.example.test\n")
+        done = traced('st_source_env notify; : "Bearer $NTFY_TOKEN"', self.envv)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("file-token.example.test", done.stderr)
+
+    def test_xtrace_stays_off_after_a_literal_value_loaded(self):
+        # The same class without the file's help: a literal token in the
+        # file is traced by any later command that expands it.
+        (self.conf / "notify/.env").write_text("NTFY_TOKEN=file-token.example.test\n")
+        done = traced('st_source_env notify; : "Bearer $NTFY_TOKEN"', self.envv)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("file-token.example.test", done.stderr)
+
+    def test_xtrace_comes_back_when_no_file_loaded(self):
+        done = traced('st_source_env nothing; case $- in *x*) echo on ;; *) echo off ;; esac',
+                      self.envv)
+        self.assertEqual(done.stdout, "on\n", done.stderr)
+        self.assertNotIn("xtrace off", done.stderr)
 
     def test_xtrace_stays_off_after_a_sourcing_when_the_caller_had_it_off(self):
         done = shell('st_source_env notify; case $- in *x*) echo on ;; *) echo off ;; esac', self.envv)

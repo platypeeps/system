@@ -186,10 +186,10 @@ st_config_file() {
 # assignment on a line and a `${X:=v}` default are caught; a match inside a
 # value only saves an exported value, which wins anyway. Only the environment
 # counts: a default the script assigned to an unexported variable before this
-# call loses to the file. Xtrace is off while the file is read and the
-# exported values come back, so a caller's `sh -x` traces no value
-# (sd:13781); it comes back on before the secret refs resolve, which keep
-# their own xtrace rule.
+# call loses to the file. Xtrace goes off before the file is read and stays
+# off once it loaded, with a stderr note: a loaded value is a plain
+# variable, which any later command that expands it would trace, and a
+# file's own `set +x` must hold (sd:13781). With no file it comes back.
 st_source_env() {
     case $- in *x*) _st_sx=1 ;; *) _st_sx= ;; esac
     set +x
@@ -214,8 +214,7 @@ st_source_env() {
             _st_n=$((_st_n - 1))
         done
         unset _st_n _st_name _st_val
-        # Back on here, not after: resolving may turn it off for good.
-        [ -z "$_st_sx" ] || { _st_sx=; set -x; }
+        [ -z "$_st_sx" ] || { _st_sx=; echo "config.sh: xtrace off: $_st_env loaded values" >&2; }
         _st_resolve_refs "$_st_env" || { unset _st_env _st_sx; return 1; }
     fi
     unset _st_env
