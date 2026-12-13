@@ -1269,6 +1269,33 @@ class StoreValues(unittest.TestCase):
                     self.assertEqual(0, result.returncode, result.stdout + result.stderr)
                     self.assertNotIn("zz", json.loads(session.read_text())["text"])
 
+    def test_a_long_value_is_found_and_masked_by_every_searcher(self):
+        # Review of build 3603: a 9,000-character value made one regex
+        # grep could not hold ("out of memory", error discarded), and the
+        # mask list sends every value's pattern at once, so one long value
+        # hid them all. The search pattern covers a bounded prefix.
+        self.value = "Zq7Qx7mP2" * 1000
+        registry = self.root / "config" / "secrets" / "secrets.list"
+        registry.write_text(registry.read_text() + "example-short-token keychain:system-tools/example-short-token"
+                            " local-notify personal -\n", encoding="utf-8")
+        self.write_stub("security", "case \"$*\" in *system-tools/example-store-token*) "
+                                    "printf '%s\\n' \"$FAKE_STORE_VALUE\"; exit 0 ;; "
+                                    "*system-tools/example-short-token*) echo " + self.SECRET
+                                    + "; exit 0 ;; esac\nexit 44\n")
+        (self.root / "tree" / "notes.txt").write_text("pasted %s here\n" % self.value, encoding="utf-8")
+        for searcher, path in UrlCredentials.SEARCHERS.items():
+            with self.subTest(searcher=searcher):
+                result = self.run_script("scan", path=path)
+                self.assertIn("YOURS: $secret:line-1 found in", result.stdout, result.stderr)
+                sessions = self.home / ".codex" / "sessions"
+                sessions.mkdir(parents=True, exist_ok=True)
+                (sessions / "long.jsonl").write_text('{"text": "value %s"}\n' % self.value, encoding="utf-8")
+                (sessions / "short.jsonl").write_text('{"text": "value %s"}\n' % self.SECRET, encoding="utf-8")
+                result = self.run_script("mask", "--apply", "--no-prune", path=path, cwd=self.home)
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertNotIn("Zq7Qx7mP2", (sessions / "long.jsonl").read_text())
+                self.assertNotIn(self.SECRET, (sessions / "short.jsonl").read_text())
+
     def test_critical_finds_a_store_only_value(self):
         notes = self.home / "repos" / "example" / "notes.txt"
         notes.parent.mkdir(parents=True)

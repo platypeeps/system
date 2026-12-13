@@ -109,7 +109,14 @@ SHORT = {'"': '"', "\\": "\\", "/": "/", "\b": "b", "\f": "f", "\n": "n", "\r": 
 META = frozenset("\\.^$*+?()[]{}|")
 
 
-def value_pattern(val: bytes) -> bytes:
+#: The characters of a value the file search reads. grep ran out of memory
+#: on the pattern of a 9,000-character value and the error hid every
+#: value sent with it; a copy of this much of a value is a finding, and
+#: the masker still matches the whole value.
+SEARCH_CHARS = 256
+
+
+def value_pattern(val: bytes, limit: int | None = None) -> bytes:
     """A regex for `val` in every way text can hold it: each character
     raw, as its two-character escape, or as `\\uXXXX` in either hex case
     (a surrogate pair past U+FFFF). A list of the forms known writers
@@ -128,9 +135,9 @@ def value_pattern(val: bytes) -> bytes:
     try:
         text = val.decode("utf-8")
     except UnicodeDecodeError:
-        return re.escape(val)       # bytes no JSON string holds: raw only
+        return re.escape(val[:limit])       # bytes no JSON string holds: raw only
     out = []
-    for c in text:
+    for c in text[:limit]:
         code = ord(c)
         units = [code] if code < 0x10000 else [0xD800 + ((code - 0x10000) >> 10), 0xDC00 + ((code - 0x10000) & 0x3FF)]
         alts = ["\\\\" + literal(SHORT[c])] if c in SHORT else []
@@ -394,11 +401,12 @@ def mask_file(path: str, pairs, pats, apply: bool) -> Result:
 
 
 def print_patterns() -> int:
-    """`--patterns`: one `value_pattern` line for each stdin line. The
-    value comes on stdin, never argv (sd:13543)."""
+    """`--patterns`: one `value_pattern` line for each stdin line, over its
+    first SEARCH_CHARS characters. The value comes on stdin, never argv
+    (sd:13543)."""
     for line in sys.stdin.buffer.read().split(b"\n"):
         if line:
-            sys.stdout.buffer.write(value_pattern(line) + b"\n")
+            sys.stdout.buffer.write(value_pattern(line, SEARCH_CHARS) + b"\n")
     return 0
 
 
