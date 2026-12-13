@@ -11,6 +11,7 @@ one, pointed at local HTTP servers that answer with the code a test asks for.
 import http.server
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -52,6 +53,40 @@ case "$1" in
 esac
 exit 0
 """ % {"c": COLLECTOR, "p": PHOENIX}
+
+
+def end_group(proc):
+    """SIGKILL the group proc leads. macOS refuses killpg with EPERM
+    while the leader is a zombie (sd:2261): reap it, then retry."""
+    for _ in range(2):
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            break
+        except PermissionError:
+            if proc.poll() is None:
+                raise
+            continue
+        break
+    proc.wait()
+
+
+def run_grouped(argv, env, timeout):
+    """subprocess.run in its own process group, ended on every exit path,
+    timeout included: a stub the script started never outlives the test
+    (sd:13936). Output goes to files, so a child left holding it cannot
+    keep the call waiting on a pipe."""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                env=env, start_new_session=True)
+        try:
+            proc.wait(timeout=timeout)
+        finally:
+            end_group(proc)
+        out.seek(0)
+        err.seek(0)
+        return subprocess.CompletedProcess(argv, proc.returncode, out.read().decode(),
+                                           err.read().decode())
 
 
 class Answer(http.server.BaseHTTPRequestHandler):
@@ -109,11 +144,9 @@ class StatusCase(unittest.TestCase):
         self.env[variable] = str(server.server_address[1])
         server.server_close()
 
-    def run_verb(self, *args, expect):
-        done = subprocess.run(
-            ["/bin/sh", str(self.folder / ENTRYPOINT.name), *args],
-            capture_output=True, text=True, input="", env=self.env, timeout=60,
-        )
+    def run_verb(self, *args, expect, timeout=60):
+        argv = ["/bin/sh", str(self.folder / ENTRYPOINT.name), *args]
+        done = run_grouped(argv, self.env, timeout)
         self.assertEqual(done.returncode, expect, done.stdout + done.stderr)
         return done
 
@@ -281,3 +314,38 @@ class AContainerThatIsGone(StatusCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheHarness(StatusCase):
+    """sd:13936: a stub the script started outlived the test and spun at
+    100% CPU for hours. run_verb ends the script's whole process group on
+    every exit path."""
+
+    def stub_python(self, body):
+        stub = self.root / "bin" / "python3"
+        stub.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        stub.chmod(0o755)
+        self.env["PYTHON"] = str(stub)
+        return self.root / "child-pid"
+
+    def assert_gone(self, pid_file):
+        pid = int(pid_file.read_text())
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        os.kill(pid, 9)
+        self.fail(f"pid {pid} outlived run_verb")
+
+    def test_a_child_left_behind_ends_with_the_verb(self):
+        pid_file = self.stub_python(
+            f'sleep 300 &\necho $! > "{self.root}/child-pid"\n')
+        self.run_verb("push", expect=0)
+        self.assert_gone(pid_file)
+
+    def test_a_verb_past_its_timeout_takes_its_children_with_it(self):
+        pid_file = self.stub_python(
+            f'sleep 300 &\necho $! > "{self.root}/child-pid"\nwait\n')
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.run_verb("push", expect=0, timeout=2)
+        self.assert_gone(pid_file)

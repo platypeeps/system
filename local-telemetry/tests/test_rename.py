@@ -4,7 +4,7 @@ the alias, and the one move of the old folder's data and records."""
 import gzip
 import shutil
 
-from .test_status import COLLECTOR, FOLDER, PHOENIX, StatusCase
+from .test_status import COLLECTOR, FOLDER, PHOENIX, StatusCase, run_grouped
 
 ALIAS = FOLDER.parent / "local-genai-traces" / "genai-traces.sh"
 
@@ -61,9 +61,7 @@ class Rename(Base):
                 self.assertNotIn("local-health-check", done.stdout + done.stderr)
 
     def run_alias(self, *args):
-        import subprocess
-        done = subprocess.run(["/bin/sh", str(self.old / ALIAS.name), *args], capture_output=True,
-                              text=True, input="", env=self.env, timeout=60)
+        done = run_grouped(["/bin/sh", str(self.old / ALIAS.name), *args], self.env, 60)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         return done
 
