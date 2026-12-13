@@ -1639,11 +1639,9 @@ class JsonAwareMask(unittest.TestCase):
         data = (json.dumps({"t": "key " + begin + " body"}) + "\n"
                 + json.dumps({"t": "unrelated text " + end}) + "\n").encode()
         pats = self.mod.parse_patterns("-----BEGIN (RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY")
-        new, _, pcount, _ = self.masked_json(data, pats=pats)
-        first, second = (json.loads(line) for line in new.decode().splitlines())
-        self.assertEqual(1, pcount)
-        self.assertNotIn(begin, first["t"])
-        self.assertEqual("unrelated text " + end, second["t"])
+        new, _, pcount, left = self.masked_json(data, pats=pats)
+        # Nothing is cut, the header neither: a later run still finds it.
+        self.assertEqual((data, 0, 1), (new, pcount, len(left)))
 
     def test_a_pattern_match_across_strings_masks_its_part_of_each(self):
         # Never the bytes between the strings, and nothing past the match.
@@ -1742,20 +1740,22 @@ class JsonAwareMask(unittest.TestCase):
         for text in parts:
             self.assertNotIn(text.encode(), new)
 
-    def test_a_pem_split_over_records_is_left_never_clean(self):
+    def test_a_pem_split_over_records_is_left_whole_on_every_run(self):
         # Review of build 3603: header, body and END in separate records
-        # (or plain lines before a record) masked the header alone and
-        # reported success; the body stays, so the run must fail LEFT.
+        # (or plain lines before a record). Masking the header alone left
+        # the body and erased the one signature a later run finds it by, so
+        # the retry reported clean. Nothing is cut: LEFT, on every run.
         body = "MIIbody123"
-        for data in ("".join(json.dumps({"t": t}) + "\n" for t in (self.PEM_BEGIN, body, self.PEM_END)),
+        for text in ("".join(json.dumps({"t": t}) + "\n" for t in (self.PEM_BEGIN, body, self.PEM_END)),
                      self.PEM_BEGIN + "\n" + body + "\n" + json.dumps({"t": self.PEM_END}) + "\n"):
-            with self.subTest(data=data[:40]):
-                new, _, pcount, left = self.masked_json(data.encode(), pats=self.real_patterns())
-                self.assertEqual(1, pcount)
-                self.assertNotIn(self.PEM_BEGIN.encode(), new)
-                self.assertEqual(1, len(left), left)
-                start, end = left[0]
-                self.assertIn(body.encode(), data.encode()[start:end])
+            with self.subTest(data=text[:40]):
+                data = text.encode()
+                for _ in range(2):
+                    data, _, pcount, left = self.masked_json(data, pats=self.real_patterns())
+                    self.assertEqual((text.encode(), 0), (data, pcount))
+                    self.assertEqual([(text.index(self.PEM_BEGIN), text.index(self.PEM_END) + len(self.PEM_END))], left)
+                new, result = self.masked_file("session.jsonl", data)
+                self.assertEqual((data, 1), (new, len(result.left)))
 
     def test_html_escaped_json_forms_are_found_and_masked(self):
         # Go's encoding/json and other HTML-safe writers hold <, > and &
