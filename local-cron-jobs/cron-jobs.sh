@@ -165,21 +165,24 @@ if [ -d "$ROOT/logs" ] && [ ! -L "$ROOT/logs" ]; then
   else
     # A waiting report names a byte offset in its own run's log: parked
     # apart from it, or moved beside HOME's other log, it is lost or
-    # replays the wrong bytes. So with one waiting, a file in both stops
-    # the move, with nothing moved, until the operator settles it.
+    # replays the wrong bytes. So with one waiting and a file in both,
+    # the move waits and this run writes in logs/, where replay reads it;
+    # a run once no report waits moves it. Nothing is removed.
     for waits in "$ROOT/logs"/.*.unreported "$ROOT/logs"/.*.reporting.*; do
       if [ -e "$waits" ]; then
-        python3 -I "$ROOT/../lib/runtime_move.py" --check "$ROOT/logs" "$LOG_DIR" || {
-          echo "cron-jobs.sh: a report waits in $ROOT/logs (${waits##*/}) and a file is in both; nothing moved, nothing runs: remove or rename the one under $LOG_DIR, then run again" >&2
-          exit 1
-        }
+        if ! python3 -I "$ROOT/../lib/runtime_move.py" --check "$ROOT/logs" "$LOG_DIR" 2>/dev/null; then
+          echo "cron-jobs.sh: a report waits in $ROOT/logs (${waits##*/}) and a file is also in $LOG_DIR; this run writes in $ROOT/logs, and the move waits until no report waits there" >&2
+          LOG_DIR="$ROOT/logs"
+          FAIL_LOG="$LOG_DIR/failures.log"
+        fi
         break
       fi
     done
-    python3 -I "$ROOT/../lib/runtime_move.py" --link --aside "$ROOT/logs" "$LOG_DIR" || {
-      echo "cron-jobs.sh: could not move $ROOT/logs to $LOG_DIR; nothing runs until it moves" >&2
-      exit 1
-    }
+    [ "$LOG_DIR" = "$ROOT/logs" ] ||
+      python3 -I "$ROOT/../lib/runtime_move.py" --link --aside "$ROOT/logs" "$LOG_DIR" || {
+        echo "cron-jobs.sh: could not move $ROOT/logs to $LOG_DIR; nothing runs until it moves" >&2
+        exit 1
+      }
   fi
 fi
 mkdir -p "$LOG_DIR"

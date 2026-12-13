@@ -78,6 +78,9 @@ class Move(unittest.TestCase):
         done = run("--link", self.old, self.new)
         self.assertEqual(done.returncode, 1)
         self.assertIn("failures.log is in both; nothing written over", done.stderr)
+        # Never tells the operator to remove one: either may hold data
+        # nothing else has (round 5 class pass).
+        self.assertNotIn("remove", done.stderr)
         self.assertEqual((self.new / "failures.log").read_text(), "new")
         self.assertEqual((self.old / "failures.log").read_text(), "old")
         self.assertFalse(self.old.is_symlink())
@@ -138,6 +141,7 @@ class Move(unittest.TestCase):
         done = run("--check", self.old, self.new)
         self.assertEqual(done.returncode, 1)
         self.assertIn("phoenix.db is in both", done.stderr)
+        self.assertNotIn("remove", done.stderr)
         self.assertEqual((self.old / "other").read_text(), "x")
         (self.new / "phoenix.db").unlink()
         self.assertEqual(run("--check", self.old, self.new).returncode, 0)

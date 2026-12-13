@@ -96,7 +96,7 @@ def move_pair(old, new, link, aside=False):
             if left:
                 for name in left:
                     refuse(old, new, f"{name} is in both; nothing written over: "
-                                     "move or remove one, then run again")
+                                     "keep both: move one out of the way, then run again")
                 return False
             if link:
                 if os.path.lexists(os.path.join(old, KEEP)):
@@ -137,7 +137,7 @@ def main(argv):
         if "--check" in flags:
             for name in in_both(old, new):
                 refuse(old, new, f"{name} is in both; nothing written over: "
-                                 "move or remove one, then run again")
+                                 "keep both: move one out of the way, then run again")
                 ok = False
             continue
         parent = os.path.dirname(new)
