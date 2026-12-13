@@ -447,6 +447,11 @@ class ShellGrammar(TargetResolution):
         ])
         self.table([("gh api repos/{owner}/{repo}/issues -f title=t", "deny"),
                     ("gh api repos/:owner/:repo/issues -f title=t", "deny")], cwd=self.theirs)
+        # A path by id names no owner: unread, so the text rule decides.
+        by_id = "curl -X POST https://api.github.com/repositories/1/issues"
+        self.table([(by_id, "allow"),
+                    (f"cd {self.own} && {by_id}", "deny"),
+                    ("gh api repositories/1/issues -f title=t -f body=aaif/x", "deny")])
         self.tools([
             ("mcp__github__update_issue", {"url": "https://api.github.com/orgs/aaif/teams"}, "deny"),
             ("mcp__github__update_issue", {"url": "https://github.com/orgs/aaif/projects/1"}, "deny"),
