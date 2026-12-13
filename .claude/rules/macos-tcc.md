@@ -3,7 +3,6 @@ paths:
   - "local-cron-jobs/**"
   - "local-mirror-sync/**"
   - "local-notify/**"
-  - "local-obsidian-review/**"
   - "local-kev/**"
   - "local-cswap/**"
   - "local-maintenance/**"
