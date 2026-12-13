@@ -1208,8 +1208,10 @@ class RealPackRootTest(unittest.TestCase):
         self.addCleanup(f.destroy)
         shutil.rmtree(f.sd_pack)
         (f.sd_pack / "bin").mkdir(parents=True)
-        for name in ("sd-db", "sd_lib.py"):
-            shutil.copy2(pack / "bin" / name, f.sd_pack / "bin" / name)
+        # The whole bin/: sd-db needs sd_lib, in bin/ before pack sd:11310,
+        # and execs bin/sd after (pack sd:11278).
+        shutil.copytree(pack / "bin", f.sd_pack / "bin", dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__"))
         (f.sd_pack / "bin" / "sd_install.py").write_text("")
         shutil.copytree(pack / "lib", f.sd_pack / "lib",
                         ignore=shutil.ignore_patterns("__pycache__", "*.egg-info", "build"))
