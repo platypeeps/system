@@ -107,8 +107,10 @@ st_profiles() {
 # room for a copy), is skipped and named on one stderr line. A read-only
 # folder puts the copy in TMPDIR, so only there BASH_SOURCE names another
 # folder. Xtrace stays off for the read and the mapping, so no value reaches
-# a trace (sd:9910); a caller's own xtrace comes back after. The threat model
-# is one operator: a file env.sh sources is not checked.
+# a trace (sd:9910). Once env.sh loaded it stays off, with a stderr note: a
+# later command that expands the token would trace it (sd:13891). With no
+# file loaded a caller's own xtrace comes back. The threat model is one
+# operator: a file env.sh sources is not checked.
 # ponytail: a kill between copy and rm leaves the 0600 copy behind.
 st_shell_env() {
     case $- in *x*) _st_x=1 ;; *) _st_x= ;; esac
@@ -128,6 +130,7 @@ st_shell_env() {
             # shellcheck source=/dev/null
             . "$_st_env_copy" >/dev/null 2>&1
             set +xeu
+            [ -z "$_st_x" ] || { _st_x=; echo "config.sh: xtrace off: $_st_shenv loaded values" >&2; }
         else
             printf 'st_shell_env: %s has a syntax error; skipped\n' "$_st_shenv" >&2
         fi
