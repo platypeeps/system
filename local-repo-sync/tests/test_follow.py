@@ -24,7 +24,6 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_pinned import DASHBOARD, SERVE  # noqa: E402
 from test_refresh_drain import GATE_NEW_HOLDER_EACH_CALL, HOSTED_RUNNER, DrainFixture  # noqa: E402
-from test_repo_sync import PACK_SD_STUB  # noqa: E402
 
 
 # For the make stub: record the HEAD each `make -C <dir> setup` ran at, and
@@ -123,10 +122,8 @@ class FollowFixture(DrainFixture):
         # `sd-db fence` (sd:4010): FENCE_RC, 0 when unset, with its line.
         self.commit(pack, "bin/sd-db", FENCE_STUB, "sd-db fence")
         (pack / "bin" / "sd-db").chmod(0o755)
-        self.commit(pack, "bin/sd", PACK_SD_STUB, "sd db")
-        (pack / "bin" / "sd").chmod(0o755)
-        self.git(pack, "add", "bin/sd-db", "bin/sd")
-        self.git(pack, "commit", "-q", "-m", "sd and sd-db mode")
+        self.git(pack, "add", "bin/sd-db")
+        self.git(pack, "commit", "-q", "-m", "sd-db mode")
         self.git(pack, "push", "-q", "origin", "main")
         return pack
 

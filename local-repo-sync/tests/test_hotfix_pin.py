@@ -16,7 +16,6 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_follow import FollowFixture  # noqa: E402
-from test_repo_sync import DB_DISPATCH  # noqa: E402
 
 # The pack's `sd-ship lane list` (SD_PACK_ROOT): prints LANE_LIST's file,
 # JSON with no flag, or fails with LANE_RC; logs each call to LANE_LOG. It
@@ -33,7 +32,7 @@ case " $* " in *" --json "*) echo "sd-ship: unrecognized arguments: --json" >&2;
 # or fails with MARK_RC; with neither set it fails, as an absent pack
 # `sd` would. Logs each call to LANE_LOG.
 SD_STUB = """#!/bin/sh
-""" + DB_DISPATCH + """printf 'sd %s\\n' "$*" >> "$LANE_LOG"
+printf 'sd %s\\n' "$*" >> "$LANE_LOG"
 [ -z "${MARK_RC:-}" ] || { echo "sd: database locked" >&2; exit "$MARK_RC"; }
 [ -n "${MARK_FILE:-}" ] || exit 1
 cat "$MARK_FILE"

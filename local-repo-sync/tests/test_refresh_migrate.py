@@ -5,7 +5,7 @@ that refresh moves to, refresh backs the database up and writes one record,
 the rollback point, before anything moves. Then it moves, migrates, and on a
 failure puts the database and both checkouts back at the record. Every rerun
 reuses the record. These cases run against a real database and the pack's
-real `bin/sd` and `lib/sd_db`, copied from the pack the gate pins
+real `bin/sd-db` and `lib/sd_db`, copied from the pack the gate pins
 (`SD_ACCEPTANCE_PACK`), with fixture migrations added after its last one.
 `make` and `launchctl` are the stubs of `test_pinned.py`.
 
@@ -82,8 +82,8 @@ exec "$(dirname "$0")/launchctl-stub" "$@"
 def source_pack():
     """The pack the gate pins, or an AssertionError that says how to get one."""
     pack = pathlib.Path(os.environ.get("SD_ACCEPTANCE_PACK") or ROOT / ".ci" / "pack")
-    if not (pack / "bin" / "sd").is_file() or not (pack / "lib" / "sd_db" / "schema.py").is_file():
-        raise AssertionError(f"no pack with bin/sd and lib/sd_db at {pack}: run `make check`, "
+    if not (pack / "bin" / "sd-db").is_file() or not (pack / "lib" / "sd_db" / "schema.py").is_file():
+        raise AssertionError(f"no pack with bin/sd-db and lib/sd_db at {pack}: run `make check`, "
                              "which fetches the pack at the pin into .ci/pack, or set SD_ACCEPTANCE_PACK")
     return pack
 
@@ -96,7 +96,7 @@ class MigrateFixture(FollowFixture):
     """A hub: a pinned system and a pinned pack, each behind its origin, a
     real database at the pack's schema N, and both services loaded."""
 
-    def __init__(self):
+    def __init__(self, old_cli=False):
         super().__init__()
         source = source_pack()
         (self.bin / "launchctl").rename(self.bin / "launchctl-stub")
@@ -121,6 +121,17 @@ class MigrateFixture(FollowFixture):
         (self.pack / "bin" / "sd_install.py").write_text("")
         shutil.copytree(source / "lib", self.pack / "lib",
                         ignore=shutil.ignore_patterns("__pycache__", "*.egg-info", "build"))
+        if old_cli:
+            # A pack from before pack sd:11278: `sd` has no `db` group, and
+            # bin/sd-db is the database verbs' own entrypoint (sd:13762).
+            sd = self.pack / "bin" / "sd"
+            sd.rename(sd.with_name("sd.real"))
+            sd.write_text('#!/bin/sh\n[ "$1" = db ] && { echo "sd: invalid choice: \'db\'" >&2; exit 2; }\n'
+                          'exec "$(dirname "$0")/sd.real" "$@"\n')
+            sd.chmod(0o755)
+            (sd.parent / "sd-db").unlink(missing_ok=True)
+            (sd.parent / "sd-db").write_text('#!/bin/sh\nexec "$(dirname "$0")/sd.real" db "$@"\n')
+            (sd.parent / "sd-db").chmod(0o755)
         self.git(self.pack, "add", "-A")
         self.git(self.pack, "commit", "-q", "-m", "the pack's bin/sd-db and lib/")
         self.git(self.pack, "push", "-q", "origin", "main")
@@ -144,7 +155,7 @@ class MigrateFixture(FollowFixture):
         return super().run(*args, expect=expect, extra_env=env)
 
     def sd_db(self, *args, check=True):
-        """The pack checkout's bin/sd db, as refresh runs it, on the fixture home.
+        """The pack checkout's bin/sd-db, as refresh runs it, on the fixture home.
 
         Its backup root is the record's backup folder, as refresh names it for
         the migrate: unset, the pack's default is this machine's backup disk."""
@@ -153,10 +164,10 @@ class MigrateFixture(FollowFixture):
             root = pathlib.Path(self.field(self.record.read_text(), "backup")).parent
         env = {**os.environ, "HOME": str(self.home), "PYTHONDONTWRITEBYTECODE": "1",
                "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "SD_DB_BACKUP_ROOT": str(root)}
-        result = subprocess.run([str(self.pack / "bin" / "sd"), "db", *args], env=env,
+        result = subprocess.run([str(self.pack / "bin" / "sd-db"), *args], env=env,
                                 capture_output=True, text=True, check=False)
         if check and result.returncode != 0:
-            raise AssertionError(f"sd db {' '.join(args)} exited {result.returncode}: {result.stderr}")
+            raise AssertionError(f"sd-db {' '.join(args)} exited {result.returncode}: {result.stderr}")
         return result
 
     def upstream_migrations(self, *bodies, replace=False):
@@ -333,12 +344,12 @@ class RefreshMigrateTest(unittest.TestCase):
         # The pack's migrate refuses unless the newest snapshot under
         # SD_DB_BACKUP_ROOT verifies (sd:3507). Refresh's backup sits in its
         # own folder outside that root, so refresh names the folder for the
-        # migrate call. The target pack's bin/sd logs each db verb's variable.
+        # migrate call. The target pack's bin/sd-db logs each verb's variable.
         f = self.f
-        launcher = f.upstream / "bin" / "sd"
-        launcher.rename(launcher.with_name("sd.real"))
-        launcher.write_text('#!/bin/sh\nprintf \'%s %s\\n\' "$2" "${SD_DB_BACKUP_ROOT-unset}" >> "$SD_DB_ENV_LOG"\n'
-                            'exec "$(dirname "$0")/sd.real" "$@"\n')
+        launcher = f.upstream / "bin" / "sd-db"
+        launcher.rename(launcher.with_name("sd-db.real"))
+        launcher.write_text('#!/bin/sh\nprintf \'%s %s\\n\' "$1" "${SD_DB_BACKUP_ROOT-unset}" >> "$SD_DB_ENV_LOG"\n'
+                            'exec "$(dirname "$0")/sd-db.real" "$@"\n')
         launcher.chmod(0o755)
         f.upstream_migrations(f.good("one"))
         log = f.tmp / "sd-db-env.log"
@@ -517,7 +528,7 @@ class RefreshMigrateTest(unittest.TestCase):
         result = f.run("refresh", expect=1, extra_env={"MAKE_HOOK": f"{CAPTURE}; {locked}"})
         self.assertIn("!!! failed: the second backup into", result.stdout)
         self.assertIn("refresh: no migrate", result.stdout)
-        self.assertNotIn("bin/sd db migrate: schema", result.stdout)
+        self.assertNotIn("bin/sd-db migrate: schema", result.stdout)
         self.assert_at_first_pair(f, backups=1)
         self.assertEqual([], f.restores())
 
@@ -528,7 +539,7 @@ class RefreshMigrateTest(unittest.TestCase):
         result = f.run("refresh", expect=1, extra_env={"MAKE_HOOK": f"{CAPTURE}; {blocked}"})
         (first,) = f.backup_dirs()
         self.assertIn(f"cannot write {f.record}; it still names {first}", result.stdout)
-        self.assertNotIn("bin/sd db migrate: schema", result.stdout)
+        self.assertNotIn("bin/sd-db migrate: schema", result.stdout)
         self.assert_at_first_pair(f, backups=2)
         self.assertEqual([], f.restores())
 
@@ -607,7 +618,7 @@ class RefreshMigrateTest(unittest.TestCase):
         f = self.f
         f.upstream_migrations(f.bad("one"))
         result = f.run("refresh", expect=1)
-        self.assertIn("bin/sd db migrate", result.stdout)
+        self.assertIn("bin/sd-db migrate", result.stdout)
         self.assert_at_first_pair(f)
         self.assertEqual([], f.restores())
         setups = [c for c in f.make_calls() if c == f"-C {f.pack} setup"]
@@ -630,7 +641,7 @@ class RefreshMigrateTest(unittest.TestCase):
         holder = f.hold(lock, 600)
         self.addCleanup(lambda: (holder.kill(), holder.wait(), holder.stdout.close()))
         result = f.run("refresh", expect=1)
-        self.assertIn("!!! failed: " + str(f.pack) + "/bin/sd db migrate", result.stdout)
+        self.assertIn("!!! failed: " + str(f.pack) + "/bin/sd-db migrate", result.stdout)
         self.assertIn("!!! failed: the restore of", result.stdout)
         self.assertEqual(f.n + 1, f.version())
         self.assertEqual(f.a_pack, f.head(f.pack))
@@ -645,7 +656,7 @@ class RefreshMigrateTest(unittest.TestCase):
                  '|| { chmod u+w "$2/lib/sd_db/schema.py"; '
                  'echo "# fixture-dirty" >> "$2/lib/sd_db/schema.py"; }; ' + CAPTURE)
         result = f.run("refresh", expect=1, extra_env={"MAKE_HOOK": dirty})
-        self.assertIn("!!! failed: " + str(f.pack) + "/bin/sd db migrate", result.stdout)
+        self.assertIn("!!! failed: " + str(f.pack) + "/bin/sd-db migrate", result.stdout)
         self.assertIn(f"!!! failed: cannot put {f.pack} back at {f.a_pack}", result.stdout)
         self.assertEqual(f.n + 1, f.version())
         self.assert_stuck(f, result, self.second_record(f))
@@ -688,18 +699,18 @@ class RefreshMigrateTest(unittest.TestCase):
 
     def test_a_migrate_that_exits_nonzero_after_its_last_commit_recovers(self):
         """Review round 0, finding 2: the exit is the proof, not the version.
-        The target's bin/sd runs the real migrate, then exits 1, as a
+        The target's bin/sd-db runs the real migrate, then exits 1, as a
         process killed after its last commit does. A wrapper, not an edit of
-        the entry's text."""
+        the entry's text: from pack sd:11278 bin/sd-db is a shim for `sd db`."""
         f = self.f
         f.upstream_migrations(f.good("one"))
-        entry = f.upstream / "bin" / "sd"
-        entry.rename(entry.with_name("sd.real"))
-        entry.write_text('#!/bin/sh\n"$(dirname "$0")/sd.real" "$@"; rc=$?\n'
-                         '[ "$1 $2" = "db migrate" ] && exit 1\nexit "$rc"\n')
+        entry = f.upstream / "bin" / "sd-db"
+        entry.rename(entry.with_name("sd-db.real"))
+        entry.write_text('#!/bin/sh\n"$(dirname "$0")/sd-db.real" "$@"; rc=$?\n'
+                         '[ "$1" = migrate ] && exit 1\nexit "$rc"\n')
         entry.chmod(0o755)
         f.git(f.upstream, "add", "-A")
-        f.git(f.upstream, "commit", "-q", "-am", "sd db exits 1 after its verb")
+        f.git(f.upstream, "commit", "-q", "-am", "sd-db exits 1 after its verb")
         f.git(f.upstream, "push", "-q", "origin", "main")
         result = f.run("refresh", expect=1)
         self.assertIn("migrate exited 1", result.stdout)
@@ -872,6 +883,26 @@ class RefreshMigrateTest(unittest.TestCase):
         (backup,) = f.backup_dirs()
         self.assertEqual(f.record_text(f.a_system, target, f.n, backup), f.record_seen.read_text())
         self.assertEqual(f.n + 1, f.version())
+        self.assertEqual((f.head(f.system), target), f.hub_pin(f.system))
+
+
+class OldPackCliTest(unittest.TestCase):
+    """REGRESSION (review of sd:13762). Refresh moves the pack, so the
+    pack it starts from, or moves to, may predate `sd db` (pack
+    sd:11278). Every call refresh makes into a pack must work with
+    such a pack: the registry read, both backups, the migrate and the
+    fence before the hub-pin."""
+
+    def test_a_pack_without_sd_db_refreshes_migrates_and_publishes(self):
+        f = MigrateFixture(old_cli=True)
+        self.addCleanup(f.destroy)
+        target = f.upstream_migrations(f.good("one"))
+
+        result = f.run("refresh", expect=0)
+
+        self.assertEqual(f.n + 1, f.version())
+        self.assertEqual(target, f.head(f.pack))
+        self.assertNotIn("invalid choice", result.stdout + result.stderr)
         self.assertEqual((f.head(f.system), target), f.hub_pin(f.system))
 
 

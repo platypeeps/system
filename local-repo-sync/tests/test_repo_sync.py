@@ -96,11 +96,6 @@ for last; do :; done
 cd "$LOCAL_GITHUB_ROOT" && exec sh -c "$last"
 """
 
-# The pack's bin/sd: repo-sync runs `sd db VERB` (sd:13762), and the db
-# verbs go to the bin/sd-db stub beside it, which each fixture writes.
-DB_DISPATCH = '[ "$1" = db ] && { shift; exec "$(dirname "$0")/sd-db" "$@"; }\n'
-PACK_SD_STUB = '#!/bin/sh\n' + DB_DISPATCH + 'echo "sd stub: unexpected $*" >&2\nexit 2\n'
-
 SD_DB_STUB = """#!/bin/sh
 # Test stub for the pack's bin/sd-db (SD_PACK_ROOT): a workflow database in
 # files under $SD_DB_STUB, so no case reads the machine's own. It logs each
@@ -211,8 +206,6 @@ class Fixture:
         (self.sd_pack / "bin").mkdir(parents=True)
         (self.sd_pack / "bin" / "sd-db").write_text(SD_DB_STUB)
         (self.sd_pack / "bin" / "sd-db").chmod(0o755)
-        (self.sd_pack / "bin" / "sd").write_text(PACK_SD_STUB)
-        (self.sd_pack / "bin" / "sd").chmod(0o755)
         self.db = self.tmp / "db"
         self.db.mkdir()
         self.state_home = self.tmp / "state"
@@ -925,6 +918,22 @@ class DatabaseListTest(unittest.TestCase):
         self.assertEqual(f.db_calls(), ["repo list --clones terra"])
         self.assertEqual("", result.stderr)
 
+    def test_a_pack_whose_sd_has_no_db_group_answers(self):
+        """REGRESSION (review of sd:13762). A pack from before pack
+        sd:11278 has bin/sd-db and an `sd` with no `db` group; the list
+        reads it all the same, as refresh may sit on such a pack."""
+        f = self.fixture()
+        old_sd = f.sd_pack / "bin" / "sd"
+        old_sd.write_text('#!/bin/sh\n[ "$1" = db ] && { echo "sd: invalid choice: \'db\'" >&2; exit 2; }\nexit 0\n')
+        old_sd.chmod(0o755)
+        f.clones("a owner/from-db\n")
+
+        result = f.run("list")
+
+        self.assertIn("source  : database", result.stdout)
+        self.assertEqual(f.db_calls(), ["repo list --clones terra"])
+        self.assertNotIn("invalid choice", result.stderr)
+
     def test_an_answer_replaces_the_snapshot_through_a_temp_file(self):
         """REGRESSION. The answer goes to a temp file, then `mv`. A temp file
         a killed run left is overwritten, not read."""
@@ -1043,7 +1052,7 @@ class DatabaseListTest(unittest.TestCase):
 
         result = f.run("list", expect=1, extra_env={"CLONES_RC": "1"})
 
-        self.assertIn("sd db repo seed --clones terra", result.stderr)
+        self.assertIn("sd-db repo seed --clones terra", result.stderr)
         self.assertIn("copy local-repo-sync/repos.terra.conf.example to", result.stderr)
         self.assertIn("the hub refused this build", result.stderr)
 
@@ -1144,9 +1153,9 @@ class DatabaseListTest(unittest.TestCase):
 
         result = f.run("nightly", extra_env={"REPO_LIST_RC": "1"})
 
-        self.assertIn("reconcile wrote nothing: sd db repo list failed: sd-db: boom", result.stdout)
+        self.assertIn("reconcile wrote nothing: sd-db repo list failed: sd-db: boom", result.stdout)
         self.assertEqual(findings(result), ["reconcile could not read the repo rows",
-                                            "rows: sd db repo list failed: sd-db: boom"])
+                                            "rows: sd-db repo list failed: sd-db: boom"])
 
     def test_a_home_relative_row_is_a_row(self):
         """PIN. `repo list` prints a path under $HOME as `~/...`, as the
@@ -1213,8 +1222,8 @@ class RealPackRootTest(unittest.TestCase):
 
     def fixture(self):
         pack = pathlib.Path(os.environ.get("SD_ACCEPTANCE_PACK") or FOLDER.parent / ".ci" / "pack")
-        if not (pack / "bin" / "sd").is_file():
-            raise AssertionError(f"no pack with bin/sd at {pack}: run `make check`, "
+        if not (pack / "bin" / "sd-db").is_file():
+            raise AssertionError(f"no pack with bin/sd-db at {pack}: run `make check`, "
                                  "which fetches the pack at the pin into .ci/pack, or set SD_ACCEPTANCE_PACK")
         f = Fixture()
         self.addCleanup(f.destroy)
@@ -1238,10 +1247,10 @@ class RealPackRootTest(unittest.TestCase):
                "PATH": f"{self.f.bin}{os.pathsep}{os.environ['PATH']}",
                "GIT_LOG": str(self.f.git_log), "REAL_GIT": shutil.which("git")}
         env.pop("SD_REPO_ROOT", None)
-        result = subprocess.run([str(self.f.sd_pack / "bin" / "sd"), "db", *args], env=env,
+        result = subprocess.run([str(self.f.sd_pack / "bin" / "sd-db"), *args], env=env,
                                 capture_output=True, text=True, check=False)
         if result.returncode != 0:
-            raise AssertionError(f"sd db {' '.join(args)} exited {result.returncode}: {result.stderr}")
+            raise AssertionError(f"sd-db {' '.join(args)} exited {result.returncode}: {result.stderr}")
         return result.stdout
 
     def run_sync(self, *args):
