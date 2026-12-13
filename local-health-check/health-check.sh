@@ -9,6 +9,8 @@ set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/config.sh
 . "$DIR/../lib/config.sh"
+# shellcheck source=../lib/bounded.sh
+. "$DIR/../lib/bounded.sh"
 
 STATE="${HEALTH_CHECK_STATE:-$HOME/.config/health-check}"
 # Where the status sweep looks for sibling tools. A seam for a fixture tree,
@@ -90,9 +92,8 @@ esac
 # in that tool, not in a machine's environment. So the override may shorten
 # the bound and never lengthen it: whole seconds from 1 to 30. Anything else
 # is refused here, before minutes of machine stages, and not handed to
-# `bounded` (sd:1414). There, `0` expires at once and `sleep` refuses `abc`
-# or `-1` at once, so every declared tool's `status` would be killed on the
-# spot and reported as a hang; `5m` would be five minutes per tool. HELP_BOUND
+# `bounded` (sd:1414). There, `0` or `abc` arms no timer and leaves a hang
+# unbounded, and `5m` reads as 5 seconds. HELP_BOUND
 # and the cron-jobs bound are constants and need no check.
 STATUS_BOUND=${HEALTH_CHECK_STATUS_BOUND:-30}
 case "$STATUS_BOUND" in
@@ -125,62 +126,34 @@ finding() {
 }
 info()    { printf -- '- %s\n' "$1" >> "$INFO"; }
 
-# bounded SECS cmd... — run cmd under a wall-clock bound; exit 124 when it
-# expires, the command's own code otherwise. 124 is also a code a command can
-# exit with on its own, so the exit code does not say which happened:
-# BOUNDED_EXPIRED does, 1 when the bound expired and 0 otherwise, and callers
-# test that (sd:1224). Plain sh, not `timeout`: that is
-# Homebrew coreutils on this machine, and the nightly job runs under launchd's
-# bare PATH — a dependency that resolves in a terminal and not under launchd
-# stays green for months. Callers redirect stdout/stderr to files, never a
-# pipe: a child the killed command leaves behind (a curl, a sleep) would hold
-# a pipe open and a `$(...)` around this would wait for it, bound or no bound.
+# bounded SECS cmd... — run cmd under lib/bounded.sh's st_bounded (sd:13513):
+# a process group of its own, TERM to the whole group at the bound, KILL
+# after its grace. It returns 124 on expiry, the command's own code
+# otherwise. A command can exit 124 on its own, so the code does not say
+# which happened: BOUNDED_EXPIRED does, 1 when the bound expired and 0
+# otherwise, and callers test that (sd:1224). A shell around the command
+# writes its code to a mark file; no mark means the command never ended on
+# its own. A 125 with no mark is a denied process group: nothing ran, and
+# one finding says so. Callers redirect stdout/stderr to files, never a pipe.
 bounded() {
   _secs=$1; shift
-  _mark="$TMPD/bounded.$$.expired"
+  _mark="$TMPD/bounded.done"
   rm -f "$_mark"
   BOUNDED_EXPIRED=0
-  "$@" &
-  _pid=$!
-  # On expiry: note the command's descendants first -- its children, their
-  # children, and so on down (they are reparented the moment their parent
-  # dies and can no longer be found) -- kill it, then kill them: a
-  # `sleep 600` or a curl left behind would otherwise run to its own end.
-  # TERM first, then KILL a second later for whatever is still there: a
-  # command that traps or ignores TERM would otherwise hold the `wait` below
-  # for as long as it likes, which is the hang the bound exists to end
-  # (sd:1224). A descendant that detached itself into another session before
-  # the bound expired is no longer in the tree and is not found.
-  # Once the bound has expired, TERM is ignored until the sequence is done:
-  # the caller TERMs this watchdog the moment the command dies, which is the
-  # middle of this sequence, and the trap used to exit here between killing
-  # the command and killing its children. The children then outlived the run
-  # (sd:1418); a TERM before this point still means "finished in time".
-  ( trap 'kill $! 2>/dev/null; exit 0' TERM
-    sleep "$_secs" & wait $!
-    trap '' TERM
-    _kids=$(ps -A -o pid=,ppid= | awk -v p="$_pid" '
-      { kids[$2] = kids[$2] " " $1 }
-      END {
-        q[1] = p; n = 1
-        for (i = 1; i <= n; i++) {
-          k = split(kids[q[i]], a, " ")
-          for (j = 1; j <= k; j++) q[++n] = a[j]
-        }
-        for (i = 2; i <= n; i++) print q[i]
-      }')
-    if kill "$_pid" 2>/dev/null; then
-      : > "$_mark"
-      [ -z "$_kids" ] || kill $_kids 2>/dev/null
-      sleep 1
-      kill -9 "$_pid" $_kids 2>/dev/null
-    fi ) >/dev/null 2>&1 &
-  _wd=$!
   _rc=0
-  wait "$_pid" || _rc=$?
-  kill "$_wd" 2>/dev/null || :
-  wait "$_wd" 2>/dev/null || :
-  if [ -e "$_mark" ]; then rm -f "$_mark"; BOUNDED_EXPIRED=1; return 124; fi
+  # shellcheck disable=SC2016 # expanded by the inner sh
+  st_bounded "$_secs" sh -c '"$@"; r=$?; echo "$r" > "$0"; exit "$r"' \
+    "$_mark" "$@" || _rc=$?
+  if [ -s "$_mark" ]; then
+    _rc=$(cat "$_mark"); rm -f "$_mark"; return "$_rc"
+  fi
+  case "$_rc" in
+    124) BOUNDED_EXPIRED=1 ;;
+    125) [ -n "${BOUNDED_DENIED:-}" ] || finding \
+           "health check: a probe was not run, its process group was denied" \
+           "run health-check.sh where setpgid is allowed (launchd, a terminal), not in a sandbox"
+         BOUNDED_DENIED=1 ;;
+  esac
   return "$_rc"
 }
 
