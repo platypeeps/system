@@ -484,11 +484,11 @@ if [ "$MODE" != refresh ] && [ "$MODE" != prune ]; then
 fi
 export S4S_PAIRS
 
-# Each value as a search line, then each way a JSON writer holds it:
-# mask_files.py's one list, ensure_ascii and `\/` forms included
-# (sd:13543). Values reach python on stdin, never an argument list.
-value_forms() {
-  printf '%s\n' "$1" | python3 "$DIR/mask_files.py" --forms
+# Each value as one search regex that matches it however a JSON writer
+# escaped it: mask_files.py's value_pattern, in the syntax rg and grep -E
+# share (sd:13543). Values reach python on stdin, never an argument list.
+value_pattern() {
+  printf '%s\n' "$1" | python3 "$DIR/mask_files.py" --patterns
 }
 # Report lines on stdin, each value in S4S_PAIRS masked: rg, grep and the
 # pattern report print each hit's path, and a path can hold a value.
@@ -664,7 +664,7 @@ PRUNE_EOF
   fi
   fi
   echo "== mask: your key values + known credential patterns"
-  VALS=$(printf '%s\n' "$S4S_PAIRS" | sed 's/^[^=]*=//' | python3 "$DIR/mask_files.py" --forms)
+  VALS=$(printf '%s\n' "$S4S_PAIRS" | sed 's/^[^=]*=//' | python3 "$DIR/mask_files.py" --patterns)
   mask_file_list() { # $1 = fixed|regex; pattern list on stdin (fd 0)
     # Keep the caller's argument before the first set --: that call replaces
     # the positional parameters, so a later "$1" is the first rg flag, not
@@ -701,7 +701,7 @@ TARGETS_EOF
   # No values, no literal pass: an empty line is an empty pattern, and an
   # empty pattern matches every file.
   FILES=""
-  if [ -n "$VALS" ]; then FILES=$(printf '%s\n' "$VALS" | mask_file_list fixed); fi
+  if [ -n "$VALS" ]; then FILES=$(printf '%s\n' "$VALS" | mask_file_list regex); fi
   if [ "$HAVE_RG" = 1 ]; then PFILES=$(printf '%s\n' "$PATTERNS" | mask_file_list regex)
   else PFILES=$(ere_patterns | mask_file_list regex); fi
   ALLFILES=$(printf '%s\n%s\n' "$FILES" "$PFILES" | awk 'NF' | sort -u)
@@ -1620,9 +1620,9 @@ if [ -n "$S4S_PAIRS" ]; then
       # shows every argument list (sd:13543). Each rg xargs starts reads it
       # from the environment, as S4S_PAIRS travels, so a split list still
       # searches every file.
-      forms=$(value_forms "$val")
+      forms=$(value_pattern "$val")
       if [ "$HAVE_RG" = 1 ]; then
-        HITS=$( { rg_args; printf -- '-F\n-f\n-\n'; rg_targets; } | tr '\n' '\0' \
+        HITS=$( { rg_args; printf -- '-f\n-\n'; rg_targets; } | tr '\n' '\0' \
                | S4S_VAL=$forms xargs -0 sh -c 'printf "%s\n" "$S4S_VAL" | exec rg -l "$@"' sh \
                  2>/dev/null || true )
       else
@@ -1638,7 +1638,7 @@ $(targets)
 TARGETS_EOF
         [ $# -gt 0 ] || set -- .
         # shellcheck disable=SC2086
-        HITS=$(printf '%s\n' "$forms" | grep -rIlF $EX_D $EX_G -f /dev/fd/0 "$@" 2>/dev/null || true)
+        HITS=$(printf '%s\n' "$forms" | grep -rIlE $EX_D $EX_G -f /dev/fd/0 "$@" 2>/dev/null || true)
         if [ "$MODE" = critical ]; then
           HITS=$(printf '%s\n' "$HITS" | drop_critical_excludes)
         fi

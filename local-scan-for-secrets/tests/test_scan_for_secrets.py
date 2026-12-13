@@ -1252,14 +1252,22 @@ class StoreValues(unittest.TestCase):
                 self.assertIn("YOURS: $secret:line-1 found in", result.stdout, result.stderr)
 
     def test_scan_finds_a_value_in_its_html_escaped_form(self):
-        # A Go writer holds < > & as \u003c \u003e \u0026 (review of 3603).
-        self.value = "Qx7mP2<abc>&123zz"
-        (self.root / "tree" / "notes.json").write_text(
-            '{"pasted": "Qx7mP2\\u003cabc\\u003e\\u0026123zz"}\n', encoding="utf-8")
-        for searcher, path in UrlCredentials.SEARCHERS.items():
-            with self.subTest(searcher=searcher):
-                result = self.run_script("scan", path=path)
-                self.assertIn("YOURS: $secret:line-1 found in", result.stdout, result.stderr)
+        # A Go writer holds < > & and U+2028 escaped and é raw; Gson = and
+        # ' too (review of 3603). The mask's file list reads the same.
+        self.value = "Qx7mP2é<abc>&='\u2028zz"
+        for written in ("Qx7mP2é\\u003cabc\\u003e\\u0026='\\u2028zz",
+                        "Qx7mP2é\\u003Cabc\\u003E\\u0026\\u003d\\u0027\\u2028zz"):
+            (self.root / "tree" / "notes.json").write_text('{"pasted": "%s"}\n' % written, encoding="utf-8")
+            for searcher, path in UrlCredentials.SEARCHERS.items():
+                with self.subTest(searcher=searcher, written=written):
+                    result = self.run_script("scan", path=path)
+                    self.assertIn("YOURS: $secret:line-1 found in", result.stdout, result.stderr)
+                    session = self.home / ".codex" / "sessions" / "rollout.jsonl"
+                    session.parent.mkdir(parents=True, exist_ok=True)
+                    session.write_text('{"text": "%s"}\n' % written, encoding="utf-8")
+                    result = self.run_script("mask", "--apply", "--no-prune", path=path, cwd=self.home)
+                    self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                    self.assertNotIn("zz", json.loads(session.read_text())["text"])
 
     def test_critical_finds_a_store_only_value(self):
         notes = self.home / "repos" / "example" / "notes.txt"
@@ -1574,19 +1582,58 @@ class JsonAwareMask(unittest.TestCase):
                     self.assertEqual(1, count, data)
                     self.assertNotIn(value.decode(), json.loads(new)["t"])
 
-    def test_json_forms_cover_the_ascii_escapes(self):
-        forms = self.mod.json_forms("a/é\\u00e9zzzz".encode())
-        for form in (b"a/\\u00e9\\\\u00e9zzzz", b"a\\/\\u00e9\\\\u00e9zzzz", b"a/\\u00E9\\\\u00e9zzzz",
-                     "a/é\\\\u00e9zzzz".encode()):
-            self.assertIn(form, forms)
-        # An escaped backslash followed by `u00e9` is literal text: its hex stays as written.
-        self.assertNotIn(b"a/\\u00e9\\\\u00E9zzzz", forms)
+    def pattern(self, value: str):
+        return re.compile(self.mod.value_pattern(value.encode()))
 
-    def test_forms_mode_prints_each_value_s_forms_from_stdin(self):
-        done = subprocess.run([sys.executable, str(FOLDER / "mask_files.py"), "--forms"], input='Qx7mP2/abc"\n',
-                              capture_output=True, text=True, timeout=30, check=False)
+    def test_the_pattern_matches_every_escape_of_a_value(self):
+        pat = self.pattern("a/é\\u00e9zzzz")
+        for form in (b"a/\\u00e9\\\\u00e9zzzz", b"a\\/\\u00e9\\\\u00e9zzzz", b"a/\\u00E9\\\\u00e9zzzz",
+                     "a/é\\\\u00e9zzzz".encode(), b"\\u0061\\u002F\\u00e9\\u005cu00e9zzz\\u007A"):
+            self.assertTrue(pat.fullmatch(form), form)
+        # An escaped backslash followed by `u00e9` is literal text: its hex stays as written.
+        self.assertFalse(pat.fullmatch(b"a/\\u00e9\\\\u00E9zzzz"))
+
+    def test_patterns_mode_prints_one_pattern_a_value_from_stdin(self):
+        done = subprocess.run([sys.executable, str(FOLDER / "mask_files.py"), "--patterns"],
+                              input='Qx7mP2/abc"\n\nzz.[x]\n', capture_output=True, text=True, timeout=30,
+                              check=False)
         self.assertEqual(0, done.returncode, done.stderr)
-        self.assertEqual(['Qx7mP2/abc"', 'Qx7mP2/abc\\"', 'Qx7mP2\\/abc\\"'], done.stdout.splitlines())
+        first, second = done.stdout.splitlines()
+        for form in ('Qx7mP2/abc"', 'Qx7mP2/abc\\"', 'Qx7mP2\\/abc\\u0022', '\\u0051x7mP2/abc"'):
+            self.assertTrue(re.fullmatch(first, form), form)
+        self.assertTrue(re.fullmatch(second, "zz.[x]"))
+        self.assertFalse(re.fullmatch(second, "zzq[x]"))
+
+    def test_any_escape_any_writer_chooses_is_masked(self):
+        # Review of build 3603, class "the search lists the writers it
+        # knows": Go holds < > & and U+2028 escaped and é raw, Gson = and
+        # ' too, and each round named one more. Any mix of escapes that
+        # decodes to the value is the value. Property test over them.
+        rng = random.Random(2028)
+        alphabet = list("Qx7mP2aé<>&='/\"\\\u2028\u2029\t😀 {}[]().*+?|^$-")
+        short = {'"': '\\"', "\\": "\\\\", "/": "\\/", "\t": "\\t"}
+
+        def units(ch):
+            o = ord(ch)
+            return [o] if o < 0x10000 else [0xD800 + ((o - 0x10000) >> 10), 0xDC00 + ((o - 0x10000) & 0x3FF)]
+
+        def written(ch):
+            pick = rng.randrange(4)
+            if pick == 0 and ch in short:
+                return short[ch]
+            if pick == 1 or ch in '"\\\t':
+                return "".join(("\\u%04x", "\\u%04X")[rng.randrange(2)] % u for u in units(ch))
+            return ch
+
+        for _ in range(300):
+            value = "".join(rng.choice(alphabet) for _ in range(rng.randint(12, 20)))
+            data = ('{"t": "x ' + "".join(written(ch) for ch in value) + ' y", "n": 1}\n').encode()
+            self.assertEqual("x " + value + " y", json.loads(data)["t"])
+            new, count, _, left = self.masked_json(data, [("secret:x", value.encode())])
+            self.assertEqual((1, []), (count, left), data)
+            record = json.loads(new)
+            self.assertEqual(("x ", " y", 1), (record["t"][:2], record["t"][-2:], record["n"]))
+            self.assertNotIn(value, record["t"])
 
     def test_a_plain_file_is_masked_raw(self):
         new, count = self.mask(b'export X="Qx7mP2"abc123"\n', b'Qx7mP2"abc123', json_aware=False)
@@ -1758,14 +1805,13 @@ class JsonAwareMask(unittest.TestCase):
                 self.assertEqual((data, 1), (new, len(result.left)))
 
     def test_html_escaped_json_forms_are_found_and_masked(self):
-        # Go's encoding/json and other HTML-safe writers hold <, > and &
-        # as \u003c, \u003e and \u0026 (review of build 3603).
-        value = "Qx7mP2<abc>&123zz"
-        forms = self.mod.json_forms(value.encode())
-        for escaped in (b"Qx7mP2\\u003cabc\\u003e\\u0026123zz", b"Qx7mP2\\u003Cabc\\u003E\\u0026123zz"):
+        # Go's encoding/json holds <, > and & as \u003c, \u003e and \u0026
+        # and U+2028 escaped, with é raw; Gson holds = and ' escaped too.
+        value = "Qx7mP2é<abc>&='\u2028zz"
+        for escaped in ("Qx7mP2é\\u003cabc\\u003e\\u0026='\\u2028zz", "Qx7mP2\\u00E9\\u003Cabc\\u003E\\u0026\\u003d\\u0027\\u2028zz"):
             with self.subTest(escaped=escaped):
-                self.assertIn(escaped, forms)
-                data = b'{"t": "x ' + escaped + b' y"}\n'
+                data = ('{"t": "x ' + escaped + ' y"}\n').encode()
+                self.assertEqual("x " + value + " y", json.loads(data)["t"])
                 new, count, _, left = self.masked_json(data, [("secret:x", value.encode())])
                 self.assertEqual((1, []), (count, left))
                 self.assertNotIn(value, json.loads(new)["t"])

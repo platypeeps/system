@@ -30,9 +30,9 @@ document behind a byte-order mark or a bare number is JSON, and a shell
 history that opens with `[ -f x ]` is plain text. Any
 other line is plain text and is masked raw.
 
-In a record, a value is matched in the forms that decode back to it
-(`record_forms`; plain text is searched in every form of `json_forms`),
-and every mask stays inside JSON strings, on escape boundaries: a raw match
+A value is searched as one pattern that matches it however it is escaped
+(`value_pattern`); in a record a match is the value only when it decodes
+back to it, and every mask stays inside JSON strings, on escape boundaries: a raw match
 on the tail of an escape (`\\n` then a value starting `n`), inside
 `\\uXXXX` hex, in a number or across a quote would break the record. A
 value match that does not fit one string is left and named with its offset
@@ -104,31 +104,39 @@ def fit(label: bytes, n: int) -> bytes:
     return label + b"*" * (n - len(label)) if n >= len(label) else b"*" * n
 
 
-#: A `\\uXXXX` escape with its hex, after an even run of backslashes: an
-#: escaped backslash followed by `u` is literal text, not an escape.
-UNICODE_ESCAPE = re.compile(r"(?<!\\)((?:\\\\)*)\\u([0-9a-f]{4})")
+#: The two-character escapes JSON has, by the character each stands for.
+SHORT = {'"': '"', "\\": "\\", "/": "/", "\b": "b", "\f": "f", "\n": "n", "\r": "r", "\t": "t"}
+META = frozenset("\\.^$*+?()[]{}|")
 
 
-def json_forms(val: bytes) -> list[bytes]:
-    """`val` raw, then each way a JSON writer holds it: with and without
-    ensure_ascii, `/` as `\\/`, `<`, `>` and `&` as `\\u003c`, `\\u003e`
-    and `\\u0026` (an HTML-safe writer, Go's among them), and upper-case
-    `\\u` hex. Pass 2, the mask file list and the masker all read this
-    one list (sd:13543)."""
-    forms = [val]
+def value_pattern(val: bytes) -> bytes:
+    """A regex for `val` in every way text can hold it: each character
+    raw, as its two-character escape, or as `\\uXXXX` in either hex case
+    (a surrogate pair past U+FFFF). A list of the forms known writers
+    produce missed one more each review round (Go's `\\u003c` and
+    `\\u2028`, Gson's `\\u003d`); any mix that decodes to the value is the
+    value. Pass 2, the mask file list and the masker all read this one
+    pattern, so it keeps to what ripgrep, `grep -E` and Python share:
+    groups, alternation, bracket pairs and escaped punctuation. Escapes
+    come first: where a backslash starts one, that reading is the JSON one."""
+    def literal(text: str) -> str:
+        return "".join("\\" + c if c in META else c for c in text)
+
+    def hexed(unit: int) -> str:
+        return "\\\\u" + "".join("[%s%s]" % (c, c.upper()) if c.isalpha() else c for c in "%04x" % unit)
+
     try:
         text = val.decode("utf-8")
     except UnicodeDecodeError:
-        return forms
-    for ascii_only in (False, True):
-        dumped = json.dumps(text, ensure_ascii=ascii_only)[1:-1]
-        html = dumped.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
-        for form in (dumped, dumped.replace("/", "\\/"), html, html.replace("/", "\\/")):
-            upper = UNICODE_ESCAPE.sub(lambda m: m.group(1) + "\\u" + m.group(2).upper(), form)
-            for each in (form, upper):
-                if each.encode() not in forms:
-                    forms.append(each.encode())
-    return forms
+        return re.escape(val)       # bytes no JSON string holds: raw only
+    out = []
+    for c in text:
+        code = ord(c)
+        units = [code] if code < 0x10000 else [0xD800 + ((code - 0x10000) >> 10), 0xDC00 + ((code - 0x10000) & 0x3FF)]
+        alts = ["\\\\" + literal(SHORT[c])] if c in SHORT else []
+        alts += ["".join(hexed(u) for u in units), literal(c)]
+        out.append("(" + "|".join(alts) + ")")
+    return "".join(out).encode()
 
 
 #: A JSON string's content: no raw quote, backslash or newline but in an
@@ -209,45 +217,38 @@ def parts(data: bytes, regions, start: int, end: int) -> list[tuple[int, int]]:
     return found
 
 
-def record_forms(val: bytes) -> list[bytes]:
-    """The forms of `val` a JSON string can hold: those that decode back to
-    it. Its raw bytes are none when it holds a quote, a backslash or a
-    control character: in a record `\\n` then text is a newline escape, not
-    a value that starts with a backslash (sd:13543)."""
-    kept = []
-    for form in json_forms(val):
-        try:
-            if json.loads(b'"' + form + b'"').encode("utf-8", "surrogatepass") == val:
-                kept.append(form)
-        except ValueError:
-            pass
-    return kept
+def decoded(raw: bytes) -> bytes | None:
+    """The text `raw` stands for inside a JSON string, or None when no
+    string holds it so (a raw quote, a broken escape)."""
+    try:
+        return json.loads(b'"' + raw + b'"').encode("utf-8", "surrogatepass")
+    except ValueError:
+        return None
 
 
 def literal_spans(data: bytes, val: bytes, spans, regions, left: list) -> list[tuple[int, int]]:
-    """Each span of `val` to mask, none overlapping, in every form a JSON
-    writer holds it. In plain text every match is one; in a record a match
-    that does not fit one string goes to `left`."""
+    """Each span of `val` to mask, none overlapping, however it is escaped
+    (`value_pattern`). In plain text every match is one. In a record a
+    match is the value only when it decodes back to it: `\\n` then text is
+    a newline escape, not a value that starts with a backslash (sd:13543).
+    One that does not fit one string goes to `left`."""
     found: list[tuple[int, int]] = []
     missed: list[tuple[int, int]] = []
-    in_record = record_forms(val) if spans else []
-    for form in json_forms(val):
-        at = data.find(form)
-        while at >= 0:
-            end = at + len(form)
-            if span_of(spans, at) is not None and form not in in_record:
-                at = data.find(form, at + 1)    # no copy of the value: JSON cannot hold it so
-                continue
-            if all(end <= s or at >= e for s, e in found):
-                if span_of(spans, at) is None or fitted(data, regions, at, end):
-                    found.append((at, end))
-                    at = data.find(form, end)
-                    continue
-                missed.append((at, end))
-            at = data.find(form, at + 1)
-    # A miss that another form's match covers is no leftover.
+    pat, pos = re.compile(value_pattern(val)), 0
+    while True:
+        m = pat.search(data, pos)
+        if m is None:
+            break
+        at, end = m.span()
+        pos = at + 1
+        if span_of(spans, at) is None or (decoded(data[at:end]) == val and fitted(data, regions, at, end)):
+            found.append((at, end))
+            pos = end
+        elif decoded(data[at:end]) == val:
+            missed.append((at, end))
+    # A miss that a later match covers is no leftover.
     left += [m for m in missed if m not in left and not any(s <= m[0] < e for s, e in found)]
-    return sorted(found)
+    return found
 
 
 def cut_short(data: bytes, pat, start: int, got: int, end: int, left: list) -> bool:
@@ -392,12 +393,12 @@ def mask_file(path: str, pairs, pats, apply: bool) -> Result:
     return Result(count, pcount, left)
 
 
-def print_forms() -> int:
-    """`--forms`: each stdin line's forms, one per line, on stdout. The value
-    comes on stdin, never argv (sd:13543)."""
+def print_patterns() -> int:
+    """`--patterns`: one `value_pattern` line for each stdin line. The
+    value comes on stdin, never argv (sd:13543)."""
     for line in sys.stdin.buffer.read().split(b"\n"):
-        for form in json_forms(line) if line else []:
-            sys.stdout.buffer.write(form + b"\n")
+        if line:
+            sys.stdout.buffer.write(value_pattern(line) + b"\n")
     return 0
 
 
@@ -409,8 +410,8 @@ def redact(text: str, pairs) -> str:
 
 
 def main() -> int:
-    if sys.argv[1:] == ["--forms"]:
-        return print_forms()
+    if sys.argv[1:] == ["--patterns"]:
+        return print_patterns()
     pairs = parse_pairs(os.environ.get("S4S_PAIRS", ""))
     if sys.argv[1:] == ["--redact"]:
         # The scan's report lines, each value masked, stdin to stdout.
