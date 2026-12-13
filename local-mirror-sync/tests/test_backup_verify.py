@@ -3,7 +3,7 @@ import gzip
 import importlib.util
 import io
 import json
-import sqlite3
+import hashlib
 import os
 import subprocess
 import sys
@@ -20,13 +20,13 @@ spec.loader.exec_module(bv)
 
 
 def real_db(path: Path, rows: int = 1) -> None:
-    with sqlite3.connect(path) as db:
-        db.execute("create table items (id integer primary key, body text)")
-        db.executemany("insert into items (body) values (?)", [("x" * 200,)] * rows)
-    db.close()
-
-
-MANIFEST = json.dumps({"counts": {"items": 1}, "entries": {"sd.db": "0" * 64}}).encode()
+    """A snapshot's sd.db and the manifest `sd-db backup` writes beside
+    it, its digest the file's own. Not a database: nothing here opens
+    the sd store (tests/test_one_store.py)."""
+    body = b"SQLite format 3\0" + b"x" * 200 * rows
+    path.write_bytes(body)
+    (path.parent / "backup-manifest.json").write_text(json.dumps(
+        {"counts": {"items": rows}, "entries": {"sd.db": hashlib.sha256(body).hexdigest()}}))
 
 
 class Targets(unittest.TestCase):
@@ -78,10 +78,12 @@ class Targets(unittest.TestCase):
         self.assertIn("FAIL  nightly: ", out)
         self.assertIn("sd.db", out)
         real_db(snap / "sd.db")
+        manifest = (snap / "backup-manifest.json").read_bytes()
+        (snap / "backup-manifest.json").unlink()
         rc, out = self.run_main()
         self.assertEqual(rc, 1, out)
         self.assertIn("backup-manifest.json", out)
-        (snap / "backup-manifest.json").write_bytes(MANIFEST)
+        (snap / "backup-manifest.json").write_bytes(manifest)
         rc, out = self.run_main()
         self.assertEqual((rc, out), (0, "ok    nightly\n"))
 
@@ -97,7 +99,6 @@ class Targets(unittest.TestCase):
             snap = self.tmp / "snaps" / name / "2026-12-11"
             snap.mkdir(parents=True)
             real_db(snap / "sd.db", rows=200)
-            (snap / "backup-manifest.json").write_bytes(MANIFEST)
             snaps[name] = snap
         (snaps["onebyte"] / "sd.db").write_bytes(b"x")
         db = snaps["truncated"] / "sd.db"
@@ -111,6 +112,26 @@ class Targets(unittest.TestCase):
             self.assertIn(f"FAIL  {name}: ", out)
         self.assertIn("ok    good\n", out)
         self.assertIn("ok    s-good\n", out)
+
+    def test_a_snapshot_db_must_match_its_manifest_digest(self) -> None:
+        """sd:13700: one byte changed past the header, the size kept, is
+        a damaged copy; so is a manifest that names no sd.db digest."""
+        snap = self.tmp / "roots" / "2026-12-11"
+        snap.mkdir(parents=True)
+        real_db(snap / "sd.db", rows=5)
+        self.conf(f"nightly|{self.tmp}/roots|30|20*\n")
+        self.assertEqual(self.run_main(), (0, "ok    nightly\n"))
+        db = snap / "sd.db"
+        body = bytearray(db.read_bytes())
+        body[100] ^= 1
+        db.write_bytes(bytes(body))
+        rc, out = self.run_main()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("differs from its manifest's digest", out)
+        (snap / "backup-manifest.json").write_text(
+            json.dumps({"counts": {"items": 5}, "entries": {"other": "0" * 64}}))
+        rc, out = self.run_main()
+        self.assertIn("records no digest for sd.db", out)
 
     def test_an_unreadable_snapshot_part_fails(self) -> None:
         """Lead review of sd:13528: a part that exists but cannot be read passed."""

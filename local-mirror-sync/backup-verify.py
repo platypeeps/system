@@ -12,8 +12,9 @@ passes when that entry exists, is no older than the bound, is not dated
 more than an hour ahead of this clock, and can be read: a file is opened
 and its first byte read (an empty file fails), a folder is listed.
 Its content is checked too (sd:13700): a .gz or .tgz copy decompresses
-to its end; a snapshot's sd.db passes PRAGMA quick_check and its
-backup-manifest.json is an object with non-empty counts and entries.
+to its end; a snapshot's backup-manifest.json is an object with
+non-empty counts and entries, and its sd.db hashes to the manifest's
+sha256 for it.
 
 offsite-verify restores the NAS snapshots; this checks the rest
 (sd:13528). It reads only. Exit 0 when every target passes, 1 when one
@@ -23,13 +24,12 @@ from __future__ import annotations
 
 import fnmatch
 import gzip
+import hashlib
 import json
 import math
 import os
-import sqlite3
 import sys
 import time
-import urllib.parse
 import zlib
 from pathlib import Path
 
@@ -111,24 +111,14 @@ SNAPSHOT_PARTS = ("sd.db", "backup-manifest.json")
 def damage(entry: Path) -> str | None:
     """None when the copy's content checks out, else what is wrong.
 
-    Reads only: the database opens immutable, so no journal or lock file
-    is written beside the copy."""
+    Reads only, and opens no database: nothing here opens the sd store
+    (tests/test_one_store.py). sd.db must hash to the digest its
+    manifest records, as `sd-db backup` writes and checks it."""
     if entry.is_dir():
         # SQLite opens a file shorter than its header as an empty database.
         with open(entry / "sd.db", "rb") as handle:
             if handle.read(16) != b"SQLite format 3\0":
                 return f"{entry}/sd.db has no SQLite header"
-        uri = "file:" + urllib.parse.quote(str(entry / "sd.db")) + "?immutable=1"
-        try:
-            db = sqlite3.connect(uri, uri=True)
-            try:
-                rows = db.execute("PRAGMA quick_check").fetchall()
-            finally:
-                db.close()
-        except sqlite3.Error as exc:
-            return f"{entry}/sd.db is no database ({exc})"
-        if rows != [("ok",)]:
-            return f"{entry}/sd.db fails quick_check ({rows[0][0] if rows else 'no answer'})"
         try:
             manifest = json.loads((entry / "backup-manifest.json").read_bytes())
         except ValueError as exc:
@@ -136,6 +126,12 @@ def damage(entry: Path) -> str | None:
         if not isinstance(manifest, dict) or not all(
                 isinstance(manifest.get(key), dict) and manifest[key] for key in ("counts", "entries")):
             return f"{entry}/backup-manifest.json lacks its counts or entries"
+        digest = manifest["entries"].get("sd.db")
+        if not isinstance(digest, str):
+            return f"{entry}/backup-manifest.json records no digest for sd.db"
+        with open(entry / "sd.db", "rb") as handle:
+            if hashlib.file_digest(handle, "sha256").hexdigest() != digest:
+                return f"{entry}/sd.db differs from its manifest's digest"
         return None
     if entry.name.endswith((".gz", ".tgz")):
         try:
