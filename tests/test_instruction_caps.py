@@ -35,7 +35,6 @@ lib/config.sh
 local-adversarial-gate/adversarial-gate.sh
 local-agent-prompt/agent-prompt.sh
 local-ai-apps/ai-apps.sh
-local-aws-setup/aws-setup.sh
 local-bin-links/bin-links.sh
 local-brew-doctor/brew-doctor.sh
 local-claude/claude.sh
