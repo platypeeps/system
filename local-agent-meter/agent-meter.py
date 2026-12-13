@@ -1,54 +1,27 @@
 #!/usr/bin/env python3
-"""agent-meter — append one agent-usage reading to a JSONL ledger.
+"""agent-meter — record one agent-usage reading as `meter` rows.
 
-Reads the meters and changes nothing else: per provider its usage (claude
-from `cswap list --json`, codex from `codex app-server`, see usage_sources.py),
-and `rtk gain` for the token-proxy savings. One JSON object per line, appended.
+`record` reads the meters and changes nothing else: per provider its usage
+(claude from `cswap list --json`, codex from `codex app-server`, see
+usage_sources.py), written as one `meter` cost row per provider per window
+in the sd database through `sd_db.sample` (sd:234). The pack's Metrics
+screen and local-telemetry read those rows.
 
-The ledger is `--out`, else AGENT_METER_FILE (exported, or set in
-<config>/agent-meter/.env), else <config>/agent-meter/meter.jsonl, where
-<config> is ${SYSTEM_TOOLS_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/system}.
-Point AGENT_METER_FILE at wherever the consumer of the series reads it.
+The JSONL ledger beside it is retired (sd:13554): no reading is appended
+to a file, and the `accounts` report that read it is gone. The rows go in
+one transaction on one connection; the cron log's one line says how many
+landed, and one `error` line per failure follows it.
 
-Cron-safe by design: a meter that fails is recorded as an `errors` entry and
-the process still exits 0, because a gap in the series is worse than a noisy
-log and a failing collector must not page anyone at 04:00.
-
-Every record carries `prior_gap_s`, the seconds since the reading before it, so
-a second collector appending to the same ledger is visible in the data itself.
-
-Since sd:234 the reading is written twice: the JSONL line above, and one
-`meter` cost row per provider per window in the sd database, through
-`sd_db.sample`, so the later Usage-screen slice (8d) reads the same sample
-the JSONL ledger does. The rows go in first, in one transaction on one connection, and
-the JSONL line carries what happened: `sd_db.rows` when rows were written,
-`errors.sd_db` when the library could not be imported or the database could
-not be opened, `errors.sd_db.<provider>.<window>` when one sample was refused.
-None of it changes the exit: the JSONL is still appended and the process still
-exits 0. `--db PATH` names another database; `--no-db` skips the rows.
+A meter that fails is an `error` line and the process still exits 0: a
+provider's failed read must not page anyone at 04:00. The rows are the
+reading's only record, so a run whose store took none of its windows (the
+import, the open or the transaction failed, or every window was refused)
+exits 1. `--db PATH` names another database.
 
 `sd_db` is the command pack checkout's `lib/` (sd:3279): `SD_PACK_ROOT`
 names the checkout, else the home clone. That folder goes first on `sys.path`,
 so no copy installed in the interpreter answers in its place. With no
-`lib/sd_db` there, the import fails into `errors.sd_db` and the JSONL half
-still lands, which is the point of the try.
-
-Since sd:7322 each reading also carries `accounts`: per Claude account that
-`cswap list --json` manages, keyed by its slot number, the seven-day `pct`,
-`resetsAt`, `expectedPct`, the `scoped` (per-model) pcts by name, `active`,
-`status` and `fetchedAt`, plus `alias` when cswap names the slot with a
-short lower-case name (sd:9860). Only those fields are copied: no email, no
-organization name, no UUID. A cswap that is missing or fails is
-`accounts: null` and `errors.cswap`, with none of its output, since the
-human list it may print holds emails. `CSWAP_BIN` names the binary, else
-PATH and the BIN_DIRS below. No `meter` rows per account: `sd_db.sample`
-takes only providers its registry names (pack change, not this script).
-
-`agent-meter.py accounts` reads the ledger and prints, per account, the
-current window's pct against its expected pace and, per past window, the
-pct used at reset: the last reading before the reset. Readings come every
-4 h, so that is a lower bound, printed with how long before the reset it
-was read. Slot numbers follow `cswap swap` and `cswap move`.
+`lib/sd_db` there, the import fails into an `error sd_db` line and exit 1.
 
 Since sd:9256 and sd:9259 two live readings feed the dashboard, each
 from a Settings list (a workflow database setting row) and each one
@@ -57,16 +30,14 @@ from a Settings list (a workflow database setting row) and each one
 `services` every 'status services' line (rows `service-status:<name>`).
 A failed read is a row with status `unknown`, never `ok`; a provider with
 no usage API is `no-source`; a key its list no longer names, or every key
-of a cleared list, gets one row with status `removed`. Neither writes the
-ledger.
+of a cleared list, gets one row with status `removed`.
 
 A provider with no usage API a key can call but an error text that holds
 its quota (Hugging Face ZeroGPU, sd:9586) gets its row from the caller:
 `usage --huggingface-error TEXT` writes that one row, and a live run
 leaves it standing until the next.
 
-  agent-meter.py [record] [--out PATH] [--db PATH | --no-db] [--providers claude,codex] [--timeout S]
-  agent-meter.py accounts [--out PATH]
+  agent-meter.py [record] [--db PATH] [--providers claude,codex] [--timeout S]
   agent-meter.py usage|services [--db PATH]
   agent-meter.py usage --huggingface-error TEXT [--db PATH]
 """
@@ -94,17 +65,6 @@ PACK_LIB = Path(os.environ.get("SD_PACK_ROOT") or Path.home() / "repos/platypeep
 sys.path.insert(0, str(PACK_LIB))
 
 TOOL = "agent-meter"
-# The config directory's own ledger. Created on first use; a ledger named by
-# AGENT_METER_FILE or --out is not, because a missing parent there means the
-# place it points at moved.
-DEFAULT_OUT = str(system_tools_config.config_dir(TOOL) / "meter.jsonl")
-
-
-def default_out():
-    """AGENT_METER_FILE, exported (an empty value too) or from <config>/agent-meter/.env, else DEFAULT_OUT.
-    An exported value wins without reading the file, so a line it refuses
-    stops no run that overrides it."""
-    return system_tools_config.setting("AGENT_METER_FILE", saved_env("AGENT_METER_FILE")) or DEFAULT_OUT
 
 
 def saved_env(name):
@@ -115,12 +75,6 @@ def saved_env(name):
 PROVIDERS = ["claude", "codex"]
 # launchd runs with a minimal PATH that finds neither Homebrew nor ~/.local
 BIN_DIRS = ["/opt/homebrew/bin", "/usr/local/bin", os.path.expanduser("~/.local/bin")]
-# Below this many seconds between readings, assume two collectors rather than one
-# slow schedule. The cadence is four-hourly, so the floor is generous on purpose:
-# it clears a real interval by 3x and still catches a duplicate landing seconds
-# after its twin. On 2026-09-03 the LaunchAgent this module replaced was left
-# armed beside the job for several hours and nothing in the series showed it.
-DUP_GAP_S = 3600
 # Where `sd_db.connect` looks when given no path: `$HOME/.local/share/sd/sd.db`,
 # read at call time (`default_path` in the pack's `lib/sd_db/database.py`). Named
 # here for `--help` only; `--db` left unset hands None to the library, so the
@@ -146,37 +100,6 @@ def find_bin(name):
         # cheaper test and then fail inside `subprocess.run` with an OSError.
         if os.access(cand, os.X_OK):
             return cand
-    return None
-
-
-def prior_ts(path):
-    """UTC timestamp of the last readable reading in path, or None if none parses.
-
-    Never raises. A collector that cannot read its own ledger still has a
-    reading to write, and the gap is an annotation on that reading rather than
-    the reason for it. Reads a bounded tail, not the file: the ledger only grows.
-
-    A bad line is skipped, not fatal, and that distinction is the whole point of
-    the field. The last line of an append-only ledger is the one a truncated
-    write leaves half-finished, and the 64K seek lands mid-line besides -- so
-    giving up on the first line that will not parse would drop the duplicate
-    signal exactly when the file is already saying something went wrong.
-    """
-    try:
-        with open(path, "rb") as f:
-            f.seek(max(0, os.path.getsize(path) - 65536))
-            tail = f.read().decode("utf-8", "replace").splitlines()
-    except Exception:
-        return None
-    for line in reversed(tail):
-        if not line.strip():
-            continue
-        try:
-            return datetime.datetime.strptime(
-                usage_sources.decode(line)["ts"], "%Y-%m-%dT%H:%M:%SZ"
-            ).replace(tzinfo=datetime.timezone.utc)
-        except Exception:
-            continue
     return None
 
 
@@ -246,10 +169,10 @@ def either(value, kind):
 
 
 def account_entry(account):
-    """The fields of one cswap account the ledger keeps, and no other.
+    """The fields of one cswap account a reading keeps, and no other.
 
     A whitelist on purpose: cswap's entry also holds the email, the
-    organization name and its UUID, and none of them may reach the ledger.
+    organization name and its UUID, and none of them may reach a row.
     A malformed value (a number that is not an integer, a pct that is not
     a finite number, a time that is not a string) raises TypeError,
     failing the whole read: one bad field makes the reply unknown."""
@@ -315,18 +238,15 @@ def write_rows(record, a) -> None:
     per window (a provider the registry does not name, a percentage a source
     reported outside 0..100: the library's `MeterRefused` and only that), or
     anything else on the way to the commit (no registry beside the store,
-    an SQLite error), which is the run's and not one window's. The JSONL line that follows
-    records all of it, and the exit stays 0 for the reason at the top.
+    an SQLite error), which is the run's and not one window's. The cron
+    log's lines record all of it, and the exit stays 0 for the reason at
+    the top.
 
     One connection and one transaction for the run: the windows of one reading
     land together or, when the commit fails, not at all -- `sd_db.transaction`
     nests each sample as a savepoint, so one refused window costs that window
-    and nothing else. The rows carry the reading's own `ts`, so the row and
-    the JSONL line of one sample agree to the second.
+    and nothing else. A row carries its reading's own time.
     """
-    if a.no_db:
-        record["sd_db"] = {"rows": 0, "skipped": "--no-db"}
-        return
     try:
         import sd_db
         # Named import, so an installed build older than this script fails
@@ -551,12 +471,10 @@ def read_service(entry, now):
 
 def collect(a) -> None:
     now = datetime.datetime.now(datetime.timezone.utc)
-    record = {"ts": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "usage": {}, "accounts": None, "rtk": None, "errors": {}}
+    record = {"usage": {}, "errors": {}}
     brief = []
 
     accounts, err = read_accounts(a.timeout)
-    record["accounts"] = accounts
     if err is None:
         brief.append("cswap %d accounts" % len(accounts))
     else:
@@ -577,152 +495,43 @@ def collect(a) -> None:
             record["errors"]["usage." + prov] = entry.get("error") or entry["status"]
             brief.append("%s %s" % (prov, "ERR" if entry["status"] == "unknown" else entry["status"]))
 
-    rtk = find_bin("rtk")
-    if rtk:
-        data, err = run_json([rtk, "gain", "--format", "json"], a.timeout)
-        if err is None:
-            s = data.get("summary") if isinstance(data, dict) else None
-            s = s if isinstance(s, dict) else {}
-            # A value that is not a finite number is unset ("?"), not a crash
-            # that loses the reading: rtk's JSON can hold a huge int or text.
-            saved, pct = s.get("total_saved"), s.get("avg_savings_pct")
-            # The ledger keeps these two numbers and nothing else of rtk's
-            # answer, which can also hold project paths.
-            record["rtk"] = {"summary": {
-                key: value for key, value in
-                (("total_saved", saved), ("avg_savings_pct", pct))
-                if is_number(value)}}
-            brief.append("rtk saved %s (%s%%)"
-                         % ("%.1fM" % (saved / 1e6) if is_number(saved) else "?",
-                            "%.1f" % pct if is_number(pct) else "?"))
-        else:
-            record["errors"]["rtk"] = err
-            brief.append("rtk ERR")
-    else:
-        record["errors"]["rtk"] = "rtk binary not found"
-
-    out = os.path.expanduser(a.out)
-    parent = os.path.dirname(out)
-    if out == DEFAULT_OUT:
-        os.makedirs(parent, exist_ok=True)
-    # A ledger named elsewhere may live in another checkout, which may simply
-    # not be there. Say so instead of creating a lookalike tree that nothing
-    # will ever read.
-    if not os.path.isdir(parent):
-        print("agent-meter: %s does not exist; did the ledger's location move? "
-              "Set AGENT_METER_FILE, or copy local-agent-meter/.env.example to %s "
-              "and fill it in." % (parent, system_tools_config.config_dir(TOOL) / ".env"),
-              file=sys.stderr)
-        sys.exit(1)
-    # The rows first, so a JSONL line never says less than the database holds.
     write_rows(record, a)
-    prev = prior_ts(out)
-    gap = None if prev is None else int(
-        (datetime.datetime.strptime(record["ts"], "%Y-%m-%dT%H:%M:%SZ")
-         .replace(tzinfo=datetime.timezone.utc) - prev).total_seconds())
-    record["prior_gap_s"] = gap
-    if gap is not None and gap < DUP_GAP_S:
-        print("agent-meter: WARNING previous reading %ds ago, under the %ds floor -- "
-              "a second collector may be appending here. Check "
-              "`cron-jobs.sh verify agent-meter` and ~/Library/LaunchAgents for a "
-              "stray plist." % (gap, DUP_GAP_S), file=sys.stderr)
-    with open(out, "a", encoding="utf-8") as f:
-        f.write(json.dumps(record, separators=(",", ":"), allow_nan=False) + "\n")
-    # The cron log's one line says what the JSONL line says: no rows and why
-    # is ERR; some rows with a refused window among them names the count.
+    # The cron log's one line: no rows and why is ERR; some rows with a
+    # refused window among them names the count. One line per error follows.
     refused = sum(1 for key in record["errors"] if key.startswith("sd_db."))
+    counts = record["sd_db"]
     brief.append("sd_db %s" % (
         "ERR" if "sd_db" in record["errors"]
-        else "%d rows" % record["sd_db"]["rows"] + (", %d refused" % refused if refused else "")))
-    print("agent-meter: %s -> %s" % ("  ".join(brief) or "nothing readable", out))
-    # a partially failed reading is still a reading; exit 0 so cron stays quiet
-
-
-def parse_time(text):
-    """An ISO time, `Z` or offset, fractional seconds or none, as UTC."""
-    return datetime.datetime.fromisoformat(text.replace("Z", "+00:00")).astimezone(
-        datetime.timezone.utc)
-
-
-def window_key(reset):
-    """resetsAt to the nearest minute: cswap's value jitters by fractions
-    of a second between readings of one window."""
-    return (reset + datetime.timedelta(seconds=30)).replace(second=0, microsecond=0)
-
-
-def local(moment):
-    return moment.astimezone().strftime("%Y-%m-%d %H:%M %Z")
-
-
-def report_accounts(a) -> None:
-    """Per account: the current window's pace, then each past window's
-    pct at reset (the last reading before it), newest first."""
-    out = os.path.expanduser(a.out)
-    try:
-        # A line that is not UTF-8 is a malformed line, skipped below.
-        with open(out, encoding="utf-8", errors="replace") as f:
-            lines = f.readlines()
-    except OSError as e:
-        print("agent-meter: cannot read the ledger %s: %s" % (out, e.strerror or e),
-              file=sys.stderr)
+        else ", ".join(["%d rows" % counts["rows"]] + [
+            "%d %s" % (n, name) for name, n in (("refused", refused),
+                                                ("stale", counts.get("stale")),
+                                                ("seen", counts.get("seen"))) if n])))
+    print("agent-meter: %s" % "  ".join(brief))
+    for key, error in sorted(record["errors"].items()):
+        print(error_line(key, error))
+    # The rows are the reading's only record (sd:13554): a store that took
+    # none of a reading's windows lost it, so the run fails and the job
+    # framework reports it. A partial write, a reading stored before, or
+    # no reading at all (every provider failed) stays exit 0.
+    if lost(record):
         sys.exit(1)
-    windows = {}   # number -> {reset: (read_at, pct, expectedPct)}
-    active = {}    # number -> (read_at, active) of its latest reading
-    # Skip, never raise: one malformed reading costs that reading only.
-    malformed = (ValueError, KeyError, TypeError, AttributeError, OverflowError,
-                 usage_sources.ReadFailed)
-    for line in lines:
-        try:
-            record = usage_sources.decode(line)
-            stamp = record["ts"]
-            accounts = record.get("accounts") or []
-            if not isinstance(accounts, list):
-                continue
-        except malformed:
-            continue
-        for account in accounts:
-            try:
-                number, pct, reset = account["number"], account.get("pct"), account.get("resetsAt")
-                expected = account.get("expectedPct")
-                if not is_slot(number):
-                    continue
-                if not (is_number(pct) and is_pct(expected)) or not reset:
-                    continue
-                read_at = parse_time(account.get("fetchedAt") or stamp)
-                key = window_key(parse_time(reset))
-                # Both print in local time; a date at the edge of the
-                # calendar overflows there, so try it here.
-                local(key), local(read_at)
-                (key - read_at).total_seconds()
-            except malformed:
-                continue
-            seen = windows.setdefault(number, {}).get(key)
-            if seen is None or read_at >= seen[0]:
-                windows[number][key] = (read_at, pct, expected)
-            if number not in active or read_at >= active[number][0]:
-                active[number] = (read_at, account.get("active") is True)
-    if not windows:
-        print("agent-meter: no account readings in %s" % out)
-        return
-    now = datetime.datetime.now(datetime.timezone.utc)
-    print("agent-meter accounts: %s" % out)
-    print("Readings come every 4 h: \"used\" is the last reading before the reset,")
-    print("a lower bound; use after that reading is not in the ledger.")
-    for number in sorted(windows):
-        print()
-        print("account %s%s" % (number, " (active)" if active[number][1] else ""))
-        for reset in sorted(windows[number], reverse=True):
-            read_at, pct, expected = windows[number][reset]
-            if reset > now:
-                print("  now  resets %s  %s%% used, %s%% expected (read %s)"
-                      % (local(reset), fmt_pct(pct), fmt_pct(expected), local(read_at)))
-            else:
-                # A reading fetched after its own reset is the API's stale
-                # answer; say so rather than print a negative gap.
-                gap = (reset - read_at).total_seconds() / 3600
-                print("  reset %s  used >= %s%% (last read %.1f h %s)"
-                      % (local(reset), fmt_pct(pct), abs(gap),
-                         "before" if gap >= 0 else "after"))
+
+
+def lost(record):
+    """True when the store took no window of a reading that had some:
+    the import, the open or the transaction failed, or every window
+    was refused."""
+    if "sd_db" in record["errors"]:
+        return True
+    counts = record["sd_db"]
+    refused = any(key.startswith("sd_db.") for key in record["errors"])
+    return refused and not counts["rows"] and not counts.get("seen")
+
+
+def error_line(key, error):
+    """One bounded log line per error: a line break in the text cannot
+    forge a second line, and a long text is cut."""
+    return "agent-meter: error %s: %s" % (key, " ".join(str(error).split())[:500])
 
 
 def fmt_pct(value):
@@ -732,28 +541,19 @@ def fmt_pct(value):
 def main() -> None:
     p = argparse.ArgumentParser(prog="agent-meter.py", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", nargs="?", choices=["record", "accounts", "usage", "services", "help"],
-                   help="record (the default): append one reading; accounts: per cswap "
-                        "account, the pct used at each past 7-day reset and "
-                        "the current pace; usage: one row per 'usage "
+    p.add_argument("command", nargs="?", choices=["record", "usage", "services", "help"],
+                   help="record (the default): one meter row per provider "
+                        "window; usage: one row per 'usage "
                         "providers' line; services: one row per 'status "
                         "services' line")
-    # Resolved after parsing, for the commands that use it: it reads the
-    # tool's .env, which must not stop a usage run (sd:9718 review).
-    p.add_argument("--out", default=None,
-                   help="JSONL ledger to append to (default: AGENT_METER_FILE, "
-                        "else %s)" % DEFAULT_OUT.replace("%", "%%"))
     p.add_argument("--providers", default=",".join(PROVIDERS),
-                   help="comma-separated providers the ledger reading holds "
+                   help="comma-separated providers record reads "
                         "(default: %(default)s)")
     p.add_argument("--timeout", type=int, default=120,
                    help="seconds per meter command (default 120)")
-    where = p.add_mutually_exclusive_group()
-    where.add_argument("--db", default=None, metavar="PATH",
-                       help="sd database to write the meter rows to "
-                            "(default: %s, sd_db's own default)" % DEFAULT_DB)
-    where.add_argument("--no-db", action="store_true",
-                       help="write the JSONL line only, no meter rows")
+    p.add_argument("--db", default=None, metavar="PATH",
+                   help="sd database to write the rows to "
+                        "(default: %s, sd_db's own default)" % DEFAULT_DB)
     p.add_argument("--huggingface-error", metavar="TEXT",
                    help="usage: write the huggingface row from a ZeroGPU quota "
                         "error, '(60s requested vs. 0s left)', and read nothing else")
@@ -765,15 +565,9 @@ def main() -> None:
     if a.command == "help":
         p.print_help()
         return
-    if a.out is None and a.command in ("record", "accounts"):
-        a.out = default_out()
     if a.huggingface_error is not None and a.command != "usage":
         p.error("--huggingface-error goes with usage")
-    if a.no_db and a.command in ("usage", "services"):
-        p.error("--no-db: %s writes rows and nothing else" % a.command)
-    if a.command == "accounts":
-        report_accounts(a)
-    elif a.huggingface_error is not None:
+    if a.huggingface_error is not None:
         body = usage_sources.huggingface_error(
             a.huggingface_error, datetime.datetime.now(datetime.timezone.utc))
         if body is None:

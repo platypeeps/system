@@ -6694,6 +6694,13 @@ write_manifest() { # target, body-file, header-line...
     return 0
   fi
   capture_backup "$wm_target"
+  # profile-autocapture.sh commits or undoes only what capture wrote, and
+  # only while the file still holds these bytes (sd:13554). A hash git
+  # cannot give is recorded as unknown, which matches no file.
+  if [ -n "${MACHINE_SETUP_CAPTURE_LOG:-}" ]; then
+    wm_hash=$(git hash-object --no-filters -- "$wm_new" 2>/dev/null) || wm_hash=unknown
+    printf '%s\t%s\n' "$wm_hash" "$wm_target" >> "$MACHINE_SETUP_CAPTURE_LOG"
+  fi
   mv "$wm_new" "$wm_target"
 }
 
@@ -11194,6 +11201,8 @@ environment:
   MACHINE_SETUP_STATE     state dir (default ~/.config/machine-setup)
   MACHINE_SETUP_AGENT_GLOBS  extra LaunchAgent label globs capture owns,
                           beyond <prefix>.* (space-separated)
+  MACHINE_SETUP_CAPTURE_LOG  capture: a file to append each roster it writes
+                          to, with the bytes' git blob hash (profile-autocapture.sh)
   MACHINE_SETUP_SSH_KEYS  doctor: ssh identity files under ~, any one of which
                           counts (space-separated); unset means not checked
   MACHINE_SETUP_PLACEHOLDER_EXPECTED  doctor: folders whose .env may keep
