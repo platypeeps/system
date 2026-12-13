@@ -70,6 +70,7 @@ Headless claude runs (builders, reviews, cron jobs) take their key from `~/.conf
 machine-setup's `tooling` stage writes that block into env.sh.
 `keys` stores the items: for each account it reads a `claude setup-token` key hidden from the terminal, keeps the first copy of a repeated paste, and stores it only when one API call works and its `anthropic-organization-id` header is that account's `organizationUuid` (a 429 that names it counts: the key works on an account at its usage limit), so a key pasted at the wrong prompt overwrites no other account's item. A setup token names its organization but not its user, so accounts that share an organization get no key from `keys`.
 No key reaches an argument list, a file or the output.
+That call asks `claude-haiku-4-5` for one token; set `CSWAP_PROBE_MODEL` to another model name when that model retires.
 
 ## Changing flags
 
