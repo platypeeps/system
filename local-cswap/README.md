@@ -6,7 +6,8 @@ When machines rotate their accounts on their own, they drift apart, and the hub 
 
 ## How it works
 
-A local-cron-jobs job (`local-cron-jobs/examples/cswap-sync.job`) runs `cswap.sh sync` every minute on every machine.
+A local-cron-jobs job (`local-cron-jobs/examples/cswap-sync.job`) runs `cswap.sh sync` every 2 minutes on every machine.
+Every minute filed about 4,200 run reports a day (sd:13658); an installed copy keeps its schedule until `cron-jobs.sh install cswap-sync` reinstalls it from an updated job file.
 The machine's role decides what sync does:
 
 - **The hub** is the machine whose `sd db fence` reads `holder` (exit 0).
@@ -21,7 +22,7 @@ A fence that fails or prints anything else follows: an unknown answer must not m
 Sync switches nothing and exits 1 when the hub cannot be read, the row is unset or is no UUID, or no single account here has that id.
 It then prints `SD_REPORT_ATTENTION: data safe, one step failed: cswap sync <step>`, so Today lists the failure and nothing pushes to the phone.
 A hub that refuses this machine's `sd_db` build is not yet such a failure: the hub moved its pins, and `repo-sync.sh follow` catches up within its 5-minute job and 600 s bound.
-Sync then prints a `skipped:` line, switches nothing and exits 0; it counts these runs in `state/build-refusals` and fails from the 30th in a row (system sd:7407).
+Sync then prints a `skipped:` line, switches nothing and exits 0; it counts these runs in `state/build-refusals` and fails from the 15th in a row, 30 minutes (system sd:7407).
 A hub this machine cannot reach (`HubUnreachable`, or Tailscale cannot name this node) counts the same way: a tailnet drop of a minute or two opened a report on each satellite (sd:7650).
 So do a read its 60 s bound ends and a hub whose `tailscale whois` fails: a busy hub answered the next minute, after 145 reports in 30 days (sd:11359).
 It reads the row with the pack's `SD_FOLLOWED` marker set, so `sd` starts no follow of its own that the 60 s bound would cut part way.
