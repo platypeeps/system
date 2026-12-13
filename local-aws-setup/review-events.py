@@ -138,7 +138,7 @@ def aws(args, region, what, *argv):
     try:
         return json.loads(done.stdout)
     except ValueError:
-        raise Malformed("%s output is not JSON" % argv[1])
+        raise Malformed("%s output is not JSON" % argv[1]) from None
 
 
 def regions(args):
@@ -232,7 +232,7 @@ def record_of(item):
     try:
         record = json.loads(item["CloudTrailEvent"])
     except ValueError:
-        raise Malformed("a CloudTrailEvent is not JSON")
+        raise Malformed("a CloudTrailEvent is not JSON") from None
     if not isinstance(record, dict):
         raise Malformed("a CloudTrailEvent is not an object")
     who = record.get("userIdentity")
@@ -242,7 +242,7 @@ def record_of(item):
     try:
         moment = datetime.datetime.strptime(when, "%Y-%m-%dT%H:%M:%SZ")
     except ValueError:
-        raise Malformed("a CloudTrailEvent eventTime is not UTC ISO 8601")
+        raise Malformed("a CloudTrailEvent eventTime is not UTC ISO 8601") from None
     params = record.get("requestParameters")
     return record, who, moment.replace(tzinfo=datetime.timezone.utc), \
         params if isinstance(params, dict) else {}

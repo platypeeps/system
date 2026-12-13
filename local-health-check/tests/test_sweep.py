@@ -46,6 +46,14 @@ BOUNDED_WITHIN = DEFAULT_BOUND / 2
 RUN_TIMEOUT = 300
 
 
+def _session(pid):
+    """The session id of `pid`, or None once it is gone or not ours to read."""
+    try:
+        return os.getsid(pid)
+    except (ProcessLookupError, PermissionError):
+        return None
+
+
 def _log_stub(parent):
     """A `log` that prints no faults, first on PATH.
 
@@ -116,6 +124,7 @@ esac
         # be measured from the moment the hang began and not from the start
         # of a run whose other stages take however long the machine takes.
         cls.hang_started = cls.tmp / "hang-started"
+        cls.hang_pgid = cls.tmp / "hang-pgid"
         cls.hangs = _fixture(cls.root, "local-declares-hangs", "declares-hangs", f"""\
 echo "declares-hangs $1" >> "{cls.calls}"
 case "${{1:-}}" in
@@ -123,7 +132,8 @@ case "${{1:-}}" in
     echo "usage: declares-hangs.sh status"
     echo "  status  0 healthy, 3 nothing to check, 1 broken; {PHRASE}"
     exit 0 ;;
-  status) date +%s > "{cls.hang_started}"; sleep 600 ;;
+  status) date +%s > "{cls.hang_started}"
+          ps -o pgid= -p $$ | tr -d ' ' > "{cls.hang_pgid}"; sleep 600 ;;
   *) echo "usage: declares-hangs.sh status" >&2; exit 1 ;;
 esac
 """)
@@ -340,10 +350,18 @@ esac
         self.assertLess(waited, BOUNDED_WITHIN,
                         f"check ran {waited:.1f}s past the hang fixture's start")
 
+    def test_a_probe_runs_in_a_process_group_of_its_own(self):
+        # lib/bounded.sh runs each probe in its own group and ends the whole
+        # group at the bound (sd:13513): a probe never shares the run's.
+        pgid = self.hang_pgid.read_text().strip()
+        self.assertTrue(pgid.isdigit(), repr(pgid))
+        self.assertNotEqual(int(pgid), self.pgid)
+
     def test_nothing_the_run_spawned_survives_it(self):
         # The hang fixture's `sleep 600` is a child of the killed `sh`; the
-        # bound kills it too. Anything still in the run's process group --
-        # that sleep, a watchdog, a stray subshell -- is a leak.
+        # bound kills it too. Anything still in the run's session -- that
+        # sleep, a stray subshell -- is a leak. The session, not the group:
+        # each probe runs in a process group of its own (sd:13513).
         #
         # The group is read for up to SURVIVOR_GRACE seconds, because a
         # signal is delivered and a dead orphan reaped by launchd after the
@@ -353,12 +371,12 @@ esac
         deadline = time.monotonic() + SURVIVOR_GRACE
         while True:
             ps = subprocess.run(
-                ["ps", "-A", "-o", "pgid=,pid=,command="],
+                ["ps", "-A", "-o", "pid=,command="],
                 stdout=subprocess.PIPE, text=True, check=True,
             ).stdout
             survivors = [
                 line for line in ps.splitlines()
-                if line.split() and line.split()[0] == str(self.pgid)
+                if line.split() and _session(int(line.split()[0])) == self.pgid
             ]
             if not survivors or time.monotonic() >= deadline:
                 break
@@ -386,6 +404,52 @@ class ReadmeCountsByTheProbe(unittest.TestCase):
         text = (HERE.parent / "README.md").read_text()
         self.assertNotIn("grep -l 'local-health-check'", text)
         self.assertIn("status sweep: N tool(s) declared, M checked", text)
+
+
+class DeniedProcessGroupIsAFinding(unittest.TestCase):
+    """A bound that could not get a process group is a finding, not silence.
+
+    st_bounded exits 125 and runs nothing when setpgid is denied (sd:7901).
+    The help probe then reads no phrase and the tool drops out of the sweep
+    unseen, so `bounded` names the denial once (sd:13513). A `perl` stub
+    answers the bound's script with that refusal; any other call goes on.
+    """
+
+    def test_one_finding_names_the_denial(self):
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="health-check-denied."))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        root = tmp / "tools"
+        root.mkdir()
+        for n in ("one", "two"):
+            _fixture(root, f"local-declares-{n}", f"declares-{n}", f"""\
+case "${{1:-}}" in
+  help) echo "  status  0 healthy, 3 nothing to check; {PHRASE}" ;;
+  status) exit 0 ;;
+esac
+""")
+        path = _log_stub(tmp)
+        perl = tmp / "bin" / "perl"
+        real = shutil.which("perl")
+        perl.write_text(f"""#!/bin/sh
+case "$2" in *'setpgrp(0, 0)'*)
+  echo "st_bounded: process group denied" >&2; exit 125 ;;
+esac
+exec "{real}" "$@"
+""")
+        perl.chmod(0o755)
+        env = dict(os.environ, PATH=path, HEALTH_CHECK_TOOLS_ROOT=str(root),
+                   HEALTH_CHECK_STATE=str(tmp / "state"),
+                   HEALTH_CHECK_STATUS_BOUND="2")
+        proc = subprocess.Popen(["sh", str(SCRIPT), "check"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, env=env, start_new_session=True)
+        try:
+            out, err = proc.communicate(timeout=RUN_TIMEOUT)
+        finally:
+            kill_group(proc.pid)
+        heads = [l for l in out.splitlines() if "process group was denied" in l]
+        self.assertEqual(heads, ["- health check: a probe was not run, its "
+                                 "process group was denied"], out + err)
 
 
 class StatusBoundIsValidated(unittest.TestCase):
