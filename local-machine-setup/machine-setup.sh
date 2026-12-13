@@ -3096,12 +3096,14 @@ EOF
 # example dropped, so a hand-adapted command or a changed schedule reads
 # ok. Unknown, when git cannot answer, is no license to write: DIFFERS
 # when its lines but comments and schedule are not the example's.
-cron_copy_refresh() { # job file, job
+cron_copy_refresh() { # job file, job, [keep: no untouched copy is replaced]
   ccr_ex="$ROOT/local-cron-jobs/examples/$2.job"
   ! cmp -s "$ccr_ex" "$1" || return 0
   ccr_rc=0
   cron_copy_from_example "$1" "$2" || ccr_rc=$?
   if [ "$ccr_rc" = 0 ]; then
+    # A step of a waiting runner keeps its calendar (runner_hold).
+    [ -z "${3:-}" ] || return 0
     echo "  STALE   $1 — an untouched copy of an older local-cron-jobs/examples/$2.job; the example replaces it (backup kept)"
     run_ok backup_file "$1" && run install -m 644 "$ccr_ex" "$1"
     return 0
@@ -3239,6 +3241,8 @@ stage_cron() {
   # A `!name` line drops one, as it drops a fleet job.
   jobs=$( { manifest cron; printf '%s\n' "$repo_jobs"; printf '%s\n' "$host_jobs"; role_cron_jobs; } | awk 'NF && !seen[$0]++')
   jobs=$( { printf '%s\n' "$jobs"; runner_cron_jobs "$jobs"; } | awk 'NF && !seen[$0]++')
+  # Before any job: which runners wait, and whose steps keep their copies.
+  runner_hold "$jobs"
   # No return here: the sweep below still reports what is installed
   # (sd:10427).
   [ -n "$jobs" ] || echo "  no jobs in this profile"
@@ -3279,6 +3283,18 @@ stage_cron() {
     fi
     if [ "$j" = build-dispatch ] && ! dispatch_pack_ok; then continue; fi
     [ -z "$cw_tmp" ] || printf '%s\n' "$j" >> "$cw_tmp"
+    # A waiting runner (runner_hold) is not installed; one installed before
+    # is removed, or it would hold its steps' chain while they keep their
+    # own calendars. One whose steps could not be read is left as it is.
+    if printf '%s\n' $held_runners | grep -qxF -- "$j"; then
+      jp="$HOME/Library/LaunchAgents/$LABEL_PREFIX.cron.$j.plist"
+      if [ -f "$jp" ] && cron_plist_ours "$jp" "$j" 2>/dev/null; then
+        echo "  EXTRA   $j — installed, but it waits for a step's own calendar (DIFFERS above)"
+        cron_jobs uninstall "$j"
+      fi
+      continue
+    fi
+    ! printf '%s\n' $unread_runners | grep -qxF -- "$j" || continue
     # A wanted job with no job file anywhere cron-jobs.sh reads: install the
     # repository's own example (sd:8607). Without this, a job every machine
     # runs took a file copied by hand on each of them, and the stage reported
@@ -3301,7 +3317,12 @@ stage_cron() {
         echo "  DIFFERS $j — cron-jobs.sh cannot say which file defines it; not compared with local-cron-jobs/examples/$j.job"
       else
         case "$cf" in
-          "$seed_dir"/*) cron_copy_refresh "$cf" "$j" ;;
+          "$seed_dir"/*)
+            if printf '%s\n' $held_steps | grep -qxF -- "$j"; then
+              cron_copy_refresh "$cf" "$j" keep
+            else
+              cron_copy_refresh "$cf" "$j"
+            fi ;;
         esac
       fi
     fi
@@ -3349,7 +3370,6 @@ stage_cron() {
   if [ -n "$cw_tmp" ] && ! mv -f "$cw_tmp" "$cw_file"; then
     echo "  FAILED  $cw_file — could not be replaced; a runner job keeps the last record"
   fi
-  runner_mixed_report "$jobs"
   # The reverse direction: a job dropped from (or renamed in) the profile
   # leaves its installed plist firing forever — nothing above ever looks at
   # it again. A plist under <prefix>.cron.* whose job the manifest no longer
@@ -4578,29 +4598,51 @@ runner_cron_jobs() { # wanted jobs
     done
   done | drop_negated "$(profile_drops "$PROFILE" cron)" exact
 }
-# A wanted runner runs none of its steps while a wanted step of it keeps
-# its own calendar (local-cron-jobs/sd_steps.py runner): the steps'
-# calendars run, out of order (sd:13704 lane review). One DIFFERS line
-# per such step file, read by the runner's own code, not a second parser.
-runner_mixed_report() { # wanted jobs
-  for rmr_file in "$ROOT/local-cron-jobs/examples"/runner-*.job; do
-    rmr_job=$(basename "$rmr_file" .job)
-    printf '%s\n' "$1" | grep -qxF -- "$rmr_job" || continue
-    ! { sd_hub_only "$LABEL_PREFIX.cron.$rmr_job" && is_satellite && ! hub_holder; } || continue
-    rmr_steps=
-    for rmr_step in $(runner_steps "$rmr_file"); do
-      ! printf '%s\n' "$1" | grep -qxF -- "$rmr_step" || rmr_steps="$rmr_steps $rmr_step"
+# A wanted runner waits while a wanted step of it keeps its own calendar
+# in a copy this stage does not migrate: an edited one, or one in another
+# folder (sd:13704 lead review). It runs none of its steps then
+# (local-cron-jobs/sd_steps.py runner), so a step migrated to the manual
+# example ran nowhere. The stage then installs no runner and migrates none
+# of its steps: each keeps its own calendar, as before the runners. Sets
+# held_runners and held_steps; unread_runners for a runner whose steps'
+# calendars could not be read, which is left as it is. The calendars are
+# read by the runner's own code, not a second parser.
+runner_hold() { # wanted jobs
+  held_runners= held_steps= unread_runners=
+  for rh_file in "$ROOT/local-cron-jobs/examples"/runner-*.job; do
+    rh_job=$(basename "$rh_file" .job)
+    printf '%s\n' "$1" | grep -qxF -- "$rh_job" || continue
+    ! { sd_hub_only "$LABEL_PREFIX.cron.$rh_job" && is_satellite && ! hub_holder; } || continue
+    rh_steps=
+    for rh_step in $(runner_steps "$rh_file"); do
+      ! printf '%s\n' "$1" | grep -qxF -- "$rh_step" || rh_steps="$rh_steps $rh_step"
     done
-    [ -n "$rmr_steps" ] || continue
+    [ -n "$rh_steps" ] || continue
     # shellcheck disable=SC2086 # job names, split on purpose
-    if ! rmr_out=$(python3 "$ROOT/local-cron-jobs/sd_steps.py" calendars $rmr_steps); then
-      echo "  UNKNOWN $rmr_job — cannot read its steps' calendars"
+    if ! rh_out=$(python3 "$ROOT/local-cron-jobs/sd_steps.py" calendars $rh_steps); then
+      echo "  UNKNOWN $rh_job — cannot read its steps' calendars; it and its steps are left as they are"
+      unread_runners="$unread_runners $rh_job"
+      held_steps="$held_steps $rh_steps"
       continue
     fi
-    printf '%s\n' "$rmr_out" | while IFS= read -r rmr_line; do
-      [ -z "$rmr_line" ] ||
-        echo "  DIFFERS $rmr_job — $rmr_line; it runs none of its steps until that file sets JOB_SCHEDULE=\"manual\""
-    done
+    rh_held=
+    while IFS= read -r rh_line; do
+      [ -n "$rh_line" ] || continue
+      rh_step=${rh_line%% *}
+      rh_path=${rh_line##*) in }
+      # An untouched copy of an older example migrates with the others.
+      if [ -n "$seed_dir" ] && case "$rh_path" in "$seed_dir"/*) true ;; *) false ;; esac &&
+          cron_copy_from_example "$rh_path" "$rh_step"; then
+        continue
+      fi
+      echo "  DIFFERS $rh_job — $rh_line; the runner waits for it: not installed, and its steps keep their own calendars until that file sets JOB_SCHEDULE=\"manual\""
+      rh_held=1
+    done <<RHEOF
+$rh_out
+RHEOF
+    [ -n "$rh_held" ] || continue
+    held_runners="$held_runners $rh_job"
+    held_steps="$held_steps $rh_steps"
   done
 }
 # Ask the fence once, in the main shell, before any pipeline.

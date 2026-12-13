@@ -157,9 +157,13 @@ of its own, as a config copy edited by hand may, the runner runs none
 of its steps and prints one `SD_REPORT_ATTENTION` line naming each
 such file; the steps' own calendars run as before. Run beside such a
 step, a later one ran before the step it needs: offsite-verify passed
-on a day-old snapshot. machine-setup's cron stage reports the same
-state as `DIFFERS <runner>`. Set `JOB_SCHEDULE="manual"` in each named
-file, and the runner runs the chain in order.
+on a day-old snapshot. machine-setup's cron stage then lets the runner
+wait: it reports `DIFFERS <runner>` naming each such file, installs no
+runner (and removes one installed before), and migrates none of its
+steps' untouched copies to the manual example, so every step keeps its
+own calendar, as before the runners. Set `JOB_SCHEDULE="manual"` in
+each named file, and the next update migrates the steps together and
+installs the runner.
 
 A copy does not follow later fixes to its example. A PR that changes an
 example names, in its body, the commit that ports the change to the

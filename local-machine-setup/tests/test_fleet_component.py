@@ -650,6 +650,94 @@ class CronJobFromRepoExample(Case):
 REAL_GIT = shutil.which("git")
 
 
+RUNNER_STEPS = {
+    "runner-backup-nightly": ["sd-db-backup", "mirror-sync-nas", "offsite-verify"],
+    "runner-maintenance-nightly": ["repo-sync-nightly", "machine-setup-update-nightly",
+                                   "maintenance-nightly", "health-check-nightly"],
+}
+
+
+class CronRunnerWaitsForEditedStep(Case):
+    """Lead review of sd:13704: the steps' examples went manual and a
+    runner took their calendars. An edited step copy keeps its own
+    calendar, the untouched ones migrated, and the runner's hold left
+    every migrated step running nowhere. While a step copy keeps its own
+    calendar, the stage migrates none of the runner's steps and installs
+    no runner: each step keeps its calendar, as before the runners."""
+
+    def setUp(self):
+        super().setUp()
+        # Each step's example was a calendared job, then went manual; the
+        # runners came with it. Its copy here is that older example.
+        self.git("init", "-q")
+        self.olds = {}
+        for steps in RUNNER_STEPS.values():
+            for minute, step in enumerate(steps):
+                example = self.examples / f"{step}.job"
+                current = example.read_text()
+                self.assertIn('JOB_SCHEDULE="manual"\n', current, step)
+                self.olds[step] = (current, current.replace(
+                    'JOB_SCHEDULE="manual"\n', f'JOB_SCHEDULE="{minute} 4 * * *"\n'))
+                example.write_text(self.olds[step][1])
+        self.git("add", "-A")
+        self.git("commit", "-qm", "calendared steps")
+        for step, (current, _) in self.olds.items():
+            (self.examples / f"{step}.job").write_text(current)
+        self.git("commit", "-qam", "manual steps, scheduled runners")
+        write_exec(self.stubs / "git",
+                   "#!/bin/sh\nGIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "
+                   f"exec '{REAL_GIT}' \"$@\"\n")
+        self.jobs.mkdir(parents=True)
+
+    def git(self, *args):
+        subprocess.run([REAL_GIT, "-C", str(self.root), "-c", "user.name=t",
+                        "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false",
+                        *args], env=fixture_config.git_env(), check=True)
+
+    def stage(self, runner, edited=None):
+        """Every step of the runner as an untouched older copy, one edited
+        (its calendar moved) when `edited` names it; the runner installed."""
+        steps = RUNNER_STEPS[runner]
+        (self.profiles / "personal.cron").write_text("".join(f"{s}\n" for s in steps))
+        for step in steps:
+            text = self.olds[step][1]
+            if step == edited:
+                text = text.replace(" 4 * * *", " 5 * * *")
+            (self.jobs / f"{step}.job").write_text(text)
+            self.install_plist(step)
+        self.install_plist(runner)
+        result = self.run_script("update", "cron", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def test_an_edited_step_holds_the_migration_and_the_runner(self):
+        for runner, steps in RUNNER_STEPS.items():
+            for edited in (steps[0], steps[-1]):
+                with self.subTest(runner=runner, edited=edited):
+                    self.cron_log.write_text("")
+                    out = self.stage(runner, edited)
+                    for step in steps:
+                        copy = (self.jobs / f"{step}.job").read_text()
+                        self.assertNotIn('JOB_SCHEDULE="manual"', copy, step + "\n" + out)
+                        self.assertNotIn(f"STALE   {self.jobs / step}.job", out)
+                    calls = self.cron_calls()
+                    self.assertNotIn(f"install {runner}", calls, out)
+                    self.assertIn(f"uninstall {runner}", calls, out)
+                    self.assertIn(f"  DIFFERS {runner} — {edited} keeps its own calendar ", out)
+                    self.assertIn(f"in {self.jobs / edited}.job; the runner waits for it", out)
+
+    def test_untouched_steps_migrate_together_and_install_the_runner(self):
+        for runner, steps in RUNNER_STEPS.items():
+            with self.subTest(runner=runner):
+                self.cron_log.write_text("")
+                out = self.stage(runner)
+                for step in steps:
+                    self.assertEqual((self.jobs / f"{step}.job").read_text(),
+                                     self.olds[step][0], step + "\n" + out)
+                self.assertNotIn(f"DIFFERS {runner}", out)
+                self.assertNotIn(f"uninstall {runner}", self.cron_calls(), out)
+
+
 class CronJobRefreshFromExample(Case):
     """sd:11520: a seeded copy was never refreshed, so a fix to an
     example's JOB_COMMAND reached no machine that held a copy. A copy git
