@@ -305,20 +305,35 @@ class Git:
                 return name
         return "origin"
 
-    def owners(self, name):
-        """Owners of every push URL of remote NAME, or of every remote for None."""
+    def owners(self, name, push=True):
+        """Owners of every push URL of remote NAME, or of every remote for None.
+
+        PUSH=False reads the fetch URLs instead: gh's base repository.
+        """
         names = [name] if name else (self.out("remote") or "").split()
         if not names:
             raise Unknown
         owners = set()
         for remote in names:
-            urls = self.out("remote", "get-url", "--push", "--all", remote)
-            if urls is None:
+            found = self.out("remote", "get-url", *(["--push"] if push else []), "--all", remote)
+            if found is None:
                 if name and re.search(r"[/:]", name) and not name.startswith("-"):
                     return {remote_owner(name)}  # a URL or path, not a remote name
                 raise Unknown
-            owners |= {remote_owner(url) for url in urls.splitlines()}
+            owners |= {remote_owner(url) for url in found.splitlines()}
         return owners
+
+    def gh_owners(self):
+        """Owners gh writes to: the repository `gh repo set-default` chose,
+        else every remote (gh picks one we cannot predict)."""
+        chosen = self.out("config", "--get-regexp", r"^remote\..*\.gh-resolved$")
+        for line in (chosen or "").splitlines():
+            key, _, value = line.partition(" ")
+            if value == "base":
+                return self.owners(key[len("remote."):-len(".gh-resolved")], push=False)
+            if "/" in value:
+                return {repo_owner(value)}  # an older gh stored OWNER/REPO
+        return self.owners(None)
 
 
 def lex(command):
@@ -645,7 +660,7 @@ class Shell:
             self.owners |= repo.owners(target or repo.push_remote())
 
     def checkout_owners(self, env):
-        """Owners gh falls back to: GH_REPO, else every remote of the checkout."""
+        """Owners gh falls back to: GH_REPO, else the checkout's default repo."""
         named = env.get("GH_REPO")
         if named and is_dynamic(named):
             self.refuse("a gh write whose GH_REPO the shell computes")
@@ -655,7 +670,7 @@ class Shell:
         if self.cwd_dynamic:
             self.refuse("a gh write from a directory the shell computes")
             return set()
-        return Git(self.cwd, env).owners(None)
+        return Git(self.cwd, env).gh_owners()
 
     def gh(self, args, env):
         flags, words = options(args, GH_VALUE)

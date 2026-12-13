@@ -547,5 +547,48 @@ class ShellGrammar(TargetResolution):
         ])
 
 
+class RulingRound4(ShellGrammar):
+    """Lead ruling, round 4: the write's own target decides.
+
+    gh writes to the repository `gh repo set-default` chose, not to every
+    remote; a command substitution is one opaque word, so the flags and
+    targets after it still reach the check, and its own command is read.
+    """
+
+    test_an_unreadable_part_keeps_the_owners_already_found = None
+    test_a_write_behind_another_command_is_still_parsed = None
+    test_a_url_in_a_body_or_title_is_not_a_target = None
+    test_redirections_are_not_arguments = None
+    test_continuations_and_quoted_operators_lex_like_the_shell = None
+    test_flags_before_the_verb_do_not_hide_it = None
+    test_api_urls_name_the_owner_after_orgs_and_users = None
+    test_a_target_the_shell_computes_is_expanded_or_refused = None
+    test_a_domain_or_drive_id_counts_only_where_the_write_goes = None
+    test_a_flag_value_is_not_the_repository = None
+    test_a_boolean_flag_takes_no_value = None
+    test_a_curl_body_that_cites_a_list_domain_is_prose = None
+
+    def test_gh_writes_to_the_default_repository_only(self):
+        git("config", "remote.origin.gh-resolved", "base", cwd=self.fork)
+        self.table([
+            ("gh pr create --fill", "allow"),
+            ("gh api repos/{owner}/{repo}/issues -f title=t", "allow"),
+            ("gh pr create --fill -R modelcontextprotocol/spec", "deny"),
+            ("git push upstream main", "deny"),
+        ], cwd=self.fork)
+        git("config", "--unset", "remote.origin.gh-resolved", cwd=self.fork)
+        git("config", "remote.upstream.gh-resolved", "base", cwd=self.fork)
+        self.table([
+            ("gh pr create --fill", "deny"),
+            ("gh api repos/{owner}/{repo}/issues -f title=t", "deny"),
+        ], cwd=self.fork)
+        # An older gh stored OWNER/REPO instead of `base`.
+        git("config", "remote.upstream.gh-resolved", "operator/spec", cwd=self.fork)
+        self.table([("gh pr create --fill", "allow")], cwd=self.fork)
+
+    def test_no_default_repository_keeps_every_remote(self):
+        self.table([("gh pr create --fill", "deny")], cwd=self.fork)
+
+
 if __name__ == "__main__":
     unittest.main()
