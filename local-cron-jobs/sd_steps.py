@@ -21,7 +21,9 @@ usage: sd_steps.py shadow-sync|skill-intake|runner STEP...|help
                 named: its record, ~/.local/state/cron-jobs/wanted, holds
                 the jobs it decided by profile, hub role and `!` line
                 (sd:13704). With no usable record, every step with a job
-                file runs and one with none is skipped and named. A failed
+                file runs and one with none is skipped and named. A step
+                a `!name` line in this machine's <profile>.cron drops is
+                skipped and named on every run, record or none. A failed
                 step does not stop the next; the runner exits 1 when any
                 failed.
 
@@ -142,6 +144,36 @@ def wanted_jobs(environ) -> set[str] | None:
     return {line for line in text.split("\n") if JOB_NAME.fullmatch(line)} or None
 
 
+def profile_drops(environ) -> set[str]:
+    """The names the `!name` lines of this machine's <profile>.cron drop,
+    read as machine-setup reads them (load_profile, profile_drops); none
+    when no profile is recorded or its file cannot be read.
+
+    Read on each run: the record changes only when the cron stage
+    applies, so a `!` line added since went unheeded (sd:13704)."""
+    home = environ.get("HOME") or os.path.expanduser("~")
+    name = environ.get("MACHINE_SETUP_PROFILE", "")
+    try:
+        if not name:
+            state = environ.get("MACHINE_SETUP_STATE") or os.path.join(home, ".config/machine-setup")
+            name = Path(state, "profile").read_text(encoding="utf-8").split("\n", 1)[0].strip()
+        folder = environ.get("MACHINE_SETUP_PROFILE_DIR") or os.path.join(
+            environ.get("SYSTEM_TOOLS_CONFIG") or os.path.join(
+                environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "system"),
+            "machine-setup", "profiles")
+        if not JOB_NAME.fullmatch(name):
+            return set()
+        text = Path(folder, f"{name}.cron").read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return set()
+    drops = set()
+    for line in text.split("\n"):
+        line = line.split("#", 1)[0].strip()
+        if line.startswith("!") and line[1:].split():
+            drops.add(line[1:].split()[0])
+    return drops
+
+
 def defined(step: str, run=subprocess.run) -> bool:
     """Whether a job file defines the step in a folder cron-jobs.sh reads.
     True when the folders cannot be asked: no answer is no licence to skip."""
@@ -163,8 +195,12 @@ def runner(environ, steps: list[str], run=subprocess.run) -> int:
     rc = 0
     for step in steps:
         # Read before each step: machine-setup-update is a step, and its
-        # cron stage rewrites the record.
+        # cron stage rewrites the record; a profile pull can add a `!` line.
         wanted = wanted_jobs(environ)
+        if step in profile_drops(environ):
+            print(f"skipped: {step} is dropped by `!{step}` in this machine's profile",
+                  flush=True)
+            continue
         if wanted is None:
             # No cron stage has applied here yet, or the machine is set up
             # by hand: a step with a job file is one it can run; one with

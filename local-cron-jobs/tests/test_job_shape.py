@@ -119,12 +119,15 @@ class OrderedRunners(unittest.TestCase):
     `!` line, from the stage's record, and reports the others as skipped."""
 
     def run_runner(self, name: str, fail: str = "", wanted: str | None = None,
-                   defined: list[str] | None = None, dirs_rc: int = 0) -> tuple[int, list[str], str]:
+                   defined: list[str] | None = None, dirs_rc: int = 0,
+                   profile: str | None = None) -> tuple[int, list[str], str]:
         """Run the runner's command. `wanted` is the cron stage's record of
         this machine's jobs, as text; None leaves no record. `defined` names
         the steps with a job file here (default: every step); `dirs_rc` is
         what `cron-jobs.sh dirs` exits. No plist is installed in any case:
-        a run needs none."""
+        a run needs none. `profile` is this machine's <profile>.cron
+        text, its profile recorded as machine-setup records it; None
+        records no profile."""
         import shutil
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
@@ -144,6 +147,12 @@ class OrderedRunners(unittest.TestCase):
             state.mkdir(parents=True)
             if wanted is not None:
                 (state / "wanted").write_text(wanted)
+            if profile is not None:
+                (root / "home/.config/machine-setup").mkdir(parents=True)
+                (root / "home/.config/machine-setup/profile").write_text("laptop\n")
+                profiles = root / "home/.config/system/machine-setup/profiles"
+                profiles.mkdir(parents=True)
+                (profiles / "laptop.cron").write_text(profile)
             command = job_command(EXAMPLES / f"{name}.job").replace(str(FOLDER), str(folder))
             run = subprocess.run(["/bin/bash", "-c", command], capture_output=True, text=True,
                                  timeout=30, env={"PATH": os.environ.get("PATH", ""),
@@ -193,6 +202,30 @@ class OrderedRunners(unittest.TestCase):
                 self.assertEqual(calls, [f"run {step}" for step in wanted])
                 for step in set(RUNNERS[name]) - set(wanted):
                     self.assertIn(f"skipped: {step} is not one of this machine's jobs", out)
+
+    def test_a_step_the_profile_drops_is_skipped_on_every_run(self) -> None:
+        """Review round 4 of sd:13704: the record changes only when the
+        cron stage applies, so a `!` line added since, or one on a machine
+        whose stage never applied, was ignored and the step ran. The
+        runner reads the profile's `!` lines itself on each run."""
+        steps = RUNNERS["runner-backup-nightly"]
+        drops = "# hub\nrunner-backup-nightly\n ! mirror-sync-nas # not here\n"
+        for wanted in (None, "".join(f"{j}\n" for j in steps)):
+            with self.subTest(wanted=wanted):
+                rc, calls, out = self.run_runner("runner-backup-nightly", wanted=wanted,
+                                                 profile=drops)
+                self.assertEqual(calls, ["run sd-db-backup", "run offsite-verify"], out)
+                self.assertEqual(rc, 0, out)
+                self.assertIn("skipped: mirror-sync-nas is dropped by `!mirror-sync-nas`", out)
+
+    def test_a_profile_with_no_drops_skips_nothing(self) -> None:
+        """An unread or drop-free profile takes nothing from the record."""
+        steps = RUNNERS["runner-backup-nightly"]
+        for profile in ("", "runner-backup-nightly\n!mirror-sync-nas-old\n", "\xff\xfe!"):
+            with self.subTest(profile=profile):
+                rc, calls, out = self.run_runner("runner-backup-nightly", profile=profile,
+                                                 wanted="".join(f"{j}\n" for j in steps))
+                self.assertEqual(calls, [f"run {step}" for step in steps], out)
 
     def test_a_wanted_step_runs_with_no_plist_installed(self) -> None:
         """Review round 2 of sd:13704: a lost plist read as "this machine

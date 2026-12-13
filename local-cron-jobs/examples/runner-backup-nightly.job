@@ -9,7 +9,8 @@
 # a hub may drop it with `!mirror-sync-nas` (sd:13704). The stage's
 # record, ~/.local/state/cron-jobs/wanted, decides, not a plist: a
 # lost plist skips nothing. With no record, as before the stage first
-# applies, every step with a job file runs.
+# applies, every step with a job file runs. A `!name` line in this
+# machine's profile .cron skips that step on every run, record or none.
 #
 # Nightly at 05:05, sd-db-backup's old slot, after nas-full-copy leaves
 # the share at 05:00 (sd:11551). The step jobs are manual since
