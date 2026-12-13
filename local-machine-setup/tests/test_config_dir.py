@@ -42,7 +42,7 @@ class ConfigDirTest(unittest.TestCase):
 
     def test_a_missing_config_dir_names_the_path_and_the_examples(self):
         config = self.base / "nowhere"
-        for verb in (["profiles"], ["report"], ["setup"], ["compare", "a", "b"]):
+        for verb in (["profiles"], ["setup"]):
             with self.subTest(verb=verb):
                 result = self.run_script(*verb, config=config)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
@@ -64,7 +64,7 @@ class ConfigDirTest(unittest.TestCase):
                          ["personal", "work", "(plus common, which layers under every profile)"])
 
     def test_an_unknown_profile_lists_the_known_ones(self):
-        result = self.run_script("report", "nosuch", config=fixture_config.CONFIG)
+        result = self.run_script("setup", "nosuch", config=fixture_config.CONFIG)
         self.assertEqual(result.returncode, 1)
         self.assertIn("unknown profile 'nosuch' (want: personal, work)", result.stderr)
 
@@ -74,10 +74,17 @@ class ConfigDirTest(unittest.TestCase):
         result = self.run_script("profiles", config=config)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines()[0], "laptop")
-        result = self.run_script("report", "laptop", config=config)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("local.system-tools.sd-dashboard", result.stdout)
-        self.assertIn("497799835 Xcode", result.stdout)
+
+    def test_the_pruned_verbs_are_gone(self):
+        # sd:13791: zero-caller manual verbs were cut (ruling on sd:13510).
+        for verb in ("triage", "compare", "report", "adopt", "apps", "checklist"):
+            with self.subTest(verb=verb):
+                result = self.run_script(verb, config=fixture_config.CONFIG)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("usage:", result.stderr)
+        result = self.run_script("help", config=fixture_config.CONFIG)
+        for verb in ("triage", "compare", "report", "adopt", "apps", "checklist"):
+            self.assertNotRegex(result.stdout, rf"(?m)^  {verb}\b")
 
 
 if __name__ == "__main__":

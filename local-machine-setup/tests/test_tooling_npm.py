@@ -204,13 +204,6 @@ class ToolingNpmTest(unittest.TestCase):
         self.assertNotIn("npm", out)
         self.assertFalse(self.npm_log.exists(), out)
 
-    def test_report_lists_the_npm_kind(self):
-        (self.profiles / "personal.npm").write_text(f"{ABSENT}\n")
-
-        result = self.run_verb("report", "personal")
-
-        self.assertIn("    npm (1)", result.stdout, result.stdout + result.stderr)
-
 
 if __name__ == "__main__":
     unittest.main()

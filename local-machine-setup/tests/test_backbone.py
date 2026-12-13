@@ -290,6 +290,17 @@ class SetupAndStatusTest(unittest.TestCase):
         self.assertIn("DIFFERS tailscale serve https:4339 already serves https://host.example-tailnet.invalid:4339", out)
         self.assertNotIn("[dry-run] tailscale serve --bg --https=4339", out)
 
+    def test_a_stopped_tailscale_names_every_step_that_starts_it(self):
+        """sd:13791 review: brew installs tailscale but starts no daemon, so
+        `tailscale up` alone fails on a fresh machine; the line names both
+        steps the removed `checklist` verb carried."""
+        write_stub(self.fixture.stubs, "tailscale", 'exit 1\n')
+        out = self.stage_lines("update", "sd")
+        line = next(l for l in out.splitlines() if "tailscale not running" in l)
+        self.assertIn("sudo brew services start tailscale", line)
+        self.assertIn("sudo tailscale up --ssh --accept-routes", line)
+        self.assertLess(line.index("brew services start"), line.index("tailscale up"))
+
     def test_setup_lists_the_dashboard_agent_as_an_action(self):
         out = self.stage_lines("setup", "agents")
         label = "local.system-tools.sd-dashboard"

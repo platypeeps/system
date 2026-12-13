@@ -7,6 +7,7 @@ When machines rotate their accounts on their own, they drift apart, and the hub 
 ## How it works
 
 A local-cron-jobs job (`local-cron-jobs/examples/cswap-sync.job`) runs `cswap.sh sync` every 5 minutes on every machine (sd:13542).
+Every minute filed about 4,200 run reports a day (sd:13658); an installed copy keeps its schedule until `cron-jobs.sh install cswap-sync` reinstalls it from an updated job file.
 The machine's role decides what sync does:
 
 - **The hub** is the machine whose `sd-db fence` reads `holder` (exit 0).

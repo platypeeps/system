@@ -64,13 +64,14 @@ class DependencyExtras(unittest.TestCase):
         write_exec(self.stubs / "mas", "#!/bin/sh\nexit 0\n")
         fixture_config.seal(self, self.stubs)
 
-    def run_verb(self, *args):
+    def run_verb(self, *args, extra=None):
         env = {
             "HOME": str(self.home),
             "MACHINE_SETUP_STATE": str(self.state),
             "PATH": f"{self.stubs}:/usr/bin:/bin:/usr/sbin:/sbin",
             "LANG": "en_US.UTF-8",
             **fixture_config.env(self.config_root),
+            **(extra or {}),
         }
         return subprocess.run([str(self.folder / "machine-setup.sh"), *args], env=env,
                               capture_output=True, text=True, cwd=self.tmp.name,
@@ -88,6 +89,23 @@ class DependencyExtras(unittest.TestCase):
         written = [line for line in (self.profiles / "personal.brew").read_text().splitlines()
                    if line.strip() and not line.startswith("#")]
         self.assertEqual(written, ["example-tool"], result.stdout + result.stderr)
+
+    def test_capture_records_each_roster_it_writes_and_its_hash(self):
+        """REGRESSION (sd:13554): profile-autocapture commits or undoes only
+        what capture wrote, so MACHINE_SETUP_CAPTURE_LOG names each roster
+        written with the blob hash of the bytes written."""
+        log = pathlib.Path(self.tmp.name) / "capture.log"
+        log.write_text("")
+        result = self.run_verb("capture", "--apply", "--additive",
+                               extra={"MACHINE_SETUP_CAPTURE_LOG": str(log)})
+        rows = [line.split("\t") for line in log.read_text().splitlines()]
+        named = {pathlib.Path(path).name: digest for digest, path in rows}
+        roster = self.profiles / "personal.brew"
+        self.assertIn("personal.brew", named, result.stdout + result.stderr)
+        want = subprocess.run(["git", "hash-object", "--no-filters", "--", str(roster)],
+                              capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(named["personal.brew"], want)
+        self.assertEqual({pathlib.Path(path).parent for _, path in rows}, {self.profiles})
 
 
 if __name__ == "__main__":
