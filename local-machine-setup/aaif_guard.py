@@ -81,6 +81,48 @@ GIT_PUSH_VALUE = {"-o", "--push-option", "--receive-pack", "--exec", "--repo"}
 # gh flags that take prose in every command that has them: their value is no target.
 GH_VALUE = {"-R", "--repo", "-b", "--body", "-t", "--title", "-F", "--body-file",
             "-n", "--notes", "--notes-file", "--subject", "--description"}
+# Value flags per write verb, from each verb's `--help` (gh 2.106). A flag
+# missing here is boolean: it takes no word, so a computed word after it
+# stays a target and refuses (fails closed).
+GH_VERB_VALUE = {
+    "pr create": "-a --assignee --attach -B --base -H --head -l --label -m --milestone"
+                 " -p --project --recover -r --reviewer -T --template",
+    "pr close": "-c --comment",
+    "pr comment": "--attach",
+    "pr edit": "--add-assignee --add-label --add-project --add-reviewer --attach"
+               " -B --base -m --milestone --remove-assignee --remove-label"
+               " --remove-project --remove-reviewer",
+    "pr lock": "-r --reason",
+    "pr merge": "-A --author-email",
+    "pr reopen": "-c --comment",
+    "issue create": "-a --assignee --attach --blocked-by --blocking -l --label"
+                    " -m --milestone --parent -p --project --recover -T --template --type",
+    "issue close": "-c --comment --duplicate-of -r --reason",
+    "issue comment": "--attach",
+    "issue develop": "-b --base --branch-repo --name --worktree",
+    "issue edit": "--add-assignee --add-blocked-by --add-blocking --add-label"
+                  " --add-project --add-sub-issue --attach -m --milestone --parent"
+                  " --remove-assignee --remove-blocked-by --remove-blocking"
+                  " --remove-label --remove-project --remove-sub-issue --type",
+    "issue lock": "-r --reason",
+    "issue reopen": "-c --comment",
+    "release create": "--discussion-category --notes-start-tag --target",
+    "release edit": "--discussion-category --tag --target",
+    "repo create": "-d -g --gitignore -l --license -r --remote -s --source --team"
+                   " -p --template",
+    "repo edit": "--add-topic --default-branch -d --remove-topic"
+                 " --squash-merge-commit-message --visibility",
+    "repo sync": "--branch -s --source",
+    "label create": "-c --color -d",
+    "label edit": "-c --color -d --name",
+    "secret delete": "-a --app -e --env -o --org",
+    "secret set": "-a --app -e --env --env-file -f -o --org -r --repos -v --visibility",
+    "variable delete": "-e --env -o --org",
+    "variable set": "-e --env --env-file -f -o --org -r --repos -v --visibility",
+    "workflow run": "-r --ref",
+    "run rerun": "-j --job",
+    "cache delete": "-r --ref",
+}
 GH_API_SHORT = set("XfFHpqtR")
 CURL_SHORT = set("XdFTHoeuAbcCEKmrwxyYzQ")
 GH_API_VALUE = {"-X", "--method", "--field", "--raw-field", "--input", "--header",
@@ -627,12 +669,12 @@ class Shell:
         if words[0] not in GH_GROUPS or len(words) < 2 or words[1] in GH_READS:
             return
         self.writes += 1
+        # Only the verb's value flags take the next word; every other flag is
+        # boolean and `--` ends the flags, so a computed target stays a target.
+        verb = GH_VERB_VALUE.get(f"{words[0]} {words[1]}", "").split()
+        flags, words = options(args, GH_VALUE | set(verb))
         repos = [v for name, v in flags if name in ("-R", "--repo") and v]
-        # A computed word right after a flag is that flag's value (`--head "$b"`),
-        # not the PR or repository the command names.
-        valued = {id(args[k + 1]) for k in range(len(args) - 1)
-                  if args[k].startswith("-") and "=" not in args[k]}
-        targets = [w for w in words[2:] if not (is_dynamic(w) and id(w) in valued)]
+        targets = words[2:]
         if any(is_dynamic(v) for v in repos + targets):
             self.refuse("a gh write whose repository the shell computes")
             return

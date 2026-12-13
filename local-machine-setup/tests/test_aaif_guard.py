@@ -505,6 +505,35 @@ class ShellGrammar(TargetResolution):
         ])
         self.table([('gh pr create --head "$UNSET_BRANCH_VAR" --fill', "deny")], cwd=self.theirs)
 
+    def test_a_boolean_flag_takes_no_value(self):
+        """Ruled blockers 1 and 2 of round 4: only a flag the verb's table
+        names takes the next word; a boolean flag or `--` leaves a computed
+        target a target."""
+        self.table([
+            ('gh pr comment --edit-last "$UNSET_URL_VAR" -b hi', "deny"),
+            ('gh pr comment -- "$UNSET_URL_VAR"', "deny"),
+            ('gh issue close -- "$UNSET_URL_VAR"', "deny"),
+            ('gh pr merge --squash "$UNSET_URL_VAR"', "deny"),
+            ('gh pr merge --squash "$(echo https://github.com/aaif/x/pull/1)"', "deny"),
+            ('gh pr merge -R operator/x --squash "$(cat pr-url.txt)"', "deny"),
+            ('gh pr merge -m "$UNSET_URL_VAR"', "deny"),
+            ('gh repo delete --yes "$UNSET_REPO_VAR"', "deny"),
+            ('gh pr create --head "$(git branch --show-current)" --fill', "allow"),
+            ('gh pr create -H "$UNSET_BRANCH_VAR" -m "$UNSET_MILESTONE"', "allow"),
+            ('gh issue close 2 --duplicate-of "$UNSET_URL_VAR"', "allow"),
+            ('gh pr comment 1 -F - --edit-last', "allow"),
+        ])
+        # The same class in a wrapper: a flag's value is not the command.
+        url = "https://github.com/aaif/x/pull/1"
+        self.table([
+            (f"nice -n 5 gh pr merge {url}", "deny"),
+            (f"sudo -u operator gh pr merge {url}", "deny"),
+            (f"env -u GH_REPO gh pr merge {url}", "deny"),
+            (f"timeout -s KILL 5 gh pr merge {url}", "deny"),
+            (f"timeout -k 5 10 gh pr merge {url}", "deny"),
+            (f"timeout -- 5 gh pr merge {url}", "deny"),
+        ])
+
     def test_a_curl_body_that_cites_a_list_domain_is_prose(self):
         """Ruled blocker 3: the domain counts in the URL a curl write goes to."""
         (self.config / "machine-setup/aaif-protected.json").write_text(
