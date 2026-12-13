@@ -4,7 +4,6 @@ paths:
   - "local-msgsnap/**"
   - "local-mirror-sync/**"
   - "local-notify/**"
-  - "local-obsidian-review/**"
   - "local-kev/**"
   - "local-cswap/**"
   - "local-maintenance/**"
