@@ -1,5 +1,5 @@
 # One freshness and readability check per local backup target (sd:13528):
-# the nightly and hourly sd-db snapshot roots and the config tarballs.
+# the nightly and hourly sd db snapshot roots and the config tarballs.
 # offsite-verify proves the NAS snapshot restores; this proves the newest
 # local copy of each target exists, is inside its age bound and reads.
 # The targets live in <config>/mirror-sync/backup-verify.conf; copy

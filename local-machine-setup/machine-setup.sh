@@ -90,7 +90,6 @@ STAGES="brew release shell appstore bin dotfiles envs prompts repos tmpdisk cron
 # The verbs dispatch accepts, in help's order. Help and the no-arg usage print
 # this list; three hand copies of it disagreed (sd:3548).
 VERBS="setup update capture status doctor test upgrade upgrade-report decommission profiles candidates promote"
-KINDS="tap brew cask mas service cron agent macos app obsidian iterm2 spotlight satellite node npm mailto release sdconfig unity"
 
 # Directories that hold credentials in the clear and are created world-readable
 # by the tools that own them. Codex snapshots the whole shell environment —
@@ -648,7 +647,7 @@ node_versions() {
 # fnm's to resolve, and a pin is passed to fnm install. Fails when the
 # repository list does not answer.
 node_pins() {
-  np_rows=$(bound_step 60 "$SD_PACK_ROOT/bin/sd-db" repo list --managed 2>/dev/null </dev/null) || return 1
+  np_rows=$(bound_step 60 "$SD_PACK_ROOT/bin/sd" db repo list --managed 2>/dev/null </dev/null) || return 1
   # `sd-db: <path>  <remote>  ...`: two spaces between fields.
   printf '%s\n' "$np_rows" | sed -n 's/^sd-db: //p' | while IFS= read -r np_row; do
     np_repo=${np_row%%  *}
@@ -1389,7 +1388,7 @@ tailscale_runs_app() {
     manifest cask | grep -qx tailscale-app
 }
 
-# The tailscale-app cask ships no CLI, and sd-db, repo-sync.sh and this
+# The tailscale-app cask ships no CLI, and sd db, repo-sync.sh and this
 # script call `tailscale` from PATH (sd:6554). A wrapper goes in
 # ~/.local/bin, first on JOB_PATH and the login PATH: through a symlink the
 # app dies, its bundle identifier unknown (sd:6583). The wrapper is the
@@ -2471,8 +2470,8 @@ leak_guards() {
     echo "  SKIP    leak guard hooks: $guard is missing from the main checkout"
     return 0
   fi
-  if ! rows=$("$SD_PACK_ROOT/bin/sd-db" repo list --managed 2>/dev/null </dev/null); then
-    echo "  SKIP    leak guard hooks: sd-db repo list --managed failed"
+  if ! rows=$("$SD_PACK_ROOT/bin/sd" db repo list --managed 2>/dev/null </dev/null); then
+    echo "  SKIP    leak guard hooks: sd db repo list --managed failed"
     return 0
   fi
   offline=0
@@ -2934,8 +2933,8 @@ config_clone() {
 }
 
 local_blocks() {
-  if ! rows=$("$SD_PACK_ROOT/bin/sd-db" repo list 2>/dev/null </dev/null); then
-    echo "  SKIP    CLAUDE.local.md shared keys: sd-db repo list failed"
+  if ! rows=$("$SD_PACK_ROOT/bin/sd" db repo list 2>/dev/null </dev/null); then
+    echo "  SKIP    CLAUDE.local.md shared keys: sd db repo list failed"
     return 0
   fi
   # `sd-db: <path>  <url>  ...  <runner merge>`: two spaces between fields,
@@ -3231,7 +3230,7 @@ stage_cron() {
   # Without the fence's answer the sweep cannot tell a role job from a
   # dropped one; the next run sweeps once it reads (review).
   if [ "${HUB_FENCE:-}" = unread ]; then
-    echo "  MISSING hub fence — sd-db fence could not be read; no job is uninstalled this run"
+    echo "  MISSING hub fence — sd db fence could not be read; no job is uninstalled this run"
     sweep=0
   fi
   # A hub profile wants the role jobs that run from their example as well:
@@ -4194,7 +4193,7 @@ stage_tooling() {
         fi
       done
     else
-      echo "  SKIP    node pins: sd-db repo list --managed failed"
+      echo "  SKIP    node pins: sd db repo list --managed failed"
     fi
     node_link
   else
@@ -4464,7 +4463,7 @@ open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")' "$hud_config"
 # doctor's question (doctor_sd below); this stage asks only whether the
 # pieces exist, which is the question `update --apply` can act on.
 #
-# One database path, and not an override: `sd-db init` creates this file
+# One database path, and not an override: `sd db init` creates this file
 # and no other, and the library and the dashboard both default to
 # it. An SD_DB_PATH used to move it here alone, so the stage and doctor
 # could check a file no agent opened (sd:1177). A service config that names
@@ -4509,7 +4508,7 @@ is_satellite() {
   [ -n "$(manifest satellite)" ] || [ -e "$SD_HUB_CONFIG" ]
 }
 # The hub role as a state, not a profile (hub failover, sd:4012). A machine
-# holds it while hub.json is gone, the database is here and `sd-db fence`
+# holds it while hub.json is gone, the database is here and `sd db fence`
 # reads holder; `off`, an unset sd.hub_name, is not enough, since promote
 # takes the name before it installs the role. Any profile can hold it: a
 # repaired hub takes the role back with its hub profile (round 2). Asked once
@@ -4521,7 +4520,7 @@ hub_holder() {
     if [ ! -e "$SD_HUB_CONFIG" ] && [ -f "$SD_DB" ]; then
       # A fence that cannot be read is no answer: HUB_FENCE=unread lets
       # the cron sweep keep the role's jobs (review).
-      if hr_fence=$(bound_step 120 "$SD_PACK_ROOT/bin/sd-db" fence 2>/dev/null); then
+      if hr_fence=$(bound_step 120 "$SD_PACK_ROOT/bin/sd" db fence 2>/dev/null); then
         case "$hr_fence" in *"fence: holder:"*) HUB_HOLDER=yes ;; esac
       else
         HUB_FENCE=unread
@@ -4753,7 +4752,7 @@ stage_sd() {
     # Named so --fail-on-drift sees it: an agent loaded against no database
     # restarts on its throttle interval forever and still reads `ok loaded`.
     echo "  MISSING database $SD_DB — no database yet"
-    run "$SD_PACK_ROOT/bin/sd-db" init
+    run "$SD_PACK_ROOT/bin/sd" db init
   fi
   sd_database_elsewhere | while IFS= read -r elsewhere; do
     echo "  DIFFERS database: $elsewhere, not $SD_DB — this stage builds and doctor checks only $SD_DB; remove the key or point it there"
@@ -4839,7 +4838,7 @@ stage_satellite() {
   # decides which role is wrong. On a hub profile the sd stage's one EXTRA
   # for hub.json names the conflict instead (criterion 7).
   if ! plain_hub && hub_holder; then
-    echo "  SKIP    this machine holds the hub role (promoted): no hub.json, the database is here, and sd-db fence reads holder"
+    echo "  SKIP    this machine holds the hub role (promoted): no hub.json, the database is here, and sd db fence reads holder"
     return 0
   fi
   if ! sd_in_profile && is_satellite; then
@@ -7695,7 +7694,7 @@ doctor_sd() {
     if [ "$integrity" = ok ]; then
       echo "  ok      database $SD_DB passes integrity_check"
     else
-      doctor_fail "database $SD_DB integrity_check: $integrity — restore a dated backup: sd-db restore <backup root>/<date> (SD_DB_BACKUP_ROOT, or the pack's default)"
+      doctor_fail "database $SD_DB integrity_check: $integrity — restore a dated backup: sd db restore <backup root>/<date> (SD_DB_BACKUP_ROOT, or the pack's default)"
     fi
   fi
   # A here-document and not a pipe, so doctor_fail counts in this shell.
@@ -7772,7 +7771,7 @@ doctor_sd_versions() {
   fi
   echo "  --      sd_db in the pack's lib/ $lib: built for schema $lib_schema; database at schema ${db_schema:-none}"
   if [ -n "$db_schema" ] && [ "$db_schema" != "$lib_schema" ]; then
-    doctor_fail "database schema $db_schema DIFFERS from the pack's lib/ $lib_schema — after a backup, with sd-dashboard and sd-serve stopped: $SD_PACK_ROOT/bin/sd-db migrate"
+    doctor_fail "database schema $db_schema DIFFERS from the pack's lib/ $lib_schema — after a backup, with sd-dashboard and sd-serve stopped: $SD_PACK_ROOT/bin/sd db migrate"
   fi
   # The pack's own interpreter may be absent; one the operator named must exist.
   seen=" "
@@ -9786,9 +9785,9 @@ hub_ready() {
   # The lanes this machine runs as hub: every managed repository with no lane
   # host and every one it hosts, pushed with the one active gh login (design,
   # "One GitHub login for both sets").
-  if hr_repos=$(bound_step 60 "$SD_PACK_ROOT/bin/sd-db" repo list --managed 2>/dev/null); then
+  if hr_repos=$(bound_step 60 "$SD_PACK_ROOT/bin/sd" db repo list --managed 2>/dev/null); then
     hr_host=$(hostname -s | tr '[:upper:]' '[:lower:]')
-    # sd-db repo list: path, remote, managed, ci, [further fields,] lane host, merge; two spaces apart.
+    # sd db repo list: path, remote, managed, ci, [further fields,] lane host, merge; two spaces apart.
     # The remote is always field 2; the lane host and merge stay the last two.
     printf '%s\n' "$hr_repos" | awk -F '  ' -v host="$hr_host" 'NF >= 6 && ($(NF-1) == "hub" || $(NF-1) == host) {print $2}' |
       while read -r hr_remote; do github_slug "$hr_remote" || :; done | python3 -c 'import json, subprocess, sys
@@ -9816,7 +9815,7 @@ else:
     echo "  --      the repository list was not read from the hub; gh push access not checked"
   fi
   # A hub-role job mails a miss through notify's email channel (the pack's
-  # sd-db backup, report_failure). A machine that keeps ntfy and drops email
+  # sd db backup, report_failure). A machine that keeps ntfy and drops email
   # is ready too (operator ruling, sd:4683); its first word says which.
   hr_unset=$(PYTHONPATH="$ROOT/lib" python3 -c 'import os, system_tools_config as stc
 # Only whether a value is set matters here: an @secret ref counts as set
@@ -10114,13 +10113,13 @@ else:
 
 promote_refuse() { echo "promote: refused: $*" >&2; exit 1; }
 
-# `sd-db backup` takes the first free name of the UTC day, so each name a root
+# `sd db backup` takes the first free name of the UTC day, so each name a root
 # on stdin holds for today or later is held in $1 too, as an empty folder: the
 # additive NAS copy changes nothing on the NAS for it, and retention leaves it.
 # Prints each NAS root ($2, one per line) it cannot list, as today's names
 # there are not held, and each snapshot in $1, of any day, that differs from
 # the one of its name in the NAS hourly root, where the hourly copy would
-# overwrite it. `sd-db backup` writes its manifest last. The roots are $3,
+# overwrite it. `sd db backup` writes its manifest last. The roots are $3,
 # one per line, not stdin: bound_step gives the command /dev/null. Bounded, as
 # it lists the NAS roots and reads manifests there; a timeout is a failure,
 # never a root with nothing to hold (sd:4816).
@@ -10246,7 +10245,7 @@ cmd_promote() {
     # Bounded: it reads the snapshot off the NAS, and a stalled share would
     # hold the run (sd:4816). A copy gets 30 min where a listing gets 10 s;
     # a timeout is a failed restore, handled as one.
-    out=$(bound_step 1800 "$SD_PACK_ROOT/bin/sd-db" restore --newest "$@" 2>&1) || rc=$?
+    out=$(bound_step 1800 "$SD_PACK_ROOT/bin/sd" db restore --newest "$@" 2>&1) || rc=$?
     printf '%s\n' "$out"
     if [ "$rc" -ne 0 ]; then
       if [ ! -e "$SD_DB" ]; then
@@ -10316,7 +10315,7 @@ cmd_promote() {
   fi
   if [ "$step" = 7 ]; then
     # The words count only with exit 0: a probe that fails is no answer.
-    fence=$(bound_step 120 "$SD_PACK_ROOT/bin/sd-db" fence 2>&1) || fence="exit $?: $fence"
+    fence=$(bound_step 120 "$SD_PACK_ROOT/bin/sd" db fence 2>&1) || fence="exit $?: $fence"
     holder=0
     case "$fence" in
       "exit "*) ;;
@@ -10348,7 +10347,7 @@ for peer in (status.get("Peer") or {}).values():
         exit 1
       fi
       bound_step 60 tailscale set "--hostname=$short" || promote_refuse "tailscale set --hostname=$short failed; rerun"
-      fence=$(bound_step 120 "$SD_PACK_ROOT/bin/sd-db" fence 2>&1) || fence="exit $?: $fence"
+      fence=$(bound_step 120 "$SD_PACK_ROOT/bin/sd" db fence 2>&1) || fence="exit $?: $fence"
       case "$fence" in
         "exit "*) promote_refuse "the fence does not read holder after the rename: $fence; rerun" ;;
         *"fence: holder:"*) ;;
@@ -10367,7 +10366,7 @@ for peer in (status.get("Peer") or {}).values():
     # A stage that cannot read the fence skips the role and still exits 0;
     # so a fresh probe here, and launchd for each label below.
     HUB_HOLDER=""
-    hub_holder || promote_refuse "the hub role is not installed: sd-db fence does not read holder now; rerun"
+    hub_holder || promote_refuse "the hub role is not installed: sd db fence does not read holder now; rerun"
     marker_set step 9
     step=9
   fi
@@ -10375,7 +10374,7 @@ for peer in (status.get("Peer") or {}).values():
   # on every run: a rerun here may follow a change of holder. The session must
   # read this machine's own restore row, not any database a server by that name holds.
   HUB_HOLDER=""
-  hub_holder || promote_refuse "this machine does not hold the hub role now (sd-db fence); rerun once it does"
+  hub_holder || promote_refuse "this machine does not hold the hub role now (sd db fence); rerun once it does"
   # Each role label, by launchd and not by its plist, on every run (round 4):
   # the cron stage writes a plist before its bootstrap and logs a failed one
   # without failing, and a reboot after step 8 can drop one. A gap sends the
@@ -10518,7 +10517,7 @@ undo_roots() { # function
   done
 }
 
-# A snapshot folder name as `sd-db backup` gives one: the pack's
+# A snapshot folder name as `sd db backup` gives one: the pack's
 # DATED_NAME, the day, then an unpadded .N.
 undo_dated() { # name
   case "$1" in
@@ -10530,7 +10529,7 @@ undo_dated() { # name
   return 1
 }
 
-# A folder `sd-db backup` wrote, and nothing since: it holds
+# A folder `sd db backup` wrote, and nothing since: it holds
 # backup-manifest.json as a regular file with the fields the pack always
 # writes (format sd-db-backup, version 1, a 32-hex run_id), and its entries
 # match the folder as the pack's _check_backup reads it: every file by
@@ -10581,7 +10580,7 @@ sys.exit(0 if found == value["entries"] else 1)' "$1"
 # Calls $2 on each item in root $1 that undo can name as hub-role output:
 # the drill's home whole when it holds DRILL_MARK; in the database folder the
 # database and its -wal, -shm and -journal files; in a backup root each
-# folder with a dated name that undo_snapshot proves `sd-db backup` wrote.
+# folder with a dated name that undo_snapshot proves `sd db backup` wrote.
 # Anything else is not undo's to delete.
 # Returns 2 when it cannot list a backup root: no answer, not none there.
 undo_named() { # root function
@@ -10691,7 +10690,7 @@ promote_undo() { # marker step
   step=$1
   if [ -z "$step" ]; then
     rm -f "$PROMOTE_MARKER"
-    hub_holder || promote_refuse "this machine does not hold the hub role: no hub.json, $SD_DB here and sd-db fence reading holder; nothing to hand back"
+    hub_holder || promote_refuse "this machine does not hold the hub role: no hub.json, $SD_DB here and sd db fence reading holder; nothing to hand back"
     # Undo hands a standby's role back; a hub profile runs the role as its own.
     ! sd_in_profile || promote_refuse "this hub profile holds the role as the hub, not as a promoted standby; demote it instead: REFERENCE.md, 'Hub failover'"
     # shellcheck disable=SC2012 # the stamp sorts; the newest promotion is the one held
@@ -10759,7 +10758,7 @@ promote_undo() { # marker step
       esac
     done
     nas=$(marker_get nas)
-    out=$(bound_step 900 "$SD_PACK_ROOT/bin/sd-db" backup --destination "$nas" --no-row-prune 2>&1) ||
+    out=$(bound_step 900 "$SD_PACK_ROOT/bin/sd" db backup --destination "$nas" --no-row-prune 2>&1) ||
       undo_restart "the hand-back snapshot failed: $out"
     printf '%s\n' "$out"
     snapshot=$(printf '%s\n' "$out" | sed -n 's/^sd-db backup: \(.*\) — .*/\1/p' | tail -1)
@@ -10880,7 +10879,7 @@ if held is None:
   echo "hand-back report"
   echo "  snapshot    : $snapshot"
   echo "  hub         : $hub:$port serves it"
-  echo "  deleted     : the records and the snapshots sd-db backup wrote here; the NAS copies stay"
+  echo "  deleted     : the records and the snapshots sd db backup wrote here; the NAS copies stay"
   # A root still here holds what undo cannot name as its own: say so.
   undo_roots undo_kept
   echo "  this machine: a satellite of $hub again"
@@ -10951,7 +10950,7 @@ promote_drill() {
   # The live state and config folders stay out: the throwaway home is the
   # only place the restore writes. Bounded as promote's step 5 (sd:4816).
   out=$(bound_step 1800 env -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u XDG_DATA_HOME HOME="$DRILL_HOME/home" \
-    "$SD_PACK_ROOT/bin/sd-db" restore --newest "$@" 2>&1) || promote_refuse "drill: restore --newest failed (exit $?): $out"
+    "$SD_PACK_ROOT/bin/sd" db restore --newest "$@" 2>&1) || promote_refuse "drill: restore --newest failed (exit $?): $out"
   printf '%s\n' "$out"
   snapshot=$(printf '%s\n' "$out" | sed -n 's/^sd-db: restored \(.*\) (checkpoint .*) to .*/\1/p' | tail -1)
   [ -n "$snapshot" ] || promote_refuse "drill: restore --newest named no snapshot"
@@ -10963,7 +10962,7 @@ with socket.socket() as s:
     s.bind(("127.0.0.1", 0))
     print(s.getsockname()[1])') || promote_refuse "drill: no free loopback port"
   env -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u XDG_DATA_HOME HOME="$DRILL_HOME/home" \
-    "$SD_PACK_ROOT/bin/sd-db" serve --loopback --port "$port" --database "$db" </dev/null >"$DRILL_HOME/serve.log" 2>&1 &
+    "$SD_PACK_ROOT/bin/sd" db serve --loopback --port "$port" --database "$db" </dev/null >"$DRILL_HOME/serve.log" 2>&1 &
   DRILL_SERVE=$!
   # One session reads the restore row the drill wrote, so it reached this copy.
   "$SD_DB_PYTHON" -I -c 'import sys, time
@@ -11236,7 +11235,7 @@ environment:
   SD_DB_PYTHON            satellite: the interpreter sd_db runs under
                           (default the pack's .venv/bin/python)
   SD_DASHBOARD_PYTHON     doctor: another interpreter the dashboard may run
-  SD_NOTIFY               hub-ready: the notify command sd-db reports with
+  SD_NOTIFY               hub-ready: the notify command sd db reports with
                           (default notify on PATH)
   SD_DISPATCH_PACK_MIN    tests only: the pack commit build-dispatch needs
                           off the hub (default f6ace045c, pack sd:7933)

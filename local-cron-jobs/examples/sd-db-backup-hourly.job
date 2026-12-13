@@ -9,7 +9,7 @@
 # is written: with the disk
 # detached, /Volumes/<disk> is an ordinary directory on the boot disk,
 # and a snapshot written there restores and compares perfectly on the disk it
-# was meant to leave. The refusal exits 1 and mails through sd-db, so a
+# was meant to leave. The refusal exits 1 and mails through sd db, so a
 # detached drive is reported every hour until it is reattached.
 #
 # Retention is by count (sd:3637): `--keep 24` keeps the newest 24 verified
@@ -39,7 +39,7 @@
 # folder under offsite-verify's OFFSITE_VERIFY_ROOT. offsite-verify fails
 # when the newest copy there is more than 3 hours old.
 #
-# After the copy, `sd-db backup --prune-only` deletes NAS copies whose
+# After the copy, `sd db backup --prune-only` deletes NAS copies whose
 # checkpoint is more than 7 days old (sd:4011). It takes no snapshot, and it
 # deletes only a copy whose files still match its manifest's hashes and whose
 # database still verifies; a partial or foreign directory stays. It reads the
@@ -67,7 +67,7 @@ JOB_SCHEDULE="50 * * * *"
 JOB_TIMEOUT="55m"
 SD_DB_BACKUP_HOURLY_ROOT="${SD_DB_BACKUP_HOURLY_DESTINATION:-/Volumes/change-me-backup-disk/Backup Local/sd-backups}"
 # A root under /Volumes is on a disk that can be detached, named or not:
-# sd-db asks that disk is mounted and serves the root before it writes.
+# sd db asks that disk is mounted and serves the root before it writes.
 # /Volumes itself, or a dot name in the disk's place, names no disk.
 SD_DB_BACKUP_HOURLY_MOUNT=""
 SD_DB_BACKUP_HOURLY_REFUSE=""
@@ -79,7 +79,7 @@ case "$SD_DB_BACKUP_HOURLY_ROOT" in
       *) SD_DB_BACKUP_HOURLY_MOUNT=" --require-mount \"/Volumes/$SD_DB_BACKUP_HOURLY_DISK\"" ;;
     esac ;;
 esac
-SD_DB_BACKUP_HOURLY_SNAPSHOT="\"$HOME/repos/platypeeps/sd-workflow/bin/sd-db\" backup --destination \"$SD_DB_BACKUP_HOURLY_ROOT\"$SD_DB_BACKUP_HOURLY_MOUNT --keep 24 --no-row-prune"
+SD_DB_BACKUP_HOURLY_SNAPSHOT="\"$HOME/repos/platypeeps/sd-workflow/bin/sd\" db backup --destination \"$SD_DB_BACKUP_HOURLY_ROOT\"$SD_DB_BACKUP_HOURLY_MOUNT --keep 24 --no-row-prune"
 SD_DB_BACKUP_HOURLY_NAS_FOLDER="${SD_DB_BACKUP_HOURLY_NAS_FOLDER-/Volumes/change-me-nas-share/Backup/sd-backups-hourly}"
 # The copy publishes each snapshot whole or not at all (sd:11061), as
 # the nightly job does (sd:11057): offsite-verify restores the newest
@@ -111,7 +111,7 @@ SD_DB_BACKUP_HOURLY_NAS_FOLDER="${SD_DB_BACKUP_HOURLY_NAS_FOLDER-/Volumes/change
 #     it as it was, unmarked, so the next run comes back to it.
 # A local snapshot named 7 days back or more is not copied: the prune
 # below deletes NAS copies that old (--keep-days 7; keep the two equal).
-# A local folder with no manifest is no complete snapshot (sd-db writes
+# A local folder with no manifest is no complete snapshot (sd db writes
 # the manifest last; promote holds names as empty folders), so it stays.
 # A marker whose dated folder is gone, pruned, is removed: it is the
 # job's own file.
@@ -123,7 +123,7 @@ SD_DB_BACKUP_HOURLY_NAS_FOLDER="${SD_DB_BACKUP_HOURLY_NAS_FOLDER-/Volumes/change
 # (sd:8549).
 # local-mirror-sync/sd-backup-publish.sh hourly runs these steps
 # (sd:13528): a tracked script, not inline shell in this file.
-SD_DB_BACKUP_HOURLY_NAS="\"\${SD_DB_PYTHON:-python3}\" \"$ROOT/../local-mirror-sync/offsite-verify.py\" --preflight-only --destination \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" && . \"$ROOT/../lib/bounded.sh\" && st_step 2700 sh \"$ROOT/../local-mirror-sync/sd-backup-publish.sh\" hourly \"$SD_DB_BACKUP_HOURLY_ROOT\" \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" && st_step 300 \"$HOME/repos/platypeeps/sd-workflow/bin/sd-db\" backup --prune-only --destination \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" --keep-days 7 --prune-unmanifested"
+SD_DB_BACKUP_HOURLY_NAS="\"\${SD_DB_PYTHON:-python3}\" \"$ROOT/../local-mirror-sync/offsite-verify.py\" --preflight-only --destination \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" && . \"$ROOT/../lib/bounded.sh\" && st_step 2700 sh \"$ROOT/../local-mirror-sync/sd-backup-publish.sh\" hourly \"$SD_DB_BACKUP_HOURLY_ROOT\" \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" && st_step 300 \"$HOME/repos/platypeeps/sd-workflow/bin/sd\" db backup --prune-only --destination \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" --keep-days 7 --prune-unmanifested"
 # A failed NAS step after a verified snapshot grades the run: the data is safe
 # on the local disk, so the line keeps the phone push for a run at risk
 # (sd:5997, ruling on sd:6030). The run still fails, and Today shows it.

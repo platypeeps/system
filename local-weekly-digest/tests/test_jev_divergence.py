@@ -1,7 +1,7 @@
 """The digest reports, per Jev stage, how often Jev differed from the fallback (sd:3583).
 
 The numbers come from the judgment ledger through the pack's
-`sd-db judgments compare`, a read: the digest asks Jev nothing. The ledger
+`sd db judgments compare`, a read: the digest asks Jev nothing. The ledger
 here is a fresh database under a temporary HOME, written with the pack's own
 `sd_db.judgment.record`, so the read is the real one against the pinned pack
 (`SD_PACK_ROOT`, which the gate sets). A `jev` on `PATH` records any call, and
@@ -181,7 +181,7 @@ class WithoutTheLedger(DivergenceCase):
         for body in ("exit 1\n", 'echo "not json"\n', 'echo "{}"\n'):
             with self.subTest(body=body):
                 pack = self.tmp / f"pack-{len(body)}"
-                _stub(pack / "bin" / "sd-db", body)
+                _stub(pack / "bin" / "sd", body)
                 self.env["SD_PACK_ROOT"] = str(pack)
                 run = self.check()
                 self.assertEqual(self.block(run.stdout), [UNKNOWN], run.stdout)
@@ -189,20 +189,20 @@ class WithoutTheLedger(DivergenceCase):
     def test_the_read_is_a_bounded_step_for_this_week(self):
         """The bound names the read in the job log, and the window is this week."""
         pack = self.tmp / "pack"
-        argv = self.tmp / "sd-db-argv"
-        _stub(pack / "bin" / "sd-db", f'printf "%s\\n" "$*" > "{argv}"\necho \'{{"stages": []}}\'\n')
+        argv = self.tmp / "sd-argv"
+        _stub(pack / "bin" / "sd", f'printf "%s\\n" "$*" > "{argv}"\necho \'{{"stages": []}}\'\n')
         self.env["SD_PACK_ROOT"] = str(pack)
         run = self.check()
         cutoff = (datetime.date.today() - datetime.timedelta(days=7)).isoformat()
-        self.assertEqual(argv.read_text(), f"judgments compare --since {cutoff} --json\n")
-        self.assertRegex(run.stderr, r"\[step [\d:]+\] \S+/bin/sd-db judgments compare .*\(bound 120s\)")
+        self.assertEqual(argv.read_text(), f"db judgments compare --since {cutoff} --json\n")
+        self.assertRegex(run.stderr, r"\[step [\d:]+\] \S+/bin/sd db judgments compare .*\(bound 120s\)")
 
     def test_the_window_starts_on_the_test_clocks_day_in_any_zone(self):
         """sd:11428: as in test_report, the script's week must start on
         the day the test computes; zones 26 h apart never share a date."""
         pack = self.tmp / "pack"
-        argv = self.tmp / "sd-db-argv"
-        _stub(pack / "bin" / "sd-db", f'printf "%s\\n" "$*" > "{argv}"\necho \'{{"stages": []}}\'\n')
+        argv = self.tmp / "sd-argv"
+        _stub(pack / "bin" / "sd", f'printf "%s\\n" "$*" > "{argv}"\necho \'{{"stages": []}}\'\n')
         self.env["SD_PACK_ROOT"] = str(pack)
         self.addCleanup(time.tzset)
         for zone in ("Etc/GMT-14", "Etc/GMT+12"):
@@ -210,7 +210,7 @@ class WithoutTheLedger(DivergenceCase):
                 time.tzset()
                 self.check()
                 cutoff = (datetime.date.today() - datetime.timedelta(days=7)).isoformat()
-                self.assertEqual(argv.read_text(), f"judgments compare --since {cutoff} --json\n")
+                self.assertEqual(argv.read_text(), f"db judgments compare --since {cutoff} --json\n")
 
     def test_no_pack_leaves_the_block_out(self):
         """Like the drift line: a machine without the tool has nothing to read."""

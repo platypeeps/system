@@ -790,7 +790,7 @@ class BrewStageTest(unittest.TestCase):
         self.assertNotIn("kickstart", sudo_log.read_text() if sudo_log.exists() else "")
 
     def test_the_tailscale_app_cask_gets_a_cli_wrapper(self):
-        """sd:6554: the cask ships no CLI; sd-db and repo-sync.sh call
+        """sd:6554: the cask ships no CLI; sd db and repo-sync.sh call
         `tailscale` from PATH. sd:6583: through a symlink the app dies, so
         it is a user-owned wrapper that execs the app's full path."""
         link, app, env = self.tailscale_profile()

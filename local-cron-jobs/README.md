@@ -79,7 +79,7 @@ machine whose lower-cased `hostname -s` (or `CRON_JOBS_HOST`) is `<host>`.
 
 The lookup order is: each `CRON_JOBS_EXTRA_DIRS` entry, then `jobs/<host>/`,
 then `jobs/`. The first folder with `<job>.job` defines the job. The dashboard
-Toolbox and `sd-db` read job files in the same order
+Toolbox and `sd db` read job files in the same order
 (`cron_job_dirs` in `lib/system_tools_config.py` and in `sd_db/config.py`).
 
 Move a job to one machine by moving its file, then reinstall there:
@@ -312,7 +312,7 @@ and only an ntfy delivery counts as sent. The
 push names the job, the host and the exit code, and no log line. It goes
 out once; `logs/.<job>.pushed` holds the next until a run passes or grades
 itself safe. A push that fails is named on stderr and tried by the next
-failing run. The hourly sd-db backup example grades a failed NAS step safe:
+failing run. The hourly sd db backup example grades a failed NAS step safe:
 its verified snapshot is already on the local disk.
 
 The ingest folds a run into the open report with the same job and reason, and

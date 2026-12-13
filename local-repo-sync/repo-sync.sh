@@ -1,6 +1,6 @@
 #!/bin/sh
 # Clone-or-pull the repo fleet the workflow database lists for this machine's
-# profile (sd-db repo list --clones), else its last answer, else the confs.
+# profile (sd db repo list --clones), else its last answer, else the confs.
 # Usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|test
 set -e
 
@@ -152,7 +152,7 @@ fi
 # moved by REPO_SYNC_ROOT or a work root has every row refused.
 SD_PACK_ROOT="${SD_PACK_ROOT:-$HOME/repos/platypeeps/sd-workflow}"
 sd_db() {
-  st_bounded 120 env SD_REPO_ROOT="$ROOT" "$SD_PACK_ROOT/bin/sd-db" "$@" < /dev/null
+  st_bounded 120 env SD_REPO_ROOT="$ROOT" "$SD_PACK_ROOT/bin/sd" db "$@" < /dev/null
 }
 
 # The last list the database gave for this profile. Its name carries the
@@ -176,7 +176,7 @@ normalise() {
 }
 
 # Reads the run's list once into $TMPD/list (design sd:3983):
-#   1. `sd-db repo list --clones PROFILE`, when it exits 0 and every line is
+#   1. `sd db repo list --clones PROFILE`, when it exits 0 and every line is
 #      `<subdir> <owner/repo>`. It then replaces the snapshot (temp file, then
 #      mv: a temp file a killed run left is overwritten, never read).
 #   2. Else the snapshot, the database's last answer, when it names this root.
@@ -193,7 +193,7 @@ load_list() {
   l_root=$(cd "$ROOT" 2> /dev/null && pwd -P) || l_root=$ROOT
   sd_db repo list --clones "$PROFILE" > "$TMPD/list.db" 2> "$TMPD/list.err" || l_rc=$?
   if [ "$l_rc" -ne 0 ]; then
-    LIST_WHY="sd-db repo list --clones $PROFILE exited $l_rc: $(tail -1 "$TMPD/list.err")"
+    LIST_WHY="sd db repo list --clones $PROFILE exited $l_rc: $(tail -1 "$TMPD/list.err")"
   elif [ ! -s "$TMPD/list.db" ]; then
     LIST_WHY="it lists nothing for $PROFILE"
   else
@@ -231,7 +231,7 @@ load_list() {
     return 0
   fi
   echo "repo-sync.sh: no repo list: the database did not answer ($LIST_WHY), there is no snapshot for $ROOT ($SNAPSHOT), and the config ${l_missing:-files} is missing or unreadable" >&2
-  echo "  list the profile in the database: SD_REPO_ROOT='$ROOT' sd-db repo seed --clones $PROFILE, or sd-db repo clones PATH +$PROFILE" >&2
+  echo "  list the profile in the database: SD_REPO_ROOT='$ROOT' sd db repo seed --clones $PROFILE, or sd db repo clones PATH +$PROFILE" >&2
   l_missing=${l_missing:-$PROFILE_CONF}
   echo "  or copy local-repo-sync/$(basename "$l_missing").example to $l_missing and list your repos" >&2
   exit 1
@@ -312,8 +312,8 @@ scan_disk() {
 }
 
 # Compares the run's list with the checkouts on disk, and writes one thing:
-# a GitHub checkout with no row joins the database, through `sd-db repo add`
-# then `sd-db repo clones PATH +PROFILE`, so a checkout cloned by hand still
+# a GitHub checkout with no row joins the database, through `sd db repo add`
+# then `sd db repo clones PATH +PROFILE`, so a checkout cloned by hand still
 # joins the list (design sd:3983). It writes only when the database gave the
 # list, and never removes a profile, so no outage or empty disk can look like
 # a deletion. The rest it reports: a checkout whose row does not list this
@@ -350,7 +350,7 @@ reconcile() {
       > "$TMPD/rows"
     r_rows=1
   else
-    r_why="sd-db repo list failed: $(tail -1 "$TMPD/rows.err")"
+    r_why="sd db repo list failed: $(tail -1 "$TMPD/rows.err")"
   fi
   # A fresh machine has no root until sync makes one.
   r_root=$(cd "$ROOT" 2> /dev/null && pwd -P) || r_root=$ROOT
@@ -380,15 +380,15 @@ reconcile() {
     sed 's/^/  /' "$JOINED"
   fi
   if [ -s "$UNJOINED" ]; then
-    echo "not joined (sd-db repo add, then repo clones +$PROFILE, failed; the next run reports it):"
+    echo "not joined (sd db repo add, then repo clones +$PROFILE, failed; the next run reports it):"
     sed 's/^/  /' "$UNJOINED"
   fi
   if [ -s "$UNLISTED" ]; then
-    echo "present, not listed for $PROFILE: list it with sd-db repo clones PATH +$PROFILE, or delete the checkout:"
+    echo "present, not listed for $PROFILE: list it with sd db repo clones PATH +$PROFILE, or delete the checkout:"
     sed 's/^/  /' "$UNLISTED"
   fi
   if [ -s "$ABSENT" ]; then
-    echo "listed for $PROFILE, no checkout: sync clones it; to stop, sd-db repo clones PATH -$PROFILE:"
+    echo "listed for $PROFILE, no checkout: sync clones it; to stop, sd db repo clones PATH -$PROFILE:"
     sed 's/^/  /' "$ABSENT"
   fi
   if [ ! -s "$JOINED" ] && [ ! -s "$UNJOINED" ] && [ ! -s "$UNLISTED" ] && [ ! -s "$ABSENT" ]; then
@@ -1043,8 +1043,8 @@ pin_move() {
   elif [ -n "$m_s_new" ] && [ "$m_s_old" != "$m_s_new" ]; then
     echo "note: lib/sd_db SCHEMA_VERSION ${m_s_old:-none} -> $m_s_new; the database needs a migrate."
     echo "  Stop the dashboard, the runner and sd-serve, then run:"
-    echo "    $m_dir/bin/sd-db backup"
-    echo "    $m_dir/bin/sd-db migrate"
+    echo "    $m_dir/bin/sd db backup"
+    echo "    $m_dir/bin/sd db migrate"
     echo "  and start them again. $3 migrates nothing."
   fi
   [ "$m_rc" -ne 0 ] || m_rc=$m_lock
@@ -1175,9 +1175,9 @@ schema_remedy() {
     *) if [ "$1" -gt "$2" ]; then sr_above=yes; else sr_above=no; fi ;;
   esac
   if [ "$sr_above" = yes ]; then
-    echo "  no migrate goes down: move the default branch of $3's origin to a commit whose lib/ is at schema $1 or later, or restore a backup at schema $2 with the sd-db of a pack whose lib/ is at schema $2, then refresh again${4:+ $4}"
+    echo "  no migrate goes down: move the default branch of $3's origin to a commit whose lib/ is at schema $1 or later, or restore a backup at schema $2 with the sd db of a pack whose lib/ is at schema $2, then refresh again${4:+ $4}"
   else
-    echo "  after $3/bin/sd-db backup and $3/bin/sd-db migrate, refresh again${4:+ $4}"
+    echo "  after $3/bin/sd db backup and $3/bin/sd db migrate, refresh again${4:+ $4}"
   fi
 }
 
@@ -1328,8 +1328,8 @@ rollback_point() {
   fi
   [ "$p_db" -lt "$p_lib" ] || return 0
   p_root="$REFRESH_BACKUPS/$(date -u +%Y%m%dT%H%M%SZ)-$$"
-  echo "--- $p_pack/bin/sd-db backup: the database is at schema $p_db, the pack's lib/ at $p_rev at $p_lib"
-  if ! "$p_pack/bin/sd-db" backup --destination "$p_root" --no-row-prune < /dev/null; then
+  echo "--- $p_pack/bin/sd db backup: the database is at schema $p_db, the pack's lib/ at $p_rev at $p_lib"
+  if ! "$p_pack/bin/sd" db backup --destination "$p_root" --no-row-prune < /dev/null; then
     flag "!!! refused: the backup before the migrate failed; nothing moved, no record written"
     return 1
   fi
@@ -1382,11 +1382,11 @@ recover() {
   v_sys=$(hub_dir system)
   back_to "$v_pack" "$i_pack" || return 1
   if ! v_db=$(db_version "$REFRESH_DB"); then
-    flag "!!! failed: cannot read the schema version of $REFRESH_DB; by hand: $v_pack/bin/sd-db restore '$i_backup'"
+    flag "!!! failed: cannot read the schema version of $REFRESH_DB; by hand: $v_pack/bin/sd db restore '$i_backup'"
     return 1
   fi
   if [ "$v_db" -gt "$i_schema" ]; then
-    # sd_db's restore verb, from this lib/ alone: bin/sd-db would take a
+    # sd_db's restore verb, from this lib/ alone: bin/sd db would take a
     # provisioned copy that matches the partly migrated database, and that
     # copy migrates the restored one up to its own version.
     echo "--- sd_db restore $i_backup from $v_pack/lib: schema $v_db back to $i_schema"
@@ -1435,8 +1435,8 @@ fresh_point() {
     flag "!!! failed: cannot list $f_root"
     return 1
   fi
-  echo "--- $s_pack/bin/sd-db backup: again, with the moved pack, right before the migrate"
-  if ! "$s_pack/bin/sd-db" backup --destination "$f_root" --no-row-prune < /dev/null; then
+  echo "--- $s_pack/bin/sd db backup: again, with the moved pack, right before the migrate"
+  if ! "$s_pack/bin/sd" db backup --destination "$f_root" --no-row-prune < /dev/null; then
     flag "!!! failed: the second backup into $f_root"
     return 1
   fi
@@ -1481,15 +1481,15 @@ settle() {
       echo "refresh: no migrate"
       s_ran=1
     else
-      echo "--- $s_pack/bin/sd-db migrate: schema $s_db to $s_lib"
+      echo "--- $s_pack/bin/sd db migrate: schema $s_db to $s_lib"
       # A failed migrate recovers whatever the version reads: its exit is
       # the one proof the run ended where it meant to. The pack's migrate
       # wants a verified snapshot under its backup root (sd:3507); the
       # record's backup sits outside that root, so its folder is named here.
-      SD_DB_BACKUP_ROOT="${i_backup%/*}" "$s_pack/bin/sd-db" migrate < /dev/null || s_ran=$?
+      SD_DB_BACKUP_ROOT="${i_backup%/*}" "$s_pack/bin/sd" db migrate < /dev/null || s_ran=$?
       s_db=$(db_version "$REFRESH_DB" || :)
       if [ "$s_ran" -ne 0 ]; then
-        flag "!!! failed: $s_pack/bin/sd-db migrate exited $s_ran"
+        flag "!!! failed: $s_pack/bin/sd db migrate exited $s_ran"
       fi
     fi
   fi
@@ -2001,11 +2001,11 @@ push_pins() {
     flag "!!! failed: hub-pin not published: system is pinned and no pinned pack is in the conf; satellites keep the old pins; pin the pack, then run refresh again"
     return 1
   fi
-  # The fence (sd:4010): a returning old hub publishes no pins. `sd-db fence`
+  # The fence (sd:4010): a returning old hub publishes no pins. `sd db fence`
   # exits 0 on the hub role's holder, or with no sd.hub_name set; anything
   # else, a pack without the verb included, withholds the tag.
-  if ! p_fence=$(bound_step 120 "$p_pack/bin/sd-db" fence < /dev/null 2>&1); then
-    echo "!!! refused: hub-pin not published: this machine may not be the hub: $(printf '%s\n' "$p_fence" | grep -v '^\[step ' | tail -1); satellites keep the old pins (a pack before sd:4044 has no sd-db fence: move its pin)"
+  if ! p_fence=$(bound_step 120 "$p_pack/bin/sd" db fence < /dev/null 2>&1); then
+    echo "!!! refused: hub-pin not published: this machine may not be the hub: $(printf '%s\n' "$p_fence" | grep -v '^\[step ' | tail -1); satellites keep the old pins (a pack before sd:4044 has no sd db fence: move its pin)"
     return 1
   fi
   p_sha=$(git -C "$p_sys" rev-parse HEAD)
@@ -3625,11 +3625,11 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
   list       print the resolved profile, root, the list's source and the
              repo list without touching the checkouts
   reconcile  compare the list with the checkouts on disk. A GitHub checkout
-             with no row in the workflow database joins it: `sd-db repo add`,
-             then `sd-db repo clones PATH +<profile>`; only when the database
+             with no row in the workflow database joins it: `sd db repo add`,
+             then `sd db repo clones PATH +<profile>`; only when the database
              gave the list. It reports, and never writes: a checkout whose
              row does not list the profile, and a listed checkout that is
-             gone (sync clones it again; `sd-db repo clones PATH -<profile>`
+             gone (sync clones it again; `sd db repo clones PATH -<profile>`
              stops that). No run removes a profile. Checkouts without a
              GitHub origin are listed as unmanaged and left alone, as are
              checkouts whose directory name differs from their repo name
@@ -3671,7 +3671,7 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              drain the lanes: hold every lane's runner lock under the
              lane root (SD_LANE_ROOT, else sd.lane_root, else
              ~/.local/state/sd/lanes), making it for a lane folder, a
-             registered repository (sd-db repo list) or a conf checkout
+             registered repository (sd db repo list) or a conf checkout
              whose runner never ran, so `lane run` exits at once,
              and wait until each gate holder `sd gate status` listed once
              every lock was held has ended; a waiter or a later gate is no
@@ -3699,13 +3699,13 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              ~/.local/state/repo-sync/refresh-stopped for the next refresh,
              and refresh exits 1. When the database (REPO_SYNC_SD_DB) is
              below the SCHEMA_VERSION of the lib/sd_db the pack moves to,
-             it first runs the pack's `bin/sd-db backup` into
+             it first runs the pack's `bin/sd db backup` into
              ~/.local/state/repo-sync/refresh-backups/, where a finished
              refresh keeps the newest three folders, and writes
              ~/.local/state/repo-sync/refresh-intent: the
              system and pack shas, the version and the backup. A failed
              backup or record write moves nothing. After the moves it runs
-             `bin/sd-db migrate`. On a failure it moves the pack back to the
+             `bin/sd db migrate`. On a failure it moves the pack back to the
              record's sha, restores the backup there when the version moved,
              moves system back, runs `make setup`, starts the services and
              exits 1 with no hub-pin. A rerun reuses a record left, never
@@ -3785,12 +3785,12 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              of its own place-tiles.conf and writes the result back.
   test       run the regression suite in tests/ (unittest; override the
              interpreter with PYTHON). Covers reconcile, list and nightly
-             against fixture trees and a stub sd-db; sync's clone path is not covered,
+             against fixture trees and a stub sd db; sync's clone path is not covered,
              because it clones over SSH — the suite reaches it only through
              nightly, with the transport stubbed dead.
 
 The repo fleet is the workflow database's `repo` rows whose clone_profiles
-hold this profile: every command reads `sd-db repo list --clones <profile>`
+hold this profile: every command reads `sd db repo list --clones <profile>`
 once, and keeps each answer in ~/.local/state/system/repo-sync/clones.<profile>.
 When the database does not answer (no hub, a refused build, an empty or bad
 answer), it reads that snapshot, else the confs, else refuses; each fallback
@@ -3818,7 +3818,7 @@ environment:
                       when no profile is recorded (default:
                       SYSTEM_TOOLS_WORK_ROOT, which local-ai-apps reads too)
   REPO_SYNC_CONF_DIR  where the confs live (default: <config>/repo-sync)
-  SD_PACK_ROOT        the command pack whose bin/sd-db reads the list
+  SD_PACK_ROOT        the command pack whose bin/sd db reads the list
                       (default: ~/repos/platypeeps/sd-workflow)
   XDG_STATE_HOME      where the snapshot lives (default: ~/.local/state)
   SYSTEM_TOOLS_CONFIG shared config root (default: ~/.config/system)

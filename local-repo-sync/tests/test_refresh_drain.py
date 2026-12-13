@@ -23,7 +23,7 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_pinned import PinFixture  # noqa: E402
-from test_repo_sync import FOLDER  # noqa: E402
+from test_repo_sync import FOLDER, PACK_SD_STUB  # noqa: E402
 
 HOLDER = """
 import fcntl, sys, time
@@ -559,6 +559,8 @@ class TwoDrainsTest(unittest.TestCase):
         stub.write_text(f'#!/bin/sh\n[ "$*" != "repo list" ] || [ -e "{pidfile}" ] || echo "$PPID" > "{pidfile}"\n'
                         f'exec "{f.sd_pack / "bin" / "sd-db"}" "$@"\n')
         stub.chmod(0o755)
+        (stub.parent / "sd").write_text(PACK_SD_STUB)
+        (stub.parent / "sd").chmod(0o755)
         results = []
         env = {"SD_PACK_ROOT": str(stub.parent.parent), "REPO_SYNC_DRAIN_WAIT": wait}
         thread = threading.Thread(target=lambda: results.append(f.run("refresh", expect=None, extra_env=env)))

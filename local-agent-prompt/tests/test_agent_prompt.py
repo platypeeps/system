@@ -855,7 +855,7 @@ class SharedPolicy(unittest.TestCase):
             "if the check changed, say why", "fail-first DOM test", "probe until clear",
             "ask only where options differ in money, risk or a ruling", "recommend delete or reuse first",
             "(releases, approval chains, sign-offs)", "fold a new action into an existing verb",
-            "`sd-db repo runner-merge <path> manual|auto`", "takes every ready item, filed item and builder",
+            "`sd db repo runner-merge <path> manual|auto`", "takes every ready item, filed item and builder",
             "then only items of its area", "an unchanged caller or consumer it breaks",
             "not a review round", "outside the threat model", "in the Status or PR thread",
             "`~/repos/system/docs/local-ci-rollout.md`", "`-C` first and once", "in its `design.md` or PR body",

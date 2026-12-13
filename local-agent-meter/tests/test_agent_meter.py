@@ -142,7 +142,7 @@ class MeterRun(unittest.TestCase):
         self.cswap_fixture.write_text(json.dumps(CSWAP_LIST), encoding="utf-8")
         self.out = root / "ledger" / "meter.jsonl"
         self.out.parent.mkdir()
-        # A store as `sd-db init` makes one, with the registry beside it as
+        # A store as `sd db init` makes one, with the registry beside it as
         # the library reads it (`sd_db.registry.beside`). Seeding is the
         # library's, on the first sample through the writable connection.
         self.state = root / "state"

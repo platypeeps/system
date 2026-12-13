@@ -53,7 +53,7 @@ def allowed_repos() -> tuple[tuple[str, ...], str]:
 
     The slugs of the `repo` rows with `dependabot` set, read once per run
     through the command pack's `sd_db` (`$SD_PACK_ROOT`, default
-    `~/repos/platypeeps/sd-workflow`), set with `sd-db repo dependabot
+    `~/repos/platypeeps/sd-workflow`), set with `sd db repo dependabot
     PATH yes` or the Management page. Any failure -- no pack, no database, no
     hub, a store without the column -- answers `((), reason)`: the gate fails
     closed and names the reason, never "none allowed". Two checkouts of one

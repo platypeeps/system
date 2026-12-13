@@ -1,6 +1,6 @@
 """The nightly review job's JSON steps (sd:3638); `nightly-review.sh` runs them.
 
-  rejected <sd> <sd-db>                   each subject the nightly queue rejected in
+  rejected <sd>                           each subject the nightly queue rejected in
                                           the last 90 days, one `- <subject>` line each
   batch <reply> <out> <date> <source>     the model's reply as a batch file at <out>,
                                           through <out>.part and a rename
@@ -9,7 +9,7 @@
                                           print its question count
 
 Stdlib only, and no database: the store is read and written through the
-pack's `sd` and `sd-db`. Exit 1 names its reason on stderr and writes nothing.
+pack's `sd` and `sd db`. Exit 1 names its reason on stderr and writes nothing.
 """
 
 import json
@@ -24,11 +24,11 @@ QUEUE = "nightly"
 OPTIONS = ["Approve", "Reject"]
 #: Every question is the model's own suggestion, so it proposes Approve; Decide's Scoring tab shows that as its recommendation.
 PROPOSED = "Proposed label: Approve"
-#: The nightly batch's ceiling; `sd-db review file` drops the rest and says so.
+#: The nightly batch's ceiling; `sd db review file` drops the rest and says so.
 LIMIT = 5
-#: The model's evidence lines kept: `sd-db review file` takes 5, and PROPOSED is one (sd:6602).
+#: The model's evidence lines kept: `sd db review file` takes 5, and PROPOSED is one (sd:6602).
 EVIDENCE = 4
-#: How long a rejection keeps a subject out, as `sd-db review file` reads it.
+#: How long a rejection keeps a subject out, as `sd db review file` reads it.
 SUPPRESS_DAYS = 90
 #: A batch is open 7 days at most, so an older one holds no newer ruling.
 EXPIRE_DAYS = 7
@@ -67,7 +67,7 @@ def _moment(stamp):
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
-def rejected(sd, sd_db):
+def rejected(sd):
     """Each rejected subject; a failed read refuses rather than reading as none."""
     since = datetime.now(timezone.utc) - timedelta(days=SUPPRESS_DAYS)
     try:
@@ -81,7 +81,7 @@ def rejected(sd, sd_db):
     with tempfile.TemporaryDirectory() as scratch:
         out = Path(scratch) / "export.jsonl"
         for item in batches:
-            _run([sd_db, "review", "export", str(item), "--out", str(out)])
+            _run([sd, "db", "review", "export", str(item), "--out", str(out)])
             for line in out.read_text(encoding="utf-8").splitlines()[1:]:
                 question = json.loads(line)
                 if (question["label"] == "Reject" and _moment(question["ruled_at"]) >= since
@@ -167,7 +167,7 @@ def _write(out, found):
 
 
 def check(path, day):
-    """The guard before `sd-db review file`: an open batch of this queue and day only.
+    """The guard before `sd db review file`: an open batch of this queue and day only.
 
     No blind or sealed batch is filed until the dashboard's Review page lands
     (lead ruling on sd:3635, note #16345), and nightly suggestions are open by
@@ -203,7 +203,7 @@ def check(path, day):
     if context is None:
         # A file the job wrote before sd:9480 (a run stopped before filing):
         # the context is the job's own field, so it is added, not refused.
-        # Rewritten on disk, not kept in memory: `sd-db review file` reads
+        # Rewritten on disk, not kept in memory: `sd db review file` reads
         # the file, the rename is atomic (a crash leaves either file, and
         # both file), and the file then matches what was filed.
         _write(path, {**found, "context": CONTEXT})
@@ -211,7 +211,7 @@ def check(path, day):
 
 
 def main(argv):
-    steps = {"rejected": (rejected, 2), "batch": (batch, 4), "check": (check, 2)}
+    steps = {"rejected": (rejected, 1), "batch": (batch, 4), "check": (check, 2)}
     step = steps.get(argv[0]) if argv else None
     if step is None or len(argv) - 1 != step[1]:
         print(__doc__, file=sys.stderr)

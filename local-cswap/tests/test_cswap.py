@@ -6,7 +6,7 @@ directory of its own. Every program the script asks is a fake on PATH or
 under a fake pack root:
 
 - `cswap` keeps its accounts in a JSON file and logs each call;
-- `sd-db fence` prints the role the case names;
+- `sd db fence` prints the role the case names;
 - `sd config get|set sys.cswap_account` keeps the row in a file;
 - `launchctl` logs each call, so a case can see that none came.
 
@@ -87,22 +87,20 @@ else:
     sys.exit(64)
 """
 
-# `fence` prints the state FAKE_FENCE names and exits FAKE_FENCE_RC, else 0
-# for holder and off, 1 for any other, as the pack's verb does.
-SD_DB = r"""#!/bin/sh
-echo "sd-db $*" >> "$FAKE_CALLS"
-[ "$1" = fence ] || exit 64
-echo "sd-db: fence: $FAKE_FENCE: a reason"
-if [ -n "${FAKE_FENCE_RC:-}" ]; then exit "$FAKE_FENCE_RC"; fi
-case "$FAKE_FENCE" in holder|off) exit 0 ;; *) exit 1 ;; esac
-"""
-
 # The row lives in FAKE_ROW. FAKE_SD_DOWN is a database that does not open.
 # FAKE_SD_MISMATCH is a hub on another sd_db build: as the pack's bin/sd
 # does, it starts a follow unless SD_FOLLOWED is set (logged as `follow`),
 # then prints the refusal the pack's tests pin (test_sd_follow.py).
 SD = r"""#!/bin/sh
 echo "sd $*" >> "$FAKE_CALLS"
+# `db fence` prints the state FAKE_FENCE names and exits FAKE_FENCE_RC,
+# else 0 for holder and off, 1 for any other, as the pack's verb does.
+if [ "$1" = db ]; then
+  [ "$2" = fence ] || exit 64
+  echo "sd-db: fence: $FAKE_FENCE: a reason"
+  if [ -n "${FAKE_FENCE_RC:-}" ]; then exit "$FAKE_FENCE_RC"; fi
+  case "$FAKE_FENCE" in holder|off) exit 0 ;; *) exit 1 ;; esac
+fi
 [ "$1 $3" = "config sys.cswap_account" ] || exit 64
 if [ -n "${FAKE_SD_DOWN:-}" ]; then
   echo "sd: the workflow database did not open: OSError: no route to hub" >&2
@@ -435,7 +433,6 @@ class Machine(unittest.TestCase):
         executable(self.home / ".local/bin/cswap", CSWAP)
         pack = self.tmp / "pack" / "bin"
         pack.mkdir(parents=True)
-        executable(pack / "sd-db", SD_DB)
         executable(pack / "sd", SD)
         stubs = self.tmp / "stub-bin"
         stubs.mkdir()

@@ -1,7 +1,7 @@
 # One Claude account on every machine (local-cswap, sd:7323). Remote Control
 # sees only the sessions of the active account, so the machines must agree.
 # Install it on every machine (common.cron). The hub, the machine whose
-# `sd-db fence` reads holder, runs one `cswap auto --once --strategy
+# `sd db fence` reads holder, runs one `cswap auto --once --strategy
 # consume-first` tick and publishes its account's organizationUuid in the
 # workflow database; every other machine switches to its own account with
 # that id. A promoted satellite reads holder, so it leads by itself.

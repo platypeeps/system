@@ -35,7 +35,7 @@ Give every `grep -r` over `~/repos` `-D skip`: a FIFO blocks it.
 Use the GitHub MCP tools (`mcp__github__*`) for PRs, reviews, commits, contents and releases; use `gh` only when no MCP tool covers the action or the server is down; use Git for local state.
 Read merge state with `pull_request_read` `get`, not `list_pull_requests`.
 The server needs a classic PAT with `repo` scope and a restart after a token change; `search_repositories("is:private")` at `total_count: 0` means a bad token.
-Track work with `sd task add|note|status`, not GitHub issues, unless `sd-db repo list` shows github_issues on for the repo.
+Track work with `sd task add|note|status`, not GitHub issues, unless `sd db repo list` shows github_issues on for the repo.
 File an issue in an unmanaged repo only once the operator agrees; map it to one sd item (`--ref github:<owner>/<repo>#N`) write reporter-facing comments only, and close it when the item is done.
 If no `sd today` output is in context, run `sd today | head -40` before the first task.
 On the hub, a session the operator starts triages open job alerts (`sd reports list --open`) before its first task; builders, teammates and scheduled runs skip this. Skip an alert whose latest `night-triage on` note is under 24 h old and starts `claims it`, `filed as` or `waits until`: a run holds or settled it; any other leaves it yours.
@@ -72,7 +72,7 @@ Add no attribution lines to commits or PRs (Co-Authored-By, Claude-Session, gene
 Keep commit and PR body lines at 72 characters or less and a PR title at 63; fenced code and bare URLs are exempt (sd:5794).
 Title every commit and PR as a Conventional Commit (`fix:`, `feat:`, `chore:`, `docs:`): semantic-release counts only those (pack sd:6059).
 In a repo whose Jenkinsfile runs `commitlint()`, use its types (`doc`, not `docs`; also `pkg`, `svc`) and give every commit a body.
-Merge permission is `repo.runner_merge` in `sd-db repo list`; never infer it from prose; set it with `sd-db repo runner-merge <path> manual|auto`.
+Merge permission is `repo.runner_merge` in `sd db repo list`; never infer it from prose; set it with `sd db repo runner-merge <path> manual|auto`.
 Merge only through `sd-ship prepare` then `sd-ship merge`; say which PR merged and at which commit.
 One open bundle branch per repo takes every ready item, filed item and builder, one commit per item: each PR costs a review, a rebase and a serial gate.
 A second PR needs one of three reasons: a change that moves state in steps, the bundle is already in the lane, or a P1 item, alone or with items of its own area (sd:9700).
@@ -84,7 +84,7 @@ Reject a finding with a reason a reader can check, in the Status or PR thread; r
 
 # CI runs locally
 
-Actions CI is off (billing); never re-enable it. `sd/local-gate` is the required check; `repo.ci` in `sd-db repo list` names the repos using it.
+Actions CI is off (billing); never re-enable it. `sd/local-gate` is the required check; `repo.ci` in `sd db repo list` names the repos using it.
 Land Dependabot PRs through `sd-ship`; who, why and revert: `~/repos/system/docs/local-ci-rollout.md`.
 
 # sd lane commands take `-C <dir>`

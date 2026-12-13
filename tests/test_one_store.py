@@ -2,7 +2,7 @@
 
 The library lives in the command pack (`sd_db` under its `lib/`), so no path
 here may open the database or create a table: callers run the pack's
-`bin/sd-db`. What is asserted here is the half this repository can answer for.
+`bin/sd db`. What is asserted here is the half this repository can answer for.
 Stdlib only, so it runs in the `tests/ci-native.sh` preflight.
 """
 

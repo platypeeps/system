@@ -550,7 +550,7 @@ def fixed_week(fx):
     stub.chmod(0o755)
 
 
-# A stand-in for sd-db, the interpreter that runs offsite-verify, and
+# A stand-in for sd db, the interpreter that runs offsite-verify, and
 # mirror-sync.sh: each records its call and exits with its own code.
 RECORD = '#!/bin/sh\nprintf "%s %s\\n" "{name}" "$*" >> "$CHAIN_MARKER"\nexit "${{{rc}:-0}}"\n'
 # MIRROR_SLEEP holds the copy the way the share did under nas-full-copy (sd:4912).
@@ -576,10 +576,10 @@ class HourlyBackupJobTest(unittest.TestCase):
         self.addCleanup(fx.destroy)
         fixed_week(fx)
         # PRUNE_SLEEP holds the prune the way a slow share did (sd:4690).
-        sd_db = RECORD.format(name="sd-db", rc="SNAPSHOT_RC").replace(
+        sd_db = RECORD.format(name="sd", rc="SNAPSHOT_RC").replace(
             "exit", 'case "$*" in *--prune-only*) [ -z "$PRUNE_SLEEP" ] || sleep "$PRUNE_SLEEP" ;; esac\nexit', 1)
         programs = {
-            fx.home / "repos/platypeeps/sd-workflow/bin/sd-db": sd_db,
+            fx.home / "repos/platypeeps/sd-workflow/bin/sd": sd_db,
             fx.tmp / "python": RECORD.format(name="python", rc="PREFLIGHT_RC"),
             fx.tmp / "local-mirror-sync/mirror-sync.sh": MIRROR_RECORD,
         }
@@ -605,12 +605,12 @@ class HourlyBackupJobTest(unittest.TestCase):
         and the log did not say which step hung. The prune now runs under
         st_step with a 300 s bound; the run shrinks it to 2 s."""
         text = self.JOB.read_text()
-        self.assertIn('st_step 300 \\"$HOME/repos/platypeeps/sd-workflow/bin/sd-db\\" backup --prune-only', text)
+        self.assertIn('st_step 300 \\"$HOME/repos/platypeeps/sd-workflow/bin/sd\\" db backup --prune-only', text)
         started = time.monotonic()
         result, calls = self.run_job(text.replace("st_step 300 ", "st_step 2 "), PRUNE_SLEEP="20")
         self.assertLess(time.monotonic() - started, 15, result.stdout + result.stderr)
         self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
-        self.assertEqual([call.split()[0] for call in calls], ["sd-db", "python", "mirror", "sd-db"])
+        self.assertEqual([call.split()[0] for call in calls], ["sd", "python", "mirror", "sd"])
         log = result.stdout + result.stderr + "".join(p.read_text() for p in (self.fx.folder / "logs").glob("*.log"))
         self.assertIn("timed out after 2s: ", log)
 
@@ -625,7 +625,7 @@ class HourlyBackupJobTest(unittest.TestCase):
         result, calls = self.run_job(text.replace("st_step 2700 ", "st_step 2 "), MIRROR_SLEEP="20")
         self.assertLess(time.monotonic() - started, 15, result.stdout + result.stderr)
         self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
-        self.assertEqual([call.split()[0] for call in calls], ["sd-db", "python", "mirror"])
+        self.assertEqual([call.split()[0] for call in calls], ["sd", "python", "mirror"])
         log = result.stdout + result.stderr + "".join(p.read_text() for p in (self.fx.folder / "logs").glob("*.log"))
         self.assertIn("timed out after 2s: sh ", log)
         self.assertIn("sd-backup-publish.sh hourly ", log)
@@ -647,13 +647,13 @@ class HourlyBackupJobTest(unittest.TestCase):
         result, calls = self.run_job()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(len(calls), 4, calls)
-        self.assertEqual(calls[0], f"sd-db backup --destination {self.backups} --keep 24 --no-row-prune")
+        self.assertEqual(calls[0], f"sd db backup --destination {self.backups} --keep 24 --no-row-prune")
         self.assertTrue(calls[1].startswith("python "), calls)
         self.assertTrue(calls[1].endswith(f"offsite-verify.py --preflight-only --destination {self.nas}"), calls)
         # The newest snapshot is staged, then moved to its name (sd:11061);
         # no pass walks the whole root (sd:13184).
         self.assertEqual(calls[2], f"mirror {self.backups}/2026-01-01.1|{self.nas}/.incoming/2026-01-01.1 1 sync")
-        self.assertEqual(calls[3], f"sd-db backup --prune-only --destination {self.nas} --keep-days 7 --prune-unmanifested")
+        self.assertEqual(calls[3], f"sd db backup --prune-only --destination {self.nas} --keep-days 7 --prune-unmanifested")
         self.assertTrue((self.nas / "2026-01-01.1").is_dir(), calls)
         self.assertEqual(self.proven(), ["2026-01-01.1"])
 
@@ -686,7 +686,7 @@ class HourlyBackupJobTest(unittest.TestCase):
         self.prepare = nas_holds
         result, calls = self.run_job()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual([call.split()[0] for call in calls], ["sd-db", "python", "sd-db"])
+        self.assertEqual([call.split()[0] for call in calls], ["sd", "python", "sd"])
         self.assertEqual(self.nas_dated(), ["2026-01-01.1"])
 
     def test_snapshots_a_stopped_hour_missed_are_copied_newest_first(self):
@@ -834,18 +834,18 @@ class HourlyBackupJobTest(unittest.TestCase):
     def test_a_failed_copy_prunes_nothing(self):
         result, calls = self.run_job(MIRROR_RC="1")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertEqual([call.split()[0] for call in calls], ["sd-db", "python", "mirror"])
+        self.assertEqual([call.split()[0] for call in calls], ["sd", "python", "mirror"])
         self.assertFalse((self.nas / "2026-01-01.1").exists(), calls)
 
     def test_a_failed_snapshot_copies_nothing(self):
         result, calls = self.run_job(SNAPSHOT_RC="1")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertEqual([call.split()[0] for call in calls], ["sd-db"])
+        self.assertEqual([call.split()[0] for call in calls], ["sd"])
 
     def test_a_failed_preflight_copies_nothing(self):
         result, calls = self.run_job(PREFLIGHT_RC="1")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertEqual([call.split()[0] for call in calls], ["sd-db", "python"])
+        self.assertEqual([call.split()[0] for call in calls], ["sd", "python"])
 
     def test_a_running_nas_full_copy_skips_the_nas_copy(self):
         """REGRESSION (sd:12009). On 2026-12-03 the hub's first run of this
@@ -860,7 +860,7 @@ class HourlyBackupJobTest(unittest.TestCase):
         (lock / "pid").write_text(str(os.getpid()))
         result, calls = self.run_job(XDG_STATE_HOME=str(state))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual([call.split()[0] for call in calls], ["sd-db"])
+        self.assertEqual([call.split()[0] for call in calls], ["sd"])
         log = result.stdout + result.stderr + "".join(p.read_text() for p in (self.fx.folder / "logs").glob("*.log"))
         self.assertIn("NAS copy skipped: nas-full-copy is writing to the share", log)
 
@@ -879,15 +879,15 @@ class HourlyBackupJobTest(unittest.TestCase):
         # and paths"); its hourly copy is the recovery point all the same.
         result, calls = self.run_job(SD_DB_BACKUP_HOURLY_DESTINATION="/tmp/somewhere")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(calls[0], "sd-db backup --destination /tmp/somewhere --keep 24 --no-row-prune")
-        self.assertEqual(calls[2:], [f"sd-db backup --prune-only --destination {self.nas} --keep-days 7 --prune-unmanifested"])
+        self.assertEqual(calls[0], "sd db backup --destination /tmp/somewhere --keep 24 --no-row-prune")
+        self.assertEqual(calls[2:], [f"sd db backup --prune-only --destination {self.nas} --keep-days 7 --prune-unmanifested"])
 
     def test_an_empty_nas_folder_takes_the_snapshot_only(self):
         # A one-off or a test switches the copy off by name, not by moving the root.
         # With no destination named, the default root and its mount check.
         result, calls = self.run_job(SD_DB_BACKUP_HOURLY_NAS_FOLDER="", SD_DB_BACKUP_HOURLY_DESTINATION="")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(calls, ["sd-db backup --destination /Volumes/change-me-backup-disk/Backup Local/sd-backups"
+        self.assertEqual(calls, ["sd db backup --destination /Volumes/change-me-backup-disk/Backup Local/sd-backups"
                                  " --require-mount /Volumes/change-me-backup-disk --keep 24 --no-row-prune"])
 
 
@@ -1065,7 +1065,7 @@ class BackupDestinationTest(unittest.TestCase):
             for dest in ("/Volumes", "/Volumes/", "/Volumes/../Users/operator", "/Volumes/./x"):
                 with self.subTest(job=name, dest=dest):
                     command = self.job_command(name, **{var: dest})
-                    self.assertNotIn("sd-db", command)
+                    self.assertNotIn("bin/sd", command)
                     self.assertIn("exit 1", command)
 
     def test_system_config_backup_refuses_a_volume_path_on_the_boot_disk(self):
@@ -1261,9 +1261,9 @@ class HourlyBackupGradeTest(unittest.TestCase):
         self.addCleanup(fx.destroy)
         fixed_week(fx)
         add_mirror(fx, mirror_rc)
-        # The pack's sd-db at the default the job names, exiting SNAPSHOT_RC,
+        # The pack's sd at the default the job names, exiting SNAPSHOT_RC,
         # and the interpreter offsite-verify runs under, exiting PREFLIGHT_RC.
-        sd_db = fx.home / "repos/platypeeps/sd-workflow/bin/sd-db"
+        sd_db = fx.home / "repos/platypeeps/sd-workflow/bin/sd"
         sd_db.parent.mkdir(parents=True)
         sd_db.write_text('#!/bin/sh\nexit "$SNAPSHOT_RC"\n')
         sd_db.chmod(0o755)
@@ -1321,7 +1321,7 @@ class HourlyBackupGradeTest(unittest.TestCase):
             # The real mirror-sync probes the share first; the stub's
             # own writes stand clear of a hanging program.
             'PATH=/bin:/usr/bin; mkdir -p "$dst"\n' + mirror_body)
-        sd_db = fx.home / "repos/platypeeps/sd-workflow/bin/sd-db"
+        sd_db = fx.home / "repos/platypeeps/sd-workflow/bin/sd"
         sd_db.parent.mkdir(parents=True)
         sd_db.write_text("#!/bin/sh\nexit 0\n")
         sd_db.chmod(0o755)
@@ -1451,7 +1451,7 @@ class NightlyBackupGradeTest(unittest.TestCase):
                 f'st_step() {{ echo "$1" >> "{self.steps}"; shift\n'
                 f'  [ {step_rc} -eq 0 ] || return {step_rc}; "$@"; }}\n'
                 'st_bounded() { shift; "$@"; }\n')
-        sd_db = fx.home / "repos/platypeeps/sd-workflow/bin/sd-db"
+        sd_db = fx.home / "repos/platypeeps/sd-workflow/bin/sd"
         sd_db.parent.mkdir(parents=True)
         sd_db.write_text('#!/bin/sh\nexit "$SNAPSHOT_RC"\n')
         sd_db.chmod(0o755)
@@ -1565,7 +1565,7 @@ class NightlyBackupGradeTest(unittest.TestCase):
             '[ -n "$MIRROR_SYNC_PAIRS" ] || { sleep 30; exit 0; }\n'
             'src=${MIRROR_SYNC_PAIRS%%|*}; rest=${MIRROR_SYNC_PAIRS#*|}; dst=${rest%%|*}\n'
             'mkdir -p "$dst" && cp -R "$src/." "$dst/"\n')
-        sd_db = fx.home / "repos/platypeeps/sd-workflow/bin/sd-db"
+        sd_db = fx.home / "repos/platypeeps/sd-workflow/bin/sd"
         sd_db.parent.mkdir(parents=True)
         sd_db.write_text("#!/bin/sh\nexit 0\n")
         sd_db.chmod(0o755)
@@ -1608,7 +1608,7 @@ class NightlyBackupGradeTest(unittest.TestCase):
             # The real mirror-sync probes the share first; the stub's
             # own writes stand clear of a hanging program.
             'PATH=/bin:/usr/bin; mkdir -p "$dst"\n' + mirror_body)
-        sd_db = fx.home / "repos/platypeeps/sd-workflow/bin/sd-db"
+        sd_db = fx.home / "repos/platypeeps/sd-workflow/bin/sd"
         sd_db.parent.mkdir(parents=True)
         sd_db.write_text("#!/bin/sh\nexit 0\n")
         sd_db.chmod(0o755)

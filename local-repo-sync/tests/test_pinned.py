@@ -120,7 +120,7 @@ class PinFixture(HygieneFixture):
         self.launchd = self.tmp / "launchd"
         self.launchd.mkdir()
         self.database = self.tmp / "sd.db"
-        # The drain reads the repo registry through the pack's bin/sd-db
+        # The drain reads the repo registry through the pack's bin/sd db
         # (SD_PACK_ROOT, the Fixture's stub): `repo list` prints REPO_LIST,
         # or fails with REPO_LIST_RC.
         self.sd_log = self.tmp / "sd.log"
@@ -1026,7 +1026,7 @@ class RefreshTest(unittest.TestCase):
 
     def test_refresh_prints_the_migrate_remedy_when_the_schema_changes(self):
         """NEW. A new SCHEMA_VERSION in the pack's lib/sd_db needs a migrate
-        (sd:3279: the pack owns sd_db). Refresh names the pack's bin/sd-db
+        (sd:3279: the pack owns sd_db). Refresh names the pack's bin/sd db
         steps and runs none of them."""
         f = self.fixture()
         repo = f.repo()
@@ -1040,8 +1040,8 @@ class RefreshTest(unittest.TestCase):
         result = f.run("refresh", expect=0)
 
         self.assertIn("SCHEMA_VERSION 24 -> 25", result.stdout)
-        self.assertIn(f"{repo}/bin/sd-db backup", result.stdout)
-        self.assertIn(f"{repo}/bin/sd-db migrate", result.stdout)
+        self.assertIn(f"{repo}/bin/sd db backup", result.stdout)
+        self.assertIn(f"{repo}/bin/sd db migrate", result.stdout)
         migrates = [c for c in f.git_verbs() if "migrate" in c]
         self.assertEqual([], migrates)
 
@@ -1108,7 +1108,7 @@ class ConsumersTest(unittest.TestCase):
         result = self.f.run("refresh", expect=1)
         self.assertEqual([], self.loaded())
         self.assertIn("database schema 4, the pack's lib/ 5", result.stdout)
-        self.assertIn(f"{self.pack}/bin/sd-db migrate", result.stdout)
+        self.assertIn(f"{self.pack}/bin/sd db migrate", result.stdout)
         self.assertEqual(f"{SERVE}\n{DASHBOARD}\n", self.stopped.read_text())
         self.schema(5)
         self.f.run("refresh", expect=0)
@@ -1246,9 +1246,9 @@ class ConsumersTest(unittest.TestCase):
         result = self.f.run("refresh", expect=1)
         self.assertIn("is at schema 6, above the 5 of the pack's lib/ at origin/main; nothing moved", result.stdout)
         self.assertIn(f"no migrate goes down: move the default branch of {self.pack}'s origin to a commit whose "
-                      "lib/ is at schema 6 or later, or restore a backup at schema 5 with the sd-db of a pack whose "
+                      "lib/ is at schema 6 or later, or restore a backup at schema 5 with the sd db of a pack whose "
                       "lib/ is at schema 5, then refresh again\n", result.stdout)
-        self.assertNotIn("sd-db migrate", result.stdout)
+        self.assertNotIn("sd db migrate", result.stdout)
         self.assertEqual(before, self.f.head(self.pack))
         self.assertNotIn(f"-C {self.pack} setup", self.f.make_calls())
         self.assertFalse((self.f.tmp / "state/repo-sync/refresh-intent").exists())

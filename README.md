@@ -39,7 +39,7 @@ workflow database:
 
 These tools need the sd command pack,
 [platypeeps/sd-workflow](https://github.com/platypeeps/sd-workflow): the
-tests, the `sd` stage of `local-machine-setup` and every `sd-db` caller run
+tests, the `sd` stage of `local-machine-setup` and every `sd db` caller run
 from it. Install it first, at the path callers read by default
 (`SD_PACK_ROOT` names another):
 

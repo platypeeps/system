@@ -1,7 +1,7 @@
 """The home prep job against a scratch database and a stub `claude` (sd:6029).
 
 Each test builds a HOME of its own, initialises the workflow database there
-with the pack's `bin/sd-db` (SD_PACK_ROOT, the pinned pack in the gate), files
+with the pack's `bin/sd db` (SD_PACK_ROOT, the pinned pack in the gate), files
 items with the pack's `sd`, and puts a recording `claude` first on PATH.
 Nothing reaches the real model, Gmail, launchd or the live database.
 """
@@ -70,13 +70,13 @@ class HomePrep(unittest.TestCase):
                         SYSTEM_TOOLS_CONFIG=str(self.config), HOME_PREP_ACCOUNT="operator@example.test",
                         CLAUDE_RESULT=str(self.result_file), CLAUDE_CALLS=str(self.calls),
                         CLAUDE_ARGS=str(self.args))
-        self.pack("sd-db", "init")
+        self.pack("sd", "db", "init")
         self.hoa = self.home / "repos" / "hoa"
         self.code = self.home / "repos" / "code"
         for checkout in (self.hoa, self.code):
             checkout.mkdir(parents=True)
             subprocess.run(["git", "init", "-q", str(checkout)], check=True)
-            self.pack("sd-db", "repo", "add", str(checkout))
+            self.pack("sd", "db", "repo", "add", str(checkout))
         self.env["HOME_PREP_REPOS"] = "~/repos/hoa"
         self.tomorrow = (date.today() + timedelta(days=1)).isoformat()
 

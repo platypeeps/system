@@ -4,7 +4,7 @@ docs/work/archive/2026-10/2026-10-25-hub-failover-full-role/design.md, "Weekly g
 "Readiness inputs" and the failure table's weekly gate and backup age rows.
 `sd gate run`, `make` and `git` are stubs: no check runs and no gate slot is
 taken. The job's stamp is written here as cron-jobs.sh writes it. The backup
-snapshots are the pinned pack's own `sd-db backup` runs, taken at a set time.
+snapshots are the pinned pack's own `sd db backup` runs, taken at a set time.
 """
 
 import datetime
@@ -18,7 +18,7 @@ import subprocess
 from pathlib import Path
 
 from tests.test_backbone import PACK, ROOT, SCRIPT, write_stub
-from tests.test_promote import GIT_STUB, SD_STUB, PromoteCase
+from tests.test_promote import GIT_STUB, PACK_SD_STUB, SD_STUB, PromoteCase
 
 # test_backbone puts the pinned pack's lib/ on the path.
 from sd_db.backup import run as take_backup  # noqa: E402
@@ -83,7 +83,7 @@ class GateCase(PromoteCase):
         super().setUp()
         f = self.fixture
         # The pack's bin/sd, as a launchd job finds it without PATH.
-        write_stub(f.pack / "bin", "sd", SD_GATE + SD_STUB)
+        write_stub(f.pack / "bin", "sd", PACK_SD_STUB + SD_GATE + SD_STUB)
         write_stub(f.stubs, "git", GIT_HEADS + GIT_STUB)
         write_stub(f.stubs, "make", MAKE_STUB)
         self.heads = self.tmp / "heads"
@@ -380,7 +380,7 @@ class BackupAge(PromoteCase):
         self.hourly_nas = self.nas / "sd-backups-hourly"
 
     def snapshot(self, ago, root=None):
-        """A snapshot `sd-db backup` took `ago` before now."""
+        """A snapshot `sd db backup` took `ago` before now."""
         taken = take_backup(home=self.source_home, database=self.source, destination=root or self.hourly_nas,
                            when=now() - ago)
         return taken.directory

@@ -1,5 +1,5 @@
 # Nightly verified SQLite snapshot of the sd workflow database, through the
-# shared backup entrypoint (`sd-db backup`), including its independent
+# shared backup entrypoint (`sd db backup`), including its independent
 # failure notification.
 #
 # THE SNAPSHOT goes to SD_DB_BACKUP_DESTINATION, a disk attached to this
@@ -59,7 +59,7 @@
 JOB_SCHEDULE="5 5 * * *"
 SD_DB_BACKUP_ROOT="${SD_DB_BACKUP_DESTINATION:-/Volumes/change-me-backup-disk/Backup/sd-backups}"
 # A root under /Volumes is on a disk that can be detached, named or not:
-# sd-db asks that disk is mounted and serves the root before it writes.
+# sd db asks that disk is mounted and serves the root before it writes.
 # /Volumes itself, or a dot name in the disk's place, names no disk.
 SD_DB_BACKUP_MOUNT=""
 SD_DB_BACKUP_REFUSE=""
@@ -71,7 +71,7 @@ case "$SD_DB_BACKUP_ROOT" in
       *) SD_DB_BACKUP_MOUNT=" --require-mount \"/Volumes/$SD_DB_BACKUP_DISK\"" ;;
     esac ;;
 esac
-SD_DB_BACKUP_SNAPSHOT="\"$HOME/repos/platypeeps/sd-workflow/bin/sd-db\" backup --destination \"$SD_DB_BACKUP_ROOT\"$SD_DB_BACKUP_MOUNT --keep 14"
+SD_DB_BACKUP_SNAPSHOT="\"$HOME/repos/platypeeps/sd-workflow/bin/sd\" db backup --destination \"$SD_DB_BACKUP_ROOT\"$SD_DB_BACKUP_MOUNT --keep 14"
 SD_DB_BACKUP_NAS_FOLDER="${SD_DB_BACKUP_NAS_FOLDER-}"
 # The copy publishes tonight's snapshot whole or not at all (sd:11057
 # review): offsite-verify restores the newest dated folder on the share,

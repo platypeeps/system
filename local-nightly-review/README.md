@@ -6,7 +6,7 @@ suggestions as one review batch. The operator approves or rejects each one in
 the dashboard, and the next run turns an approval into a task.
 
 The design is `docs/work/archive/2026-10/2026-10-12-review-queue/design.md`, section "Nightly
-review job". The queue is the pack's `sd-db review file|export|apply`; this
+review job". The queue is the pack's `sd db review file|export|apply`; this
 folder opens no database.
 
 ## Usage
@@ -22,17 +22,17 @@ into this machine's `<config>/cron-jobs/jobs/<host>/` on the hub, then run
 
 ## Steps
 
-1. **Apply.** `sd-db review apply nightly` files one task for each Approve
+1. **Apply.** `sd db review apply nightly` files one task for each Approve
    ruling, under the ref `review-approved:<note>`, that has none yet: the
    pack files that task when the operator rules (sd:4924), so this step is
    the backstop. It expires a suggestion that
    waited 7 days without a ruling, and closes each settled batch.
-   Then `sd-db review priorities` (pack sd:6726) applies priority rulings,
+   Then `sd db review priorities` (pack sd:6726) applies priority rulings,
    closes items left unranked for 30 days, and files one batch of P1-P4
    questions.
 2. **Review.** This step runs only when today's batch file does not exist yet.
    It lists the subjects the queue rejected in the last 90 days, through
-   `sd store items` and `sd-db review export`. Then `claude -p` runs on Sonnet
+   `sd store items` and `sd db review export`. Then `claude -p` runs on Sonnet
    with read-only tools and `prompt.md`, and replies with suggestions as JSON.
    The prompt goes in on stdin, so the job log names the flags only. The model
    may read the transcripts and the bulk root's `<repo>/lane` folders, not all
@@ -53,7 +53,7 @@ into this machine's `<config>/cron-jobs/jobs/<host>/` on the hub, then run
    batch of the `nightly` queue for today, with a limit of 5, the options
    Approve and Reject, and all three context lines. A file written before
    sd:9480, which holds no context, gets the job's own added. The job files no blind or sealed batch: those need the
-   dashboard's Scoring tab on Decide (lead ruling on sd:3635). Then `sd-db review file`
+   dashboard's Scoring tab on Decide (lead ruling on sd:3635). Then `sd db review file`
    files the first five suggestions in the model's order. It drops a subject
    rejected in the last 90 days and prints each drop.
 
@@ -75,7 +75,7 @@ suggestions writes the file, files nothing and exits 0.
 | --- | --- | --- | --- | --- |
 | Lock | Nothing | A second run, from any checkout, starts while one holds the lock | It exits 0 with no model call; the first files once | `test_two_overlapping_runs_file_one_batch_and_call_the_model_once` |
 | Settings | Nothing | Bulk root unset, or its volume not mounted | Exit 1 before the model | `test_no_bulk_storage_root_fails_before_the_model`, `test_an_unmounted_bulk_storage_root_fails_before_the_model` |
-| Apply | Tasks and closes, in the pack | A pack without `sd-db review` | Exit non-zero before the model; nothing filed | `test_a_pack_without_review_fails_before_the_model` |
+| Apply | Tasks and closes, in the pack | A pack without `sd db review` | Exit non-zero before the model; nothing filed | `test_a_pack_without_review_fails_before_the_model` |
 | Rejections | Nothing | `sd store items` or an export fails | Exit non-zero before the model | `test_a_failed_read_of_earlier_rejections_fails_before_the_model` |
 | Review | `<date>.json` through `.part` and a rename | `claude -p` fails, times out, or replies with no batch | No file; exit non-zero; the rerun asks again | `test_a_failed_model_run_writes_no_file_files_nothing_and_fails`, `test_a_reply_that_is_not_a_batch_writes_no_file_and_fails` |
 | Review | `<date>.reply` | One suggestion breaks the schema | That suggestion is dropped with a stderr line; the rest file | `test_one_malformed_suggestion_drops_itself_and_the_rest_file` |

@@ -2624,7 +2624,7 @@ class OffsiteVerify(Fixture):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_foreign_key_violations_fail(self) -> None:
-        # `sd-db restore` refuses a snapshot in this state -- it is a
+        # `sd db restore` refuses a snapshot in this state -- it is a
         # forensic copy, not a restorable one -- so integrity_check and
         # matching counts must not be enough to report a good backup.
         from sd_db.testing import break_foreign_keys
@@ -3235,7 +3235,7 @@ class NasCopy(unittest.TestCase):
         # launchd runs missed jobs together at wake, and a copy could read a
         # snapshot directory that is not finished. `&&` in one job does.
         _schedule, command = self.job("sd-db-backup")
-        snapshot = command.index("bin/sd-db")
+        snapshot = command.index('bin/sd" db backup')
         preflight = command.index("--preflight-only")
         copy = command.index("mirror-sync.sh")
         self.assertLess(snapshot, preflight)
@@ -3336,7 +3336,7 @@ class WriterPreflight(unittest.TestCase):
 
     def test_the_snapshot_checks_the_disk_before_it_writes_anything(self) -> None:
         # /Volumes/change-me-backup-disk with the disk detached is a directory on the boot
-        # disk. sd-db asks before it writes; the job has to pass the flag.
+        # disk. sd db asks before it writes; the job has to pass the flag.
         env = {key: value for key, value in os.environ.items() if key != "SD_DB_BACKUP_DESTINATION"}
         run = subprocess.run(
             ["/bin/bash", "-c",
@@ -3396,14 +3396,14 @@ class BackupRootIdentity(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.work, True)
         self.point = self.verifier._mount_point(self.work)
         self.expected = "192.0.2.10/Offsite"
-        # The preflight asks the pack's `sd-db fence` (sd:4010); this stub
+        # The preflight asks the pack's `sd db fence` (sd:4010); this stub
         # answers FENCE_RC, the holder when unset, and logs each call.
         pack = self.work / "pack"
         (pack / "bin").mkdir(parents=True)
-        (pack / "bin" / "sd-db").write_text(
-            '#!/bin/sh\n[ "$1" = fence ] || exit 2\necho fence >> "$FENCE_LOG"\n'
+        (pack / "bin" / "sd").write_text(
+            '#!/bin/sh\n[ "$1 $2" = "db fence" ] || exit 2\necho fence >> "$FENCE_LOG"\n'
             'echo "${FENCE_LINE:-holder: this machine holds the hub role}"\nexit "${FENCE_RC:-0}"\n')
-        (pack / "bin" / "sd-db").chmod(0o755)
+        (pack / "bin" / "sd").chmod(0o755)
         self.fence_log = self.work / "fence.log"
         # promote's marker lives under XDG_STATE_HOME; never the real one.
         self.patch_env = unittest.mock.patch.dict(
@@ -3524,7 +3524,7 @@ class BackupRootIdentity(unittest.TestCase):
 
     def test_a_fenced_machine_writes_no_backup(self) -> None:
         # A returning old hub runs the same backup jobs; its NAS copy would
-        # land beside the promoted hub's (sd:4010). `sd-db fence` exiting 1,
+        # land beside the promoted hub's (sd:4010). `sd db fence` exiting 1,
         # or anything but 0, refuses the preflight, so the job writes nothing.
         local = self.work / "Backup"
         local.mkdir()
@@ -3540,12 +3540,12 @@ class BackupRootIdentity(unittest.TestCase):
 
         for rc, result in runs.items():
             self.assertEqual(result.returncode, 1, rc + result.stdout + result.stderr)
-            self.assertIn(f"sd-db fence exited {rc}: elsewhere: sd.hub_name names hub.example.test",
+            self.assertIn(f"sd db fence exited {rc}: elsewhere: sd.hub_name names hub.example.test",
                           result.stderr)
         self.assertEqual("fence\nfence\n", self.fence_log.read_text())
 
     def test_a_fence_that_cannot_run_refuses_the_preflight(self) -> None:
-        # No bin/sd-db is no answer, and no answer is not a pass.
+        # No bin/sd is no answer, and no answer is not a pass.
         local = self.work / "Backup"
         local.mkdir()
         result = subprocess.run(
@@ -3587,7 +3587,7 @@ class BackupRootIdentity(unittest.TestCase):
         )
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("ok    sd-db fence: holder", result.stdout)
+        self.assertIn("ok    sd db fence: holder", result.stdout)
 
     def test_a_write_destination_linked_off_the_share_is_refused(self) -> None:
         # The root can be the NAS while `sd-backups` under it is a link to

@@ -71,7 +71,7 @@ jev against the fallback, last 7 days (per stage):
   JEV_EXAMPLE_B                2 call(s), no fallback answer recorded
 ```
 
-The lines come from `sd-db judgments compare --since <7 days ago> --json`,
+The lines come from `sd db judgments compare --since <7 days ago> --json`,
 in the command pack named by `SD_PACK_ROOT`. Every stage belongs to one
 caller. A call counts as compared when the caller recorded its own answer
 for the same decision (`--baseline` or `--shadow`). "Not
@@ -81,7 +81,7 @@ count too, on a line that ends the stage name with `(kev)`. Other arms stay
 in that report.
 
 It is a read: the digest asks Jev nothing. A read that fails or times out
-(120 s) prints `unknown`, never a quiet week. Without the pack's `bin/sd-db`
+(120 s) prints `unknown`, never a quiet week. Without the pack's `bin/sd db`
 the block is left out, like the drift line.
 
 ## Tests
