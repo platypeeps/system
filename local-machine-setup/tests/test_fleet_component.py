@@ -512,6 +512,16 @@ class CronJobFromRepoExample(Case):
         self.assertIn(f"  DIFFERS runner-backup-nightly — sd-db-backup keeps its own calendar "
                       f"(5 5 * * *) in {copy}", result.stdout, result.stdout + result.stderr)
 
+    def test_an_unread_step_calendar_reads_unknown_on_its_runner(self):
+        """A failed read is no clean bill: the stage says it cannot tell."""
+        (self.profiles / "personal.cron").write_text("sd-db-backup\n")
+        (self.root / "local-cron-jobs/sd_steps.py").write_text("import sys\nsys.exit(3)\n")
+        result = self.run_script("update", "cron", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("  UNKNOWN runner-backup-nightly — cannot read its steps' calendars",
+                      result.stdout)
+        self.assertNotIn("DIFFERS runner-backup-nightly", result.stdout)
+
     def test_a_dropped_runner_stays_dropped(self):
         (self.profiles / "personal.cron").write_text(
             "health-check-nightly\n!runner-maintenance-nightly\n")

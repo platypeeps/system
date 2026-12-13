@@ -155,7 +155,9 @@ class OrderedRunners(unittest.TestCase):
             log = root / "calls"
             (folder / "cron-jobs.sh").write_text(
                 'if [ "$1" = dirs ]; then echo "$JOBS/host name"; echo "$JOBS"; exit "$DIRS_RC"; fi\n'
-                'echo "$*" >> "$CALLS"\n[ "$2" != "$FAIL" ] || exit 7\n')
+                'echo "$*" >> "$CALLS"\n'
+                '[ "$2" != "${CHANGE_AFTER:-}" ] || printf \'%s\' "$CHANGE_TEXT" > "$CHANGE_FILE"\n'
+                '[ "$2" != "$FAIL" ] || exit 7\n')
             jobs = root / "config jobs"
             (jobs / "host name").mkdir(parents=True)
             for step in RUNNERS[name] if defined is None else defined:
@@ -181,7 +183,8 @@ class OrderedRunners(unittest.TestCase):
                                                   "HOME": str(root / "home"),
                                                   "CALLS": str(log), "FAIL": fail,
                                                   "JOBS": str(jobs), "DIRS_RC": str(dirs_rc),
-                                                  **(env or {})})
+                                                  **{k: v.replace("__JOBS__", str(jobs))
+                                                     for k, v in (env or {}).items()}})
             calls = log.read_text().splitlines() if log.exists() else []
             return run.returncode, calls, run.stdout + run.stderr
 
@@ -294,6 +297,21 @@ class OrderedRunners(unittest.TestCase):
         self.assertEqual(len(lines), 1, out)
         for step in steps:
             self.assertIn(f"{step} keeps its own calendar", lines[0])
+
+    def test_a_step_that_gains_a_calendar_mid_chain_is_not_run_twice(self) -> None:
+        """machine-setup-update is a step and may change a later step's
+        file; the runner reads each step again before it runs it."""
+        steps = RUNNERS["runner-maintenance-nightly"]
+        # The stub writes the file once machine-setup-update-nightly ran;
+        # __JOBS__ reads as the fixture's shared job folder.
+        rc, calls, out = self.run_runner(
+            "runner-maintenance-nightly", agents=["health-check-nightly"],
+            env={"CHANGE_AFTER": "machine-setup-update-nightly",
+                 "CHANGE_TEXT": 'JOB_SCHEDULE="15 4 * * *"\nJOB_COMMAND="true"\n',
+                 "CHANGE_FILE": "__JOBS__/health-check-nightly.job"})
+        self.assertEqual(calls, [f"run {s}" for s in steps if s != "health-check-nightly"], out)
+        self.assertIn("SD_REPORT_ATTENTION: skipped: health-check-nightly keeps its own "
+                      "calendar (15 4 * * *)", out)
 
     def test_calendars_names_each_step_file_that_keeps_one(self) -> None:
         """machine-setup's cron stage asks this to report the mixed state
