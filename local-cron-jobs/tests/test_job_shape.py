@@ -121,7 +121,8 @@ class OrderedRunners(unittest.TestCase):
     def run_runner(self, name: str, fail: str = "", wanted: str | None = None,
                    defined: list[str] | None = None, dirs_rc: int = 0,
                    profile: str | None = None, own: dict[str, str] | None = None,
-                   host: dict[str, str] | None = None) -> tuple[int, list[str], str]:
+                   host: dict[str, str] | None = None, agents: list[str] = (),
+                   env: dict[str, str] | None = None) -> tuple[int, list[str], str]:
         """Run the runner's command. `wanted` is the cron stage's record of
         this machine's jobs, as text; None leaves no record. `defined` names
         the steps with a job file here (default: every step); `dirs_rc` is
@@ -131,7 +132,10 @@ class OrderedRunners(unittest.TestCase):
         records no profile. Each step's job file is manual, as its
         example is, unless `own` maps it to the lines of a config copy
         edited by hand; `host` writes a step's file to the host folder,
-        which cron-jobs.sh reads first."""
+        which cron-jobs.sh reads first. `agents` names the steps whose
+        own plist is installed, under the default label prefix unless
+        `env` sets SYSTEM_TOOLS_LABEL_PREFIX; `env` adds to the run's
+        environment."""
         import shutil
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
@@ -139,6 +143,13 @@ class OrderedRunners(unittest.TestCase):
             folder = root / "local-cron-jobs"
             folder.mkdir()
             shutil.copy(FOLDER / "sd_steps.py", folder / "sd_steps.py")
+            (root / "lib").mkdir()
+            shutil.copy(REPO / "lib/system_tools_config.py", root / "lib/system_tools_config.py")
+            launch = root / "home/Library/LaunchAgents"
+            launch.mkdir(parents=True)
+            prefix = (env or {}).get("SYSTEM_TOOLS_LABEL_PREFIX") or "local.system-tools"
+            for step in agents:
+                (launch / f"{prefix}.cron.{step}.plist").write_text("<plist/>\n")
             log = root / "calls"
             (folder / "cron-jobs.sh").write_text(
                 'if [ "$1" = dirs ]; then echo "$JOBS/host name"; echo "$JOBS"; exit "$DIRS_RC"; fi\n'
@@ -165,7 +176,8 @@ class OrderedRunners(unittest.TestCase):
                                  timeout=30, env={"PATH": os.environ.get("PATH", ""),
                                                   "HOME": str(root / "home"),
                                                   "CALLS": str(log), "FAIL": fail,
-                                                  "JOBS": str(jobs), "DIRS_RC": str(dirs_rc)})
+                                                  "JOBS": str(jobs), "DIRS_RC": str(dirs_rc),
+                                                  **(env or {})})
             calls = log.read_text().splitlines() if log.exists() else []
             return run.returncode, calls, run.stdout + run.stderr
 
@@ -256,11 +268,45 @@ class OrderedRunners(unittest.TestCase):
             for step in steps:
                 for wanted in (None, "".join(f"{j}\n" for j in [name, *steps])):
                     with self.subTest(runner=name, step=step, wanted=wanted):
-                        rc, calls, out = self.run_runner(name, wanted=wanted, own={step: custom})
+                        rc, calls, out = self.run_runner(name, wanted=wanted, own={step: custom},
+                                                         agents=[step])
                         self.assertEqual(calls, [f"run {s}" for s in steps if s != step], out)
                         self.assertEqual(rc, 0, out)
                         self.assertIn(f"skipped: {step} runs on its own calendar (10 2 * * *)",
                                       out)
+
+    def test_a_calendar_step_with_no_installed_agent_runs_here(self) -> None:
+        """Lead review round 2 of sd:13704: a calendar copy whose own plist
+        was lost (machine-setup's cron stage documents that failed
+        install) was skipped too, the runner exited 0 with no call, and
+        the nightly backup never ran. Only an installed plist, at the
+        path cron-jobs.sh install writes, runs the step on its own."""
+        custom = 'JOB_SCHEDULE="10 2 * * *"\nJOB_COMMAND="true --keep 14"\n'
+        for name, steps in RUNNERS.items():
+            for step in steps:
+                for wanted in (None, "".join(f"{j}\n" for j in [name, *steps])):
+                    with self.subTest(runner=name, step=step, wanted=wanted):
+                        others = [s for s in steps if s != step]
+                        rc, calls, out = self.run_runner(name, wanted=wanted, own={step: custom},
+                                                         agents=others)
+                        self.assertEqual(calls, [f"run {s}" for s in steps], out)
+                        self.assertEqual(rc, 0, out)
+                        self.assertIn(f"runs here: {step} has a calendar but no installed agent",
+                                      out)
+
+    def test_the_agent_is_looked_up_under_the_label_prefix(self) -> None:
+        """cron-jobs.sh names a plist <prefix>.cron.<job>: a plist under
+        another prefix is not this step's agent."""
+        steps = RUNNERS["runner-backup-nightly"]
+        custom = 'JOB_SCHEDULE="10 2 * * *"\nJOB_COMMAND="true"\n'
+        rc, calls, out = self.run_runner("runner-backup-nightly", own={"sd-db-backup": custom},
+                                         agents=["sd-db-backup"],
+                                         env={"SYSTEM_TOOLS_LABEL_PREFIX": "test.example"})
+        self.assertEqual(calls, [f"run {s}" for s in steps[1:]], out)
+        rc, calls, out = self.run_runner("runner-backup-nightly", own={"sd-db-backup": custom},
+                                         agents=["other-job"],
+                                         env={"SYSTEM_TOOLS_LABEL_PREFIX": "test.example"})
+        self.assertEqual(calls, [f"run {s}" for s in steps], out)
 
     def test_the_file_cron_jobs_reads_first_decides_the_calendar(self) -> None:
         """A host folder copy overrides the shared one, as in job_file."""
@@ -270,7 +316,8 @@ class OrderedRunners(unittest.TestCase):
         rc, calls, out = self.run_runner("runner-backup-nightly", own={"sd-db-backup": custom},
                                          host={"sd-db-backup": manual})
         self.assertEqual(calls, [f"run {s}" for s in steps], out)
-        rc, calls, out = self.run_runner("runner-backup-nightly", host={"sd-db-backup": custom})
+        rc, calls, out = self.run_runner("runner-backup-nightly", host={"sd-db-backup": custom},
+                                         agents=["sd-db-backup"])
         self.assertEqual(calls, [f"run {s}" for s in steps[1:]], out)
 
     def test_an_unreadable_calendar_runs_the_step(self) -> None:

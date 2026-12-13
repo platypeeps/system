@@ -26,7 +26,8 @@ usage: sd_steps.py shadow-sync|skill-intake|runner STEP...|help
                 skipped and named on every run, record or none. A failed
                 step does not stop the next; the runner exits 1 when any
                 failed. A step whose job file keeps a calendar (not
-                "manual") runs on it alone: skipped and named.
+                "manual") and whose own plist is installed runs on that
+                calendar alone: skipped and named.
 
 The pack is SD_PACK_ROOT, default ~/repos/platypeeps/sd-workflow, read
 when the step runs: the job runs this after ~/.config/shell/env.sh.
@@ -212,6 +213,23 @@ def own_calendar(path: Path, run=subprocess.run):
     return value if done.returncode == 0 and value else UNKNOWN
 
 
+def installed_agent(step: str, environ) -> bool:
+    """Whether the step's own plist is installed, at the path cron-jobs.sh
+    install writes (plist_for): ~/Library/LaunchAgents/<prefix>.cron.<step>.plist,
+    the prefix as st_label_prefix reads it. False when it cannot be told:
+    the runner then runs the step rather than leave it to no agent."""
+    home = environ.get("HOME") or os.path.expanduser("~")
+    try:
+        # Here, not at the top: the other steps need no lib/ beside them.
+        if str(HERE.parent / "lib") not in sys.path:
+            sys.path.insert(0, str(HERE.parent / "lib"))
+        import system_tools_config
+        prefix = system_tools_config.label_prefix(dict(environ))
+        return Path(home, "Library/LaunchAgents", f"{prefix}.cron.{step}.plist").is_file()
+    except (ImportError, OSError, ValueError, UnicodeError):
+        return False
+
+
 def runner(environ, steps: list[str], run=subprocess.run) -> int:
     bad = [step for step in steps if not JOB_NAME.fullmatch(step)]
     if not steps or bad:
@@ -243,10 +261,14 @@ def runner(environ, steps: list[str], run=subprocess.run) -> int:
         # One schedule per step: a job file that keeps a calendar, as a
         # config copy edited by hand may, has its own plist run it, and the
         # runner ran it a second time: two sd-db-backup snapshots a night
-        # halved --keep 14 (sd:13704). An unread calendar runs the step.
+        # halved --keep 14 (sd:13704). An unread calendar runs the step,
+        # and so does one with no installed plist: a failed install loses
+        # it, and the skip left the backup to no one (lead review).
         calendar = own_calendar(path, run) if isinstance(path, Path) else None
         if calendar is UNKNOWN:
             print(f"cannot read the calendar of {step} in {path}; running it", flush=True)
+        elif calendar not in (None, MANUAL) and not installed_agent(step, environ):
+            print(f"runs here: {step} has a calendar but no installed agent", flush=True)
         elif calendar not in (None, MANUAL):
             print(f"skipped: {step} runs on its own calendar ({calendar}) from {path}; "
                   f'set JOB_SCHEDULE="{MANUAL}" there for this runner to run it', flush=True)
