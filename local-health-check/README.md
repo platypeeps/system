@@ -87,12 +87,13 @@ The remedy line of a finding is the tool's own first output line, so a tool
 whose `status` knows what its failure means should say so there — for
 example, naming a rotated API key on a 401. The health check carries no tool's remedy.
 
-The bound is plain `sh` (a backgrounded command and a `sleep` watchdog),
-not `timeout`: that is Homebrew coreutils here, and the nightly job runs
-under launchd's bare PATH. On expiry it sends TERM to the command and every
-descendant, then KILL a second later to whatever is left, so a `status`
-that ignores TERM still ends. A hang is known by the bound's own flag, not
-by exit code 124, so a `status` that exits 124 is reported as that code. `HEALTH_CHECK_TOOLS_ROOT` points the sweep at a
+The bound is `st_bounded` from `lib/bounded.sh`, not `timeout`: that is
+Homebrew coreutils here, and the nightly job runs under launchd's bare PATH.
+Each probe runs in a process group of its own; on expiry the bound sends
+TERM to the whole group, then KILL after its grace, so a `status` that
+ignores TERM still ends. A hang is known by a missing exit mark, not by
+exit code 124, so a `status` that exits 124 is reported as that code.
+`HEALTH_CHECK_TOOLS_ROOT` points the sweep at a
 different folder of tools; it exists for a fixture tree, not for machines.
 
 ## Tests

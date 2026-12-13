@@ -337,7 +337,7 @@ def detect_moves(
         return (os.path.basename(name), size, mtime)
 
     old_by_key: dict[tuple, list[str]] = {}
-    for root, rel, size, mtime in disappeared:
+    for _root, rel, size, mtime in disappeared:
         old_by_key.setdefault(key(rel, size, mtime), []).append(rel)
 
     new_by_key: dict[tuple, list[Entry]] = {}

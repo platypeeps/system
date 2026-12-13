@@ -4,6 +4,15 @@
 check:
 	sh tests/check.sh run
 
+# `make precheck` runs the preflight alone, in the gate's environment
+# (about 21 s with a cached venv). sd-check runs a `precheck` target before
+# its slot wait, and a build run's review runs it at each head
+# (`sd-review --precheck-only`): with none, a file-mode failure the
+# touched suites missed reached the lane (sd:13543, sd:13840).
+.PHONY: precheck
+precheck:
+	sh tests/check.sh preflight
+
 # `make test SUITE=<name>` runs one suite the way the gate runs it: that
 # run_suite or macOS-only line, against the pack pin in .ci/pack, never
 # the live checkout (sd:3534); the repository-wide checks stay in

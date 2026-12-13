@@ -232,7 +232,7 @@ def session_info(session: str) -> dict | None:
     try:
         sessions = json.loads(out).get("sessions", [])
     except (json.JSONDecodeError, AttributeError):
-        raise Fail(f"herdr session list --json: not JSON: {out.strip()!r}")
+        raise Fail(f"herdr session list --json: not JSON: {out.strip()!r}") from None
     for entry in sessions:
         if entry.get("name") == session:
             if entry.get("running") and entry.get("socket_path"):
@@ -280,7 +280,7 @@ def start_headless(session: str) -> None:
         # the file goes on at its new end, not at an offset past it.
         fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND, 0o644)
     except OSError as exc:
-        raise Fail(f"session {session} is not running and did not start: {log}: {exc}")
+        raise Fail(f"session {session} is not running and did not start: {log}: {exc}") from exc
     try:
         proc = subprocess.Popen(
             ["herdr", "--session", session, "server"],
@@ -291,7 +291,7 @@ def start_headless(session: str) -> None:
             start_new_session=True,
         )
     except OSError as exc:
-        raise Fail(f"session {session} is not running and did not start: {exc}")
+        raise Fail(f"session {session} is not running and did not start: {exc}") from exc
     finally:
         os.close(fd)
 
