@@ -484,6 +484,25 @@ class CronJobFromRepoExample(Case):
         self.assertEqual([p.name for p in self.wanted().parent.iterdir() if "wanted" in p.name],
                          ["wanted"], "no part file is left")
 
+    def test_a_listed_step_brings_its_runner(self):
+        """Review of sd:13704: a profile written before the runners were
+        scheduled lists health-check-nightly and repo-sync-nightly but
+        not runner-maintenance-nightly. Their jobs went manual, so the
+        update left neither one running."""
+        (self.profiles / "personal.cron").write_text(
+            "health-check-nightly\nrepo-sync-nightly\n")
+        result = self.run_script("update", "cron", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("install runner-maintenance-nightly", self.cron_calls(), result.stdout)
+        self.assertIn("runner-maintenance-nightly", self.wanted().read_text().splitlines())
+
+    def test_a_dropped_runner_stays_dropped(self):
+        (self.profiles / "personal.cron").write_text(
+            "health-check-nightly\n!runner-maintenance-nightly\n")
+        result = self.run_script("update", "cron", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("install runner-maintenance-nightly", self.cron_calls(), result.stdout)
+
     def test_a_satellite_records_no_hub_only_job(self):
         (self.profiles / "personal.satellite").write_text("hub.example.test\n")
         (self.profiles / "personal.cron").write_text(f"{OTHER_JOB}\nsd-db-backup\n")

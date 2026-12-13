@@ -3238,6 +3238,7 @@ stage_cron() {
   # no profile line named them, so the hub ran no needs sweep (sd:10411).
   # A `!name` line drops one, as it drops a fleet job.
   jobs=$( { manifest cron; printf '%s\n' "$repo_jobs"; printf '%s\n' "$host_jobs"; role_cron_jobs; } | awk 'NF && !seen[$0]++')
+  jobs=$( { printf '%s\n' "$jobs"; runner_cron_jobs "$jobs"; } | awk 'NF && !seen[$0]++')
   # No return here: the sweep below still reports what is installed
   # (sd:10427).
   [ -n "$jobs" ] || echo "  no jobs in this profile"
@@ -4557,6 +4558,21 @@ hub_role() { ! sd_in_profile && hub_holder; }
 # A hub profile with no satellite in it, as the live hub: no stage needs the
 # fence's answer there, so none asks it.
 plain_hub() { sd_in_profile && ! is_satellite; }
+# The runner jobs that run a step in $1 (one job per line), less those a
+# `!` line drops. Their steps are manual since sd:13704, so a profile that
+# lists a step but not its runner, as one written before then, ran that
+# step no more. The step list is the example's JOB_COMMAND.
+runner_cron_jobs() { # wanted jobs
+  for rnj_file in "$ROOT/local-cron-jobs/examples"/runner-*.job; do
+    [ -f "$rnj_file" ] || continue
+    for rnj_step in $(sed -n 's/^JOB_COMMAND=.*sd_steps\.py\\" runner \([a-z0-9 -]*\)"$/\1/p' "$rnj_file"); do
+      if printf '%s\n' "$1" | grep -qxF -- "$rnj_step"; then
+        basename "$rnj_file" .job
+        break
+      fi
+    done
+  done | drop_negated "$(profile_drops "$PROFILE" cron)" exact
+}
 # Ask the fence once, in the main shell, before any pipeline.
 hub_ask() { plain_hub || hub_holder || :; }
 # The role jobs a machine runs on top of its profile's: the role's while it
@@ -7657,6 +7673,7 @@ candidates_cron() {
   fi
   hub_ask
   cand_listed=$( { manifest cron; repo_cron_jobs; role_cron_jobs; } | sort -u)
+  cand_listed=$( { printf '%s\n' "$cand_listed"; runner_cron_jobs "$cand_listed"; } | sort -u)
   cand_all=$(discover_cron_jobs)
   cand_have=0
   cand_in=0
@@ -8751,7 +8768,8 @@ cmd_doctor() {
       dr_host=
     fi
     hub_ask
-    jobs=$( { manifest cron; repo_cron_jobs; printf '%s\n' "$dr_host"; role_cron_jobs; } | awk 'NF && !seen[$0]++' \
+    jobs=$( { manifest cron; repo_cron_jobs; printf '%s\n' "$dr_host"; role_cron_jobs; } | awk 'NF && !seen[$0]++')
+    jobs=$( { printf '%s\n' "$jobs"; runner_cron_jobs "$jobs"; } | awk 'NF && !seen[$0]++' \
       | awk -v p="$LABEL_PREFIX.cron." '{ print p $0 }')
     for label in $labels $jobs; do
       # The cron and agents stages' guard: a satellite never loads these, so

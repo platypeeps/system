@@ -3,7 +3,8 @@
 # network sanity. Findings print an SD_REPORT_ATTENTION line, so the run's
 # report reaches Reports and Today; the job exits 0 with findings.
 # Manual since sd:13704: runner-maintenance-nightly runs it in order;
-# a schedule here would run it twice a night. The times above are
+# a schedule here would run it twice a night. machine-setup's cron
+# stage installs the runner wherever it wants this job. The times above are
 # its old slot.
 JOB_SCHEDULE="manual"
 JOB_COMMAND="sh \"$ROOT/../local-health-check/health-check.sh\" run"

@@ -135,8 +135,11 @@ step with it by hand. Copy the ones you want:
 ```sh
 mkdir -p ~/.config/system/cron-jobs/jobs
 cp examples/health-check-nightly.job ~/.config/system/cron-jobs/jobs/
-./cron-jobs.sh install health-check-nightly
+cp examples/runner-maintenance-nightly.job ~/.config/system/cron-jobs/jobs/
+./cron-jobs.sh install runner-maintenance-nightly
 ```
+
+health-check-nightly is manual: its runner runs it (below).
 
 A runner job runs other jobs in order, each through `cron-jobs.sh run`:
 `runner-maintenance-nightly` and `runner-backup-nightly` (sd:13527).
@@ -144,11 +147,13 @@ Since sd:13704 the runners are scheduled (02:45 and 05:05, their first
 step's old slots) and their steps are manual, so no step runs twice a
 night. A runner runs the steps machine-setup's cron stage wants on its
 machine, from the stage's record `~/.local/state/cron-jobs/wanted`,
-and names each one it skips, so a profile lists the runner beside the
-steps it wants. A lost plist skips nothing. With no record, as on a
+and names each one it skips. The stage wants a runner when it wants
+any of its steps, so a profile that lists a step but not its runner
+still runs it; a `!runner-…` line drops the runner. A lost plist skips
+nothing. With no record, as on a
 machine set up by hand, every step with a job file runs and one with
-none is skipped and named. A config copy of a step edited by hand keeps its own schedule:
-set its `JOB_SCHEDULE="manual"` too.
+none is skipped and named. A config copy of a step edited by hand
+keeps its own schedule: set its `JOB_SCHEDULE="manual"` too.
 
 A copy does not follow later fixes to its example. A PR that changes an
 example names, in its body, the commit that ports the change to the
