@@ -10,9 +10,11 @@ GitHub tools are deny-by-default for writes: a tool touching a protected owner
 is blocked unless it is on the read-only allowlist, so a new write tool is
 blocked rather than permitted. Reads are never blocked.
 
-A Bash push or `gh` write is judged by the owner of the remote it goes to,
-matched exactly: a checkout path that names the org is not a target. A
-command the guard cannot take apart falls back to the text rule.
+A Bash push, `gh` write or `curl` write is judged by the owner it goes to,
+matched exactly: a checkout path that names the org is not a target. One
+lexer models the shell (quotes, continuations, comments, redirections); a
+part it cannot read adds the text rule and never drops an owner already
+found, and a git or gh write whose target the shell computes is refused.
 
 Exit 0 with no output = allow.
 """
@@ -20,7 +22,6 @@ Exit 0 with no output = allow.
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -62,16 +63,24 @@ WORKSPACE_WRITE = re.compile(
 # pass this gate first.
 BASH_WRITE = re.compile(r"\bgit\b[\s\S]*\bpush\b|\bgh\b|\bcurl\b")
 
+# A write inside a word the parser does not read into (`"$(gh pr merge 1)"`).
+HIDDEN_WRITE = re.compile(r"\bgit\b[^;|&]*\bpush\b|\bcurl\s"
+                          r"|\bgh\s+(api|pr|issue|release|repo|label|secret|variable"
+                          r"|workflow|run|ruleset|cache)\b")
+
 # gh command groups that name a repository, and the verbs in them that only read.
 GH_GROUPS = {"pr", "issue", "release", "repo", "label", "secret", "variable",
              "workflow", "run", "ruleset", "cache"}
 GH_READS = {"view", "list", "status", "diff", "checks", "clone", "download", "watch",
-            "checkout", "get", "check", "fork"}
+            "checkout", "get", "check", "fork", "set-default"}
 
 # Flags whose next token (or the rest of a short cluster) is their value.
 GIT_GLOBAL_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace",
-                    "--config-env", "--exec-path", "--super-prefix", "--list-cmds"}
+                    "--config-env", "--super-prefix", "--attr-source"}
 GIT_PUSH_VALUE = {"-o", "--push-option", "--receive-pack", "--exec", "--repo"}
+# gh flags that take prose in every command that has them: their value is no target.
+GH_VALUE = {"-R", "--repo", "-b", "--body", "-t", "--title", "-F", "--body-file",
+            "--notes", "--notes-file", "--subject", "--description"}
 GH_API_SHORT = set("XfFHpqtR")
 CURL_SHORT = set("XdFTHoeuAbcCEKmrwxyYzQ")
 GH_API_VALUE = {"-X", "--method", "--field", "--raw-field", "--input", "--header",
@@ -79,20 +88,49 @@ GH_API_VALUE = {"-X", "--method", "--field", "--raw-field", "--input", "--header
 API_FIELDS = {"-f", "-F", "--field", "--raw-field", "--input"}
 CURL_DATA = {"-d", "-F", "-T", "--data", "--data-ascii", "--data-binary", "--data-raw",
              "--data-urlencode", "--json", "--form", "--form-string", "--upload-file"}
-WRAPPERS = {"command", "exec", "nohup", "time", "sudo", "nice", "builtin"}
+# Words before a command that run it unchanged.
+WRAPPERS = {"command", "exec", "nohup", "time", "sudo", "nice", "builtin", "env", "rtk",
+            "if", "then", "else", "elif", "do", "while", "until", "!", "{"}
 SHELLS = {"sh", "bash", "zsh", "dash"}
 
-# github.com/<owner>/..., git@github.com:<owner>/..., api.github.com/repos/<owner>/...
-URL_OWNER = re.compile(
-    r"github\.com(?::\d+)?[:/]+(?:repos/)?([A-Za-z0-9][A-Za-z0-9-]*)(?:/|\.git\b|$)", re.IGNORECASE)
+# A GitHub host and the path after it: github.com/<owner>/..., git@github.com:<owner>/...,
+# api.github.com/repos/<owner>/..., github.com/orgs/<org>/...
+GITHUB_HOST = re.compile(r"((?:[\w-]+\.)*)github\.com(?::\d+)?[:/]+([^\s?#]*)", re.IGNORECASE)
 # A token that is itself a GitHub URL, not prose that cites one.
-GITHUB_URL = re.compile(r"(?:[a-z+]+://)?(?:[\w.-]+@)?(?:[\w-]+\.)*github\.com[:/]", re.IGNORECASE)
+GITHUB_URL = re.compile(r"(?:[a-z+]+://)?(?:[\w.-]+@)?(?:[\w-]+\.)*github\.com[:/]\S*",
+                        re.IGNORECASE)
 OWNER_REPO = re.compile(r"[\w.-]+/[\w.-]+")
+# REST paths whose second segment is the owner, and those that name no namespace.
+API_OWNED = {"repos", "orgs", "users"}
+API_UNOWNED = {"user", "gists", "notifications", "markdown", "rate_limit", "search",
+               "meta", "emojis", "octocat", "zen", "events", "feeds"}
+MAIL_TO = {"to", "cc", "bcc", "recipient", "recipients"}
+VARIABLE = re.compile(r"\$\{(\w+)\}|\$(\w+)")
 GIT_TIMEOUT = 5
 
 
 class Unknown(Exception):
     """The guard cannot tell where a write goes: the text rule decides."""
+
+
+class Word(str):
+    """A shell word; `dynamic` when the shell computes part of it (`$x`, `$(...)`)."""
+
+    dynamic = False
+
+
+class Op(str):
+    """A shell operator: `;`, `&&`, `|`, `(`, `)` or a backtick."""
+
+
+def word(text, dynamic=False):
+    made = Word(text)
+    made.dynamic = bool(dynamic)
+    return made
+
+
+def is_dynamic(value):
+    return getattr(value, "dynamic", False)
 
 
 def deny(reason):
@@ -133,14 +171,38 @@ def load_config():
     return merged
 
 
+def api_owner(path):
+    """The owner a REST path names, None for a path with no namespace.
+
+    Unknown for one that names it by id or not at all (`repositories/1`, `graphql`).
+    """
+    parts = [p for p in path.split("?")[0].split("#")[0].split("/") if p]
+    if parts[:2] == ["api", "v3"]:
+        parts = parts[2:]
+    if len(parts) > 1 and parts[0] in API_OWNED:
+        return parts[1].lower()
+    if parts and parts[0] in API_UNOWNED:
+        return None
+    raise Unknown
+
+
 def url_owner(text):
-    match = URL_OWNER.search(text)
-    return match.group(1).lower() if match else None
+    """The owner a GitHub URL in TEXT names, else None; Unknown for an API path by id."""
+    match = GITHUB_HOST.search(text)
+    if not match:
+        return None
+    host, path = match.group(1).lower(), match.group(2)
+    if host.startswith(("api.", "uploads.")) or path.startswith("api/v3/"):
+        return api_owner(path)
+    parts = [p for p in path.split("/") if p]
+    if len(parts) > 1 and parts[0] in ("orgs", "users", "organizations"):
+        parts = parts[1:]
+    return parts[0].removesuffix(".git").lower() if parts else None
 
 
 def token_owner(token):
-    """The owner a token names when the token is itself a GitHub URL."""
-    return url_owner(token) if GITHUB_URL.match(token) else None
+    """The owner a token names when the whole token is a GitHub URL."""
+    return url_owner(token) if GITHUB_URL.fullmatch(token) else None
 
 
 def remote_owner(url):
@@ -210,55 +272,103 @@ class Git:
         for remote in names:
             urls = self.out("remote", "get-url", "--push", "--all", remote)
             if urls is None:
-                if name and ("/" in name or ":" in name):
+                if name and re.search(r"[/:]", name) and not name.startswith("-"):
                     return {remote_owner(name)}  # a URL or path, not a remote name
                 raise Unknown
             owners |= {remote_owner(url) for url in urls.splitlines()}
         return owners
 
 
-def strip_comments(command):
-    """The command with shell comments dropped and unquoted newlines as `;`.
+def lex(command):
+    """The command as shell Words and Ops; Unknown for an open quote.
 
-    A `#` starts a comment only at the start of a word, outside quotes; a
-    newline inside quotes stays prose.
+    Models what the walk needs of the shell: quotes and escapes, a
+    backslash-newline that joins lines, a `#` comment at the start of a word,
+    operators, and redirections, which are dropped with their target. A quoted
+    operator is a Word, never an Op.
     """
-    out, quote, i = [], None, 0
-    while i < len(command):
+    tokens, buf, state = [], [], {"has": False, "dyn": False, "skip": False}
+    quote, i, n = None, 0, len(command)
+
+    def flush():
+        if state["has"] and not state["skip"]:
+            tokens.append(word("".join(buf), state["dyn"]))
+        if state["has"]:
+            state["skip"] = False
+        buf.clear()
+        state["has"] = state["dyn"] = False
+
+    while i < n:
         ch = command[i]
-        if quote:
-            if ch == "\\" and quote == '"' and i + 1 < len(command):
-                out.append(command[i:i + 2])
+        nxt = command[i + 1] if i + 1 < n else ""
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            else:
+                buf.append(ch)
+            i += 1
+        elif quote == '"':
+            if ch == "\\" and nxt and nxt in '$`"\\\n':
+                if nxt != "\n":
+                    buf.append(nxt)
                 i += 2
                 continue
-            if ch == quote:
+            if ch == '"':
                 quote = None
-        elif ch == "\\" and i + 1 < len(command):
-            out.append(command[i:i + 2])
+            else:
+                state["dyn"] = state["dyn"] or ch in "$`"
+                buf.append(ch)
+            i += 1
+        elif ch == "\\":
+            if nxt and nxt != "\n":
+                buf.append(nxt)
+                state["has"] = True
             i += 2
-            continue
         elif ch in "'\"":
-            quote = ch
-        elif ch == "#" and (not out or out[-1][-1:] in " \t\n;&|()"):
-            while i < len(command) and command[i] != "\n":
+            quote, state["has"] = ch, True
+            i += 1
+        elif ch in " \t\r":
+            flush()
+            i += 1
+        elif ch == "#" and not state["has"]:
+            while i < n and command[i] != "\n":
                 i += 1
-            continue
-        elif ch == "\n":
-            ch = ";"
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def tokenize(command):
-    """Shell words and operators (`;`, `&&`, `|`, `(`, `)`); Unknown if it will not split."""
-    lexer = shlex.shlex(strip_comments(command), posix=True, punctuation_chars=";&|()")
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    try:
-        return list(lexer)
-    except ValueError as error:
-        raise Unknown from error
+        elif ch in "<>" or (ch == "&" and nxt == ">"):
+            if state["has"] and "".join(buf).isdigit():
+                buf.clear()  # the file descriptor of `2>`
+                state["has"] = False
+            flush()
+            i += 1 if ch == "&" else 0
+            while i < n and command[i] in "<>":
+                i += 1
+            if i < n and command[i] in "&|":
+                i += 1
+            state["skip"] = True  # the next word is the redirection's target
+        elif ch in ";&|\n":
+            flush()
+            j = i
+            while j < n and command[j] in ";&|\n":
+                j += 1
+            tokens.append(Op(command[i:j]))
+            state["skip"] = False
+            i = j
+        elif ch in "()`":
+            if ch == "`":  # the word a backtick joins is computed
+                buf.append(ch)
+                state["has"] = state["dyn"] = True
+            flush()
+            tokens.append(Op(ch))
+            state["skip"] = False
+            i += 1
+        else:
+            state["dyn"] = state["dyn"] or ch == "$"
+            buf.append(ch)
+            state["has"] = True
+            i += 1
+    if quote:
+        raise Unknown
+    flush()
+    return tokens
 
 
 def options(tokens, value_flags, short_values=frozenset()):
@@ -276,6 +386,7 @@ def options(tokens, value_flags, short_values=frozenset()):
             break
         if token.startswith("--"):
             name, eq, value = token.partition("=")
+            value = word(value, is_dynamic(token))
             if not eq and name in value_flags and i < len(tokens):
                 value, i = tokens[i], i + 1
             flags.append((name, value))
@@ -283,10 +394,10 @@ def options(tokens, value_flags, short_values=frozenset()):
             for j, letter in enumerate(token[1:], 1):
                 name = "-" + letter
                 if name in value_flags or letter in short_values:
-                    value = token[j + 1:]
+                    value = word(token[j + 1:].removeprefix("="), is_dynamic(token))
                     if not value and i < len(tokens):
                         value, i = tokens[i], i + 1
-                    flags.append((name, value.removeprefix("=")))
+                    flags.append((name, value))
                     break
                 flags.append((name, ""))
         else:
@@ -305,49 +416,91 @@ def method(flags, data_flags, get_flags):
 
 
 class Shell:
-    """Walks a command's simple commands and collects the owners its writes go to."""
+    """Walks a command's simple commands and collects where its writes go.
+
+    `owners` are the owners found; `unknown` says a part could not be read, so
+    the text rule applies too; `refused` names a git or gh write whose target
+    the shell computes; `sent` holds the words a curl write names.
+    """
 
     def __init__(self, cwd, env, protected):
         self.cwd, self.env, self.protected = cwd, dict(env), protected
-        self.owners, self.writes = set(), 0
+        self.owners, self.writes, self.sent = set(), 0, []
+        self.unknown, self.refused, self.cwd_dynamic = False, None, False
 
     def run(self, command):
-        tokens = tokenize(command)
+        try:
+            tokens = lex(command)
+        except Unknown:
+            self.unknown = True
+            return self
         stack, words = [], []
-        for token in tokens + [";"]:
-            if token and set(token) <= set(";&|()"):
-                if words:
-                    self.simple(words)
-                words = []
-                if "(" in token:
-                    stack.append(self.cwd)
-                if ")" in token and stack:
-                    self.cwd = stack.pop()
-            else:
+        for token in tokens + [Op(";")]:
+            if not isinstance(token, Op):
                 words.append(token)
-        return self.owners
+                continue
+            if words:
+                try:
+                    self.simple(words)
+                except Unknown:
+                    self.unknown = True
+            words = []
+            if token == "(":
+                stack.append((self.cwd, self.cwd_dynamic))
+            elif token == ")" and stack:
+                self.cwd, self.cwd_dynamic = stack.pop()
+        return self
+
+    def expand(self, token, env):
+        """TOKEN with `$NAME` and `${NAME}` read from the tracked env."""
+        if not is_dynamic(token):
+            return token
+        left = [False]
+
+        def value(match):
+            name = match.group(1) or match.group(2)
+            found = self.cwd if name == "PWD" and not self.cwd_dynamic else env.get(name)
+            if found is None or is_dynamic(found):
+                left[0] = True
+                return match.group(0)
+            return found
+
+        text = VARIABLE.sub(value, token)
+        return word(text, left[0] or bool(re.search(r"[$`]", VARIABLE.sub("", token))))
+
+    def chdir(self, cwd, target):
+        """(directory, dynamic) after moving from CWD to TARGET."""
+        if is_dynamic(target) or target == "-":
+            return cwd, True
+        return os.path.normpath(os.path.join(cwd, os.path.expanduser(target))), False
+
+    def refuse(self, what):
+        self.refused = self.refused or what
 
     def simple(self, words):
         env = dict(self.env)
-        while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]):
-            key, _, value = words.pop(0).partition("=")
-            env[key] = value
+        words = [self.expand(w, env) for w in words]
+        while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0], re.DOTALL):
+            first = words.pop(0)
+            key, _, value = first.partition("=")
+            env[key] = word(value, is_dynamic(first))
         if not words:
             self.env = env  # `A=B` alone sets it for what follows
             return
         head = os.path.basename(words[0])
         if head == "export":
-            for word in words[1:]:
-                key, eq, value = word.partition("=")
+            for item in words[1:]:
+                key, eq, value = item.partition("=")
                 if eq:
-                    self.env[key] = value
+                    self.env[key] = word(value, is_dynamic(item))
             return
-        if head in WRAPPERS or head == "env" or words[:2] == ["rtk", "proxy"] or head == "rtk":
+        if head in WRAPPERS:
             rest = words[2:] if words[:2] == ["rtk", "proxy"] else words[1:]
             while rest and (rest[0].startswith("-") or (head == "env" and "=" in rest[0])):
-                key, eq, value = rest.pop(0).partition("=")
+                first = rest.pop(0)
+                key, eq, value = first.partition("=")
                 if eq and not key.startswith("-"):
-                    env[key] = value
+                    env[key] = word(value, is_dynamic(first))
             saved, self.env = self.env, env
             try:
                 if rest:
@@ -355,34 +508,60 @@ class Shell:
             finally:
                 self.env = saved
             return
+        if head == "timeout":
+            rest = [w for w in words[1:]]
+            while rest and rest[0].startswith("-"):
+                rest.pop(0)
+            if rest[1:]:
+                self.simple(rest[1:])  # past the duration
+            return
         if head in ("cd", "pushd"):
-            target = os.path.expanduser(words[1]) if len(words) > 1 else os.path.expanduser("~")
-            self.cwd = os.path.normpath(os.path.join(self.cwd, target))
+            target = words[1] if len(words) > 1 else "~"
+            self.cwd, self.cwd_dynamic = self.chdir(self.cwd, target)
             return
         if head in SHELLS and "-c" in words:
             inner = words[words.index("-c") + 1:words.index("-c") + 2]
-            if not inner:
+            if not inner or is_dynamic(inner[0]):
                 raise Unknown
             self.nested(inner[0], env)
             return
         if head == "eval":
+            if any(is_dynamic(w) for w in words[1:]):
+                raise Unknown
             self.nested(" ".join(words[1:]), env)
             return
-        handler = {"git": self.git, "gh": self.gh, "curl": self.curl}.get(head)
-        if handler:
-            handler(words[1:], env)
-        elif BASH_WRITE.search(" ".join(words)):
-            raise Unknown  # a write this parser cannot see into (xargs, $(...), a script)
+        handlers = {"git": self.git, "gh": self.gh, "curl": self.curl}
+        if head in handlers:
+            handlers[head](words[1:], env)
+            return
+        # Another command runs it (`timeout 60 git push`, `xargs gh ...`): read the
+        # write it carries, and let the text rule look at the whole command too.
+        at = next((k for k, w in enumerate(words) if os.path.basename(w) in handlers), None)
+        if at is not None:
+            before = self.writes
+            extra = [word("$stdin", True)] if head == "xargs" else []
+            try:
+                handlers[os.path.basename(words[at])](words[at + 1:] + extra, env)
+            finally:
+                self.unknown = self.unknown or self.writes > before
+        elif HIDDEN_WRITE.search(" ".join(words)):
+            raise Unknown  # a write inside a string this parser does not read
 
     def nested(self, command, env):
         inner = Shell(self.cwd, env, self.protected)
-        self.owners |= inner.run(command)
+        inner.cwd_dynamic = self.cwd_dynamic
+        inner.run(command)
+        self.owners |= inner.owners
         self.writes += inner.writes
+        self.sent += inner.sent
+        self.unknown = self.unknown or inner.unknown
+        self.refuse(inner.refused)
 
     def git(self, args, env):
         flags, i = [], 0
         while i < len(args) and args[i].startswith("-"):
             name, eq, value = args[i].partition("=")
+            value = word(value, is_dynamic(args[i]))
             i += 1
             if name in GIT_GLOBAL_VALUE and not eq:
                 if i >= len(args):
@@ -390,63 +569,90 @@ class Shell:
                 value, i = args[i], i + 1
             flags.append((name, value))
         if args[i:i + 1] != ["push"]:
+            if args[i:] and is_dynamic(args[i]):
+                raise Unknown  # the subcommand itself is computed
             return
         self.writes += 1
-        cwd, configs = self.cwd, []
+        cwd, dynamic, configs = self.cwd, self.cwd_dynamic, []
         for name, value in flags:
             if name == "-C":
-                cwd = os.path.normpath(os.path.join(cwd, os.path.expanduser(value)))
+                cwd, moved = self.chdir(cwd, value)
+                dynamic = dynamic or moved
             elif name == "-c":
                 configs.append(value)
-            elif name == "--git-dir":
-                env = dict(env, GIT_DIR=os.path.join(cwd, os.path.expanduser(value)))
-            elif name == "--work-tree":
-                env = dict(env, GIT_WORK_TREE=os.path.join(cwd, os.path.expanduser(value)))
+                dynamic = dynamic or is_dynamic(value)
+            elif name in ("--git-dir", "--work-tree"):
+                key = "GIT_DIR" if name == "--git-dir" else "GIT_WORK_TREE"
+                env = dict(env, **{key: os.path.join(cwd, os.path.expanduser(value))})
+                dynamic = dynamic or is_dynamic(value)
             elif name == "--config-env":
                 raise Unknown
+        dynamic = dynamic or any(is_dynamic(env.get(k)) for k in ("GIT_DIR", "GIT_WORK_TREE"))
         repo = Git(cwd, env, configs)
         pushed, words = options(args[i + 1:], GIT_PUSH_VALUE)
         named = [value for name, value in pushed if name == "--repo"]
         target = named[-1] if named else (words[0] if words else None)
-        if target and token_owner(target):
+        if target is not None and is_dynamic(target):
+            self.refuse("a push whose remote the shell computes")
+        elif target and token_owner(target):
             self.owners.add(token_owner(target))
+        elif dynamic:
+            self.refuse("a push from a directory the shell computes")
         else:
             self.owners |= repo.owners(target or repo.push_remote())
 
+    def checkout_owners(self, env):
+        """Owners gh falls back to: GH_REPO, else every remote of the checkout."""
+        named = env.get("GH_REPO")
+        if named and is_dynamic(named):
+            self.refuse("a gh write whose GH_REPO the shell computes")
+            return set()
+        if named:
+            return {repo_owner(named)}
+        if self.cwd_dynamic:
+            self.refuse("a gh write from a directory the shell computes")
+            return set()
+        return Git(self.cwd, env).owners(None)
+
     def gh(self, args, env):
-        if not args:
+        flags, words = options(args, GH_VALUE)
+        if not words:
             return
-        if args[0] == "api":
-            flags, words = options(args[1:], GH_API_VALUE, GH_API_SHORT)
-            if method(flags, API_FIELDS, ()) == "GET":
-                return
-            self.writes += 1
-            endpoint = next((w for w in words if re.match(r"/?repos/", w) or token_owner(w)), "")
-            match = re.match(r"/?repos/([^/]+)/", endpoint)
-            if match:
-                self.owners.add(match.group(1).lower())
-            elif token_owner(endpoint):
-                self.owners.add(token_owner(endpoint))
-            else:
-                raise Unknown  # graphql or another endpoint naming no repository
+        if words[0] == "api":
+            self.gh_api(args[args.index("api") + 1:], env)
             return
-        if args[0] not in GH_GROUPS:
-            if args[0].startswith("-"):
-                raise Unknown
-            return
-        if len(args) < 2 or args[1].startswith("-") or args[1] in GH_READS:
+        if is_dynamic(words[0]) or (len(words) > 1 and is_dynamic(words[1])):
+            raise Unknown  # the group or verb is computed
+        if words[0] not in GH_GROUPS or len(words) < 2 or words[1] in GH_READS:
             return
         self.writes += 1
-        flags, words = options(args[2:], {"-R", "--repo"})
-        found = {repo_owner(v) for name, v in flags if name in ("-R", "--repo") and v}
-        found |= {token_owner(w) for w in words if token_owner(w)}
-        if args[0] == "repo":
-            found |= {repo_owner(w) for w in words if OWNER_REPO.fullmatch(w)}
-        if not found and env.get("GH_REPO"):
-            found.add(repo_owner(env["GH_REPO"]))
-        if not found:
-            found = Git(self.cwd, env).owners(None)
-        self.owners |= found
+        repos = [v for name, v in flags if name in ("-R", "--repo") and v]
+        targets = words[2:]
+        if any(is_dynamic(v) for v in repos + targets):
+            self.refuse("a gh write whose repository the shell computes")
+            return
+        if words[0] == "repo":
+            repos += [w for w in targets if OWNER_REPO.fullmatch(w)]
+        repos += [w for w in targets if GITHUB_URL.fullmatch(w)]
+        for named in repos:
+            self.owners.add(repo_owner(named))
+        if not repos:
+            self.owners |= self.checkout_owners(env)
+
+    def gh_api(self, args, env):
+        flags, words = options(args, GH_API_VALUE, GH_API_SHORT)
+        if method(flags, API_FIELDS, ()) == "GET":
+            return
+        self.writes += 1
+        endpoint = words[0] if words else ""
+        if is_dynamic(endpoint):
+            self.refuse("a gh api write whose endpoint the shell computes")
+        elif re.search(r"\{owner\}|(?<![\w:]):owner\b", endpoint):
+            self.owners |= self.checkout_owners(env)  # gh fills it from the checkout
+        elif GITHUB_URL.fullmatch(endpoint):
+            self.owners.add(url_owner(endpoint))
+        else:
+            self.owners.add(api_owner(endpoint))
 
     def curl(self, args, env):
         flags, words = options(args, CURL_DATA | {"-X", "--request", "-H", "--header",
@@ -455,26 +661,34 @@ class Shell:
         if method(flags, CURL_DATA, ("-G", "--get")) == "GET":
             return
         self.writes += 1
+        self.sent += args  # a body may name a Drive object or a list address
         for token in words + [value for name, value in flags if name == "--url"]:
-            self.owners.add(url_owner(token))
+            if is_dynamic(token):
+                self.unknown = True
+                continue
             self.owners |= text_owners(token, self.protected)
+            try:
+                self.owners.add(url_owner(token))
+            except Unknown:
+                self.unknown = True
 
 
-def bash_targets(command, cwd, protected):
-    """(owners, writes) of the command; None when it cannot tell (use the text rule)."""
+def parse_bash(command, cwd, protected):
+    """The Shell after walking COMMAND; it never raises."""
     shell = Shell(cwd, os.environ, protected)
     try:
-        return shell.run(command), shell.writes
-    except (Unknown, RecursionError):  # nested past the stack: the text rule decides
-        return None
+        return shell.run(command)
+    except RecursionError:  # nested past the stack: the text rule decides
+        shell.unknown = True
+        return shell
 
 
 def github_targets(args):
     """Owners a GitHub tool's arguments name as its target, matched exactly.
 
     `owner` and `organization` are owners; `repo` and its kin may be OWNER/REPO;
-    any other value counts only when it is itself a GitHub URL. Paths, branches,
-    heads and prose are never targets.
+    any other value counts only when the whole value is a GitHub URL. Paths,
+    branches, heads and prose are never targets.
     """
     found = set()
 
@@ -492,11 +706,33 @@ def github_targets(args):
                 found.add(value.lower())
             elif key in ("repo", "repository", "full_name", "repo_full_name") and "/" in value:
                 found.add(repo_owner(value))
-            elif token_owner(value):
-                found.add(token_owner(value))
+            else:
+                try:
+                    found.add(token_owner(value))
+                except Unknown:
+                    pass  # an API URL that names its target by id
 
     walk(None, args)
     return found
+
+
+def recipients(args):
+    """The values of a mail tool's recipient fields; None when it has none."""
+    found, seen = [], [False]
+
+    def walk(key, value):
+        if isinstance(value, dict):
+            for k, v in value.items():
+                walk(k, v)
+        elif isinstance(value, list):
+            for v in value:
+                walk(key, v)
+        elif key in MAIL_TO:
+            seen[0] = True
+            found.append(str(value))
+
+    walk(None, args)
+    return " ".join(found) if seen[0] else None
 
 
 def main():
@@ -517,7 +753,7 @@ def main():
     # --- GitHub -----------------------------------------------------------
     if tool.startswith("mcp__github__"):
         action = tool[len("mcp__github__"):]
-        hit = next(iter(sorted(github_targets(args) & owners)), None)
+        hit = next(iter(sorted((github_targets(args) - {None}) & owners)), None)
         if hit and action not in GITHUB_READ_ONLY:
             deny("Blocked: `%s` would write to `%s`, a protected upstream namespace "
                  "(local-machine-setup/aaif-protected.json). The AAIF setup is "
@@ -531,7 +767,9 @@ def main():
                         "mcp__workspace-mcp__draft", "mcp__claude_ai_Gmail__send",
                         "mcp__claude_ai_Gmail__reply", "mcp__claude_ai_Gmail__forward",
                         "mcp__claude_ai_Gmail__create_draft", "mcp__gmail__send")):
-        hit = domain_hit(json.dumps(args), domains)
+        # The recipients decide; a tool that names none is judged on all it sends.
+        to = recipients(args)
+        hit = domain_hit(json.dumps(args) if to is None else to, domains)
         if hit:
             deny("Blocked: `%s` would send mail involving `%s`. The AAIF setup reads "
                  "the mailing lists and never posts to them." % (tool, hit))
@@ -553,16 +791,15 @@ def main():
         cmd = str(args.get("command", ""))
         if not BASH_WRITE.search(cmd):
             sys.exit(0)
-        cwd = str(payload.get("cwd") or os.getcwd())
-        parsed = bash_targets(cmd, cwd, owners)
-        if parsed is None:
-            touches = bool(text_owners(cmd, owners))
-        else:
-            touches = bool(parsed[0] & owners)
-        # A write that names a protected mail domain or Drive object.
-        if parsed is None or parsed[1]:
-            touches = touches or bool(domain_hit(cmd, domains)) or any(i in cmd for i in drive_ids)
-        if touches:
+        shell = parse_bash(cmd, str(payload.get("cwd") or os.getcwd()), owners)
+        if shell.refused:
+            deny("Blocked: %s. The guard cannot tell whether it goes to a protected "
+                 "upstream namespace; name the remote, repository and directory "
+                 "literally." % shell.refused)
+        # What a curl write names; the whole command where a part went unread.
+        sent = cmd if shell.unknown else " ".join(shell.sent)
+        if (shell.owners & owners or (shell.unknown and text_owners(cmd, owners))
+                or domain_hit(sent, domains) or any(i in sent for i in drive_ids)):
             deny("Blocked: this command writes to a protected upstream namespace "
                  "(AAIF or an upstream protocol org). Reads are fine; pushes, PRs, "
                  "comments and API mutations are not.")

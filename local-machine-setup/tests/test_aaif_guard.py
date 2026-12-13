@@ -299,7 +299,9 @@ class TargetResolution(Base):
         import aaif_guard
         alphabet = ["git", "push", "gh", "api", "curl", "-X", "-d", "-R", "-C", "-c", "--repo=",
                     "(", ")", ";", "&&", "|", "#", "\n", "'", '"', "\\", "=", "$(", "`", "é",
-                    "\x00", "aaif/x", "https://github.com/", "repos/", "cd", "..", " ", "--"]
+                    "\x00", "aaif/x", "https://github.com/", "repos/", "cd", "..", " ", "--",
+                    ">", "2>&1", "<<", "&>", "\\\n", "$X", "${", "}", "{", "!", "xargs",
+                    "timeout", "orgs/", "{owner}", "-b", "if", "then"]
         rng = random.Random(13952)
         commands = ["", " ", "\n" * 5, "(" * 500 + "git push", "git push " + "a" * 100000,
                     "git", "gh", "curl", "git -C", "gh api", "cd", "eval", "sh -c",
@@ -309,8 +311,8 @@ class TargetResolution(Base):
                      for _ in range(300)]
         for command in commands:
             with self.subTest(command=command[:80]):
-                result = aaif_guard.bash_targets(command, str(self.base), {"aaif"})
-                self.assertTrue(result is None or isinstance(result, tuple))
+                result = aaif_guard.parse_bash(command, str(self.base), {"aaif"})
+                self.assertIsInstance(result, aaif_guard.Shell)
         for command in commands[:18]:
             with self.subTest(hook=command[:80]):
                 self.assertIn(self.bash(command), ("allow", "deny"))
@@ -324,6 +326,165 @@ class TargetResolution(Base):
                 self.assertEqual(self.run_guard(send, {"to": to, "body": "b"}), want)
         self.table([("curl -X POST https://lists.aaif.io/api", "deny"),
                     ("curl -X POST https://notaaif.io.example.test/", "allow")])
+
+
+class ShellGrammar(TargetResolution):
+    """Review round 3: the parser approximated shell and client grammar.
+
+    The class: where the approximation was wrong or gave up, the decision
+    ignored what the parser already knew. One lexer now models the shell;
+    an unreadable part adds the text rule and never drops a found owner.
+    """
+
+    test_extreme_input_never_crashes_the_parser = None
+    test_gh_positional_urls_and_repo_names_are_targets = None
+    test_an_inferred_post_is_a_write = None
+    test_equals_and_clustered_flags_name_the_method_and_repo = None
+    test_git_global_flags_and_push_options_reach_the_remote = None
+    test_every_push_url_of_a_remote_is_judged = None
+    test_env_and_wrappers_do_not_hide_the_target = None
+    test_comments_and_newlines_split_like_the_shell = None
+    test_github_tools_match_target_fields_exactly = None
+    test_mail_domains_match_on_a_host_boundary = None
+
+    def tools(self, rows):
+        for tool, args, want in rows:
+            with self.subTest(tool=tool, args=args):
+                self.assertEqual(self.run_guard(tool, args), want)
+
+    def test_an_unreadable_part_keeps_the_owners_already_found(self):
+        self.table([
+            ('git push upstream main && echo "$(gh pr view)"', "deny"),
+            ("git push upstream main; some-tool gh", "deny"),
+            ("git push upstream main && gh api graphql -f query=q", "deny"),
+            ('git push origin main && echo "$(gh pr view)"', "allow"),
+        ], cwd=self.fork)
+
+    def test_a_write_behind_another_command_is_still_parsed(self):
+        self.table([
+            ("timeout 60 git push upstream main", "deny"),
+            ("timeout 60 git push origin main", "allow"),
+            ("echo upstream | xargs git push", "deny"),
+            ("if git push upstream main; then echo ok; fi", "deny"),
+            ("! git push upstream", "deny"),
+            ("{ git push upstream; }", "deny"),
+            ("if git push origin main; then echo ok; fi", "allow"),
+        ], cwd=self.fork)
+
+    def test_a_url_in_a_body_or_title_is_not_a_target(self):
+        self.table([
+            ('gh issue comment 3 -b "https://github.com/aaif/x/pull/1 is related"', "allow"),
+            ("gh issue comment 3 --body https://github.com/aaif/x/pull/1", "allow"),
+            ('gh pr create -t "https://github.com/aaif/x" -b "b"', "allow"),
+            ("gh release create v1 --notes https://github.com/aaif/x/pull/1", "allow"),
+            ("gh api repos/operator/x/issues -f body=https://github.com/aaif/x/pull/1", "allow"),
+            ("gh pr comment https://github.com/aaif/x/pull/1 -b ok", "deny"),
+        ])
+        own = {"owner": "operator", "repo": "x"}
+        self.tools([
+            ("mcp__github__create_pull_request_with_copilot",
+             dict(own, problem_statement="https://github.com/aaif/x/issues/1 describes it"), "allow"),
+            ("mcp__github__update_issue", dict(own, notes="https://github.com/aaif/x see"), "allow"),
+            ("mcp__github__update_issue", dict(own, url="https://github.com/aaif/x/issues/1"), "deny"),
+        ])
+
+    def test_redirections_are_not_arguments(self):
+        self.table([
+            ("git push >/dev/null 2>&1", "deny"),
+            ("git push 2>&1 | tail -3", "deny"),
+            ("git push &>/dev/null", "deny"),
+            ("git push > /tmp/log", "deny"),
+            ("git push origin main 2>/dev/null", "deny"),
+            ("git push >>log 2>&1 </dev/null", "deny"),
+            ("gh pr create --fill >out.txt 2>&1", "deny"),
+        ], cwd=self.theirs)
+        self.table([
+            ("git push >/dev/null 2>&1", "allow"),
+            ("git push origin main 2>&1 | tee log", "allow"),
+            ("gh pr create --fill >out.txt 2>&1", "allow"),
+        ])
+
+    def test_continuations_and_quoted_operators_lex_like_the_shell(self):
+        self.table([
+            ("git \\\npush", "deny"),
+            ("git push \\\n  origin main", "deny"),
+            ("gh pr \\\n create --fill", "deny"),
+            ('git commit -m "a \\\n b" && git push', "deny"),
+            ('git commit -m "(" && git push', "deny"),
+            ('echo ";" && git push', "deny"),
+            ("echo '|' ')' && git push", "deny"),
+        ], cwd=self.theirs)
+        self.table([
+            ("curl \\\n -X POST https://api.github.com/repos/aaif/x/issues", "deny"),
+            ('gh pr comment 1 -b "&&" -R aaif/x', "deny"),
+            ('gh pr comment 1 -b ";" --repo aaif/x', "deny"),
+            ("git push \\\n origin main", "allow"),
+        ])
+
+    def test_flags_before_the_verb_do_not_hide_it(self):
+        self.table([
+            ("gh pr -R aaif/x comment 1 -b hi", "deny"),
+            ("gh -R aaif/x pr comment 1 -b hi", "deny"),
+            ("gh pr --repo=aaif/x merge 1", "deny"),
+            ("gh pr -R operator/x comment 1 -b hi", "allow"),
+            ("gh pr -R aaif/x view 1", "allow"),
+        ])
+        self.table([("git --attr-source HEAD push", "deny"),
+                    ("gh pr --fill create", "deny")], cwd=self.theirs)
+
+    def test_api_urls_name_the_owner_after_orgs_and_users(self):
+        self.table([
+            ("gh api https://api.github.com/orgs/aaif/teams -X POST", "deny"),
+            ("gh api orgs/aaif/teams -f name=t", "deny"),
+            ("gh api /users/aaif/x -X PUT", "deny"),
+            ("curl -X POST https://api.github.com/orgs/aaif/repos", "deny"),
+            ("curl -X POST https://github.com/orgs/aaif/invitations", "deny"),
+            ("gh pr comment 'https://github.com/aaif/x/pull/1?notification=1' -b x", "deny"),
+            ("gh api orgs/operator/teams -f name=t", "allow"),
+            ("gh api https://api.github.com/orgs/operator/repos -X POST", "allow"),
+            ("gh api user/repos -f name=x", "allow"),
+            ("gh api repos/{owner}/{repo}/issues -f title=t", "allow"),
+        ])
+        self.table([("gh api repos/{owner}/{repo}/issues -f title=t", "deny"),
+                    ("gh api repos/:owner/:repo/issues -f title=t", "deny")], cwd=self.theirs)
+        self.tools([
+            ("mcp__github__update_issue", {"url": "https://api.github.com/orgs/aaif/teams"}, "deny"),
+            ("mcp__github__update_issue", {"url": "https://github.com/orgs/aaif/projects/1"}, "deny"),
+            ("mcp__github__update_issue", {"url": "https://github.com/orgs/operator/projects/1"},
+             "allow"),
+        ])
+
+    def test_a_target_the_shell_computes_is_expanded_or_refused(self):
+        self.table([
+            ("R=upstream; git push $R main", "deny"),
+            ('R=origin; git push "$R" main', "allow"),
+            ("git push $UNSET_REMOTE_VAR", "deny"),
+            ('cd "$UNSET_DIR_VAR" && git push', "deny"),
+            ("git push $(echo upstream)", "deny"),
+            ("git push `echo upstream`", "deny"),
+            ('gh pr create -R "$UNSET_REPO_VAR" --fill', "deny"),
+            ('git push origin "$UNSET_BRANCH_VAR"', "allow"),
+            ("git push origin '$x'", "allow"),
+            ('cd "$PWD" && git push origin', "allow"),
+            ('curl -X POST "$UNSET_URL_VAR"', "allow"),
+        ], cwd=self.fork)
+
+    def test_a_domain_or_drive_id_counts_only_where_the_write_goes(self):
+        (self.config / "machine-setup/aaif-protected.json").write_text(
+            json.dumps({"drive_ids": [DRIVE_ID]}))
+        send = "mcp__workspace-mcp__send_gmail_message"
+        self.tools([
+            (send, {"to": "operator@example.test", "subject": "notes on lists.aaif.io",
+                    "body": "x@aaif.io wrote"}, "allow"),
+            (send, {"to": "a@example.test", "cc": ["x@lists.aaif.io"]}, "deny"),
+            (send, {"thread_id": "1", "body": "x@aaif.io"}, "deny"),
+        ])
+        self.table([
+            ('git commit -m "from lists.aaif.io" && git push origin main', "allow"),
+            (f'git commit -m "{DRIVE_ID}" && git push origin main', "allow"),
+            ("curl -X POST https://lists.aaif.io/x -d a", "deny"),
+            (f"curl -X PUT https://example.test/{DRIVE_ID}", "deny"),
+        ])
 
 
 if __name__ == "__main__":
