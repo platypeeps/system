@@ -230,6 +230,17 @@ def held_by_other(notes, host):
     return age < datetime.timedelta(hours=CLAIM_HOURS)
 
 
+# A report triage takes: open, or parked from open. The pack made a park
+# a status of its own (pack sd:11275); before, a `parked_at` flag rode on
+# `planning`, and an older pack pin still answers that way.
+OPEN = ("planning", "parked")
+
+
+def parked(row):
+    """Whether an item or report row reads as parked, either pack shape."""
+    return row.get("status") == "parked" or bool(row.get("parked_at"))
+
+
 def claim(binary, host, claims, context):
     """Claim each unclaimed alert of this host with a note; write what the model reads."""
     held, found = _claims(claims), []
@@ -239,17 +250,17 @@ def claim(binary, host, claims, context):
         if report.get("status") == "in_progress":
             print(f"night-triage: sd:{report['id']} is claimed; skipped", file=sys.stderr)
             continue
-        if report.get("status") != "planning":
+        if report.get("status") not in OPEN:
             continue
         current = show(binary, report["id"])
-        if current["item"]["status"] != "planning":
+        if current["item"]["status"] not in OPEN:
             continue
         # Before any unpark: a skipped alert stays as it was (sd:9272).
         if held_by_other(current["notes"], host):
             print(f"night-triage: sd:{report['id']} is claimed; skipped", file=sys.stderr)
             continue
         # A parked alert waits on a dated scheduled run (sd:9243).
-        if report.get("parked_at") or current["item"].get("parked_at"):
+        if parked(report) or parked(current["item"]):
             why = wake(report, current["notes"], host)
             if not why:
                 print(f"night-triage: sd:{report['id']} is parked; skipped", file=sys.stderr)

@@ -431,7 +431,7 @@ case "$SUITE_LEG" in
     # stubs npx, node and curl and runs the relay under its own python,
     # so Linux runs it.
     run_suite ha-mcp "$PYTHON" local-ha-mcp/tests/test_ha_mcp.py -v
-    run_suite obsidian-review sh local-obsidian-review/obsidian-review.sh test
+    run_suite obsidian-review "$PYTHON" local-obsidian-review/tests/test_retired.py -v
     run_suite weekly-digest sh local-weekly-digest/weekly-digest.sh test -v
     run_suite workspace-mcp sh local-workspace-mcp/workspace-mcp.sh test -v
     run_suite network-testing sh network-testing/network-testing.sh test -v
