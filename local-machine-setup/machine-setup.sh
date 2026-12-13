@@ -90,7 +90,6 @@ STAGES="brew release shell appstore bin dotfiles envs prompts repos tmpdisk cron
 # The verbs dispatch accepts, in help's order. Help and the no-arg usage print
 # this list; three hand copies of it disagreed (sd:3548).
 VERBS="setup update capture status doctor test upgrade upgrade-report decommission profiles candidates promote"
-KINDS="tap brew cask mas service cron agent macos app obsidian iterm2 spotlight satellite node npm mailto release sdconfig unity"
 
 # Directories that hold credentials in the clear and are created world-readable
 # by the tools that own them. Codex snapshots the whole shell environment —
@@ -4608,7 +4607,7 @@ runner_cron_jobs() { # wanted jobs
 # calendars could not be read, which is left as it is. The calendars are
 # read by the runner's own code, not a second parser.
 runner_hold() { # wanted jobs
-  held_runners= held_steps= unread_runners=
+  held_runners='' held_steps='' unread_runners=''
   for rh_file in "$ROOT/local-cron-jobs/examples"/runner-*.job; do
     rh_job=$(basename "$rh_file" .job)
     printf '%s\n' "$1" | grep -qxF -- "$rh_job" || continue
