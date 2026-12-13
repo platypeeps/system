@@ -106,6 +106,8 @@ EXTRA_JOB_DIRS="${CRON_JOBS_EXTRA_DIRS:-}"
 # Logs and run records live under HOME, out of the checkout (sd:13544),
 # beside STATE_DIR and for the same reason: never XDG_STATE_HOME.
 LOG_DIR="$HOME/.local/state/system/cron-jobs/logs"
+# lib/runtime_move.py's lock for that folder, which logs_move.py holds.
+MOVE_GATE="${LOG_DIR%/*}/.${LOG_DIR##*/}.move.lock"
 FAIL_LOG="$LOG_DIR/failures.log"
 AGENT_DIR="$HOME/Library/LaunchAgents"
 # Per-label state: a LaunchAgent belongs to the user, not to a checkout, so
@@ -1051,17 +1053,32 @@ LOCK_TAKE='use Fcntl ":flock"; open(my $fh, ">&=", 8) or exit 2; flock($fh, LOCK
 # move of logs/ parked or moved it between the open and the lock
 # (sd:13544), and a lock no later run looks at excludes nothing. So the
 # path is opened again, which lets the other go, and taken once more.
+# A lock in the checkout's logs/, where a run the move made wait writes,
+# is taken under MOVE_GATE, the mover's own lock: a mover that listed the
+# locks before this one existed would park it and this run's log. With
+# the gate held no mover runs, and the next finds this lock held.
 take_lock() { # lock file
-  local rc tries=0
-  while [ "$tries" -lt 2 ]; do
+  local rc=0 tries=0 gated=""
+  case "$1" in
+    "$ROOT/logs/"*)
+      # No helper, no mover from this checkout: nothing to exclude.
+      if [ ! -L "$ROOT/logs" ] && [ -f "$ROOT/logs_move.py" ] && [ -f "$ROOT/../lib/runtime_move.py" ]; then
+        mkdir -p "${MOVE_GATE%/*}" && exec 6>>"$MOVE_GATE" || return 2
+        perl -e "$GATE_TAKE" || { exec 6>&-; return 2; }
+        gated=1
+      fi ;;
+  esac
+  while [ "$tries" -lt 3 ]; do
     tries=$((tries + 1))
     rc=0
     perl -e "$LOCK_TAKE" "$1" || rc=$?
-    [ "$rc" -eq 3 ] || return "$rc"
-    exec 8>>"$1" || return 2
+    [ "$rc" -eq 3 ] || break
+    exec 8>>"$1" || { rc=2; break; }
   done
-  perl -e "$LOCK_TAKE" "$1"
+  [ -z "$gated" ] || exec 6>&-
+  return "$rc"
 }
+GATE_TAKE='use Fcntl ":flock"; open(my $fh, ">&=", 6) or exit 2; $SIG{ALRM} = sub { exit 1 }; alarm 120; flock($fh, LOCK_EX) or exit 1; exit 0'
 # The install lock on fd 7 waits, bounded: installs and uninstalls are short.
 INSTALL_LOCK_TAKE='use Fcntl ":flock"; open(my $fh, ">&=", 7) or exit 2; $SIG{ALRM} = sub { exit 1 }; alarm 120; flock($fh, LOCK_EX) or exit 1; exit 0'
 

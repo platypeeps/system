@@ -8,8 +8,11 @@ probe that lets go before the move leaves a window in which a run takes
 its lock, or files its report, and has the file parked under it.
 
 Under lib/runtime_move.py's lock for NEW, it takes every `.<job>.flock`
-in OLD without waiting and keeps them through the move. A run that
-starts meanwhile finds its lock held and skips, as for any overlap.
+in OLD without waiting, makes and takes the one of each job that has
+only a `<job>.log` there, and keeps them through the move. A run that
+starts meanwhile finds its lock held and skips, as for any overlap. A
+run that writes in OLD takes its lock under the same lock for NEW
+(cron-jobs.sh take_lock), so none makes a lock here mid-move.
 Then, with no run able to write there:
 
 - a lock some run holds: nothing moves, exit 3;
@@ -38,14 +41,29 @@ def waits(why):
     return 3
 
 
+def lock_names(names):
+    """Every lock to hold: the ones there, and one for each job log.
+
+    launchd opens `<job>.log` before the runner makes `.<job>.flock`. With
+    that lock made and held here, such a runner skips; without it, the
+    runner took its new lock and wrote while its log was parked.
+    """
+    locks = {n for n in names if fnmatch.fnmatch(n, ".*.flock")}
+    for name in names:
+        if (name.endswith(".log") and not name.startswith(".") and name != "failures.log"
+                and not fnmatch.fnmatch(name, "*.debug.*.log")):
+            locks.add(f".{name[:-len('.log')]}.flock")
+    return sorted(locks)
+
+
 def move(old, new):
     if os.path.islink(old) or not os.path.isdir(old):
         return 0
     held = []
     try:
-        for name in sorted(os.listdir(old)):
+        for name in lock_names(os.listdir(old)):
             path = os.path.join(old, name)
-            if not fnmatch.fnmatch(name, ".*.flock") or os.path.islink(path) or not os.path.isfile(path):
+            if os.path.islink(path) or (os.path.lexists(path) and not os.path.isfile(path)):
                 continue
             try:
                 lock = open(path, "ab")

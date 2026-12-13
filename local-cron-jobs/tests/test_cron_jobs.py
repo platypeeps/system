@@ -1308,6 +1308,69 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         self.assertTrue(old.is_symlink())
         self.assertEqual(probe.read_text(), "held")
 
+    def test_the_move_holds_the_lock_of_a_job_that_has_only_a_log(self):
+        # Round 8: launchd opens a job's log before its runner makes the
+        # lock. A mover that listed the locks first let that runner take
+        # its new lock and write, then parked its log and lock. The mover
+        # now makes and holds the lock of every job with a log there, so
+        # such a runner skips. The stand-in asks at the moment of the move.
+        lib = self.fx.tmp / "lib"
+        (lib / "runtime_move.py").rename(lib / "runtime_move_real.py")
+        probe = self.fx.tmp / "probe"
+        (lib / "runtime_move.py").write_text(
+            "import fcntl, os, sys\n"
+            "sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))\n"
+            "import runtime_move_real as real\n"
+            "in_both = real.in_both\n"
+            "def move_pair(old, new, link, aside=False):\n"
+            "    with open(os.path.join(old, '.other.flock'), 'ab') as fh:\n"
+            "        try:\n"
+            "            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "            state = 'free'\n"
+            "        except OSError:\n"
+            "            state = 'held'\n"
+            f"    open({str(probe)!r}, 'w').write(state)\n"
+            "    return real.move_pair(old, new, link, aside)\n")
+        state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
+        state.mkdir(parents=True)
+        (state / "other.log").write_text("an earlier run\n")
+        (state / ".other.flock").write_text("")
+        old = self.fx.folder / "logs"
+        (old / "other.log").write_text("launchd opened this\n")
+        (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        result = self.fx.exec_job("private", extra_env=self.extra_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(probe.read_text(), "held")
+
+    def test_a_deferred_run_takes_its_lock_under_the_movers_gate(self):
+        # Round 8: a run the move made wait writes in the checkout's
+        # logs/. It made and took its lock there with no mover excluded,
+        # so one that had listed the locks just before parked it. The
+        # take now holds the mover's own lock. The perl stand-in asks, at
+        # the take, whether that lock could still be taken.
+        state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
+        gate, answer = state.parent / ".logs.move.lock", self.fx.tmp / "answer"
+        stubs = self.fx.tmp / "perl-stub"
+        stubs.mkdir()
+        real = shutil.which("perl")
+        (stubs / "perl").write_text(
+            "#!/bin/sh\n"
+            f"case \"$2 $3\" in *'LOCK_EX|LOCK_NB'*/.private.flock)\n"
+            f"  '{real}' -e 'use Fcntl \":flock\"; open(my $f, \">>\", $ARGV[0]) or exit 2; "
+            f"print flock($f, LOCK_EX|LOCK_NB) ? \"free\" : \"held\"' '{gate}' > '{answer}' ;;\n"
+            "esac\n"
+            f"exec '{real}' \"$@\"\n")
+        (stubs / "perl").chmod(0o755)
+        old = self.fx.folder / "logs"
+        (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        env = {**self.extra_env(), "PATH": self.fx.path(stubs)}
+        with (old / ".other.flock").open("ab") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = self.fx.exec_job("private", extra_env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(old.is_symlink())
+        self.assertEqual(answer.read_text(), "held")
+
     def test_a_record_filed_as_its_run_ends_is_seen_under_the_locks(self):
         # Round 7: the waiting-report check ran before the lock probe, so
         # a run that ended between the two filed a record the move never
