@@ -15,6 +15,7 @@ import signal
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -328,13 +329,25 @@ class TheHarness(StatusCase):
         self.env["PYTHON"] = str(stub)
         return self.root / "child-pid"
 
-    def assert_gone(self, pid_file):
+    def assert_gone(self, pid_file, bound=5.0):
+        # A SIGKILLed child stays a zombie until launchd reaps it, and
+        # kill(pid, 0) answers for a zombie: poll, and count a zombie as
+        # gone, until the bound.
         pid = int(pid_file.read_text())
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return
-        os.kill(pid, 9)
+        deadline = time.monotonic() + bound
+        while True:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
+                                   capture_output=True, text=True, timeout=10).stdout
+            if state.strip().startswith("Z"):
+                return
+            if time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
+        os.kill(pid, signal.SIGKILL)
         self.fail(f"pid {pid} outlived run_verb")
 
     def test_a_child_left_behind_ends_with_the_verb(self):
@@ -348,4 +361,15 @@ class TheHarness(StatusCase):
             f'sleep 300 &\necho $! > "{self.root}/child-pid"\nwait\n')
         with self.assertRaises(subprocess.TimeoutExpired):
             self.run_verb("push", expect=0, timeout=2)
+        self.assert_gone(pid_file)
+
+    def test_a_killed_child_not_yet_reaped_counts_as_gone(self):
+        # Review of sd:13936: kill(pid, 0) answers for a SIGKILLed
+        # process until its parent reaps it; launchd reaps an orphan
+        # when it gets to it. A zombie is gone: no CPU, no work.
+        child = subprocess.Popen(["sleep", "300"])
+        self.addCleanup(child.wait)
+        child.kill()
+        pid_file = self.root / "child-pid"
+        pid_file.write_text(str(child.pid))
         self.assert_gone(pid_file)
