@@ -110,8 +110,10 @@ UNICODE_ESCAPE = re.compile(r"(?<!\\)((?:\\\\)*)\\u([0-9a-f]{4})")
 
 def json_forms(val: bytes) -> list[bytes]:
     """`val` raw, then each way a JSON writer holds it: with and without
-    ensure_ascii, `/` as `\\/`, and upper-case `\\u` hex. Pass 2, the mask
-    file list and the masker all read this one list (sd:13543)."""
+    ensure_ascii, `/` as `\\/`, `<`, `>` and `&` as `\\u003c`, `\\u003e`
+    and `\\u0026` (an HTML-safe writer, Go's among them), and upper-case
+    `\\u` hex. Pass 2, the mask file list and the masker all read this
+    one list (sd:13543)."""
     forms = [val]
     try:
         text = val.decode("utf-8")
@@ -119,7 +121,8 @@ def json_forms(val: bytes) -> list[bytes]:
         return forms
     for ascii_only in (False, True):
         dumped = json.dumps(text, ensure_ascii=ascii_only)[1:-1]
-        for form in (dumped, dumped.replace("/", "\\/")):
+        html = dumped.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+        for form in (dumped, dumped.replace("/", "\\/"), html, html.replace("/", "\\/")):
             upper = UNICODE_ESCAPE.sub(lambda m: m.group(1) + "\\u" + m.group(2).upper(), form)
             for each in (form, upper):
                 if each.encode() not in forms:

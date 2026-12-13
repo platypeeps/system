@@ -1251,6 +1251,16 @@ class StoreValues(unittest.TestCase):
                 result = self.run_script("scan", path=path)
                 self.assertIn("YOURS: $secret:line-1 found in", result.stdout, result.stderr)
 
+    def test_scan_finds_a_value_in_its_html_escaped_form(self):
+        # A Go writer holds < > & as \u003c \u003e \u0026 (review of 3603).
+        self.value = "Qx7mP2<abc>&123zz"
+        (self.root / "tree" / "notes.json").write_text(
+            '{"pasted": "Qx7mP2\\u003cabc\\u003e\\u0026123zz"}\n', encoding="utf-8")
+        for searcher, path in UrlCredentials.SEARCHERS.items():
+            with self.subTest(searcher=searcher):
+                result = self.run_script("scan", path=path)
+                self.assertIn("YOURS: $secret:line-1 found in", result.stdout, result.stderr)
+
     def test_critical_finds_a_store_only_value(self):
         notes = self.home / "repos" / "example" / "notes.txt"
         notes.parent.mkdir(parents=True)
@@ -1272,6 +1282,48 @@ class StoreValues(unittest.TestCase):
         self.assertIn("<masked:$secret:line-1>", text)
         self.assertNotIn(self.SECRET, result.stdout + result.stderr)
         self.assertNotIn(self.SECRET, self.argv_log.read_text() if self.argv_log.exists() else "")
+
+    # Review of build 3603, class "a store value printed through a file
+    # path": rg and grep print the path of each hit, and mask_files.py
+    # names each file it masks, skips or fails. A path can hold the value.
+
+    def test_a_value_in_a_file_name_reaches_no_scan_output(self):
+        token = "ghp_" + "Zq7" * 12      # Pass 1 prints this file's path too
+        named = self.root / "tree" / ("pasted-%s.txt" % self.SECRET)
+        named.write_text("pasted %s here\n%s\n" % (self.SECRET, token), encoding="utf-8")
+        for searcher, path in UrlCredentials.SEARCHERS.items():
+            with self.subTest(searcher=searcher):
+                result = self.run_script("scan", path=path)
+                self.assertIn("YOURS: $secret:line-1 found in", result.stdout, result.stderr)
+                self.assertIn("GitHub classic PAT", result.stdout, result.stderr)
+                self.assertNotIn(self.SECRET, result.stdout + result.stderr)
+
+    def test_a_value_in_a_file_name_reaches_no_mask_output(self):
+        folder = self.home / ".codex" / "sessions"
+        folder.mkdir(parents=True)
+        session = folder / ("rollout-%s.jsonl" % self.SECRET)
+        session.write_text('{"text": "value %s"}\n' % self.SECRET, encoding="utf-8")
+        for args in (("mask", "--no-prune"), ("mask", "--apply", "--no-prune")):
+            with self.subTest(args=args):
+                result = self.run_script(*args, path=os.environ.get("PATH", "/usr/bin:/bin"), cwd=self.home)
+                self.assertIn("your-key value", result.stdout, result.stderr)
+                self.assertNotIn(self.SECRET, result.stdout + result.stderr)
+        self.assertNotIn(self.SECRET, session.read_text())
+
+    def test_a_value_in_a_failed_file_name_reaches_no_mask_output(self):
+        # The skip, FAILED and LEFT lines name the path, an OSError too.
+        mod = load_mask_files()
+        with tempfile.TemporaryDirectory() as tmp:
+            left = Path(tmp) / ("left-%s.jsonl" % self.SECRET)
+            left.write_bytes(b'{"n": 123456789012345}\n')
+            missing = Path(tmp) / ("gone-%s.txt" % self.SECRET)
+            done = subprocess.run([sys.executable, str(mod.__file__)], input="%s\n%s\n" % (left, missing),
+                                  capture_output=True, text=True, timeout=30, check=False,
+                                  env=dict(os.environ, S4S_APPLY="1", S4S_PATTERNS="",
+                                           S4S_PAIRS="secret:x=123456789012\nsecret:line-1=" + self.SECRET))
+            self.assertIn("LEFT", done.stderr)
+            self.assertIn("skip", done.stderr)
+            self.assertNotIn(self.SECRET, done.stdout + done.stderr)
 
     def test_mask_redacts_an_escaped_value_and_the_record_still_parses(self):
         self.value = 'Qx7mP2"abc\\123zz'
@@ -1689,6 +1741,35 @@ class JsonAwareMask(unittest.TestCase):
         self.assertEqual("kept", record["t"])
         for text in parts:
             self.assertNotIn(text.encode(), new)
+
+    def test_a_pem_split_over_records_is_left_never_clean(self):
+        # Review of build 3603: header, body and END in separate records
+        # (or plain lines before a record) masked the header alone and
+        # reported success; the body stays, so the run must fail LEFT.
+        body = "MIIbody123"
+        for data in ("".join(json.dumps({"t": t}) + "\n" for t in (self.PEM_BEGIN, body, self.PEM_END)),
+                     self.PEM_BEGIN + "\n" + body + "\n" + json.dumps({"t": self.PEM_END}) + "\n"):
+            with self.subTest(data=data[:40]):
+                new, _, pcount, left = self.masked_json(data.encode(), pats=self.real_patterns())
+                self.assertEqual(1, pcount)
+                self.assertNotIn(self.PEM_BEGIN.encode(), new)
+                self.assertEqual(1, len(left), left)
+                start, end = left[0]
+                self.assertIn(body.encode(), data.encode()[start:end])
+
+    def test_html_escaped_json_forms_are_found_and_masked(self):
+        # Go's encoding/json and other HTML-safe writers hold <, > and &
+        # as \u003c, \u003e and \u0026 (review of build 3603).
+        value = "Qx7mP2<abc>&123zz"
+        forms = self.mod.json_forms(value.encode())
+        for escaped in (b"Qx7mP2\\u003cabc\\u003e\\u0026123zz", b"Qx7mP2\\u003Cabc\\u003E\\u0026123zz"):
+            with self.subTest(escaped=escaped):
+                self.assertIn(escaped, forms)
+                data = b'{"t": "x ' + escaped + b' y"}\n'
+                new, count, _, left = self.masked_json(data, [("secret:x", value.encode())])
+                self.assertEqual((1, []), (count, left))
+                self.assertNotIn(value, json.loads(new)["t"])
+                self.assertEqual("x ", json.loads(new)["t"][:2])
 
     def test_an_authorization_key_and_its_token_are_both_masked(self):
         token = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo" + "="
