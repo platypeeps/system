@@ -166,18 +166,6 @@ class RunHygiene(unittest.TestCase):
         rc, out = self.term_during("brew", "status")
         self.assertEqual(rc, 143, out)
 
-    def test_a_term_ends_compare(self):
-        rc, out = self.term_during("comm", "compare", "personal", "work")
-        self.assertEqual(rc, 143, out)
-
-    def test_a_term_ends_triage(self):
-        rc, out = self.term_during("brew", "triage", "brew")
-        self.assertEqual(rc, 143, out)
-
-    def test_a_term_ends_apps(self):
-        rc, out = self.term_during("brew", "apps")
-        self.assertEqual(rc, 143, out)
-
     def test_a_term_ends_capture_before_it_writes_a_manifest(self):
         before = {p.name: p.read_text() for p in self.profiles.iterdir()}
         rc, out = self.term_during("brew", "capture", "--apply")

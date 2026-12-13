@@ -24,19 +24,13 @@ unattended sudo and secrets.
 ./machine-setup.sh update brew --apply # one stage only
 ./machine-setup.sh capture --apply     # machine state -> profile
 ./machine-setup.sh status              # drift: profile wants vs machine has
-./machine-setup.sh compare laptop desktop  # two profiles side by side
-./machine-setup.sh triage brew --apply     # file unassigned items interactively
 ./machine-setup.sh candidates              # what this machine COULD run, unlisted
 ./machine-setup.sh candidates service      # one kind: service, cron or agent
-./machine-setup.sh apps                # standalone /Applications report
-./machine-setup.sh adopt --apply       # brew adopts all cask-covered standalone apps
-./machine-setup.sh report [profile]    # readable overview of profile contents
 ./machine-setup.sh profiles            # list the supported profile names
 ./machine-setup.sh doctor [sd|gate]    # sanity checks (REFERENCE.md, Verbs)
 ./machine-setup.sh test                # unittest suite in tests/
 ./machine-setup.sh upgrade --apply     # brew, mas and rustup upgrades
 ./machine-setup.sh upgrade-report      # upgrade + report summary (cron: weekly)
-./machine-setup.sh checklist           # manual new-machine steps
 ./machine-setup.sh decommission        # retire this machine
 ./machine-setup.sh promote --apply     # make this satellite the sd hub
 ```
@@ -64,7 +58,7 @@ $SYSTEM_TOOLS_CONFIG/machine-setup/     # default ~/.config/system/machine-setup
   launchagents/    <label>.plist templates
   machine-setup.env    optional, sourced first
   shell-env.example    optional, doctor's list of shell variable names
-  checklist.txt, decommission.txt   optional, appended to those verbs
+  decommission.txt   optional, appended to that verb
 ```
 
 `SYSTEM_TOOLS_CONFIG` defaults to `${XDG_CONFIG_HOME:-~/.config}/system`.
