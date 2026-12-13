@@ -59,6 +59,9 @@
 # Manual since sd:13704: runner-backup-nightly runs it in order;
 # a schedule here would run it twice a night. The times above are
 # its old slot.
+# The calendar before the runner; machine-setup restores it when no
+# installed, scheduled runner runs this step (sd:13704).
+# BASE_SCHEDULE="5 5 * * *"
 JOB_SCHEDULE="manual"
 SD_DB_BACKUP_ROOT="${SD_DB_BACKUP_DESTINATION:-/Volumes/change-me-backup-disk/Backup/sd-backups}"
 # A root under /Volumes is on a disk that can be detached, named or not:

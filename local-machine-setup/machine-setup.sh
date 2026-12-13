@@ -3369,6 +3369,7 @@ stage_cron() {
   if [ -n "$cw_tmp" ] && ! mv -f "$cw_tmp" "$cw_file"; then
     echo "  FAILED  $cw_file — could not be replaced; a runner job keeps the last record"
   fi
+  runner_unscheduled "$jobs"
   # The reverse direction: a job dropped from (or renamed in) the profile
   # leaves its installed plist firing forever — nothing above ever looks at
   # it again. A plist under <prefix>.cron.* whose job the manifest no longer
@@ -4643,6 +4644,59 @@ RHEOF
     held_runners="$held_runners $rh_job"
     held_steps="$held_steps $rh_steps"
   done
+}
+# The cron stage's post-condition (sd:13704 lead ruling): each wanted
+# step of a runner is scheduled itself, or named by a runner installed
+# here whose own JOB_SCHEDULE is a calendar. A wanted runner not held is
+# one this stage installs: a failed install is a FAILED line the next
+# update retries, not a reason to rewrite a step copy for good. A step
+# that is neither ran nowhere: its runner held (runner_hold), not one of
+# this machine's jobs (a `!runner-…` line), or kept manual in an edited
+# copy.
+# Such a step gets its example's BASE_SCHEDULE, the calendar it had
+# before the runners, back in its config copy, with one DIFFERS line
+# naming why. A calendar that cannot be read leaves the step as it is.
+runner_unscheduled() { # wanted jobs
+  for ru_file in "$ROOT/local-cron-jobs/examples"/runner-*.job; do
+    ru_job=$(basename "$ru_file" .job)
+    for ru_step in $(runner_steps "$ru_file"); do
+      printf '%s\n' "$1" | grep -qxF -- "$ru_step" || continue
+      ! { sd_hub_only "$LABEL_PREFIX.cron.$ru_step" && is_satellite && ! hub_holder; } || continue
+      ru_own=$(python3 "$ROOT/local-cron-jobs/sd_steps.py" calendars "$ru_step") || continue
+      [ -z "$ru_own" ] || continue
+      if printf '%s\n' $held_runners | grep -qxF -- "$ru_job"; then
+        ru_why="$ru_job waits for a step's own calendar"
+      elif ! printf '%s\n' "$1" | grep -qxF -- "$ru_job"; then
+        ru_why="$ru_job is not one of this machine's jobs"
+      elif ! ru_cal=$(python3 "$ROOT/local-cron-jobs/sd_steps.py" calendars "$ru_job"); then
+        continue
+      elif [ -z "$ru_cal" ]; then
+        ru_why="$ru_job is manual in $(cron_job_file "$ru_job")"
+      else
+        continue
+      fi
+      runner_step_base "$ru_step" "$ru_why"
+    done
+  done
+}
+# Put a step's BASE_SCHEDULE back in its config copy (backup kept) and
+# reinstall it; a copy in another folder is never written: DIFFERS alone.
+runner_step_base() { # step, why
+  rsb_base=$(sed -n 's/^# BASE_SCHEDULE="\([^"]*\)"$/\1/p' "$ROOT/local-cron-jobs/examples/$1.job" 2>/dev/null | head -n 1)
+  rsb_file=$(cron_job_file "$1") || rsb_file=""
+  if [ -z "$rsb_base" ]; then
+    echo "  DIFFERS $1 — $2, so it runs nowhere; its example names no BASE_SCHEDULE"
+    return 0
+  fi
+  if [ -z "$seed_dir" ] || [ -z "$rsb_file" ] || [ "${rsb_file#"$seed_dir"/}" = "$rsb_file" ]; then
+    echo "  DIFFERS $1 — $2, so it runs nowhere; set JOB_SCHEDULE=\"$rsb_base\" in ${rsb_file:-its job file}"
+    return 0
+  fi
+  echo "  DIFFERS $1 — $2; its base calendar ($rsb_base) is back in $rsb_file"
+  run_ok backup_file "$rsb_file" &&
+    run_ok sh -c 'sed "s/^JOB_SCHEDULE=.*/JOB_SCHEDULE=\"$1\"/" "$2" > "$2.tmp" && mv -f "$2.tmp" "$2"' \
+      sh "$rsb_base" "$rsb_file" &&
+    cron_jobs install "$1"
 }
 # Ask the fence once, in the main shell, before any pipeline.
 hub_ask() { plain_hub || hub_holder || :; }

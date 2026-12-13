@@ -28,5 +28,8 @@
 # Manual since sd:13704: runner-backup-nightly runs it in order;
 # a schedule here would run it twice a night. The times above are
 # its old slot.
+# The calendar before the runner; machine-setup restores it when no
+# installed, scheduled runner runs this step (sd:13704).
+# BASE_SCHEDULE="0 6 * * *"
 JOB_SCHEDULE="manual"
 JOB_COMMAND="\"${SD_DB_PYTHON:-$HOME/repos/platypeeps/sd-workflow/.venv/bin/python}\" \"$ROOT/../local-mirror-sync/offsite-verify.py\""

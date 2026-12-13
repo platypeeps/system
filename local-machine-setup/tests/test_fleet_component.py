@@ -22,6 +22,7 @@ launchd, the operator's config folder or the checkout.
 
 import pathlib
 import plistlib
+import re
 import shutil
 import stat
 import subprocess
@@ -726,6 +727,82 @@ class CronRunnerWaitsForEditedStep(Case):
                     self.assertIn(f"  DIFFERS {runner} — {edited} keeps its own calendar ", out)
                     self.assertIn(f"in {self.jobs / edited}.job; the runner waits for it", out)
 
+    def base_cal(self, step):
+        return re.search(r'^# BASE_SCHEDULE="([^"]+)"$', self.olds[step][0], re.M).group(1)
+
+    def apply(self, runner, copies, profile="", runner_copy=None):
+        """Step copies as given (None: no file), the runner installed and,
+        with `runner_copy`, a config copy of the runner; the stage applied."""
+        steps = RUNNER_STEPS[runner]
+        (self.profiles / "personal.cron").write_text("".join(f"{s}\n" for s in steps) + profile)
+        for step in steps:
+            path = self.jobs / f"{step}.job"
+            if path.exists():
+                path.unlink()
+            if copies.get(step) is not None:
+                path.write_text(copies[step])
+            self.install_plist(step)
+        if runner_copy is not None:
+            (self.jobs / f"{runner}.job").write_text(runner_copy)
+        self.install_plist(runner)
+        self.cron_log.write_text("")
+        result = self.run_script("update", "cron", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def assert_base_back(self, step, why, out):
+        copy = (self.jobs / f"{step}.job").read_text()
+        self.assertIn(f'JOB_SCHEDULE="{self.base_cal(step)}"\n', copy, out)
+        self.assertNotIn('JOB_SCHEDULE="manual"', copy, out)
+        self.assertIn(f"  DIFFERS {step} — {why}; its base calendar ({self.base_cal(step)}) "
+                      f"is back in {self.jobs / step}.job", out)
+        self.assertIn(f"install {step}", self.cron_calls(), out)
+
+    def test_a_held_runner_gives_a_manual_step_its_base_calendar(self):
+        """Lead review of sd:13704: a step copy already manual (the current
+        example) beside an edited sibling ran nowhere: the runner waits."""
+        for runner, steps in RUNNER_STEPS.items():
+            with self.subTest(runner=runner):
+                copies = {s: self.olds[s][1] for s in steps}
+                copies[steps[0]] = self.olds[steps[0]][1].replace(" 4 * * *", " 5 * * *")
+                copies[steps[-1]] = self.olds[steps[-1]][0]
+                out = self.apply(runner, copies)
+                self.assert_base_back(steps[-1], f"{runner} waits for a step's own calendar", out)
+
+    def test_a_held_runner_gives_a_seeded_step_its_base_calendar(self):
+        """Lead review of sd:13704: a held runner, and a step with no file
+        seeded from the manual example: it ran nowhere."""
+        for runner, steps in RUNNER_STEPS.items():
+            with self.subTest(runner=runner):
+                copies = {s: self.olds[s][1] for s in steps}
+                copies[steps[0]] = self.olds[steps[0]][1].replace(" 4 * * *", " 5 * * *")
+                copies[steps[-1]] = None
+                out = self.apply(runner, copies)
+                self.assert_base_back(steps[-1], f"{runner} waits for a step's own calendar", out)
+
+    def test_a_manual_runner_copy_gives_its_steps_their_base_calendars(self):
+        """Lead review of sd:13704: an edited runner copy kept manual while
+        its untouched steps migrated to manual: none of them ran."""
+        for runner, steps in RUNNER_STEPS.items():
+            with self.subTest(runner=runner):
+                mine = re.sub(r'^JOB_SCHEDULE=.*$', 'JOB_SCHEDULE="manual"',
+                              (self.examples / f"{runner}.job").read_text(), flags=re.M)
+                out = self.apply(runner, {s: self.olds[s][1] for s in steps},
+                                 runner_copy=mine + "JOB_TIMEOUT=9h\n")
+                for step in steps:
+                    self.assert_base_back(step, f"{runner} is manual in {self.jobs / runner}.job",
+                                          out)
+
+    def test_an_opted_out_runner_gives_its_steps_their_base_calendars(self):
+        """Lead review of sd:13704: `!runner-…` dropped the runner, and the
+        steps the profile still lists migrated to manual: none ran."""
+        for runner, steps in RUNNER_STEPS.items():
+            with self.subTest(runner=runner):
+                out = self.apply(runner, {s: self.olds[s][1] for s in steps},
+                                 profile=f"!{runner}\n")
+                for step in steps:
+                    self.assert_base_back(step, f"{runner} is not one of this machine's jobs", out)
+
     def test_untouched_steps_migrate_together_and_install_the_runner(self):
         for runner, steps in RUNNER_STEPS.items():
             with self.subTest(runner=runner):
@@ -735,6 +812,7 @@ class CronRunnerWaitsForEditedStep(Case):
                     self.assertEqual((self.jobs / f"{step}.job").read_text(),
                                      self.olds[step][0], step + "\n" + out)
                 self.assertNotIn(f"DIFFERS {runner}", out)
+                self.assertNotIn("base calendar", out)
                 self.assertNotIn(f"uninstall {runner}", self.cron_calls(), out)
 
 

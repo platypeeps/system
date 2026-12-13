@@ -7,5 +7,8 @@
 # a schedule here would run it twice a night. machine-setup's cron
 # stage installs the runner wherever it wants this job. The times above are
 # its old slot.
+# The calendar before the runner; machine-setup restores it when no
+# installed, scheduled runner runs this step (sd:13704).
+# BASE_SCHEDULE="45 3 * * *"
 JOB_SCHEDULE="manual"
 JOB_COMMAND="sh \"$ROOT/../local-maintenance/maintenance.sh\" run"

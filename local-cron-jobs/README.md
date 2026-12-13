@@ -163,7 +163,11 @@ runner (and removes one installed before), and migrates none of its
 steps' untouched copies to the manual example, so every step keeps its
 own calendar, as before the runners. Set `JOB_SCHEDULE="manual"` in
 each named file, and the next update migrates the steps together and
-installs the runner.
+installs the runner. The stage ends on one check: each wanted step is
+scheduled itself or run by a wanted runner with a calendar. A step that
+is neither (its runner waits, a `!runner-…` line drops it, or its copy
+is manual) gets back the calendar it had before the runners, the
+example's `# BASE_SCHEDULE=` line, with a `DIFFERS <step>` line why.
 
 A copy does not follow later fixes to its example. A PR that changes an
 example names, in its body, the commit that ports the change to the
