@@ -60,6 +60,10 @@ HELD_CRON = """    HELD    personal.cron — 1 entry(s) would be removed:
 HELD_CASK = """    HELD    personal.cask — 1 entry(s) would be removed:
               - some-cask
               not written. Re-run without --additive to accept, or"""
+HELD_TWO = """    HELD    personal.cask — 2 entry(s) would be removed:
+              - some-cask
+              - other-cask
+              not written. Re-run without --additive to accept, or"""
 
 
 def git(cwd, *args):
@@ -120,53 +124,55 @@ class Capture(Fixture):
                          ["capture", "--apply", "--additive"])
         self.assertEqual(self.roster(), "seed-entry\ncaptured-entry\n")
 
-    def test_a_held_removal_exits_3(self):
-        """PIN: exit 3 fires the failure banner, which is the intended trade."""
-        result = self.run_job(env={"STUB_RC": "3"})
-        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
-        self.assertNotIn("capture failed", result.stderr)
+    def test_a_held_removal_is_an_attention_line_not_a_failure(self):
+        """REGRESSION: each new held removal failed the nightly (sd:13949).
 
-    def test_a_held_removal_alerts_once_while_it_stands(self):
-        """REGRESSION: one held removal failed the job every night (sd:6307).
-
-        The first night it is held exits 3. The same held set again exits 0
-        and says so; a changed set alerts again, and so does one that
-        returns after a night with nothing held.
+        A held removal loses nothing: the roster keeps the entry. So it is a
+        finding: one SD_REPORT_ATTENTION line per held manifest, naming the
+        host, the manifest and the entries, and exit 0. The same held set
+        prints the same line each night, which the report ingest folds into
+        one open report; a changed set prints a new line, a new report.
         """
         held = {"STUB_RC": "3", "STUB_OUT": HELD_CRON}
-        self.assertEqual(self.run_job(env=held).returncode, 3)
-        again = self.run_job(env=held)
-        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
-        self.assertIn("nightly-x", again.stdout)
-        self.assertIn("still held, reported before; not alerting again", again.stdout)
-        changed = {"STUB_RC": "3", "STUB_OUT": HELD_CRON + "\n" + HELD_CASK}
-        self.assertEqual(self.run_job(env=changed).returncode, 3)
-        self.assertEqual(self.run_job(env=changed).returncode, 0)
-        self.assertEqual(self.run_job().returncode, 0)
-        self.assertEqual(self.run_job(env=changed).returncode, 3)
+        host = subprocess.run(["hostname", "-s"], capture_output=True,
+                              text=True, check=True).stdout.strip()
+        for _ in range(2):
+            result = self.run_job(env=held)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            lines = [l for l in result.stdout.splitlines()
+                     if l.startswith("SD_REPORT_ATTENTION:")]
+            self.assertEqual(lines, [
+                f"SD_REPORT_ATTENTION: held removal on {host}: "
+                "personal.cron: nightly-x"])
+        both = {"STUB_RC": "3", "STUB_OUT": HELD_CRON + "\n" + HELD_TWO}
+        result = self.run_job(env=both)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            [l for l in result.stdout.splitlines() if "SD_REPORT_ATTENTION" in l], [
+                f"SD_REPORT_ATTENTION: held removal on {host}: "
+                "personal.cron: nightly-x",
+                f"SD_REPORT_ATTENTION: held removal on {host}: "
+                "personal.cask: some-cask, other-cask"])
 
-    def test_a_held_removal_it_cannot_name_or_record_alerts_every_time(self):
-        """REGRESSION: an unknown is not a repeat (sd:6307). A held exit whose
-        output names no held entry, and a state folder it cannot write,
-        alert each night."""
+    def test_a_refused_manifest_is_an_attention_line(self):
+        """PIN: a REFUSED manifest is held too; its own words are the line."""
+        out = ("    REFUSED personal.mas — capture found no entries where it "
+               "lists 6; not written")
+        result = self.run_job(env={"STUB_RC": "3", "STUB_OUT": out})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("SD_REPORT_ATTENTION: held removal on ", result.stdout)
+        self.assertIn(": personal.mas: capture found no entries where it "
+                      "lists 6; not written", result.stdout)
+
+    def test_a_held_exit_that_names_nothing_still_fails(self):
+        """PIN: an unknown is not a finding (sd:6307): a held exit whose
+        output names no held manifest exits 3 every night."""
         bare = {"STUB_RC": "3"}
-        self.assertEqual(self.run_job(env=bare).returncode, 3)
-        self.assertEqual(self.run_job(env=bare).returncode, 3)
-        blocked = pathlib.Path(self.tmp) / "blocked"
-        blocked.write_text("a file, not a folder\n")
-        held = {"STUB_RC": "3", "STUB_OUT": HELD_CRON, "MACHINE_SETUP_STATE": str(blocked)}
-        self.assertEqual(self.run_job(env=held).returncode, 3)
-        last = self.run_job(env=held)
-        self.assertEqual(last.returncode, 3, last.stdout + last.stderr)
-        self.assertIn("cannot record the held removal", last.stderr)
-
-    def test_a_failing_capture_keeps_the_held_record(self):
-        """PIN: a failed capture says nothing about what is held, so the
-        record stands and the next same held set stays quiet."""
-        held = {"STUB_RC": "3", "STUB_OUT": HELD_CRON}
-        self.assertEqual(self.run_job(env=held).returncode, 3)
-        self.assertEqual(self.run_job(env={"STUB_RC": "9"}).returncode, 9)
-        self.assertEqual(self.run_job(env=held).returncode, 0)
+        for _ in range(2):
+            result = self.run_job(env=bare)
+            self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+            self.assertNotIn("SD_REPORT_ATTENTION", result.stdout)
+            self.assertNotIn("capture failed", result.stderr)
 
     def test_a_failing_capture_propagates(self):
         """REGRESSION: a failure must not read as success on a quiet night."""
@@ -230,9 +236,9 @@ class Commit(Fixture):
         self.assertEqual(git(self.bare, "rev-parse", "main").strip(), self.head)
 
     def test_a_held_removal_still_commits_the_additions(self):
-        """PIN: exit 3 keeps its alert, and the entries it did add are kept."""
+        """PIN: a held removal keeps the entries it did add."""
         result = self.run_job(env={"STUB_RC": "3", "STUB_OUT": HELD_CASK})
-        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.committed(), [ROSTER])
 
     def test_pre_staged_changes_skip_the_commit(self):

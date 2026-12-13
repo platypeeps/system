@@ -679,13 +679,15 @@ names each roster it writes, with the git blob hash, in the file
 `MACHINE_SETUP_CAPTURE_LOG` names (sd:13554). A file someone saves or edits
 while capture runs is never committed, restored or removed.
 
-Exit `3` means a removal was held. The nightly job lets that fire the failure
-banner, which is the intended trade: an entry disappearing from a machine is
+Capture's exit `3` means a removal was held. The roster keeps the entry,
+so nothing is lost: the job prints one
+`SD_REPORT_ATTENTION: held removal on <host>: <manifest>: <entries>` line
+per held manifest and exits `0`. An entry disappearing from a machine is
 either a deliberate uninstall worth one `capture --apply` by hand, or a
-machine that has broken in a way worth knowing about tonight. It fires once
-per held set: while the same removal stands, later nights print it and exit
-`0`, keeping it in `~/.config/machine-setup/autocapture-held`
-(`MACHINE_SETUP_STATE`); a changed set alerts again.
+machine that has broken; either way a person rules on it from Reports. The
+same held set prints the same line each night, so it stays one open report;
+a changed set opens a new one. Each new set used to fail the nightly
+(sd:13949). A held exit whose output names no manifest still exits `3`.
 
 ### Unattended sudo
 
