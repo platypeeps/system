@@ -10,7 +10,7 @@ records free bytes before and after.
 import fcntl
 import pathlib
 
-from tests.test_report import Harness, _stub
+from tests.test_report import PARK_LOCK, Harness, _stub
 
 
 class DiskProbeTest(Harness):
@@ -89,6 +89,24 @@ class DiskProbeTest(Harness):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(self.logged("brew"), [])
         self.assertIn("maintenance-nightly holds its lock", run.stdout)
+
+    def test_a_lock_parked_before_the_probe_takes_it_is_taken_again(self):
+        # Round 7, class check-then-act: the probe opened the nightly
+        # lock, then locked it, and never asked whether the path still
+        # named it. Parked in between, it cleaned under a lock the nightly
+        # run does not look at. brew, run by the cleanup, asks whether
+        # the lock at the path is held.
+        lock = self.lock_dir / ".maintenance-nightly.flock"
+        lock.write_bytes(b"")
+        _stub(self.bin / "perl", PARK_LOCK)
+        answer = self.tmp / "answer"
+        _stub(self.bin / "brew", 'case "$1" in cleanup) echo 80 > "$DF_USED_FILE"\n'
+              f'  /usr/bin/perl -e \'use Fcntl ":flock"; open(my $f, ">>", $ARGV[0]) or exit 2; '
+              f'print flock($f, LOCK_EX|LOCK_NB) ? "free" : "held"\' "{lock}" > "{answer}" ;;\nesac\n')
+        run = self.maintenance(self.conf, "probe", PARK=str(lock))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertTrue(lock.with_name(lock.name + ".parked").exists())
+        self.assertEqual(answer.read_text(), "held")
 
     def test_before_cron_jobs_moved_its_logs_the_probe_locks_there(self):
         # Review of sd:13544: a lock made under HOME before cron-jobs moved

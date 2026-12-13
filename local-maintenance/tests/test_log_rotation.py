@@ -9,7 +9,7 @@ import fcntl
 import os
 import threading
 
-from tests.test_report import Harness
+from tests.test_report import PARK_LOCK, Harness, _stub
 
 
 class LogRotationTest(Harness):
@@ -46,6 +46,19 @@ class LogRotationTest(Harness):
         os.utime(link, (0, 0), follow_symlinks=False)
         run = self.maintenance(f"age|{link}|1|cron logs\n")
         self.assertNotIn("age: cron logs", run.stdout)
+
+    def test_a_lock_parked_before_it_is_taken_defers_the_rotation(self):
+        # Round 7, class check-then-act: the rotation opened the job's
+        # lock, then locked it, and never asked whether the path still
+        # named it. With the lock parked in between, it truncated the log
+        # under a lock no run looks at.
+        lock = self.logs / ".demo.flock"
+        lock.write_bytes(b"")
+        _stub(self.bin / "perl", PARK_LOCK)
+        run = self.maintenance(f"logs|{self.logs}|1\n", PARK=str(lock))
+        self.assertTrue((self.logs / ".demo.flock.parked").exists())
+        self.assertEqual(self.body, self.log.read_bytes())
+        self.assertIn(f"- rotation of {self.log} deferred: its job", run.stdout)
 
     def test_a_pending_report_defers_the_rotation(self):
         # `.reporting.<run>` is the record of a run killed while it filed its

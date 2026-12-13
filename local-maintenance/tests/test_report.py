@@ -25,6 +25,14 @@ def _stub(path, body):
     return path
 
 
+# perl, for the lock takes: at the first one it parks the lock file $PARK
+# and leaves a new one at its path, as the move of cron-jobs' logs/ does
+# to a lock in both places (sd:13544), between the open and the lock.
+PARK_LOCK = ('if [ -f "$PARK" ] && [ ! -e "$PARK.parked" ]; then\n'
+             '  case "$2" in *LOCK_EX*) mv "$PARK" "$PARK.parked"; : > "$PARK" ;; esac\n'
+             'fi\nexec /usr/bin/perl "$@"\n')
+
+
 class Harness(unittest.TestCase):
     """A copy of the script with stubbed tools; no tests of its own."""
 

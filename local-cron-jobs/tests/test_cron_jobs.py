@@ -92,6 +92,8 @@ class Fixture:
         shutil.copy(LIB_QUARANTINE, self.tmp / "lib" / "claude_quarantine.sh")
         if LIB_MOVE.exists():
             shutil.copy(LIB_MOVE, self.tmp / "lib" / "runtime_move.py")
+        if (FOLDER / "logs_move.py").exists():
+            shutil.copy(FOLDER / "logs_move.py", self.folder / "logs_move.py")
         # The backup jobs run these tracked scripts beside them (sd:13528).
         (self.tmp / "local-mirror-sync").mkdir()
         for name in ("sd-backup-publish.sh", "system-config-backup.sh"):
@@ -1268,6 +1270,99 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         self.assertTrue((old / ".other.flock").exists())
         self.assertIn("[private]", (old / "private.log").read_text())
         self.assertEqual(list(state.parent.glob("logs.from-checkout-*")), [])
+
+    def test_the_move_holds_every_job_lock_while_it_moves(self):
+        # Round 7, class check-then-act: the move probed each lock, let it
+        # go, then moved; a run could take its lock in between and have it
+        # parked under it. The mover now holds every lock in logs/ through
+        # the move. The stand-in for lib/runtime_move.py asks, at the
+        # moment of the move, whether .other.flock could still be taken.
+        lib = self.fx.tmp / "lib"
+        (lib / "runtime_move.py").rename(lib / "runtime_move_real.py")
+        probe = self.fx.tmp / "probe"
+        (lib / "runtime_move.py").write_text(
+            "import fcntl, os, sys\n"
+            "sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))\n"
+            "import runtime_move_real as real\n"
+            "in_both = real.in_both\n"
+            "def ask(old):\n"
+            "    with open(os.path.join(old, '.other.flock'), 'ab') as fh:\n"
+            "        try:\n"
+            "            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "            state = 'free'\n"
+            "        except OSError:\n"
+            "            state = 'held'\n"
+            f"    open({str(probe)!r}, 'w').write(state)\n"
+            "def move_pair(old, new, link, aside=False):\n"
+            "    ask(old)\n"
+            "    return real.move_pair(old, new, link, aside)\n"
+            "if __name__ == '__main__':\n"
+            "    if '--check' not in sys.argv:\n"
+            "        ask([a for a in sys.argv[1:] if not a.startswith('--')][0])\n"
+            "    sys.exit(real.main(sys.argv[1:]))\n")
+        old = self.fx.folder / "logs"
+        (old / ".other.flock").write_text("")
+        (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        result = self.fx.exec_job("private", extra_env=self.extra_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(old.is_symlink())
+        self.assertEqual(probe.read_text(), "held")
+
+    def test_a_record_filed_as_its_run_ends_is_seen_under_the_locks(self):
+        # Round 7: the waiting-report check ran before the lock probe, so
+        # a run that ended between the two filed a record the move never
+        # saw. Both checks now run with every lock held. Here the record
+        # is there and a held lock is not: the move still waits.
+        state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
+        state.mkdir(parents=True)
+        (state / "other.log").write_text("other bytes\n")
+        old = self.fx.folder / "logs"
+        (old / "other.log").write_text("the run the record names\n")
+        (old / ".other.flock").write_text("")
+        (old / ".other.reporting.20260101T000000Z-1").write_text("0 20260101T000000Z-1 1 2 1\n")
+        (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        result = self.fx.exec_job("private", extra_env=self.extra_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("a report waits", result.stderr)
+        self.assertFalse(old.is_symlink())
+        self.assertEqual((old / "other.log").read_text(), "the run the record names\n")
+        self.assertEqual(list(state.parent.glob("logs.from-checkout-*")), [])
+
+    def test_a_lock_parked_before_the_run_locks_it_is_taken_again(self):
+        # Round 7, class check-then-act: a run opened its lock path, then
+        # locked the file, and never asked whether the path still named
+        # it. A move in between parked that file, and the run held a lock
+        # no later run looks at. The perl stand-in parks the lock at the
+        # first take, as the mover would; the job then asks whether the
+        # lock at the path is held.
+        state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
+        lock, answer = state / ".private.flock", self.fx.tmp / "answer"
+        stubs = self.fx.tmp / "perl-stub"
+        stubs.mkdir()
+        (stubs / "perl").write_text(
+            "#!/bin/sh\n"
+            f"if [ -f '{lock}' ] && [ ! -e '{lock}.parked' ]; then\n"
+            f"  case \"$2\" in *'LOCK_EX|LOCK_NB'*) mv '{lock}' '{lock}.parked'; : > '{lock}' ;; esac\n"
+            "fi\n"
+            f"exec '{shutil.which('perl')}' \"$@\"\n")
+        (stubs / "perl").chmod(0o755)
+        ask = self.fx.tmp / "ask.py"
+        ask.write_text(
+            "import fcntl, sys\n"
+            "with open(sys.argv[1], 'ab') as fh:\n"
+            "    try:\n"
+            "        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "        state = 'free'\n"
+            "    except OSError:\n"
+            "        state = 'held'\n"
+            "open(sys.argv[2], 'w').write(state)\n")
+        (self.extra2 / "private.job").write_text(
+            f'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="{sys.executable} {ask} {lock} {answer}"\n')
+        env = {**self.extra_env(), "PATH": self.fx.path(stubs)}
+        result = self.fx.exec_job("private", extra_env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((state / ".private.flock.parked").exists(), "the stand-in parked the lock")
+        self.assertEqual(answer.read_text(), "held")
 
     def test_the_deferred_move_runs_once_no_report_waits(self):
         state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"

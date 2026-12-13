@@ -480,9 +480,12 @@ check_logs() { # dir-or-file max-mb
       lock_wait=${MAINTENANCE_LOCK_WAIT:-10}
       case "$lock_wait" in ''|*[!0-9]*) lock_wait=10 ;; esac
       rot_rc=0
+      # The lock counts only while its path still names the file locked:
+      # the move of cron-jobs' logs/ (sd:13544) can park it between the
+      # open and the lock, and then the rotation waits for the next run.
       ( if [ -f "$job_lock" ]; then
           exec 8>>"$job_lock" || exit 9
-          perl -e 'use Fcntl ":flock"; use Time::HiRes qw(sleep time); open(my $fh, ">&=", 8) or exit 2; my $end = time + $ARGV[0]; while (1) { flock($fh, LOCK_EX|LOCK_NB) and exit 0; time < $end or exit 1; sleep 0.5 }' "$lock_wait" || exit 9
+          perl -e 'use Fcntl ":flock"; use Time::HiRes qw(sleep time); open(my $fh, ">&=", 8) or exit 2; my $end = time + $ARGV[0]; while (1) { last if flock($fh, LOCK_EX|LOCK_NB); time < $end or exit 1; sleep 0.5 } my @held = stat($fh); my @named = stat($ARGV[1]); exit(@held && @named && $held[0] == $named[0] && $held[1] == $named[1] ? 0 : 1)' "$lock_wait" "$job_lock" || exit 9
         fi
         [ ! -e "$pending" ] || exit 9
         # A whole run id only: a job named `<job>.reporting.x` has files
@@ -578,10 +581,18 @@ else
     mkdir -p "$lock_dir"
   fi
   lock="$lock_dir/.maintenance-nightly.flock"
-  exec 9>>"$lock" || { echo "maintenance.sh probe: cannot open the lock file $lock" >&2; exit 1; }
-  taken=0
-  # shellcheck disable=SC2016 # perl source
-  perl -e 'use Fcntl ":flock"; open(my $fh, ">&=", 9) or exit 2; flock($fh, LOCK_EX|LOCK_NB) or exit 1; exit 0' || taken=$?
+  # 3: the path no longer names the file locked. The move of cron-jobs'
+  # logs/ (sd:13544) parked it between the open and the lock, and a lock
+  # the nightly run does not look at excludes nothing: open and take again.
+  tries=0
+  while [ "$tries" -lt 3 ]; do
+    tries=$((tries + 1))
+    exec 9>>"$lock" || { echo "maintenance.sh probe: cannot open the lock file $lock" >&2; exit 1; }
+    taken=0
+    # shellcheck disable=SC2016 # perl source
+    perl -e 'use Fcntl ":flock"; open(my $fh, ">&=", 9) or exit 2; flock($fh, LOCK_EX|LOCK_NB) or exit 1; my @held = stat($fh); my @named = stat($ARGV[0]); exit 3 unless @held && @named && $held[0] == $named[0] && $held[1] == $named[1]; exit 0' "$lock" || taken=$?
+    [ "$taken" -eq 3 ] || break
+  done
   if [ "$taken" -eq 1 ]; then
     echo "disk: below threshold, and maintenance-nightly holds its lock; its cleanup runs now"
     if [ -s "$FINDINGS" ]; then

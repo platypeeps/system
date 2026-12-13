@@ -159,45 +159,25 @@ JOB_PATH="$JOB_PATH:/usr/bin:/bin:/usr/sbin:/sbin"
 # checkout without the helper is such an older one, moved back under this
 # run: its logs/ is where its code writes, so this run writes there.
 if [ -d "$ROOT/logs" ] && [ ! -L "$ROOT/logs" ]; then
-  if [ ! -f "$ROOT/../lib/runtime_move.py" ]; then
+  if [ ! -f "$ROOT/../lib/runtime_move.py" ] || [ ! -f "$ROOT/logs_move.py" ]; then
     LOG_DIR="$ROOT/logs"
     FAIL_LOG="$LOG_DIR/failures.log"
   else
-    # A waiting report names a byte offset in its own run's log: parked
-    # apart from it, or moved beside HOME's other log, it is lost or
-    # replays the wrong bytes. So with one waiting and a file in both,
-    # the move waits and this run writes in logs/, where replay reads it;
-    # a run once no report waits moves it. Nothing is removed.
-    for waits in "$ROOT/logs"/.*.unreported "$ROOT/logs"/.*.reporting.*; do
-      if [ -e "$waits" ]; then
-        if ! python3 -I "$ROOT/../lib/runtime_move.py" --check "$ROOT/logs" "$LOG_DIR" 2>/dev/null; then
-          echo "cron-jobs.sh: a report waits in $ROOT/logs (${waits##*/}) and a file is also in $LOG_DIR; this run writes in $ROOT/logs, and the move waits until no report waits there" >&2
-          LOG_DIR="$ROOT/logs"
-          FAIL_LOG="$LOG_DIR/failures.log"
-        fi
-        break
-      fi
-    done
-    # A run that holds .<job>.flock in logs/ writes its log and report
-    # record there: a move now could park its log apart from its record,
-    # or its lock while a second run takes HOME's. So the move waits
-    # until no run holds a lock there. The probe is LOCK_TAKE's (defined
-    # below), on its own fd; 1 is a lock another process holds.
-    for held in "$ROOT/logs"/.*.flock; do
-      [ "$LOG_DIR" != "$ROOT/logs" ] && [ -f "$held" ] && [ -w "$held" ] || continue
-      held_rc=0
-      ( exec 8>>"$held" && perl -e 'use Fcntl ":flock"; open(my $fh, ">&=", 8) or exit 2; flock($fh, LOCK_EX|LOCK_NB) or exit 1; exit 0' ) 2>/dev/null || held_rc=$?
-      if [ "$held_rc" -eq 1 ]; then
-        echo "cron-jobs.sh: a run holds its lock in $ROOT/logs (${held##*/}); this run writes there, and the move waits until no run holds one" >&2
-        LOG_DIR="$ROOT/logs"
-        FAIL_LOG="$LOG_DIR/failures.log"
-      fi
-    done
-    [ "$LOG_DIR" = "$ROOT/logs" ] ||
-      python3 -I "$ROOT/../lib/runtime_move.py" --link --aside "$ROOT/logs" "$LOG_DIR" || {
-        echo "cron-jobs.sh: could not move $ROOT/logs to $LOG_DIR; nothing runs until it moves" >&2
-        exit 1
-      }
+    # logs_move.py decides and moves in one step, with every job lock in
+    # logs/ held: a probe that let go first left a window for a run to
+    # take its lock, or file its report, and have it parked under it.
+    # 3: a run holds a lock there, or a report waits and a file is in
+    # both, so the move waits and this run writes in logs/, where that
+    # run and replay read. Nothing is removed.
+    move_rc=0
+    python3 -I "$ROOT/logs_move.py" "$ROOT/logs" "$LOG_DIR" || move_rc=$?
+    if [ "$move_rc" -eq 3 ]; then
+      LOG_DIR="$ROOT/logs"
+      FAIL_LOG="$LOG_DIR/failures.log"
+    elif [ "$move_rc" -ne 0 ]; then
+      echo "cron-jobs.sh: could not move $ROOT/logs to $LOG_DIR; nothing runs until it moves" >&2
+      exit 1
+    fi
   fi
 fi
 mkdir -p "$LOG_DIR"
@@ -1065,7 +1045,23 @@ EXEC_OWN_OFFSET=0
 # runs could both win. Perl, because macOS ships no flock(1); `>&=` locks the
 # shell's own open file, so the lock outlives the perl that took it.
 # shellcheck disable=SC2016 # perl source, expanded by perl
-LOCK_TAKE='use Fcntl ":flock"; open(my $fh, ">&=", 8) or exit 2; flock($fh, LOCK_EX|LOCK_NB) or exit 1; exit 0'
+LOCK_TAKE='use Fcntl ":flock"; open(my $fh, ">&=", 8) or exit 2; flock($fh, LOCK_EX|LOCK_NB) or exit 1; if (@ARGV) { my @held = stat($fh); my @named = stat($ARGV[0]); exit 3 unless @held && @named && $held[0] == $named[0] && $held[1] == $named[1]; } exit 0'
+# Takes the lock on file $1, already open on fd 8. LOCK_TAKE, given the
+# path, exits 3 when the path no longer names the file it locked: the
+# move of logs/ parked or moved it between the open and the lock
+# (sd:13544), and a lock no later run looks at excludes nothing. So the
+# path is opened again, which lets the other go, and taken once more.
+take_lock() { # lock file
+  local rc tries=0
+  while [ "$tries" -lt 2 ]; do
+    tries=$((tries + 1))
+    rc=0
+    perl -e "$LOCK_TAKE" "$1" || rc=$?
+    [ "$rc" -eq 3 ] || return "$rc"
+    exec 8>>"$1" || return 2
+  done
+  perl -e "$LOCK_TAKE" "$1"
+}
 # The install lock on fd 7 waits, bounded: installs and uninstalls are short.
 INSTALL_LOCK_TAKE='use Fcntl ":flock"; open(my $fh, ">&=", 7) or exit 2; $SIG{ALRM} = sub { exit 1 }; alarm 120; flock($fh, LOCK_EX) or exit 1; exit 0'
 
@@ -1669,7 +1665,7 @@ cmd_exec() { # invoked by launchd (and by `run`)
     echo "[$job] cannot open the lock file $lock" >&2
     exit 1
   }
-  perl -e "$LOCK_TAKE" || taken=$?
+  take_lock "$lock" || taken=$?
   if [ "$taken" -eq 1 ]; then
     echo "[$job] $(date '+%Y-%m-%dT%H:%M:%S%z') skipped: previous run still active" >&2
     exit 0
@@ -1967,7 +1963,7 @@ hold_job_lock() { # job
     echo "cron-jobs.sh: $1: could not test the lock on $lock; nothing changed" >&2
     return 1
   }
-  perl -e "$LOCK_TAKE" || taken=$?
+  take_lock "$lock" || taken=$?
   [ "$taken" -ne 0 ] || return 0
   exec 8>&-
   if [ "$taken" -eq 1 ]; then

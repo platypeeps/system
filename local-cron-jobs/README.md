@@ -9,12 +9,13 @@ Desktop, no open terminal, no cloud routine required. Each job is a headless
 run, in one rename, and leaves a link. A file in both places, which a
 checkout that moved back and forward again leaves, is parked in
 `logs.from-checkout-<UTC time>` beside it and named on stderr; no run stops.
-One case waits instead, with nothing moved: a report still waits in the
-checkout's `logs/` (`.<job>.unreported`, `.<job>.reporting.<run>`) and a
-file is in both. The record names a byte offset in its own log, so it may
-not part from it. Runs then write in the checkout's `logs/`, where replay
-reads the record, and say so on stderr; the first run with no report
-waiting moves it. Nothing needs removing by hand.
+Two cases wait instead, with nothing moved: a run still holds its lock in
+the checkout's `logs/`, or a report still waits there (`.<job>.unreported`,
+`.<job>.reporting.<run>`) and a file is in both. The record names a byte
+offset in its own log, so it may not part from it. Runs then write in the
+checkout's `logs/`, where that run and replay read, and say so on stderr;
+the first run with neither moves it. `logs_move.py` decides and moves in
+one step, holding every job lock there. Nothing needs removing by hand.
 
 ## Usage
 

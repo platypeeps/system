@@ -303,6 +303,40 @@ class OutOfTheCheckout(Base):
                          files["state/push-cursor.json"])
         self.assertTrue(self.moved("state/push.lock").exists())
 
+    def gate(self):
+        """The lock push and the move share; its folder is made here."""
+        self.state.parent.mkdir(parents=True, exist_ok=True)
+        return self.state.parent / ".telemetry.push-or-move.lock"
+
+    def test_a_push_during_the_move_skips_and_writes_no_cursor(self):
+        # Round 7, class check-then-act: push chose its state folder, then
+        # ran. A start that moved state/ in between left push writing a
+        # fresh cursor in the checkout: every event went again. push now
+        # chooses under a lock the move holds, and skips while it moves.
+        self.checkout_data()
+        stub = self.root / "bin" / "push-python"
+        stub.write_text('#!/bin/sh\n: > "$STUB_DIR/pushed"\n', encoding="utf-8")
+        stub.chmod(0o755)
+        self.env["PYTHON"] = str(stub)
+        with self.gate().open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            done = self.run_verb("push", expect=0)
+        self.assertIn("SKIP", done.stdout)
+        self.assertFalse((self.containers / "pushed").exists())
+
+    def test_start_waits_for_a_push_that_chose_the_checkout_state(self):
+        files = self.checkout_data()
+        held = self.gate().open("a")
+        fcntl.flock(held, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        release = threading.Timer(1.5, held.close)
+        release.start()
+        self.addCleanup(release.cancel)
+        began = time.monotonic()
+        self.run_verb("start", expect=0)
+        self.assertGreaterEqual(time.monotonic() - began, 1.4)
+        self.assertEqual(self.moved("state/push-cursor.json").read_bytes(),
+                         files["state/push-cursor.json"])
+
     def test_an_entry_in_both_is_refused_before_the_containers_stop(self):
         # After a checkout moved back, older code started a new store in
         # this folder. start refused only after it had stopped the

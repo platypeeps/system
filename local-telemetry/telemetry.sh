@@ -55,6 +55,9 @@ PHOENIX=local-genai-phoenix
 # compose files mount these two, so they are exported.
 TELEMETRY_DATA="$HOME/.local/share/system/telemetry"
 TELEMETRY_STATE="$HOME/.local/state/system/telemetry"
+# One lock for push and the move of state/ (adopt): push holds it shared
+# from choosing its state folder to its end, the move holds it alone.
+PUSH_GATE="${TELEMETRY_STATE%/*}/.telemetry.push-or-move.lock"
 export TELEMETRY_DATA TELEMETRY_STATE
 STARTED="$TELEMETRY_STATE/started"
 
@@ -441,6 +444,15 @@ adopt() {
   # it ends: moved from under it, the cursor lands in both places or the
   # events go again. Take the lock first (60 s at most) and hold it on
   # fd 9 through the move; a push meanwhile skips.
+  # PUSH_GATE first: a push chooses its state folder under it (shared),
+  # so none chooses the checkout's and writes there after the move.
+  mkdir -p "${PUSH_GATE%/*}"
+  exec 7>>"$PUSH_GATE"
+  perl -e 'use Fcntl ":flock"; open(my $fh, ">&=", 7) or exit 2; $SIG{ALRM} = sub { exit 1 }; alarm 60; flock($fh, LOCK_EX) or exit 1; exit 0' || {
+    echo "local-telemetry: a push still runs after 60 s ($PUSH_GATE); run start again; nothing stopped or moved" >&2
+    exit 1
+  }
+  # push.lock too: a push of older code takes only that one.
   if [ -f "$DIR/state/push.lock" ] && [ ! -L "$DIR/state" ]; then
     exec 9>>"$DIR/state/push.lock"
     perl -e 'use Fcntl ":flock"; open(my $fh, ">&=", 9) or exit 2; $SIG{ALRM} = sub { exit 1 }; alarm 60; flock($fh, LOCK_EX) or exit 1; exit 0' || {
@@ -460,7 +472,7 @@ adopt() {
     echo "local-telemetry: settle what is in both, then run start" >&2
     exit 1
   fi
-  exec 9>&-
+  exec 9>&- 7>&-
   echo "local-telemetry: moved storage/ and state/ to $TELEMETRY_DATA and $TELEMETRY_STATE"
 }
 
@@ -627,6 +639,15 @@ case "$1" in
     # holds anything: a fresh cursor under HOME would send every event
     # again, and a lock there would be a file in both, which adopt refuses
     # at every start. start or update moves it all.
+    # The choice and the run share PUSH_GATE with the move (adopt), which
+    # holds it alone: a start between the two would leave this push a
+    # fresh cursor in the checkout, and every event would go again.
+    mkdir -p "${PUSH_GATE%/*}"
+    exec 7>>"$PUSH_GATE"
+    perl -e 'use Fcntl ":flock"; open(my $fh, ">&=", 7) or exit 2; flock($fh, LOCK_SH|LOCK_NB) or exit 1; exit 0' || {
+      echo "local-telemetry: SKIP — start moves state/ now; the next push sends"
+      exit 0
+    }
     pstate="$TELEMETRY_STATE"
     for e in "$DIR/state"/* "$DIR/state"/.[!.]*; do
       [ -e "$e" ] && [ "${e##*/}" != .gitkeep ] && [ ! -L "$DIR/state" ] && pstate="$DIR/state"
