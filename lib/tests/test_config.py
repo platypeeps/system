@@ -584,6 +584,27 @@ class EnvFile(unittest.TestCase):
         done = shell('st_source_env notify; set | grep -c "^_st_" || true', dict(self.envv, A="x"))
         self.assertEqual(done.stdout.strip(), "0")
 
+    def test_xtrace_never_prints_a_value_the_file_or_the_shell_holds(self):
+        # sd:13781: under `sh -x` the dot traced every assignment of the
+        # file, and the restore of an exported value traced that one.
+        # Both must stay out of the trace; the caller's xtrace comes back.
+        (self.conf / "notify/.env").write_text(
+            "TOKEN=file-secret.example.test\nexport KEPT=file-kept.example.test\n")
+        script = ('st_source_env notify; case $- in *x*) echo "x=on" ;; *) echo "x=off" ;; esac; '
+                  'set +x; printf "%s|%s" "$TOKEN" "$KEPT"')
+        env = dict(self.envv, KEPT="shell-secret.example.test")
+        done = subprocess.run(["/bin/sh", "-x", "-c", f'. "{LIB}/config.sh"; {script}'],
+                              env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(done.stdout, "x=on\nfile-secret.example.test|shell-secret.example.test",
+                         done.stderr)
+        self.assertNotIn("file-secret.example.test", done.stderr)
+        self.assertNotIn("file-kept.example.test", done.stderr)
+        self.assertNotIn("shell-secret.example.test", done.stderr)
+
+    def test_xtrace_stays_off_after_a_sourcing_when_the_caller_had_it_off(self):
+        done = shell('st_source_env notify; case $- in *x*) echo on ;; *) echo off ;; esac', self.envv)
+        self.assertEqual(done.stdout, "off\n")
+
     def test_a_named_file_in_the_tool_folder_keeps_the_rule(self):
         # sd:3964: machine-setup reads <config>/machine-setup/machine-setup.env.
         (self.conf / "notify/other.env").write_text("A=other\nB=other\n")
