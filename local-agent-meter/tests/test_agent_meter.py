@@ -335,10 +335,11 @@ class MeterRun(unittest.TestCase):
                          [("claude", "anthropic", 10080),
                           ("codex", "openai", 300), ("codex", "openai", 10080)])
 
-    def test_a_missing_database_is_an_error_line_and_exit_0(self):
+    def test_a_missing_database_is_an_error_line_and_exit_1(self):
+        """sd:13554 review: the store is the reading's only record now."""
         gone = self.state / "elsewhere" / "sd.db"
         done = self.run_meter("--db", str(gone))
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.returncode, 1, done.stdout)
         self.assertNotIn("Traceback", done.stderr)
         error = self.errors(done)["sd_db"]
         self.assertIn("FileNotFoundError", error)
@@ -357,7 +358,7 @@ class MeterRun(unittest.TestCase):
         # A pack with no lib/: the shadow on PYTHONPATH is all that answers.
         done = self.run_meter("--db", str(self.db), pythonpath=str(shadow),
                               pack=Path(self.tmp.name) / "no-pack")
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.returncode, 1, done.stdout)
         self.assertEqual(self.errors(done)["sd_db"],
                          "ImportError: no sd_db under this interpreter")
         self.assertEqual(self.meter_rows(), [])
@@ -376,7 +377,7 @@ class MeterRun(unittest.TestCase):
         pack = self.stub_pack(Path(self.tmp.name) / "stub-pack")
         library = str(Path(sd_db.__file__).resolve().parents[1])
         done = self.run_meter("--db", str(self.db), pythonpath=library, pack=pack)
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.returncode, 1, done.stdout)
         self.assertEqual(self.errors(done)["sd_db"],
                          "ImportError: the stub pack lib answered")
         self.assertEqual(self.meter_rows(), [])
@@ -387,7 +388,7 @@ class MeterRun(unittest.TestCase):
         library = str(Path(sd_db.__file__).resolve().parents[1])
         done = self.run_meter("--db", str(self.db), pythonpath=library,
                               home=home, pack=None)
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.returncode, 1, done.stdout)
         self.assertEqual(self.errors(done)["sd_db"],
                          "ImportError: the stub pack lib answered")
 
@@ -425,6 +426,35 @@ class MeterRun(unittest.TestCase):
                          [("claude", "anthropic", 10080), ("codex", "openai", 10080)])
         self.assertIn("sd_db 2 rows, 1 refused", done.stdout)
 
+    def test_a_reading_whose_every_window_is_refused_exits_1(self):
+        """sd:13554 review: refused windows with none landing lose the
+        whole reading, so the run is not a success."""
+        event = json.loads(json.dumps(CODEX_EVENT))
+        for limit in ("primary", "secondary"):
+            event["payload"]["rate_limits"][limit]["used_percent"] = 140
+        self.write_codex(event)
+        self.cswap.unlink()
+        done = self.run_meter("--db", str(self.db))
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("sd_db 0 rows, 2 refused", done.stdout)
+        self.assertEqual(self.meter_rows(), [])
+
+    def test_a_reading_already_stored_in_full_exits_0(self):
+        """Nothing new is not a loss: every window was seen before."""
+        self.assertEqual(self.run_meter("--db", str(self.db)).returncode, 0)
+        done = self.run_meter("--db", str(self.db))
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("sd_db 0 rows, 3 seen", done.stdout)
+
+    def test_no_provider_reading_writes_nothing_and_exits_0(self):
+        """No reading is no loss: each failed read is its error line,
+        and the 15-minute usage rows say the same."""
+        self.cswap.unlink()
+        self.rollout.unlink()
+        done = self.run_meter("--db", str(self.db))
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("usage.codex", self.errors(done))
+
     def test_a_store_without_its_registry_is_one_top_level_error_and_no_row(self):
         """Only a `MeterRefused` is a per-window entry. A store with no
         `providers.yaml` beside it fails every sample for the same reason,
@@ -432,7 +462,7 @@ class MeterRun(unittest.TestCase):
         transaction rolls back and no row lands."""
         (self.state / "providers.yaml").unlink()
         done = self.run_meter("--db", str(self.db))
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.returncode, 1, done.stdout)
         self.assertNotIn("Traceback", done.stderr)
         errors = self.errors(done)
         self.assertIn("providers.yaml", errors["sd_db"])

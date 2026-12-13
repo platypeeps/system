@@ -12,15 +12,16 @@ to a file, and the `accounts` report that read it is gone. The rows go in
 one transaction on one connection; the cron log's one line says how many
 landed, and one `error` line per failure follows it.
 
-Cron-safe by design: a meter that fails is an `error` line and the process
-still exits 0, because a gap in the series is worse than a noisy log and a
-failing collector must not page anyone at 04:00. `--db PATH` names another
-database.
+A meter that fails is an `error` line and the process still exits 0: a
+provider's failed read must not page anyone at 04:00. The rows are the
+reading's only record, so a run whose store took none of its windows (the
+import, the open or the transaction failed, or every window was refused)
+exits 1. `--db PATH` names another database.
 
 `sd_db` is the command pack checkout's `lib/` (sd:3279): `SD_PACK_ROOT`
 names the checkout, else the home clone. That folder goes first on `sys.path`,
 so no copy installed in the interpreter answers in its place. With no
-`lib/sd_db` there, the import fails into an `error sd_db` line.
+`lib/sd_db` there, the import fails into an `error sd_db` line and exit 1.
 
 Since sd:9256 and sd:9259 two live readings feed the dashboard, each
 from a Settings list (a workflow database setting row) and each one
@@ -508,7 +509,23 @@ def collect(a) -> None:
     print("agent-meter: %s" % "  ".join(brief))
     for key, error in sorted(record["errors"].items()):
         print(error_line(key, error))
-    # a partially failed reading is still a reading; exit 0 so cron stays quiet
+    # The rows are the reading's only record (sd:13554): a store that took
+    # none of a reading's windows lost it, so the run fails and the job
+    # framework reports it. A partial write, a reading stored before, or
+    # no reading at all (every provider failed) stays exit 0.
+    if lost(record):
+        sys.exit(1)
+
+
+def lost(record):
+    """True when the store took no window of a reading that had some:
+    the import, the open or the transaction failed, or every window
+    was refused."""
+    if "sd_db" in record["errors"]:
+        return True
+    counts = record["sd_db"]
+    refused = any(key.startswith("sd_db.") for key in record["errors"])
+    return refused and not counts["rows"] and not counts.get("seen")
 
 
 def error_line(key, error):

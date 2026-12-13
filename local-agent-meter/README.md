@@ -21,7 +21,8 @@ failure: `sd_db` when the library could not be imported or the database could no
 be opened, `sd_db.<provider>.<window>` when one sample was refused, `cswap` and
 `usage.<provider>` for a reading that failed. A row is stamped with its reading's
 `read_at`; a reading already stored under that time is counted as `seen` and not
-written again. Nothing about the rows changes the exit, which stays 0.
+written again. The rows are the reading's only record: a run whose store took
+none of the reading's windows (`error sd_db`, or every window refused) exits 1.
 
 ## What a reading holds
 
@@ -71,7 +72,7 @@ bill, so make both first (`sd_db` is the pack's `lib/`):
 The rows need `sd_db`, which the script loads from the command pack checkout's `lib/`
 (`SD_PACK_ROOT`, default `~/repos/platypeeps/sd-workflow`) ahead of any copy
 the interpreter has installed (sd:3279). With no `lib/sd_db` there, the run prints
-the missing import as `error sd_db` and exits 0.
+the missing import as `error sd_db` and exits 1.
 
 The tests are `tests/test_*.py`, the `agent-meter` `run_suite` line of `tests/ci-native.sh`.
 
@@ -173,6 +174,7 @@ The live readings have their own jobs, `agent-usage.job` (every 15 minutes) and
 
 ## Failure behavior
 
-A meter that fails is an `error` line in the cron log and the run still exits 0 — a
-gap in the series is worse than a noisy one, and a collector must not page anyone at
-04:00.
+A meter that fails is an `error` line in the cron log and the run still exits 0: a
+provider's failed read must not page anyone at 04:00. A store that took none of a
+reading's windows exits 1, so the job framework reports the lost reading. A
+partial write, a reading stored before, or no reading at all exits 0.
