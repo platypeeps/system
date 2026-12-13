@@ -3825,8 +3825,9 @@ sd_settings() {
   ss_mine=
   if printf '%s\n' "$ss_lines" | awk '$2 == "unset" { f = 1 } END { exit !f }'; then
     ss_krc=0
+    # sd_lib sits in lib/sd_pack since pack sd:11310, in bin/ before it.
     ss_mine=$(bound_step 30 python3 -I -c 'import sys
-sys.path.insert(0, sys.argv[1])
+sys.path[:0] = [sys.argv[1] + "/lib/sd_pack", sys.argv[1] + "/bin"]
 import sd_lib
 try:
     held = sd_lib.machine_config().get("config")
@@ -3836,7 +3837,7 @@ except Exception as error:
 held = held.get("sd") if isinstance(held, dict) else None
 held = held if isinstance(held, dict) else {}
 for k in sorted(set(sd_lib.CORE_CONFIG) - set(sd_lib.FLEET_KEYS)):
-    print("sd." + k, "held" if k in held else "-")' "$SD_PACK_ROOT/bin" 2>"$ss_err" </dev/null) || ss_krc=$?
+    print("sd." + k, "held" if k in held else "-")' "$SD_PACK_ROOT" 2>"$ss_err" </dev/null) || ss_krc=$?
     if [ "$ss_krc" -ne 0 ]; then
       # A timeout's own message is the command, inline script and all.
       # Exit 3 is the probe's own: config.json, not the key list, failed.

@@ -106,16 +106,19 @@ def lane_root_file(env):
     config file. Promote drains while the hub is dead, and an `sd` that reaches
     it would refuse the drain before anything moved (sd:4012). A failed read is
     no answer, so it refuses rather than guess the default."""
-    bin_dir = str(pack_root(env) / "bin")
-    sys.path.insert(0, bin_dir)
+    # sd_lib sits in lib/sd_pack since pack sd:11310, in bin/ before it.
+    dirs = [str(pack_root(env) / "lib" / "sd_pack"), str(pack_root(env) / "bin")]
+    sys.path[:0] = dirs
     try:
         import sd_lib  # noqa: PLC0415 - the pack's copy, found only here
         return sd_lib.file_setting("lane_root", env)
     except Exception as error:  # noqa: BLE001 - any failure is no answer
-        raise Refused(f"sd.lane_root was not read from this machine's pack config ({bin_dir}/sd_lib.py): "
+        raise Refused(f"sd.lane_root was not read from this machine's pack config "
+                      f"(sd_lib.py in {' or '.join(dirs)}): "
                       f"{type(error).__name__}: {error}", manual=True) from None
     finally:
-        sys.path.remove(bin_dir)
+        for folder in dirs:
+            sys.path.remove(folder)
 
 
 def lane_root_setting(env):
