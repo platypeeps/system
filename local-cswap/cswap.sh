@@ -1142,8 +1142,9 @@ key_item() { # email
 }
 
 # The organization a key belongs to, from the `anthropic-organization-id`
-# header of one 1-token API call, then that call's HTTP status; nothing
-# when the key does not work. A 429 that names the organization is a key
+# header of one 1-token API call, then that call's HTTP status; `-` and
+# the status when the API answers any other status; nothing when curl
+# fails. A 429 that names the organization is a key
 # that authenticated on an account at its usage limit (sd:9937).
 # cswap names each account's organizationUuid, so this is how a key is
 # matched to its account. The key reaches curl on stdin, never argv; -q,
@@ -1155,7 +1156,7 @@ key_org() { # key
       -H "anthropic-version: 2023-06-01" -H "anthropic-beta: oauth-2025-04-20" \
       -H "content-type: application/json" -d "$KEY_PROBE" \
       https://api.anthropic.com/v1/messages 2>/dev/null |
-    tr -d '\r' | awk 'NR == 1 { code = $2; if (code != 200 && code != 429) exit }
+    tr -d '\r' | awk 'NR == 1 { code = $2; if (code != 200 && code != 429) { print "-", code; exit } }
       tolower($1) == "anthropic-organization-id:" { print $2, code; exit }'
 }
 
@@ -1235,7 +1236,14 @@ cmd_keys() {
     read -r got code <<<"$probe" || :
     works="works"
     [[ "$code" != 429 ]] || works="works (account at its usage limit)"
-    if [[ -z "$got" ]]; then
+    # A 400 or 404 refuses the request, not the key: every key would read
+    # "did not work", so the run stops and fails (review of sd:13577).
+    if [[ "$got" == - && ( "$code" == 400 || "$code" == 404 ) ]]; then
+      unset tok
+      exec 3<&- 4<&-
+      echo "the API refused the probe (HTTP $code); is ${CSWAP_PROBE_MODEL:-claude-haiku-4-5} a model it serves? Set CSWAP_PROBE_MODEL to one; nothing stored" >&2
+      exit 1
+    elif [[ -z "$got" || "$got" == - ]]; then
       echo "$e: the key did not work; nothing stored"
     elif [[ "$got" != "$want" ]]; then
       echo "$e: the key belongs to another account; nothing stored"

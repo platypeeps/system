@@ -391,6 +391,11 @@ echo "curl $*" >> "$FAKE_CALLS"
 # write the Authorization header to a file.
 [ "$1" = -q ] || { echo "curl without -q first" >> "$FAKE_CALLS"; exit 2; }
 key=$(sed -n 's/.*Bearer \([^"]*\)".*/\1/p')
+# FAKE_PROBE_STATUS: the API refuses the request itself, whatever the key
+# (a model it does not know is a 404 or a 400).
+if [ -n "${FAKE_PROBE_STATUS:-}" ]; then
+  printf 'HTTP/2 %s \r\n\r\n' "$FAKE_PROBE_STATUS"; exit 0
+fi
 case "$key" in
   "$FAKE_GOOD_KEY") org=11111111-1111-4111-8111-111111111111 ;;
   "${FAKE_OTHER_KEY:-unset}") org=22222222-2222-4222-8222-222222222222 ;;
@@ -2702,6 +2707,28 @@ class HeadlessKeys(Machine):
             self.assertNotIn("Key for", result.stderr)
             self.assertEqual(self.called("curl"), [])
             self.assertEqual(self.held(), {ITEM1: "sk-ant-kept"})
+
+    def test_a_probe_model_the_api_refuses_fails_the_run(self):
+        # Review of sd:13577: a mistyped model read "the key did not work"
+        # for every key and exited 0. The request, not the key, was refused.
+        for status in ("404", "400"):
+            self.keychain.write_text(f"{ITEM1} sk-ant-kept\n")
+            result = self.keys(f"{self.GOOD}\n{self.GOOD}\n\n",
+                               CSWAP_PROBE_MODEL="claude-haiku-4-9", FAKE_PROBE_STATUS=status)
+            self.assertEqual(result.returncode, 1, status + result.stdout + result.stderr)
+            self.assertIn(f"HTTP {status}", result.stderr)
+            self.assertIn("CSWAP_PROBE_MODEL", result.stderr)
+            self.assertIn("claude-haiku-4-9", result.stderr)
+            self.assertNotIn("did not work", result.stdout)
+            self.assertEqual(len(self.called("curl")), 1)
+            self.assertEqual(self.held(), {ITEM1: "sk-ant-kept"})
+
+    def test_a_refused_key_still_reads_did_not_work(self):
+        for status in ("401", "403"):
+            result = self.keys(f"{self.GOOD}\n\n\n", FAKE_PROBE_STATUS=status)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("user1@example.test: the key did not work; nothing stored",
+                          result.stdout)
 
     def test_curl_reads_no_default_config(self):
         result = self.keys(f"{self.GOOD}\n\n\n")
