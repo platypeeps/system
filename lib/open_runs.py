@@ -11,9 +11,9 @@ import json
 import sys
 
 sys.path.insert(0, sys.argv[1] + "/lib")
-import sd_db  # noqa: E402
-from sd_db import build, draft  # noqa: E402
-from sd_db.ship import this_host  # noqa: E402
+import sd_db
+from sd_db import build, draft
+from sd_db.ship import this_host
 
 c = sd_db.connect(write=False)
 hosts = build.lane_hosts(c)
