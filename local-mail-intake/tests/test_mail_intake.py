@@ -248,6 +248,29 @@ class TestConfigLocation(unittest.TestCase):
                 "WORKSPACE_MCP_URL": "http://127.0.0.1:9/mcp"})
         self.assertEqual(code, mi.EXIT_NONE)
 
+    def test_a_machine_that_never_ran_it_is_nothing_to_check(self):
+        # sd:13940: the tracked config folder ships the conf everywhere; no state folder
+        # means this machine never ran mail-intake, so an unreachable server is not broken.
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "mail-intake.conf"
+            conf.write_text(CONF, encoding="utf-8")
+            code = mi.main(["status"], out=out, environ={
+                "MAIL_INTAKE_CONFIG": str(conf), "MAIL_INTAKE_STATE": str(Path(tmp) / "no-state"),
+                "WORKSPACE_MCP_URL": "http://127.0.0.1:9/mcp"})
+        self.assertEqual(code, mi.EXIT_NONE, out.getvalue())
+        self.assertIn("never ran mail-intake", out.getvalue())
+
+    def test_a_machine_that_ran_it_still_reports_an_unreachable_server(self):
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as state:
+            conf = Path(tmp) / "mail-intake.conf"
+            conf.write_text(CONF, encoding="utf-8")
+            code = mi.main(["status"], out=out, environ={
+                "MAIL_INTAKE_CONFIG": str(conf), "MAIL_INTAKE_STATE": state,
+                "WORKSPACE_MCP_URL": "http://127.0.0.1:9/mcp"})
+        self.assertEqual(code, mi.EXIT_ERROR, out.getvalue())
+
     def test_an_unreadable_conf_is_broken(self):
         out = io.StringIO()
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as state:

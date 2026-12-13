@@ -733,6 +733,11 @@ def cmd_status(config_path: Path, state_dir: Path, url: str, out) -> int:
         except OSError:
             pass
         return EXIT_ERROR
+    # sd:13940: the tracked config folder ships the conf to every machine; with no state
+    # folder this one never ran mail-intake, so its server is nothing to check (convention 6).
+    if not state_dir.is_dir():
+        print("state  : none; this machine never ran mail-intake", file=out)
+        return EXIT_NONE
     print(f"account: {config.account}", file=out)
     for label, address in sorted(config.aliases.items()):
         print(f"alias  : {label}  {address}", file=out)

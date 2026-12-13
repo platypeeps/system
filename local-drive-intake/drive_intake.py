@@ -719,6 +719,12 @@ def cmd_status(config_path: Path, state_dir: Path, stale_hours: float, out) -> i
         print(f"config : ERROR cannot read: {error}", file=out)
         return EXIT_ERROR
 
+    # sd:13940: the tracked config folder ships the conf to every machine; with no state
+    # folder this one never ran drive-intake, so its roots are nothing to check (convention 6).
+    if not state_dir.is_dir():
+        print("state  : none; this machine never ran drive-intake", file=out)
+        return EXIT_NONE
+
     roots, rules, problems = parse_config(text)
     for problem in problems:
         print(f"config : ERROR {problem}", file=out)

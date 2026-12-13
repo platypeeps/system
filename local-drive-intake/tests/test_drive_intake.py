@@ -270,6 +270,15 @@ class TestErrors(Harness):
         self.assertEqual(code, di.EXIT_FOUND)
         self.assertIn("1 files", text)
 
+    def test_status_on_a_machine_that_never_ran_it_is_nothing_to_check(self):
+        # sd:13940: the tracked config folder ships the conf to every machine; one with no
+        # state folder never ran drive-intake, so a missing root there is not broken.
+        self.config.write_text(f"root|gone|{self.base / 'not-there'}\n", encoding="utf-8")
+        self.state.rmdir()
+        code, text = self.run_verb("status")
+        self.assertEqual(code, di.EXIT_NONE, text)
+        self.assertIn("never ran drive-intake", text)
+
     def test_report_without_a_fetch_is_an_error(self):
         code, text = self.run_verb("report")
         self.assertEqual(code, di.EXIT_ERROR)
