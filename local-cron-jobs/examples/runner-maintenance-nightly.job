@@ -17,7 +17,7 @@
 # manual since sd:13704, so each runs once a night, from here. While a
 # step's own job file keeps a calendar, as an edited config copy may,
 # the runner runs no step and names that file in one attention line;
-# the steps' own calendars run (README, "runner job"). Each
+# the steps' own calendars run (see the README on runner jobs). Each
 # machine's profile .cron names this job (operator ruling, sd:13527).
 JOB_SCHEDULE="45 2 * * *"
 # Four steps of up to 2 h each.

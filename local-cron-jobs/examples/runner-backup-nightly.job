@@ -18,7 +18,7 @@
 # snapshots a night and halve --keep 14's two weeks. While a step's own
 # job file keeps a calendar, as an edited config copy may, the runner
 # runs no step and names that file in one attention line; the steps'
-# own calendars run (README, "runner job"). The hub's profile
+# own calendars run (see the README on runner jobs). The hub's profile
 # .cron names this job (operator ruling, sd:13527).
 JOB_SCHEDULE="5 5 * * *"
 # Three steps of up to 2 h each.
