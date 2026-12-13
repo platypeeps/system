@@ -40,7 +40,8 @@ value match that does not fit one string is left and named with its offset
 string: a match that would run past its string's end is tried again inside
 that string (a PEM header with no END in its record masks as the header, and the
 search goes on right after it, so a later complete key is still found;
-one whose END sits in a later string of the record masks through it);
+one whose END sits in a later string of the record masks through it,
+and one whose END sits in a later record is `LEFT` past its header);
 one that needs more than one string (`"Authorization": "Bearer ..."`) is
 kept inside its record and masks its part of every string it covers. A
 match no string holds any part of is `LEFT` too. Re-encoding a record would
@@ -249,6 +250,15 @@ def literal_spans(data: bytes, val: bytes, spans, regions, left: list) -> list[t
     return sorted(found)
 
 
+def cut_short(data: bytes, pat, start: int, got: int, end: int, left: list) -> None:
+    """A PEM key cut at a record edge masks as its header; its body and END
+    past `got` stay, so they go to `left` and the run fails, never reports
+    clean. A second BEGIN before the END is a later key of its own, found
+    by the search that goes on after the header."""
+    if pat is PEM and got < end and b"-----BEGIN " not in data[start + 1:end] and (got, end) not in left:
+        left.append((got, end))
+
+
 def pattern_spans(data: bytes, pat, spans, regions, left: list) -> tuple[int, list[tuple[int, int]]]:
     """The matches of `pat` and the spans to mask for them. Plain text is
     matched up to the next record. In a record a match is tried inside its
@@ -274,6 +284,7 @@ def pattern_spans(data: bytes, pat, spans, regions, left: list) -> tuple[int, li
             pos = m.end()
             count += 1
             found.append((start, m.end()))
+            cut_short(data, pat, start, m.end(), end, left)
             continue
         region = span_of(regions, start)
         inner = None if region is None else (m if end <= region[1] else pat.match(data, start, region[1]))
@@ -290,6 +301,7 @@ def pattern_spans(data: bytes, pat, spans, regions, left: list) -> tuple[int, li
         if cover:
             count += 1
             found += cover
+            cut_short(data, pat, start, inner.end(), end, left)
         elif inner.span() not in left:
             left.append(inner.span())
 
