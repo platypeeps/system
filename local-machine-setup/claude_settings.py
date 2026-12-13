@@ -78,6 +78,13 @@ SESSION_START = "sd today 2>/dev/null | head -40"
 GUARD_PATH = shlex.quote(os.path.join(os.path.dirname(os.path.abspath(__file__)), "checkout_guard.py"))
 GUARD = f"test ! -f {GUARD_PATH} || python3 {GUARD_PATH}"
 GUARD_MATCHER = "Bash|Write|Edit|MultiEdit|NotebookEdit"
+#: Agents never write to the AAIF and upstream protocol namespaces (sd:13952); the
+#: guard and its list moved here from ~/.claude/hooks, whose entry reads STALE.
+AAIF_PATH = shlex.quote(os.path.join(os.path.dirname(os.path.abspath(__file__)), "aaif_guard.py"))
+AAIF = f"test ! -f {AAIF_PATH} || python3 {AAIF_PATH}"
+AAIF_MATCHER = ("mcp__github__.*|mcp__workspace-mcp__.*|mcp__claude_ai_Google_Drive__.*|"
+                "mcp__claude_ai_Gmail__.*|mcp__gmail__.*|Bash")
+AAIF_OLD = re.compile(r"\s*\S*/\.claude/hooks/aaif-readonly-guard\.py\s*")
 #: rtk rewrites a Bash line after auto mode reviewed it; the classifier then gives no
 #: verdict and the denial ends a headless build (sd:9714). The pack sets SD_BUILD_RUN in
 #: every builder (pack sd:9715), so builders run without rtk. `rtk init -g` writes the bare
@@ -166,8 +173,12 @@ def missing(settings, otel=None, off=False):
         gaps += [f"STALE env.{key} (telemetry off)" for key in OTEL_KEYS if key in settings.get("env", {})]
     if SESSION_START not in hook_commands(settings, "SessionStart"):
         gaps.append(f"hooks.SessionStart {SESSION_START}")
-    if GUARD not in hook_commands(settings, "PreToolUse"):
-        gaps.append(f"hooks.PreToolUse {GUARD}")
+    for command in (GUARD, AAIF):
+        if command not in hook_commands(settings, "PreToolUse"):
+            gaps.append(f"hooks.PreToolUse {command}")
+    gaps += [f"STALE hooks.PreToolUse {command.strip()} (moved to {AAIF_PATH})"
+             for command in hook_commands(settings, "PreToolUse")
+             if isinstance(command, str) and AAIF_OLD.fullmatch(command)]
     gaps += [f"STALE hooks.PreToolUse {command.strip()} (unguarded)"
              for command in hook_commands(settings, "PreToolUse")
              if isinstance(command, str) and RTK_BARE.fullmatch(command)]
@@ -190,9 +201,18 @@ def merge(settings, otel=None, off=False):
     if SESSION_START not in hook_commands(settings, "SessionStart"):
         hook = {"hooks": [{"type": "command", "command": SESSION_START}]}
         settings.setdefault("hooks", {}).setdefault("SessionStart", []).append(hook)
-    if GUARD not in hook_commands(settings, "PreToolUse"):
-        hook = {"matcher": GUARD_MATCHER, "hooks": [{"type": "command", "command": GUARD}]}
-        settings.setdefault("hooks", {}).setdefault("PreToolUse", []).append(hook)
+    for command, matcher in ((GUARD, GUARD_MATCHER), (AAIF, AAIF_MATCHER)):
+        if command not in hook_commands(settings, "PreToolUse"):
+            hook = {"matcher": matcher, "hooks": [{"type": "command", "command": command}]}
+            settings.setdefault("hooks", {}).setdefault("PreToolUse", []).append(hook)
+    groups = settings["hooks"]["PreToolUse"]
+    for group in list(groups):
+        kept = [hook for hook in group.get("hooks", [])
+                if not (isinstance(hook.get("command"), str) and AAIF_OLD.fullmatch(hook["command"]))]
+        if len(kept) < len(group.get("hooks", [])):
+            group["hooks"] = kept
+            if not kept:
+                groups.remove(group)
     for group in settings.get("hooks", {}).get("PreToolUse", []):
         for hook in group.get("hooks", []):
             command = hook.get("command")

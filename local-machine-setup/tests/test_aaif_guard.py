@@ -1,0 +1,165 @@
+"""aaif_guard.py keeps writes off the protected upstream namespaces (sd:13952).
+
+A push is judged by the owner of the remote it goes to, matched exactly,
+not by a checkout path that happens to name a protected org.
+"""
+
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+GUARD = pathlib.Path(__file__).resolve().parent.parent / "aaif_guard.py"
+DRIVE_ID = "1ExampleDriveId_example-test"
+
+
+def git(*args, cwd):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+class Guard(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = pathlib.Path(tmp.name).resolve()
+        self.config = self.base / "config"
+        (self.config / "machine-setup").mkdir(parents=True)
+        # A checkout whose path names the org; its remote is the operator's own.
+        self.own = self.checkout("repos/aaif/aaif-research",
+                                 origin="https://github.com/operator/aaif-research.git")
+
+    def checkout(self, rel, **remotes):
+        path = self.base / rel
+        path.mkdir(parents=True)
+        git("init", "-q", cwd=path)
+        for name, url in remotes.items():
+            git("remote", "add", name, url, cwd=path)
+        return path
+
+    def run_guard(self, tool, args, cwd=None, raw=None):
+        payload = raw if raw is not None else json.dumps(
+            {"tool_name": tool, "tool_input": args, "cwd": str(cwd or self.base)})
+        env = dict(os.environ, SYSTEM_TOOLS_CONFIG=str(self.config))
+        result = subprocess.run([sys.executable, str(GUARD)], input=payload, env=env,
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        if not result.stdout.strip():
+            return "allow"
+        return json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"]
+
+    def bash(self, command, cwd=None):
+        return self.run_guard("Bash", {"command": command}, cwd)
+
+    # --- the false positive -------------------------------------------------
+    def test_a_path_naming_the_org_does_not_block_a_push_to_another_owner(self):
+        self.assertEqual(self.bash(f"cd {self.own} && git push origin main"), "allow")
+        self.assertEqual(self.bash(f"git -C {self.own} push"), "allow")
+        self.assertEqual(self.bash("git push -u origin HEAD", cwd=self.own), "allow")
+        self.assertEqual(self.bash("cd repos/aaif/aaif-research; git push"), "allow")
+
+    def test_a_push_to_a_protected_owner_is_blocked(self):
+        theirs = self.checkout("work/x", origin="git@github.com:aaif/project-proposals.git")
+        self.assertEqual(self.bash(f"cd {theirs} && git push"), "deny")
+        self.assertEqual(self.bash("git push origin main", cwd=theirs), "deny")
+        self.assertEqual(self.bash(f"git -C {theirs} push origin main"), "deny")
+
+    def test_the_named_remote_is_the_one_judged(self):
+        fork = self.checkout("work/fork", origin="https://github.com/operator/spec.git",
+                             upstream="https://github.com/modelcontextprotocol/spec.git")
+        self.assertEqual(self.bash("git push origin main", cwd=fork), "allow")
+        self.assertEqual(self.bash("git push upstream main", cwd=fork), "deny")
+
+    def test_owners_match_exactly(self):
+        near = self.checkout("work/near", origin="https://github.com/aaif-fork/x.git")
+        self.assertEqual(self.bash("git push", cwd=near), "allow")
+        goose = self.checkout("work/goose", origin="https://github.com/AAIF-Goose/x")
+        self.assertEqual(self.bash("git push", cwd=goose), "deny")
+
+    def test_a_remote_off_github_is_judged_by_its_owner_segment(self):
+        alias = self.checkout("work/alias", origin="work-host:aaif/x.git")
+        self.assertEqual(self.bash("git push", cwd=alias), "deny")
+        mine = self.checkout("work/mine", origin="ssh://git.example.test/operator/aaif.git")
+        self.assertEqual(self.bash("git push", cwd=mine), "allow")
+
+    def test_a_url_argument_is_judged_by_its_owner(self):
+        self.assertEqual(self.bash("git push https://github.com/aaif/x.git main", cwd=self.own), "deny")
+        self.assertEqual(self.bash("git push https://github.com/operator/x.git main"), "allow")
+
+    def test_a_branch_named_after_the_org_is_not_a_target(self):
+        self.assertEqual(self.bash("git push origin aaif/feature", cwd=self.own), "allow")
+
+    def test_an_unreadable_remote_falls_back_to_the_text_rule(self):
+        self.assertEqual(self.bash("git push", cwd=self.base / "missing/aaif/x"), "allow")
+        self.assertEqual(self.bash("git push https://example.test/repos/aaif/x"), "deny")
+        self.assertEqual(self.bash(f"sh -c 'cd {self.own}/../../aaif/y && git push'"), "deny")
+
+    # --- gh and curl --------------------------------------------------------
+    def test_gh_targets_the_checkout_remotes_or_its_repo_flag(self):
+        self.assertEqual(self.bash("gh pr create --fill", cwd=self.own), "allow")
+        self.assertEqual(self.bash("gh pr create -R aaif/x --fill", cwd=self.own), "deny")
+        self.assertEqual(self.bash("gh issue comment 3 --repo=a2aproject/x -b hi"), "deny")
+        self.assertEqual(self.bash("gh pr merge 3 -R ghe.example.test/aaif/x"), "deny")
+        self.assertEqual(self.bash("gh pr merge 3 -R operator/aaif", cwd=self.own), "allow")
+        fork = self.checkout("work/fork2", origin="https://github.com/operator/spec.git",
+                             upstream="https://github.com/modelcontextprotocol/spec.git")
+        self.assertEqual(self.bash("gh pr create --fill", cwd=fork), "deny")
+
+    def test_gh_api_and_curl_writes_name_the_owner_in_the_endpoint(self):
+        self.assertEqual(self.bash("gh api repos/aaif/x/issues -X POST -f title=t"), "deny")
+        self.assertEqual(self.bash("gh api repos/operator/aaif/issues -X POST"), "allow")
+        self.assertEqual(self.bash(
+            "curl -X POST https://api.github.com/repos/aaif/x/issues"), "deny")
+        self.assertEqual(self.bash("curl -X POST https://example.test/aaif/hook"), "deny")
+        self.assertEqual(self.bash(f"cd {self.own} && curl -X POST https://example.test/x"),
+                         "allow")
+        self.assertEqual(self.bash(f"cd {self.own} && gh api repos/operator/x/pulls -X POST"),
+                         "allow")
+
+    def test_reads_and_unrelated_commands_pass(self):
+        self.assertEqual(self.bash("gh pr view -R aaif/x"), "allow")
+        self.assertEqual(self.bash(f"ls {self.own} && git log"), "allow")
+        self.assertEqual(self.bash("echo hi"), "allow")
+
+    # --- mail, Drive and the config overlay ---------------------------------
+    def test_mail_to_a_protected_domain_is_blocked(self):
+        args = {"to": "list@lists.aaif.io", "body": "x"}
+        self.assertEqual(self.run_guard("mcp__workspace-mcp__send_gmail_message", args), "deny")
+        args = {"to": "operator@example.test", "body": "x"}
+        self.assertEqual(self.run_guard("mcp__workspace-mcp__send_gmail_message", args), "allow")
+
+    def test_drive_ids_come_from_the_config_overlay(self):
+        args = {"file_id": DRIVE_ID, "content": "x"}
+        tool = "mcp__workspace-mcp__update_drive_file"
+        self.assertEqual(self.run_guard(tool, args), "allow")
+        (self.config / "machine-setup/aaif-protected.json").write_text(
+            json.dumps({"drive_ids": [DRIVE_ID], "github_owners": ["example-org"]}))
+        self.assertEqual(self.run_guard(tool, args), "deny")
+        self.assertEqual(self.run_guard("mcp__workspace-mcp__get_doc_content", args), "allow")
+        # The overlay adds to the committed list; it does not replace it.
+        self.assertEqual(self.run_guard("mcp__github__create_issue", {"owner": "example-org"}),
+                         "deny")
+        self.assertEqual(self.run_guard("mcp__github__create_issue", {"owner": "aaif"}), "deny")
+
+    def test_a_broken_overlay_refuses_rather_than_disabling_the_guard(self):
+        (self.config / "machine-setup/aaif-protected.json").write_text("{not json")
+        self.assertEqual(self.bash("echo hi"), "deny")
+        (self.config / "machine-setup/aaif-protected.json").write_text('["a list"]')
+        self.assertEqual(self.bash("echo hi"), "deny")
+
+    def test_github_writes_need_the_read_only_allowlist(self):
+        self.assertEqual(self.run_guard("mcp__github__create_issue", {"owner": "AAIF"}), "deny")
+        self.assertEqual(self.run_guard("mcp__github__get_commit", {"owner": "aaif"}), "allow")
+        self.assertEqual(self.run_guard("mcp__github__create_pull_request",
+                                        {"owner": "operator", "body": "cites aaif/x"}), "allow")
+
+    def test_an_unreadable_payload_is_allowed(self):
+        self.assertEqual(self.run_guard(None, None, raw="not json"), "allow")
+        self.assertEqual(self.run_guard(None, None, raw='["list"]'), "allow")
+        self.assertEqual(self.run_guard("Bash", {"command": ["not", "a", "string"]}), "allow")
+
+
+if __name__ == "__main__":
+    unittest.main()
