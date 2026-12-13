@@ -245,14 +245,105 @@ class Commit(Fixture):
         self.assertIn("work.cask", git(self.config, "status", "--porcelain"))
 
     def test_a_lost_entry_is_not_committed(self):
-        """PIN: a file that lost an entry HEAD had is left for a person."""
+        """PIN: a file that lost an entry HEAD had is not committed; the
+        job puts HEAD's copy back, so the next capture holds the removal."""
         stub = self.script.parent / "machine-setup.sh"
+        original = stub.read_text()
         stub.write_text(STUB_MACHINE_SETUP.replace(
             'echo "captured-entry" >>', 'echo "captured-entry" >'))
         result = self.run_job()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.committed(), [])
         self.assertIn("would remove 1 entry(s)", result.stdout)
+        stub.write_text(original)
+        self.assert_next_run_commits()
+
+    def assert_next_run_commits(self):
+        """The second run of a pair: the first left nothing it wrote behind,
+        so a clean run commits the roster and leaves the folder clean."""
+        self.assertEqual(self.roster(), "seed-entry\n", "the job's write was left behind")
+        self.assertEqual(git(self.config, "status", "--porcelain", "--", SCOPE), "")
+        again = self.run_job()
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertNotIn("edited before capture", again.stdout)
+        self.assertEqual(self.committed(), [ROSTER])
+        self.assertEqual(git(self.config, "status", "--porcelain", "--", SCOPE), "")
+
+    def test_a_run_after_pre_staged_changes_commits(self):
+        """REGRESSION: a run that skipped the commit for staged changes left
+        its roster write behind; every later run read it as a person's edit
+        and never committed the roster again."""
+        (self.config / "shared.env").write_text("X=1\n")
+        git(self.config, "add", "shared.env")
+        first = self.run_job()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        git(self.config, "reset", "-q")
+        self.assert_next_run_commits()
+
+    def test_a_run_after_an_open_merge_commits(self):
+        """REGRESSION: the same for a run that found a merge open."""
+        merge_head = self.config / ".git" / "MERGE_HEAD"
+        merge_head.write_text(self.head + "\n")
+        first = self.run_job()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertIn("a merge is open", first.stdout)
+        merge_head.unlink()
+        self.assert_next_run_commits()
+
+    def test_a_run_after_a_failed_commit_commits(self):
+        """REGRESSION: the same for a run whose commit a hook refused."""
+        hook = self.config / ".git" / "hooks" / "pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        first = self.run_job()
+        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+        hook.unlink()
+        self.assert_next_run_commits()
+
+    def test_an_undo_removes_a_new_roster_and_keeps_a_persons_edit(self):
+        """PIN: the undo takes back only what capture wrote this run: a new
+        roster file goes, a person's earlier edit and new file stay."""
+        stub = self.script.parent / "machine-setup.sh"
+        stub.write_text(STUB_MACHINE_SETUP.replace(
+            "exit ", 'echo "new" > "$SYSTEM_TOOLS_CONFIG/machine-setup/profiles/new.brew"\nexit '))
+        (self.config / SCOPE / "work.cask").write_text("hand-edit\n")
+        (self.config / SCOPE / "mine.mas").write_text("person\n")
+        hook = self.config / ".git" / "hooks" / "pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        first = self.run_job()
+        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+        self.assertFalse((self.config / SCOPE / "new.brew").exists())
+        self.assertEqual(self.roster(), "seed-entry\n")
+        self.assertEqual((self.config / SCOPE / "work.cask").read_text(), "hand-edit\n")
+        self.assertEqual((self.config / SCOPE / "mine.mas").read_text(), "person\n")
+        hook.unlink()
+        again = self.run_job()
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertEqual(sorted(self.committed()), [f"{SCOPE}/new.brew", ROSTER])
+
+    def test_a_run_after_a_failed_capture_commits(self):
+        """REGRESSION: the same for a capture that wrote, then failed."""
+        first = self.run_job(env={"STUB_RC": "9"})
+        self.assertEqual(first.returncode, 9, first.stdout + first.stderr)
+        self.assert_next_run_commits()
+
+    def test_a_run_after_an_unreadable_edit_list_commits(self):
+        """REGRESSION: the same for a run that could not list prior edits:
+        it captures nothing, as it could not tell its writes apart."""
+        real = shutil.which("git")
+        shim = pathlib.Path(self.tmp) / "shim"
+        shim.mkdir()
+        (shim / "git").write_text(f"""#!/bin/sh
+case " $* " in *" status "*) exit 1 ;; esac
+exec "{real}" "$@"
+""")
+        (shim / "git").chmod(0o755)
+        first = self.run_job(env={"PATH": f"{shim}:{os.environ['PATH']}"})
+        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+        self.assertIn("cannot list prior edits", first.stderr)
+        self.assertFalse((self.config / "stub-args").exists(), "the job ran a capture")
+        self.assert_next_run_commits()
 
     def test_a_new_comment_layout_with_the_same_entries_commits(self):
         """PIN: entries compare as capture compares them, not line by line."""

@@ -667,7 +667,11 @@ then commits the roster files that capture changed (sd:13556). It stages those
 files alone, never `git add -A`. It skips a file edited before the run, a file
 that lost an entry `HEAD` had, and the whole commit when the index already
 holds staged changes or a merge is open. It pushes nothing. A failed commit
-unstages its files and exits `1`.
+exits `1`. A roster write the job does not commit, for any of those reasons,
+a failed commit or a failed capture, it undoes: back to `HEAD`'s copy, or
+removed when new. Left in place, the next run would read it as a person's
+edit and never commit that roster again. A run that cannot list the edits
+made before it captures nothing and exits `1`.
 
 Exit `3` means a removal was held. The nightly job lets that fire the failure
 banner, which is the intended trade: an entry disappearing from a machine is
