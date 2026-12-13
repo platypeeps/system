@@ -420,6 +420,15 @@ old_entries() {
   done
 }
 
+# hold_push_lock FD PATH: take the push lock open on FD, 60 s at most,
+# or exit 1 with nothing stopped or moved.
+hold_push_lock() {
+  perl -e 'use Fcntl ":flock"; open(my $fh, ">&=", $ARGV[0]) or exit 2; $SIG{ALRM} = sub { exit 1 }; alarm 60; flock($fh, LOCK_EX) or exit 1; exit 0' "$1" || {
+    echo "local-telemetry: a push still holds $2 after 60 s; run start again; nothing stopped or moved" >&2
+    exit 1
+  }
+}
+
 # adopt: move what old_entries names under HOME, once. The containers stop
 # first (the compose project and container names did not change), so
 # Phoenix's store is not moved while it writes. lib/runtime_move.py renames
@@ -452,13 +461,16 @@ adopt() {
     echo "local-telemetry: a push still runs after 60 s ($PUSH_GATE); run start again; nothing stopped or moved" >&2
     exit 1
   }
-  # push.lock too: a push of older code takes only that one.
+  # push.lock too, in each legacy state/ a push may have chosen (fd 9
+  # here, fd 8 in ../local-genai-traces): a push of older code takes only
+  # that one.
   if [ -f "$DIR/state/push.lock" ] && [ ! -L "$DIR/state" ]; then
     exec 9>>"$DIR/state/push.lock"
-    perl -e 'use Fcntl ":flock"; open(my $fh, ">&=", 9) or exit 2; $SIG{ALRM} = sub { exit 1 }; alarm 60; flock($fh, LOCK_EX) or exit 1; exit 0' || {
-      echo "local-telemetry: a push still holds $DIR/state/push.lock after 60 s; run start again; nothing stopped or moved" >&2
-      exit 1
-    }
+    hold_push_lock 9 "$DIR/state/push.lock"
+  fi
+  if [ -f "$OLD/state/push.lock" ] && [ ! -L "$OLD/state" ]; then
+    exec 8>>"$OLD/state/push.lock"
+    hold_push_lock 8 "$OLD/state/push.lock"
   fi
   if ! python3 -I "$DIR/../lib/runtime_move.py" --check "$@"; then
     echo "local-telemetry: settle what is in both, then run start; nothing stopped or moved" >&2
@@ -472,7 +484,7 @@ adopt() {
     echo "local-telemetry: settle what is in both, then run start" >&2
     exit 1
   fi
-  exec 9>&- 7>&-
+  exec 9>&- 8>&- 7>&-
   echo "local-telemetry: moved storage/ and state/ to $TELEMETRY_DATA and $TELEMETRY_STATE"
 }
 
@@ -635,10 +647,12 @@ case "$1" in
       echo "local-telemetry: SKIP — GENAI_TRACES_MODE is off; nothing to send to"
       exit 3
     fi
-    # push writes its cursor and lock in this folder's state/ while that
-    # holds anything: a fresh cursor under HOME would send every event
-    # again, and a lock there would be a file in both, which adopt refuses
-    # at every start. start or update moves it all.
+    # push writes its cursor and lock in a legacy state/ while that holds
+    # anything, this folder's or ../local-genai-traces' as adopt reads
+    # them: a fresh cursor under HOME would send every event again, and a
+    # lock there would be a file in both, which adopt refuses at every
+    # start (sd:13544 review). start or update moves it all. With both
+    # holding files, this folder's wins: pushes before sd:13544 wrote it.
     # The choice and the run share PUSH_GATE with the move (adopt), which
     # holds it alone: a start between the two would leave this push a
     # fresh cursor in the checkout, and every event would go again.
@@ -649,8 +663,8 @@ case "$1" in
       exit 0
     }
     pstate="$TELEMETRY_STATE"
-    for e in "$DIR/state"/* "$DIR/state"/.[!.]*; do
-      [ -e "$e" ] && [ "${e##*/}" != .gitkeep ] && [ ! -L "$DIR/state" ] && pstate="$DIR/state"
+    for d in "$OLD/state" "$DIR/state"; do
+      [ -d "$d" ] && [ ! -L "$d" ] && ls -A "$d" 2>/dev/null | grep -qvx '\.gitkeep' && pstate="$d"
     done
     exec "${PYTHON:-python3}" -I "$DIR/push.py" \
       --endpoint "http://127.0.0.1:$GENAI_TRACES_HTTP_PORT" --state "$pstate"

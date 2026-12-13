@@ -284,6 +284,33 @@ class OutOfTheCheckout(Base):
         self.run_verb("push", expect=0)
         self.assertFalse((state / "push.lock").exists())
 
+    def test_a_push_before_start_uses_the_state_of_the_folder_before_the_rename(self):
+        # Lane review of sd:13544: ../local-genai-traces/state held the
+        # cursor and push.lock, this folder's state/ nothing. push chose
+        # HOME's state, made a second push.lock there, and start then
+        # refused "push.lock is in both". push reads the folders adopt
+        # moves from, the one before the rename too.
+        self.old_data()
+        (self.old / "state" / "push.lock").write_text("")
+        (self.old / "state" / "push-cursor.json").write_text("{}")
+        stub = self.root / "bin" / "push-python"
+        stub.write_text('#!/bin/sh\nwhile [ "$1" != --state ]; do shift; done\n'
+                        'echo "$2" > "$STUB_DIR/push-state"\n'
+                        'mkdir -p "$2" && : > "$2/push.lock"\n', encoding="utf-8")
+        stub.chmod(0o755)
+        self.env["PYTHON"] = str(stub)
+        self.run_verb("push", expect=0)
+        chosen = (self.containers / "push-state").read_text().strip()
+        self.assertEqual(chosen, str(self.old / "state"))
+        self.assertFalse((self.state / "push.lock").exists())
+        done = self.run_verb("start", expect=0)
+        self.assertNotIn("in both", done.stderr)
+        self.assertEqual((self.state / "push-cursor.json").read_text(), "{}")
+        self.assertTrue((self.state / "push.lock").exists())
+        self.run_verb("push", expect=0)
+        chosen = (self.containers / "push-state").read_text().strip()
+        self.assertEqual(chosen, str(self.state))
+
     def test_start_waits_for_a_running_push_before_it_moves_state(self):
         # Round 6: a push holds push.lock in the checkout's state/ and
         # writes its cursor there as it ends. Moved from under it, the
