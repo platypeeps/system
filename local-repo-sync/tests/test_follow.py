@@ -1902,7 +1902,8 @@ class FollowUpdateTest(unittest.TestCase):
     def test_follow_counts_the_drift_words_machine_setup_status_counts(self):
         """NEW. One vocabulary: follow's copy of status_stage's grep stays equal."""
         here = pathlib.Path(__file__).resolve().parents[1] / "repo-sync.sh"
-        script = here.parents[1] / "local-machine-setup" / "machine-setup.sh"
+        # status_stage lives in a file machine-setup.sh sources (sd:13792).
+        script = here.parents[1] / "local-machine-setup" / "verbs" / "status.sh"
         status = re.search(r"grep -cE '(DIFFERS[^']*)'", script.read_text()).group(1)
         follow = re.search(r"^FOLLOW_DRIFT='([^']*)'$", here.read_text(), re.M)
         self.assertIsNotNone(follow, "repo-sync.sh holds no FOLLOW_DRIFT='...' line")

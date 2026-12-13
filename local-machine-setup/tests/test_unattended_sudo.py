@@ -163,7 +163,7 @@ class Doctor(Case):
         pass doctor while the repair asks for a password."""
         sender = (FOLDER.parent / "local-fseventsd" / "fseventsd.sh").read_text()
         self.assertIn(f'\nTERM_COMMAND="{TERM}"\n', sender)
-        self.assertIn(f'\n  ds_term="{TERM}"\n', (FOLDER / "machine-setup.sh").read_text())
+        self.assertIn(f'\n  ds_term="{TERM}"\n', fixture_config.source_text())
 
     def test_an_unread_listing_says_unknown_for_the_term_too(self):
         out = self.doctor(keychain="example-password", sudoers=True, SUDO_RC="1")
@@ -235,7 +235,7 @@ class DeferredCommands(unittest.TestCase):
     CALL = re.compile(r'^\s*sudo_run "((?:[^"\\]|\\.)*)"', re.M)
 
     def setUp(self):
-        self.source = (FOLDER / "machine-setup.sh").read_text()
+        self.source = fixture_config.source_text()
 
     def test_every_sudo_run_shows_a_command_not_prose(self):
         sites = [(self.source[:m.start()].count("\n") + 1, m.group(1))
@@ -363,7 +363,7 @@ class EveryMachine(unittest.TestCase):
     def test_nothing_ties_it_to_the_hub(self):
         """The operator's ruling: every managed machine, satellites too. No
         part of it reads the hub role or SD_HUB_ONLY_AGENTS."""
-        text = (FOLDER / "machine-setup.sh").read_text()
+        text = fixture_config.source_text()
         parts = [ASKPASS.read_text(), SUDOERS.read_text()]
         for name in ("sudo_keychain_item", "askpass_upgrade", "doctor_unattended_sudo"):
             body = re.search(rf"^{name}\(\) {{\n.*?^}}\n", text, re.M | re.S)

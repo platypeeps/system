@@ -340,7 +340,7 @@ class SetupAndStatusTest(unittest.TestCase):
         # Both agents open the database at startup, so `agents` running
         # first bootstraps them into a restart loop on a fresh machine.
         # status walks STAGES too (sd:3548), so it keeps the same order.
-        text = SCRIPT.read_text()
+        text = fixture_config.source_text()
         stages = re.search(r'^STAGES="([^"]*)"', text, re.M).group(1).split()
         self.assertLess(stages.index("sd"), stages.index("agents"), stages)
         self.assertRegex(text, r"(?m)^  for st in \$STAGES; do$")

@@ -85,7 +85,7 @@ class Verbs(unittest.TestCase):
 
     @staticmethod
     def dispatched():
-        text = SCRIPT.read_text()
+        text = fixture_config.source_text()
         block = text[text.rindex('case "$VERB" in'):]
         block = block[:block.index("\nesac")]
         return re.findall(r"^  ([a-z][a-z-]*)\)", block, re.M)
@@ -108,7 +108,7 @@ class Verbs(unittest.TestCase):
             self.assertRegex(usage.stderr, rf"(^|[\s|]){re.escape(verb)}([\s|]|$)")
 
     def test_help_names_every_variable_the_script_reads(self):
-        read = set(re.findall(r"\$\{((?:MACHINE_SETUP|SD|SYSTEM_TOOLS)_[A-Z0-9_]*):[-=]", SCRIPT.read_text()))
+        read = set(re.findall(r"\$\{((?:MACHINE_SETUP|SD|SYSTEM_TOOLS)_[A-Z0-9_]*):[-=]", fixture_config.source_text()))
         out = self.invoke("help").stdout
         self.assertEqual(sorted(name for name in read if name not in out), [])
 
@@ -283,7 +283,7 @@ class DoctorCron(Case):
 class NoMachinePath(unittest.TestCase):
     def test_no_hint_names_a_volume_of_one_machine(self):
         # The restore hint named one machine's backup disk.
-        self.assertEqual(re.findall(r"(?<!/System)/Volumes/\S*", SCRIPT.read_text()), [])
+        self.assertEqual(re.findall(r"(?<!/System)/Volumes/\S*", fixture_config.source_text()), [])
 
 
 if __name__ == "__main__":

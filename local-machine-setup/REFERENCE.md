@@ -809,7 +809,7 @@ domain. Claude desktop gets `disableAutoUpdates` true. VS Code gets `update.mode
 each in its own settings file after a backup. A JSON file with comments keeps
 them; a key it already sets with comments around it is `DIFFERS` and left for
 a hand. The rows, and the casks left on for want of a documented switch, are in
-`self_update_rows` in `machine-setup.sh`; an app that is not installed is
+`self_update_rows` in `stages/macos.sh`; an app that is not installed is
 skipped. Updater agents are never deleted to stop an app.
 
 Google Chrome and Slack are the exception (sd:7058): their own updaters stay on
