@@ -1046,12 +1046,12 @@ class RealPack(unittest.TestCase):
         item = self.ingest()
         result = self.run_job([{"id": item, "outcome": "waiting", "summary": "s", "run": "job-a", "on": day(2)}])
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIsNotNone(self.state(item)["item"]["parked_at"])
+        self.assertEqual(self.state(item)["item"]["status"], "parked")
         self.assertEqual(self.ingest(run="r2", hour="09"), item)
         result = self.run_job([{"id": item, "outcome": "filed", "summary": "s", "item": "sd:7"}])
         self.assertEqual(result.returncode, 0, result.stderr)
         state = self.state(item)
-        self.assertIsNone(state["item"]["parked_at"], result.stderr)
+        self.assertNotEqual(state["item"]["status"], "parked", result.stderr)
         self.assertTrue(any("filed as sd:7" in n["body"] for n in state["notes"]))
 
     def state(self, item):
@@ -1062,7 +1062,8 @@ class RealPack(unittest.TestCase):
 
     def test_a_fixed_report_is_claimed_noted_and_acknowledged(self):
         item = self.ingest()
-        followup = next(n["id"] for n in self.state(item)["notes"] if n["kind"] == "followup")
+        # pack sd:11276 renamed the note kind followup to action.
+        followup = next(n["id"] for n in self.state(item)["notes"] if n["kind"] in ("followup", "action"))
         result = self.run_job([
             {"id": item, "outcome": "fixed", "summary": "a stale lock; cleared and reran",
              "evidence": ["cron-jobs.sh run job-a: exit 0"], "followups": {str(followup): "the rerun passed"}}])
@@ -1126,8 +1127,8 @@ class RealPack(unittest.TestCase):
              "run": "job-a", "on": day(2)}])
         self.assertEqual(result.returncode, 0, result.stderr)
         state = self.state(item)
-        self.assertEqual(state["item"]["status"], "planning")
-        self.assertIsNotNone(state["item"]["parked_at"], result.stderr)
+        # pack sd:11275: a park is a status of its own, not a flag.
+        self.assertEqual(state["item"]["status"], "parked", result.stderr)
 
 
 if __name__ == "__main__":

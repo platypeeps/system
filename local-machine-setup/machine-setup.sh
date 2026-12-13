@@ -3846,8 +3846,9 @@ sd_settings() {
   ss_mine=
   if printf '%s\n' "$ss_lines" | awk '$2 == "unset" { f = 1 } END { exit !f }'; then
     ss_krc=0
+    # sd_lib sits in lib/sd_pack since pack sd:11310, in bin/ before it.
     ss_mine=$(bound_step 30 python3 -I -c 'import sys
-sys.path.insert(0, sys.argv[1])
+sys.path[:0] = [sys.argv[1] + "/lib/sd_pack", sys.argv[1] + "/bin"]
 import sd_lib
 try:
     held = sd_lib.machine_config().get("config")
@@ -3857,7 +3858,7 @@ except Exception as error:
 held = held.get("sd") if isinstance(held, dict) else None
 held = held if isinstance(held, dict) else {}
 for k in sorted(set(sd_lib.CORE_CONFIG) - set(sd_lib.FLEET_KEYS)):
-    print("sd." + k, "held" if k in held else "-")' "$SD_PACK_ROOT/bin" 2>"$ss_err" </dev/null) || ss_krc=$?
+    print("sd." + k, "held" if k in held else "-")' "$SD_PACK_ROOT" 2>"$ss_err" </dev/null) || ss_krc=$?
     if [ "$ss_krc" -ne 0 ]; then
       # A timeout's own message is the command, inline script and all.
       # Exit 3 is the probe's own: config.json, not the key list, failed.
@@ -5755,7 +5756,7 @@ tmpdisk_unreclaimed() { # what
     return 0
   fi
   echo "  DIFFERS $1"
-  echo "SD_REPORT_ATTENTION: sd-tmp reclaim did not run: $1"
+  echo "SD_REPORT_ATTENTION: sd-tmp reclaim on $(hostname -s): did not run: $1"
 }
 
 tmpdisk_recycle() { # mount, device, sectors
@@ -5803,6 +5804,13 @@ tmpdisk_recycle() { # mount, device, sectors
   bound_step 60 hdiutil detach "$2" >/dev/null || td_rc=$?
   if [ "$td_rc" -eq 16 ] && [ -d "$1/.fseventsd" ]; then
     tmpdisk_reopen "$1" || return 1
+    # Name the holders now: the folders they hold may be gone by the
+    # time someone runs lsof by hand (sd:13712). A failed read names none.
+    # They go on a line of their own: the report folds nights by the
+    # attention text, so a pid or count in it opened a new report each
+    # night (review of build 3623).
+    td_who=$(bound_step 30 lsof -F pcn +f -- "$1" 2>/dev/null | python3 "$DIR/tmpdisk_holders.py" "$1" 2>/dev/null) || td_who=
+    [ -z "$td_who" ] || echo "  --      holders of $1: $td_who"
     tmpdisk_unreclaimed "$1 is busy: hdiutil detach $2 exited 16; the next run makes it again; holders: lsof +f -- $1"
     return 0
   fi
@@ -8189,7 +8197,7 @@ cmd_doctor_sd() {
 }
 
 # `doctor gate`: the nightly full gate run (sd:5986; design
-# docs/work/2026-10-25-hub-failover-full-role, "Weekly gate run"). `make
+# docs/work/archive/2026-10/2026-10-25-hub-failover-full-role, "Weekly gate run"). `make
 # check` for the system checkout, then for the pack, each in the machine's gate
 # queue. CHECK_FULL=1: this is the full run the scoped lane gate leaves to the
 # nightly job (sd:11314). The record holds the newest decisive run only: a pass (both exit 0)
@@ -9913,7 +9921,7 @@ cmd_status() {
 }
 
 # ------------------------------------------------------------ promote ----
-# Hub failover slice 4 (sd:4012; docs/work/2026-10-10-hub-failover/design.md,
+# Hub failover slice 4 (sd:4012; docs/work/archive/2026-10/2026-10-10-hub-failover/design.md,
 # "The verb and its steps"): a satellite takes the hub role from the newest
 # verified snapshot it can reach. Each step moves state once, and the intent
 # marker names the next step, so a rerun after a kill or a refusal goes on

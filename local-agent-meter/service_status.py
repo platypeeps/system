@@ -99,7 +99,7 @@ def shown_time(value):
 def web_url(url):
     try:
         parts = urllib.parse.urlsplit(url)
-        parts.port  # a bad port raises here, not at the read
+        _ = parts.port  # a bad port raises here, not at the read
     except ValueError:
         return False
     return parts.scheme in ("http", "https") and bool(parts.hostname)

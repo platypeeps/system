@@ -1,6 +1,6 @@
 """`machine-setup.sh promote` and the hub role as a state (hub failover slice 4, sd:4012).
 
-docs/work/2026-10-10-hub-failover/design.md, "The verb and its steps" and its
+docs/work/archive/2026-10/2026-10-10-hub-failover/design.md, "The verb and its steps" and its
 failure table. Every case runs the script against a fixture home with stubs:
 `sd-db` (fence and restore --newest), `sd`, `tailscale`, `launchctl` and the
 step-9 session never reach this Mac, its Tailscale node or a hub. Each step's
@@ -205,6 +205,28 @@ exit 0
 '''
 
 
+def link_sd_lib(pack):
+    """The pack's settings reader, which the drain imports; a link, never
+    written. Since pack sd:11310 it sits in lib/sd_pack, which the
+    fixture's lib/ link already holds; before, in bin/."""
+    if (PACK / "bin/sd_lib.py").is_file():
+        (pack / "bin/sd_lib.py").symlink_to(PACK / "bin/sd_lib.py")
+
+
+def private_lib(pack):
+    """Swap the fixture's lib/ link for a folder of links to the pinned
+    pack's lib/ entries, less sd_pack, so a test that moves sd_lib never
+    writes into the pinned copy. Returns the sd_lib the pack had."""
+    source = next(PACK / rel for rel in ("lib/sd_pack/sd_lib.py", "bin/sd_lib.py") if (PACK / rel).is_file())
+    (pack / "bin/sd_lib.py").unlink(missing_ok=True)
+    (pack / "lib").unlink()
+    (pack / "lib").mkdir()
+    for child in (PACK / "lib").iterdir():
+        if child.name != "sd_pack":
+            (pack / "lib" / child.name).symlink_to(child)
+    return source
+
+
 class PromoteCase(unittest.TestCase):
     """A satellite of a dead hub, ready to be promoted; no tests of its own."""
 
@@ -229,8 +251,7 @@ class PromoteCase(unittest.TestCase):
         write_stub(f.stubs, "jev", "exit 0\n")
         fixture_config.seal(self, f.stubs)
         (f.pack / "bin").mkdir()
-        # The pack's settings reader, which the drain imports; a link, never written.
-        (f.pack / "bin/sd_lib.py").symlink_to(PACK / "bin/sd_lib.py")
+        link_sd_lib(f.pack)
         write_stub(f.pack / "bin", "sd-db", SD_DB_STUB)
         # The NAS: two roots, each with dated snapshot folders.
         self.nas = self.tmp / "nas"
@@ -633,9 +654,16 @@ class Promote(PromoteCase):
         result = self.run_promote("--apply", SD_LANE_ROOT="", STUB_SD_DEAD="1")
         self.assertIn(f"lanes held: 1 runner lock(s) under {self.lanes}", result.stdout + result.stderr)
 
+    def test_the_drain_reads_the_lane_root_from_lib_sd_pack(self):
+        """sd:13828: pack sd:11310 moves sd_lib to lib/sd_pack; bin/ has none."""
+        source = private_lib(self.fixture.pack)
+        (self.fixture.pack / "lib/sd_pack").mkdir()
+        (self.fixture.pack / "lib/sd_pack/sd_lib.py").symlink_to(source)
+        self.test_the_drain_reads_the_lane_root_here_while_sd_cannot_reach_the_dead_hub()
+
     def test_a_lane_root_that_cannot_be_read_here_refuses_and_nothing_moves(self):
         """No pack settings reader: no answer, so no guess at the default root."""
-        (self.fixture.pack / "bin/sd_lib.py").unlink()
+        private_lib(self.fixture.pack)
         result = self.run_promote("--apply", expect=1, SD_LANE_ROOT="")
         self.assertIn("sd.lane_root was not read from this machine's pack config", result.stderr)
         self.assertTrue(self.hub_json.exists())
@@ -1589,8 +1617,7 @@ class HubRole(unittest.TestCase):
         write_stub(f.stubs, "launchctl", LAUNCHCTL_STUB)
         fixture_config.seal(self, f.stubs)
         (f.pack / "bin").mkdir()
-        # The pack's settings reader, which the drain imports; a link, never written.
-        (f.pack / "bin/sd_lib.py").symlink_to(PACK / "bin/sd_lib.py")
+        link_sd_lib(f.pack)
         write_stub(f.pack / "bin", "sd-db", SD_DB_STUB)
         f.db.parent.mkdir(parents=True)
         f.db.write_text("")

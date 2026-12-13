@@ -39,7 +39,12 @@ ROOT = Path(__file__).resolve().parent.parent
 # Each job counts the jobs running beside it as it starts, then holds its
 # place for a moment so that a job started next to it is counted.
 SUITE = """#!/bin/sh
-if [ "$1" = preflight ]; then : > "$CI_SYSTEM_ROOT/preflight-ran"; exit 0; fi
+if [ "$1" = preflight ]; then
+  : > "$CI_SYSTEM_ROOT/preflight-ran"
+  [ ! -f "$CI_SYSTEM_ROOT/leak-preflight" ] || launchctl list > /dev/null 2>&1 || :
+  [ ! -f "$CI_SYSTEM_ROOT/fail-preflight" ] || exit 5
+  exit 0
+fi
 if [ "$1" = venv ]; then : > "$CI_SYSTEM_ROOT/venv-ran"; exit 0; fi
 running="$CI_SYSTEM_ROOT/running"
 mkdir -p "$running"
@@ -58,6 +63,8 @@ if [ -f "$CI_SYSTEM_ROOT/fail-${2:-}" ] && [ -f "$CI_SYSTEM_ROOT/fail-waits-for"
     n=$((n + 1))
   done
 fi
+# With names-suite, a failing leg prints run_suite's named line first.
+[ ! -f "$CI_SYSTEM_ROOT/fail-${2:-}" ] || [ ! -f "$CI_SYSTEM_ROOT/names-suite" ] || echo "shard inner-suite: 2s exit=3"
 [ ! -f "$CI_SYSTEM_ROOT/fail-${2:-}" ] || exit 3
 # A suite that reached the real launchctl and still exited 0.
 [ ! -f "$CI_SYSTEM_ROOT/leak-${2:-}" ] || launchctl list > /dev/null 2>&1 || :
@@ -525,6 +532,84 @@ class FailFast(CheckFixture):
                 self.assertFalse(Path(work).exists(), work)
 
 
+# What the pack reads a failed suite by (sd:13509): sd-check's
+# FAILED_SHARD, which fills failed_shards, and the metrics screen's SUITE,
+# which buckets `sd reports health`. Copied from the pack at the pin.
+FAILED_SHARD = re.compile(r"^shard \S+: \d+s exit=(?!0$)\d+$", re.MULTILINE)
+METRICS_SUITE = re.compile(r"\bshard ([\w./-]+): \S+ exit=[1-9]|\bmake target ([\w./-]+)")
+
+
+def named_failures(text):
+    """The suites a gate refusal names, as `sd reports health` reads them."""
+    return [match.group(1) for line in FAILED_SHARD.findall(text) for match in [METRICS_SUITE.search(line)]]
+
+
+class NamedFailure(CheckFixture):
+    """sd:13509: `gate platypeeps/system unnamed` led `sd reports health`:
+    check.sh named a failed job only as `check.sh: failed: tools-4`, a form
+    the pack's sd-check keeps but its health screen cannot bucket. Each
+    failure now ends in `shard <name>: <n>s exit=<code>`."""
+
+    def test_a_failed_job_with_no_named_suite_is_named_by_its_job(self):
+        (self.root / "fail-repo-sync").touch()
+        done = self.check(expect=1, CHECK_LANES="4")
+        names = named_failures(done.stdout + done.stderr)
+        self.assertTrue(names, done.stdout + done.stderr)
+        self.assertTrue(set(names) <= {"repo-sync-1", "repo-sync-2"}, names)
+
+    def test_a_failed_macos_job_is_named_by_its_suite(self):
+        # Linux runs no macOS job, so nothing fails there.
+        darwin = platform.system() == "Darwin"
+        (self.root / "fail-one").touch()
+        done = self.check(expect=1 if darwin else 0)
+        self.assertEqual(["one"] if darwin else [], named_failures(done.stdout + done.stderr))
+
+    def test_a_job_that_named_its_suite_adds_no_job_line(self):
+        (self.root / "fail-shared").touch()
+        (self.root / "names-suite").touch()
+        done = self.check(expect=1)
+        self.assertEqual(["inner-suite"], named_failures(done.stdout + done.stderr))
+
+    def test_a_failed_preflight_is_named(self):
+        (self.root / "fail-preflight").touch()
+        # The preflight's own exit code, as before.
+        done = self.check(expect=5)
+        self.assertEqual(["preflight"], named_failures(done.stdout + done.stderr))
+        self.assertEqual([], self.ran())
+
+
+class RunSuiteNamesItsFailure(unittest.TestCase):
+    """run_suite in tests/ci-native.sh names the suite that failed, the line
+    check.sh prints whole in the job's log (sd:13509)."""
+
+    def run_suite(self, command):
+        text = (ROOT / "tests/ci-native.sh").read_text()
+        function = re.search(r"^run_suite\(\) \{\n.*?^\}\n", text, re.MULTILINE | re.DOTALL).group(0)
+        with tempfile.TemporaryDirectory(prefix="run-suite-") as work:
+            script = ("set -euo pipefail\nmine() { :; }\nwanted() { :; }\nsuite_in_scope() { :; }\n"
+                      f"CI_WORK_ROOT={work}\n{function}run_suite example-suite {command}\necho after\n")
+            return subprocess.run(["bash", "--noprofile", "--norc", "-c", script], capture_output=True,
+                                  text=True, stdin=subprocess.DEVNULL, timeout=60, check=False)
+
+    def test_a_failing_suite_prints_its_named_line_and_stops_the_leg(self):
+        done = self.run_suite("sh -c 'echo Ran 1 test in 0.1s; exit 4'")
+        self.assertEqual(4, done.returncode)
+        self.assertEqual(["example-suite"], named_failures(done.stdout))
+        self.assertRegex(done.stdout, r"(?m)^shard example-suite: \d+s exit=4$")
+        self.assertNotIn("after", done.stdout)
+
+    def test_a_suite_with_no_summary_is_named_with_exit_1(self):
+        done = self.run_suite("true")
+        self.assertEqual(1, done.returncode)
+        self.assertEqual(["example-suite"], named_failures(done.stdout))
+
+    def test_a_passing_suite_prints_no_failure(self):
+        done = self.run_suite("sh -c 'echo Ran 3 tests in 0.1s'")
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual([], named_failures(done.stdout))
+        self.assertIn("after", done.stdout)
+
+
 def leg_of(job):
     """The name the stub suite gets as $2 for a job: its leg, its macOS
     suite, or the leg a shard (`tools-1`, `repo-sync-2`) belongs to."""
@@ -902,6 +987,45 @@ class MacosRunnerPack(unittest.TestCase):
         done = self.run_it(SD_ACCEPTANCE_PACK=str(self.live))
         self.assertIn(f"== installing sd_db from {self.live}/lib at {git('rev-parse', 'HEAD', cwd=self.live)}",
                       done.stdout, done.stderr)
+
+
+class PreflightAlone(CheckFixture):
+    """sd:13840: `check.sh preflight`, which `make precheck` runs. sd-check runs a `precheck` target before
+    its slot wait, and a build run's review runs it at each head; system had none, so a file-mode failure
+    the touched suites missed reached the lane (sd:13543)."""
+
+    def test_it_runs_the_preflight_and_no_suite(self):
+        done = self.check("preflight")
+        self.assertTrue((self.root / "preflight-ran").exists())
+        self.assertFalse((self.root / "venv-ran").exists(), "the preflight builds its own venv; no leg ran")
+        self.assertEqual(self.ran(), [])
+        self.assertRegex(done.stdout, r"check\.sh: preflight passed in \d+s\n")
+        self.assertEqual(git("rev-parse", "HEAD", cwd=self.root / ".ci/pack"), self.pin)
+
+    def test_a_failing_preflight_fails_it_and_is_named(self):
+        (self.root / "fail-preflight").touch()
+        done = self.check("preflight", expect=5)
+        self.assertRegex(done.stdout, r"shard preflight: \d+s exit=5\n")
+        self.assertEqual(self.ran(), [])
+
+    def test_a_preflight_that_reached_the_real_launchctl_fails(self):
+        (self.root / "leak-preflight").touch()
+        done = self.check("preflight", expect=1)
+        self.assertIn("== launchctl calls that missed their stub", done.stdout)
+        self.assertNotIn("preflight passed", done.stdout)
+
+    def test_it_takes_no_argument(self):
+        self.check("preflight", "extra", expect=1)
+        self.assertFalse((self.root / "preflight-ran").exists())
+
+
+class ThePrecheckTarget(unittest.TestCase):
+    """sd:13840: the Makefile declares `precheck`, the target sd-check and a build run's review look for."""
+
+    def test_it_runs_the_preflight_in_the_gate_s_environment(self):
+        run = subprocess.run(["make", "-n", "precheck"], cwd=ROOT, capture_output=True, text=True, check=False)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual([line for line in run.stdout.splitlines() if line.strip()], ["sh tests/check.sh preflight"])
 
 
 class ThePostMergeTarget(unittest.TestCase):

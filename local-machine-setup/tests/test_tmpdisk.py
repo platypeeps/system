@@ -230,6 +230,10 @@ class TmpdiskTest(unittest.TestCase):
         write_stub(self.stubs, "df", '#!/bin/sh\n[ -n "$FAKE_USED" ] || exit 1\n'
                    'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"\n'
                    'echo "/dev/disk1s1 65536 $FAKE_USED 1 1% $3"\n')
+        # The holders of a busy disk, in lsof's -F pcn layout, from
+        # FAKE_LSOF; unset, lsof names none and exits 1 as it does then.
+        write_stub(self.stubs, "lsof", '#!/bin/sh\n[ -n "$FAKE_LSOF" ] || exit 1\n'
+                   '[ "$1 $2 $3" = "-F pcn +f" ] || exit 2\nprintf "%s" "$FAKE_LSOF"\n')
         self.lock = self.state / "tmpdisk.lock"
         self.record = self.state / "tmpdisk.device"
         fixture_config.seal(self, self.stubs)
@@ -718,12 +722,42 @@ exec /bin/mv "$@"
                       f"the next run makes it again; holders: lsof +f -- {self.mount}", lines)
         # The exit stays 0 (a nonzero one pages as data at risk), so the
         # attention line carries the failed reclaim to Today's report.
-        self.assertIn(f"SD_REPORT_ATTENTION: sd-tmp reclaim did not run: {self.mount} is busy: "
+        # sd:13477: `on <host>:` files it under this machine's Operations
+        # on Today, as the pack's report reader matches it.
+        host = subprocess.run(["hostname", "-s"], capture_output=True, text=True, check=True).stdout.strip()
+        self.assertIn(f"SD_REPORT_ATTENTION: sd-tmp reclaim on {host}: did not run: {self.mount} is busy: "
                       f"hdiutil detach {dev} exited 16; the next run makes it again; "
                       f"holders: lsof +f -- {self.mount}", lines)
         self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
         self.assertEqual(value.read_text(), str(self.mount))
         self.assertEqual([image["dev"] for image in self.images()], [dev])
+
+    def busy_with(self, listing, dev=None):
+        dev = dev or self.bloated_disk()
+        return dev, self.run_stage("--apply", fail="detach", fail_rc="16",
+                                   extra={**self.waited(), "FAKE_LSOF": listing}, **self.BLOATED)
+
+    def test_a_busy_detach_names_its_holders(self):
+        # sd:13712: the 12-12 report said only "run lsof"; by the time
+        # someone did, the gate folders the Docker VM held were gone.
+        gate = self.mount / "sd-local-gate-81537-example"
+        dev, lines = self.busy_with(f"p4242\ncVirtualMachine\nf12\nn{gate}/tree/a\nf13\nn{gate}/tree/b\n"
+                                    f"f14\nn{self.mount}/sd-local-gate-80043-example/tree\n")
+        self.assertIn(f"  --      holders of {self.mount}: VirtualMachine (pid 4242, 3 handles) in "
+                      "sd-local-gate-81537-example, sd-local-gate-80043-example", lines)
+        self.assertIn(f"  DIFFERS {self.mount} is busy: hdiutil detach {dev} exited 16; "
+                      f"the next run makes it again; holders: lsof +f -- {self.mount}", lines)
+
+    def test_changing_holders_keep_one_attention_reason(self):
+        # Review of build 3623: the report folds runs by their attention
+        # lines, so a pid or a count in one opened a new report each night.
+        reasons, dev = [], None
+        for pid, count in (("4242", 1), ("5151", 3)):
+            names = "".join(f"f{i}\nn{self.mount}/sd-local-gate-{pid}-x/{i}\n" for i in range(count))
+            dev, lines = self.busy_with(f"p{pid}\ncVirtualMachine\n{names}", dev)
+            reasons.append([line for line in lines if line.startswith("SD_REPORT_ATTENTION:")])
+        self.assertEqual(reasons[0], reasons[1])
+        self.assertEqual(len(reasons[0]), 1, reasons)
 
     def test_stopped_after_the_detach_the_next_run_makes_the_disk(self):
         self.bloated_disk()
