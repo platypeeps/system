@@ -80,7 +80,7 @@ GIT_GLOBAL_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace",
 GIT_PUSH_VALUE = {"-o", "--push-option", "--receive-pack", "--exec", "--repo"}
 # gh flags that take prose in every command that has them: their value is no target.
 GH_VALUE = {"-R", "--repo", "-b", "--body", "-t", "--title", "-F", "--body-file",
-            "--notes", "--notes-file", "--subject", "--description"}
+            "-n", "--notes", "--notes-file", "--subject", "--description"}
 GH_API_SHORT = set("XfFHpqtR")
 CURL_SHORT = set("XdFTHoeuAbcCEKmrwxyYzQ")
 GH_API_VALUE = {"-X", "--method", "--field", "--raw-field", "--input", "--header",
@@ -420,12 +420,12 @@ class Shell:
 
     `owners` are the owners found; `unknown` says a part could not be read, so
     the text rule applies too; `refused` names a git or gh write whose target
-    the shell computes; `sent` holds the words a curl write names.
+    the shell computes; `urls` are where a curl write goes and `sent` all it sends.
     """
 
     def __init__(self, cwd, env, protected):
         self.cwd, self.env, self.protected = cwd, dict(env), protected
-        self.owners, self.writes, self.sent = set(), 0, []
+        self.owners, self.writes, self.sent, self.urls = set(), 0, [], []
         self.unknown, self.refused, self.cwd_dynamic = False, None, False
 
     def run(self, command):
@@ -554,6 +554,7 @@ class Shell:
         self.owners |= inner.owners
         self.writes += inner.writes
         self.sent += inner.sent
+        self.urls += inner.urls
         self.unknown = self.unknown or inner.unknown
         self.refuse(inner.refused)
 
@@ -627,7 +628,11 @@ class Shell:
             return
         self.writes += 1
         repos = [v for name, v in flags if name in ("-R", "--repo") and v]
-        targets = words[2:]
+        # A computed word right after a flag is that flag's value (`--head "$b"`),
+        # not the PR or repository the command names.
+        valued = {id(args[k + 1]) for k in range(len(args) - 1)
+                  if args[k].startswith("-") and "=" not in args[k]}
+        targets = [w for w in words[2:] if not (is_dynamic(w) and id(w) in valued)]
         if any(is_dynamic(v) for v in repos + targets):
             self.refuse("a gh write whose repository the shell computes")
             return
@@ -661,8 +666,9 @@ class Shell:
         if method(flags, CURL_DATA, ("-G", "--get")) == "GET":
             return
         self.writes += 1
-        self.sent += args  # a body may name a Drive object or a list address
+        self.sent += args  # a body may name a Drive object
         for token in words + [value for name, value in flags if name == "--url"]:
+            self.urls.append(token)
             if is_dynamic(token):
                 self.unknown = True
                 continue
@@ -798,8 +804,9 @@ def main():
                  "literally." % shell.refused)
         # What a curl write names; the whole command where a part went unread.
         sent = cmd if shell.unknown else " ".join(shell.sent)
+        urls = cmd if shell.unknown else " ".join(shell.urls)
         if (shell.owners & owners or (shell.unknown and text_owners(cmd, owners))
-                or domain_hit(sent, domains) or any(i in sent for i in drive_ids)):
+                or domain_hit(urls, domains) or any(i in sent for i in drive_ids)):
             deny("Blocked: this command writes to a protected upstream namespace "
                  "(AAIF or an upstream protocol org). Reads are fine; pushes, PRs, "
                  "comments and API mutations are not.")

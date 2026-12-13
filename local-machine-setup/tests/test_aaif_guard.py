@@ -491,6 +491,32 @@ class ShellGrammar(TargetResolution):
             (f"curl -X PUT https://example.test/{DRIVE_ID}", "deny"),
         ])
 
+    def test_a_flag_value_is_not_the_repository(self):
+        """Ruled blockers 1 and 2: a computed --head, and release notes that are a URL."""
+        self.table([
+            ('gh pr create -R operator/x --head "$(git branch --show-current)" --fill', "allow"),
+            ('gh pr create --head "$UNSET_BRANCH_VAR" --base main --fill', "allow"),
+            ('gh pr edit 3 --add-label "$UNSET_LABEL_VAR"', "allow"),
+            ("gh release create v1 -R operator/x -n 'https://github.com/aaif/x'", "allow"),
+            ("gh pr comment 1 -R operator/x --body 'https://github.com/aaif/x/pull/1'", "allow"),
+            ('gh pr comment "$UNSET_URL_VAR" -b hi', "deny"),
+            ('gh pr create -R "$UNSET_REPO_VAR" --head main', "deny"),
+            ("gh pr merge --squash https://github.com/aaif/x/pull/1", "deny"),
+        ])
+        self.table([('gh pr create --head "$UNSET_BRANCH_VAR" --fill', "deny")], cwd=self.theirs)
+
+    def test_a_curl_body_that_cites_a_list_domain_is_prose(self):
+        """Ruled blocker 3: the domain counts in the URL a curl write goes to."""
+        (self.config / "machine-setup/aaif-protected.json").write_text(
+            json.dumps({"drive_ids": [DRIVE_ID]}))
+        self.table([
+            ("curl -X POST https://example.test/notes -d 'See https://aaif.io/'", "allow"),
+            ("curl -H 'Referer: https://aaif.io/' -d a https://example.test/notes", "allow"),
+            ("curl -d a https://lists.aaif.io/post", "deny"),
+            ("curl -d a --url https://lists.aaif.io/post", "deny"),
+            (f"curl -X POST https://example.test/api -d '{{\"id\": \"{DRIVE_ID}\"}}'", "deny"),
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()
