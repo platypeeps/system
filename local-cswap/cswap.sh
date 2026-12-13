@@ -1158,7 +1158,20 @@ key_org() { # key
     tr -d '\r' | awk 'NR == 1 { code = $2; if (code != 200 && code != 429) exit }
       tolower($1) == "anthropic-organization-id:" { print $2, code; exit }'
 }
-KEY_PROBE='{"model":"claude-haiku-4-5","max_tokens":1,"system":"You are Claude Code, Anthropic'"'"'s official CLI for Claude.","messages":[{"role":"user","content":"OK"}]}'
+
+# The body of that call, on the model CSWAP_PROBE_MODEL names (default
+# claude-haiku-4-5; empty keeps it), so a retired model is a setting,
+# not an edit (sd:13577). The name goes into the JSON unescaped, so only
+# a plain ASCII name of at most 128 characters passes; LC_ALL=C keeps
+# the ranges ASCII in a UTF-8 locale.
+probe_body() {
+  local LC_ALL=C model="${CSWAP_PROBE_MODEL:-claude-haiku-4-5}"
+  if [[ ${#model} -gt 128 || ! "$model" =~ ^[A-Za-z0-9][A-Za-z0-9._:@-]*$ ]]; then
+    echo "CSWAP_PROBE_MODEL is not a model name (letters, digits, . _ : @ -): unset it or name a model" >&2
+    return 1
+  fi
+  printf '{"model":"%s","max_tokens":1,"system":"You are Claude Code, Anthropic'"'"'s official CLI for Claude.","messages":[{"role":"user","content":"OK"}]}' "$model"
+}
 
 # One `claude setup-token` key per cswap account: read hidden from the
 # terminal, the first copy of a repeated paste kept, and stored only when
@@ -1173,6 +1186,7 @@ cmd_keys() {
   # A caller's `bash -x` would trace each key; nothing after this needs it.
   set +x
   [[ -x "$CSWAP_BIN" ]] || { echo "cswap not executable at $CSWAP_BIN" >&2; exit 1; }
+  KEY_PROBE=$(probe_body) || exit 1
   json=$(accounts) || { echo "cswap list --json failed" >&2; exit 1; }
   pairs=$(pick orgs <<<"$json") || { echo "cswap list --json was not readable" >&2; exit 1; }
   exec 3<"${CSWAP_KEYS_TTY:-/dev/tty}" 4<<<"$pairs"
@@ -1338,6 +1352,8 @@ environment: CSWAP_BIN, CSWAP_AUTO_ARGS (see cswap-auto.conf),
              default ~/.local/bin /opt/homebrew/bin /usr/local/bin),
              CSWAP_RC_BUDGET (seconds one reconnect pass may spend;
              default 60)
+             CSWAP_PROBE_MODEL (the model of the 1-token call `keys`
+             makes; default claude-haiku-4-5)
 HELPEOF
     exit 0
     ;;

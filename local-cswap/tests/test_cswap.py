@@ -2671,6 +2671,38 @@ class HeadlessKeys(Machine):
         self.assertEqual(self.held(), {ITEM1: "sk-ant-kept"})
         self.assertIn("user1@example.test: 2 accounts share its organization", result.stdout)
 
+    def test_the_probe_uses_haiku_by_default(self):
+        result = self.keys(f"{self.GOOD}\n\n\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('"model":"claude-haiku-4-5"', self.called("curl")[0])
+
+    def test_cswap_probe_model_names_the_probe_model(self):
+        # sd:13577: the probe model can retire; the operator names another.
+        for model in ("claude-sonnet-4-5", "claude-3-5-haiku@20241022"):
+            result = self.keys(f"{self.GOOD}\n\n\n", CSWAP_PROBE_MODEL=model)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(f'"model":"{model}"', self.called("curl")[0])
+            self.assertEqual(self.held(), {ITEM1: self.GOOD})
+
+    def test_an_empty_cswap_probe_model_keeps_the_default(self):
+        result = self.keys(f"{self.GOOD}\n\n\n", CSWAP_PROBE_MODEL="")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('"model":"claude-haiku-4-5"', self.called("curl")[0])
+
+    def test_a_cswap_probe_model_that_would_break_the_json_is_refused(self):
+        # It goes into a JSON body unescaped, so only a plain name passes,
+        # and the refusal comes before any key is read or sent.
+        self.keychain.write_text(f"{ITEM1} sk-ant-kept\n")
+        for model in ('x","max_tokens":9999,"y":"', "a\nb", "a b", "-x",
+                      "mod\u00e8le", "<b>", "x" * 129):
+            result = self.keys(f"{self.GOOD}\n\n\n", CSWAP_PROBE_MODEL=model,
+                               LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8")
+            self.assertEqual(result.returncode, 1, model)
+            self.assertIn("CSWAP_PROBE_MODEL", result.stderr)
+            self.assertNotIn("Key for", result.stderr)
+            self.assertEqual(self.called("curl"), [])
+            self.assertEqual(self.held(), {ITEM1: "sk-ant-kept"})
+
     def test_curl_reads_no_default_config(self):
         result = self.keys(f"{self.GOOD}\n\n\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
