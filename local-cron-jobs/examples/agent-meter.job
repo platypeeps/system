@@ -1,8 +1,8 @@
-# Four-hourly agent-usage reading -> a monthly usage ledger,
-# and one `meter` cost row per provider per window in the sd database (sd:234).
+# Four-hourly agent-usage reading -> one `meter` cost row per provider per
+# window in the sd database (sd:234); the JSONL ledger is retired (sd:13554).
 # The script loads `sd_db` from the pack's lib/ (SD_PACK_ROOT, sd:3279), not
-# from its interpreter; without that folder it still appends the JSONL line and
-# records the missing import as an error.
+# from its interpreter; without that folder it prints the missing import as
+# an error line and exits 0.
 # SD_PACK_ROOT is escaped so the `bash -c` that runs the command reads it,
 # after ~/.config/shell/env.sh; this file is sourced before env.sh is.
 JOB_SCHEDULE="0 */4 * * *"

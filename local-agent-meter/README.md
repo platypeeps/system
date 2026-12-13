@@ -1,35 +1,33 @@
 # local-agent-meter
 
-Appends one agent-usage reading to a JSONL ledger every four hours: per provider its
-usage (claude from `cswap list --json`, codex from `codex app-server`), each cswap
-account's seven-day use, and `rtk gain` for token-proxy savings. Two live readings
-feed the dashboard's Usage view and Health page; see "Live readings".
+Records one agent-usage reading every four hours as `meter` cost rows in the sd
+database: per provider its usage (claude from `cswap list --json`, codex from
+`codex app-server`), one row per provider per window. Two live readings feed the
+dashboard's Usage view and Health page; see "Live readings".
 
-The ledger is, in order: `--out`, else `AGENT_METER_FILE` (exported, or set in
-`<config>/agent-meter/.env`; copy `.env.example`), else
-`<config>/agent-meter/meter.jsonl`. `<config>` is
-`${SYSTEM_TOOLS_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/system}`. The default
-ledger's directory is created on first use; a ledger named by `AGENT_METER_FILE` or
-`--out` must already have its directory, so a moved target fails loudly instead of
-starting a new series nobody reads.
+The JSONL ledger the record job also appended is retired (sd:13554), and with it
+the `accounts` report, the `rtk gain` reading, `--out`, `--no-db` and
+`AGENT_METER_FILE`. An old ledger file stays where it was; nothing writes it.
 
-Since sd:234 every reading is written twice: the JSONL line, and one `meter` cost
-row per provider per window in the sd database (`~/.local/share/sd/sd.db`), through
-`sd_db.sample`. A `meter` row carries the window and the percentage and no money,
-and the later Usage-screen slice (8d) reads those rows for its gauges. The rows go
-in first, in one
-transaction; the JSONL line then records `sd_db.rows`, or `errors.sd_db` when the
-library could not be imported or the database could not be opened, or
-`errors.sd_db.<provider>.<window>` when one sample was refused. A row is stamped
-with its reading's `read_at`; a reading already stored under that time is counted in
-`sd_db.seen` and not written again. Nothing about the rows changes the exit, which
-stays 0.
+## The meter rows
 
-## What the ledger keeps
+Since sd:234 each reading is one `meter` cost row per provider per window in the
+sd database (`~/.local/share/sd/sd.db`), through `sd_db.sample`. A `meter` row
+carries the window and the percentage and no money; the pack's Metrics screen and
+`local-telemetry push` read them. The rows go in one transaction. The cron log's
+line says how many landed (`sd_db N rows`, with `refused`, `stale` and `seen`
+counts), else `sd_db ERR`; one `agent-meter: error <key>: <text>` line follows per
+failure: `sd_db` when the library could not be imported or the database could not
+be opened, `sd_db.<provider>.<window>` when one sample was refused, `cswap` and
+`usage.<provider>` for a reading that failed. A row is stamped with its reading's
+`read_at`; a reading already stored under that time is counted as `seen` and not
+written again. Nothing about the rows changes the exit, which stays 0.
 
-Since sd:9256 the ledger's `usage` holds one reading per provider (`--providers`,
-default `claude,codex`), the shape the live rows have (below). Claude's window is
-the active cswap account's seven days. Codex's come live from `codex app-server`
+## What a reading holds
+
+Each provider's reading (`--providers`, default `claude,codex`) has the shape the
+live rows have (below). Claude's window is the active cswap account's seven days.
+Codex's come live from `codex app-server`
 (`account/rateLimits/read`, the account's `codex` bucket), read at the run's time;
 `CODEX_BIN` names the binary, else `PATH` and Homebrew. With no binary or no answer
 in 20 s, they are the `rate_limits` of the newest `token_count` event in
@@ -46,35 +44,19 @@ cswap gives no five-hour number, so no `claude` 300-minute row is written after
 sd:9256. A `meter` row has no `removed` status: the last codexbar-era row stays in
 the table, and the Usage screen's month read stops showing it when the month turns.
 
-From `rtk gain` the ledger keeps `summary.total_saved` and `summary.avg_savings_pct`
-(sd:7344), each only when it is a finite number.
-
-## Claude accounts
-
-Since sd:7322 every reading also carries `accounts`, one entry per Claude account
-that `cswap list --json` manages: its slot `number`, `active`, the seven-day `pct`,
-`resetsAt` and `expectedPct`, the `scoped` per-model pcts by name, `status`,
-`fetchedAt`, and `alias` when `cswap alias` gave the slot a short lower-case
-name. The script copies those fields only; the email, organization name and
-UUID never reach the ledger. A missing or failing cswap is `accounts: null` and
-`errors.cswap`, without cswap's output, and the exit stays 0. `CSWAP_BIN` names the
-binary, as in `local-cswap/cswap-auto.conf`; else PATH, then `~/.local/bin`.
-
-    ./agent-meter.py accounts              # per account: pace now, use at each reset
-
-`accounts` prints, per account, the current window's pct against its expected pace,
-and per past window the pct of the last reading before its reset. A reading every
-four hours can miss up to four hours before a reset, so that number is a lower
-bound, printed with how long before the reset it was read. The key is the slot
-number: `cswap swap` and `cswap move` change it.
-
-There are no per-account `meter` rows: `sd_db.sample` refuses a provider its
-registry does not name, so a name such as `claude#1` needs a pack change first.
+The cswap accounts a reading reads keep only their slot `number`, `active`, the
+seven-day `pct`, `resetsAt` and `expectedPct`, the `scoped` per-model pcts by name,
+`status`, `fetchedAt`, and `alias` when `cswap alias` gave the slot a short
+lower-case name (sd:7322, sd:9860); the email, organization name and UUID never
+reach a row or the log. A missing or failing cswap is an `error cswap` line,
+without cswap's output, and the exit stays 0. `CSWAP_BIN` names the binary, as in
+`local-cswap/cswap-auto.conf`; else PATH, then `~/.local/bin`. There are no
+per-account `meter` rows: `sd_db.sample` refuses a provider its registry does not
+name.
 
 ## Run
 
-    ./agent-meter.py record                # append one reading, write the rows
-    ./agent-meter.py record --out /tmp/probe.jsonl --no-db       # the JSONL line only
+    ./agent-meter.py record                # write the rows of one reading
     make -C .. test SUITE=agent-meter      # the tests, against the pinned pack
 
 A probe store somewhere harmless: `--db` opens an existing database and never
@@ -84,12 +66,12 @@ bill, so make both first (`sd_db` is the pack's `lib/`):
     mkdir -p /tmp/probe && cp ~/.local/share/sd/providers.yaml /tmp/probe/
     PYTHONPATH=~/repos/platypeeps/sd-workflow/lib python3 -c \
         "from sd_db.migrate import initialise; initialise('/tmp/probe/sd.db')"
-    ./agent-meter.py record --out /tmp/probe/meter.jsonl --db /tmp/probe/sd.db
+    ./agent-meter.py record --db /tmp/probe/sd.db
 
 The rows need `sd_db`, which the script loads from the command pack checkout's `lib/`
 (`SD_PACK_ROOT`, default `~/repos/platypeeps/sd-workflow`) ahead of any copy
-the interpreter has installed (sd:3279). With no `lib/sd_db` there, the script still
-appends the JSONL line, with the missing import in `errors.sd_db`.
+the interpreter has installed (sd:3279). With no `lib/sd_db` there, the run prints
+the missing import as `error sd_db` and exits 0.
 
 The tests are `tests/test_*.py`, the `agent-meter` `run_suite` line of `tests/ci-native.sh`.
 
@@ -106,7 +88,7 @@ row reads nothing. The starting lists assume no one's accounts (sd:11269): `usag
 starts with `claude` and `codex`, and `services` with Claude, OpenAI, Google Cloud
 and GitHub; add each other provider's line to the Settings row. A key the list no longer names, or every key of a cleared row, gets
 one row with status `removed`, once; a reader skips a removed key. A refused line is
-an `SD_REPORT_ATTENTION` line and the rest still run; a store that does not open exits 1. Neither writes the ledger.
+an `SD_REPORT_ATTENTION` line and the rest still run; a store that does not open exits 1.
 
 - `usage` (sd:9256): setting `dashboard.usage_providers`, one provider per line, `#`
   comments; a line may add `cap=N`, N a positive decimal in the spend's unit: the
@@ -184,26 +166,13 @@ first. It sets `0 */4 * * *` and runs the script under the pack's `.venv/bin/pyt
 the script finds `sd_db` in the pack's `lib/`, not in that interpreter. After a change
 to the job file, `cron-jobs.sh verify agent-meter` says STALE until
 `cron-jobs.sh install agent-meter` rewrites the plist. The framework adds failure notification and `logs/failures.log`.
-Keep this job as the one schedule for the collector: a second one appends duplicate
-readings to the same ledger.
+Keep this job as the one schedule for the collector.
 
 The live readings have their own jobs, `agent-usage.job` (every 15 minutes) and
-`service-status.job` (every 5 minutes); copy and install them the same way. They
-write no ledger line.
-
-## Duplicate collectors
-
-Every record carries `prior_gap_s`, the seconds since the reading before it, and a run
-that lands under `DUP_GAP_S` (an hour, against a four-hour cadence) says so on stderr so
-the job framework surfaces it. A second collector is otherwise invisible: it writes
-well-formed readings to the right file, and the series just quietly runs at double rate.
-The gap is on the record rather than only in a log so the question is answerable
-backwards, from data already collected.
+`service-status.job` (every 5 minutes); copy and install them the same way.
 
 ## Failure behavior
 
-A meter that fails is recorded as an `errors` entry on the record and the run still exits
-0 — a gap in the series is worse than a noisy one, and a collector must not page anyone at
-04:00. The one hard failure is a missing directory for a ledger named by
-`AGENT_METER_FILE` or `--out`, which means its location moved; that exits 1 so the
-framework reports it.
+A meter that fails is an `error` line in the cron log and the run still exits 0 — a
+gap in the series is worse than a noisy one, and a collector must not page anyone at
+04:00.
