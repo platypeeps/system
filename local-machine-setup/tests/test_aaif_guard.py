@@ -589,6 +589,36 @@ class RulingRound4(ShellGrammar):
     def test_no_default_repository_keeps_every_remote(self):
         self.table([("gh pr create --fill", "deny")], cwd=self.fork)
 
+    def test_a_command_substitution_keeps_the_words_after_it(self):
+        self.table([
+            ("gh pr create --head $(git branch --show-current) -R aaif/x --fill",
+             "deny"),
+            ("gh pr comment 1 -b $(cat note.md) -R aaif/x", "deny"),
+            ("gh pr comment 1 -b `cat note.md` -R aaif/x", "deny"),
+            ("curl -d $(cat body.json) https://api.github.com/repos/aaif/x/issues",
+             "deny"),
+            ("git push -o $(echo ci.skip) https://github.com/aaif/x.git main", "deny"),
+            ('gh pr comment 1 -b "$(cat "a b")" -R aaif/x', "deny"),
+            ("gh pr create --head $(git branch --show-current) --fill", "allow"),
+            ("gh pr comment 1 -b `cat note.md` -R operator/x", "allow"),
+        ])
+
+    def test_the_command_inside_a_substitution_is_read(self):
+        self.table([
+            ("echo $(gh pr merge 1 -R aaif/x)", "deny"),
+            ("gh pr comment 1 -b $(gh pr merge 2 -R aaif/x) -R operator/x", "deny"),
+            ("echo `git push https://github.com/aaif/x.git main`", "deny"),
+            ("cat > $(gh pr merge 1 -R aaif/x)", "deny"),
+            ("echo $(gh pr view 1 -R aaif/x)", "allow"),
+            ("gh pr comment 1 -b $(echo $((1 + 2))) -R operator/x", "allow"),
+        ])
+
+    def test_an_open_substitution_falls_back_to_the_text_rule(self):
+        self.table([
+            ("gh pr comment 1 -b $(cat x -R aaif/x", "deny"),
+            ("gh pr comment 1 -b `cat x -R operator/x", "allow"),
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

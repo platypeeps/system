@@ -156,13 +156,21 @@ class Unknown(Exception):
 
 
 class Word(str):
-    """A shell word; `dynamic` when the shell computes part of it (`$x`, `$(...)`)."""
+    """A shell word; `dynamic` when the shell computes part of it (`$x`, `$(...)`).
+
+    `bare` is its text without its command substitutions, which are read apart.
+    """
 
     dynamic = False
+    bare = None
 
 
 class Op(str):
-    """A shell operator: `;`, `&&`, `|`, `(`, `)` or a backtick."""
+    """A shell operator: `;`, `&&`, `|`, `(` or `)`."""
+
+
+class Sub(str):
+    """The command inside a `$(...)` or backtick substitution."""
 
 
 def word(text, dynamic=False):
@@ -336,29 +344,75 @@ class Git:
         return self.owners(None)
 
 
+def substitution_end(command, i):
+    """The index past the `$(...)` or backtick substitution at I; Unknown if open."""
+    n = len(command)
+    if command[i] == "`":
+        j = i + 1
+        while j < n:
+            if command[j] == "`":
+                return j + 1
+            j += 2 if command[j] == "\\" else 1
+        raise Unknown
+    depth, quote, j = 0, None, i + 1
+    while j < n:
+        ch = command[j]
+        if quote == "'":
+            quote = None if ch == "'" else quote
+        elif ch == "\\":
+            j += 1
+        elif quote:
+            quote = None if ch == '"' else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if not depth:
+                return j + 1
+        j += 1
+    raise Unknown
+
+
 def lex(command):
     """The command as shell Words and Ops; Unknown for an open quote.
 
     Models what the walk needs of the shell: quotes and escapes, a
     backslash-newline that joins lines, a `#` comment at the start of a word,
     operators, and redirections, which are dropped with their target. A quoted
-    operator is a Word, never an Op.
+    operator is a Word, never an Op. A command substitution is part of one
+    computed word; its command follows that word as a Sub, read on its own.
     """
-    tokens, buf, state = [], [], {"has": False, "dyn": False, "skip": False}
+    tokens, buf, state = [], [], {"has": False, "dyn": False, "skip": False, "subs": []}
     quote, i, n = None, 0, len(command)
 
     def flush():
         if state["has"] and not state["skip"]:
-            tokens.append(word("".join(buf), state["dyn"]))
+            made = word("".join(buf), state["dyn"])
+            if state["subs"]:
+                made.bare = made
+                for raw, _ in state["subs"]:
+                    made.bare = made.bare.replace(raw, "", 1)
+            tokens.append(made)
         if state["has"]:
             state["skip"] = False
+        tokens.extend(Sub(body) for _, body in state["subs"])  # a target's too
+        state["subs"].clear()
         buf.clear()
         state["has"] = state["dyn"] = False
 
     while i < n:
         ch = command[i]
         nxt = command[i + 1] if i + 1 < n else ""
-        if quote == "'":
+        if quote != "'" and (ch == "`" or (ch == "$" and nxt == "(")):
+            end = substitution_end(command, i)
+            body = command[i + 1:end - 1] if ch == "`" else command[i + 2:end - 1]
+            buf.append(command[i:end])
+            state["subs"].append((command[i:end], body))
+            state["has"] = state["dyn"] = True
+            i = end
+        elif quote == "'":
             if ch == "'":
                 quote = None
             else:
@@ -409,10 +463,7 @@ def lex(command):
             tokens.append(Op(command[i:j]))
             state["skip"] = False
             i = j
-        elif ch in "()`":
-            if ch == "`":  # the word a backtick joins is computed
-                buf.append(ch)
-                state["has"] = state["dyn"] = True
+        elif ch in "()":
             flush()
             tokens.append(Op(ch))
             state["skip"] = False
@@ -493,6 +544,9 @@ class Shell:
             return self
         stack, words = [], []
         for token in tokens + [Op(";")]:
+            if isinstance(token, Sub):
+                self.nested(token, self.env)
+                continue
             if not isinstance(token, Op):
                 words.append(token)
                 continue
@@ -535,6 +589,7 @@ class Shell:
         self.refused = self.refused or what
 
     def simple(self, words):
+        bare = " ".join(w if getattr(w, "bare", None) is None else w.bare for w in words)
         env = dict(self.env)
         words = [self.expand(w, env) for w in words]
         while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0], re.DOTALL):
@@ -601,7 +656,7 @@ class Shell:
                 handlers[os.path.basename(words[at])](words[at + 1:] + extra, env)
             finally:
                 self.unknown = self.unknown or self.writes > before
-        elif HIDDEN_WRITE.search(" ".join(words)):
+        elif HIDDEN_WRITE.search(bare):
             raise Unknown  # a write inside a string this parser does not read
 
     def nested(self, command, env):
