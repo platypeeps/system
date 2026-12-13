@@ -33,7 +33,7 @@ takes. `<config>` is `$SYSTEM_TOOLS_CONFIG` (default `~/.config/system`);
 | `LEVEL` | `readonly`, `operator` or `sandbox` |
 | `ADMIN_PROFILE` | your admin login for that account; `apply` refuses if it is a different account. Needed by `apply`, `keys`, `rotate` and `check`; a file that only names an account may leave it out |
 | `AGENT_USER` | agent IAM user (default `agent`) |
-| `AGENT_PROFILE` | CLI profile holding the agent key (default `agent-<name>`) |
+| `AGENT_PROFILE` | CLI profile reading the agent key from 1Password (default `agent-<name>`) |
 | `AGENT_REGION` | region for that profile (default `us-east-1`) |
 | `S3_BUCKETS` | space-separated bucket names |
 | `POLICY_NAME` | managed policy name in this account; overrides the shared `POLICY_NAME` in `<config>/aws-setup/.env` (default `agent-base`) |
@@ -358,9 +358,17 @@ Prerequisites: `aws` CLI v2, Python 3, and an admin login for the account.
      --tags Key=managed-by,Value=local-aws-setup
    ```
 
-6. **Create the access key** — run it yourself. The secret goes straight into
-   `~/.aws/credentials`, is never printed, and never reaches a command line,
-   so it is not readable out of `ps` while the command runs. A key that never
+6. **Create the access key** — run it yourself, from a terminal: it writes
+   1Password, which asks there (sd:13913). The key pair goes into one
+   1Password item, `aws-<account>-<user>-key-<key id>` in the vault
+   `SECRETS_OP_VAULT` (default `system-tools`), on `op`'s stdin; the secrets
+   registry line `aws-<account>-<user>-key` points at it, with a rotate-by
+   date 90 days out that `secrets.sh doctor` reports once passed. The profile
+   reads it through `credential_process = <checkout>/local-secrets/secrets.sh
+   get aws-<account>-<user>-key`, about a second per CLI call, and
+   `~/.aws/credentials` holds no agent key. The secret is never printed and
+   never reaches a command line, so it is not readable out of `ps` while the
+   command runs. A key that never
    authenticates as the agent user is deleted again rather than stored, and so
    is one the profile refuses to take, so a failed run leaves no live key that
    nothing names. Every call the script makes names its profile on the command
@@ -432,7 +440,8 @@ This is what `~/.claude/settings.json` holds (merge into existing lists):
     "Bash(* AWS_PROFILE=default*)",
     "Bash(* AWS_PROFILE=admin-*)",
     "Bash(* AWS_PROFILE=deployer-*)",
-    "Read(~/.aws/credentials)"
+    "Read(~/.aws/credentials)",
+    "Bash(*secrets.sh get*)"
   ]
 }
 ```
@@ -442,7 +451,8 @@ This is what `~/.claude/settings.json` holds (merge into existing lists):
   `--profile agent-dev` for dev. An explicit `--profile` beats the default.
 - **The deny rules block the admin and deployer profiles** (`default`, `admin-*`, `deployer-*`) whether
   chosen by flag or by environment variable, plus `aws configure`, all
-  `aws iam` calls and reading the credentials file.
+  `aws iam` calls, reading the credentials file, and `secrets.sh get`,
+  which prints the key a profile's credential_process reads.
 - **Put `--profile` last** (`aws ec2 describe-instances --profile agent-dev`).
   The allow/ask rules match from the start of the command, so a leading
   `--profile` stops them matching.
@@ -485,11 +495,15 @@ aws logout --profile default
   ./aws-setup.sh rotate dev
   ```
 
-  It creates the new key and proves it answers as the agent user from a
-  credentials file of its own, and only then writes it into the profile; the
-  old key stays live until that has happened, and is put back if the profile
-  does not take the new one -- on that path and on a write that fails part-way,
-  and only when the profile no longer holds it. Each account's key is separate, so rotate each.
+  Run it from a terminal. It creates the new key and proves it answers as
+  the agent user from a credentials file of its own, then stores it in a new
+  1Password item, moves the registry line to it, and points the profile at
+  it; the old key stays live until the profile answers as the agent with the
+  new one. On a failure the registry line goes back, the new item and key are
+  deleted, and a static key the profile held is written back. On success the
+  old key and its item are deleted. A profile that still holds a static key
+  in `~/.aws/credentials` moves to 1Password at its next rotate. Each
+  account's key is separate, so rotate each.
 
   `keys` and `rotate` are the two commands `DRY_RUN=1` cannot preview: they
   have no printing path, so they refuse a dry run rather than create a real

@@ -22,10 +22,13 @@ The fake never sleeps and nothing here reaches the network. KEY_PROPAGATION_*
 are read from the environment so a probe that gives up does so at once.
 """
 
+import configparser
 import json
 import os
 import pathlib
+import pty
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -100,9 +103,46 @@ def actions_of(item):
     return [action] if isinstance(action, str) else action
 
 
+# A stand-in for 1Password's `op`: `read op://v/t/f` prints <FAKE_OP>/v/t/f,
+# `item create --vault V ... -` stores the template on stdin there, and
+# `item delete T --vault V` removes it. Each argv goes to op-argv.log.
+FAKE_OP = """#!%s
+import json, os, shutil, sys
+root = os.environ["FAKE_OP"]
+with open(os.path.join(os.path.dirname(root), "op-argv.log"), "a") as log:
+    log.write(" ".join(sys.argv[1:]) + "\\n")
+args = sys.argv[1:]
+if os.environ.get("FAKE_OP_FAIL") in (args[0], " ".join(args[:2])):
+    sys.exit(1)
+if args[:1] == ["read"]:
+    path = os.path.join(root, [a for a in args[1:] if a != "--no-newline"][0][len("op://"):])
+    if not os.path.isfile(path):
+        sys.exit(1)
+    sys.stdout.write(open(path).read())
+    sys.exit(0)
+if args[:2] == ["item", "create"] and args[-1] == "-":
+    item = json.loads(sys.stdin.read())
+    value = [f["value"] for f in item["fields"] if f["id"] == "credential"][0]
+    path = os.path.join(root, args[args.index("--vault") + 1], item["title"], "credential")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, "w").write(value)
+    print("{}")
+    sys.exit(0)
+if args[:2] == ["item", "delete"]:
+    folder = os.path.join(root, args[args.index("--vault") + 1], args[2])
+    if not os.path.isdir(folder):
+        sys.exit(1)
+    shutil.rmtree(folder)
+    sys.exit(0)
+sys.exit(64)
+""" % sys.executable
+STATIC = ("aws_access_key_id", "aws_secret_access_key", "aws_session_token")
+
+
 class Sandbox:
-    """The script with a fake `aws`, an account file in its own config
-    directory, and a log."""
+    """The script with a fake `aws` and `op`, an account file in its own
+    config directory, and a log. keys and rotate run under a terminal,
+    as they must (sd:13913)."""
 
     def __init__(self, level="operator", buckets="", **account):
         self.dir = pathlib.Path(tempfile.mkdtemp())
@@ -126,6 +166,9 @@ class Sandbox:
         shim = binaries / "aws"
         shim.write_text('#!/bin/sh\nexec %s %s "$@"\n' % (sys.executable, FAKE))
         shim.chmod(0o755)
+        (binaries / "op").write_text(FAKE_OP)
+        (binaries / "op").chmod(0o755)
+        self.op = self.dir / "op"
         self.log = self.dir / "calls.jsonl"
         self.state_path = self.dir / "state.json"
         self.scenario_path = self.dir / "scenario.json"
@@ -133,8 +176,35 @@ class Sandbox:
         self.scenario = {"identities": {}, "rules": [], "new_key": [NEW_KEY, NEW_SECRET]}
 
     def profile(self, name, **values):
-        self.state["profiles"][name] = values
+        """A profile; its static key fields go to $HOME/.aws/credentials."""
+        static = {k: v for k, v in values.items() if k in STATIC}
+        self.state["profiles"][name] = {k: v for k, v in values.items() if k not in STATIC}
+        if static:
+            ini = configparser.RawConfigParser()
+            ini.read(self.credentials)
+            ini[name] = static
+            self.credentials.parent.mkdir(exist_ok=True)
+            with self.credentials.open("w") as handle:
+                ini.write(handle)
         return self
+
+    @property
+    def credentials(self):
+        return self.dir / ".aws" / "credentials"
+
+    def static(self, name):
+        """The static key fields $HOME/.aws/credentials holds for a profile."""
+        ini = configparser.RawConfigParser()
+        ini.read(self.credentials)
+        return dict(ini[name]) if ini.has_section(name) else {}
+
+    def vault_item(self, title, vault="system-tools"):
+        path = self.op / vault / title / "credential"
+        return path.read_text() if path.is_file() else None
+
+    def registry(self):
+        path = self.config / "secrets" / "secrets.list"
+        return path.read_text() if path.is_file() else ""
 
     def user_arn(self, arn):
         self.scenario["user_arn"] = arn
@@ -173,6 +243,7 @@ class Sandbox:
             # is a separate process: a signal sent to the script alone reaches
             # the shell that is waiting, never the one holding the secret.
             start_new_session=True,
+            stdin=self.terminal(),
             env={
                 "PATH": "%s:%s" % (self.dir / "bin", os.environ["PATH"]),
                 "HOME": str(self.dir),
@@ -182,28 +253,45 @@ class Sandbox:
                 "FAKE_AWS_SCENARIO": str(self.scenario_path),
                 "KEY_PROPAGATION_TRIES": "2",
                 "KEY_PROPAGATION_SLEEP": "0",
+                "FAKE_OP": str(self.op),
+                "OP_SERVICE_ACCOUNT_TOKEN": "sa",
                 **environment,
             },
         )
 
-    def run(self, *args, **environment):
+    def terminal(self):
+        """A pty follower for a started script; both ends close at cleanup."""
+        leader, follower = pty.openpty()
+        self.fds = getattr(self, "fds", []) + [leader, follower]
+        return follower
+
+    def run(self, *args, tty=True, **environment):
         self.state_path.write_text(json.dumps(self.state))
         self.scenario_path.write_text(json.dumps(self.scenario))
-        done = subprocess.run(
-            ["/bin/sh", str(SCRIPT), *args],
-            capture_output=True, text=True,
-            env={
-                "PATH": "%s:%s" % (self.dir / "bin", os.environ["PATH"]),
-                "HOME": str(self.dir),
-                "SYSTEM_TOOLS_CONFIG": str(self.config),
-                "FAKE_AWS_LOG": str(self.log),
-                "FAKE_AWS_STATE": str(self.state_path),
-                "FAKE_AWS_SCENARIO": str(self.scenario_path),
-                "KEY_PROPAGATION_TRIES": "2",
-                "KEY_PROPAGATION_SLEEP": "0",
-                **environment,
-            },
-        )
+        leader, follower = pty.openpty() if tty else (None, None)
+        try:
+            done = subprocess.run(
+                ["/bin/sh", str(SCRIPT), *args],
+                capture_output=True, text=True,
+                stdin=follower if tty else subprocess.DEVNULL,
+                env={
+                    "PATH": "%s:%s" % (self.dir / "bin", os.environ["PATH"]),
+                    "HOME": str(self.dir),
+                    "SYSTEM_TOOLS_CONFIG": str(self.config),
+                    "FAKE_AWS_LOG": str(self.log),
+                    "FAKE_AWS_STATE": str(self.state_path),
+                    "FAKE_AWS_SCENARIO": str(self.scenario_path),
+                    "KEY_PROPAGATION_TRIES": "2",
+                    "KEY_PROPAGATION_SLEEP": "0",
+                    "FAKE_OP": str(self.op),
+                    "OP_SERVICE_ACCOUNT_TOKEN": "sa",
+                    **environment,
+                },
+            )
+        finally:
+            for fd in (leader, follower):
+                if fd is not None:
+                    os.close(fd)
         self.state = json.loads(self.state_path.read_text())
         return done
 
@@ -213,6 +301,8 @@ class Sandbox:
         return [json.loads(line) for line in self.log.read_text().splitlines() if line]
 
     def cleanup(self):
+        for fd in getattr(self, "fds", []):
+            os.close(fd)
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
@@ -483,6 +573,103 @@ class CommandCase(unittest.TestCase):
                 self.assertIn(noise, done.stderr)
                 self.assertIn("carries unconfigured permissions beyond agent-base", done.stderr)
 
+    # sd:13913 (sd:13896 decision 4): the agent key lives in 1Password, and
+    # the profile reads it through credential_process.
+    def assert_in_vault(self, box, key_id, secret):
+        title = "aws-x-agent-key-%s" % key_id.lower()
+        self.assertEqual(json.loads(box.vault_item(title)),
+                         {"Version": 1, "AccessKeyId": key_id, "SecretAccessKey": secret})
+        self.assertRegex(box.registry(), r"(?m)^aws-x-agent-key op://system-tools/%s/credential "
+                                         r"aws-setup - \d{4}-\d{2}-\d{2}$" % title)
+        self.assertEqual(box.registry().count("aws-x-agent-key "), 1)
+        process = box.state["profiles"]["agent-x"]["credential_process"]
+        self.assertTrue(process.endswith("local-secrets/secrets.sh get aws-x-agent-key"), process)
+        self.assertEqual(box.static("agent-x"), {})
+
+    def test_keys_stores_the_key_in_1password_behind_credential_process(self):
+        box = self.ready()
+        box.identity(NEW_KEY, AGENT_ARN)
+        done = box.run("keys", "x")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assert_in_vault(box, NEW_KEY, NEW_SECRET)
+        self.assertEqual(box.state["profiles"]["agent-x"]["region"], "eu-west-1")
+        self.assertNotIn("aws_secret_access_key", box.credentials.read_text() if box.credentials.exists() else "")
+        self.assertNotIn(NEW_SECRET, (box.dir / "op-argv.log").read_text())
+        for call in box.calls():
+            self.assertNotIn(NEW_SECRET, " ".join(call["argv"]))
+            self.assertNotIn(NEW_SECRET, call["stdin"] or "")
+        self.assertEqual(box.state["deleted"], [])
+
+    def test_rotate_moves_a_static_key_out_of_the_credentials_file(self):
+        box = self.ready()
+        box.profile("agent-x", aws_access_key_id=OLD_KEY, aws_secret_access_key="old-secret")
+        box.identity(OLD_KEY, AGENT_ARN)
+        box.identity(NEW_KEY, AGENT_ARN)
+        done = box.run("rotate", "x")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assert_in_vault(box, NEW_KEY, NEW_SECRET)
+        self.assertNotIn("old-secret", box.credentials.read_text())
+        self.assertIn("[admin-x]", box.credentials.read_text(), "another profile's lines stay")
+        self.assertEqual(box.state["deleted"], [OLD_KEY])
+
+    def test_rotate_in_1password_replaces_the_item(self):
+        box = self.ready()
+        box.identity(NEW_KEY, AGENT_ARN)
+        self.assertEqual(box.run("keys", "x").returncode, 0)
+        box.scenario["new_key"] = ["AKIASECOND", "second-secret"]
+        box.identity("AKIASECOND", AGENT_ARN)
+        done = box.run("rotate", "x")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assert_in_vault(box, "AKIASECOND", "second-secret")
+        self.assertIsNone(box.vault_item("aws-x-agent-key-akianewkey"), "the old item goes")
+        self.assertEqual(box.state["deleted"], [NEW_KEY])
+        self.assertIn("rotated %s -> AKIASECOND" % NEW_KEY, done.stdout)
+
+    def test_keys_and_rotate_refuse_without_a_terminal(self):
+        # Ruling #128728: rotation runs from a terminal, where 1Password
+        # can ask; a job has only the read-only service account.
+        box = self.ready()
+        box.identity(NEW_KEY, AGENT_ARN)
+        for command in ("keys", "rotate"):
+            with self.subTest(command=command):
+                done = box.run(command, "x", tty=False)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn("terminal", done.stderr)
+                self.assertEqual(box.state["created"], [])
+
+    def test_keys_refuses_a_profile_that_reads_a_key_from_1password(self):
+        box = self.ready()
+        box.identity(NEW_KEY, AGENT_ARN)
+        self.assertEqual(box.run("keys", "x").returncode, 0)
+        again = box.run("keys", "x")
+        self.assertEqual(again.returncode, 1)
+        self.assertIn("already has a key", again.stderr)
+
+    def test_a_failed_store_in_1password_deletes_the_key_and_leaves_the_profile(self):
+        box = self.ready()
+        box.identity(NEW_KEY, AGENT_ARN)
+        done = box.run("keys", "x", FAKE_OP_FAIL="item create")
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(box.state["deleted"], [NEW_KEY])
+        self.assertNotIn("aws-x-agent-key ", box.registry())
+        self.assertNotIn("credential_process", box.state["profiles"].get("agent-x", {}))
+
+    def test_a_rotation_the_profile_does_not_take_puts_the_old_key_back(self):
+        box = self.ready()
+        box.identity(NEW_KEY, AGENT_ARN)
+        self.assertEqual(box.run("keys", "x").returncode, 0)
+        before = box.registry()
+        box.scenario["new_key"] = ["AKIASECOND", "second-secret"]
+        box.identity("AKIASECOND", AGENT_ARN)
+        box.scenario["process_refused"] = True
+        done = box.run("rotate", "x")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn(NEW_KEY, done.stderr)
+        self.assertEqual(box.registry(), before)
+        self.assertIsNotNone(box.vault_item("aws-x-agent-key-akianewkey"))
+        self.assertIsNone(box.vault_item("aws-x-agent-key-akiasecond"))
+        self.assertEqual(box.state["deleted"], ["AKIASECOND"])
+
     def test_keys_refuses_a_dry_run(self):
         # It has no printing path: it creates a real key whatever DRY_RUN says.
         box = self.ready()
@@ -493,18 +680,18 @@ class CommandCase(unittest.TestCase):
 
     def test_keys_deletes_the_key_when_the_profile_does_not_authenticate(self):
         # The key answers from a credentials file of its own, so the store is
-        # happy. The profile carries an expired session token, so the profile
-        # is not usable. Reporting the key as stored would name a credential
-        # nothing can use, and would leave a live key no profile references.
+        # happy. The profile's reader is refused, so the profile is not
+        # usable. Reporting the key as stored would name a credential nothing
+        # can use, and would leave a live key no profile references.
         box = self.ready()
-        box.profile("agent-x", aws_session_token="stale")
         box.identity(NEW_KEY, AGENT_ARN)
+        box.scenario["process_refused"] = True
         done = box.run("keys", "x")
         self.assertEqual(done.returncode, 1)
         self.assertIn("did not authenticate", done.stderr)
         self.assertEqual(box.state["deleted"], [NEW_KEY])
-        self.assertEqual(box.state["profiles"]["agent-x"]["aws_access_key_id"], "")
-
+        self.assertNotIn("aws-x-agent-key ", box.registry())
+        self.assertIsNone(box.vault_item("aws-x-agent-key-akianewkey"))
     def test_rotate_refuses_a_dry_run(self):
         box = self.ready()
         box.profile("agent-x", aws_access_key_id=OLD_KEY, aws_secret_access_key="old")
@@ -520,13 +707,10 @@ class CommandCase(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         for call in box.calls():
             self.assertNotIn(NEW_SECRET, " ".join(call["argv"]), call["rest"][:2])
+            self.assertNotIn(NEW_SECRET, call["stdin"] or "", call["rest"][:2])
         self.assertNotIn(NEW_SECRET, done.stdout + done.stderr)
-        piped = [c for c in box.calls() if c["stdin"] and NEW_SECRET in c["stdin"]]
-        self.assertEqual(len(piped), 1, "the secret should go down one pipe")
-        self.assertEqual(piped[0]["rest"], ["configure"])
-        self.assertEqual(box.state["profiles"]["agent-x"]["aws_secret_access_key"], NEW_SECRET)
-        self.assertEqual(box.state["profiles"]["agent-x"]["region"], "eu-west-1")
-
+        self.assertNotIn(NEW_SECRET, (box.dir / "op-argv.log").read_text())
+        self.assertIn(NEW_SECRET, box.vault_item("aws-x-agent-key-akianewkey"))
     def test_a_key_that_answers_as_somebody_else_is_never_stored(self):
         box = self.ready()
         box.identity(NEW_KEY, OTHER_ARN)
@@ -556,7 +740,7 @@ class CommandCase(unittest.TestCase):
         done = box.run("keys", "x")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(box.state["deleted"], [])
-        self.assertEqual(box.state["profiles"]["agent-x"]["aws_access_key_id"], NEW_KEY)
+        self.assertIn(NEW_KEY, box.vault_item("aws-x-agent-key-akianewkey"))
 
     def test_a_key_is_not_created_when_the_user_cannot_be_read(self):
         # Both sides of the identity comparison would be empty if the lookup
@@ -571,61 +755,33 @@ class CommandCase(unittest.TestCase):
         self.assertNotIn("agent-x", box.state["profiles"])
 
     def test_a_key_that_cannot_be_written_into_the_profile_is_deleted(self):
-        # store_new_key runs inside a command substitution, where an exit ends
-        # that subshell alone. A `die` on the write left the key it had just
-        # created live, with nothing running to delete it.
+        # A failed write must not leave the key it had just created live,
+        # nor a registry line naming it.
         box = self.ready()
         box.identity(NEW_KEY, AGENT_ARN)
-        box.refuse("configure", stderr="cannot write the credentials file")
+        process = "%s get aws-x-agent-key" % shlex.quote(str(HERE.parent.parent / "local-secrets/secrets.sh"))
+        box.refuse("configure", "set", "credential_process", process,
+                   stderr="cannot write the config file")
         done = box.run("keys", "x")
         self.assertEqual(done.returncode, 1)
         self.assertEqual(box.state["created"], [NEW_KEY])
         self.assertEqual(box.state["deleted"], [NEW_KEY])
-
-    def test_a_key_the_profile_persisted_before_failing_is_taken_back_out(self):
-        # `aws configure` writes the credentials before the configuration, so
-        # a failure between the two persists the key and still fails. Deleting
-        # the key and leaving it named in the profile refused every later
-        # `keys` in the name of a key that no longer exists.
+        self.assertNotIn("aws-x-agent-key ", box.registry())
+        self.assertIsNone(box.vault_item("aws-x-agent-key-akianewkey"))
+    def test_a_failed_keys_leaves_nothing_the_next_keys_refuses_on(self):
+        # A failed run left a profile naming a key that no longer exists,
+        # and every later `keys` refused in its name. The registry line is
+        # what the profile reads, so a failure takes it back out.
         box = self.ready()
         box.identity(NEW_KEY, AGENT_ARN)
-        box.partial_write()
-        done = box.run("keys", "x")
-        self.assertEqual(done.returncode, 1)
-        self.assertEqual(box.state["deleted"], [NEW_KEY])
-        self.assertNotEqual(box.state["profiles"].get("agent-x", {}).get("aws_access_key_id"),
-                            NEW_KEY)
-        # And the next attempt is not refused by what the failed one left.
-        box.partial_write(False)
+        box.scenario["process_refused"] = True
+        self.assertEqual(box.run("keys", "x").returncode, 1)
+        box.scenario["process_refused"] = False
         box.scenario["new_key"] = ["AKIASECOND", "second-secret"]
         box.identity("AKIASECOND", AGENT_ARN)
         again = box.run("keys", "x")
         self.assertEqual(again.returncode, 0, again.stderr)
-        self.assertEqual(box.state["profiles"]["agent-x"]["aws_access_key_id"], "AKIASECOND")
-
-    def test_a_profile_that_could_not_be_cleared_says_so_instead_of_claiming_it_was(self):
-        # `keys` refuses while the profile names a key, so a cleanup that
-        # failed silently sent the operator away from the one thing left to
-        # repair by hand and left every later run refused in the name of a key
-        # that no longer exists.
-        box = self.ready()
-        box.identity(NEW_KEY, AGENT_ARN)
-        box.partial_write()
-        box.refuse("configure", "set", "aws_access_key_id", "")
-        done = box.run("keys", "x")
-        self.assertEqual(done.returncode, 1)
-        self.assertIn("clear it by hand", done.stderr)
-
-    def test_a_cleared_profile_is_not_reported_as_needing_repair(self):
-        # The other half of the pair: the same failure with a cleanup that
-        # works must not tell the operator to go and repair anything.
-        box = self.ready()
-        box.identity(NEW_KEY, AGENT_ARN)
-        box.partial_write()
-        done = box.run("keys", "x")
-        self.assertEqual(done.returncode, 1)
-        self.assertNotIn("clear it by hand", done.stderr)
-
+        self.assertIn("AKIASECOND", box.vault_item("aws-x-agent-key-akiasecond"))
     def test_an_interrupted_probe_leaves_no_secret_on_disk(self):
         # The probe writes the new secret into a temporary file of its own.
         # Without a trap, a Ctrl-C or a SIGTERM between that write and the
@@ -670,13 +826,16 @@ class CommandCase(unittest.TestCase):
         box.profile("agent-x", aws_access_key_id=OLD_KEY, aws_secret_access_key="old-secret")
         box.identity(OLD_KEY, AGENT_ARN)
         box.identity(NEW_KEY, AGENT_ARN)
-        box.refuse("configure", stderr="cannot write the credentials file")
+        process = "%s get aws-x-agent-key" % shlex.quote(str(HERE.parent.parent / "local-secrets/secrets.sh"))
+        box.refuse("configure", "set", "credential_process", process,
+                   stderr="cannot write the config file")
         done = box.run("rotate", "x")
         self.assertEqual(done.returncode, 1)
         self.assertIn(OLD_KEY, done.stderr)
         self.assertNotIn(OLD_KEY, box.state["deleted"])
         self.assertEqual(box.state["deleted"], [NEW_KEY])
-
+        self.assertEqual(box.static("agent-x"),
+                         {"aws_access_key_id": OLD_KEY, "aws_secret_access_key": "old-secret"})
     def test_rotate_keeps_the_old_key_when_the_new_one_never_answers(self):
         box = self.ready()
         box.profile("agent-x", aws_access_key_id=OLD_KEY, aws_secret_access_key="old-secret")
@@ -685,7 +844,7 @@ class CommandCase(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertEqual(box.state["deleted"], [NEW_KEY])
         self.assertNotIn(OLD_KEY, box.state["deleted"])
-        self.assertEqual(box.state["profiles"]["agent-x"],
+        self.assertEqual(box.static("agent-x"),
                          {"aws_access_key_id": OLD_KEY, "aws_secret_access_key": "old-secret"})
 
     def test_rotate_deletes_the_old_key_only_after_the_profile_holds_the_new_one(self):
@@ -696,9 +855,9 @@ class CommandCase(unittest.TestCase):
         done = box.run("rotate", "x")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(box.state["deleted"], [OLD_KEY])
-        self.assertEqual(box.state["profiles"]["agent-x"]["aws_access_key_id"], NEW_KEY)
+        self.assertIn(NEW_KEY, box.vault_item("aws-x-agent-key-akianewkey"))
         order = [call["rest"] for call in box.calls()]
-        wrote = order.index(["configure"])
+        wrote = [rest[:3] for rest in order].index(["configure", "set", "credential_process"])
         deleted = [i for i, rest in enumerate(order)
                    if rest[:2] == ["iam", "delete-access-key"]]
         self.assertEqual(len(deleted), 1)
