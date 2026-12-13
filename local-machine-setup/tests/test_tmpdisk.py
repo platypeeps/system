@@ -230,6 +230,10 @@ class TmpdiskTest(unittest.TestCase):
         write_stub(self.stubs, "df", '#!/bin/sh\n[ -n "$FAKE_USED" ] || exit 1\n'
                    'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"\n'
                    'echo "/dev/disk1s1 65536 $FAKE_USED 1 1% $3"\n')
+        # The holders of a busy disk, in lsof's -F pcn layout, from
+        # FAKE_LSOF; unset, lsof names none and exits 1 as it does then.
+        write_stub(self.stubs, "lsof", '#!/bin/sh\n[ -n "$FAKE_LSOF" ] || exit 1\n'
+                   '[ "$1 $2 $3" = "-F pcn +f" ] || exit 2\nprintf "%s" "$FAKE_LSOF"\n')
         self.lock = self.state / "tmpdisk.lock"
         self.record = self.state / "tmpdisk.device"
         fixture_config.seal(self, self.stubs)
@@ -724,6 +728,20 @@ exec /bin/mv "$@"
         self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
         self.assertEqual(value.read_text(), str(self.mount))
         self.assertEqual([image["dev"] for image in self.images()], [dev])
+
+    def test_a_busy_detach_names_its_holders(self):
+        # sd:13712: the 12-12 report said only "run lsof"; by the time
+        # someone did, the gate folders the Docker VM held were gone.
+        dev = self.bloated_disk()
+        gate = self.mount / "sd-local-gate-81537-example"
+        listing = (f"p4242\ncVirtualMachine\nf12\nn{gate}/tree/a\nf13\nn{gate}/tree/b\n"
+                   f"f14\nn{self.mount}/sd-local-gate-80043-example/tree\n")
+        lines = self.run_stage("--apply", fail="detach", fail_rc="16",
+                               extra={**self.waited(), "FAKE_LSOF": listing}, **self.BLOATED)
+        self.assertIn(f"  DIFFERS {self.mount} is busy: hdiutil detach {dev} exited 16; "
+                      "the next run makes it again; holders: VirtualMachine (pid 4242, 3 handles) in "
+                      "sd-local-gate-81537-example, sd-local-gate-80043-example; "
+                      f"lsof +f -- {self.mount}", lines)
 
     def test_stopped_after_the_detach_the_next_run_makes_the_disk(self):
         self.bloated_disk()
