@@ -114,7 +114,7 @@ In `off`, it also takes the OTel export out of Claude Code's
 `status` exits 0 when both containers run, the collector health check
 answers and Phoenix `/healthz` answers with HTTP 2xx. It exits 3 when the
 service was never started here, and 1 when it was started and is now gone,
-partly running or failing. `local-health-check` reads those codes.
+partly running or failing. `local-health-check` reads these codes.
 
 ## The permanent record
 

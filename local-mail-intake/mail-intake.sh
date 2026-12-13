@@ -38,6 +38,8 @@ usage: mail-intake.sh fetch|peek|report|stamp|status|test
             --all includes rows already delivered
   stamp     mark rows delivered, up to --through TIMESTAMP, default now
   status    config, aliases, server reachability, undelivered count
+            exit 0 ok, 3 not configured or never fetched, 1 broken;
+            local-health-check reads these codes
   test      run the unittest suite in tests/
 
 Whose move it is comes from who spoke last and nothing else. No attempt is

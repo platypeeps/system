@@ -17,8 +17,11 @@ import errno
 import hashlib
 import importlib.util
 import io
+import json
 import os
+import random
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -846,7 +849,7 @@ class MaskRewrite(unittest.TestCase):
         before = os.stat(path)
         result = self.mod.mask_file(str(path), [], self.pats, True)
         after = os.stat(path)
-        self.assertEqual(result, (0, 1))
+        self.assertEqual((result.count, result.pcount, result.left), (0, 1, []))
         self.assertEqual(path.read_text(), '{"line": 1, "text": "token %s"}\n' % self.MASKED)
         self.assertEqual((after.st_size, after.st_ino, after.st_mode), (before.st_size, before.st_ino, before.st_mode))
 
@@ -947,13 +950,13 @@ class MaskRewrite(unittest.TestCase):
 
     def test_a_token_across_a_4k_boundary_is_written_by_one_pwrite(self):
         path = self.root / "big.jsonl"
-        head = b"x" * (4096 - 10)
-        path.write_bytes(head + self.TOKEN.encode() + b"\n")
+        head = b'{"t": "' + b"x" * (4096 - 10 - 7)
+        path.write_bytes(head + self.TOKEN.encode() + b'"}\n')
         patch, calls = self.fail_on_second("pwrite", lambda real, *a: real(*a))
         with patch:
             self.mod.mask_file(str(path), [], self.pats, True)
         self.assertEqual([(len(bytes(data)), offset) for _fd, data, offset in calls], [(len(self.TOKEN), len(head))])
-        self.assertEqual(path.read_bytes(), head + self.MASKED.encode() + b"\n")
+        self.assertEqual(path.read_bytes(), head + self.MASKED.encode() + b'"}\n')
 
     def test_overlapping_matches_are_one_span_and_one_pwrite(self):
         path = self.root / "history"
@@ -1161,6 +1164,816 @@ class HelpRunsNoCommand(unittest.TestCase):
         self.assertFalse(ran, "help ran the `scan` stub")
         self.assertIn("a bare call, or `scan`", result.stdout)
         self.assertIn("usage: scan-for-secrets.sh ", result.stdout)
+
+
+def load_store_pairs():
+    sys.path.insert(0, str(FOLDER))
+    spec = importlib.util.spec_from_file_location("store_pairs", FOLDER / "store_pairs.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class StoreValues(unittest.TestCase):
+    """sd:13543: a secret held only in local-secrets, in no format the
+    pattern pass knows and absent from env.sh, is still found by Pass 2 and
+    masked, and its value reaches no argument list. A fake `security` plays
+    the Keychain store; rg and grep shims record every argument they get."""
+
+    #: No known prefix; joined here, so this file is not a finding.
+    SECRET = "zz" + "Qx7mP2" * 4
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name).resolve()
+        self.home = self.root / "home"
+        (self.home / ".config" / "shell").mkdir(parents=True)
+        (self.root / "scratch").mkdir()
+        (self.root / "tree").mkdir()
+        registry = self.root / "config" / "secrets" / "secrets.list"
+        registry.parent.mkdir(parents=True)
+        registry.write_text("example-store-token keychain:system-tools/example-store-token"
+                            " local-notify personal -\n", encoding="utf-8")
+        self.stub = self.root / "stub"
+        self.stub.mkdir()
+        self.argv_log = self.root / "argv.log"
+        self.write_stub("security", "case \"$*\" in *system-tools/example-store-token*) "
+                                    "printf '%s\\n' \"$FAKE_STORE_VALUE\"; exit 0 ;; esac\nexit 44\n")
+        self.value = self.SECRET
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def write_stub(self, name, body):
+        path = self.stub / name
+        path.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        path.chmod(0o755)
+
+    def env(self, searcher_path):
+        # Each searcher records its argv, then runs the real one.
+        for tool in ("rg", "grep"):
+            real = shutil.which(tool, path=searcher_path)
+            if real:
+                self.write_stub(tool, f'printf \'%s\\n\' "$@" >> "{self.argv_log}"\nexec "{real}" "$@"\n')
+            else:
+                (self.stub / tool).unlink(missing_ok=True)
+        env = dict(os.environ, HOME=str(self.home), SYSTEM_TOOLS_CONFIG=str(self.root / "config"),
+                   PATH=f"{self.stub}:{searcher_path}", S4S_SCRATCH_ROOTS=str(self.root / "scratch"),
+                   FAKE_STORE_VALUE=self.value)
+        env.pop("S4S_CONF", None)
+        env.pop("S4S_PAIRS", None)
+        env.pop("OP_SERVICE_ACCOUNT_TOKEN", None)
+        return env
+
+    def run_script(self, *args, path=None, cwd=None):
+        return subprocess.run(["sh", str(SCRIPT), *args], cwd=cwd or self.root / "tree",
+                              env=self.env(path or "/usr/bin:/bin"), capture_output=True, text=True,
+                              timeout=120, stdin=subprocess.DEVNULL, check=False)
+
+    def test_scan_finds_a_store_only_value_and_never_passes_it_as_an_argument(self):
+        (self.root / "tree" / "notes.txt").write_text("pasted %s here\n" % self.SECRET, encoding="utf-8")
+        for searcher, path in UrlCredentials.SEARCHERS.items():
+            with self.subTest(searcher=searcher):
+                self.argv_log.unlink(missing_ok=True)
+                result = self.run_script("scan", path=path)
+                self.assertIn("YOURS: $secret:line-1 found in", result.stdout, result.stderr)
+                self.assertNotIn(self.SECRET, result.stdout + result.stderr)
+                self.assertTrue(self.argv_log.exists())
+                self.assertNotIn(self.SECRET, self.argv_log.read_text())
+
+    def test_scan_finds_a_quoted_value_in_its_json_escaped_form(self):
+        # Lead ruling on sd:13543: a value holding a quote or a backslash
+        # stays in Pass 2, and a JSON file holds it escaped.
+        self.value = 'Qx7mP2"abc\\123zz'
+        (self.root / "tree" / "notes.json").write_text(json.dumps({"pasted": self.value}) + "\n", encoding="utf-8")
+        for searcher, path in UrlCredentials.SEARCHERS.items():
+            with self.subTest(searcher=searcher):
+                result = self.run_script("scan", path=path)
+                self.assertIn("YOURS: $secret:line-1 found in", result.stdout, result.stderr)
+
+    def test_scan_finds_a_value_in_its_html_escaped_form(self):
+        # A Go writer holds < > & and U+2028 escaped and é raw; Gson = and
+        # ' too (review of 3603). The mask's file list reads the same.
+        self.value = "Qx7mP2é<abc>&='\u2028zz"
+        for written in ("Qx7mP2é\\u003cabc\\u003e\\u0026='\\u2028zz",
+                        "Qx7mP2é\\u003Cabc\\u003E\\u0026\\u003d\\u0027\\u2028zz"):
+            (self.root / "tree" / "notes.json").write_text('{"pasted": "%s"}\n' % written, encoding="utf-8")
+            for searcher, path in UrlCredentials.SEARCHERS.items():
+                with self.subTest(searcher=searcher, written=written):
+                    result = self.run_script("scan", path=path)
+                    self.assertIn("YOURS: $secret:line-1 found in", result.stdout, result.stderr)
+                    session = self.home / ".codex" / "sessions" / "rollout.jsonl"
+                    session.parent.mkdir(parents=True, exist_ok=True)
+                    session.write_text('{"text": "%s"}\n' % written, encoding="utf-8")
+                    result = self.run_script("mask", "--apply", "--no-prune", path=path, cwd=self.home)
+                    self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                    self.assertNotIn("zz", json.loads(session.read_text())["text"])
+
+    def test_a_long_value_is_found_and_masked_by_every_searcher(self):
+        # Review of build 3603: a 9,000-character value made one regex
+        # grep could not hold ("out of memory", error discarded), and the
+        # mask list sends every value's pattern at once, so one long value
+        # hid them all. The search pattern covers a bounded prefix.
+        self.value = "Zq7Qx7mP2" * 1000
+        registry = self.root / "config" / "secrets" / "secrets.list"
+        registry.write_text(registry.read_text() + "example-short-token keychain:system-tools/example-short-token"
+                            " local-notify personal -\n", encoding="utf-8")
+        self.write_stub("security", "case \"$*\" in *system-tools/example-store-token*) "
+                                    "printf '%s\\n' \"$FAKE_STORE_VALUE\"; exit 0 ;; "
+                                    "*system-tools/example-short-token*) echo " + self.SECRET
+                                    + "; exit 0 ;; esac\nexit 44\n")
+        (self.root / "tree" / "notes.txt").write_text("pasted %s here\n" % self.value, encoding="utf-8")
+        for searcher, path in UrlCredentials.SEARCHERS.items():
+            with self.subTest(searcher=searcher):
+                result = self.run_script("scan", path=path)
+                self.assertIn("YOURS: $secret:line-1 found in", result.stdout, result.stderr)
+                sessions = self.home / ".codex" / "sessions"
+                sessions.mkdir(parents=True, exist_ok=True)
+                (sessions / "long.jsonl").write_text('{"text": "value %s"}\n' % self.value, encoding="utf-8")
+                (sessions / "short.jsonl").write_text('{"text": "value %s"}\n' % self.SECRET, encoding="utf-8")
+                result = self.run_script("mask", "--apply", "--no-prune", path=path, cwd=self.home)
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertNotIn("Zq7Qx7mP2", (sessions / "long.jsonl").read_text())
+                self.assertNotIn(self.SECRET, (sessions / "short.jsonl").read_text())
+
+    def test_critical_finds_a_store_only_value(self):
+        notes = self.home / "repos" / "example" / "notes.txt"
+        notes.parent.mkdir(parents=True)
+        notes.write_text("pasted %s here\n" % self.SECRET, encoding="utf-8")
+        result = self.run_script("critical", cwd=self.home)
+        self.assertIn("YOURS: $secret:line-1 found in", result.stdout, result.stderr)
+        self.assertNotIn(self.SECRET, result.stdout + result.stderr)
+
+    def test_mask_redacts_a_store_only_value_in_place(self):
+        session = self.home / ".codex" / "sessions" / "rollout.jsonl"
+        session.parent.mkdir(parents=True)
+        session.write_text('{"text": "value %s"}\n' % self.SECRET, encoding="utf-8")
+        result = self.run_script("mask", "--apply", "--no-prune", path=os.environ.get("PATH", "/usr/bin:/bin"),
+                                 cwd=self.home)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        text = session.read_text()
+        self.assertNotIn(self.SECRET, text)
+        # The mask names the registry line, never the name column.
+        self.assertIn("<masked:$secret:line-1>", text)
+        self.assertNotIn(self.SECRET, result.stdout + result.stderr)
+        self.assertNotIn(self.SECRET, self.argv_log.read_text() if self.argv_log.exists() else "")
+
+    # Review of build 3603, class "a store value printed through a file
+    # path": rg and grep print the path of each hit, and mask_files.py
+    # names each file it masks, skips or fails. A path can hold the value.
+
+    def test_a_value_in_a_file_name_reaches_no_scan_output(self):
+        token = "ghp_" + "Zq7" * 12      # Pass 1 prints this file's path too
+        named = self.root / "tree" / ("pasted-%s.txt" % self.SECRET)
+        named.write_text("pasted %s here\n%s\n" % (self.SECRET, token), encoding="utf-8")
+        for searcher, path in UrlCredentials.SEARCHERS.items():
+            with self.subTest(searcher=searcher):
+                result = self.run_script("scan", path=path)
+                self.assertIn("YOURS: $secret:line-1 found in", result.stdout, result.stderr)
+                self.assertIn("GitHub classic PAT", result.stdout, result.stderr)
+                self.assertNotIn(self.SECRET, result.stdout + result.stderr)
+
+    def test_a_value_in_a_file_name_reaches_no_mask_output(self):
+        folder = self.home / ".codex" / "sessions"
+        folder.mkdir(parents=True)
+        session = folder / ("rollout-%s.jsonl" % self.SECRET)
+        session.write_text('{"text": "value %s"}\n' % self.SECRET, encoding="utf-8")
+        for args in (("mask", "--no-prune"), ("mask", "--apply", "--no-prune")):
+            with self.subTest(args=args):
+                result = self.run_script(*args, path=os.environ.get("PATH", "/usr/bin:/bin"), cwd=self.home)
+                self.assertIn("your-key value", result.stdout, result.stderr)
+                self.assertNotIn(self.SECRET, result.stdout + result.stderr)
+        self.assertNotIn(self.SECRET, session.read_text())
+
+    def test_a_value_in_a_failed_file_name_reaches_no_mask_output(self):
+        # The skip, FAILED and LEFT lines name the path, an OSError too.
+        mod = load_mask_files()
+        with tempfile.TemporaryDirectory() as tmp:
+            left = Path(tmp) / ("left-%s.jsonl" % self.SECRET)
+            left.write_bytes(b'{"n": 123456789012345}\n')
+            missing = Path(tmp) / ("gone-%s.txt" % self.SECRET)
+            done = subprocess.run([sys.executable, str(mod.__file__)], input="%s\n%s\n" % (left, missing),
+                                  capture_output=True, text=True, timeout=30, check=False,
+                                  env=dict(os.environ, S4S_APPLY="1", S4S_PATTERNS="",
+                                           S4S_PAIRS="secret:x=123456789012\nsecret:line-1=" + self.SECRET))
+            self.assertIn("LEFT", done.stderr)
+            self.assertIn("skip", done.stderr)
+            self.assertNotIn(self.SECRET, done.stdout + done.stderr)
+
+    def test_mask_redacts_an_escaped_value_and_the_record_still_parses(self):
+        self.value = 'Qx7mP2"abc\\123zz'
+        session = self.home / ".codex" / "sessions" / "rollout.jsonl"
+        session.parent.mkdir(parents=True)
+        session.write_text(json.dumps({"text": "value " + self.value}) + "\n", encoding="utf-8")
+        result = self.run_script("mask", "--apply", "--no-prune", path=os.environ.get("PATH", "/usr/bin:/bin"),
+                                 cwd=self.home)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        record = json.loads(session.read_text())
+        self.assertNotIn(self.value, record["text"])
+        self.assertIn("*" * 12, record["text"])
+
+    def test_shell_tracing_prints_no_value(self):
+        # Review of build 3603: `sh -x`, or an exported SHELLOPTS=xtrace,
+        # traced every assignment and printf that held a store value.
+        (self.root / "tree" / "notes.txt").write_text("pasted %s here\n" % self.SECRET, encoding="utf-8")
+        session = self.home / ".codex" / "sessions" / "rollout.jsonl"
+        session.parent.mkdir(parents=True)
+        session.write_text('{"text": "value %s"}\n' % self.SECRET, encoding="utf-8")
+        notes = self.home / "repos" / "example" / "notes.txt"
+        notes.parent.mkdir(parents=True)
+        notes.write_text("pasted %s here\n" % self.SECRET, encoding="utf-8")
+        found = "YOURS: $secret:line-1"
+        for how in ("sh -x", "SHELLOPTS"):
+            # The inherited PATH has rg, whose `xargs sh -c` child holds the value too.
+            inherited = os.environ.get("PATH", "/usr/bin:/bin")
+            for mode, cwd, seen, path in ((["scan"], None, found, inherited), (["scan"], None, found, "/usr/bin:/bin"),
+                                          (["critical"], self.home, found, inherited),
+                                          (["mask", "--no-prune"], self.home, "1 your-key value(s)", inherited)):
+                with self.subTest(how=how, mode=mode, path=path):
+                    env = self.env(path)
+                    argv = ["sh", "-x", str(SCRIPT), *mode] if how == "sh -x" else ["sh", str(SCRIPT), *mode]
+                    if how == "SHELLOPTS":
+                        env["SHELLOPTS"] = "xtrace"
+                    result = subprocess.run(argv, cwd=cwd or self.root / "tree", env=env, capture_output=True,
+                                            text=True, timeout=120, stdin=subprocess.DEVNULL, check=False)
+                    self.assertIn(seen, result.stdout + result.stderr)
+                    self.assertNotIn(self.SECRET, result.stdout + result.stderr)
+
+    #: A store value with a slash, a quote and a non-ASCII letter, and the
+    #: ways a JSON writer can hold it (review of build 3603): ensure_ascii,
+    #: an escaped slash, upper-case hex.
+    ESCAPED = 'Qx7mP2/abc"123\u00e9zz'
+
+    def escaped_records(self):
+        text = "value " + self.ESCAPED
+        plain = json.dumps({"text": text}, ensure_ascii=True)
+        return {"ascii": plain, "slash": plain.replace("/", "\\/"), "upper": plain.replace("\\u00e9", "\\u00E9")}
+
+    def test_scan_finds_a_value_in_every_json_escape_form(self):
+        self.value = self.ESCAPED
+        for form, record in self.escaped_records().items():
+            for searcher, path in UrlCredentials.SEARCHERS.items():
+                with self.subTest(form=form, searcher=searcher):
+                    (self.root / "tree" / "notes.json").write_text(record + "\n", encoding="utf-8")
+                    result = self.run_script("scan", path=path)
+                    self.assertIn("YOURS: $secret:line-1 found in", result.stdout, result.stderr)
+
+    def test_mask_masks_a_value_in_every_json_escape_form(self):
+        self.value = self.ESCAPED
+        session = self.home / ".codex" / "sessions" / "rollout.jsonl"
+        session.parent.mkdir(parents=True)
+        for form, record in self.escaped_records().items():
+            with self.subTest(form=form):
+                session.write_text(record + "\n", encoding="utf-8")
+                result = self.run_script("mask", "--apply", "--no-prune", path=os.environ.get("PATH", "/usr/bin:/bin"),
+                                         cwd=self.home)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                masked = json.loads(session.read_text())["text"]
+                self.assertNotIn(self.ESCAPED, masked)
+                self.assertIn("<masked:$secret:line-1>", masked)
+
+    def test_one_unreadable_item_costs_that_item_only(self):
+        # Review of sd:13543: one missing item failed the batch read, and
+        # every readable store value went unsearched and unmasked.
+        registry = self.root / "config" / "secrets" / "secrets.list"
+        registry.write_text("example-missing-token keychain:system-tools/example-missing-token"
+                            " local-notify personal -\n" + registry.read_text(), encoding="utf-8")
+        (self.root / "tree" / "notes.txt").write_text("pasted %s here\n" % self.SECRET, encoding="utf-8")
+        result = self.run_script("scan")
+        self.assertIn("YOURS: $secret:line-2 found in", result.stdout, result.stderr)
+        self.assertIn("local-secrets value not read: registry line 1:", result.stderr)
+        self.assertNotIn(self.SECRET, result.stdout + result.stderr)
+
+    def test_a_credential_in_the_name_column_reaches_no_output(self):
+        # Lane review of sd:13543: a credential pasted into the registry's
+        # name column reached the scan's stderr, its report and the mask.
+        pasted = "ghp" + "Qx7mP2" * 6
+        registry = self.root / "config" / "secrets" / "secrets.list"
+        registry.write_text(f"{pasted} keychain:system-tools/example-store-token\n"
+                            f"{pasted}x keychain:system-tools/example-missing\n", encoding="utf-8")
+        (self.root / "tree" / "notes.txt").write_text("pasted %s here\n" % self.SECRET, encoding="utf-8")
+        result = self.run_script("scan")
+        self.assertIn("YOURS: $secret:line-1 found in", result.stdout, result.stderr)
+        self.assertIn("local-secrets value not read: registry line 2:", result.stderr)
+        self.assertNotIn(pasted, result.stdout + result.stderr)
+
+    def test_a_helper_that_exits_non_zero_keeps_the_values_it_printed(self):
+        # Review of sd:13543: `$(helper) || VAR=""` dropped every value the
+        # helper had printed when it then exited non-zero.
+        real = shutil.which("python3")
+        self.write_stub("python3", f'case "$1" in */store_pairs.py) "{real}" "$@"; exit 1 ;; esac\n'
+                                   f'exec "{real}" "$@"\n')
+        (self.root / "tree" / "notes.txt").write_text("pasted %s here\n" % self.SECRET, encoding="utf-8")
+        result = self.run_script("scan")
+        self.assertIn("YOURS: $secret:line-1 found in", result.stdout, result.stderr)
+        self.assertIn("store_pairs.py exited 1", result.stderr)
+
+    def test_an_unreadable_store_is_named_and_the_scan_goes_on(self):
+        self.write_stub("security", "exit 44\n")
+        (self.root / "tree" / "notes.txt").write_text("nothing\n", encoding="utf-8")
+        result = self.run_script("scan")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("local-secrets value not read: registry line 1:", result.stderr)
+
+
+class StorePairs(unittest.TestCase):
+    """store_pairs.py's own rules (sd:13543)."""
+
+    def test_a_rejected_reference_never_reaches_the_diagnostic(self):
+        # Lane review of sd:13543: a credential pasted into the registry's
+        # reference column reached the weekly scan's log through the
+        # per-name diagnostic. It names the item, never the reference.
+        store_pairs = load_store_pairs()
+        secret = "ghp_" + "x" * 36
+
+        def read_all(names, env, why):
+            if len(names) > 1:
+                return None
+            print(f"CACHE example: ref {names[0][1]} is no op:// or keychain:<service>; nothing written", file=why)
+            return None
+
+        err = io.StringIO()
+        with mock.patch.object(store_pairs.sc, "read_all", side_effect=read_all), \
+                mock.patch.object(store_pairs.sc, "ref_for", side_effect=lambda name, ref, env: ref):
+            store_pairs.read_each([("example", secret, 1), ("other", "op://v/i/f", 2)], {}, err)
+        self.assertIn("local-secrets value not read: registry line 1:", err.getvalue())
+        self.assertNotIn(secret, err.getvalue())
+
+    #: A credential pasted into the registry's name column; it matches
+    #: NAME, so only the output can keep it out of the log. Joined here,
+    #: so this file is not a finding.
+    PASTED = "ghp" + "Qx7mP2" * 6
+
+    def test_a_credential_in_the_name_column_never_reaches_the_diagnostic(self):
+        # Lane review of sd:13543: the per-item diagnostic (and the op-down
+        # one after it) printed the name column, where a pasted credential
+        # lands in the weekly scan's log. Both name the registry line.
+        store_pairs = load_store_pairs()
+
+        def read_all(names, env, why):
+            if len(names) > 1:
+                return None
+            print(f"CACHE {names[0][0]}: op inject timed out; nothing written", file=why)
+            return None
+
+        err = io.StringIO()
+        names = [(self.PASTED, "op://v/i/f", 1), ("other-token", "op://v/j/f", 2)]
+        with mock.patch.object(store_pairs.sc, "read_all", side_effect=read_all), \
+                mock.patch.object(store_pairs.sc, "ref_for", side_effect=lambda name, ref, env: ref):
+            store_pairs.read_each(names, {}, err)
+        self.assertNotIn(self.PASTED, err.getvalue())
+        self.assertIn("local-secrets value not read: registry line 1:", err.getvalue())
+        self.assertIn("local-secrets value not read: registry line 2: op did not answer", err.getvalue())
+
+    def test_a_short_name_leaves_the_reason_readable(self):
+        # The name is replaced as a whole word only: a one-letter name must
+        # not garble the words that hold its letter.
+        store_pairs = load_store_pairs()
+
+        def read_all(names, env, why):
+            if len(names) > 1:
+                return None
+            print(f"CACHE {names[0][0]}: op inject timed out; op returned 0 of 1 names (lacks {names[0][0]})",
+                  file=why)
+            return None
+
+        err = io.StringIO()
+        with mock.patch.object(store_pairs.sc, "read_all", side_effect=read_all), \
+                mock.patch.object(store_pairs.sc, "ref_for", side_effect=lambda name, ref, env: ref):
+            store_pairs.read_each([("e", "op://v/i/f", 1), ("n", "op://v/j/f", 2)], {}, err)
+        self.assertIn("local-secrets value not read: registry line 1: CACHE <name>: op inject timed out;"
+                      " op returned 0 of 1 names (lacks <name>)", err.getvalue())
+
+    def test_a_credential_in_the_name_column_never_becomes_a_label(self):
+        # The label goes to Pass 2's report and into every mask written in
+        # a file: it names the registry line, never the name column.
+        store_pairs = load_store_pairs()
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = Path(tmp) / "secrets" / "secrets.list"
+            registry.parent.mkdir()
+            registry.write_text(f"# comment\n{self.PASTED} op://v/i/f\n", encoding="utf-8")
+            env = {"SYSTEM_TOOLS_CONFIG": tmp}
+            with mock.patch.object(store_pairs.sc, "read_all",
+                                   return_value={self.PASTED: b"Qx7mP2abc123zz"}):
+                out = store_pairs.pairs(env, io.StringIO())
+        self.assertEqual(["secret:line-2=Qx7mP2abc123zz"], out)
+
+    def test_which_values_become_pairs(self):
+        # A quote or a backslash stays: Pass 2 must still find it (lead
+        # ruling on sd:13543). Short, multi-line, undecodable and env.sh's
+        # own values do not.
+        store_pairs = load_store_pairs()
+        values = {"slash": b"Qx7mP2abc123\\", "quote": b'Qx7mP2abc12"3', "plain": b"Qx7mP2abc123zz",
+                  "short": b"Qx7mP2", "lines": b"Qx7mP2abc123\nzz", "nul": b"Qx7mP2abc123\0zz",
+                  "binary": b"\xff" * 20, "known": b"Qx7mP2known1234", "empty": b""}
+        with mock.patch.object(store_pairs, "registry_names", return_value=[(n, "op://v/i/f", i) for i, n in enumerate(values, 1)]), \
+                mock.patch.object(store_pairs, "read_each", return_value=values):
+            out = store_pairs.pairs({"S4S_PAIRS": "EXAMPLE_KEY=Qx7mP2known1234"}, io.StringIO())
+        self.assertEqual(["secret:line-1=Qx7mP2abc123\\", 'secret:line-2=Qx7mP2abc12"3',
+                          "secret:line-3=Qx7mP2abc123zz"], out)
+
+
+class JsonAwareMask(unittest.TestCase):
+    """Lead ruling on sd:13543: a literal value masked through its raw bytes
+    broke JSONL records: one starting with `n` matched the tail of an escaped
+    `\\n`, and a quote or a backslash value is held escaped. In a .json or
+    .jsonl file a value is matched in its encoded forms, and only a span
+    that starts and ends on an escape boundary and crosses no string end is
+    masked; the mask keeps its length, so the in-place write stays."""
+
+    def setUp(self):
+        self.mod = load_mask_files()
+
+    def mask(self, data: bytes, value: bytes, json_aware=True) -> tuple[bytes, int]:
+        new, count, _, _ = self.mod.masked(data, [("secret:x", value)], [], json_aware)
+        self.assertEqual(len(new), len(data))
+        return new, count
+
+    def test_a_value_after_an_escaped_backslash_n_is_left(self):
+        value = b"nQx7mP2abc123"
+        data = json.dumps({"t": "a\\" + "nQx7mP2abc123"}).encode()   # the escape, then the letters
+        # The decoded text holds a backslash then "nQx7...": a real copy of the value.
+        new, count = self.mask(data, value)
+        self.assertEqual(1, count)
+        json.loads(new)
+        data = b'{"t": "a\\nQx7mP2abc123"}'                         # a newline, then "Qx7...": no copy
+        new, count = self.mask(data, value)
+        self.assertEqual((data, 0), (new, count))
+
+    def test_a_quote_and_a_backslash_value_is_masked_escaped(self):
+        for value in (b'Qx7mP2"abc123', b"Qx7mP2abc123\\", b"\\Qx7mP2abc123", "Qx7mP2abc123é".encode()):
+            for ascii_only in (False, True):
+                with self.subTest(value=value, ascii_only=ascii_only):
+                    data = (json.dumps({"t": "x " + value.decode() + " y"}, ensure_ascii=ascii_only) + "\n").encode()
+                    new, count = self.mask(data, value)
+                    self.assertEqual(1, count, data)
+                    self.assertNotIn(value.decode(), json.loads(new)["t"])
+
+    def pattern(self, value: str):
+        return re.compile(self.mod.value_pattern(value.encode()))
+
+    def test_the_pattern_matches_every_escape_of_a_value(self):
+        pat = self.pattern("a/é\\u00e9zzzz")
+        for form in (b"a/\\u00e9\\\\u00e9zzzz", b"a\\/\\u00e9\\\\u00e9zzzz", b"a/\\u00E9\\\\u00e9zzzz",
+                     "a/é\\\\u00e9zzzz".encode(), b"\\u0061\\u002F\\u00e9\\u005cu00e9zzz\\u007A"):
+            self.assertTrue(pat.fullmatch(form), form)
+        # An escaped backslash followed by `u00e9` is literal text: its hex stays as written.
+        self.assertFalse(pat.fullmatch(b"a/\\u00e9\\\\u00E9zzzz"))
+
+    def test_patterns_mode_prints_one_pattern_a_value_from_stdin(self):
+        done = subprocess.run([sys.executable, str(FOLDER / "mask_files.py"), "--patterns"],
+                              input='Qx7mP2/abc"\n\nzz.[x]\n', capture_output=True, text=True, timeout=30,
+                              check=False)
+        self.assertEqual(0, done.returncode, done.stderr)
+        first, second = done.stdout.splitlines()
+        for form in ('Qx7mP2/abc"', 'Qx7mP2/abc\\"', 'Qx7mP2\\/abc\\u0022', '\\u0051x7mP2/abc"'):
+            self.assertTrue(re.fullmatch(first, form), form)
+        self.assertTrue(re.fullmatch(second, "zz.[x]"))
+        self.assertFalse(re.fullmatch(second, "zzq[x]"))
+
+    def test_any_escape_any_writer_chooses_is_masked(self):
+        # Review of build 3603, class "the search lists the writers it
+        # knows": Go holds < > & and U+2028 escaped and é raw, Gson = and
+        # ' too, and each round named one more. Any mix of escapes that
+        # decodes to the value is the value. Property test over them.
+        rng = random.Random(2028)
+        alphabet = list("Qx7mP2aé<>&='/\"\\\u2028\u2029\t😀 {}[]().*+?|^$-")
+        short = {'"': '\\"', "\\": "\\\\", "/": "\\/", "\t": "\\t"}
+
+        def units(ch):
+            o = ord(ch)
+            return [o] if o < 0x10000 else [0xD800 + ((o - 0x10000) >> 10), 0xDC00 + ((o - 0x10000) & 0x3FF)]
+
+        def written(ch):
+            pick = rng.randrange(4)
+            if pick == 0 and ch in short:
+                return short[ch]
+            if pick == 1 or ch in '"\\\t':
+                return "".join(("\\u%04x", "\\u%04X")[rng.randrange(2)] % u for u in units(ch))
+            return ch
+
+        for _ in range(300):
+            value = "".join(rng.choice(alphabet) for _ in range(rng.randint(12, 20)))
+            data = ('{"t": "x ' + "".join(written(ch) for ch in value) + ' y", "n": 1}\n').encode()
+            self.assertEqual("x " + value + " y", json.loads(data)["t"])
+            new, count, _, left = self.masked_json(data, [("secret:x", value.encode())])
+            self.assertEqual((1, []), (count, left), data)
+            record = json.loads(new)
+            self.assertEqual(("x ", " y", 1), (record["t"][:2], record["t"][-2:], record["n"]))
+            self.assertNotIn(value, record["t"])
+
+    def test_a_plain_file_is_masked_raw(self):
+        new, count = self.mask(b'export X="Qx7mP2"abc123"\n', b'Qx7mP2"abc123', json_aware=False)
+        self.assertEqual(1, count)
+        self.assertNotIn(b'Qx7mP2"abc123', new)
+
+    def test_a_masked_record_always_parses_and_holds_no_value(self):
+        # Property test over extreme values: random values over the bytes
+        # that escape (quote, backslash, n, u, control characters, non-ASCII),
+        # in records with escapes around them.
+        rng = random.Random(13543)
+        alphabet = ['"', "\\", "n", "u", "0", "a", "\n", "\t", "\x01", "é", "😀", "/", " "]
+        for _ in range(400):
+            value = "".join(rng.choice(alphabet) for _ in range(rng.randint(12, 24)))
+            text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 6)))
+            text += value + "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 6)))
+            for ascii_only in (False, True):
+                data = (json.dumps({"t": text, "n": 1}, ensure_ascii=ascii_only) + "\n").encode()
+                new, _ = self.mask(data, value.encode())
+                record = json.loads(new)
+                self.assertNotIn(value, record["t"], (value, text))
+                self.assertEqual(1, record["n"])
+
+    # Review of build 3603, class "a mask that breaks a JSON record or
+    # erases text the match does not own": each instance below.
+
+    def masked_json(self, data, pairs=(), pats=()):
+        left: list = []
+        new, count, pcount, _ = self.mod.masked(data, list(pairs), list(pats), True, left)
+        self.assertEqual(len(new), len(data))
+        return new, count, pcount, left
+
+    def test_a_value_outside_any_string_is_left_and_reported(self):
+        data = b'{"n": 123456789012345, "t": "x"}\n'
+        new, count, _, left = self.masked_json(data, [("secret:x", b"123456789012")])
+        self.assertEqual((data, 0), (new, count))
+        self.assertEqual([(6, 18)], left)
+
+    def test_a_value_starting_inside_a_unicode_escape_is_left(self):
+        # The hex of é is no token boundary, though no backslash sits right before it.
+        data = b'{"t": "a\\u00e9Qx7mP2abc123zz"}\n'
+        new, count, _, left = self.masked_json(data, [("secret:x", b"00e9Qx7mP2abc123")])
+        self.assertEqual((data, 0), (new, count))
+        self.assertEqual(1, len(left))
+
+    def test_a_pattern_match_stays_inside_its_string(self):
+        # A PEM header in one record and its END in the next: the match ran
+        # across both records and erased the second's text.
+        begin, end = "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----"
+        data = (json.dumps({"t": "key " + begin + " body"}) + "\n"
+                + json.dumps({"t": "unrelated text " + end}) + "\n").encode()
+        pats = self.mod.parse_patterns("-----BEGIN (RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY")
+        new, _, pcount, left = self.masked_json(data, pats=pats)
+        # Nothing is cut, the header neither: a later run still finds it.
+        self.assertEqual((data, 0, 1), (new, pcount, len(left)))
+
+    def test_a_pattern_match_across_strings_masks_its_part_of_each(self):
+        # Never the bytes between the strings, and nothing past the match.
+        data = b'{"a": "zzQx7mP2", "b": "abc yy", "c": "kept yy"}' + b"\n"
+        new, _, pcount, left = self.masked_json(data, pats=[re.compile(rb"zz[\s\S]{0,40}?yy")])
+        self.assertEqual((1, []), (pcount, left))
+        self.assertEqual("kept yy", json.loads(new)["c"])
+        self.assertNotIn(b"zz", new)
+        self.assertNotIn(b"abc yy", new)
+
+    def test_a_json_file_with_another_suffix_is_read_as_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("rollout.jsonl.1", "state", "a.json.bak"):
+                path = Path(tmp) / name
+                path.write_bytes(b'{"t": "a\\nQx7mP2abc123"}\n')
+                result = self.mod.mask_file(str(path), [("secret:x", b"nQx7mP2abc123")], [], True)
+                self.assertEqual(0, result.count, name)
+                json.loads(path.read_bytes())
+
+    def test_a_pattern_match_outside_any_string_is_left_and_reported(self):
+        # In a record that parses, a match no string holds any part of.
+        data = b'{"n": 123456789012345}\n'
+        new, _, pcount, left = self.masked_json(data, pats=[re.compile(rb"[0-9]{15}")])
+        self.assertEqual((data, 0), (new, pcount))
+        self.assertEqual([(6, 21)], left)
+
+    def test_a_left_match_is_named_and_fails_the_apply(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "a.jsonl"
+            path.write_bytes(b'{"n": 123456789012345}\n')
+            done = subprocess.run([sys.executable, str(FOLDER / "mask_files.py")], input=str(path) + "\n",
+                                  capture_output=True, text=True, timeout=30, check=False,
+                                  env=dict(os.environ, S4S_APPLY="1", S4S_PAIRS="secret:x=123456789012",
+                                           S4S_PATTERNS=""))
+            self.assertEqual(1, done.returncode, done.stdout + done.stderr)
+            self.assertIn("LEFT", done.stderr)
+            self.assertIn("offset 6 length 12", done.stderr)
+            self.assertNotIn("123456789012", done.stdout + done.stderr)
+
+    def test_any_mask_keeps_every_record_and_its_other_text(self):
+        # Property test over extreme values: random values and pattern
+        # matches over escaping bytes, inside and outside strings, across
+        # records. Every record parses after, and a string no match touched
+        # keeps its text.
+        rng = random.Random(3603)
+        alphabet = ['"', "\\", "n", "u", "0", "9", "a", "\n", "\t", "é", "😀", "/", " ", "{", ":"]
+        pats = [re.compile(rb"zz[\s\S]{0,60}?yy")]
+        for _ in range(300):
+            value = "".join(rng.choice(alphabet) for _ in range(rng.randint(12, 20)))
+            texts = ["".join(rng.choice(alphabet + ["zz", "yy", value]) for _ in range(rng.randint(0, 8)))
+                     for _ in range(3)]
+            lines = [json.dumps({"t": t, "n": 123456789012}, ensure_ascii=rng.random() < 0.5) for t in texts]
+            data = ("\n".join(lines) + "\n").encode()
+            new, _, _, _ = self.masked_json(data, [("secret:x", value.encode()), ("secret:d", b"123456789012")],
+                                            pats)
+            for before, after in zip(texts, new.decode().splitlines()):
+                record = json.loads(after)
+                self.assertEqual(123456789012, record["n"])
+                self.assertNotIn(value, record["t"])
+                if record["t"] != before:
+                    self.assertTrue(value in before or ("zz" in before and "yy" in before), (before, record))
+
+    # Last review round of build 3603, class "the JSON mode guesses": what
+    # a file is from its name or first byte, what a match is by cutting at
+    # the first string end. Each record and each string now decides.
+
+    TOKEN = "ghp_" + "Zq7" * 12
+    PEM_BEGIN, PEM_END = "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----"
+
+    def real_patterns(self):
+        text = SCRIPT.read_text(encoding="utf-8")
+        return self.mod.parse_patterns(re.search(r"^PATTERNS='(.*?)'$", text, re.MULTILINE | re.DOTALL).group(1))
+
+    def test_a_pasted_pem_header_does_not_hide_a_later_complete_key(self):
+        key = self.PEM_BEGIN + "\nMIIabc123\n" + self.PEM_END
+        data = "".join(json.dumps({"t": t}) + "\n" for t in
+                       ("see " + self.PEM_BEGIN + " in the docs", "unrelated text", "my key " + key)).encode()
+        new, _, pcount, left = self.masked_json(data, pats=self.real_patterns())
+        first, second, third = (json.loads(line)["t"] for line in new.decode().splitlines())
+        self.assertNotIn(self.PEM_BEGIN, first)
+        self.assertEqual("unrelated text", second)
+        self.assertNotIn("MIIabc123", third)
+        self.assertNotIn(self.PEM_BEGIN, third)
+        self.assertEqual((2, []), (pcount, left))
+
+    def test_a_pem_split_over_strings_of_one_record_is_masked_whole(self):
+        # Lead ruling #127622: the header in one string, body and footer in
+        # later ones. Main masked header..END across the record; the header
+        # alone left the key body in the session record.
+        parts = [self.PEM_BEGIN, "MIIbody123", "MIIbody456", self.PEM_END]
+        data = (json.dumps({"content": [{"text": t} for t in parts], "t": "kept"}) + "\n").encode()
+        new, result = self.masked_file("session.jsonl", data)
+        record = json.loads(new)
+        self.assertEqual((1, []), (result.pcount, result.left))
+        self.assertEqual("kept", record["t"])
+        for text in parts:
+            self.assertNotIn(text.encode(), new)
+
+    def test_a_pem_split_over_records_is_left_whole_on_every_run(self):
+        # Review of build 3603: header, body and END in separate records
+        # (or plain lines before a record). Masking the header alone left
+        # the body and erased the one signature a later run finds it by, so
+        # the retry reported clean. Nothing is cut: LEFT, on every run.
+        body = "MIIbody123"
+        for text in ("".join(json.dumps({"t": t}) + "\n" for t in (self.PEM_BEGIN, body, self.PEM_END)),
+                     self.PEM_BEGIN + "\n" + body + "\n" + json.dumps({"t": self.PEM_END}) + "\n"):
+            with self.subTest(data=text[:40]):
+                data = text.encode()
+                for _ in range(2):
+                    data, _, pcount, left = self.masked_json(data, pats=self.real_patterns())
+                    self.assertEqual((text.encode(), 0), (data, pcount))
+                    self.assertEqual([(text.index(self.PEM_BEGIN), text.index(self.PEM_END) + len(self.PEM_END))], left)
+                new, result = self.masked_file("session.jsonl", data)
+                self.assertEqual((data, 1), (new, len(result.left)))
+
+    def test_html_escaped_json_forms_are_found_and_masked(self):
+        # Go's encoding/json holds <, > and & as \u003c, \u003e and \u0026
+        # and U+2028 escaped, with é raw; Gson holds = and ' escaped too.
+        value = "Qx7mP2é<abc>&='\u2028zz"
+        for escaped in ("Qx7mP2é\\u003cabc\\u003e\\u0026='\\u2028zz", "Qx7mP2\\u00E9\\u003Cabc\\u003E\\u0026\\u003d\\u0027\\u2028zz"):
+            with self.subTest(escaped=escaped):
+                data = ('{"t": "x ' + escaped + ' y"}\n').encode()
+                self.assertEqual("x " + value + " y", json.loads(data)["t"])
+                new, count, _, left = self.masked_json(data, [("secret:x", value.encode())])
+                self.assertEqual((1, []), (count, left))
+                self.assertNotIn(value, json.loads(new)["t"])
+                self.assertEqual("x ", json.loads(new)["t"][:2])
+
+    def test_an_authorization_key_and_its_token_are_both_masked(self):
+        token = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo" + "="
+        data = (json.dumps({"headers": {"Authorization": "Bearer " + token}, "t": "kept"}) + "\n").encode()
+        new, _, pcount, left = self.masked_json(data, pats=self.real_patterns())
+        record = json.loads(new)
+        self.assertEqual((1, []), (pcount, left))
+        self.assertEqual("kept", record["t"])
+        self.assertNotIn(token, new.decode())
+        self.assertNotIn(token[:24], new.decode())
+
+    def masked_file(self, name, data, pairs=()):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / name
+            path.write_bytes(data)
+            result = self.mod.mask_file(str(path), list(pairs), self.real_patterns(), True)
+            return path.read_bytes(), result
+
+    def test_a_history_that_opens_with_a_bracket_or_brace_is_masked_raw(self):
+        value = b'Qx7mP2"abc123zz'
+        for opening in (b"[ -f notes ] && cat notes\n", b"{ echo a; echo b; }\n"):
+            for name in (".zsh_history", "notes.json", "old.jsonl.1"):
+                with self.subTest(opening=opening, name=name):
+                    data = opening + b"export GH=" + self.TOKEN.encode() + b"\ncurl -u x:" + value + b" example.test\n"
+                    new, result = self.masked_file(name, data, [("secret:x", value)])
+                    self.assertNotIn(self.TOKEN.encode(), new)
+                    self.assertNotIn(value, new)
+                    self.assertEqual((1, 1, []), (result.count, result.pcount, result.left))
+
+    def test_a_mixed_file_masks_each_line_by_its_own_kind(self):
+        value = b"nQx7mP2abc123"
+        plain = b"echo a\\" + value + b"\n"                       # plain text: masked raw
+        broken = b'{"t": "a"b ' + value + b'"}\n'                 # no JSON: masked raw
+        record = b'{"t": "a\\' + value + b'", "k": "' + value + b'"}\n'   # an escape tail, then a real copy
+        new, count, _, left = self.masked_json(plain + record + broken + record, [("secret:x", value)])
+        lines = new.split(b"\n")
+        self.assertNotIn(value, lines[0])
+        self.assertNotIn(value, lines[2])
+        for line in (lines[1], lines[3]):
+            parsed = json.loads(line)
+            self.assertEqual("a\nQx7mP2abc123", parsed["t"])
+            self.assertNotIn(value.decode(), parsed["k"])
+        self.assertEqual(4, count)
+        self.assertEqual(2, len(left))
+
+    def test_a_record_still_being_written_is_left_not_broken(self):
+        value = b"Qx7mP2abc123zz"
+        done = b'{"t": "' + value + b'"}\n'
+        open_ = b'{"t": "a\\n' + value
+        new, count, _, left = self.masked_json(done + open_, [("secret:x", value)])
+        self.assertEqual(1, count)
+        self.assertEqual(open_, new[len(done):])
+        self.assertEqual(1, len(left))
+
+    def test_any_mixed_file_keeps_its_records_and_masks_its_plain_lines(self):
+        # Property test: plain lines and records in any order, values over
+        # the bytes that escape. Every record parses, and no plain line
+        # keeps the value.
+        rng = random.Random(36030)
+        alphabet = ['"', "\\", "n", "u", "0", "a", "\t", "é", "/", " ", "{", "[", ":"]
+        for _ in range(300):
+            value = "".join(rng.choice(alphabet) for _ in range(rng.randint(12, 20)))
+            kinds, lines = [], []
+            for _ in range(rng.randint(1, 5)):
+                text = "".join(rng.choice(alphabet + [value]) for _ in range(rng.randint(0, 6)))
+                if rng.random() < 0.5:
+                    kinds.append("json")
+                    lines.append(json.dumps({"t": text}, ensure_ascii=rng.random() < 0.5))
+                else:
+                    kinds.append("plain")
+                    lines.append(rng.choice(["[ ", "{ ", "x "]) + text)
+            data = ("\n".join(lines) + "\n").encode()
+            if self.mod.json_spans(data) == [(0, len(data))]:
+                continue    # the plain lines happened to make one JSON document
+            new, _, _, _ = self.masked_json(data, [("secret:x", value.encode())])
+            for kind, before, after in zip(kinds, lines, new.decode().splitlines()):
+                parsed = None
+                try:
+                    parsed = json.loads(before)
+                except ValueError:
+                    pass
+                if parsed is not None:
+                    self.assertNotIn(value, json.dumps(json.loads(after), ensure_ascii=False), (before, after))
+                else:
+                    self.assertNotIn(value, after, (before, after))
+
+    # Rulings round of build 3603.
+
+    def test_a_document_with_a_byte_order_mark_or_a_bare_number_is_json(self):
+        # A first byte that is no brace sent these to plain text, and the
+        # number was starred: the document no longer parsed.
+        value = b"1797081123456"
+        for data in (b"\xef\xbb\xbf" + b'{"timestamp":1797081123456}', b"1797081123456\n",
+                     b"\xef\xbb\xbf" + b'{"timestamp":1797081123456}\n{"t": "x"}\n',
+                     b'{"t": "x"}\n1797081123456\n'):
+            with self.subTest(data=data):
+                new, count, _, left = self.masked_json(data, [("secret:x", value)])
+                self.assertEqual((data, 0), (new, count))
+                self.assertEqual(1, len(left))
+
+    def test_a_raw_form_json_cannot_hold_is_not_searched_in_a_record(self):
+        # The value is a backslash, then "nQx7...". The record holds a
+        # newline escape and other text: no copy of the value.
+        value = b"\\nQx7mP2abc123"
+        data = b'{"t": "hello\\nQx7mP2abc123"}\n'
+        new, count, _, left = self.masked_json(data, [("secret:x", value)])
+        self.assertEqual((data, 0, []), (new, count, left))
+        # Its real copy, the backslash escaped, is still masked.
+        data = (json.dumps({"t": "hello " + value.decode()}) + "\n").encode()
+        new, count, _, _ = self.masked_json(data, [("secret:x", value)])
+        self.assertEqual(1, count)
+        self.assertNotIn(value.decode(), json.loads(new)["t"])
+
+    def test_a_json_payload_in_a_plain_line_is_masked_in_its_escaped_form(self):
+        # Ruled on purpose (build 3603): a history line holds the value as
+        # a JSON writer wrote it, and leaving it leaves a decodable copy.
+        value = b"Qx7mP2/abc123zz"
+        data = b"curl -d '{\"password\":\"Qx7mP2\\/abc123zz\"}' example.test\n"
+        new, count, _, left = self.masked_json(data, [("secret:x", value)])
+        self.assertEqual((1, []), (count, left))
+        self.assertNotIn(b"Qx7mP2", new)
+        self.assertTrue(new.startswith(b"curl -d '{\"password\":\"") and new.endswith(b"\"}' example.test\n"))
+
+    def test_mask_file_reads_a_jsonl_suffix_as_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, aware in (("a.jsonl", True), ("a.json", True), ("a.txt", False)):
+                path = Path(tmp) / name
+                # Plain text is masked raw; JSON is known by its name or its opening brace.
+                path.write_bytes(b'{"t": "a\\nQx7mP2abc123"}\n' if aware else b'echo a\\nQx7mP2abc123\n')
+                result = self.mod.mask_file(str(path), [("secret:x", b"nQx7mP2abc123")], [], True)
+                self.assertEqual(0 if aware else 1, result.count, name)
 
 
 if __name__ == "__main__":
