@@ -434,14 +434,35 @@ check_process() { # name label
   pgrep -xq "$1" 2>/dev/null || finding "process: $2 ($1) is not running"
 }
 
-check_age() { # file max-days label
-  if [ ! -e "$1" ]; then
+# moved_home PATH: where a checkout log folder's files live since they
+# moved under HOME (sd:13544), or the file of that name there; nothing
+# for any other path. A maintenance.conf copied from the example before
+# the move names the checkout's local-cron-jobs/logs, which then holds
+# only its .gitkeep: its rules apply to both places.
+moved_home() { # path
+  case "$1" in
+    */local-cron-jobs/logs|*/local-cron-jobs/logs/) echo "$HOME/.local/state/system/cron-jobs/logs" ;;
+    */local-cron-jobs/logs/*) echo "$HOME/.local/state/system/cron-jobs/logs/${1##*/local-cron-jobs/logs/}" ;;
+    */local-kev/logs|*/local-kev/logs/) echo "$HOME/.local/state/system/kev" ;;
+    */local-kev/logs/*) echo "$HOME/.local/state/system/kev/${1##*/local-kev/logs/}" ;;
+  esac
+}
+
+check_age() { # file max-days label [moved-to]
+  # A path whose files moved (moved_home) counts as touched when either
+  # place is.
+  if [ -n "${4:-}" ] && [ -e "$4" ]; then
+    set -- "$1" "$2" "$3" "$4"
+  else
+    set -- "$1" "$2" "$3" ""
+  fi
+  if [ ! -e "$1" ] && [ -z "$4" ]; then
     finding "age: $3 — $1 missing"
     return 0
   fi
   # -H: a conf path that is a link reads its folder, not the link's own
   # mtime.
-  if [ -z "$(find -H "$1" -mtime -"$2" 2>/dev/null)" ]; then
+  if [ -z "$(find -H "$1" ${4:+"$4"} -mtime -"$2" 2>/dev/null)" ]; then
     finding "age: $3 — $1 not touched in over $2 day(s)"
   fi
 }
@@ -531,8 +552,10 @@ read_conf() { # file
       cert)    check_cert "$a1" "$a2" ;;
       mount)   check_mount "$a1" ;;
       process) check_process "$a1" "$a2" ;;
-      age)     check_age "$a1" "$a2" "$a3" ;;
-      logs)    check_logs "$a1" "$a2" ;;
+      age)     check_age "$a1" "$a2" "$a3" "$(moved_home "$a1")" ;;
+      logs)    check_logs "$a1" "$a2"
+               moved=$(moved_home "$a1")
+               [ -z "$moved" ] || [ ! -e "$moved" ] || check_logs "$moved" "$a2" ;;
       *)       finding "conf: unknown directive in $conf_name line $lineno: $raw" ;;
     esac
   done < "$1"

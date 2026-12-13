@@ -7,6 +7,7 @@ report's slice was gone and the failure died unreported.
 
 import fcntl
 import os
+import pathlib
 import threading
 
 from tests.test_report import PARK_LOCK, Harness, _stub
@@ -46,6 +47,39 @@ class LogRotationTest(Harness):
         os.utime(link, (0, 0), follow_symlinks=False)
         run = self.maintenance(f"age|{link}|1|cron logs\n")
         self.assertNotIn("age: cron logs", run.stdout)
+
+    def test_a_rule_for_a_moved_checkout_log_folder_rotates_its_home_folder(self):
+        # Lane round 3 of sd:13544: a maintenance.conf copied from the
+        # example before the move names the checkout's logs/. The move
+        # leaves it holding only .gitkeep, the rule found nothing, and the
+        # live logs under HOME grew without a cap.
+        home = pathlib.Path(self.env["HOME"])
+        for old, new, name in (
+                ("repo/local-cron-jobs/logs", ".local/state/system/cron-jobs/logs", "demo.log"),
+                ("repo/local-kev/logs", ".local/state/system/kev", "kev.err.log")):
+            with self.subTest(old):
+                checkout = self.tmp / old
+                checkout.mkdir(parents=True)
+                (checkout / ".gitkeep").write_text("")
+                live = home / new / name
+                live.parent.mkdir(parents=True, exist_ok=True)
+                live.write_bytes(self.body)
+                run = self.maintenance(f"logs|{checkout}|1\n")
+                self.assertIn(f"- rotated {live}", run.stdout)
+                self.assertEqual(b"", live.read_bytes())
+
+    def test_an_age_rule_for_a_moved_checkout_log_folder_reads_its_home_folder(self):
+        home = pathlib.Path(self.env["HOME"])
+        checkout = self.tmp / "repo" / "local-cron-jobs" / "logs"
+        checkout.mkdir(parents=True)
+        os.utime(checkout, (0, 0))
+        live = home / ".local/state/system/cron-jobs/logs"
+        live.mkdir(parents=True)
+        (live / "demo.log").write_text("ran\n")
+        run = self.maintenance(f"age|{checkout}|1|cron logs\n")
+        self.assertNotIn("age: cron logs", run.stdout)
+        run = self.maintenance(f"age|{checkout}/demo.log|1|demo log\n")
+        self.assertNotIn("age: demo log", run.stdout)
 
     def test_a_lock_parked_before_it_is_taken_defers_the_rotation(self):
         # Round 7, class check-then-act: the rotation opened the job's
