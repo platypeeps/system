@@ -388,7 +388,7 @@ class BuildDispatchJobTest(unittest.TestCase):
         self.assertIn(f"skipped: the pack at {self.pack} {why}", skipped[0])
         self.assertIn("(pack sd:7933); this tick dispatches nothing", skipped[0])
         self.assertNotIn("FAILED", result.stdout + result.stderr)
-        self.assertFalse((self.fx.folder / "logs" / "failures.log").exists())
+        self.assertFalse((self.fx.logs / "failures.log").exists())
         self.assertFalse(self.calls.exists(), self.calls.exists() and self.calls.read_text())
 
     def test_the_job_runs_the_pack_sd_with_exactly_those_words(self):
@@ -495,7 +495,7 @@ class BuildDispatchJobTest(unittest.TestCase):
         self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
         self.assertTrue(alive(pid), "the supervisor died with the tick")
         again = self.fx.exec_job(self.JOB.stem)
-        log = (self.fx.folder / "logs" / f"{self.JOB.stem}.log").read_text()
+        log = (self.fx.logs / f"{self.JOB.stem}.log").read_text()
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertNotIn("skipped", log)
         self.assertEqual(self.marker.read_text().splitlines(), ["builds dispatch"] * 2)
@@ -611,7 +611,7 @@ class HourlyBackupJobTest(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 15, result.stdout + result.stderr)
         self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
         self.assertEqual([call.split()[0] for call in calls], ["sd-db", "python", "mirror", "sd-db"])
-        log = result.stdout + result.stderr + "".join(p.read_text() for p in (self.fx.folder / "logs").glob("*.log"))
+        log = result.stdout + result.stderr + "".join(p.read_text() for p in (self.fx.logs).glob("*.log"))
         self.assertIn("timed out after 2s: ", log)
 
     def test_a_slow_share_ends_the_copy_at_its_own_bound(self):
@@ -626,7 +626,7 @@ class HourlyBackupJobTest(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 15, result.stdout + result.stderr)
         self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
         self.assertEqual([call.split()[0] for call in calls], ["sd-db", "python", "mirror"])
-        log = result.stdout + result.stderr + "".join(p.read_text() for p in (self.fx.folder / "logs").glob("*.log"))
+        log = result.stdout + result.stderr + "".join(p.read_text() for p in (self.fx.logs).glob("*.log"))
         self.assertIn("timed out after 2s: sh ", log)
         self.assertIn("sd-backup-publish.sh hourly ", log)
 
@@ -861,7 +861,7 @@ class HourlyBackupJobTest(unittest.TestCase):
         result, calls = self.run_job(XDG_STATE_HOME=str(state))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual([call.split()[0] for call in calls], ["sd-db"])
-        log = result.stdout + result.stderr + "".join(p.read_text() for p in (self.fx.folder / "logs").glob("*.log"))
+        log = result.stdout + result.stderr + "".join(p.read_text() for p in (self.fx.logs).glob("*.log"))
         self.assertIn("NAS copy skipped: nas-full-copy is writing to the share", log)
 
     def test_a_dead_nas_full_copy_lock_still_copies(self):
@@ -943,7 +943,7 @@ class BackupDestinationTest(unittest.TestCase):
     def test_system_config_backup_refuses_without_a_destination(self):
         fx, result = self.run_job("system-config-backup")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        log = result.stdout + result.stderr + "".join(p.read_text() for p in (fx.folder / "logs").glob("*.log"))
+        log = result.stdout + result.stderr + "".join(p.read_text() for p in (fx.logs).glob("*.log"))
         self.assertIn("SYSTEM_CONFIG_BACKUP_DESTINATION", log)
 
     def test_system_config_backup_writes_to_the_named_destination(self):
@@ -1088,7 +1088,7 @@ class BackupDestinationTest(unittest.TestCase):
                                           SYSTEM_CONFIG_BACKUP_DESTINATION=dest)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 log = result.stdout + result.stderr + "".join(
-                    p.read_text() for p in (fx.folder / "logs").glob("*.log"))
+                    p.read_text() for p in (fx.logs).glob("*.log"))
                 self.assertIn("refusing to write a backup to the boot disk", log)
                 self.assertFalse(calls.exists(), calls.read_text() if calls.exists() else "")
 
@@ -1306,7 +1306,7 @@ class HourlyBackupGradeTest(unittest.TestCase):
             "SD_DB_PYTHON": str(python),
             "SD_DB_BACKUP_HOURLY_DESTINATION": str(fx.tmp / "backups"),
             "SD_DB_BACKUP_HOURLY_NAS_FOLDER": str(fx.tmp / "nas")})
-        return result, (fx.folder / "logs" / f"{self.JOB.stem}.log").read_text().splitlines()
+        return result, (fx.logs / f"{self.JOB.stem}.log").read_text().splitlines()
 
     def test_a_failed_nas_step_after_the_snapshot_is_graded_data_safe(self):
         result, log = self.run_job(0, 4)
@@ -1382,7 +1382,7 @@ class HourlyBackupGradeTest(unittest.TestCase):
         fx.write_job(self.JOB.stem, self.JOB.read_text())
         self.started = time.monotonic()
         result = fx.exec_job(self.JOB.stem, env, timeout=40)
-        log = (fx.folder / "logs" / f"{self.JOB.stem}.log").read_text()
+        log = (fx.logs / f"{self.JOB.stem}.log").read_text()
         return result, log
 
     def dated(self):
@@ -1495,7 +1495,7 @@ class NightlyBackupGradeTest(unittest.TestCase):
         elif nas:
             env["SD_DB_BACKUP_NAS_FOLDER"] = str(fx.tmp / "nas")
         result = fx.exec_job(self.JOB.stem, env)
-        return result, (fx.folder / "logs" / f"{self.JOB.stem}.log").read_text().splitlines()
+        return result, (fx.logs / f"{self.JOB.stem}.log").read_text().splitlines()
 
     def test_a_failed_nas_copy_after_the_snapshot_is_graded_data_safe(self):
         result, log = self.run_job(0, 4)
@@ -1605,7 +1605,7 @@ class NightlyBackupGradeTest(unittest.TestCase):
         result = fx.exec_job(self.JOB.stem, {
             "SD_DB_PYTHON": "true", "SD_DB_BACKUP_DESTINATION": str(backups),
             "SD_DB_BACKUP_NAS_FOLDER": str(nas), "CRON_JOBS_JOB_TIMEOUT": "10s"}, timeout=40)
-        log = (fx.folder / "logs" / f"{self.JOB.stem}.log").read_text()
+        log = (fx.logs / f"{self.JOB.stem}.log").read_text()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr + log)
         self.assertTrue((nas / "sd-backups/2026-01-01.1/db.sqlite").is_file(), log)
         self.assertNotIn(self.SKIP_ALERT, log)
@@ -1666,7 +1666,7 @@ class NightlyBackupGradeTest(unittest.TestCase):
         fx.write_job(self.JOB.stem, self.JOB.read_text())
         self.started = time.monotonic()
         result = fx.exec_job(self.JOB.stem, env, timeout=40)
-        log = (fx.folder / "logs" / f"{self.JOB.stem}.log").read_text()
+        log = (fx.logs / f"{self.JOB.stem}.log").read_text()
         return result, log
 
     def dated(self):
@@ -1884,7 +1884,7 @@ class NasBulkCopyJobTest(unittest.TestCase):
             env["SD_DB_BACKUP_NAS_FOLDER"] = str(fx.tmp / "nas")
         self.nas = fx.tmp / "nas"
         result = fx.exec_job(self.JOB.stem, env)
-        return result, (fx.folder / "logs" / f"{self.JOB.stem}.log").read_text().splitlines()
+        return result, (fx.logs / f"{self.JOB.stem}.log").read_text().splitlines()
 
     def test_the_copy_is_the_bulk_list_additive_and_bounded(self):
         result, _log = self.run_job()

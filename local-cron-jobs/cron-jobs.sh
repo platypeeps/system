@@ -105,7 +105,8 @@ HOST_JOBS_DIR="$JOBS_DIR/$JOB_HOST"
 EXTRA_JOB_DIRS="${CRON_JOBS_EXTRA_DIRS:-}"
 # Logs and run records live under HOME, out of the checkout (sd:13544),
 # beside STATE_DIR and for the same reason: never XDG_STATE_HOME.
-LOG_DIR="$HOME/.local/state/system/cron-jobs/logs"
+LOG_HOME="$HOME/.local/state/system/cron-jobs/logs"
+LOG_DIR="$LOG_HOME"
 # lib/runtime_move.py's lock for that folder, which logs_move.py holds.
 MOVE_GATE="${LOG_DIR%/*}/.${LOG_DIR##*/}.move.lock"
 FAIL_LOG="$LOG_DIR/failures.log"
@@ -152,16 +153,39 @@ JOB_PATH="$JOB_PATH$HOME/.local/bin"
 [ "$BREW_PREFIX" = /usr/local ] || JOB_PATH="$JOB_PATH:/usr/local/bin"
 JOB_PATH="$JOB_PATH:/usr/bin:/bin:/usr/sbin:/sbin"
 
-# A checkout that still holds logs/ moves it to LOG_DIR once, in one
-# rename under a lock, and links the old path: a run that started before,
-# or a plist that names it, finds its files there. A file in both places
-# is parked beside LOG_DIR (--aside), never refused: after a checkout
-# moved back (a pin a satellite follows, a revert) older code fills logs/
-# again, and a refusal would stop every job, the follow job too. A
-# checkout without the helper is such an older one, moved back under this
-# run: its logs/ is where its code writes, so this run writes there.
+# A checkout whose logs/ still holds files moves them to LOG_DIR, one
+# rename each under a lock; logs/ itself stays a real folder with its
+# tracked .gitkeep, so an older pin checks out over it (sd:13544 review).
+# A file in both places is parked beside LOG_DIR (--aside), never
+# refused: after a checkout moved back (a pin a satellite follows, a
+# revert) older code fills logs/ again, and a refusal would stop every
+# job, the follow job too. Its logs/ stays the log folder, and nothing
+# moves, when:
+# - the helper is missing: an older checkout, moved back under this
+#   run, whose code writes there;
+# - the checkout is not under HOME: this HOME does not own it, as for a
+#   test runner's temporary one, which is deleted after (sd:13544 review).
+# Whether folder $1 holds an entry but .gitkeep. A glob, not ls: macOS
+# ls opens its working folder, which drew Full Disk Access denials (sd:6437).
+holds_files() { # folder
+  local e
+  for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    [ "${e##*/}" = .gitkeep ] || return 0
+  done
+  return 1
+}
+home_owns=""
+case "$ROOT/" in
+  "${HOME%/}"/?*) [ -z "${HOME%/}" ] || home_owns=1 ;;
+esac
 if [ -d "$ROOT/logs" ] && [ ! -L "$ROOT/logs" ]; then
   if [ ! -f "$ROOT/../lib/runtime_move.py" ] || [ ! -f "$ROOT/logs_move.py" ]; then
+    LOG_DIR="$ROOT/logs"
+    FAIL_LOG="$LOG_DIR/failures.log"
+  elif ! holds_files "$ROOT/logs"; then
+    : # moved, or nothing to move: LOG_DIR as set
+  elif [ -z "$home_owns" ]; then
     LOG_DIR="$ROOT/logs"
     FAIL_LOG="$LOG_DIR/failures.log"
   else
@@ -1947,7 +1971,17 @@ job_lock_path() { # job
       echo "cron-jobs.sh: $1: launchd names no log for $(label_for "$1"), so its lock is unknown; nothing changed" >&2
       return 1
     fi
-    [ ! -d "${stdout%/*}" ] || lock="${stdout%/*}/.$1.flock"
+    if [ -d "${stdout%/*}" ]; then
+      lock="${stdout%/*}/.$1.flock"
+      # A plist from before sd:13544 names a checkout's logs/. Once that
+      # checkout's code (logs_move.py beside it) moved the files out, its
+      # runs lock under HOME; logs/ stays a real folder, so no link
+      # leads there (sd:13544 review).
+      if [ ! -L "${stdout%/*}" ] && [ -f "${stdout%/*}/../logs_move.py" ] &&
+          ! holds_files "${stdout%/*}"; then
+        lock="$LOG_HOME/.$1.flock"
+      fi
+    fi
   fi
   printf '%s\n' "$lock"
 }

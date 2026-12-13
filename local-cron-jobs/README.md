@@ -5,8 +5,11 @@ Desktop, no open terminal, no cloud routine required. Each job is a headless
 `claude -p "<prompt>"` invocation using the CLI's stored credentials.
 
 `logs/` below is `~/.local/state/system/cron-jobs/logs`, out of the checkout
-(sd:13544). A checkout that still holds `logs/` moves it there on its first
-run, in one rename, and leaves a link. A file in both places, which a
+(sd:13544). A checkout whose `logs/` still holds files moves them there on
+its next run, one rename each. `logs/` stays a real folder with its
+tracked `.gitkeep`, never a link, so an older pin checks out over it. A
+run under a HOME that does not hold the checkout, such as a test runner's,
+moves nothing and logs in `logs/`. A file in both places, which a
 checkout that moved back and forward again leaves, is parked in
 `logs.from-checkout-<UTC time>` beside it and named on stderr; no run stops.
 Two cases wait instead, with nothing moved: a run still holds its lock in

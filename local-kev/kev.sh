@@ -21,26 +21,35 @@ st_source_env kev
 KEV_MODEL="${KEV_MODEL:-jaredpalmer/kev-4b@v1.0}"
 KEV_PORT="${KEV_PORT:-8009}"
 LOGS="$HOME/.local/state/system/kev"
-# An unset KEV_DIR is the default one. A checkout or logs/ still beside this
-# script moves there once, by rename, and leaves a link: the venv's editable
-# install and a loaded plist name the old paths. A refused move exits 1.
-# Logs in both places are parked, not refused (--aside): after this
-# repository moved back, older code fills logs/ again. Without the helper
-# this is such an older checkout, and the folders beside it are the ones.
+# An unset KEV_DIR is the default one. A checkout still beside this script
+# moves there once, by rename, and leaves a link: the venv's editable
+# install and a loaded plist name the old path. kev/ is an ignored clone,
+# so the link is no tracked path. Files in logs/ move one by one, and
+# logs/ stays a real folder with its tracked .gitkeep, so an older pin
+# checks out over it (sd:13544 review). A refused move exits 1. Logs in
+# both places are parked, not refused (--aside): after this repository
+# moved back, older code fills logs/ again. Nothing moves, and the
+# folders beside this script are the ones, without the helper (an older
+# checkout, moved back under this run) or with a checkout outside HOME:
+# this HOME does not own it, as for a test runner's temporary one.
 if [ -z "${KEV_DIR+set}" ]; then
-  if [ ! -f "$DIR/../lib/runtime_move.py" ]; then
+  KEV_DIR="$HOME/.local/share/system/kev"
+  case "$DIR/" in
+    "${HOME%/}"/?*) [ -n "${HOME%/}" ] || KEV_DIR="" ;;
+    *) KEV_DIR="" ;;
+  esac
+  [ -f "$DIR/../lib/runtime_move.py" ] || KEV_DIR=""
+  if [ -z "$KEV_DIR" ]; then
     KEV_DIR="$DIR/kev" LOGS="$DIR/logs"
   else
-    KEV_DIR="$HOME/.local/share/system/kev"
     for pair in "--link $DIR/kev $KEV_DIR" "--aside $DIR/logs $LOGS"; do
       how="${pair%% *}" pair="${pair#* }"
       old="${pair%% *}" new="${pair#* }"
-      if [ -d "$old" ] && [ ! -L "$old" ]; then
-        python3 -I "$DIR/../lib/runtime_move.py" --link "$how" "$old" "$new" || {
-          echo "kev: could not move $old to $new; settle it by hand" >&2
-          exit 1
-        }
-      fi
+      [ -d "$old" ] && [ ! -L "$old" ] && ls -A "$old" 2>/dev/null | grep -qvx '\.gitkeep' || continue
+      python3 -I "$DIR/../lib/runtime_move.py" "$how" "$old" "$new" || {
+        echo "kev: could not move $old to $new; settle it by hand" >&2
+        exit 1
+      }
     done
   fi
 fi

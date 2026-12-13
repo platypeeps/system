@@ -80,8 +80,9 @@ class KevCase(unittest.TestCase):
         self.script = folder / "kev.sh"
         self.config = self.tmp / "config"
         (self.config / "kev").mkdir(parents=True)
-        self.home = self.tmp / "home"
-        self.home.mkdir()
+        # HOME holds the checkout, as on a real machine: kev.sh moves the
+        # data beside it only to a HOME that owns it (sd:13544 review).
+        self.home = self.tmp
         self.checkout = self.tmp / "kev-checkout"
         self.calls = self.tmp / "calls.txt"
         self.calls.write_text("")
@@ -158,6 +159,7 @@ class TheDefaultCheckout(KevCase):
         beside = self.folder / "kev"
         self.installed(beside)
         (self.folder / "logs").mkdir()
+        (self.folder / "logs" / ".gitkeep").write_text("")
         (self.folder / "logs" / "kev.err.log").write_text("old\n")
         result = self.run_script("serve", env={"KEV_DIR": None})
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -167,7 +169,31 @@ class TheDefaultCheckout(KevCase):
         self.assertTrue(beside.is_symlink())
         self.assertTrue((data / "pyproject.toml").exists())
         self.assertEqual((state / "kev.err.log").read_text(), "old\n")
-        self.assertTrue((self.folder / "logs").is_symlink())
+        # logs/ is tracked: it stays a folder with its .gitkeep, so an
+        # older pin checks out over it (sd:13544 lane review).
+        self.assertTrue((self.folder / "logs").is_dir())
+        self.assertFalse((self.folder / "logs").is_symlink())
+        self.assertEqual(sorted(p.name for p in (self.folder / "logs").iterdir()), [".gitkeep"])
+
+    def test_a_home_that_does_not_hold_the_checkout_moves_nothing(self):
+        # Lane review of sd:13544: `make test SUITE=kev` and every help
+        # sweep run this checkout's kev.sh under a temporary HOME, which
+        # the runner deletes after; the 2 GB checkout and its logs moved
+        # into it. That HOME owns none of the data: kev runs it in place.
+        other = self.tmp / "elsewhere" / "home"
+        other.mkdir(parents=True)
+        beside = self.folder / "kev"
+        self.installed(beside)
+        (self.folder / "logs").mkdir()
+        (self.folder / "logs" / "kev.err.log").write_text("old\n")
+        for args in (["help"], ["serve"]):
+            result = self.run_script(*args, env={"KEV_DIR": None, "HOME": str(other)})
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(beside.is_symlink())
+        self.assertTrue((beside / "pyproject.toml").exists())
+        self.assertEqual((self.folder / "logs" / "kev.err.log").read_text(), "old\n")
+        self.assertFalse((other / ".local").exists())
+        self.assertIn(f"python [{beside}] -m kev.serve", self.calls.read_text())
 
     def test_a_kev_dir_from_the_config_moves_nothing(self):
         beside = self.folder / "kev"

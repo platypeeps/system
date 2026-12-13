@@ -78,7 +78,7 @@ Area rules load from `.claude/rules/` when you touch matching files (index at th
    - Cron jobs are config too: `local-cron-jobs` reads `<root>/cron-jobs/jobs/`; `local-cron-jobs/examples/` is a catalogue only.
    - A job for one machine goes in `<root>/cron-jobs/jobs/<host>/`, `<host>` being the lower-cased `hostname -s`.
 4. **Active data and logs live under HOME, not the checkout**: `~/.local/share/system/<tool>/` for data, `~/.local/state/system/<tool>/` for logs and records (sd:13544).
-   - Move a checkout folder there once with `lib/runtime_move.py`: one rename, conflicts refused.
+   - Move a checkout folder's files there with `lib/runtime_move.py`, only under a HOME that holds the checkout; a tracked folder stays a real folder with its `.gitkeep`. Why: a link there stops an older pin's checkout.
    - Frozen Docker wrappers keep their gitignored `storage/`, `volumes/`, `falkordb_data/`, `mcp_logs/` folders, kept by `.gitkeep`. Why: idle, and a move buys nothing.
 5. Docker services use `--rm` and named containers; `update` removes images by ID with `docker images -aq --filter "reference=<repo>"` (Docker 29 moved the ID column).
 6. **A `status` subcommand answers with an exit code**: `0` healthy, `3` nothing to check (not configured or not running), `1` up and broken.

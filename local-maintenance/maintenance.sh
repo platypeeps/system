@@ -439,8 +439,8 @@ check_age() { # file max-days label
     finding "age: $3 — $1 missing"
     return 0
   fi
-  # -H: a conf path that is now a link (sd:13544 links the old logs/
-  # to HOME) reads its folder, not the link's own mtime.
+  # -H: a conf path that is a link reads its folder, not the link's own
+  # mtime.
   if [ -z "$(find -H "$1" -mtime -"$2" 2>/dev/null)" ]; then
     finding "age: $3 — $1 not touched in over $2 day(s)"
   fi
@@ -454,7 +454,7 @@ check_logs() { # dir-or-file max-mb
   if [ -f "$1" ]; then
     set -- "$1" "$2"; targets="$1"
   elif [ -d "$1" ]; then
-    # -H: the old cron-jobs logs/ is a link to HOME since sd:13544.
+    # -H: a conf path that is a link reads its folder's logs.
     targets=$(find -H "$1" -maxdepth 1 -name '*.log' 2>/dev/null)
   else
     finding "logs: $1 missing"
@@ -572,11 +572,13 @@ else
     exit 0
   fi
   # cron-jobs.sh's run lock for the job, in its LOG_DIR (sd:13544). Until
-  # cron-jobs moves the checkout's logs/ there, the lock is the checkout's:
-  # one made under HOME first would be a file in both, and the move would
-  # refuse every run.
+  # cron-jobs moves the files out of the checkout's logs/, the lock is the
+  # checkout's: one made under HOME first would be a file in both, and the
+  # move would park it. Once moved, logs/ stays a real folder holding only
+  # its .gitkeep, and the lock is HOME's.
   lock_dir="$DIR/../local-cron-jobs/logs"
-  if [ ! -d "$lock_dir" ] || [ -L "$lock_dir" ]; then
+  if [ ! -d "$lock_dir" ] || [ -L "$lock_dir" ] ||
+      ! ls -A "$lock_dir" 2>/dev/null | grep -qvx '\.gitkeep'; then
     lock_dir="$HOME/.local/state/system/cron-jobs/logs"
     mkdir -p "$lock_dir"
   fi

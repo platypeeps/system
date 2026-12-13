@@ -122,9 +122,23 @@ class DiskProbeTest(Harness):
         self.assertIn("maintenance-nightly holds its lock", run.stdout)
         self.assertFalse(self.lock_dir.exists())
 
+    def test_once_cron_jobs_moved_its_logs_the_probe_locks_under_home(self):
+        # Lane review of sd:13544: the moved logs/ stays a real folder with
+        # its tracked .gitkeep (no link: an older pin must check out over
+        # it). The probe then locks where cron-jobs' runs do, under HOME.
+        legacy = self.tmp / "local-cron-jobs" / "logs"
+        legacy.mkdir(parents=True)
+        (legacy / ".gitkeep").write_text("")
+        with open(self.lock_dir / ".maintenance-nightly.flock", "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            run = self.maintenance(self.conf, "probe")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("maintenance-nightly holds its lock", run.stdout)
+        self.assertEqual(sorted(p.name for p in legacy.iterdir()), [".gitkeep"])
+
     def test_with_no_logs_folder_anywhere_the_probe_makes_its_own(self):
-        # The tracked logs/.gitkeep is gone (sd:13544): a fresh clone has
-        # neither folder, and the probe still takes its lock.
+        # A checkout without logs/ and a fresh HOME: the probe still
+        # takes its lock.
         self.lock_dir.rmdir()
         run = self.maintenance(self.conf, "probe")
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)

@@ -3,14 +3,16 @@
     python3 -I lib/runtime_move.py [--check|--link|--aside]... OLD NEW [OLD NEW ...]
 
 Each pair moves OLD, a folder in the checkout, to NEW under ~/.local.
-Nothing happens when OLD is missing or already a symlink. A missing NEW
-takes OLD in one rename, so open files, locks and FIFOs keep their inodes.
-An existing NEW takes OLD's entries one rename each; an entry already in
-NEW is refused, never merged or written over, and stays in OLD. An entry
-gone since the listing is skipped. `.gitkeep` never moves.
+Nothing happens when OLD is missing or already a symlink. NEW takes OLD's
+entries one rename each, so open files, locks and FIFOs keep their
+inodes; an entry already in NEW is refused, never merged or written
+over, and stays in OLD. An entry gone since the listing is skipped.
+OLD stays, a real folder with its `.gitkeep`: a tracked folder must
+stay one, or an older pin cannot check out over it (sd:13544 review).
 
---link replaces an emptied OLD with a symlink to NEW, so a run that
-started on the old path, or a plist that names it, still finds its files.
+--link is for an untracked folder alone (local-kev/kev, an ignored
+clone): a missing NEW takes OLD in one rename, and a symlink to NEW
+replaces OLD, so the venv's editable install still finds its files.
 
 --aside parks an entry that is in both, never refusing it: it goes to
 NEW.from-checkout-<UTC time>, beside NEW, named on stderr. For logs,
@@ -77,9 +79,10 @@ def move_pair(old, new, link, aside=False):
         refuse(old, new, "the new path is no plain folder; nothing moved")
         return False
     try:
-        if not os.path.lexists(new):
+        if link and not os.path.lexists(new):
             os.rename(old, new)
         else:
+            os.makedirs(new, exist_ok=True)
             left = []
             for name in sorted(os.listdir(old)):
                 if name == KEEP:

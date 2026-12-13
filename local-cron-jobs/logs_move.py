@@ -19,7 +19,9 @@ Then, with no run able to write there:
 - a waiting report (`.<job>.unreported`, `.<job>.reporting.<run>`) and
   an entry in both places: nothing moves, exit 3. The record names a
   byte offset in its own log, so neither may be parked from the other;
-- else runtime_move moves OLD, parks an entry in both and links OLD.
+- else runtime_move moves OLD's entries and parks an entry in both.
+  OLD stays a real folder with its .gitkeep: an older pin checks it
+  out again (sd:13544 review), so no link replaces it.
 
 Exit 0: moved, or nothing to move. 3: the move waits, the reason on
 stderr; the caller writes in OLD. 1: the move failed. 2: bad arguments.
@@ -79,7 +81,7 @@ def move(old, new):
         both = runtime_move.in_both(old, new)
         if waiting and both:
             return waits(f"a report waits ({waiting[0]}) and {both[0]} is in both places")
-        return 0 if runtime_move.move_pair(old, new, True, True) else 1
+        return 0 if runtime_move.move_pair(old, new, False, True) else 1
     finally:
         for lock in held:
             lock.close()

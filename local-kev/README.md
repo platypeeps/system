@@ -67,9 +67,12 @@ The server runs on MLX, so it needs Apple Silicon.
 `KeepAlive`. A crash restarts it after at most 60 seconds (`ThrottleInterval`).
 Its output goes to `kev.log` and `kev.err.log` in `~/.local/state/system/kev`.
 The checkout lives in `~/.local/share/system/kev` (sd:13544). With `KEV_DIR`
-unset, the first `kev.sh` run moves a checkout or `logs/` still in this
-folder there, in one rename, and leaves a link: the venv's editable install
-names the old path. Run `kev.sh install` to rebuild the venv on the new path.
+unset, the first `kev.sh` run moves a checkout still in this folder there,
+in one rename, and leaves a link: the venv's editable install names the old
+path. Run `kev.sh install` to rebuild the venv on the new path. The files
+in `logs/` move one by one; `logs/` stays a real folder with its tracked
+`.gitkeep`, so an older pin checks out over it. A HOME that does not hold
+this checkout, such as a test runner's, moves nothing.
 The agent runs `kev.sh serve`, so a change to `.env` takes effect at the next
 restart: `agent-install` again.
 

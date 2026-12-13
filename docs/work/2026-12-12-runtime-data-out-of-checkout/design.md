@@ -23,46 +23,57 @@ Data goes to `~/.local/share/system/<tool>`; logs and records to
 `XDG_*_HOME`: cron-jobs' `STATE_DIR` already learned that a shell's own value
 splits one user's state in two.
 
-`lib/runtime_move.py` does each move: under a flock, one rename of the whole
-folder when the target is missing (open files, flocks and FIFOs keep their
-inodes), or one rename per entry when it exists; an entry in both is refused
-and stays. `--link` leaves a symlink at the old path, for runs and plists that
-started before.
+`lib/runtime_move.py` does each move: under a flock, one rename per entry
+(open files, flocks and FIFOs keep their inodes); an entry in both is
+refused and stays. The old folder stays a real folder with its tracked
+`.gitkeep`: a link there stopped an older pin's checkout. Only `--link`,
+for the untracked Kev clone, renames a folder whole and leaves a symlink.
 
-- cron-jobs: every run moves `logs/` first, with `--link --aside`: a file
-  in both places is parked beside the target, so no run stops.
+A move runs only under a HOME that holds the checkout. A test runner's
+temporary HOME, which it deletes after, owns none of the checkout's data:
+cron-jobs and kev then use the folders in the checkout, and move nothing.
+
+- cron-jobs: every run whose checkout `logs/` holds files moves them
+  first, with `--aside`: a file in both places is parked beside the
+  target, so no run stops.
   With a report waiting in the checkout's `logs/` and a file in both, the
   run checks first (`--check`) and stops with nothing moved: the record
   names a byte offset in its own log.
-- kev: with `KEV_DIR` unset, every run moves the checkout and `logs/`, with
-  `--link`; the venv's editable install names the old path.
+- kev: with `KEV_DIR` unset, every run moves the checkout with `--link`
+  (the venv's editable install names the old path) and the files of
+  `logs/` with `--aside`.
 - telemetry: `start` and `update` stop the containers, then move without a
   link; the compose files mount the new paths. Until then the readers read
-  both places, and `push` keeps the cursor where it is.
+  both places, and `push` keeps the cursor where it is: in this folder's
+  `state/` or the one of `../local-genai-traces`, whichever holds files.
 
 Rejected: copy then delete. It doubles 2 GB on disk and leaves a window where
 two copies take writes.
 
 A checkout can move back: a satellite follows a hub pin that went back, or
-a merge is reverted. Git then replaces the ignored `logs` link with the
-tracked folder, and older code fills it again. The next forward move parks
-such logs (`--aside`). Telemetry checks first (`--check`) and refuses before
+a merge is reverted. Every tracked folder is still a folder, so Git checks
+the older pin out, and older code fills `logs/` again. The next forward
+move parks such logs (`--aside`). Telemetry checks first (`--check`) and refuses before
 it stops the containers. A run that finds the helper gone uses the folders
 in the checkout, as that checkout's code does.
 
 ## Non-goals
 
 - The frozen Docker wrappers keep their `storage/` and `volumes/` folders.
-- The pack dashboard reads `local-cron-jobs/logs`, which the link serves; a
-  pack item moves it to the new path.
+- The pack dashboard reads `local-cron-jobs/logs`, which no link serves;
+  pack sd:13789 moves it to the new path. Until it lands the toolbox shows
+  no last run and no failures.
 
 ## Failure table
 
 | Step | State moved | Failure | Recovery | Test |
 | --- | --- | --- | --- | --- |
-| cron-jobs run, target missing | `logs/` renamed whole | killed before the link | next run: old path gone, target exists, nothing to move; old-path writers fail until the link exists | `test_the_checkout_logs_move_to_the_state_folder_once` |
-| two runs at once | either | both try to move | flock: the second waits, then finds the link | `test_a_second_caller_waits_for_the_lock` |
-| job running on the old path | open log, flock | folder renamed under it | same inodes; later path opens go through the link | `test_an_open_file_keeps_writing_after_the_move` |
+| cron-jobs run, target missing | `logs/` files renamed one each | killed mid-move | next run moves the rest under the same locks; `logs/` keeps its `.gitkeep` | `test_the_checkout_logs_move_to_the_state_folder_once` |
+| any cron-jobs or kev verb under a test runner's HOME | none | the move put the checkout's logs, reports and the Kev clone in a HOME the runner deletes | a HOME that does not hold the checkout moves nothing; the run uses the checkout's folders | `test_a_home_that_does_not_hold_the_checkout_moves_nothing` (cron-jobs, kev) |
+| repo-sync moves the checkout back to an older pin | checkout HEAD | a link at a tracked `logs/` aborted `git switch --no-overwrite-ignore` | tracked folders stay folders with `.gitkeep`; only the ignored Kev clone is a link | `test_the_older_pin_checks_out_over_the_moved_layout` |
+| cron-jobs run under a plist from before the move | launchd's new `<job>.log` in `logs/` | the plist names the checkout's log | the run parks it and tees to LOG_DIR; install and uninstall map that path to LOG_DIR's lock; the nightly reinstall ends it | `test_install_refuses_while_a_run_holds_the_lock` |
+| two runs at once | either | both try to move | flock: the second waits, then finds nothing left to move | `test_a_second_caller_waits_for_the_lock` |
+| job running on the old path | open log, flock | files renamed under it | same inodes; the move waits while a run holds its lock there | `test_an_open_file_keeps_writing_after_the_move`, `test_a_run_that_holds_its_lock_defers_the_move` |
 | kev run | checkout and `logs/` renamed | killed between the two | next run moves the other; the link keeps the venv | `test_a_checkout_beside_the_wrapper_moves_once_and_leaves_a_link` |
 | kev run | target already a checkout | `pyproject.toml` in both | exit 1 naming it; nothing moved | `test_a_move_that_is_refused_fails_naming_it` |
 | telemetry start | containers down, entries renamed | Docker does not stop | nothing moves, start exits 1 | `test_nothing_moves_when_the_containers_do_not_stop` |
@@ -70,6 +81,8 @@ in the checkout, as that checkout's code does.
 | telemetry start | entries renamed | entry in both | refused; nothing starts | `test_an_entry_in_both_places_is_refused_and_kept` |
 | telemetry push before start | none | a cursor under HOME | push uses the checkout's cursor until start moves it | `test_push_keeps_the_checkout_cursor_until_start_moves_it` |
 | telemetry push before start | push.lock, cursor | a lock under HOME while state/ holds one | push writes in the checkout's state/ while it holds anything; start moves all | `test_a_push_before_start_leaves_nothing_in_both_places` |
+| telemetry push before start, state only in ../local-genai-traces | push.lock, cursor | push chose HOME, a second push.lock; start refused | push chooses the legacy state/ that holds files, as adopt reads them; adopt holds that push.lock too | `test_a_push_before_start_uses_the_state_of_the_folder_before_the_rename` |
+| maintenance probe once cron-jobs moved its logs | the job's flock | logs/ holds only `.gitkeep` | the probe locks under HOME, where the runs lock | `test_once_cron_jobs_moved_its_logs_the_probe_locks_under_home` |
 | maintenance probe before the cron-jobs move | the job's flock | a lock made under HOME | the probe locks the checkout's logs/ until the move | `test_before_cron_jobs_moved_its_logs_the_probe_locks_there` |
 | maintenance probe, fresh clone | the job's flock | no logs/ anywhere | the probe makes the HOME folder | `test_with_no_logs_folder_anywhere_the_probe_makes_its_own` |
 | cron-jobs run after the checkout moved back and forward | logs/ filled again by older code | files in both | the checkout's copy is parked in logs.from-checkout-<time>; the run goes on; a lock an older run still holds is parked with it | `test_a_log_in_both_places_is_set_aside_and_the_run_goes_on` |
@@ -85,7 +98,7 @@ in the checkout, as that checkout's code does.
 | maintenance probe opens the nightly lock, the move parks it | none | the probe cleans under a lock the nightly run does not look at | the probe compares, opens again and retakes | `test_a_lock_parked_before_the_probe_takes_it_is_taken_again` |
 | maintenance rotation opens a job's lock, the move parks it | none | the log is truncated under a lock no run looks at | the rotation compares and defers to the next run | `test_a_lock_parked_before_it_is_taken_defers_the_rotation` |
 | telemetry push chooses the checkout's state/, start moves it, push runs | state/ entries | a fresh cursor in the checkout: every event goes again | push chooses and runs under a shared lock the move holds alone; push skips while it moves, start waits 60 s at most | `test_a_push_during_the_move_skips_and_writes_no_cursor`, `test_start_waits_for_a_push_that_chose_the_checkout_state` |
-| maintenance with a conf naming the old logs/, now a link | none | find reads the link, not the folder: no rotation, a false age finding | check_logs and check_age pass -H | `test_a_log_folder_reached_through_its_symlink_rotates`, `test_an_age_check_on_a_linked_folder_reads_the_folder` |
+| maintenance with a conf naming a log folder that is a link | none | find reads the link, not the folder: no rotation, a false age finding | check_logs and check_age pass -H | `test_a_log_folder_reached_through_its_symlink_rotates`, `test_an_age_check_on_a_linked_folder_reads_the_folder` |
 | night triage clears a stale file in the logs | none | a waiting report record looks stale | the prompt forbids clearing `.unreported` and `.reporting.<run>` records | `test_the_prompt_never_clears_a_waiting_report` |
 | repo-sync follow or refresh moves its own checkout back | checkout HEAD | pin_lock.py or satellite_refresh.py gone mid-run | each run copies both into its temp folder before any move | `test_a_move_that_removes_the_lock_helper_still_locks`, `test_a_move_that_removes_the_helper_still_writes_the_finish` |
 | cron-jobs run, a report waits, nothing in both | record and log renamed | none | both move; replay reads its own log | `test_a_pending_report_moves_with_its_log_when_nothing_is_in_both` |
@@ -99,9 +112,9 @@ in the checkout, as that checkout's code does.
 ## Acceptance criteria
 
 - [ ] `make test SUITE=<name>` passes for lib-runtime-move, cron-jobs, kev and telemetry.
-- [ ] On the hub after the merge: `local-cron-jobs/logs`, `local-kev/kev` and `local-kev/logs` are links; `telemetry.sh start` leaves `local-telemetry/storage` empty.
+- [ ] On the hub after the merge: `local-cron-jobs/logs` and `local-kev/logs` hold only `.gitkeep`; `local-kev/kev` is a link; `telemetry.sh start` leaves only `.gitkeep` in `local-telemetry/storage` and `state`.
 
 ## Risks
 
-- A hand-run `cron-jobs.sh` with another HOME moves that checkout's `logs/` to that HOME.
+- A plist from before the move names the checkout's `logs/` until it is reinstalled (machine-setup's nightly cron stage, or `cron-jobs.sh install`): each run parks launchd's new log there.
 - The move is a rename: a checkout on another disk than HOME refuses and needs a hand move.

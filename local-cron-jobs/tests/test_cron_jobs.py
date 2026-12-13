@@ -85,6 +85,7 @@ class Fixture:
         self.folder = self.tmp / "local-cron-jobs"
         self.folder.mkdir()
         (self.folder / "logs").mkdir()
+        (self.folder / "logs" / ".gitkeep").write_text("")
         shutil.copy(script, self.folder / "cron-jobs.sh")
         (self.tmp / "lib").mkdir()
         shutil.copy(LIB_CONFIG, self.tmp / "lib" / "config.sh")
@@ -102,8 +103,13 @@ class Fixture:
         self.conf_dir = self.config / "cron-jobs"
         self.jobs = self.conf_dir / "jobs"
         self.jobs.mkdir(parents=True)
-        self.home = self.tmp / "home"
-        self.home.mkdir()
+        # HOME holds the checkout, as on a real machine: cron-jobs.sh moves
+        # a checkout's logs only to a HOME that owns it (sd:13544 review).
+        self.home = self.tmp
+        # The folder runs log in (LOG_DIR); the checkout's logs/ keeps only
+        # its tracked .gitkeep once the move ran (sd:13544).
+        self.logs = self.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
+        self.logs.mkdir(parents=True, exist_ok=True)
         # `install` builds the job launcher when it is missing (sd:6456);
         # a stub here keeps every other install test off the compiler.
         launcher = self.home / ".local" / "libexec" / "system-tools" / "job-launch"
@@ -431,14 +437,14 @@ class PromptJobPermissionsTest(unittest.TestCase):
         argv = self.fx.claude_argv()
         self.assertIn("--dangerously-skip-permissions", argv)
         self.assertNotIn("--permission-mode", argv)
-        log = (self.fx.folder / "logs" / "nightly.log").read_text()
+        log = (self.fx.logs / "nightly.log").read_text()
         self.assertIn("permissions: unrestricted", log)
 
     def test_both_declarations_are_refused(self):
         self.fx.write_job("nightly", PROMPT_JOB + 'JOB_ALLOWED_TOOLS="Read"\nJOB_UNRESTRICTED=1\n')
         result = self.fx.exec_job("nightly")
         self.assertNotEqual(result.returncode, 0)
-        log = (self.fx.folder / "logs" / "nightly.log").read_text()
+        log = (self.fx.logs / "nightly.log").read_text()
         self.assertIn("pick one", result.stderr + log)
         self.assertFalse(self.fx.claude_was_called())
 
@@ -496,7 +502,7 @@ class PromptJobResultLineTest(unittest.TestCase):
         result = self.fx.exec_job("nightly", {"FAKE_CLAUDE_SAY": "RESULT: ok",
                                               "FAKE_CLAUDE_RUN": f"{TERM_THE_RUNNER}; sleep 1"})
         self.assertEqual(result.returncode, -signal.SIGTERM, result.stderr)
-        log = (self.fx.folder / "logs" / "nightly.log").read_text()
+        log = (self.fx.logs / "nightly.log").read_text()
         self.assertIn("\nSD_REPORT_ATTENTION: interrupted by a signal to the runner", log)
         self.assertNotIn("data safe", log)
         self.assertRegex(log, r"FAILED rc=[0-9]+")
@@ -522,7 +528,7 @@ class PromptJobDebugFileTest(unittest.TestCase):
         # The real folder, not the checkout's link to it (sd:13544): the
         # runner names debug files by this path.
         self.logs = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
-        self.logs.mkdir(parents=True)
+        self.logs.mkdir(parents=True, exist_ok=True)
 
     def stub_path(self, name, text="#!/bin/sh\nexit 0\n"):
         """A PATH with a stub `name` first on it, and return that PATH."""
@@ -756,7 +762,7 @@ class AgentQuarantineTest(unittest.TestCase):
         started = time.monotonic()
         result = self.fx.exec_job("nightly", env)
         self.elapsed = time.monotonic() - started
-        self.log = (self.fx.folder / "logs/nightly.log").read_text()
+        self.log = (self.fx.logs / "nightly.log").read_text()
         return result
 
     def calls_of(self, tool):
@@ -939,9 +945,9 @@ class HandRunMirrorTest(unittest.TestCase):
         result = self.fx.exec_job("nightly", {"PATH": path}, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("[nightly]", result.stdout)
-        log = (self.fx.folder / "logs" / "nightly.log").read_text()
+        log = (self.fx.logs / "nightly.log").read_text()
         self.assertRegex(log, r"\[nightly\] \S+ done")
-        self.assertEqual(list((self.fx.folder / "logs").glob("*.fifo.*")), [])
+        self.assertEqual(list((self.fx.logs).glob("*.fifo.*")), [])
 
 
 class FixtureCleanupTest(unittest.TestCase):
@@ -1021,7 +1027,7 @@ class StatusExitCodeTest(unittest.TestCase):
         (agents / f"local.system-tools.cron.{job}.plist").write_text("<plist/>\n")
 
     def log(self, lines, job="demo"):
-        (self.fx.folder / "logs" / f"{job}.log").write_text("".join(
+        (self.fx.logs / f"{job}.log").write_text("".join(
             f"[{job}] {ts} {what}\n" for ts, what in lines))
 
     def status(self, *args):
@@ -1064,16 +1070,16 @@ class StatusExitCodeTest(unittest.TestCase):
         # demo.log; the last run's "done" must still end the ladder.
         self.install()
         self.log([])
-        (self.fx.folder / "logs" / "demo.log.1").write_text(
+        (self.fx.logs / "demo.log.1").write_text(
             "[demo] 2026-09-19T08:07:32-0600 done\n")
         self.assertEqual(self.status("demo").returncode, 0)
 
     def test_a_failure_resolved_in_the_rotated_log_is_not_listed(self):
         self.install()
         self.log([])
-        (self.fx.folder / "logs" / "demo.log.1").write_text(
+        (self.fx.logs / "demo.log.1").write_text(
             "[demo] 2026-09-19T08:07:32-0600 done\n")
-        (self.fx.folder / "logs" / "failures.log").write_text(
+        (self.fx.logs / "failures.log").write_text(
             "2026-09-19T05:30:05-0600 demo FAILED rc=1 (log: logs/demo.log)\n")
         self.assertNotIn("demo FAILED", self.status().stdout)
 
@@ -1095,7 +1101,7 @@ class StatusExitCodeTest(unittest.TestCase):
         # so its failure stayed under "recent failures" for good. No plist
         # here means nothing to resolve; an installed job's failure still shows.
         self.install()
-        (self.fx.folder / "logs" / "failures.log").write_text(
+        (self.fx.logs / "failures.log").write_text(
             "2026-10-09T04:30:02-0600 retired-job FAILED rc=1 (log: logs/retired-job.log)\n"
             "2026-10-09T05:00:00-0600 demo FAILED rc=1 (log: logs/demo.log)\n")
         out = self.status().stdout
@@ -1188,17 +1194,44 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         return subprocess.run(["sh", str(self.fx.folder / "cron-jobs.sh"), *args],
                               env=base, capture_output=True, text=True, timeout=60)
 
+    def assert_only_the_keep_file_stays(self):
+        old = self.fx.folder / "logs"
+        self.assertTrue(old.is_dir() and not old.is_symlink())
+        self.assertEqual(sorted(p.name for p in old.iterdir()), [".gitkeep"])
+
+    def test_a_home_that_does_not_hold_the_checkout_moves_nothing(self):
+        # Lane review of sd:13544: `make test SUITE=cron-jobs` runs this
+        # checkout's script under the runner's temporary HOME, which the
+        # runner deletes after. Any run there moved the checkout's logs
+        # and pending reports into it. A HOME that does not hold the
+        # checkout owns none of its data: the run logs in logs/.
+        other = self.fx.tmp / "elsewhere" / "home"
+        other.mkdir(parents=True)
+        old = self.fx.folder / "logs"
+        (old / "failures.log").write_text("old failure\n")
+        (old / ".private.unreported").write_text("0 20260101T000000Z-1 1 2 1\n")
+        (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        for args in (["help"], ["list"]):
+            done = self.run_script(*args, env={**self.extra_env(), "HOME": str(other)})
+            self.assertEqual(done.returncode, 0, done.stderr)
+        result = self.fx.exec_job("private", extra_env={**self.extra_env(), "HOME": str(other)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((old / "failures.log").read_text(), "old failure\n")
+        self.assertIn("[private]", (old / "private.log").read_text())
+        self.assertEqual(list((other / ".local" / "state").rglob("*.log")), [])
+
     def test_the_checkout_logs_move_to_the_state_folder_once(self):
         # sd:13544: 82 MB of logs and run records sat in the checkout. The
-        # first run moves them under ~/.local/state and links the old path,
-        # so a run that started before, or an old plist, finds its files.
+        # first run moves them under ~/.local/state. logs/ stays a real
+        # folder with its tracked .gitkeep: a link there stopped an older
+        # pin from checking out (lane review).
         (self.fx.folder / "logs" / "failures.log").write_text("old failure\n")
         (self.fx.folder / "logs" / ".gitkeep").write_text("")
         (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
         result = self.fx.exec_job("private", extra_env=self.extra_env())
         self.assertEqual(result.returncode, 0, result.stderr)
         state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
-        self.assertTrue((self.fx.folder / "logs").is_symlink())
+        self.assert_only_the_keep_file_stays()
         self.assertEqual((state / "failures.log").read_text(), "old failure\n")
         self.assertIn("[private]", (state / "private.log").read_text())
 
@@ -1208,7 +1241,7 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         # refusal at the next forward move stopped every job, the follow
         # job that would repair it too. The checkout's copy is parked.
         state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
-        state.mkdir(parents=True)
+        state.mkdir(parents=True, exist_ok=True)
         (state / "failures.log").write_text("new\n")
         (self.fx.folder / "logs" / "failures.log").write_text("old\n")
         (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
@@ -1217,7 +1250,7 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         self.assertEqual((state / "failures.log").read_text(), "new\n")
         [parked] = list(state.parent.glob("logs.from-checkout-*"))
         self.assertEqual((parked / "failures.log").read_text(), "old\n")
-        self.assertTrue((self.fx.folder / "logs").is_symlink())
+        self.assert_only_the_keep_file_stays()
         self.assertIn("[private]", (state / "private.log").read_text())
 
     def test_a_pending_report_defers_the_move_and_the_run_goes_on(self):
@@ -1227,7 +1260,7 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         # its own pending reports. Now the run writes in the checkout's
         # logs/, where replay reads the record, and the move waits.
         state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
-        state.mkdir(parents=True)
+        state.mkdir(parents=True, exist_ok=True)
         (state / "private.log").write_text("other bytes\n")
         old = self.fx.folder / "logs"
         (old / "private.log").write_text("the run the record names\n")
@@ -1254,7 +1287,7 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         # log split the run from its record; parking its lock let a second
         # run take HOME's. While any run holds a lock there, the move waits.
         state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
-        state.mkdir(parents=True)
+        state.mkdir(parents=True, exist_ok=True)
         (state / "other.log").write_text("other bytes\n")
         (state / ".other.flock").write_text("")
         old = self.fx.folder / "logs"
@@ -1305,7 +1338,7 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
         result = self.fx.exec_job("private", extra_env=self.extra_env())
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(old.is_symlink())
+        self.assert_only_the_keep_file_stays()
         self.assertEqual(probe.read_text(), "held")
 
     def test_the_move_holds_the_lock_of_a_job_that_has_only_a_log(self):
@@ -1332,7 +1365,7 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
             f"    open({str(probe)!r}, 'w').write(state)\n"
             "    return real.move_pair(old, new, link, aside)\n")
         state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
-        state.mkdir(parents=True)
+        state.mkdir(parents=True, exist_ok=True)
         (state / "other.log").write_text("an earlier run\n")
         (state / ".other.flock").write_text("")
         old = self.fx.folder / "logs"
@@ -1377,7 +1410,7 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         # saw. Both checks now run with every lock held. Here the record
         # is there and a held lock is not: the move still waits.
         state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
-        state.mkdir(parents=True)
+        state.mkdir(parents=True, exist_ok=True)
         (state / "other.log").write_text("other bytes\n")
         old = self.fx.folder / "logs"
         (old / "other.log").write_text("the run the record names\n")
@@ -1429,20 +1462,20 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
 
     def test_the_deferred_move_runs_once_no_report_waits(self):
         state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
-        state.mkdir(parents=True)
+        state.mkdir(parents=True, exist_ok=True)
         (state / "private.log").write_text("other bytes\n")
         old = self.fx.folder / "logs"
         (old / "private.log").write_text("read and reported\n")
         (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
         result = self.fx.exec_job("private", extra_env=self.extra_env())
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(old.is_symlink())
+        self.assert_only_the_keep_file_stays()
         [parked] = list(state.parent.glob("logs.from-checkout-*"))
         self.assertEqual((parked / "private.log").read_text(), "read and reported\n")
 
     def test_a_pending_report_moves_with_its_log_when_nothing_is_in_both(self):
         state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
-        state.mkdir(parents=True)
+        state.mkdir(parents=True, exist_ok=True)
         old = self.fx.folder / "logs"
         (old / "other.log").write_text("the run the record names\n")
         (old / ".other.unreported").write_text("0 20260101T000000Z-1 1 2 1\n")
@@ -1461,13 +1494,13 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.fx.folder / "logs").is_symlink())
         self.assertIn("[private]", (self.fx.folder / "logs" / "private.log").read_text())
-        self.assertFalse((self.fx.home / ".local" / "state" / "system").exists())
+        self.assertFalse((self.fx.logs / "private.log").exists())
 
     def test_a_job_in_an_extra_dir_runs(self):
         (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
         result = self.fx.exec_job("private", extra_env=self.extra_env())
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("[private]", (self.fx.folder / "logs" / "private.log").read_text())
+        self.assertIn("[private]", (self.fx.logs / "private.log").read_text())
 
     def test_without_the_extra_dirs_the_job_is_unknown(self):
         (self.extra / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
@@ -1864,7 +1897,7 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
         return self.agents / f"{LABEL_PREFIX}.cron.{job}.plist"
 
     def lock(self, job="demo"):
-        return self.fx.folder / "logs" / f".{job}.flock"
+        return self.fx.logs / f".{job}.flock"
 
     def hold(self, job="demo"):
         """Take the job's lock the way a run in progress holds it."""
@@ -3326,7 +3359,7 @@ class HostJobsTest(unittest.TestCase):
         started = time.monotonic()
         # launchd's way: stdout already on the log, so no hand-run tee
         # waits for the job's sleep.
-        log_path = self.fx.folder / "logs" / "demo.log"
+        log_path = self.fx.logs / "demo.log"
         log_path.parent.mkdir(exist_ok=True)
         with open(log_path, "a") as out:
             subprocess.run(["sh", str(self.fx.folder / "cron-jobs.sh"), "exec", "demo"],
@@ -3351,7 +3384,7 @@ class HostJobsTest(unittest.TestCase):
                                   "JOB_COMMAND='trap \"sleep 2; exit 0\" TERM; "
                                   "sleep 30 & wait'\n")
         run = {**environment, "PATH": self.fx.path(), "SD_REPORT_BIN": "/usr/bin/true"}
-        log_path = self.fx.folder / "logs" / "demo.log"
+        log_path = self.fx.logs / "demo.log"
         log_path.parent.mkdir(exist_ok=True)
         with open(log_path, "a") as out:
             subprocess.run(["sh", str(self.fx.folder / "cron-jobs.sh"), "exec", "demo"],
@@ -3375,7 +3408,7 @@ class HostJobsTest(unittest.TestCase):
                                   "$(ps -o ppid= -p $PPID); sleep 30'\n")
         run = {**environment, "PATH": self.fx.path(), "SD_REPORT_BIN": "/usr/bin/true",
                "XPC_SERVICE_NAME": f"{LABEL_PREFIX}.cron.demo"}
-        log_path = self.fx.folder / "logs" / "demo.log"
+        log_path = self.fx.logs / "demo.log"
         log_path.parent.mkdir(exist_ok=True)
         with open(log_path, "a") as out:
             subprocess.run(["sh", str(self.fx.folder / "cron-jobs.sh"), "exec", "demo"],
@@ -3401,7 +3434,7 @@ class HostJobsTest(unittest.TestCase):
         run = {**self.env(), "PATH": self.fx.path(slow),
                "SD_REPORT_BIN": "/usr/bin/true"}
         run.pop("XPC_SERVICE_NAME", None)
-        log_path = self.fx.folder / "logs" / "demo.log"
+        log_path = self.fx.logs / "demo.log"
         log_path.parent.mkdir(exist_ok=True)
         started = time.monotonic()
         with open(log_path, "a") as out:
@@ -3464,7 +3497,7 @@ class HostJobsTest(unittest.TestCase):
         for name in ("one", "two", "three", "four", "five"):
             self.fx.write_job(name, self.JOB.format("true"))
         state = self.fx.home / ".config" / "machine-setup"
-        state.mkdir(parents=True)
+        state.mkdir(parents=True, exist_ok=True)
         (state / "profile").write_text("satellite\n")
         for args in (("install", "--all"), ("install", "--every"), ("verify", "--all"), ("verify",)):
             result = self.run_script(*args)
@@ -3648,7 +3681,7 @@ def record_fields(fx, job="demo"):
     Four now: the run's own exit code, and the three fields that say which run
     it was.
     """
-    text = (fx.folder / "logs" / f".{job}.runs").read_text()
+    text = (fx.logs / f".{job}.runs").read_text()
     return dict(line.split("=", 1) for line in text.split() if "=" in line)
 
 
@@ -3681,12 +3714,12 @@ class StaleLogTest(unittest.TestCase):
                   ("2026-09-19T11:50:36-0600", "done")])
 
     def log(self, lines, job="demo"):
-        (self.fx.folder / "logs" / f"{job}.log").write_text("".join(
+        (self.fx.logs / f"{job}.log").write_text("".join(
             f"[{job}] {ts} {what}\n" for ts, what in lines))
 
     def recorded(self, value, job="demo", lifetime=LIFETIME, boot=BOOT,
                  exit_code=0):
-        (self.fx.folder / "logs" / f".{job}.runs").write_text(
+        (self.fx.logs / f".{job}.runs").write_text(
             f"exit={exit_code}\nruns={value}\nlifetime={lifetime}\nboot={boot}\n")
 
     def status(self, runs, *args, last_exit=1):
@@ -3783,7 +3816,7 @@ class EveryRunLeavesAnOutcomeTest(unittest.TestCase):
         self.calls.touch()
 
     def log_text(self, job="demo"):
-        return (self.fx.folder / "logs" / f"{job}.log").read_text()
+        return (self.fx.logs / f"{job}.log").read_text()
 
     def install(self, job="demo"):
         agents = self.fx.home / "Library" / "LaunchAgents"
@@ -3906,7 +3939,7 @@ class RunReportTest(unittest.TestCase):
 
     def test_failures_log_holds_the_first_failure_and_the_recovery(self):
         # sd:13133: every failing tick appended a line, 1509 in all.
-        log = self.fx.folder / "logs" / "failures.log"
+        log = self.fx.logs / "failures.log"
         for command, code in (("exit 7", 7), ("exit 7", 7), ("exit 3", 3),
                               ("true", 0), ("true", 0), ("exit 7", 7)):
             self.fx.write_job("demo", f'JOB_SCHEDULE="* * * * *"\nJOB_COMMAND="{command}"\n')
@@ -3995,7 +4028,7 @@ class RunReportTest(unittest.TestCase):
         runs = [(r, rc) for r, rc, _ in self.ingests()]
         self.assertEqual(runs[0], (lost, "7"), runs)
         self.assertEqual(len(runs), 2, runs)
-        logs = self.fx.folder / "logs"
+        logs = self.fx.logs
         self.assertEqual(sorted(p.name for p in logs.glob(".demo.report*")), [])
         self.assertFalse((logs / ".demo.unreported").exists())
 
@@ -4039,7 +4072,7 @@ class RunReportTest(unittest.TestCase):
         run's retry record; this run then overwrote it (round 6), or,
         kept from the one slot, went without and a KILL mid-report lost
         it (round 7). Each run now has its own record."""
-        logs = self.fx.folder / "logs"
+        logs = self.fx.logs
         logs.mkdir(exist_ok=True)
         older = logs / ".demo.reporting.20260101T000000Z-1"
         older.write_text("0 20260101T000000Z-1 a b 7\n")
@@ -4059,7 +4092,7 @@ class RunReportTest(unittest.TestCase):
         record). An append ended an unterminated last line with a
         newline, so a write cut at `12` of `124` became a whole record
         with exit 12. The torn tail is now dropped, never completed."""
-        logs = self.fx.folder / "logs"
+        logs = self.fx.logs
         logs.mkdir(exist_ok=True)
         pending = logs / ".demo.unreported"
         pending.write_text("0 20260101T000000Z-1 a b 12")
@@ -4073,7 +4106,7 @@ class RunReportTest(unittest.TestCase):
     def test_a_torn_queue_tail_goes_and_is_never_filed(self):
         """Round 10, same class. The replay left a torn tail in place,
         so it waited for the next append to complete it."""
-        logs = self.fx.folder / "logs"
+        logs = self.fx.logs
         logs.mkdir(exist_ok=True)
         pending = logs / ".demo.unreported"
         pending.write_text("0 20260101T000000Z-1 a b 12")
@@ -4086,7 +4119,7 @@ class RunReportTest(unittest.TestCase):
         """Round 10, same class. The replay read an in-flight record
         with `$(cat)`, which drops the missing newline unseen, and
         filed a record cut short as whole."""
-        logs = self.fx.folder / "logs"
+        logs = self.fx.logs
         logs.mkdir(exist_ok=True)
         record = logs / ".demo.reporting.20260101T000000Z-1"
         record.write_text("0 20260101T000000Z-1 a b 12")
@@ -4098,7 +4131,7 @@ class RunReportTest(unittest.TestCase):
     def test_drop_carry_refuses_a_torn_tail(self):
         """Round 10, same class. drop_carry's grep printed an
         unterminated last line with a newline and wrote it back whole."""
-        logs = self.fx.folder / "logs"
+        logs = self.fx.logs
         logs.mkdir(exist_ok=True)
         pending = logs / ".demo.unreported"
         pending.write_text("0\n0 20260101T000000Z-1 a b 7\n0 20260101T000000Z-2 a b 12")
@@ -4115,7 +4148,7 @@ class RunReportTest(unittest.TestCase):
         touch exactly one whole record of its own job). Job names may hold
         dots; `demo`'s glob `.demo.reporting.*` took the lock and the queue
         of a job named `demo.reporting.worker`, filed them and deleted them."""
-        logs = self.fx.folder / "logs"
+        logs = self.fx.logs
         logs.mkdir(exist_ok=True)
         other = {".demo.reporting.worker.unreported": "0 20260101T000000Z-9 a b 4\n",
                  ".demo.reporting.worker.flock": ""}
@@ -4132,7 +4165,7 @@ class RunReportTest(unittest.TestCase):
         left a fragment the next append completed. The queue is now
         rewritten aside and renamed into place: the old file, held here
         through a second link, is never changed."""
-        logs = self.fx.folder / "logs"
+        logs = self.fx.logs
         logs.mkdir(exist_ok=True)
         pending = logs / ".demo.unreported"
         pending.write_text("0 20260101T000000Z-1 a b 7\n")
@@ -4159,7 +4192,7 @@ class RunReportTest(unittest.TestCase):
         """Round 9 (class: a failed read of a retry record ignored before
         the record is rewritten or removed). The replay appended the
         output of a failed `cat`, an empty line, and deleted the record."""
-        logs = self.fx.folder / "logs"
+        logs = self.fx.logs
         logs.mkdir(exist_ok=True)
         record = logs / ".demo.reporting.20260101T000000Z-1"
         record.write_text("0 20260101T000000Z-1 a b 7\n")
@@ -4178,7 +4211,7 @@ class RunReportTest(unittest.TestCase):
         """Round 9, same class. queue_append's `tail -c 1` decides the
         missing newline; a failed tail read as "ends in a newline", and
         the append joined two runs into one line."""
-        logs = self.fx.folder / "logs"
+        logs = self.fx.logs
         logs.mkdir(exist_ok=True)
         pending = logs / ".demo.unreported"
         pending.write_text("0 20260101T000000Z-1 a b 7\n")
@@ -4192,7 +4225,7 @@ class RunReportTest(unittest.TestCase):
     def test_a_failed_grep_keeps_the_queue(self):
         """Round 9, same class. drop_carry took grep's error (exit 2) for
         "no full line left" and deleted the queue with its records."""
-        logs = self.fx.folder / "logs"
+        logs = self.fx.logs
         logs.mkdir(exist_ok=True)
         pending = logs / ".demo.unreported"
         pending.write_text("12\n0 20260101T000000Z-1 a b 7\n")
@@ -4205,7 +4238,7 @@ class RunReportTest(unittest.TestCase):
         """Round 8. A record with a run id and missing fields was filed,
         ingest refused it, and the replay stopped before every later run.
         It is dropped as malformed and the replay goes on."""
-        logs = self.fx.folder / "logs"
+        logs = self.fx.logs
         logs.mkdir(exist_ok=True)
         (logs / ".demo.unreported").write_text(
             "12 20260101T000000Z-1\n0 20260101T000000Z-1 a b 7\n")
@@ -4220,7 +4253,7 @@ class RunReportTest(unittest.TestCase):
         """Round 8. `demo`'s prune glob `demo.debug.*.log` also listed the
         log of a job named `demo.debug.worker`, and deleted it among the
         oldest."""
-        logs = self.fx.folder / "logs"
+        logs = self.fx.logs
         logs.mkdir(exist_ok=True)
         other = logs / "demo.debug.worker.log"
         other.write_text("worker\n")
@@ -4254,7 +4287,7 @@ class RunReportTest(unittest.TestCase):
         launchctl_calls = self.fx.tmp / "launchctl-calls"
         launchctl.write_text(f"#!/bin/sh\necho \"$*\" >> '{launchctl_calls}'\nexit 1\n")
         launchctl.chmod(launchctl.stat().st_mode | stat.S_IXUSR)
-        logs = self.fx.folder / "logs"
+        logs = self.fx.logs
         (logs / "demo.log").write_text("PREVIOUS RUN\n")
         self.fx.write_job("demo", 'JOB_SCHEDULE="* * * * *"\n'
                                   "JOB_COMMAND=\"printf 'REPORT BODY\\n'\"\n")
@@ -4288,7 +4321,7 @@ class RunReportTest(unittest.TestCase):
                  "SD_REPORT_ATTENTION: intel-weekly: LIKELY: T2 links two unrelated launches\n"
                  "SD_REPORT_ATTENTION: intel-weekly: adversarial gate not run: codex timed out\n"
                  "RESULT: ok")
-        log = self.fx.folder / "logs" / "demo.log"
+        log = self.fx.logs / "demo.log"
         for extra in ("", 'JOB_RESULT_OK="^RESULT: ok"\n'):
             with self.subTest(result_ok=bool(extra)):
                 self.sd_log.unlink(missing_ok=True)
@@ -4308,7 +4341,7 @@ class RunReportTest(unittest.TestCase):
         curl.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{curl_log}'\n")
         curl.chmod(curl.stat().st_mode | stat.S_IXUSR)
         (self.fx.conf_dir / "notify.conf").write_text("NTFY_TOPIC=example-topic\n")
-        log = self.fx.folder / "logs" / "demo.log"
+        log = self.fx.logs / "demo.log"
         log.parent.mkdir(exist_ok=True)
         log.write_text("[demo] an older run\n")
         self.fx.write_job("demo", first_job)
@@ -4366,20 +4399,20 @@ class RunReportTest(unittest.TestCase):
         self.assertNotEqual(rest[1][0], lost_run)
         self.assertEqual(rest[1][1], "0")
         self.assertGreater(int(rest[1][2]), int(lost_offset))
-        self.assertFalse((self.fx.folder / "logs" / ".demo.unreported").exists())
+        self.assertFalse((self.fx.logs / ".demo.unreported").exists())
 
     def test_a_replay_that_fails_keeps_every_pending_run(self):
         self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="exit 7"\n')
         self.exec_job(FAKE_SD_EXIT="3")
         self.exec_job(FAKE_SD_EXIT="3")
-        pending = (self.fx.folder / "logs" / ".demo.unreported").read_text().splitlines()
+        pending = (self.fx.logs / ".demo.unreported").read_text().splitlines()
         self.assertEqual(len(pending), 2, pending)
         first, second = (self.ingests()[i][0] for i in (0, 2))
         self.sd_log.unlink()
         self.exec_job()
         self.assertEqual([run for run, _, _ in self.ingests()][:2], [first, second])
         self.assertEqual(len(self.ingests()), 3)
-        self.assertFalse((self.fx.folder / "logs" / ".demo.unreported").exists())
+        self.assertFalse((self.fx.logs / ".demo.unreported").exists())
 
     def test_a_replay_that_files_nothing_leaves_the_record_untouched(self):
         # REGRESSION (sd:8807 lane review). The replay truncated and rewrote
@@ -4387,7 +4420,7 @@ class RunReportTest(unittest.TestCase):
         # (ENOSPC, a short write, a kill) could erase every pending run.
         self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="exit 7"\n')
         self.exec_job(FAKE_SD_EXIT="3")
-        pending = self.fx.folder / "logs" / ".demo.unreported"
+        pending = self.fx.logs / ".demo.unreported"
         lost = self.ingests()[0][0]
         before = pending.read_bytes()
         os.utime(pending, (1_000_000, 1_000_000))
@@ -4402,10 +4435,10 @@ class RunReportTest(unittest.TestCase):
         self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="exit 7"\n')
         self.exec_job(FAKE_SD_EXIT="3")
         self.exec_job(FAKE_SD_EXIT="3")
-        pending = self.fx.folder / "logs" / ".demo.unreported"
+        pending = self.fx.logs / ".demo.unreported"
         before = pending.read_bytes()
         second = self.ingests()[2][0]
-        (self.fx.folder / "logs" / ".demo.unreported.tmp").mkdir()
+        (self.fx.logs / ".demo.unreported.tmp").mkdir()
         self.exec_job(FAKE_SD_FAIL_RUN=second)
         self.assertTrue(pending.read_bytes().startswith(before), pending.read_text())
 
@@ -4413,7 +4446,7 @@ class RunReportTest(unittest.TestCase):
         # Lane review of the clean break: a bare offset a machine still
         # held was dropped as malformed, and the log after it went
         # unreported. The run's report starts at the carried offset.
-        logs = self.fx.folder / "logs"
+        logs = self.fx.logs
         logs.mkdir(exist_ok=True)
         (logs / "demo.log").write_text("unreported run output\n")
         (logs / ".demo.unreported").write_text("0\n")
@@ -4426,7 +4459,7 @@ class RunReportTest(unittest.TestCase):
     def test_a_legacy_offset_stays_on_disk_until_the_run_reports(self):
         # REGRESSION (sd:8807 lane review, round 3). The bare offset went
         # before the workload ran, so a kill mid-run lost the carried report.
-        pending = self.fx.folder / "logs" / ".demo.unreported"
+        pending = self.fx.logs / ".demo.unreported"
         self.fx.write_job("demo", f'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="test -s {pending}"\n')
         pending.write_text("0\n")
         self.assertEqual(self.exec_job().returncode, 0)
@@ -4435,7 +4468,7 @@ class RunReportTest(unittest.TestCase):
     def test_a_legacy_offset_a_refused_report_saves_moves_to_its_line(self):
         # PIN (round 3). The run's saved line holds the carried offset, so
         # the bare one goes; nothing is lost and nothing doubles.
-        pending = self.fx.folder / "logs" / ".demo.unreported"
+        pending = self.fx.logs / ".demo.unreported"
         self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
         pending.write_text("0\n")
         self.exec_job(FAKE_SD_EXIT="3")
@@ -4449,7 +4482,7 @@ class RunReportTest(unittest.TestCase):
         # bare offset or a malformed line was never removed, so each later
         # run refiled the log from that offset and rotation deferred for good.
         self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
-        pending = self.fx.folder / "logs" / ".demo.unreported"
+        pending = self.fx.logs / ".demo.unreported"
         for body in ("0\n", "x1 run s e 0\n", ""):
             with self.subTest(body=body):
                 pending.write_text(body)
@@ -4507,7 +4540,7 @@ class PausedRoutineTest(unittest.TestCase):
         return self.sd_log.read_text() if self.sd_log.exists() else ""
 
     def log(self):
-        path = self.fx.folder / "logs" / "demo.log"
+        path = self.fx.logs / "demo.log"
         return path.read_text() if path.exists() else ""
 
     def test_a_paused_routine_runs_nothing_and_logs_paused(self):
@@ -4526,7 +4559,7 @@ class PausedRoutineTest(unittest.TestCase):
         # REGRESSION (review): the skip exited before the replay, so a
         # report an earlier run could not file waited for as long as the
         # routine stayed paused.
-        logs = self.fx.folder / "logs"
+        logs = self.fx.logs
         (logs / ".demo.unreported").write_text(
             "0 20260101T000000Z-1 2026-01-01T00:00:00Z 2026-01-01T00:01:00Z 3\n")
         (logs / ".demo.reporting.20260102T000000Z-2").write_text(
@@ -4541,7 +4574,7 @@ class PausedRoutineTest(unittest.TestCase):
         self.assertFalse((logs / ".demo.reporting.20260102T000000Z-2").exists())
 
     def test_a_paused_skip_keeps_a_report_that_still_fails(self):
-        logs = self.fx.folder / "logs"
+        logs = self.fx.logs
         record = "0 20260101T000000Z-1 2026-01-01T00:00:00Z 2026-01-01T00:01:00Z 3\n"
         (logs / ".demo.unreported").write_text(record)
         self.fx.exec_job("demo", {"SD_REPORT_BIN": str(self.sd), "FAKE_SD_LOG": str(self.sd_log),
@@ -4603,7 +4636,7 @@ class SkipReplaysTest(unittest.TestCase):
     def setUp(self):
         self.fx = Fixture()
         self.addCleanup(self.fx.destroy)
-        self.logs = self.fx.folder / "logs"
+        self.logs = self.fx.logs
         self.sd = self.fx.tmp / "sd"
         self.sd.write_text(ROUTINE_SD)
         self.sd.chmod(0o755)
@@ -4780,14 +4813,14 @@ class LaunchdLifetimeTest(unittest.TestCase):
         the current format with fields absent, it carries an outcome, and the
         last case here says so by contrast.
         """
-        (self.fx.folder / "logs" / "demo.log").write_text(
+        (self.fx.logs / "demo.log").write_text(
             "[demo] 2026-09-19T11:50:36-0600 done\n")
         for earlier in ("4\n",
                         "runs=4\nboot=1758000000\n",
                         f"runs=4\nlifetime={LIFETIME}\n",
                         f"runs=4\nlifetime={LIFETIME}\nboot={BOOT}\n"):
             with self.subTest(record=earlier):
-                (self.fx.folder / "logs" / ".demo.runs").write_text(earlier)
+                (self.fx.logs / ".demo.runs").write_text(earlier)
                 green = self.status(4, last_exit=0)
                 self.assertEqual(green.returncode, 0, green.stdout)
                 failed = self.status(4)
@@ -4795,7 +4828,7 @@ class LaunchdLifetimeTest(unittest.TestCase):
                 self.assertIn("no run has recorded an outcome yet", failed.stdout)
         # The contrast: `exit=` with no identity is this format, not an
         # earlier one, and it answers where the four above say nothing.
-        (self.fx.folder / "logs" / ".demo.runs").write_text("exit=7\n")
+        (self.fx.logs / ".demo.runs").write_text("exit=7\n")
         carried = self.status(4, last_exit=0)
         self.assertEqual(carried.returncode, 1, carried.stdout)
         self.assertIn("recorded exit 7", carried.stdout)
@@ -4851,7 +4884,7 @@ class ZeroRunLifetimeTest(unittest.TestCase):
         """The same rule where there is nothing on disk. A `done` from a hand
         run and a launchd lifetime that has spawned nothing contradict each
         other in no way, so the counter retires no evidence here."""
-        (self.fx.folder / "logs" / "demo.log").write_text(
+        (self.fx.logs / "demo.log").write_text(
             "[demo] 2026-09-19T11:50:36-0600 done\n")
         fresh = self.status(0, lifetime="329", boot=LATER_BOOT)
         self.assertEqual(fresh.returncode, 0, fresh.stdout)
@@ -4950,7 +4983,7 @@ class RunInProgressTest(unittest.TestCase):
         self.assertEqual(self.exec_job(4).returncode, 0)
         self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\n'
                                   f"JOB_COMMAND='{KILL_THE_RUNNER}'\n")
-        log = self.fx.folder / "logs" / "demo.log"
+        log = self.fx.logs / "demo.log"
         with open(log, "ab") as out:
             killed = subprocess.run(
                 ["sh", str(self.fx.folder / "cron-jobs.sh"), "exec", "demo"],
@@ -4995,7 +5028,7 @@ class RecordedOutcomeTest(unittest.TestCase):
         agents.mkdir(parents=True, exist_ok=True)
         (agents / "local.system-tools.cron.demo.plist").write_text("<plist/>\n")
         self.bin = stub_bin(self.fx.tmp)
-        self.log = self.fx.folder / "logs" / "demo.log"
+        self.log = self.fx.logs / "demo.log"
 
     def job(self, command):
         self.fx.write_job("demo", f'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND={command}\n')
@@ -5059,7 +5092,7 @@ class RecordedOutcomeTest(unittest.TestCase):
         """
         self.job('"true"')
         self.log.write_text("[demo] 2026-09-20T03:00:12-0600 done\n")
-        self.assertFalse((self.fx.folder / "logs" / ".demo.runs").exists())
+        self.assertFalse((self.fx.logs / ".demo.runs").exists())
         green = self.status(3, last_exit=0)
         self.assertEqual(green.returncode, 0, green.stdout)
 
@@ -5124,7 +5157,7 @@ class RecordedOutcomeTest(unittest.TestCase):
         only where launchd has none.
         """
         self.job('"true"')
-        record = self.fx.folder / "logs" / ".demo.runs"
+        record = self.fx.logs / ".demo.runs"
         record.write_text("exit=0\n")
         # launchd reports a failure: the success cannot prove it came after.
         self.assertEqual(self.status(5, last_exit=1).returncode, 1)
@@ -5158,7 +5191,7 @@ class RecordedOutcomeTest(unittest.TestCase):
         where an in-place write failed silently and left the success."""
         self.job('"true"')
         self.assertEqual(self.exec_job(1).returncode, 0)
-        record = self.fx.folder / "logs" / ".demo.runs"
+        record = self.fx.logs / ".demo.runs"
         record.chmod(0o444)
         self.job("'exit 7'")
         self.assertEqual(self.exec_job(1).returncode, 7)
@@ -5172,7 +5205,7 @@ class RecordedOutcomeTest(unittest.TestCase):
         answer for a run that failed."""
         self.job('"true"')
         self.assertEqual(self.exec_job(1).returncode, 0)
-        logs = self.fx.folder / "logs"
+        logs = self.fx.logs
         (logs / ".demo.runs").chmod(0o444)
         # A directory where the temp file goes: its write fails too.
         (logs / ".demo.runs.tmp").mkdir()
@@ -5220,8 +5253,8 @@ class NeverSpawnedTest(unittest.TestCase):
     def test_a_newly_installed_job_is_not_reported_before_its_first_run(self):
         """The finding itself. Nothing on disk, nothing in the log, and
         launchd reporting `runs = 0` with `(never exited)`."""
-        self.assertFalse((self.fx.folder / "logs" / "demo.log").exists())
-        self.assertFalse((self.fx.folder / "logs" / ".demo.runs").exists())
+        self.assertFalse((self.fx.logs / "demo.log").exists())
+        self.assertFalse((self.fx.logs / ".demo.runs").exists())
         pending = self.status(0)
         self.assertEqual(pending.returncode, 0, pending.stdout)
         self.assertIn("not spawned yet", pending.stdout)
@@ -5232,7 +5265,7 @@ class NeverSpawnedTest(unittest.TestCase):
         holds no coalition for a label it has not spawned. That failure is
         still the last completed run there was, and pending is about the
         ABSENCE of an outcome, not about overriding one."""
-        (self.fx.folder / "logs" / ".demo.runs").write_text("exit=7\n")
+        (self.fx.logs / ".demo.runs").write_text("exit=7\n")
         broken = self.status(0)
         self.assertEqual(broken.returncode, 1, broken.stdout)
         self.assertIn("recorded exit 7", broken.stdout)
@@ -5297,7 +5330,7 @@ class FailureNotificationTest(unittest.TestCase):
     def assert_recorded_and_no_other_post(self):
         self.assertEqual(self.fx.notifications(), [])
         self.assertFalse(self.curl_log.exists(), self.curl_log.read_text() if self.curl_log.exists() else "")
-        self.assertIn("demo FAILED rc=3", (self.fx.folder / "logs" / "failures.log").read_text())
+        self.assertIn("demo FAILED rc=3", (self.fx.logs / "failures.log").read_text())
 
     def test_a_failure_pushes_once_until_a_run_is_not_at_risk(self):
         for _ in range(2):
@@ -5330,9 +5363,9 @@ class FailureNotificationTest(unittest.TestCase):
         # A lost report starts this run's report at the older run's offset
         # (sd:3537), so the report's span holds that run's grade. The push
         # reads only this run's own lines.
-        log = self.fx.folder / "logs" / "demo.log"
+        log = self.fx.logs / "demo.log"
         log.write_text(f"[demo] an older run\n{self.SAFE}\n")
-        (self.fx.folder / "logs" / ".demo.unreported").write_text("0\n")
+        (self.fx.logs / ".demo.unreported").write_text("0\n")
         self.assertEqual(self.fx.exec_job("demo").returncode, 3)
         self.assertEqual(len(self.pushes()), 1, self.pushes())
 
@@ -5368,7 +5401,7 @@ class FailureNotificationTest(unittest.TestCase):
         return self.fx.exec_job("demo")
 
     def log(self):
-        return (self.fx.folder / "logs" / "demo.log").read_text()
+        return (self.fx.logs / "demo.log").read_text()
 
     def assert_interrupted(self):
         log = self.log()
@@ -5382,7 +5415,7 @@ class FailureNotificationTest(unittest.TestCase):
         # grade stays the job's, at risk (ruling on sd:6030).
         for name, number in (("TERM", signal.SIGTERM), ("HUP", signal.SIGHUP)):
             with self.subTest(name):
-                (self.fx.folder / "logs" / ".demo.pushed").unlink(missing_ok=True)
+                (self.fx.logs / ".demo.pushed").unlink(missing_ok=True)
                 self.notify_log.unlink(missing_ok=True)
                 run = self.interrupt(name)
                 self.assertEqual(run.returncode, -number, run.stderr)
@@ -5456,7 +5489,7 @@ class FailureNotificationTest(unittest.TestCase):
         os.killpg(run.pid, signal.SIGINT)
         run.wait(timeout=30)
         self.assertTrue(group_gone(pid, within=0), "sleep 54.1 outlived the run")
-        self.assertIn("demo FAILED rc=130", (self.fx.folder / "logs" / "failures.log").read_text())
+        self.assertIn("demo FAILED rc=130", (self.fx.logs / "failures.log").read_text())
         self.assertNotIn(self.INTERRUPTED, self.log())
         self.assertEqual(len(self.pushes()), 1, self.pushes())
 
@@ -5475,7 +5508,7 @@ class FailureNotificationTest(unittest.TestCase):
         # TERM ended is a failure like any other (ruling on sd:6030).
         self.job("kill -TERM \\$\\$")
         self.assertEqual(self.fx.exec_job("demo").returncode, 143)
-        self.assertNotIn("data safe", (self.fx.folder / "logs" / "demo.log").read_text())
+        self.assertNotIn("data safe", (self.fx.logs / "demo.log").read_text())
         self.assertEqual(len(self.pushes()), 1, self.pushes())
 
     def test_a_failure_run_under_the_launchctl_stubs_pushes_once(self):
@@ -5511,7 +5544,7 @@ class RealNotifierPushTest(unittest.TestCase):
         curl.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{self.curl_log}'\n"
                         'exit "${CURL_EXIT:-0}"\n')
         curl.chmod(curl.stat().st_mode | stat.S_IXUSR)
-        self.marker = self.fx.folder / "logs" / ".demo.pushed"
+        self.marker = self.fx.logs / ".demo.pushed"
 
     def topic(self):
         (self.fx.config / "notify").mkdir()
@@ -5633,7 +5666,7 @@ class WatchdogTest(unittest.TestCase):
     def test_a_lock_skipped_job_is_stale_though_its_log_is_fresh(self):
         """sd:3538: a skip line touches the log; only an outcome line counts."""
         self.install("demo", 5 * 86400)
-        (self.fx.folder / "logs" / "demo.log").write_text(
+        (self.fx.logs / "demo.log").write_text(
             f"[demo] {self.stamp(3 * 86400)} done\n"
             f"[demo] {self.stamp(3600)} skipped: previous run still active\n")
         run = self.watchdog()
@@ -5643,7 +5676,7 @@ class WatchdogTest(unittest.TestCase):
         """sd:12279: a paused routine's job logs `skipped: paused` at each
         slot; the watchdog reads that as alive, not stale."""
         self.install("demo", 5 * 86400)
-        (self.fx.folder / "logs" / "demo.log").write_text(
+        (self.fx.logs / "demo.log").write_text(
             f"[demo] {self.stamp(3 * 86400)} done\n"
             f"[demo] {self.stamp(3600)} skipped: paused (routine sys.routine demo)\n")
         run = self.watchdog()
@@ -5651,7 +5684,7 @@ class WatchdogTest(unittest.TestCase):
 
     def test_a_failed_run_counts_as_a_run(self):
         self.install("demo", 5 * 86400)
-        (self.fx.folder / "logs" / "demo.log").write_text(
+        (self.fx.logs / "demo.log").write_text(
             f"[demo] {self.stamp(3 * 86400)} done\n[demo] {self.stamp(3600)} FAILED rc=2\n")
         run = self.watchdog()
         self.assertIn("ok      demo", run.stdout)
@@ -5661,7 +5694,7 @@ class WatchdogTest(unittest.TestCase):
         <job>.log.1 and truncating <job>.log, so a run that finished before
         the rotation is on record only in the .1 file."""
         self.install("demo", 5 * 86400)
-        logs = self.fx.folder / "logs"
+        logs = self.fx.logs
         (logs / "demo.log").write_text("")
         (logs / "demo.log.1").write_text(f"[demo] {self.stamp(3600)} done\n")
         run = self.watchdog()
@@ -5670,7 +5703,7 @@ class WatchdogTest(unittest.TestCase):
 
     def test_the_live_log_wins_over_the_rotated_one(self):
         self.install("demo", 5 * 86400)
-        logs = self.fx.folder / "logs"
+        logs = self.fx.logs
         (logs / "demo.log").write_text(f"[demo] {self.stamp(3 * 86400)} done\n")
         (logs / "demo.log.1").write_text(f"[demo] {self.stamp(3600)} done\n")
         run = self.watchdog()
@@ -5678,14 +5711,14 @@ class WatchdogTest(unittest.TestCase):
 
     def test_a_run_in_progress_after_rotation_does_not_hide_the_last_one(self):
         self.install("demo", 5 * 86400)
-        logs = self.fx.folder / "logs"
+        logs = self.fx.logs
         (logs / "demo.log").write_text(f"[demo] {self.stamp(60)} starting (cwd: /tmp)\n")
         (logs / "demo.log.1").write_text(f"[demo] {self.stamp(3600)} FAILED rc=2\n")
         self.assertIn("ok      demo", self.watchdog().stdout)
 
     def test_a_log_without_an_outcome_measures_from_install(self):
         self.install("demo", 3 * 86400)
-        (self.fx.folder / "logs" / "demo.log").write_text(
+        (self.fx.logs / "demo.log").write_text(
             f"[demo] {self.stamp(3600)} skipped: previous run still active\n")
         run = self.watchdog()
         self.assertIn("STALE   demo (never finished a run, installed 72h ago)", run.stdout)
@@ -5704,7 +5737,7 @@ class WatchdogTest(unittest.TestCase):
         later_out, later = reason("2026-10-13", str(int(time.time()) + 86400))
         self.assertIn("STALE   demo (never finished a run, installed 72h ago)", out)
         self.assertIn("STALE   demo (never finished a run, installed 96h ago)", later_out)
-        log = self.fx.folder / "logs" / "demo.log"
+        log = self.fx.logs / "demo.log"
         log.write_text("[demo] 12 done\n")
         _, unreadable = reason("2026-10-13")
         log.write_text(f"[demo] {self.stamp(3 * 86400)} done\n")
@@ -5718,7 +5751,7 @@ class WatchdogTest(unittest.TestCase):
 
     def test_an_unreadable_run_time_is_stale_not_fresh(self):
         self.install("demo", 3600)
-        (self.fx.folder / "logs" / "demo.log").write_text("[demo] 12 done\n")
+        (self.fx.logs / "demo.log").write_text("[demo] 12 done\n")
         run = self.watchdog()
         self.assertIn("STALE   demo (cannot read the time of its last run: 12)", run.stdout)
         self.assertRegex(run.stdout, r"(?m)^SD_REPORT_ATTENTION: watchdog on \S+: demo: cannot read 12$")
@@ -5729,7 +5762,7 @@ class WatchdogTest(unittest.TestCase):
         self.install("demo", 3 * 86400)
         self.install("other", 3 * 86400)
         both = [l for l in self.watchdog().stdout.splitlines() if l.startswith("SD_REPORT_ATTENTION: ")]
-        (self.fx.folder / "logs" / "other.log").write_text(f"[other] {self.stamp(3600)} done\n")
+        (self.fx.logs / "other.log").write_text(f"[other] {self.stamp(3600)} done\n")
         one = [l for l in self.watchdog().stdout.splitlines() if l.startswith("SD_REPORT_ATTENTION: ")]
         self.assertEqual(len(both), 2, both)
         self.assertEqual(one, [l for l in both if ": demo: " in l])
@@ -5756,8 +5789,8 @@ class UnfinishedRunTest(unittest.TestCase):
         agents.mkdir(parents=True, exist_ok=True)
         (agents / "local.system-tools.cron.demo.plist").write_text("<plist/>\n")
         self.bin = stub_bin(self.fx.tmp)
-        self.log = self.fx.folder / "logs" / "demo.log"
-        self.attempt = self.fx.folder / "logs" / ".demo.attempt"
+        self.log = self.fx.logs / "demo.log"
+        self.attempt = self.fx.logs / ".demo.attempt"
 
     def job(self, command):
         self.fx.write_job("demo", f'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND={command}\n')
@@ -5861,7 +5894,7 @@ class RunStampTest(UnfinishedRunTest.__base__):
     kill_a_run = UnfinishedRunTest.kill_a_run
 
     def stamp(self):
-        text = (self.fx.folder / "logs" / ".demo.stamp").read_text()
+        text = (self.fx.logs / ".demo.stamp").read_text()
         return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
 
     def test_a_finished_run_stamps_its_start_end_and_exit(self):
@@ -6184,7 +6217,7 @@ class JobTimeoutTest(unittest.TestCase):
     def setUp(self):
         self.fx = Fixture()
         self.addCleanup(self.fx.destroy)
-        self.log = self.fx.folder / "logs" / "demo.log"
+        self.log = self.fx.logs / "demo.log"
 
     def job(self, command, timeout=None):
         text = f'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND={command}\n'
@@ -6457,7 +6490,7 @@ class TimeoutBreakerTest(unittest.TestCase):
     def setUp(self):
         self.fx = Fixture()
         self.addCleanup(self.fx.destroy)
-        self.logs = self.fx.folder / "logs"
+        self.logs = self.fx.logs
         self.ran = self.fx.tmp / "ran"
         self.state = self.logs / ".demo.timeouts"
 
