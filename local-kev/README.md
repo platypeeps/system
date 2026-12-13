@@ -49,7 +49,7 @@ over the file, an empty one too: `KEV_API_KEY=` switches auth off, and
 | --- | --- | --- |
 | `KEV_MODEL` | `jaredpalmer/kev-4b@v1.0` | The checkpoint: a Hub id, optionally `@revision`, or a run directory |
 | `KEV_PORT` | `8009` | The loopback port |
-| `KEV_DIR` | `kev/` beside `kev.sh` | The checkout `install` makes and `serve` runs |
+| `KEV_DIR` | `~/.local/share/system/kev` (sd:13544) | The checkout `install` makes and `serve` runs |
 | `KEV_REPO_URL` | Kev's GitHub repository | Where `install` clones from |
 | `KEV_API_KEY` | unset | A bearer token the server then requires |
 | `HF_HOME` | see above | The Hugging Face cache |

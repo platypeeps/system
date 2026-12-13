@@ -66,7 +66,7 @@ class Answer(http.server.BaseHTTPRequestHandler):
 
 class KevCase(unittest.TestCase):
     def setUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="kev-test."))
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix=getattr(self, "PREFIX", "kev-test.")))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         folder = self.tmp / "local-kev"
         folder.mkdir()
@@ -233,6 +233,22 @@ class TheDefaultCheckout(KevCase):
         result = self.run_script("status", env={"KEV_DIR": None})
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("pyproject.toml is in both", result.stderr)
+
+
+class ACheckoutPathWithASpace(KevCase):
+    PREFIX = "kev test."
+
+    def test_the_checkout_and_logs_move(self):
+        # Review advisory of sd:13544: the move split "<old> <new>" pairs
+        # on spaces, so a checkout under a path with one moved nothing.
+        beside = self.folder / "kev"
+        self.installed(beside)
+        (self.folder / "logs").mkdir()
+        (self.folder / "logs" / "kev.err.log").write_text("old\n")
+        result = self.run_script("serve", env={"KEV_DIR": None})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(beside.is_symlink())
+        self.assertEqual((self.home / ".local/state/system/kev/kev.err.log").read_text(), "old\n")
 
 
 class TheStatus(KevCase):

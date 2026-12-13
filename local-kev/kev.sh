@@ -42,9 +42,10 @@ if [ -z "${KEV_DIR+set}" ]; then
   if [ -z "$KEV_DIR" ]; then
     KEV_DIR="$DIR/kev" LOGS="$DIR/logs"
   else
-    for pair in "--link $DIR/kev $KEV_DIR" "--aside $DIR/logs $LOGS"; do
-      how="${pair%% *}" pair="${pair#* }"
-      old="${pair%% *}" new="${pair#* }"
+    # By name, not split from one string: a path may hold a space.
+    for name in kev logs; do
+      old="$DIR/$name" how=--link new="$KEV_DIR"
+      [ "$name" = kev ] || how=--aside new="$LOGS"
       held=""
       for e in "$old"/* "$old"/.[!.]* "$old"/..?*; do
         { [ -e "$e" ] || [ -L "$e" ]; } && [ "${e##*/}" != .gitkeep ] && held=1
