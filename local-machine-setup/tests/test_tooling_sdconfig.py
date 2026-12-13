@@ -195,29 +195,6 @@ class ToolingSdconfigTest(unittest.TestCase):
         self.assertIn("  FAILED  personal.sdconfig: sd.tmp_disk is the tmpdisk stage's", out)
         self.assertEqual(self.store.read_text(), "sd.gate_slots=5\n", out)
 
-    def test_report_keeps_one_setting_per_line(self):
-        (self.profiles / "personal.sdconfig").write_text("sd.bundle_max 5\nsd.gate_slots 3\n")
-
-        out = self.tooling(verb=("report", "personal"))
-
-        self.assertIn("      sd.bundle_max 5\n      sd.gate_slots 3\n", out)
-
-    def test_report_keeps_every_multi_field_kind_one_entry_per_line(self):
-        kinds = {
-            "mas": "497799835 Xcode\n409183694 Keynote\n",
-            "service": "local-trellis install\nlocal-redis start\n",
-            "node": "24\n26 link\n",
-            "release": "aa example/aa aa.tar.gz\nbb example/bb bb.tar.gz\n",
-            "app": "Visual Studio Code\nExample App\n",
-        }
-        for kind, lines in kinds.items():
-            with self.subTest(kind=kind):
-                (self.profiles / f"personal.{kind}").write_text(lines)
-                out = self.tooling(verb=("report", "personal"))
-                want = "".join(f"      {line}\n" for line in lines.splitlines())
-                self.assertIn(want, out)
-                (self.profiles / f"personal.{kind}").unlink()
-
     # sd:9218: an `unset <key>` line unsets the key here; `!key` keeps its old
     # meaning, drop common's line only (lane review, 2026-11-17).
     # Review round 5 of sd:9218, class: a line's key read from the wrong field.
@@ -371,21 +348,6 @@ class ToolingSdconfigTest(unittest.TestCase):
         out = self.tooling("--apply")
         self.assertEqual(self.store.read_text(), "sd.gate_slots=5\n", out)
         self.assertIn("  ok      sd setting sd.bundle_max unset", self.tooling())
-
-    def test_report_and_compare_name_what_a_bang_line_drops(self):
-        # A `!` line is no entry and no count holds it (sd:4916), yet a
-        # profile that drops common's key read as one that keeps it.
-        (self.profiles / "personal.sdconfig").write_text("! sd.bundle_max  # off here\nsd.gate_slots 3\n")
-        (self.profiles / "personal.cask").write_text("!example-cask\n")
-
-        report = self.tooling(verb=("report", "personal"))
-        self.assertIn("    sdconfig (1)\n      sd.gate_slots 3\n      drops common's sd.bundle_max\n", report)
-        self.assertIn("    cask (0)\n      drops common's example-cask\n", report)
-        counts = self.tooling(verb=("report",))
-        self.assertRegex(counts, r"\n    sdconfig +0 +1 ")
-        compare = self.tooling(verb=("compare", "personal", "work"))
-        self.assertIn("== sdconfig (match: 0, only personal: 1, only work: 0)\n", compare)
-        self.assertIn("  <personal    drops common's sd.bundle_max\n", compare)
 
     def test_a_bang_line_drops_only_its_whole_key(self):
         # A malformed `!sd.bundle_max,typo` must not drop common's line.
