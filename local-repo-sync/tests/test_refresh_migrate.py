@@ -689,15 +689,16 @@ class RefreshMigrateTest(unittest.TestCase):
     def test_a_migrate_that_exits_nonzero_after_its_last_commit_recovers(self):
         """Review round 0, finding 2: the exit is the proof, not the version.
         The target's bin/sd-db runs the real migrate, then exits 1, as a
-        process killed after its last commit does."""
+        process killed after its last commit does. A wrapper, not an edit of
+        the entry's text: from pack sd:11278 bin/sd-db is a shim for `sd db`."""
         f = self.f
         f.upstream_migrations(f.good("one"))
         entry = f.upstream / "bin" / "sd-db"
-        last = "    raise SystemExit(dispatch_verb(sys.argv[1:]))\n"
-        text = entry.read_text()
-        self.assertIn(last, text)
-        entry.write_text(text.replace(last, "    dispatch_verb(sys.argv[1:])\n"
-                                            "    raise SystemExit(1 if sys.argv[1:2] == ['migrate'] else 0)\n"))
+        entry.rename(entry.with_name("sd-db.real"))
+        entry.write_text('#!/bin/sh\n"$(dirname "$0")/sd-db.real" "$@"; rc=$?\n'
+                         '[ "$1" = migrate ] && exit 1\nexit "$rc"\n')
+        entry.chmod(0o755)
+        f.git(f.upstream, "add", "-A")
         f.git(f.upstream, "commit", "-q", "-am", "sd-db exits 1 after its verb")
         f.git(f.upstream, "push", "-q", "origin", "main")
         result = f.run("refresh", expect=1)
