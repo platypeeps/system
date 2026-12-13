@@ -105,6 +105,7 @@ Split the PR if the table shows it does too much; cite a deferred advisory in la
 # Tools
 
 Rotate no key or token exposed only in local files; rotate one exposed where others can read it (public GitHub, a shared cloud drive).
+Read secrets from env vars, filled from 1Password via st_secret or @secret: refs; prompt hidden only on a terminal; pick the target with the system's selector (MEZMO_TARGET, AWS_PROFILE), never prod by default; never put a value on argv, in a file or a log (system sd:13896).
 Set up every recurring job through the `system` framework: a `.job` file for `local-cron-jobs` plus a line in the machine-setup profile; never a cloud routine.
 Before moving a Jira ticket, assign it to yourself if unassigned; never replace an assignee.
 
