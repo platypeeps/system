@@ -1,8 +1,11 @@
 """The rename from local-genai-traces (sd:12652): the old config folder,
 the alias, and the one move of the old folder's data and records."""
 
+import fcntl
 import gzip
 import shutil
+import threading
+import time
 
 from .test_status import COLLECTOR, FOLDER, PHOENIX, StatusCase
 
@@ -280,6 +283,25 @@ class OutOfTheCheckout(Base):
         # After the move, push writes under HOME.
         self.run_verb("push", expect=0)
         self.assertFalse((state / "push.lock").exists())
+
+    def test_start_waits_for_a_running_push_before_it_moves_state(self):
+        # Round 6: a push holds push.lock in the checkout's state/ and
+        # writes its cursor there as it ends. Moved from under it, the
+        # cursor lands in both places, or its write fails and the events
+        # go again. start takes the lock first and moves after the push.
+        files = self.checkout_data()
+        lock = self.folder / "state" / "push.lock"
+        held = lock.open("a")
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        release = threading.Timer(1.5, held.close)
+        release.start()
+        self.addCleanup(release.cancel)
+        began = time.monotonic()
+        self.run_verb("start", expect=0)
+        self.assertGreaterEqual(time.monotonic() - began, 1.4)
+        self.assertEqual(self.moved("state/push-cursor.json").read_bytes(),
+                         files["state/push-cursor.json"])
+        self.assertTrue(self.moved("state/push.lock").exists())
 
     def test_an_entry_in_both_is_refused_before_the_containers_stop(self):
         # After a checkout moved back, older code started a new store in

@@ -1246,6 +1246,29 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         self.assertFalse((state / ".private.unreported").exists())
         self.assertEqual(list(state.parent.glob("logs.from-checkout-*")), [])
 
+    def test_a_run_that_holds_its_lock_defers_the_move(self):
+        # Round 6: a run of older code holds .<job>.flock in the checkout's
+        # logs/ and writes its log and report record there. Parking its
+        # log split the run from its record; parking its lock let a second
+        # run take HOME's. While any run holds a lock there, the move waits.
+        state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
+        state.mkdir(parents=True)
+        (state / "other.log").write_text("other bytes\n")
+        (state / ".other.flock").write_text("")
+        old = self.fx.folder / "logs"
+        (old / "other.log").write_text("the running run\n")
+        (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        with (old / ".other.flock").open("ab") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = self.fx.exec_job("private", extra_env=self.extra_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("a run holds its lock", result.stderr)
+        self.assertFalse(old.is_symlink())
+        self.assertEqual((old / "other.log").read_text(), "the running run\n")
+        self.assertTrue((old / ".other.flock").exists())
+        self.assertIn("[private]", (old / "private.log").read_text())
+        self.assertEqual(list(state.parent.glob("logs.from-checkout-*")), [])
+
     def test_the_deferred_move_runs_once_no_report_waits(self):
         state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
         state.mkdir(parents=True)

@@ -178,6 +178,21 @@ if [ -d "$ROOT/logs" ] && [ ! -L "$ROOT/logs" ]; then
         break
       fi
     done
+    # A run that holds .<job>.flock in logs/ writes its log and report
+    # record there: a move now could park its log apart from its record,
+    # or its lock while a second run takes HOME's. So the move waits
+    # until no run holds a lock there. The probe is LOCK_TAKE's (defined
+    # below), on its own fd; 1 is a lock another process holds.
+    for held in "$ROOT/logs"/.*.flock; do
+      [ "$LOG_DIR" != "$ROOT/logs" ] && [ -f "$held" ] && [ -w "$held" ] || continue
+      held_rc=0
+      ( exec 8>>"$held" && perl -e 'use Fcntl ":flock"; open(my $fh, ">&=", 8) or exit 2; flock($fh, LOCK_EX|LOCK_NB) or exit 1; exit 0' ) 2>/dev/null || held_rc=$?
+      if [ "$held_rc" -eq 1 ]; then
+        echo "cron-jobs.sh: a run holds its lock in $ROOT/logs (${held##*/}); this run writes there, and the move waits until no run holds one" >&2
+        LOG_DIR="$ROOT/logs"
+        FAIL_LOG="$LOG_DIR/failures.log"
+      fi
+    done
     [ "$LOG_DIR" = "$ROOT/logs" ] ||
       python3 -I "$ROOT/../lib/runtime_move.py" --link --aside "$ROOT/logs" "$LOG_DIR" || {
         echo "cron-jobs.sh: could not move $ROOT/logs to $LOG_DIR; nothing runs until it moves" >&2

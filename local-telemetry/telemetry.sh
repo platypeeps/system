@@ -437,6 +437,17 @@ adopt() {
     echo "local-telemetry: $DIR/../lib/runtime_move.py is missing, so storage/ and state/ cannot move; nothing stopped" >&2
     exit 1
   fi
+  # A push holds push.lock in this state/ and writes its cursor there as
+  # it ends: moved from under it, the cursor lands in both places or the
+  # events go again. Take the lock first (60 s at most) and hold it on
+  # fd 9 through the move; a push meanwhile skips.
+  if [ -f "$DIR/state/push.lock" ] && [ ! -L "$DIR/state" ]; then
+    exec 9>>"$DIR/state/push.lock"
+    perl -e 'use Fcntl ":flock"; open(my $fh, ">&=", 9) or exit 2; $SIG{ALRM} = sub { exit 1 }; alarm 60; flock($fh, LOCK_EX) or exit 1; exit 0' || {
+      echo "local-telemetry: a push still holds $DIR/state/push.lock after 60 s; run start again; nothing stopped or moved" >&2
+      exit 1
+    }
+  fi
   if ! python3 -I "$DIR/../lib/runtime_move.py" --check "$@"; then
     echo "local-telemetry: settle what is in both, then run start; nothing stopped or moved" >&2
     exit 1
@@ -449,6 +460,7 @@ adopt() {
     echo "local-telemetry: settle what is in both, then run start" >&2
     exit 1
   fi
+  exec 9>&-
   echo "local-telemetry: moved storage/ and state/ to $TELEMETRY_DATA and $TELEMETRY_STATE"
 }
 
