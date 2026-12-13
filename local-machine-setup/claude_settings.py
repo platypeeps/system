@@ -23,6 +23,9 @@ top-level KEY of an app's JSON settings at a JSON VALUE (the macos stage
 turns self-update off with them, sd:3062). Unlike the baseline, a KEY set to
 another value is changed. A file with comments keeps them: the KEY goes in
 as text after the opening brace, and one already there is left for a hand.
+
+`hud-missing FILE` and `hud-merge FILE` hold the claude-hud display options
+in HUD_PINS; every other option stays as the operator set it.
 """
 
 import json
@@ -588,7 +591,46 @@ def rtk_merge(text):
     return merged
 
 
+#: claude-hud display options held on every profile, with the DIFFERS words for
+#: a config that misses each: the speed readout off (sd:6069), the model's
+#: effort level on (sd:13970). The plugin reads an absent option as off.
+HUD_PINS = (("showSpeed", False, "showSpeed on"), ("showEffortLevel", True, "showEffortLevel off"))
+
+
+def hud_display(text):
+    """The config and its display object; ValueError unless both are objects."""
+    config = json.loads(text)
+    display = config.get("display", {}) if isinstance(config, dict) else None
+    if not isinstance(display, dict):
+        raise ValueError("not a JSON object with a display object")
+    return config, display
+
+
+def hud_gaps(display):
+    return [words for key, value, words in HUD_PINS if display.get(key, False) is not value]
+
+
 def main(argv):
+    if argv[:1] in (["hud-missing"], ["hud-merge"]):
+        verb, path = argv
+        # The real file: a write through a symlink would replace the link.
+        path = os.path.realpath(path)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                config, display = hud_display(fh.read())
+        except (OSError, ValueError) as error:
+            sys.exit(f"claude_settings.py: {path}: {error}")
+        gaps = hud_gaps(display)
+        if verb == "hud-missing":
+            for gap in gaps:
+                print(gap)
+        elif gaps:
+            for key, value, words in HUD_PINS:
+                if words in gaps:
+                    display[key] = value
+            config["display"] = display
+            write(path, json.dumps(config, indent=2, ensure_ascii=False) + "\n")
+        return
     if argv[:1] in (["rtk-missing"], ["rtk-merge"]):
         verb, path = argv
         # The real file: a write through a symlink would replace the link.
