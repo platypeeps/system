@@ -114,16 +114,16 @@ HELD_RECORD="$STATE_DIR/autocapture-held"
 
 out=$(mktemp "${TMPDIR:-/tmp}/profile-autocapture.XXXXXX")
 before=$(mktemp "${TMPDIR:-/tmp}/profile-autocapture.XXXXXX")
-trap 'rm -f "$out" "$before"' EXIT
-# What was already edited before capture stays out of the job's commit.
-# Without that list the job cannot tell its own writes apart, so it
-# captures nothing: a write it then left would block every later commit.
+log=$(mktemp "${TMPDIR:-/tmp}/profile-autocapture.XXXXXX")
+trap 'rm -f "$out" "$before" "$log"' EXIT
+# The job commits or undoes only a roster capture names in $log as written
+# (sd:13554) and that was clean before; without that list it captures nothing.
 if ! python3 "$DIR/profile_commit.py" dirty "$PROFILE_DIR" > "$before"; then
   echo "profile-autocapture: cannot list prior edits; nothing captured." >&2
   exit 1
 fi
 rc=0
-sh "$DIR/machine-setup.sh" capture --apply --additive > "$out" || rc=$?
+MACHINE_SETUP_CAPTURE_LOG="$log" sh "$DIR/machine-setup.sh" capture --apply --additive > "$out" || rc=$?
 cat "$out"
 if [ "$rc" -eq 0 ]; then
   rm -f "$HELD_RECORD"
@@ -142,8 +142,8 @@ else
 fi
 # A write the job does not commit it undoes, so the next run retries clean.
 if [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ]; then
-  python3 "$DIR/profile_commit.py" commit "$PROFILE_DIR" "$before" || { [ "$rc" -ne 0 ] || rc=1; }
+  python3 "$DIR/profile_commit.py" commit "$PROFILE_DIR" "$before" "$log" || { [ "$rc" -ne 0 ] || rc=1; }
 else
-  python3 "$DIR/profile_commit.py" undo "$PROFILE_DIR" "$before" || :
+  python3 "$DIR/profile_commit.py" undo "$PROFILE_DIR" "$before" "$log" || :
 fi
 exit "$rc"

@@ -673,6 +673,12 @@ removed when new. Left in place, the next run would read it as a person's
 edit and never commit that roster again. A run that cannot list the edits
 made before it captures nothing and exits `1`.
 
+The job commits or undoes a file only when capture wrote it this run, it
+was clean before, and it still holds the bytes capture wrote: capture
+names each roster it writes, with the git blob hash, in the file
+`MACHINE_SETUP_CAPTURE_LOG` names (sd:13554). A file someone saves or edits
+while capture runs is never committed, restored or removed.
+
 Exit `3` means a removal was held. The nightly job lets that fire the failure
 banner, which is the intended trade: an entry disappearing from a machine is
 either a deliberate uninstall worth one `capture --apply` by hand, or a

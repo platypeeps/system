@@ -33,11 +33,22 @@ SCOPE = "machine-setup/profiles"
 ROSTER = f"{SCOPE}/personal.cron"
 
 # An additive capture reduced to what this job reads: the arguments it was
-# given, one roster line written, and an exit code.
+# given, one roster line written and recorded in MACHINE_SETUP_CAPTURE_LOG as
+# write_manifest records it, and an exit code. STUB_NOTE and STUB_TOUCH stand
+# in for the operator saving a file while capture runs: a new note, or a
+# line added to the roster capture has just written.
 STUB_MACHINE_SETUP = """#!/bin/sh
 set -eu
+P="$SYSTEM_TOOLS_CONFIG/machine-setup/profiles"
+record() {
+  [ -z "${MACHINE_SETUP_CAPTURE_LOG:-}" ] \\
+    || printf '%s\\t%s\\n' "$(git hash-object --no-filters -- "$1")" "$1" >> "$MACHINE_SETUP_CAPTURE_LOG"
+}
 printf '%s\\n' "$*" > "$SYSTEM_TOOLS_CONFIG/stub-args"
-echo "captured-entry" >> "$SYSTEM_TOOLS_CONFIG/machine-setup/profiles/personal.cron"
+echo "captured-entry" >> "$P/personal.cron"
+record "$P/personal.cron"
+[ -z "${STUB_NOTE:-}" ] || echo "operator note" > "$P/operator-note.md"
+[ -z "${STUB_TOUCH:-}" ] || echo "operator-line" >> "$P/personal.cron"
 [ -z "${STUB_OUT:-}" ] || printf '%s\n' "$STUB_OUT"
 exit "${STUB_RC:-0}"
 """
@@ -305,7 +316,7 @@ class Commit(Fixture):
         roster file goes, a person's earlier edit and new file stay."""
         stub = self.script.parent / "machine-setup.sh"
         stub.write_text(STUB_MACHINE_SETUP.replace(
-            "exit ", 'echo "new" > "$SYSTEM_TOOLS_CONFIG/machine-setup/profiles/new.brew"\nexit '))
+            "exit ", 'echo "new" > "$P/new.brew"\nrecord "$P/new.brew"\nexit '))
         (self.config / SCOPE / "work.cask").write_text("hand-edit\n")
         (self.config / SCOPE / "mine.mas").write_text("person\n")
         hook = self.config / ".git" / "hooks" / "pre-commit"
@@ -321,6 +332,57 @@ class Commit(Fixture):
         again = self.run_job()
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertEqual(sorted(self.committed()), [f"{SCOPE}/new.brew", ROSTER])
+
+    def assert_note_kept(self, result):
+        """The operator's note, saved while capture ran, is theirs: still on
+        disk, untracked and in no commit."""
+        note = self.config / SCOPE / "operator-note.md"
+        self.assertTrue(note.exists(), "the job deleted the operator's file\n"
+                        + result.stdout + result.stderr)
+        self.assertEqual(note.read_text(), "operator note\n")
+        self.assertNotIn(f"{SCOPE}/operator-note.md", self.committed())
+        self.assertIn(f"?? {SCOPE}/operator-note.md",
+                      git(self.config, "status", "--porcelain", "--untracked-files=all"))
+
+    def test_a_file_saved_during_capture_survives_a_staged_index(self):
+        """REGRESSION (data loss): with changes staged, the undo deleted a
+        file the operator saved while capture ran, as if capture wrote it."""
+        (self.config / "shared.env").write_text("X=1\n")
+        git(self.config, "add", "shared.env")
+        result = self.run_job(env={"STUB_NOTE": "1"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_note_kept(result)
+        self.assertEqual(self.roster(), "seed-entry\n")
+
+    def test_a_file_saved_during_capture_survives_a_failed_capture(self):
+        """REGRESSION (data loss): the failed-capture undo deleted it too."""
+        result = self.run_job(env={"STUB_NOTE": "1", "STUB_RC": "9"})
+        self.assertEqual(result.returncode, 9, result.stdout + result.stderr)
+        self.assert_note_kept(result)
+        self.assertEqual(self.roster(), "seed-entry\n")
+
+    def test_a_file_saved_during_capture_is_not_committed(self):
+        """REGRESSION: with a clean index the job committed it."""
+        result = self.run_job(env={"STUB_NOTE": "1"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_note_kept(result)
+        self.assertEqual(self.committed(), [ROSTER])
+
+    def test_a_roster_edited_after_capture_wrote_it_is_left_alone(self):
+        """REGRESSION: a line the operator added to a roster after capture
+        wrote it was committed with a clean index, and undone with a staged
+        one. A file that no longer holds what capture wrote is theirs."""
+        edited = "seed-entry\ncaptured-entry\noperator-line\n"
+        result = self.run_job(env={"STUB_TOUCH": "1"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.committed(), [])
+        self.assertEqual(self.roster(), edited)
+        git(self.config, "checkout", "-q", "--", ROSTER)
+        (self.config / "shared.env").write_text("X=1\n")
+        git(self.config, "add", "shared.env")
+        result = self.run_job(env={"STUB_TOUCH": "1"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.roster(), edited)
 
     def test_a_run_after_a_failed_capture_commits(self):
         """REGRESSION: the same for a capture that wrote, then failed."""

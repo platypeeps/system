@@ -3,13 +3,17 @@
 
 profile-autocapture.sh calls it twice, around `capture --apply --additive`:
 
-    profile_commit.py dirty  <profile-dir>            > before
-    profile_commit.py commit <profile-dir> <before>
-    profile_commit.py undo   <profile-dir> <before>   (capture failed)
+    profile_commit.py dirty  <profile-dir>                 > before
+    profile_commit.py commit <profile-dir> <before> <log>
+    profile_commit.py undo   <profile-dir> <before> <log>  (capture failed)
 
 `dirty` prints, NUL-separated, every path under the profile folder git
-already sees as changed; `commit` commits only paths changed since then, so
-a person's uncommitted edit is never swept into the job's commit. It stages
+already sees as changed. `<log>` is MACHINE_SETUP_CAPTURE_LOG as capture
+wrote it: each roster it wrote, with the git blob hash of those bytes.
+`commit` touches only a path capture wrote, that was not changed before,
+and that still holds the bytes capture wrote (sd:13554). Any other path,
+a person's edit or a file saved while capture ran, it never stages,
+commits, restores or removes. It stages
 those files alone (never `git add -A`), skips the commit when the index
 already held staged changes or a merge is open, and commits a tracked file
 only when every entry HEAD had is still there: the rule capture's own
@@ -97,20 +101,65 @@ def additive(repo, status, path):
     return f"would remove {len(gone)} entry(s)" if gone else None
 
 
-def own_writes(profile_dir, before_file):
-    """(repo, [(status, path)]) for each path capture changed this run."""
+def holds(repo, path, digest):
+    """True when the file at `path` still holds the bytes capture wrote."""
+    full = os.path.join(repo, path)
+    if os.path.islink(full) or not os.path.isfile(full):
+        return False
+    done = git(repo, "hash-object", "--no-filters", "--", path, check=False)
+    return done.returncode == 0 and done.stdout.decode().strip() == digest
+
+
+def written(repo, log_file):
+    """{path from the checkout's top: hash} for each roster capture wrote."""
+    try:
+        with open(log_file, "rb") as handle:
+            lines = handle.read().decode(errors="surrogateescape").splitlines()
+    except OSError as error:
+        raise GitFailed(f"cannot read the capture log: {error}") from error
+    out = {}
+    for line in lines:
+        digest, sep, full = line.partition("\t")
+        if not sep or not full:
+            continue
+        real = os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full))
+        rel = os.path.relpath(real, repo)
+        if not rel.startswith(".." + os.sep) and rel != "..":
+            out[rel] = digest
+    return out
+
+
+def own_writes(profile_dir, before_file, log_file):
+    """(repo, [(status, path, hash)]) for each path this run's capture wrote
+    that was clean before it and still holds what capture wrote."""
     repo = top(profile_dir)
     if repo is None:
         return None, []
     with open(before_file, "rb") as handle:
         before = set(handle.read().decode(errors="surrogateescape").split("\0")) - {""}
+    ours = written(repo, log_file)
     own = []
     for status, path in changes(profile_dir):
         if path in before:
             print(f"profile-autocapture: {path} was edited before capture; left uncommitted.")
+        elif path not in ours:
+            print(f"profile-autocapture: {path} was not written by capture; left alone.")
+        elif not holds(repo, path, ours[path]):
+            print(f"profile-autocapture: {path} changed after capture wrote it; left alone.")
         else:
-            own.append((status, path))
+            own.append((status, path, ours[path]))
     return repo, own
+
+
+def still_ours(repo, own):
+    """The entries of `own` whose file still holds what capture wrote."""
+    kept = []
+    for entry in own:
+        if holds(repo, entry[1], entry[2]):
+            kept.append(entry)
+        else:
+            print(f"profile-autocapture: {entry[1]} changed after capture wrote it; left alone.")
+    return kept
 
 
 def restore(repo, own):
@@ -118,11 +167,13 @@ def restore(repo, own):
 
     Each path was clean before capture: equal to HEAD, or absent. A path
     HEAD holds goes back to HEAD's copy (index too); one it does not hold
-    leaves the index and the disk.
+    leaves the index and the disk. A file that no longer holds what capture
+    wrote is someone's since; it is left as it is.
     """
+    own = still_ours(repo, own)
     if not own:
         return
-    paths = [path for _, path in own]
+    paths = [entry[1] for entry in own]
     git(repo, "reset", "--quiet", "--", *paths)
     held = set(git(repo, "ls-tree", "-z", "--name-only", "HEAD", "--", *paths)
                .stdout.decode(errors="surrogateescape").split("\0")) - {""}
@@ -139,8 +190,8 @@ def restore(repo, own):
     print(f"profile-autocapture: undid {len(paths)} uncommitted roster write(s); the next run retries.")
 
 
-def commit(profile_dir, before_file):
-    repo, own = own_writes(profile_dir, before_file)
+def commit(profile_dir, before_file, log_file):
+    repo, own = own_writes(profile_dir, before_file, log_file)
     if not own:
         return 0
     try:
@@ -164,14 +215,15 @@ def commit_own(repo, own):
         restore(repo, own)
         return 0
     keep, refused = [], []
-    for status, path in own:
-        why = additive(repo, status, path)
+    for entry in own:
+        why = additive(repo, entry[0], entry[1])
         if why:
-            print(f"profile-autocapture: {path}: {why}; left uncommitted.")
-            refused.append((status, path))
+            print(f"profile-autocapture: {entry[1]}: {why}; left uncommitted.")
+            refused.append(entry)
         else:
-            keep.append(path)
+            keep.append(entry)
     restore(repo, refused)
+    keep = [entry[1] for entry in still_ours(repo, keep)]
     if not keep:
         return 0
     git(repo, "add", "--", *keep)
@@ -180,8 +232,8 @@ def commit_own(repo, own):
     return 0
 
 
-def undo(profile_dir, before_file):
-    repo, own = own_writes(profile_dir, before_file)
+def undo(profile_dir, before_file, log_file):
+    repo, own = own_writes(profile_dir, before_file, log_file)
     restore(repo, own)
     return 0
 
@@ -196,15 +248,16 @@ def main(argv):
     try:
         if len(argv) == 2 and argv[0] == "dirty":
             return dirty(argv[1])
-        if len(argv) == 3 and argv[0] == "commit":
-            return commit(argv[1], argv[2])
-        if len(argv) == 3 and argv[0] == "undo":
-            return undo(argv[1], argv[2])
+        if len(argv) == 4 and argv[0] == "commit":
+            return commit(*argv[1:])
+        if len(argv) == 4 and argv[0] == "undo":
+            return undo(*argv[1:])
     except GitFailed as error:
         doing = {"dirty": "list", "undo": "undo"}.get(argv[0], "commit")
         print(f"profile-autocapture: cannot {doing} the rosters: {error}", file=sys.stderr)
         return 1
-    print("usage: profile_commit.py dirty <profile-dir> | commit|undo <profile-dir> <before-file>",
+    print("usage: profile_commit.py dirty <profile-dir>"
+          " | commit|undo <profile-dir> <before-file> <capture-log>",
           file=sys.stderr)
     return 1
 
