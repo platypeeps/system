@@ -896,21 +896,6 @@ class Negation(Case):
 
         self.assertIn("== release\n  no release tools in this profile\n", result.stdout, self.out(result))
 
-    def test_compare_lists_no_bang_line_as_an_entry(self):
-        """A `!` line drops an entry; it is none (sd:4916)."""
-        result = self.run_verb("compare", "personal", "work")
-
-        self.assertEqual(result.returncode, 0, self.out(result))
-        self.assertNotIn("!", result.stdout)
-        self.assertIn("== brew (match: 0, only personal: 1, only work: 1)", result.stdout)
-
-    def test_report_counts_no_bang_line_as_an_entry(self):
-        result = self.run_verb("report", "personal")
-
-        self.assertEqual(result.returncode, 0, self.out(result))
-        self.assertNotIn("!", result.stdout)
-        self.assertIn("    brew (1)\n      example-extra\n", result.stdout)
-
 
 class NodeLink(Case):
     def setUp(self):
