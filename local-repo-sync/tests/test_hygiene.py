@@ -26,6 +26,9 @@ from test_repo_sync import Fixture, attention, findings  # noqa: E402
 IDENTITY = [
     "-c", "user.name=t", "-c", "user.email=t@example.invalid",
     "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+    # A detached auto-maintenance is a git working in the checkout after
+    # the call returns; sync's busy probe saw it under load (sd:13879).
+    "-c", "maintenance.autoDetach=false", "-c", "gc.autoDetach=false",
 ]
 
 SQLITE_STUB = """#!/bin/sh

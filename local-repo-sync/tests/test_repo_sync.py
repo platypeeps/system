@@ -266,9 +266,14 @@ class Fixture:
     @staticmethod
     def _git(args, cwd):
         # The operator's global and system config can sign commits or run
-        # hooks; the fixture's git sees neither (sd:9488).
+        # hooks; the fixture's git sees neither (sd:9488). Nor does it
+        # leave a detached auto-maintenance running (sd:13879).
         env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull,
-                   GIT_CONFIG_NOSYSTEM="1")
+                   GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_COUNT="2",
+                   GIT_CONFIG_KEY_0="maintenance.autoDetach",
+                   GIT_CONFIG_VALUE_0="false",
+                   GIT_CONFIG_KEY_1="gc.autoDetach",
+                   GIT_CONFIG_VALUE_1="false")
         subprocess.run(["git", *args], cwd=cwd, check=True,
                        capture_output=True, env=env)
 
