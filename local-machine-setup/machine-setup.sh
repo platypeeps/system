@@ -4786,7 +4786,7 @@ stage_sd() {
     if ! command -v tailscale >/dev/null 2>&1; then
       echo "  SKIP    tailscale not installed (brew stage provides it) — no private route to the dashboard"
     elif ! tailscale status >/dev/null 2>&1; then
-      echo "  SKIP    tailscale not running or not logged in — run \`sudo tailscale up\`, then: $(basename "$SELF") update sd --apply"
+      echo "  SKIP    tailscale not running or not logged in — run \`sudo brew services start tailscale\`, then \`sudo tailscale up --ssh --accept-routes --advertise-exit-node\` (REFERENCE.md, 'Tailscale'), then: $(basename "$SELF") update sd --apply"
     else
       serve=$(tailscale serve status 2>/dev/null || :)
       origin=$(printf '%s\n' "$serve" | sd_route_origin)

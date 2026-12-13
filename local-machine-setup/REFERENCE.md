@@ -833,6 +833,22 @@ Google Drive shortcut bundles excluded. To hand one to Homebrew, run
 `MACHINE_SETUP_APPLICATIONS_DIR` points the scan at another folder. It exists
 for the tests only.
 
+## Tailscale
+
+The brew stage installs the tailscale formula, but nothing starts its
+daemon: it must run as root. On a new machine, run:
+
+```sh
+sudo brew services start tailscale
+sudo tailscale up --ssh --accept-routes --advertise-exit-node
+```
+
+Never the App Store app or the tailscale-app cask: sandboxed GUI builds
+refuse to run the SSH server. Then, in the admin console, approve the
+advertised `0.0.0.0/0` and `::/0` routes, and add an `ssh` block to the
+ACL, or every Tailscale SSH connection is refused. The sd stage prints
+both commands while tailscale is not running.
+
 ## Secrets
 
 The ~40 live API keys (`OPENAI_API_KEY`, `GITHUB_PERSONAL_ACCESS_TOKEN`,
