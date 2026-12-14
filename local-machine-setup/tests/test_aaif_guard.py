@@ -690,5 +690,100 @@ class RulingRound6(RulingRound4):
         self.table([("bash -lc 'git push'", "allow")], cwd=self.fork)
 
 
+class Hardening(RulingRound6):
+    """sd:14025: a write whose real target the guard misread.
+
+    A cd that fails leaves the shell where it was; a reply or a saved
+    draft names its recipients by thread or draft ID; gh acts on the
+    fetch URL, not the push URL; a wrapper's valued option is not the
+    command; a process substitution is one word, not a subshell.
+    """
+
+    test_1_a_here_document_body_is_skipped_and_fails_closed = None
+    test_2_a_wrapper_option_fails_closed_on_a_protected_name = None
+    test_2_a_substitution_fails_closed_on_a_protected_name = None
+    test_3_gh_secret_and_variable_writes_read_the_org = None
+    test_4_combined_shell_flags_ending_in_c_are_c = None
+
+    def test_a_cd_that_may_fail_refuses_the_push_after_it(self):
+        self.table([
+            ("cd /nonexistent/example; git push", "deny"),
+            ("cd missing && git push", "deny"),
+            ("cd .git/HEAD; git push", "deny"),
+            (f"cd {self.own}; git push origin main", "allow"),
+        ], cwd=self.theirs)
+        self.bash("cd missing; git push", cwd=self.theirs)
+        self.assertIn("directory", self.reason)
+        # A relative cd from a computed directory stays computed.
+        self.table([("cd $X; cd work; git push", "deny")], cwd=self.theirs)
+
+    def test_a_mail_tool_naming_only_a_thread_or_draft_refuses(self):
+        self.tools([
+            ("mcp__workspace-mcp__send_gmail_message",
+             {"thread_id": "18c0example", "body": "x"}, "deny"),
+            ("mcp__claude_ai_Gmail__send_draft", {"draft_id": "r-1"}, "deny"),
+            ("mcp__claude_ai_Gmail__reply_to_message",
+             {"messageId": "m-1", "to": [], "body": "x"}, "deny"),
+            ("mcp__workspace-mcp__send_gmail_message",
+             {"thread_id": "18c0", "to": "operator@example.test"}, "allow"),
+            ("mcp__workspace-mcp__draft_gmail_message",
+             {"thread_id": "", "body": "x"}, "allow"),
+        ])
+        self.run_guard("mcp__claude_ai_Gmail__send_draft", {"draft_id": "r-1"})
+        self.assertIn("recipients", self.reason)
+
+    def test_gh_without_a_default_reads_fetch_urls(self):
+        mixed = self.checkout("work/mixed", origin="https://github.com/aaif/x.git")
+        git("remote", "set-url", "--push", "origin",
+            "https://github.com/operator/x.git", cwd=mixed)
+        self.table([("gh pr create --fill", "deny"),
+                    ("git push origin main", "allow")], cwd=mixed)
+
+    def test_a_wrapper_value_option_is_not_the_command(self):
+        self.table([
+            ("timeout -s KILL 60 sh -c 'git push'", "deny"),
+            ("timeout --signal=KILL -k 5 60 git push", "deny"),
+            ("nice -n 5 sh -c 'git push'", "deny"),
+            ("sudo -u operator sh -c 'git push'", "deny"),
+            ("env -S 'git push'", "deny"),
+        ], cwd=self.theirs)
+        self.table([
+            (f"env -C {self.theirs} git push", "deny"),
+            (f"sudo -D {self.theirs} git push", "deny"),
+            ("timeout -s KILL 60 sh -c 'git push origin main'", "allow"),
+        ], cwd=self.fork)
+        self.table([(f"env --chdir={self.fork} git push origin main", "allow")],
+                   cwd=self.theirs)
+
+    def test_a_process_substitution_keeps_the_words_after_it(self):
+        self.table([
+            ("gh pr comment 1 -F <(echo hi) -R aaif/x", "deny"),
+            ("curl -X POST -d @<(echo x) https://api.github.com/repos/aaif/x/issues",
+             "deny"),
+            ("curl -X POST -d @<(echo x) https://api.github.com/repos/operator/x/issues",
+             "allow"),
+            ("echo >(gh pr merge 1 -R aaif/x)", "deny"),
+        ])
+
+    def test_a_comment_inside_a_substitution_ends_at_the_newline(self):
+        # The shell's comment hides a quote or paren; the guard must not read
+        # it as an open quote and drop the push before it (review round 1).
+        self.table([
+            ("git push upstream main; cat <(# it's\n)", "deny"),
+            ("git push upstream main; echo $(# it's\n)", "deny"),
+            ("git push upstream main; cat <(echo hi # it's)\n)", "deny"),
+            ("git push origin main; cat <(echo hi # it's)\n)", "allow"),
+            ("echo $((16#ff)); git push origin main", "allow"),
+        ], cwd=self.fork)
+
+    def test_a_literal_git_dash_c_keeps_earlier_computed_options(self):
+        self.table([
+            (f'git -c "$X" -C {self.fork} push origin main', "deny"),
+            (f"git --git-dir=$X -C {self.fork} push origin main", "deny"),
+            ("git -C $X -C sub push origin main", "deny"),
+            (f"git -c core.x=1 -C {self.fork} push origin main", "allow"),
+        ])
+
+
 if __name__ == "__main__":
     unittest.main()
