@@ -862,61 +862,37 @@ class CronRunnerWaitsForEditedStep(Case):
                 self.assertNotIn(f"  DIFFERS {runner} — has a job file", out)
                 self.assertIn(f"uninstall {runner}", self.cron_calls(), out)
 
-    def drop_with_copies_elsewhere(self, runner, first):
-        """`!runner` in the profile; the first step's copy as given, in
-        the config folder; every other step manual in another checkout's
-        folder, which the stage never writes. Returns the output."""
-        steps = RUNNER_STEPS[runner]
+    def test_a_dropped_runner_stays_while_a_step_has_no_calendar_of_its_own(self):
+        """Review of sd:13877: a dropped runner was uninstalled even when a
+        wanted step got no calendar back (its copy in another checkout's
+        folder, which the stage never writes), so that step ran nowhere."""
         extra = self.base / "other-checkout-jobs"
-        extra.mkdir(exist_ok=True)
-        (self.profiles / "personal.cron").write_text(
-            "".join(f"{s}\n" for s in steps) + f"!{runner}\n")
-        for step in steps:
-            (self.jobs / f"{step}.job").unlink(missing_ok=True)
-            self.install_plist(step)
-        (self.jobs / f"{steps[0]}.job").write_text(first)
-        for step in steps[1:]:
-            (extra / f"{step}.job").write_text(self.olds[step][0])
-            self.addCleanup((extra / f"{step}.job").unlink, missing_ok=True)
-        (self.jobs / f"{runner}.job").write_text((self.examples / f"{runner}.job").read_text())
-        self.install_plist(runner)
-        self.cron_log.write_text("")
-        result = self.run_script("update", "cron", "--apply", CRON_JOBS_EXTRA_DIRS=str(extra))
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for step in steps[1:]:
-            (extra / f"{step}.job").unlink()
-        return result.stdout
-
-    def test_a_dropped_runner_is_kept_whole_while_a_step_cannot_take_its_calendar(self):
-        """Review of sd:13877, class partial restore: a dropped runner's
-        steps got their calendars back one by one. With one step that
-        could not (its copy in another checkout's folder), the chain was
-        split: the runner, kept or not, ran nothing beside a calendar,
-        and the manual step ran nowhere. The chain now stays whole: no
-        step is restored, and the runner stays and runs them all."""
+        extra.mkdir()
         for runner, steps in RUNNER_STEPS.items():
             with self.subTest(runner=runner):
-                out = self.drop_with_copies_elsewhere(runner, self.olds[steps[0]][1])
-                self.assertIn(f"  DIFFERS {runner} — `!{runner}` is not followed: {steps[1]} "
-                              "cannot take its base calendar back", out)
-                self.assertNotIn(f"uninstall {runner}", self.cron_calls(), out)
-                self.assertNotIn("base calendar (", out)
-                self.assertNotIn("runs nowhere", out)
-                self.assertEqual((self.jobs / f"{steps[0]}.job").read_text(),
-                                 self.olds[steps[0]][0], out)
-
-    def test_a_dropped_runner_goes_when_a_step_keeps_an_operator_calendar(self):
-        """The same, with a sibling the operator scheduled by hand: a kept
-        runner would run nothing beside that calendar, so it goes as the
-        profile asks, and the step that cannot be restored is named."""
-        for runner, steps in RUNNER_STEPS.items():
-            with self.subTest(runner=runner):
-                mine = self.olds[steps[0]][1].replace(" 4 * * *", " 5 * * *")
-                out = self.drop_with_copies_elsewhere(runner, mine)
-                self.assertIn(f"uninstall {runner}", self.cron_calls(), out)
-                self.assertIn(f"  DIFFERS {steps[1]} — {runner} is not one of this machine's "
+                (self.profiles / "personal.cron").write_text(
+                    "".join(f"{s}\n" for s in steps) + f"!{runner}\n")
+                for step in steps:
+                    (self.jobs / f"{step}.job").unlink(missing_ok=True)
+                    self.install_plist(step)
+                (self.jobs / f"{steps[0]}.job").write_text(self.olds[steps[0]][1])
+                for step in steps[1:]:
+                    (extra / f"{step}.job").write_text(self.olds[step][0])
+                (self.jobs / f"{runner}.job").write_text(
+                    (self.examples / f"{runner}.job").read_text())
+                self.install_plist(runner)
+                self.cron_log.write_text("")
+                result = self.run_script("update", "cron", "--apply",
+                                         CRON_JOBS_EXTRA_DIRS=str(extra))
+                out = result.stdout
+                self.assertEqual(result.returncode, 0, out + result.stderr)
+                self.assertIn(f"  DIFFERS {steps[-1]} — {runner} is not one of this machine's "
                               "jobs, so it runs nowhere", out)
-                self.assertEqual((self.jobs / f"{steps[0]}.job").read_text(), mine, out)
+                self.assertNotIn(f"uninstall {runner}", self.cron_calls(), out)
+                self.assertIn(f"  DIFFERS {runner} — dropped, but {steps[1]} has no calendar "
+                              "of its own; left installed", out)
+                for step in steps[1:]:
+                    (extra / f"{step}.job").unlink()
 
     def test_a_restored_calendar_is_not_rewritten_on_the_next_run(self):
         """Class partial restore, over time: a restored copy read as an

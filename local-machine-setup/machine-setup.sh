@@ -3053,17 +3053,11 @@ cron_job_file() { # job
 # holds no runner once its sibling's hold ends (sd:14017). A schedule
 # the operator changed since is an edit, read as the file is.
 RESTORED_MARK="# restored by machine-setup while its runner waits: "
-# Does this copy carry the mark and still hold exactly the schedule it
-# names? Sets ccs_mark to the mark's line.
-cron_copy_restored() { # job file
-  ccs_mark=$(grep -F -- "$RESTORED_MARK" "$1" 2>/dev/null | head -n 1) || ccs_mark=""
-  ccs_sched=${ccs_mark#"$RESTORED_MARK"}
-  [ -n "$ccs_mark" ] && [ "$ccs_sched" != "$ccs_mark" ] &&
-    [ -z "$(grep '^JOB_SCHEDULE=' "$1" | grep -vxF -- "$ccs_sched")" ]
-}
 cron_copy_from_example() { # job file, job
-  if cron_copy_restored "$1"; then
-    cce_mark=$ccs_mark
+  cce_mark=$(grep -F -- "$RESTORED_MARK" "$1" 2>/dev/null | head -n 1) || cce_mark=""
+  cce_sched=${cce_mark#"$RESTORED_MARK"}
+  if [ -n "$cce_mark" ] && [ "$cce_sched" != "$cce_mark" ] &&
+      [ -z "$(grep '^JOB_SCHEDULE=' "$1" | grep -vxF -- "$cce_sched")" ]; then
     cce_blob=$(grep -vxF -- "$cce_mark" "$1" |
       sed 's/^JOB_SCHEDULE=.*/JOB_SCHEDULE="manual"/' |
       git -C "$ROOT" hash-object --no-filters --stdin 2>/dev/null) || return 2
@@ -3262,12 +3256,7 @@ stage_cron() {
   # A `!name` line drops one, as it drops a fleet job.
   jobs=$( { manifest cron; printf '%s\n' "$repo_jobs"; printf '%s\n' "$host_jobs"; role_cron_jobs; } | awk 'NF && !seen[$0]++')
   jobs=$( { printf '%s\n' "$jobs"; runner_cron_jobs "$jobs"; } | awk 'NF && !seen[$0]++')
-  # Before any job: a dropped runner whose chain cannot be restored whole
-  # stays one of this run's jobs (runner_chain); then which runners
-  # wait, and whose steps keep their copies.
-  runner_chain "$jobs"
-  # shellcheck disable=SC2086 # job names, split on purpose
-  jobs=$( { printf '%s\n' "$jobs"; printf '%s\n' $kept_runners; } | awk 'NF && !seen[$0]++')
+  # Before any job: which runners wait, and whose steps keep their copies.
   runner_hold "$jobs"
   # No return here: the sweep below still reports what is installed
   # (sd:10427).
@@ -3429,10 +3418,17 @@ stage_cron() {
         # A runner is wanted only through its steps: a dropped one has
         # given them their base calendars back (runner_unscheduled), so
         # left installed beside them it ran each step twice (sd:13877).
-        # One whose chain could not be restored whole is in $jobs
-        # (runner_chain), so it is not here.
-        0) if ! { [ "${xj#runner-}" != "$xj" ] && [ -f "$ROOT/local-cron-jobs/examples/$xj.job" ]; } &&
-              printf '%s\n' "$defined_jobs" | grep -qxF "$xj" &&
+        # While a wanted step of it has no calendar of its own, the
+        # runner stays: removed, it left that step running nowhere.
+        0) xr=""
+           if [ "${xj#runner-}" != "$xj" ] && [ -f "$ROOT/local-cron-jobs/examples/$xj.job" ]; then
+             xr=1
+             xs=$(runner_left_step "$xj") || xs=""
+           fi
+           if ! { sd_hub_only "$LABEL_PREFIX.cron.$xj" && is_satellite && ! hub_holder; } &&
+               [ -n "$xr" ] && [ -n "$xs" ]; then
+             echo "  DIFFERS $xj — dropped, but $xs has no calendar of its own; left installed until it has one (DIFFERS $xs above)"
+           elif [ -z "$xr" ] && printf '%s\n' "$defined_jobs" | grep -qxF "$xj" &&
               ! { sd_hub_only "$LABEL_PREFIX.cron.$xj" && is_satellite && ! hub_holder; }; then
              echo "  DIFFERS $xj — has a job file, but neither this profile nor this host's folder names it; left installed: add it to $PROFILE.cron, or run local-cron-jobs/cron-jobs.sh uninstall $xj"
            else
@@ -4723,68 +4719,19 @@ runner_unscheduled() { # wanted jobs
     done
   done
 }
-# A runner's chain stays whole (sd:13877 review). A runner runs none of
-# its steps beside one that keeps a calendar, so calendars put back one
-# step at a time left a chain split whenever one step could not take
-# its own: that step ran nowhere, with the runner installed or not.
-# For each runner the profile drops while it lists steps of it:
-# - every wanted step can take its base calendar back (its example
-#   names a BASE_SCHEDULE; its copy is in the config folder, or there
-#   is none yet): the runner goes, and runner_unscheduled restores them;
-# - one cannot, and no step keeps a calendar the operator set: the
-#   runner stays (kept_runners, added to this run's jobs), no step is
-#   restored, and it runs them all, with one DIFFERS line;
-# - one cannot, beside an operator's calendar: no runner would run it,
-#   so the runner goes and runner_unscheduled names the step.
-# Sets norun_steps too: the wanted steps no runner runs here (a dropped
-# runner's, or those of one kept manual in its own copy), whose
-# restored calendars stay as they are.
-runner_chain() { # wanted jobs
-  kept_runners='' norun_steps=''
-  for rch_file in "$ROOT/local-cron-jobs/examples"/runner-*.job; do
-    [ -f "$rch_file" ] || continue
-    rch_job=$(basename "$rch_file" .job)
-    ! { sd_hub_only "$LABEL_PREFIX.cron.$rch_job" && is_satellite && ! hub_holder; } || continue
-    rch_steps=
-    for rch_step in $(runner_steps "$rch_file"); do
-      ! printf '%s\n' "$1" | grep -qxF -- "$rch_step" || rch_steps="$rch_steps $rch_step"
-    done
-    [ -n "$rch_steps" ] || continue
-    if printf '%s\n' "$1" | grep -qxF -- "$rch_job"; then
-      if runner_calendar "$rch_job" >/dev/null 2>&1 && [ "$rc_kind" = manual ]; then
-        norun_steps="$norun_steps $rch_steps"
-      fi
+# The first wanted step of runner $1 that keeps no calendar of its own,
+# after runner_unscheduled: manual, or one that cannot be read. Exits 1
+# when there is none. $jobs is the cron stage's wanted list.
+runner_left_step() { # runner
+  for rls_step in $(runner_steps "$ROOT/local-cron-jobs/examples/$1.job"); do
+    printf '%s\n' "$jobs" | grep -qxF -- "$rls_step" || continue
+    if runner_calendar "$rls_step" >/dev/null 2>&1 && [ "$rc_kind" = calendar ]; then
       continue
     fi
-    rch_stuck='' rch_own=''
-    for rch_step in $rch_steps; do
-      rch_base=$(sed -n 's/^# BASE_SCHEDULE="\([^"]*\)"$/\1/p' "$ROOT/local-cron-jobs/examples/$rch_step.job" 2>/dev/null | head -n 1)
-      rch_f=$(cron_job_file "$rch_step") || rch_f="?"
-      rch_ours=''
-      if [ -n "$seed_dir" ] && [ -n "$rch_base" ]; then
-        case "$rch_f" in ''|"$seed_dir"/*) rch_ours=1 ;; esac
-      fi
-      rch_out=$(python3 "$ROOT/local-cron-jobs/sd_steps.py" calendars "$rch_step") || rch_out="?"
-      case "$rch_out" in
-        ''|"$rch_step has no job file") ;;
-        "$rch_step keeps its own calendar "*)
-          # A restored copy or an untouched older one is the stage's own.
-          if [ -z "$rch_ours" ] || [ -z "$rch_f" ] ||
-              ! { cron_copy_restored "$rch_f" || cron_copy_from_example "$rch_f" "$rch_step"; }; then
-            rch_own=$rch_step
-            continue
-          fi ;;
-        *) rch_ours='' ;;
-      esac
-      [ -n "$rch_ours" ] || [ -n "$rch_stuck" ] || rch_stuck=$rch_step
-    done
-    if [ -n "$rch_stuck" ] && [ -z "$rch_own" ]; then
-      echo "  DIFFERS $rch_job — \`!$rch_job\` is not followed: $rch_stuck cannot take its base calendar back, so the runner stays and runs its steps in order; set a JOB_SCHEDULE in the job file of $rch_stuck, or remove the line from $PROFILE.cron"
-      kept_runners="$kept_runners $rch_job"
-    else
-      norun_steps="$norun_steps $rch_steps"
-    fi
+    echo "$rls_step"
+    return 0
   done
+  return 1
 }
 # A job's calendar as `sd_steps.py calendars` reads it: sets rc_kind to
 # "manual" or "calendar". A job with no file or one that cannot be read
