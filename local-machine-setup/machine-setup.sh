@@ -3408,8 +3408,17 @@ stage_cron() {
         # A runner is wanted only through its steps: a dropped one has
         # given them their base calendars back (runner_unscheduled), so
         # left installed beside them it ran each step twice (sd:13877).
-        0) if ! { [ "${xj#runner-}" != "$xj" ] && [ -f "$ROOT/local-cron-jobs/examples/$xj.job" ]; } &&
-              printf '%s\n' "$defined_jobs" | grep -qxF "$xj" &&
+        # While a wanted step of it has no calendar of its own, the
+        # runner stays: removed, it left that step running nowhere.
+        0) xr=""
+           if [ "${xj#runner-}" != "$xj" ] && [ -f "$ROOT/local-cron-jobs/examples/$xj.job" ]; then
+             xr=1
+             xs=$(runner_left_step "$xj") || xs=""
+           fi
+           if ! { sd_hub_only "$LABEL_PREFIX.cron.$xj" && is_satellite && ! hub_holder; } &&
+               [ -n "$xr" ] && [ -n "$xs" ]; then
+             echo "  DIFFERS $xj — dropped, but $xs has no calendar of its own; left installed until it has one (DIFFERS $xs above)"
+           elif [ -z "$xr" ] && printf '%s\n' "$defined_jobs" | grep -qxF "$xj" &&
               ! { sd_hub_only "$LABEL_PREFIX.cron.$xj" && is_satellite && ! hub_holder; }; then
              echo "  DIFFERS $xj — has a job file, but neither this profile nor this host's folder names it; left installed: add it to $PROFILE.cron, or run local-cron-jobs/cron-jobs.sh uninstall $xj"
            else
@@ -4699,6 +4708,20 @@ runner_unscheduled() { # wanted jobs
       runner_step_base "$ru_step" "$ru_why"
     done
   done
+}
+# The first wanted step of runner $1 that keeps no calendar of its own,
+# after runner_unscheduled: manual, or one that cannot be read. Exits 1
+# when there is none. $jobs is the cron stage's wanted list.
+runner_left_step() { # runner
+  for rls_step in $(runner_steps "$ROOT/local-cron-jobs/examples/$1.job"); do
+    printf '%s\n' "$jobs" | grep -qxF -- "$rls_step" || continue
+    if runner_calendar "$rls_step" >/dev/null 2>&1 && [ "$rc_kind" = calendar ]; then
+      continue
+    fi
+    echo "$rls_step"
+    return 0
+  done
+  return 1
 }
 # A job's calendar as `sd_steps.py calendars` reads it: sets rc_kind to
 # "manual" or "calendar". A job with no file or one that cannot be read

@@ -838,6 +838,38 @@ class CronRunnerWaitsForEditedStep(Case):
                 self.assertNotIn(f"  DIFFERS {runner} — has a job file", out)
                 self.assertIn(f"uninstall {runner}", self.cron_calls(), out)
 
+    def test_a_dropped_runner_stays_while_a_step_has_no_calendar_of_its_own(self):
+        """Review of sd:13877: a dropped runner was uninstalled even when a
+        wanted step got no calendar back (its copy in another checkout's
+        folder, which the stage never writes), so that step ran nowhere."""
+        extra = self.base / "other-checkout-jobs"
+        extra.mkdir()
+        for runner, steps in RUNNER_STEPS.items():
+            with self.subTest(runner=runner):
+                (self.profiles / "personal.cron").write_text(
+                    "".join(f"{s}\n" for s in steps) + f"!{runner}\n")
+                for step in steps:
+                    (self.jobs / f"{step}.job").unlink(missing_ok=True)
+                    self.install_plist(step)
+                (self.jobs / f"{steps[0]}.job").write_text(self.olds[steps[0]][1])
+                for step in steps[1:]:
+                    (extra / f"{step}.job").write_text(self.olds[step][0])
+                (self.jobs / f"{runner}.job").write_text(
+                    (self.examples / f"{runner}.job").read_text())
+                self.install_plist(runner)
+                self.cron_log.write_text("")
+                result = self.run_script("update", "cron", "--apply",
+                                         CRON_JOBS_EXTRA_DIRS=str(extra))
+                out = result.stdout
+                self.assertEqual(result.returncode, 0, out + result.stderr)
+                self.assertIn(f"  DIFFERS {steps[-1]} — {runner} is not one of this machine's "
+                              "jobs, so it runs nowhere", out)
+                self.assertNotIn(f"uninstall {runner}", self.cron_calls(), out)
+                self.assertIn(f"  DIFFERS {runner} — dropped, but {steps[1]} has no calendar "
+                              "of its own; left installed", out)
+                for step in steps[1:]:
+                    (extra / f"{step}.job").unlink()
+
     def test_doctor_reads_a_held_runner_as_held_not_unloaded(self):
         """sd:14017: the cron stage leaves a held runner uninstalled on
         purpose; doctor read it as WARN not loaded."""
