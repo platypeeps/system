@@ -514,6 +514,18 @@ class PromptJobPermissionsTest(unittest.TestCase):
     def test_a_server_name_matches_its_rule_exactly(self):
         self.assert_refused(self.mcp_job("alp", rules="Read mcp__alpha__search"), "alp")
 
+    def test_a_temp_file_an_interrupted_run_left_is_replaced(self):
+        # Class pass on sd:14045: a run killed between the write and the
+        # rename leaves nightly.mcp.json.tmp; the next run replaces it.
+        state = self.fx.home / ".local/state/cron-jobs"
+        state.mkdir(parents=True)
+        (state / "nightly.mcp.json.tmp").write_text('{"mcpServers": {"stale": {}}' + " " * 4096)
+        result = self.mcp_job("alpha")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        written = json.loads((state / "nightly.mcp.json").read_text())
+        self.assertEqual(list(written["mcpServers"]), ["alpha"])
+        self.assertFalse((state / "nightly.mcp.json.tmp").exists())
+
     def test_a_name_that_is_no_server_name_is_refused(self):
         # Class pass on sd:14045: the refusal names the server as the job
         # file wrote it, non-ASCII too, not as a JSON escape.
