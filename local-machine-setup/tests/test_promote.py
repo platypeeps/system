@@ -231,6 +231,17 @@ def private_lib(pack):
     return source
 
 
+def link_sd_pack(pack, source):
+    """Give the fixture a lib/sd_pack of links to every entry beside
+    source, so an sd_lib that imports a sibling module still loads
+    (sd:13870). Links, not one folder link: the drain's import writes
+    __pycache__ here, never into the pinned copy."""
+    (pack / "lib/sd_pack").mkdir()
+    for child in source.parent.iterdir():
+        if child.name != "__pycache__":
+            (pack / "lib/sd_pack" / child.name).symlink_to(child)
+
+
 class PromoteCase(unittest.TestCase):
     """A satellite of a dead hub, ready to be promoted; no tests of its own."""
 
@@ -660,9 +671,21 @@ class Promote(PromoteCase):
 
     def test_the_drain_reads_the_lane_root_from_lib_sd_pack(self):
         """sd:13828: pack sd:11310 moves sd_lib to lib/sd_pack; bin/ has none."""
+        link_sd_pack(self.fixture.pack, private_lib(self.fixture.pack))
+        self.test_the_drain_reads_the_lane_root_here_while_sd_cannot_reach_the_dead_hub()
+
+    def test_the_drain_reads_a_split_sd_lib(self):
+        """sd:13870: pack sd:13871 splits sd_lib into sibling modules, so
+        the fixture's lib/sd_pack must carry its siblings, not sd_lib.py alone."""
         source = private_lib(self.fixture.pack)
-        (self.fixture.pack / "lib/sd_pack").mkdir()
-        (self.fixture.pack / "lib/sd_pack/sd_lib.py").symlink_to(source)
+        split = self.tmp / "split-pack/sd_pack"
+        split.mkdir(parents=True)
+        for child in source.parent.iterdir():
+            if child.name not in ("sd_lib.py", "__pycache__"):
+                (split / child.name).symlink_to(child)
+        (split / "sd_lib_core.py").symlink_to(source)
+        (split / "sd_lib.py").write_text("from sd_lib_core import file_setting  # noqa: F401\n")
+        link_sd_pack(self.fixture.pack, split / "sd_lib.py")
         self.test_the_drain_reads_the_lane_root_here_while_sd_cannot_reach_the_dead_hub()
 
     def test_a_lane_root_that_cannot_be_read_here_refuses_and_nothing_moves(self):

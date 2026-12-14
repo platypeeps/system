@@ -1078,6 +1078,26 @@ class FollowTest(unittest.TestCase):
         self.assertEqual(heads, (f.head(system), f.head(pack)))
         self.assertIn("read-only lock", result.stdout)
 
+    def test_a_move_that_removes_the_lock_helper_still_locks(self):
+        """NEW (review of sd:13544). A pin that moves this script's own
+        checkout back to before pin_lock.py removes the helper mid-run: the
+        lock runs the copy taken before the move. A post-checkout hook in
+        system removes it, as such a switch would."""
+        f = self.fixture()
+        system, pack, _ = self.pair(f)
+        pinned = (f.advance_origin(system), f.advance_origin(pack))
+        f.set_hub_pin(system, pinned[0], pack=pinned[1])
+        hook = system / ".git" / "hooks" / "post-checkout"
+        hook.write_text(f"#!/bin/sh\nrm -f '{f.folder / 'pin_lock.py'}'\n")
+        hook.chmod(0o755)
+
+        result = f.run("follow", expect=0)
+
+        self.assertFalse((f.folder / "pin_lock.py").exists())
+        self.assertNotIn("read-only lock", result.stdout)
+        self.assertTrue(self.locked(f, system))
+        self.assertTrue(self.locked(f, pack))
+
     def test_follow_moves_the_local_hub_pin_tag_too(self):
         """NEW (sd:4683). promote's hub-ready reads the local hub-pin tag, so
         follow moves it to origin's, over an older one and backwards too."""

@@ -3,7 +3,7 @@
 #
 # Remote Control sees only the sessions of the active account, so every
 # machine must use the account the hub uses. The hub picks it; satellites
-# follow. A local-cron-jobs job runs `sync` every 2 minutes on every machine
+# follow. A local-cron-jobs job runs `sync` every 5 minutes on every machine
 # (local-cron-jobs/examples/cswap-sync.job).
 #
 # Usage:
@@ -32,11 +32,11 @@ UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 # Consecutive sync runs whose read the hub refused for this machine's sd_db
 # build, or found the hub unreachable (sd:7650), and the run that fails
 # (system sd:7407). The follow job runs every
-# 5 minutes and its follow takes up to 10; 15 two-minute runs, 30 minutes,
-# cover two of its slots, so only a follow that keeps failing fails here
-# too. Sync runs every two minutes since sd:13658.
+# 5 minutes and its follow takes up to 10; 6 runs of the 5-minute sync job
+# (sd:13542) span 30 minutes and cover two of its slots, so only a follow
+# that keeps failing fails here too.
 REFUSALS="$ROOT/state/build-refusals"
-REFUSAL_LIMIT=15
+REFUSAL_LIMIT=6
 
 # Remote Control (sd:9427): a switch drops every session's link, and /rc in
 # a dropped session reconnects it under the new account. A switch writes
@@ -1337,11 +1337,11 @@ usage: cswap.sh sync|status|keys
            unreadable hub or an id no single account here has switches
            nothing and exits 1. A hub that refuses this machine's
            sd_db build skips the run (exit 0) until repo-sync.sh follow
-           catches up, and fails from the 15th such run in a row.
+           catches up, and fails from the 6th such run in a row.
            After a switch it sends /rc through herdr to each idle claude
            pane whose Remote Control dropped, and retries a busy one on
            the next sync; no herdr is one skip line.
-           local-cron-jobs runs it every 2 minutes.
+           local-cron-jobs runs it every 5 minutes.
   status   whether this machine uses the hub's account; exits 0 same
            account / 1 another account or hub unreadable / 3 nothing
            to check (no cswap, nothing published)

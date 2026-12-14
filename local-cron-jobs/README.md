@@ -4,6 +4,22 @@ Headless Claude Code jobs on a schedule, run by macOS launchd — no Claude
 Desktop, no open terminal, no cloud routine required. Each job is a headless
 `claude -p "<prompt>"` invocation using the CLI's stored credentials.
 
+`logs/` below is `~/.local/state/system/cron-jobs/logs`, out of the checkout
+(sd:13544). A checkout whose `logs/` still holds files moves them there on
+its next run, one rename each. `logs/` stays a real folder with its
+tracked `.gitkeep`, never a link, so an older pin checks out over it. A
+run under a HOME that does not hold the checkout, such as a test runner's,
+moves nothing and logs in `logs/`. A file in both places, which a
+checkout that moved back and forward again leaves, is parked in
+`logs.from-checkout-<UTC time>` beside it and named on stderr; no run stops.
+Two cases wait instead, with nothing moved: a run still holds its lock in
+the checkout's `logs/`, or a report still waits there (`.<job>.unreported`,
+`.<job>.reporting.<run>`) and a file is in both. The record names a byte
+offset in its own log, so it may not part from it. Runs then write in the
+checkout's `logs/`, where that run and replay read, and say so on stderr;
+the first run with neither moves it. `logs_move.py` decides and moves in
+one step, holding every job lock there. Nothing needs removing by hand.
+
 ## Usage
 
 ```sh

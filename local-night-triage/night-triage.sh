@@ -30,7 +30,7 @@ Bash(sd reports list:*) Bash(sd gate status:*) Bash(sd task add:*) \
 Bash($CRON status:*) Bash($CRON list:*) Bash($CRON logs:*) Bash($CRON run:*) \
 Bash($ROOT/local-health-check/health-check.sh check:*) \
 Bash(launchctl print:*) Bash(launchctl list:*) Bash(launchctl kickstart:*) \
-Bash(rm -f $ROOT/local-cron-jobs/logs/:*) \
+Bash(rm -f $HOME/.local/state/system/cron-jobs/logs/:*) \
 Bash(df:*) Bash(du:*) Bash(ls:*) Bash(ps:*) Bash(pgrep:*) Bash(tail:*) Bash(git status:*) Bash(git log:*)"
 DENY='Write Edit NotebookEdit Bash(sudo:*) Bash(git push:*) Bash(gh:*) Bash(sd-ship:*) Bash(crontab:*)'
 

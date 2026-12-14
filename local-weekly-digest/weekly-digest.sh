@@ -9,7 +9,7 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # Seams for a fixture tree, not per-machine settings: on every real machine
 # these are this checkout.
-CRON_LOGS="${WEEKLY_DIGEST_CRON_LOGS:-$DIR/../local-cron-jobs/logs}"
+CRON_LOGS="${WEEKLY_DIGEST_CRON_LOGS:-$HOME/.local/state/system/cron-jobs/logs}"
 MSETUP="${WEEKLY_DIGEST_MSETUP:-$DIR/../local-machine-setup/machine-setup.sh}"
 PACK="${SD_PACK_ROOT:-$HOME/repos/platypeeps/sd-workflow}"
 
@@ -47,7 +47,7 @@ any shape but the one local-cron-jobs writes keeps the log's order, with a
 note saying so.
 
 environment:
-  WEEKLY_DIGEST_CRON_LOGS   cron log folder (default: local-cron-jobs/logs)
+  WEEKLY_DIGEST_CRON_LOGS   cron log folder (default: ~/.local/state/system/cron-jobs/logs)
   WEEKLY_DIGEST_MSETUP      machine-setup entrypoint whose drift count the
                             digest reads (default: this checkout's
                             local-machine-setup; the line is left out when

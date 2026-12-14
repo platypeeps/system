@@ -78,7 +78,6 @@ turn them on, and the rest of the repository works without them.
 | `local-home-prep` | an evening model run that preps the home's day | leave `home-prep-daily` out of `<profile>.cron` |
 | `local-mail-intake` | who owes a reply in shared mail aliases | leave `mail-intake-daily` out of `<profile>.cron` |
 | `local-ai-songs-backup` | a nightly copy of audio and video files | install no cron job for it |
-| `local-msgsnap` | a snapshot of the Messages database | leave `msgsnap-nightly` out of `<profile>.cron` |
 | `local-worldmonitor` | a local world-monitor checkout | run it by hand only; nothing installs it |
 | `local-cswap` | one Claude account across machines | leave `cswap-sync` out of `<profile>.cron` |
 | `local-trellis` | image-to-3D runs | leave `local-trellis install` out of `<profile>.service` |
@@ -163,7 +162,7 @@ preflight, then that suite, against the pinned pack in `.ci/pack`, not the
 live pack checkout. A suite the gate runs in parts, such as `repo-sync-1` and
 `repo-sync-2`, runs whole under its own name, or one part under the part's name.
 
-Some tests need macOS: the Swift build and dyld shim in `local-msgsnap`.
+Some tests need macOS, such as the live fseventsd probe.
 Linux cannot run them, and a skipped test fails the check, so they live in
 separate suites named in `tests/macos-only-suites.txt`. `make check` runs them
 on a Mac; to run only them, against the pack `make check` or `make test`
