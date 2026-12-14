@@ -96,7 +96,7 @@ class MigrateFixture(FollowFixture):
     """A hub: a pinned system and a pinned pack, each behind its origin, a
     real database at the pack's schema N, and both services loaded."""
 
-    def __init__(self):
+    def __init__(self, old_cli=False):
         super().__init__()
         source = source_pack()
         (self.bin / "launchctl").rename(self.bin / "launchctl-stub")
@@ -121,6 +121,17 @@ class MigrateFixture(FollowFixture):
         (self.pack / "bin" / "sd_install.py").write_text("")
         shutil.copytree(source / "lib", self.pack / "lib",
                         ignore=shutil.ignore_patterns("__pycache__", "*.egg-info", "build"))
+        if old_cli:
+            # A pack from before pack sd:11278: `sd` has no `db` group, and
+            # bin/sd-db is the database verbs' own entrypoint (sd:13762).
+            sd = self.pack / "bin" / "sd"
+            sd.rename(sd.with_name("sd.real"))
+            sd.write_text('#!/bin/sh\n[ "$1" = db ] && { echo "sd: invalid choice: \'db\'" >&2; exit 2; }\n'
+                          'exec "$(dirname "$0")/sd.real" "$@"\n')
+            sd.chmod(0o755)
+            (sd.parent / "sd-db").unlink(missing_ok=True)
+            (sd.parent / "sd-db").write_text('#!/bin/sh\nexec "$(dirname "$0")/sd.real" db "$@"\n')
+            (sd.parent / "sd-db").chmod(0o755)
         self.git(self.pack, "add", "-A")
         self.git(self.pack, "commit", "-q", "-m", "the pack's bin/sd-db and lib/")
         self.git(self.pack, "push", "-q", "origin", "main")
@@ -872,6 +883,26 @@ class RefreshMigrateTest(unittest.TestCase):
         (backup,) = f.backup_dirs()
         self.assertEqual(f.record_text(f.a_system, target, f.n, backup), f.record_seen.read_text())
         self.assertEqual(f.n + 1, f.version())
+        self.assertEqual((f.head(f.system), target), f.hub_pin(f.system))
+
+
+class OldPackCliTest(unittest.TestCase):
+    """REGRESSION (review of sd:13762). Refresh moves the pack, so the
+    pack it starts from, or moves to, may predate `sd db` (pack
+    sd:11278). Every call refresh makes into a pack must work with
+    such a pack: the registry read, both backups, the migrate and the
+    fence before the hub-pin."""
+
+    def test_a_pack_without_sd_db_refreshes_migrates_and_publishes(self):
+        f = MigrateFixture(old_cli=True)
+        self.addCleanup(f.destroy)
+        target = f.upstream_migrations(f.good("one"))
+
+        result = f.run("refresh", expect=0)
+
+        self.assertEqual(f.n + 1, f.version())
+        self.assertEqual(target, f.head(f.pack))
+        self.assertNotIn("invalid choice", result.stdout + result.stderr)
         self.assertEqual((f.head(f.system), target), f.hub_pin(f.system))
 
 

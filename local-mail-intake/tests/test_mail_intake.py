@@ -322,6 +322,47 @@ class TestConfigLocation(unittest.TestCase):
                 "WORKSPACE_MCP_URL": "http://127.0.0.1:9/mcp"})
         self.assertEqual(code, mi.EXIT_ERROR)
 
+    # A value pasted by mistake: it must not reach the first line, which
+    # local-health-check copies into its report.
+    PASTED = "PASTED-SECRET-x7Qm2"
+
+    def first_line(self, conf_text=None, conf_dir=False, url="http://127.0.0.1:9/mcp"):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as state:
+            conf = Path(tmp) / "mail-intake.conf"
+            if conf_dir:
+                conf.mkdir()
+            else:
+                conf.write_text(conf_text, encoding="utf-8")
+            out = io.StringIO()
+            code = mi.main(["status"], out=out, environ={
+                "MAIL_INTAKE_CONFIG": str(conf), "MAIL_INTAKE_STATE": state,
+                "WORKSPACE_MCP_URL": url})
+        self.assertEqual(code, mi.EXIT_ERROR, out.getvalue())
+        return out.getvalue().splitlines()[0], out.getvalue()
+
+    def test_a_failed_status_leads_with_the_failed_check(self):
+        """sd:13819. local-health-check alerts with status's first line;
+        it named the config path, not the server that did not answer."""
+        first, text = self.first_line(CONF)
+        self.assertEqual("failed : server", first)
+        self.assertIn("server : ERROR", text)
+
+    def test_the_first_line_quotes_nothing_from_the_conf(self):
+        """Review of sd:13819: every line that can lead a failed status,
+        each with a pasted value, leads with the check's name alone."""
+        cases = {
+            "unreadable line": dict(conf_text=CONF + f"{self.PASTED}\n"),
+            "unreadable conf": dict(conf_dir=True),
+            "server error": dict(conf_text=CONF, url=f"http://127.0.0.1:9/mcp?key={self.PASTED}"),
+        }
+        wants = {"unreadable line": "failed : config", "unreadable conf": "failed : config",
+                 "server error": "failed : server"}
+        for case, kwargs in cases.items():
+            with self.subTest(case=case):
+                first, _ = self.first_line(**kwargs)
+                self.assertEqual(wants[case], first)
+                self.assertNotIn(self.PASTED, first)
+
     def test_the_variable_wins(self):
         with tempfile.TemporaryDirectory() as tmp:
             conf = Path(tmp) / "elsewhere.conf"

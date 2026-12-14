@@ -71,5 +71,21 @@ class TheOnlyStore(unittest.TestCase):
             self.assertIn(path, opens, "%s opens no database; drop it from FOREIGN_STORES" % path)
 
 
+class ThePacksOldEntry(unittest.TestCase):
+    """Code calls the pack as `bin/sd-db`, never `bin/sd db`: a system-only
+    refresh or follow can leave the pack at a commit from before `sd db`
+    (pack sd:11278), and every pack has `bin/sd-db` (review of sd:13762).
+    Tests are left out: their stubs follow the code."""
+
+    #: `bin/sd db`, `bin/sd" db`, `"bin" / "sd"` (pathlib), and a plist's
+    #: `bin/sd</string>`.
+    NEW_ENTRY = r"""bin/sd["')\\]* +db([^a-z_-]|$)|"bin" / "sd"([^-]|$)|bin/sd</string>"""
+
+    def test_no_code_calls_bin_sd_db(self):
+        hits = [line for line in grep(self.NEW_ENTRY)
+                if not re.match(r"([^:]*/)?tests/", line)]
+        self.assertEqual(hits, [], "call $SD_PACK_ROOT/bin/sd-db instead")
+
+
 if __name__ == "__main__":
     unittest.main()

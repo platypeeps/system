@@ -30,6 +30,7 @@ from __future__ import annotations
 import contextlib
 import csv
 import fcntl
+import io
 import json
 import os
 import re
@@ -726,7 +727,32 @@ def cmd_stamp(state_dir: Path, through: str | None, out) -> int:
     return EXIT_FOUND
 
 
+#: Each line a failed status marks a failed check with, and the check's
+#: name. Those lines quote the conf, a path or an error text (sd:13819).
+FAILED_CHECKS = (("error: ", "config"), ("config: ", "config"), ("server : ERROR", "server"))
+
+
 def cmd_status(config_path: Path, state_dir: Path, url: str, out) -> int:
+    buffer = io.StringIO()
+    code = EXIT_ERROR
+    try:
+        code = _status(config_path, state_dir, url, buffer)
+    finally:
+        # A crash part way still shows what was checked.
+        text = buffer.getvalue()
+        if code == EXIT_ERROR:
+            # local-health-check copies the first line into its report:
+            # name the failed checks there and quote nothing, as the
+            # lines that say why can quote a value pasted into the conf
+            # (sd:13819).
+            failed = [name for line in text.splitlines()
+                      for prefix, name in FAILED_CHECKS if line.startswith(prefix)]
+            text = f"failed : {', '.join(dict.fromkeys(failed)) or 'status'}\n" + text
+        out.write(text)
+    return code
+
+
+def _status(config_path: Path, state_dir: Path, url: str, out) -> int:
     threads_path = state_dir / "threads.csv"
     log_path = state_dir / "mail-arrivals.csv"
     print(f"config : {config_path}", file=out)
