@@ -1077,8 +1077,11 @@ EXEC_OWN_OFFSET=0
 # with a pid in it needed a liveness guess and a remove-and-retake that two
 # runs could both win. Perl, because macOS ships no flock(1); `>&=` locks the
 # shell's own open file, so the lock outlives the perl that took it.
+# CRON_JOBS_LOCK_FD names fd 9 for home_lock alone; one from the
+# environment would move every fd 8 lock.
+unset CRON_JOBS_LOCK_FD
 # shellcheck disable=SC2016 # perl source, expanded by perl
-LOCK_TAKE='use Fcntl ":flock"; open(my $fh, ">&=", $ENV{LOCK_FD} || 8) or exit 2; flock($fh, LOCK_EX|LOCK_NB) or exit 1; if (@ARGV) { my @held = stat($fh); my @named = stat($ARGV[0]); exit 3 unless @held && @named && $held[0] == $named[0] && $held[1] == $named[1]; } exit 0'
+LOCK_TAKE='use Fcntl ":flock"; open(my $fh, ">&=", $ENV{CRON_JOBS_LOCK_FD} || 8) or exit 2; flock($fh, LOCK_EX|LOCK_NB) or exit 1; if (@ARGV) { my @held = stat($fh); my @named = stat($ARGV[0]); exit 3 unless @held && @named && $held[0] == $named[0] && $held[1] == $named[1]; } exit 0'
 # Takes the lock on file $1, already open on fd 8. LOCK_TAKE, given the
 # path, exits 3 when the path no longer names the file it locked: the
 # move of logs/ parked or moved it between the open and the lock
@@ -1124,7 +1127,7 @@ home_lock() { # lock file, held on fd 8
     *) return 0 ;;
   esac
   mkdir -p "$LOG_HOME" && exec 9>>"$LOG_HOME/${1##*/}" || return 2
-  LOCK_FD=9 perl -e "$LOCK_TAKE" || rc=$?
+  CRON_JOBS_LOCK_FD=9 perl -e "$LOCK_TAKE" || rc=$?
   [ "$rc" -eq 0 ] || exec 9>&-
   return "$rc"
 }
