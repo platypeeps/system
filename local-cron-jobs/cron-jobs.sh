@@ -355,6 +355,34 @@ timeout_seconds() { # value
   esac
 }
 
+# The tool names in a JOB_ALLOWED_TOOLS list, one per line: `Bash(gh pr view:*)`
+# gives Bash, `mcp__srv__tool` and `Write(/tmp/a b)` give themselves and Write.
+# Rules split on space, comma and tab outside parentheses; inside them a
+# double-quoted span may hold a parenthesis. Exits 1 on a list it cannot read
+# (an unclosed parenthesis or quote, a stray close), never guesses (sd:14085).
+allowed_tool_names() { # rules
+  printf '%s\n' "$1" | awk '
+    function emit() { if (name != "") print name; name = "" }
+    { text = text $0 "\n" }
+    END {
+      depth = 0; quoted = 0; name = ""
+      for (i = 1; i <= length(text); i++) {
+        c = substr(text, i, 1)
+        if (depth > 0) {
+          if (c == "\\") i++
+          else if (c == "\"") quoted = !quoted
+          else if (!quoted && c == "(") depth++
+          else if (!quoted && c == ")") depth--
+        } else if (c == "(") { emit(); depth = 1 }
+        else if (c == ")") bad = 1
+        else if (c ~ /[ ,\t\n]/) emit()
+        else name = name c
+      }
+      emit()
+      exit (bad || depth > 0 || quoted) ? 1 : 0
+    }'
+}
+
 load_job() {
   local f; f="$(job_file "$1")"
   [ -f "$f" ] || { echo "ERROR: no such job '$1' (expected $f)" >&2; exit 1; }
@@ -374,8 +402,12 @@ load_job() {
     echo "ERROR: $f sets both JOB_ALLOWED_TOOLS and JOB_UNRESTRICTED — pick one" >&2; exit 1
   fi
   # --restricted loads no skills, so a Skill rule can never match (sd:14085).
-  if printf '%s\n' "$JOB_ALLOWED_TOOLS" | sed 's/([^)]*)//g' | tr ' ,\t' '\n\n\n' \
-      | grep -qx 'Skill'; then
+  local rule_names
+  rule_names="$(allowed_tool_names "$JOB_ALLOWED_TOOLS")" || {
+    echo "ERROR: $f: JOB_ALLOWED_TOOLS cannot be read (an unclosed parenthesis or quote, or a stray ')'): $JOB_ALLOWED_TOOLS" >&2
+    exit 1
+  }
+  if printf '%s\n' "$rule_names" | grep -qx 'Skill'; then
     echo "ERROR: $f: JOB_ALLOWED_TOOLS names Skill, but an allowlisted job runs --restricted, which loads no skills; drop the rule and have the prompt read the skill's file, or set JOB_UNRESTRICTED=1 instead" >&2
     exit 1
   fi
@@ -409,7 +441,13 @@ cmd_verify() {
     return 1
   fi
   tmp="$(mktemp -d)"
-  ( AGENT_DIR="$tmp"; load_job "$job"; write_plist "$job" )
+  # A definition that will not load has no plist to compare: say so, rather
+  # than read as a differing plist, and leave no scratch folder (sd:14085).
+  if ! ( AGENT_DIR="$tmp"; load_job "$job"; write_plist "$job" ); then
+    echo "  INVALID $job — its definition does not load (cron-jobs.sh list $job)"
+    rm -rf "$tmp"
+    return 1
+  fi
   accepted="$(accepted_plist_for "$job")"
   if ! cmp -s "$tmp/$(label_for "$job").plist" "$installed"; then
     echo "  STALE   $job — installed plist differs from the generator"
@@ -1885,8 +1923,7 @@ if attrs:
     local skip_permissions="--dangerously-skip-permissions" job_tools=""
     if [ -n "$JOB_ALLOWED_TOOLS" ]; then
       skip_permissions=""
-      job_tools="$(printf '%s\n' "$JOB_ALLOWED_TOOLS" | sed 's/([^)]*)//g' \
-        | tr ' ,\t' '\n\n\n' | grep -v '^$' | sort -u | paste -sd, -)"
+      job_tools="$(allowed_tool_names "$JOB_ALLOWED_TOOLS" | sort -u | paste -sd, -)"
     else
       echo "[$job] $(date '+%Y-%m-%dT%H:%M:%S%z') permissions: unrestricted (no JOB_ALLOWED_TOOLS)"
     fi
@@ -2704,13 +2741,23 @@ cmd_logs() {
 # with the exceptions the README names (pack sd:4641). The host stays in each
 # line, as every host files under one job name.
 cmd_watchdog() {
-  local job dom dow max age ref now stale last at since=""
+  local job dom dow max age ref now stale last at reason since=""
   now=$(date +%s)
   stale="$LOG_DIR/.watchdog-stale"
   : > "$stale"
   for job in $(all_jobs); do
     [ -f "$(plist_for "$job")" ] || continue  # not installed on this machine
     [ "$job" = "watchdog-daily" ] && continue # its own log is this run
+    # One job that will not load (a refused rule list, a bad schedule) is
+    # named, not allowed to end the run before the others report (sd:14085).
+    if reason="$( (load_job "$job") 2>&1 >/dev/null)"; then :; else
+      reason="$(printf '%s\n' "$reason" | sed -n '1s|^ERROR: [^ ]*\.job: ||p;1q')"
+      echo "- $job: job definition does not load" >> "$stale"
+      since="$since$job: job definition does not load
+"
+      echo "INVALID $job (${reason:-see cron-jobs.sh list $job})"
+      continue
+    fi
     load_job "$job"
     # A prompt job that neither names its tools nor opts in runs with every
     # permission skipped: flag it until it migrates (sd:13576).

@@ -463,6 +463,29 @@ class PromptJobPermissionsTest(unittest.TestCase):
                 self.assertIn("loads no skills", result.stderr + log)
                 self.assertFalse(self.fx.claude_was_called())
 
+    def test_every_rule_shape_gives_its_tool_name(self):
+        # sd:14085 review: the tool list reads Skill-free shapes alike: a
+        # quoted Bash prefix, an MCP tool name, Write/Edit paths, and a
+        # parenthesis inside a quoted prefix.
+        rules = ('Read mcp__srv__tool Bash(python3 "x y.py":*) Write(/tmp/a b) '
+                 'Edit(docs/*),Bash(grep -E "(a|b)":*)')
+        self.fx.write_job("nightly", PROMPT_JOB + f"JOB_ALLOWED_TOOLS='{rules}'\n")
+        result = self.fx.exec_job("nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = self.fx.claude_argv()
+        self.assertEqual(self.flag(argv, "--tools"), "Bash,Edit,Read,Write,mcp__srv__tool")
+        self.assertEqual(self.flag(argv, "--allowedTools"), rules)
+
+    def test_an_unreadable_rule_list_is_refused_by_name(self):
+        for rules in ('Read Bash(gh pr view:*', 'Read Bash(echo "x:*)', 'Read )'):
+            with self.subTest(rules=rules):
+                self.fx.write_job("nightly", PROMPT_JOB + f"JOB_ALLOWED_TOOLS='{rules}'\n")
+                result = self.fx.exec_job("nightly")
+                self.assertNotEqual(result.returncode, 0)
+                log = (self.fx.logs / "nightly.log").read_text()
+                self.assertIn("JOB_ALLOWED_TOOLS cannot be read", result.stderr + log)
+                self.assertFalse(self.fx.claude_was_called())
+
     def test_a_tool_named_like_skill_is_not_refused(self):
         self.fx.write_job("nightly", PROMPT_JOB + 'JOB_ALLOWED_TOOLS="Read Bash(sd skill list:*)"\n')
         result = self.fx.exec_job("nightly")
@@ -5743,6 +5766,48 @@ class WatchdogTest(unittest.TestCase):
             run = self.watchdog()
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertNotIn("UNRESTRICTED", run.stdout)
+
+    def test_a_job_that_will_not_load_is_named_and_the_rest_still_report(self):
+        # sd:14085 review: one installed job with a Skill rule (or a rule
+        # list nobody can read) used to abort the run before any stale job
+        # was reported. Install and run keep refusing it; the watchdog names
+        # it and goes on.
+        bad = {"skilled": 'JOB_ALLOWED_TOOLS="Read Skill(watch-list)"',
+               "quoted": 'JOB_ALLOWED_TOOLS=\'Read Bash(python3 "x":*) Skill\'',
+               "broken": 'JOB_ALLOWED_TOOLS="Read Bash(gh pr view:*"'}
+        for name, line in bad.items():
+            self.install(name, 3600)
+            self.fx.write_job(name, PROMPT_JOB + line + "\n")
+        self.install("demo", 3 * 86400)
+        run = self.watchdog()
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        for name in bad:
+            self.assertRegex(run.stdout, rf"(?m)^INVALID {name} ")
+            self.assertRegex(run.stdout, rf"(?m)^SD_REPORT_ATTENTION: watchdog on \S+: {name}: "
+                                         r"job definition does not load$")
+        self.assertIn("STALE   demo", run.stdout)
+        self.assertNotIn("all installed jobs alive", run.stdout)
+
+    def test_verify_names_a_job_that_will_not_load_and_goes_on(self):
+        self.install("skilled", 3600)
+        self.fx.write_job("skilled", PROMPT_JOB + 'JOB_ALLOWED_TOOLS="Read Skill(x)"\n')
+        self.install("demo", 3600)
+        out = subprocess.run(
+            ["sh", str(self.fx.folder / "cron-jobs.sh"), "verify", "--all"],
+            env={"PATH": self.fx.path(), "HOME": str(self.fx.home),
+                 "SYSTEM_TOOLS_CONFIG": str(self.fx.config)},
+            capture_output=True, text=True, timeout=60)
+        self.assertRegex(out.stdout, r"(?m)^  INVALID skilled ")
+        self.assertRegex(out.stdout, r"(?m)^  STALE   demo ")
+        self.assertIn("verify failed for: demo skilled", out.stderr)
+
+    def test_every_rule_shape_is_a_job_that_loads(self):
+        self.install("demo", 3600)
+        self.fx.write_job("demo", PROMPT_JOB + 'JOB_ALLOWED_TOOLS=\'Read mcp__srv__tool '
+                          'Bash(python3 "x y.py":*) Write(/tmp/a b) Bash(grep -E "(a|b)":*)\'\n')
+        run = self.watchdog()
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("watchdog: all installed jobs alive", run.stdout)
 
     @staticmethod
     def stamp(ago):
