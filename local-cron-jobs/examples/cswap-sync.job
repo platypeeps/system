@@ -10,11 +10,13 @@
 # switches nothing and exits 1, graded data safe, so Today lists it and
 # nothing pushes to the phone. A hub that refuses this machine's sd_db
 # build skips the run until repo-sync follow catches up, and fails from
-# the 15th such run in a row (system sd:7407). Each call is bounded
+# the 6th such run in a row, 30 minutes (system sd:7407). Each call is bounded
 # (60 s, 120 s for the auto tick), well under JOB_TIMEOUT; a slot that
 # finds the last run still active logs `skipped` and exits 0.
-# Every 2 minutes, not every minute: each run files one run report, and
-# every minute on each machine filed about 4,200 a day (sd:13658).
-JOB_SCHEDULE="*/2 * * * *"
+# Every 5 minutes, not every minute: each run files one run report, and
+# every minute on each machine filed about 4,200 a day (sd:13658); 5, not
+# 2, is the operator's ruling for fewer launchd wakeups and hub database
+# reads for the same result (sd:13542).
+JOB_SCHEDULE="*/5 * * * *"
 JOB_TIMEOUT="5m"
 JOB_COMMAND="bash \"$ROOT/../local-cswap/cswap.sh\" sync"
