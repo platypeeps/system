@@ -21,7 +21,7 @@ from pathlib import Path
 
 FOLDER = Path(__file__).resolve().parent.parent
 ENTRYPOINT = FOLDER / "telemetry.sh"
-LIBS = [FOLDER.parent / "lib" / name for name in ("config.sh", "bounded.sh")]
+LIBS = [FOLDER.parent / "lib" / name for name in ("config.sh", "bounded.sh", "runtime_move.py")]
 COLLECTOR = "local-genai-collector"
 PHOENIX = "local-genai-phoenix"
 
@@ -124,7 +124,13 @@ class StatusCase(unittest.TestCase):
             key: value for key, value in os.environ.items()
             if not key.startswith(("GENAI_TRACES_", "TRACES_FORWARD_"))
         }
+        # Data and records go under HOME (sd:13544): a HOME of its own.
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.data = self.home / ".local" / "share" / "system" / "telemetry"
+        self.state = self.home / ".local" / "state" / "system" / "telemetry"
         self.env.update(
+            HOME=str(self.home),
             SYSTEM_TOOLS_CONFIG=str(self.config),
             PATH=f"{stubs}:{os.environ['PATH']}",
             STUB_LOG=str(self.root / "docker.log"),
@@ -152,7 +158,7 @@ class StatusCase(unittest.TestCase):
         return done
 
     def marker(self):
-        return self.folder / "state" / "started"
+        return self.state / "started"
 
 
 class TheUsage(StatusCase):
@@ -200,7 +206,7 @@ class TheUsage(StatusCase):
         # PR #61 review: Phoenix keeps traces forever unless told otherwise.
         compose = (FOLDER / "docker-compose.yml").read_text(encoding="utf-8")
         self.assertIn(
-            "PHOENIX_DEFAULT_RETENTION_POLICY_DAYS: ${GENAI_TRACES_RETENTION_DAYS:-30}",
+            "PHOENIX_DEFAULT_RETENTION_POLICY_DAYS: ${GENAI_TRACES_RETENTION_DAYS:-14}",
             compose)
 
 
