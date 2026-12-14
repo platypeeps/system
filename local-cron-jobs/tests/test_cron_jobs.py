@@ -1222,6 +1222,39 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         self.assertIn("[private]", (old / "private.log").read_text())
         self.assertEqual(list((other / ".local" / "state").rglob("*.log")), [])
 
+    def test_a_job_named_like_a_report_does_not_hold_the_move(self):
+        # sd:14001: the glob `.*.reporting.*` read the lock of a job named
+        # `x.reporting.y` as a waiting report, and a file in both places
+        # then deferred the move for ever. A real record still waits.
+        old = self.fx.tmp / "home" / "old"
+        new = self.fx.tmp / "home" / "new"
+        for record, code in ((".x.reporting.y.flock", 0),
+                             (".x.reporting.20260101T000000Z-7", 3),
+                             (".x.unreported", 3)):
+            with self.subTest(record):
+                shutil.rmtree(self.fx.tmp / "home", ignore_errors=True)
+                old.mkdir(parents=True)
+                new.mkdir()
+                (old / record).write_text("")
+                (old / "failures.log").write_text("old\n")
+                (new / "failures.log").write_text("new\n")
+                done = subprocess.run(
+                    [sys.executable, "-I", str(FOLDER / "logs_move.py"), str(old), str(new)],
+                    capture_output=True, text=True, timeout=60)
+                self.assertEqual(done.returncode, code, done.stderr)
+
+    def test_the_test_verb_moves_nothing(self):
+        # sd:14001: `cron-jobs.sh test` moved the live checkout logs
+        # under HOME before its harness started; it reads no log.
+        old = self.fx.folder / "logs"
+        (old / "failures.log").write_text("old failure\n")
+        for args in (["test"], ["help"]):
+            done = self.run_script(*args, env={
+                **self.extra_env(), "SD_ACCEPTANCE_PACK": str(self.fx.tmp),
+                "PYTHON": "true"})
+            self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((old / "failures.log").read_text(), "old failure\n")
+
     def test_the_checkout_logs_move_to_the_state_folder_once(self):
         # sd:13544: 82 MB of logs and run records sat in the checkout. The
         # first run moves them under ~/.local/state. logs/ stays a real

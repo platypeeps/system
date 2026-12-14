@@ -30,12 +30,17 @@ stderr; the caller writes in OLD. 1: the move failed. 2: bad arguments.
 import fcntl
 import fnmatch
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "lib"))
 import runtime_move  # noqa: E402
 
-WAITING = (".*.unreported", ".*.reporting.*")
+# A report record by its whole name: `.<job>.reporting.<run id>`, the
+# run id as cron-jobs.sh is_run_id reads it. A loose `.*.reporting.*`
+# matched the lock of a job named `x.reporting.y`, which waited for ever
+# (sd:14001).
+WAITING = re.compile(r"\..+\.(unreported|reporting\.[0-9]{8}T[0-9]{6}Z-[0-9]+)")
 
 
 def waits(why):
@@ -77,7 +82,7 @@ def move(old, new):
             except OSError:
                 return waits(f"a run holds its lock ({name})")
         names = os.listdir(old)
-        waiting = sorted(n for n in names if any(fnmatch.fnmatch(n, w) for w in WAITING))
+        waiting = sorted(n for n in names if WAITING.fullmatch(n))
         both = runtime_move.in_both(old, new)
         if waiting and both:
             return waits(f"a report waits ({waiting[0]}) and {both[0]} is in both places")

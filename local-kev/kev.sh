@@ -51,6 +51,15 @@ if [ -z "${KEV_DIR+set}" ]; then
         { [ -e "$e" ] || [ -L "$e" ]; } && [ "${e##*/}" != .gitkeep ] && held=1
       done
       [ -d "$old" ] && [ ! -L "$old" ] && [ -n "$held" ] || continue
+      # An agent whose installed plist names logs/ keeps writing there:
+      # a moved or parked file takes its open output, and its next start
+      # fills logs/ again (sd:14001). Its logs move once agent-install
+      # names the new folder.
+      if [ "$name" = logs ] && grep -qF "<string>$old/" \
+          "$HOME/Library/LaunchAgents/$(st_label_prefix).kev.plist" 2>/dev/null; then
+        echo "kev: the installed agent writes to $old; run kev.sh agent-install to move its logs" >&2
+        continue
+      fi
       python3 -I "$DIR/../lib/runtime_move.py" "$how" "$old" "$new" || {
         echo "kev: could not move $old to $new; settle it by hand" >&2
         exit 1

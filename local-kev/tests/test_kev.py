@@ -217,6 +217,28 @@ class TheDefaultCheckout(KevCase):
         [parked] = list(state.parent.glob("kev.from-checkout-*"))
         self.assertEqual((parked / "kev.err.log").read_text(), "old\n")
 
+    def test_logs_an_installed_agent_still_writes_stay_until_it_is_reinstalled(self):
+        # sd:14001: an agent whose plist names the checkout's logs/ kept
+        # writing into the moved or parked file, then filled logs/ again.
+        self.installed(self.home / ".local" / "share" / "system" / "kev")
+        (self.config / "kev" / ".env").write_text(
+            'SYSTEM_TOOLS_LABEL_PREFIX="example.test"\n')
+        agents = self.home / "Library" / "LaunchAgents"
+        agents.mkdir(parents=True)
+        plist = agents / "example.test.kev.plist"
+        plist.write_text(f"<string>{self.folder}/logs/kev.err.log</string>\n")
+        (self.folder / "logs").mkdir()
+        (self.folder / "logs" / "kev.err.log").write_text("live\n")
+        result = self.run_script("serve", env={"KEV_DIR": None})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.folder / "logs" / "kev.err.log").read_text(), "live\n")
+        self.assertIn("run kev.sh agent-install", result.stderr)
+        result = self.run_script("agent-install", env={"KEV_DIR": None})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.run_script("serve", env={"KEV_DIR": None})
+        state = self.home / ".local" / "state" / "system" / "kev"
+        self.assertEqual((state / "kev.err.log").read_text(), "live\n")
+
     def test_a_checkout_without_the_move_helper_runs_the_checkout_beside_it(self):
         (self.tmp / "lib" / "runtime_move.py").unlink()
         beside = self.folder / "kev"
