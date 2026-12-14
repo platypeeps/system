@@ -5,6 +5,7 @@ and HOME point at a temp folder, and PATH starts with the fakes.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -52,6 +53,8 @@ if args[:1] == ["inject"]:
     def value(m):
         path = os.path.join(root, m.group(1))
         if not os.path.isfile(path):
+            print(f"[ERROR] 2026/12/13 10:00:00 could not resolve op://{{m.group(1)}}:"
+                  " item not found\x1b[0m", file=sys.stderr)
             sys.exit(1)
         return open(path).read()
     text = re.sub(r"\\x7b\\x7b op://(\\S+) \\x7d\\x7d", value, text)
@@ -748,6 +751,29 @@ class ImportWrite(Fixture):
         self.assertEqual(path.read_text(), "EDITED=yes\n")
         self.assertFalse(path.with_name(".env.import-tmp").exists())
 
+    def test_a_leftover_readable_tmp_is_private_before_the_secret_goes_in(self):
+        # sd:14045 class pass: O_CREAT keeps a leftover file's mode, so a
+        # tmp left readable by a killed run would hold the value readable.
+        from unittest import mock
+        sys.path.insert(0, str(ENTRYPOINT.parent))
+        import secrets_import as si
+        path = self.config / "alerts/.env"
+        tmp = path.with_name(".env.import-tmp")
+        tmp.write_text("left\n")
+        os.chmod(tmp, 0o644)
+        before = path.read_bytes()
+        entry = si.Entry(path, 2, "NTFY_TOKEN", VALUE, "alerts-ntfy-token",
+                         "export ", "  # the token", True)
+        modes = []
+        real_fsync = os.fsync
+
+        def record_then_fsync(fd):
+            modes.append(os.fstat(fd).st_mode & 0o777)
+            real_fsync(fd)
+        with mock.patch.object(si.os, "fsync", record_then_fsync):
+            si.rewrite(path, before, [entry])
+        self.assertEqual(modes, [0o600])
+
     def test_a_run_the_reader_cannot_authenticate_creates_nothing(self):
         # Round 6 (sd:11641): op may answer the import's own calls (the
         # app) while st_secret, with no terminal, no service token and no
@@ -964,6 +990,17 @@ class ShellCache(Fixture):
         self.addCleanup(sys.path.remove, str(FOLDER))
         return __import__(name)
 
+    def test_a_leftover_readable_cache_tmp_does_not_publish_its_mode(self):
+        # sd:14045 class pass: O_CREAT keeps a leftover file's mode.
+        cache = self.module("secrets_cache")
+        target = self.tmp / "cache" / "values"
+        target.parent.mkdir(mode=0o700)
+        leftover = target.with_name("values.tmp")
+        leftover.write_bytes(b"old")
+        os.chmod(leftover, 0o644)
+        cache.replace(target, b"secret")
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+
     def registry_shell(self, values):
         self.registry("".join(f"{n} - shell personal -\n" for n in values))
         for n, v in values.items():
@@ -1032,6 +1069,181 @@ class ShellCache(Fixture):
             with self.subTest(shell=shell):
                 out = self.source(shell, "", "SERVICE_KEY")
                 self.assertEqual(out.stdout, "SERVICE_KEY=\n", out.stderr)
+
+    def test_a_missing_default_keeps_a_later_deliberate_empty_export(self):
+        # sd:14051: the foot unset every name the cache lacked, so a later
+        # line that exports it empty on purpose lost its value.
+        self.shell.write_text(ENV_SH + 'export SERVICE_KEY=""\n')
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.cache.unlink()
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                out = self.source(shell, "", "SERVICE_KEY GH_TOKEN")
+                self.assertEqual(out.stdout, "SERVICE_KEY=\nGH_TOKEN unset\n", out.stderr)
+
+    def test_a_missing_default_keeps_a_later_target_override(self):
+        # sd:14051: a missing default secret erased a valid override a
+        # later line set from another variable.
+        self.shell.write_text(ENV_SH + '[ -z "$OVERRIDE" ] || export SERVICE_KEY="$OVERRIDE"\n')
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.cache.unlink()
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                out = self.source(shell, "OVERRIDE=target", "SERVICE_KEY")
+                self.assertEqual(out.stdout, "SERVICE_KEY=target\n", out.stderr)
+
+    def test_a_skipped_later_override_leaves_a_missing_name_unset(self):
+        # Review of sd:14051: a later plain line in a branch not taken
+        # left the missing secret exported empty.
+        self.shell.write_text(ENV_SH + 'if [ -n "$OVERRIDE" ]; then\n    export SERVICE_KEY=""\nfi\n')
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.cache.unlink()
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                self.assertEqual(self.source(shell, "", "SERVICE_KEY").stdout, "SERVICE_KEY unset\n")
+                self.assertEqual(self.source(shell, "OVERRIDE=1", "SERVICE_KEY").stdout, "SERVICE_KEY=\n")
+
+    def test_text_that_is_no_assignment_never_clears_a_missing_name(self):
+        # Review of sd:14051, round 2: a mark on a command's argument, a
+        # prefix assignment, a quoted string, a continued line or a
+        # here-document cleared the marker with no value set, and the
+        # missing secret was exported empty.
+        for extra in ('env SERVICE_KEY= true\n', 'SERVICE_KEY= true\n', 'echo "x SERVICE_KEY=" >/dev/null\n',
+                      'true \\\n    SERVICE_KEY=\n', 'cat >/dev/null <<EOF\nSERVICE_KEY=\nEOF\n',
+                      ': ; SERVICE_KEY=""\n'):
+            self.cache.unlink(missing_ok=True)
+            self.shell.write_text(ENV_SH + extra)
+            done = self.write()
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn(extra, self.shell.read_text())
+            self.cache.unlink()
+            for shell in ("sh", "zsh"):
+                with self.subTest(shell=shell, extra=extra):
+                    self.assertEqual(self.source(shell, "", "SERVICE_KEY").stdout, "SERVICE_KEY unset\n")
+
+    def test_a_missing_line_after_a_plain_one_unsets_the_name_again(self):
+        # Review of sd:14051, same class: the last line that ran decides.
+        self.shell.write_text(ENV_SH.replace(
+            "case \"$WORK_LABEL\" in", 'export SERVICE_KEY=""\ncase "$WORK_LABEL" in'))
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.cache.unlink()
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                out = self.source(shell, "", "SERVICE_KEY __st_z __st_u_SERVICE_KEY")
+                self.assertEqual(out.stdout, "SERVICE_KEY unset\n__st_z unset\n__st_u_SERVICE_KEY unset\n",
+                                 out.stderr)
+
+    def test_the_last_line_that_ran_decides_a_missing_name(self):
+        # Review of sd:14051: missing, a plain line that ran, missing again
+        # leaves the name unset; a cached line after a missing one keeps it.
+        importer = self.module("secrets_import")
+        miss = 'export K="${__st_s_absent-%s}"\n' % importer.new_form("K")
+        hit = 'export K="${__st_s_held-%s}"\n' % importer.new_form("K")
+        plain = importer.mark_plain('export K=""', {"K"}) + "\n"
+        for body, want in ((miss + plain + miss, "K unset\n"), (miss + plain, "K=\n"),
+                           (miss + hit, "K=held\n"), (miss, "K unset\n")):
+            self.shell.write_text("#!/bin/sh\n" + importer.SHELL_HEAD + body + importer.SHELL_FOOT)
+            for shell in ("sh", "zsh"):
+                with self.subTest(shell=shell, body=body):
+                    out = self.source(shell, "__st_s_held=held", "K")
+                    self.assertEqual(out.stdout, want, out.stderr)
+
+    def test_a_plain_line_is_marked_only_where_it_sets_the_name(self):
+        importer = self.module("secrets_import")
+        clear = importer.plain_form("K")
+        for line, want in (("export K=x", f"export K={clear}x"), ('    K=""', f'    K={clear}""'),
+                           ('K="$O"  # why', f'K={clear}"$O"  # why'), ("K=", f"K={clear}")):
+            with self.subTest(line=line):
+                self.assertEqual(importer.mark_plain(line, {"K"}), want)
+        for line in ("# K=x", "echo 1 # K=x", "alias k='K=x cmd'", "OTHER_K=x", "KK=x", "A=1; export K=x",
+                     "K=x cmd", "env K=x cmd", 'echo "a K=b"', "K=$(cmd)", '[ -z "$O" ] || export K=""'):
+            with self.subTest(line=line):
+                self.assertEqual(importer.mark_plain(line, {"K"}), line)
+        once = importer.mark_plain("K=x", {"K"})
+        self.assertEqual(importer.mark_plain(once, {"K"}), once)
+        lines = importer.remark(['export K="${__st_s_k-${__st_u_K=}}"', "K=x"])
+        self.assertEqual(lines, ['export K="${__st_s_k-%s}"' % importer.new_form("K"), once])
+        self.assertEqual(importer.remark(lines), lines)
+
+    def base_env_sh(self):
+        """env.sh as the base (sd:13900) wrote it: its head, its foot and
+        its `${__st_u_VAR=}` slots."""
+        importer = self.module("secrets_import")
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        text = self.shell.read_text()
+        text = re.sub(r"\$\{__st_z##\*\[!\$\(\(__st_u_(\w+)=1\)\)\]\}", r"${__st_u_\1=}", text)
+        text = text.replace(importer.SHELL_HEAD, importer.PREV_HEAD).replace(importer.SHELL_FOOT, importer.PREV_FOOT)
+        self.assertIn(importer.PREV_HEAD, text)
+        self.assertIn(importer.PREV_FOOT, text)
+        self.assertNotIn("__st_z", text)
+        self.shell.write_text(text)
+        return importer
+
+    def test_a_base_env_sh_with_a_secret_appended_imports_again(self):
+        # Review of sd:14051, round 2.
+        importer = self.base_env_sh()
+        self.shell.write_text(self.shell.read_text() + "export EXTRA_TOKEN='extra-value-12345'\n")
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        text = self.shell.read_text()
+        self.assertNotIn("extra-value-12345", text)
+        self.assertNotIn("${__st_u_", text)
+        self.assertEqual(text.count(importer.SHELL_HEAD), 1)
+        self.assertTrue(text.endswith(importer.SHELL_FOOT))
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                out = self.source(shell, "", "GH_TOKEN EXTRA_TOKEN")
+                self.assertEqual(out.stdout, f"GH_TOKEN={VALUE}\nEXTRA_TOKEN=extra-value-12345\n", out.stderr)
+
+    def drop_from_registry(self, name):
+        path = self.config / "secrets/secrets.list"
+        path.write_text("".join(line for line in path.read_text().splitlines(keepends=True)
+                                if line.split()[:1] != [name]))
+
+    def test_a_base_env_sh_whose_later_line_sets_a_missing_name_imports_again(self):
+        # Review of sd:14051, round 2: the switch's check compared the old
+        # file, whose foot unset the name, with the new one, which keeps
+        # what the later line set, and refused the rewrite.
+        self.base_env_sh()
+        text = self.shell.read_text().replace("for d in a b;", 'export SERVICE_KEY=""\nfor d in a b;')
+        self.shell.write_text(text + "export EXTRA_TOKEN='extra-value-12345'\n")
+        self.drop_from_registry("service-default-key")
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("SERVICE_KEY", done.stdout)
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                out = self.source(shell, "", "SERVICE_KEY EXTRA_TOKEN")
+                self.assertEqual(out.stdout, "SERVICE_KEY=\nEXTRA_TOKEN=extra-value-12345\n", out.stderr)
+
+    def test_a_base_slot_after_a_plain_line_never_exports_the_marker(self):
+        # Review of sd:14051, round 2: a kept `${__st_u_VAR=}` slot read
+        # the 0 a marked plain line left, and exported it.
+        self.base_env_sh()
+        text = self.shell.read_text().replace('case "$WORK_LABEL" in', 'export SERVICE_KEY=""\ncase "$WORK_LABEL" in')
+        self.shell.write_text(text + "export EXTRA_TOKEN='extra-value-12345'\n")
+        self.drop_from_registry("service-default-key")
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                self.assertEqual(self.source(shell, "", "SERVICE_KEY").stdout, "SERVICE_KEY unset\n")
+
+    def test_a_rerun_replaces_the_foot_before_sd_14051(self):
+        importer = self.module("secrets_import")
+        before = ("#!/bin/sh\n" + importer.PREV_HEAD + "export A=1\n" + importer.PREV_FOOT).encode()
+        after = importer.shell_text(before, []).decode()
+        self.assertNotEqual(importer.PREV_FOOT, importer.SHELL_FOOT)
+        self.assertNotIn(importer.PREV_FOOT, after)
+        self.assertNotIn(importer.PREV_HEAD, after)
+        self.assertEqual(after.count(importer.SHELL_HEAD), 1)
+        self.assertEqual(after.count(importer.SHELL_FOOT), 1)
+        self.assertTrue(after.endswith(importer.SHELL_FOOT))
 
     def test_a_copy_of_a_missing_secret_reads_it_empty(self):
         # Round 7 of sd:11683 unset a copy (GITHUB_TOKEN="x-$GH_TOKEN") by
@@ -1235,6 +1447,22 @@ class ShellCache(Fixture):
                 self.assertEqual(done.returncode, 1, done.stdout)
                 self.assertIn("nothing written", done.stdout)
                 self.assertEqual(self.cache.read_bytes(), old)
+
+    def test_a_failed_inject_names_ops_error_and_the_ref(self):
+        # sd:14032, sd:14033: "op inject exited 1" alone left the nightly
+        # refill's cause unknown; one missing item fails the whole batch.
+        self.registry_shell({"alpha-token": "a1", "beta-token": "b1"})
+        (self.op / "system-tools/beta-token/credential").unlink()
+        done = self.run_verb("cache")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("CACHE: op inject exited 1: [ERROR] 2026/12/13 10:00:00 could not"
+                      " resolve op://system-tools/beta-token/credential: item not found?[0m;"
+                      " nothing written", done.stdout)
+        self.assertIn("CACHE beta-token: op://system-tools/beta-token/credential does not"
+                      " read: op inject exited 1", done.stdout)
+        self.assertNotIn("CACHE alpha-token", done.stdout)
+        self.assertNotIn("a1", done.stdout + done.stderr)
+        self.assertFalse(self.cache.exists())
 
     def test_a_name_that_is_no_name_or_shares_a_variable_writes_nothing(self):
         for names in ({"ok-token": "a", "x;touch${IFS}pwned": "b"}, {"a-b": "1", "a.b": "2"}):
