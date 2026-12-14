@@ -1871,10 +1871,15 @@ if attrs:
     # exec_exit with this shell's stdout, which has to be the log, and a
     # hand-run's tee waited for ever on the copy of the FIFO that bash kept
     # while a redirect on run_bounded stood (sd:7105).
+    # A refusal here comes before claude starts and touches no data, so it
+    # grades its data safe: no at-risk push for a job file to fix.
     if [ -n "$JOB_MCP_SERVERS" ]; then
       mcp_config="$STATE_DIR/$job.mcp.json"
-      mkdir -p "$STATE_DIR" && python3 "$ROOT/mcp_servers.py" "$job" "$HOME/.claude.json" \
-        "$mcp_config" "$JOB_MCP_SERVERS" "$JOB_ALLOWED_TOOLS" || rc=1
+      if ! { mkdir -p "$STATE_DIR" && python3 "$ROOT/mcp_servers.py" "$job" "$HOME/.claude.json" \
+          "$mcp_config" "$JOB_MCP_SERVERS" "$JOB_ALLOWED_TOOLS"; }; then
+        echo "SD_REPORT_ATTENTION: data safe, one step failed: JOB_MCP_SERVERS check, before claude started"
+        rc=1
+      fi
     fi
     # shellcheck disable=SC2086,SC2016 # extra args split on purpose; sh -c source
     if [ "$rc" -ne 0 ]; then

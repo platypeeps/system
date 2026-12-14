@@ -468,6 +468,11 @@ class PromptJobPermissionsTest(unittest.TestCase):
                  if "nightly" in line and server in line and "JOB_MCP_SERVERS" in line]
         self.assertEqual(len(lines), 1, result.stdout + result.stderr)
         self.assertFalse(self.fx.claude_was_called())
+        # Review of sd:14045: a refusal before claude starts touched no
+        # data, so it grades its data safe and sends no at-risk push.
+        log = (self.fx.logs / "nightly.log").read_text()
+        self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: JOB_MCP_SERVERS", log)
+        self.assertNotIn("at-risk push", result.stdout + result.stderr + log)
 
     def test_an_allowlisted_job_loads_exactly_its_named_server(self):
         result = self.mcp_job("alpha")
