@@ -97,6 +97,28 @@ def run(argv, env, data: bytes | None = None, timeout=TOOL_TIMEOUT, **kw):
     return done.returncode, done.stdout
 
 
+def op_inject(template: str, signed) -> tuple[int | None, bytes, str]:
+    """`op inject`'s (rc, stdout, why): why is op's last stderr line, made
+    printable and cut short, or how it did not run. op's errors name a
+    ref or an item, never a value (sd:14032)."""
+    try:
+        done = subprocess.run(["op", "inject"], env=signed, input=template.encode(),
+                              capture_output=True, timeout=OP_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        return None, b"", "timed out"
+    except OSError as exc:
+        return None, b"", f"did not run ({exc.strerror})"
+    err = [ln for ln in done.stderr.decode("utf-8", "replace").splitlines() if ln.strip()]
+    why = "".join(c if c.isprintable() else "?" for c in (err[-1].strip() if err else ""))[:300]
+    return done.returncode, done.stdout, f"exited {done.returncode}" + (f": {why}" if why else "")
+
+
+def op_template(names, refs, cut: str) -> str:
+    """A random boundary line before each value: op inject puts the raw
+    value in place, newlines and all."""
+    return "".join(f"{cut} {n}\n{{{{ {refs[n]} }}}}\n" for n in names) + f"{cut} end\n"
+
+
 def op_env(env):
     """op's environment: as st_secret signs in. A terminal or an exported
     token as is; else the Keychain service account token, to op alone."""
@@ -130,14 +152,10 @@ def read_all(names, env, out) -> dict[str, bytes] | None:
             print("CACHE: no terminal, no OP_SERVICE_ACCOUNT_TOKEN and no Keychain item"
                   " system-tools/op-service-account; nothing written", file=out)
             return None
-        # A random boundary line before each value: op inject puts the raw
-        # value in place, newlines and all.
         cut = secrets.token_hex(16)
-        template = "".join(f"{cut} {n}\n{{{{ {refs[n]} }}}}\n" for n in ops) + f"{cut} end\n"
-        rc, text = run(["op", "inject"], signed, template.encode(), timeout=OP_TIMEOUT)
+        rc, text, why = op_inject(op_template(ops, refs, cut), signed)
         if rc != 0:
-            print(f"CACHE: op inject {'timed out' if rc is None else f'exited {rc}'};"
-                  " nothing written", file=out)
+            print(f"CACHE: op inject {why}; nothing written", file=out)
             return None
         parts = text.split(f"{cut} ".encode())
         got = {}
