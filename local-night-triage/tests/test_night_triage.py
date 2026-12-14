@@ -903,6 +903,13 @@ class NightTriage(unittest.TestCase):
         self.assertEqual(args[args.index("--model") + 1], "sonnet")
         self.assertIn("Write Edit", args[args.index("--disallowedTools") + 1])
 
+    def test_the_prompt_never_clears_a_waiting_report(self):
+        # A `.<job>.unreported` or `.<job>.reporting.<run>` record outlives
+        # the run that wrote it by design: the next run replays it. Its
+        # owning process is gone, so "proven stale" would clear it.
+        prompt = (FOLDER / "prompt.md").read_text()
+        self.assertIn("never a `.<job>.unreported` or `.<job>.reporting.<run>`", prompt)
+
     def test_the_prompt_names_this_machine_and_its_operations(self):
         self.given({"1": report("node1")}, [{"id": 1, "outcome": "filed", "summary": "s", "item": "sd:7"}])
         self.run_job()

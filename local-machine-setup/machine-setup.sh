@@ -549,7 +549,7 @@ APPSTORE_PREFS=/Library/Preferences/com.apple.commerce
 # failure. hub-ready reads it.
 DOCTOR_GATE_RECORD="${XDG_STATE_HOME:-$HOME/.local/state}/machine-setup/doctor-gate-last"
 # The weekly job's stamp (cron-jobs.sh record_stamp); a test points it elsewhere.
-DOCTOR_GATE_STAMP="${DOCTOR_GATE_STAMP:-$ROOT/local-cron-jobs/logs/.doctor-gate-weekly.stamp}"
+DOCTOR_GATE_STAMP="${DOCTOR_GATE_STAMP:-$HOME/.local/state/system/cron-jobs/logs/.doctor-gate-weekly.stamp}"
 DOCTOR_GATE_WAIT=3600
 
 # An upgrade step: run_step, and a failure adds NAME to $failed. A cask with a
@@ -808,6 +808,8 @@ environment:
   MACHINE_SETUP_STATE     state dir (default ~/.config/machine-setup)
   MACHINE_SETUP_AGENT_GLOBS  extra LaunchAgent label globs capture owns,
                           beyond <prefix>.* (space-separated)
+  MACHINE_SETUP_CAPTURE_LOG  capture: a file to append each roster it writes
+                          to, with the bytes' git blob hash (profile-autocapture.sh)
   MACHINE_SETUP_SSH_KEYS  doctor: ssh identity files under ~, any one of which
                           counts (space-separated); unset means not checked
   MACHINE_SETUP_PLACEHOLDER_EXPECTED  doctor: folders whose .env may keep

@@ -82,7 +82,8 @@ report lists those under `upgraded (release)`; a tag it cannot read is
 The config folder can be a git checkout of its own. `capture` then refuses to
 write from a checkout behind its upstream. A file it changes that git does not
 hold as it is (no checkout, untracked, or edited) keeps a dated copy.
-`profile-autocapture.sh` never commits either way.
+`profile-autocapture.sh` commits only the roster files its capture added to
+(sd:13556); see below.
 
 Every copy machine-setup keeps before an overwrite goes to
 `<config>/machine-setup/backups/<host>/<name>.<stamp>`, `<host>` being the
@@ -661,9 +662,22 @@ wraps it:
 
 It runs `capture --apply --additive` against the profile directory
 (`$SYSTEM_TOOLS_CONFIG/machine-setup/profiles` by default) and exits with
-capture's code. The rosters keep no git history: the job writes them and
-stages, commits and pushes nothing, even when the config folder is a git
-checkout.
+capture's code. When the config folder is a git checkout, `profile_commit.py`
+then commits the roster files that capture changed (sd:13556). It stages those
+files alone, never `git add -A`. It skips a file edited before the run, a file
+that lost an entry `HEAD` had, and the whole commit when the index already
+holds staged changes or a merge is open. It pushes nothing. A failed commit
+exits `1`. A roster write the job does not commit, for any of those reasons,
+a failed commit or a failed capture, it undoes: back to `HEAD`'s copy, or
+removed when new. Left in place, the next run would read it as a person's
+edit and never commit that roster again. A run that cannot list the edits
+made before it captures nothing and exits `1`.
+
+The job commits or undoes a file only when capture wrote it this run, it
+was clean before, and it still holds the bytes capture wrote: capture
+names each roster it writes, with the git blob hash, in the file
+`MACHINE_SETUP_CAPTURE_LOG` names (sd:13554). A file someone saves or edits
+while capture runs is never committed, restored or removed.
 
 Exit `3` means a removal was held. The nightly job lets that fire the failure
 banner, which is the intended trade: an entry disappearing from a machine is

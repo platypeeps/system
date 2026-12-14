@@ -6,8 +6,8 @@
 # a provider the list no longer names `removed`.
 # The list is the setting row dashboard.usage_providers (Settings); a
 # store that never held it starts with the providers agent-meter knows.
-# Hub only: the rows go to the hub's database. It writes no ledger line;
-# agent-meter.job keeps the four-hourly ledger.
+# Hub only: the rows go to the hub's database. agent-meter.job keeps
+# the four-hourly `meter` rows.
 # SD_PACK_ROOT is escaped so the `bash -c` that runs the command reads it,
 # after ~/.config/shell/env.sh; this file is sourced before env.sh is.
 JOB_SCHEDULE="*/15 * * * *"

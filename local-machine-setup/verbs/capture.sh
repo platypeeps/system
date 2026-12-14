@@ -152,6 +152,13 @@ write_manifest() { # target, body-file, header-line...
     return 0
   fi
   capture_backup "$wm_target"
+  # profile-autocapture.sh commits or undoes only what capture wrote, and
+  # only while the file still holds these bytes (sd:13554). A hash git
+  # cannot give is recorded as unknown, which matches no file.
+  if [ -n "${MACHINE_SETUP_CAPTURE_LOG:-}" ]; then
+    wm_hash=$(git hash-object --no-filters -- "$wm_new" 2>/dev/null) || wm_hash=unknown
+    printf '%s\t%s\n' "$wm_hash" "$wm_target" >> "$MACHINE_SETUP_CAPTURE_LOG"
+  fi
   mv "$wm_new" "$wm_target"
 }
 

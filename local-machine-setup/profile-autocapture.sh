@@ -11,8 +11,9 @@
 # is simply not there.
 #
 # So this runs `capture --additive`, which writes additions and refuses
-# removals. The rosters live in the config folder and keep no git history:
-# the job writes them and commits none of them. Exit is capture's own: 0 when it
+# removals. When the config folder is a git checkout, profile_commit.py then
+# commits the roster files capture added to, and only those; it pushes
+# nothing (sd:13556). Exit is capture's own: 0 when it
 # wrote or had nothing to do, 3 when a removal was held. Removals are rare,
 # which is exactly what makes them worth a notification -- the reverse of the
 # daily drift banner this replaces. Any other exit is a failed capture.
@@ -32,6 +33,7 @@ case "${1:-}" in
   -h|--help|help)
     echo "usage: profile-autocapture.sh   (takes no arguments)"
     echo "Record additive profile-roster changes: machine-setup.sh capture --apply --additive."
+    echo "In a git config folder, commit the rosters capture added to; push nothing."
     echo "Exit 0 when it wrote or had nothing to do, 3 when a removal was held;"
     echo "the same held removal again exits 0 and says it is still held."
     exit 0 ;;
@@ -111,9 +113,17 @@ STATE_DIR="${MACHINE_SETUP_STATE:-$HOME/.config/machine-setup}"
 HELD_RECORD="$STATE_DIR/autocapture-held"
 
 out=$(mktemp "${TMPDIR:-/tmp}/profile-autocapture.XXXXXX")
-trap 'rm -f "$out"' EXIT
+before=$(mktemp "${TMPDIR:-/tmp}/profile-autocapture.XXXXXX")
+log=$(mktemp "${TMPDIR:-/tmp}/profile-autocapture.XXXXXX")
+trap 'rm -f "$out" "$before" "$log"' EXIT
+# The job commits or undoes only a roster capture names in $log as written
+# (sd:13554) and that was clean before; without that list it captures nothing.
+if ! python3 "$DIR/profile_commit.py" dirty "$PROFILE_DIR" > "$before"; then
+  echo "profile-autocapture: cannot list prior edits; nothing captured." >&2
+  exit 1
+fi
 rc=0
-sh "$DIR/machine-setup.sh" capture --apply --additive > "$out" || rc=$?
+MACHINE_SETUP_CAPTURE_LOG="$log" sh "$DIR/machine-setup.sh" capture --apply --additive > "$out" || rc=$?
 cat "$out"
 if [ "$rc" -eq 0 ]; then
   rm -f "$HELD_RECORD"
@@ -129,5 +139,11 @@ elif [ "$rc" -eq 3 ]; then
   fi
 else
   echo "profile-autocapture: capture failed (rc=$rc)." >&2
+fi
+# A write the job does not commit it undoes, so the next run retries clean.
+if [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ]; then
+  python3 "$DIR/profile_commit.py" commit "$PROFILE_DIR" "$before" "$log" || { [ "$rc" -ne 0 ] || rc=1; }
+else
+  python3 "$DIR/profile_commit.py" undo "$PROFILE_DIR" "$before" "$log" || :
 fi
 exit "$rc"

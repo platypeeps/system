@@ -48,6 +48,7 @@ ROOT = Path(__file__).resolve().parent.parent
 ALLOWED = {
     ("local-machine-setup", 8767): "checks the Tailscale route to the dashboard's port",
     ("local-telemetry", 4339): "names the hub's tailnet route, which local-machine-setup serves",
+    ("local-telemetry", 10001): "the containers' uid:gid in docker-compose.yml, no port",
 }
 
 NOT_TOOLS = {"docs", "lib", "tests"}

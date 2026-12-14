@@ -8,4 +8,4 @@ services:
       - "--config=/etc/otelcol-contrib/config.yaml"
       - "--config=/etc/otelcol-contrib/forward.yaml"
     volumes:
-      - ./state/forward.yaml:/etc/otelcol-contrib/forward.yaml:ro
+      - ${TELEMETRY_STATE:?run telemetry.sh}/forward.yaml:/etc/otelcol-contrib/forward.yaml:ro
