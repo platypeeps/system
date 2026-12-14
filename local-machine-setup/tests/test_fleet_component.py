@@ -791,6 +791,30 @@ class CronRunnerWaitsForEditedStep(Case):
                 self.assertIn('JOB_SCHEDULE="manual"',
                               (self.jobs / f"{steps[-1]}.job").read_text(), out)
 
+    def test_an_edited_restored_calendar_stays(self):
+        """Review of sd:14017: a restored copy whose calendar the operator
+        then changed read as untouched (its schedule read back as
+        manual), and the example replaced the operator's calendar."""
+        for runner, steps in RUNNER_STEPS.items():
+            with self.subTest(runner=runner):
+                copies = {s: self.olds[s][1] for s in steps}
+                copies[steps[0]] = self.olds[steps[0]][1].replace(" 4 * * *", " 5 * * *")
+                copies[steps[-1]] = self.olds[steps[-1]][0]
+                out = self.apply(runner, copies)
+                self.assert_base_back(steps[-1], f"{runner} waits for a step's own calendar", out)
+                last = self.jobs / f"{steps[-1]}.job"
+                mine = re.sub(r'^JOB_SCHEDULE=.*$', 'JOB_SCHEDULE="7 7 * * *"',
+                              last.read_text(), flags=re.M)
+                last.write_text(mine)
+                first = self.jobs / f"{steps[0]}.job"
+                first.write_text(re.sub(r'^JOB_SCHEDULE=.*$', 'JOB_SCHEDULE="manual"',
+                                        first.read_text(), flags=re.M))
+                result = self.run_script("update", "cron", "--apply")
+                out = result.stdout
+                self.assertEqual(result.returncode, 0, out + result.stderr)
+                self.assertEqual(last.read_text(), mine, out)
+                self.assertIn(f"  DIFFERS {runner} — {steps[-1]} keeps its own calendar ", out)
+
     def test_a_held_runner_gives_a_seeded_step_its_base_calendar(self):
         """Lead review of sd:13704: a held runner, and a step with no file
         seeded from the manual example: it ran nowhere."""

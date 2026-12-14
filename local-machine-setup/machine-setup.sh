@@ -3047,13 +3047,18 @@ cron_job_file() { # job
 # for such a copy, 1 for one git does not know (a local edit), and 2 when
 # git cannot answer: no git, no repository, or an example with no history.
 # The line runner_step_base adds to a copy whose base calendar it put
-# back. Such a copy is read as it was before: the line dropped and
-# JOB_SCHEDULE manual again, so an untouched one stays untouched and
-# holds no runner once its sibling's hold ends (sd:14017).
-RESTORED_MARK="# restored by machine-setup: the base calendar, while its runner waits"
+# back, naming the JOB_SCHEDULE it wrote. While the copy still holds
+# exactly that schedule, it is read as it was before: the line dropped
+# and JOB_SCHEDULE manual again, so an untouched one stays untouched and
+# holds no runner once its sibling's hold ends (sd:14017). A schedule
+# the operator changed since is an edit, read as the file is.
+RESTORED_MARK="# restored by machine-setup while its runner waits: "
 cron_copy_from_example() { # job file, job
-  if grep -qxF -- "$RESTORED_MARK" "$1" 2>/dev/null; then
-    cce_blob=$(grep -vxF -- "$RESTORED_MARK" "$1" |
+  cce_mark=$(grep -F -- "$RESTORED_MARK" "$1" 2>/dev/null | head -n 1) || cce_mark=""
+  cce_sched=${cce_mark#"$RESTORED_MARK"}
+  if [ -n "$cce_mark" ] && [ "$cce_sched" != "$cce_mark" ] &&
+      [ -z "$(grep '^JOB_SCHEDULE=' "$1" | grep -vxF -- "$cce_sched")" ]; then
+    cce_blob=$(grep -vxF -- "$cce_mark" "$1" |
       sed 's/^JOB_SCHEDULE=.*/JOB_SCHEDULE="manual"/' |
       git -C "$ROOT" hash-object --no-filters --stdin 2>/dev/null) || return 2
   else
@@ -4749,8 +4754,8 @@ runner_step_base() { # step, why
   fi
   echo "  DIFFERS $1 — $2; its base calendar ($rsb_base) is back in $rsb_file"
   run_ok backup_file "$rsb_file" &&
-    run_ok sh -c 'sed "s/^JOB_SCHEDULE=.*/JOB_SCHEDULE=\"$1\"/" "$2" > "$2.tmp" &&
-        { grep -qxF -- "$3" "$2.tmp" || printf "%s\n" "$3" >> "$2.tmp"; } && mv -f "$2.tmp" "$2"' \
+    run_ok sh -c '{ grep -vF -- "$3" "$2" || :; } | sed "s/^JOB_SCHEDULE=.*/JOB_SCHEDULE=\"$1\"/" > "$2.tmp" &&
+        printf "%sJOB_SCHEDULE=\"%s\"\n" "$3" "$1" >> "$2.tmp" && mv -f "$2.tmp" "$2"' \
       sh "$rsb_base" "$rsb_file" "$RESTORED_MARK" &&
     cron_jobs install "$1"
 }
