@@ -1057,12 +1057,64 @@ class ShellCache(Fixture):
                 out = self.source(shell, "OVERRIDE=target", "SERVICE_KEY")
                 self.assertEqual(out.stdout, "SERVICE_KEY=target\n", out.stderr)
 
+    def test_a_skipped_later_override_leaves_a_missing_name_unset(self):
+        # Review of sd:14051: a later plain line in a branch not taken
+        # left the missing secret exported empty.
+        self.shell.write_text(ENV_SH + '[ -z "$OVERRIDE" ] || export SERVICE_KEY=""\n')
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.cache.unlink()
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                self.assertEqual(self.source(shell, "", "SERVICE_KEY").stdout, "SERVICE_KEY unset\n")
+                self.assertEqual(self.source(shell, "OVERRIDE=1", "SERVICE_KEY").stdout, "SERVICE_KEY=\n")
+
+    def test_a_missing_line_after_a_plain_one_unsets_the_name_again(self):
+        # Review of sd:14051, same class: the last line that ran decides.
+        self.shell.write_text(ENV_SH.replace(
+            "case \"$WORK_LABEL\" in", 'export SERVICE_KEY=""\ncase "$WORK_LABEL" in'))
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.cache.unlink()
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                out = self.source(shell, "", "SERVICE_KEY __st_z __st_u_SERVICE_KEY")
+                self.assertEqual(out.stdout, "SERVICE_KEY unset\n__st_z unset\n__st_u_SERVICE_KEY unset\n",
+                                 out.stderr)
+
+    def test_the_last_line_that_ran_decides_a_missing_name(self):
+        # Review of sd:14051: missing, a plain line that ran, missing again
+        # leaves the name unset; a cached line after a missing one keeps it.
+        importer = self.module("secrets_import")
+        miss = 'export K="${__st_s_absent-%s}"\n' % importer.new_form("K")
+        hit = 'export K="${__st_s_held-%s}"\n' % importer.new_form("K")
+        plain = importer.mark_plain('export K=""\n', {"K"})
+        for body, want in ((miss + plain + miss, "K unset\n"), (miss + plain, "K=\n"),
+                           (miss + hit, "K=held\n"), (miss, "K unset\n")):
+            self.shell.write_text("#!/bin/sh\n" + importer.SHELL_HEAD + body + importer.SHELL_FOOT)
+            for shell in ("sh", "zsh"):
+                with self.subTest(shell=shell, body=body):
+                    out = self.source(shell, "__st_s_held=held", "K")
+                    self.assertEqual(out.stdout, want, out.stderr)
+
+    def test_a_plain_line_is_marked_only_where_it_sets_the_name(self):
+        importer = self.module("secrets_import")
+        clear = importer.plain_form("K")
+        self.assertEqual(importer.mark_plain("A=1; export K=x\n", {"K"}), f"A=1; export K={clear}x\n")
+        for line in ("# K=x\n", "echo 1 # K=x\n", "alias k='K=x cmd'\n", "OTHER_K=x\n", "KK=x\n"):
+            with self.subTest(line=line):
+                self.assertEqual(importer.mark_plain(line, {"K"}), line)
+        once = importer.mark_plain("K=x\n", {"K"})
+        self.assertEqual(importer.mark_plain(once, {"K"}), once)
+
     def test_a_rerun_replaces_the_foot_before_sd_14051(self):
         importer = self.module("secrets_import")
-        before = ("#!/bin/sh\n" + importer.SHELL_HEAD + "export A=1\n" + importer.PREV_FOOT).encode()
+        before = ("#!/bin/sh\n" + importer.PREV_HEAD + "export A=1\n" + importer.PREV_FOOT).encode()
         after = importer.shell_text(before, []).decode()
         self.assertNotEqual(importer.PREV_FOOT, importer.SHELL_FOOT)
         self.assertNotIn(importer.PREV_FOOT, after)
+        self.assertNotIn(importer.PREV_HEAD, after)
+        self.assertEqual(after.count(importer.SHELL_HEAD), 1)
         self.assertEqual(after.count(importer.SHELL_FOOT), 1)
         self.assertTrue(after.endswith(importer.SHELL_FOOT))
 

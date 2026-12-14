@@ -38,9 +38,11 @@ LITERAL = re.compile(r"""^(?:'([^']*)'|"([^"$`\\]*)"|([A-Za-z0-9_./:@+,%=-]+))(\
 # A later assignment on the same line: `A=1 B_TOKEN=x`, `A=1; B_TOKEN=x`.
 LATER = re.compile(r"[\s;&|]+(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=")
 #: A line `import --write shell` rewrote: `VAR="${__st_s_<name>-<missing>}"`,
-#: <missing> the old `$__st_miss` mark or today's `${__st_u_VAR=}`.
+#: <missing> the old `$__st_miss` mark, sd:13900's `${__st_u_VAR=}`, or
+#: today's new_form.
 SWITCHED = re.compile(r'^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)="\$\{(__st_s_[A-Za-z0-9_]+)-'
-                      r'(\$__st_miss|\$\{__st_u_[A-Za-z0-9_]+=\})\}"(\s+#.*|\s*)$')
+                      r'(\$__st_miss|\$\{__st_u_[A-Za-z0-9_]+=\}'
+                      r'|\$\{__st_z##\*\[!\$\(\(__st_u_[A-Za-z0-9_]+=1\)\)\]\})\}"(\s+#.*|\s*)$')
 CASE = re.compile(r"^\s*case\s.*\sin\s*$")
 LABEL = re.compile(r"^\s*\(?([^()\s]+)\)\s*$")
 ESAC = re.compile(r"^\s*esac\s*(;.*)?$")
@@ -160,7 +162,9 @@ def parse(path: Path, tool: str, in_scope: bool, text: str, out) -> list[Entry]:
             prefix, var, cached, form, tail = switched.groups()
             own = secret_name(tool, label, var)
             legacy = cached.startswith("__st_s_shell_") and secrets_cache.var(own) != cached
-            if form != new_form(var) or legacy:
+            # sd:13900's form stays: its marker works with today's foot,
+            # and moving it again would read every name back (sd:14051).
+            if form not in (new_form(var), f"${{__st_u_{var}=}}") or legacy:
                 e = Entry(path, number, var, None, own, prefix, tail, in_scope)
                 e.cached = cached
                 entries.append(e)
@@ -430,24 +434,39 @@ SHELL_HEAD = """\
 # Secrets come from the cache `secrets.sh cache` fills (local-secrets,
 # sd:11683); a missing cache leaves them unset. Xtrace and verbose stay
 # off here: verbose would echo the eval's input, the whole cache.
-""" + _LOAD % dict(_PARAMS, miss="")
+""" + _LOAD % dict(_PARAMS, miss="__st_z=x\n")
+#: The marker is the last word on the name: 1 from a switched line whose
+#: name the cache lacks, 0 from any other line that sets it (sd:14051),
+#: through an arithmetic assignment `${__st_z##*[!...]}` expands to "".
+#: The foot unsets a name whose last word was not 0 and whose value is
+#: empty: a later cached line, or a plain line that ran, keeps its value;
+#: a plain line in a branch not taken does not.
 SHELL_FOOT = """\
 for __st_v in $(set | sed -n 's/^__st_u_\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do
-    eval "[ -n \\"\\${$__st_v-}\\" ]" || unset "$__st_v"
+    eval "[ \\"\\$__st_u_$__st_v\\" = 0 ] || [ -n \\"\\${$__st_v-}\\" ]" || unset "$__st_v"
     unset "__st_u_$__st_v"
+done
+eval "unset __st_v __st_t __st_c __st_z __st_names ${__st_names:-}"
+[ -z "$__st_x" ] || set -x
+[ -z "$__st_vb" ] || set -v
+unset __st_x __st_vb
+"""
+#: The blocks of sd:13900, before sd:14051: the foot unset every marked
+#: name, one a later line had set again too; a rerun replaces them.
+PREV_HEAD = """\
+# Secrets come from the cache `secrets.sh cache` fills (local-secrets,
+# sd:11683); a missing cache leaves them unset. Xtrace and verbose stay
+# off here: verbose would echo the eval's input, the whole cache.
+""" + _LOAD % dict(_PARAMS, miss="")
+PREV_FOOT = """\
+for __st_v in $(set | sed -n 's/^__st_u_\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do
+    unset "$__st_v" "__st_u_$__st_v"
 done
 eval "unset __st_v __st_t __st_c __st_names ${__st_names:-}"
 [ -z "$__st_x" ] || set -x
 [ -z "$__st_vb" ] || set -v
 unset __st_x __st_vb
 """
-#: The foot before sd:14051, which unset a marked name a later line had
-#: set again; a rerun replaces it.
-PREV_FOOT = SHELL_FOOT.replace(
-    """    eval "[ -n \\"\\${$__st_v-}\\" ]" || unset "$__st_v"
-    unset "__st_u_$__st_v"
-""", """    unset "$__st_v" "__st_u_$__st_v"
-""")
 #: The blocks before sd:13900, which marked a missing name with a value;
 #: a rerun replaces them and every line that read the mark.
 LEGACY_HEAD = """\
@@ -465,8 +484,28 @@ unset __st_x __st_vb
 
 
 def new_form(var: str) -> str:
-    """What a switched line reads when the cache lacks its name."""
-    return f"${{__st_u_{var}=}}"
+    """What a switched line reads when the cache lacks its name: "", and
+    its marker set to 1."""
+    return f"${{__st_z##*[!$((__st_u_{var}=1))]}}"
+
+
+def plain_form(var: str) -> str:
+    """What a plain line that sets a switched name puts first in its value:
+    "", and the name's marker set to 0."""
+    return f'"${{__st_z##*[!$((__st_u_{var}=0))]}}"'
+
+
+def mark_plain(line: str, names: set[str]) -> str:
+    """`line` with plain_form after each `NAME=` of a switched name. Not in
+    a comment or inside single quotes; once."""
+    for name in sorted(names):
+        clear = plain_form(name)
+        for at in reversed([m.end() for m in re.finditer(rf"(?<![^\s;&|(]){re.escape(name)}=", line)]):
+            before = line[:at]
+            if before.count("'") % 2 or re.search(r"(?:^|\s)#", before) or line.startswith(clear, at):
+                continue
+            line = line[:at] + clear + line[at:]
+    return line
 
 
 SHELL_SKIP = {"_"}
@@ -483,22 +522,17 @@ def shell_text(before: bytes, entries: list[Entry]) -> bytes:
     # unsets each marked variable; a branch empty on purpose stays empty.
     # A line that copies a missing secret (B="x-$A") reads it empty: no
     # value marks it any more (sd:13900).
-    # The foot keeps a marked name a later line set non-empty; one a later
-    # plain line sets (empty on purpose too) is not marked at all (sd:14051).
-    # ponytail: textual, so a plain line in a branch not taken leaves the
-    # name empty, not unset; instrument plain lines if that ever matters.
-    switched = {e.number for e in entries}
+    # A plain line that sets a switched name sets its marker to 0 as it
+    # runs, so the foot keeps what the last line that ran set (sd:14051).
     for e in entries:
-        again = re.compile(rf"(?:^|[\s;&|(]){re.escape(e.var)}=")
-        later = any(again.search(line) for n, line in enumerate(lines[e.number:], e.number + 1)
-                    if n not in switched)
-        miss = "" if later else new_form(e.var)
-        lines[e.number - 1] = f'{e.prefix}{e.var}="${{{secrets_cache.var(e.secret)}-{miss}}}"{e.tail}'
+        lines[e.number - 1] = f'{e.prefix}{e.var}="${{{secrets_cache.var(e.secret)}-{new_form(e.var)}}}"{e.tail}'
+    names = {m.group(2) for m in map(SWITCHED.match, lines) if m}
+    lines = [line if SWITCHED.match(line) else mark_plain(line, names) for line in lines]
     head = [lines.pop(0)] if lines and lines[0].startswith("#!") else []
     # A rerun over a switched file: one load block and one cleanup, the
     # cleanup last, so a line appended after it still reads the cache.
     body = "\n".join(lines)
-    for block in (SHELL_HEAD, SHELL_FOOT, PREV_FOOT, LEGACY_HEAD, LEGACY_FOOT):
+    for block in (SHELL_HEAD, SHELL_FOOT, PREV_HEAD, PREV_FOOT, LEGACY_HEAD, LEGACY_FOOT):
         body = body.replace(block, "", 1)
     text = "\n".join(head + [SHELL_HEAD + body]) + ("" if body.endswith("\n") else "\n") + SHELL_FOOT
     return text.encode("utf-8", "surrogateescape")
