@@ -423,6 +423,67 @@ exec "{real}" "$@"
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.committed(), [ROSTER])
 
+    def assert_staged_deletion_kept(self, staged):
+        """Two runs leave the person's staged index as it was, and take back
+        the roster capture wrote at the deleted name, so no untracked copy
+        stays behind for later runs to skip."""
+        for _ in range(2):
+            result = self.run_job()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(git(self.config, "rev-parse", "HEAD").strip(), self.head)
+            self.assertEqual(
+                git(self.config, "diff", "--cached", "--no-renames", "--name-status").splitlines(),
+                staged)
+            self.assertFalse((self.config / ROSTER).exists(),
+                             "capture's copy at the deleted name stayed\n" + result.stdout)
+            self.assertNotIn("??", git(self.config, "status", "--porcelain", "--untracked-files=all", "--", SCOPE))
+
+    def test_a_staged_rename_survives_a_capture_that_recreates_its_source(self):
+        """REGRESSION: a person staged a roster rename; capture wrote the
+        old name again, and the undo unstaged the rename's deletion, so the
+        rename became an add; then the copy stayed untracked (sd:13898)."""
+        renamed = f"{SCOPE}/renamed.cron"
+        git(self.config, "mv", ROSTER, renamed)
+        self.assert_staged_deletion_kept([f"D\t{ROSTER}", f"A\t{renamed}"])
+
+    def test_a_staged_deletion_survives_a_capture_that_recreates_it(self):
+        """REGRESSION: the same for a roster the person staged with git rm."""
+        git(self.config, "rm", "-q", ROSTER)
+        self.assert_staged_deletion_kept([f"D\t{ROSTER}"])
+
+    def test_a_failed_capture_undo_keeps_a_staged_rename(self):
+        """REGRESSION: the failed-capture undo took the same path."""
+        renamed = f"{SCOPE}/renamed.cron"
+        git(self.config, "mv", ROSTER, renamed)
+        result = self.run_job(env={"STUB_RC": "9"})
+        self.assertEqual(result.returncode, 9, result.stdout + result.stderr)
+        self.assertEqual(
+            git(self.config, "diff", "--cached", "--no-renames", "--name-status").splitlines(),
+            [f"D\t{ROSTER}", f"A\t{renamed}"])
+        self.assertFalse((self.config / ROSTER).exists())
+
+    def test_a_persons_file_at_a_staged_deletion_is_left_alone(self):
+        """PIN: a file the person put back at the deleted name before the
+        run is theirs; the job neither removes nor stages it."""
+        git(self.config, "rm", "-q", ROSTER)
+        (self.config / ROSTER).write_text("person\n")
+        result = self.run_job()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"{ROSTER} was edited before capture", result.stdout)
+        self.assertTrue((self.config / ROSTER).exists())
+        self.assertEqual(
+            git(self.config, "diff", "--cached", "--name-status").splitlines(), [f"D\t{ROSTER}"])
+
+    def test_a_stale_index_lock_exits_1_before_capture(self):
+        """REGRESSION: with a stale index.lock the undo cannot run, so the
+        job must refuse before capture writes anything (sd:13898)."""
+        (self.config / ".git" / "index.lock").write_text("")
+        result = self.run_job()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("index.lock", result.stderr)
+        self.assertFalse((self.config / "stub-args").exists(), "the job ran a capture")
+        self.assertEqual(self.roster(), "seed-entry\n")
+
     def test_a_failed_commit_exits_1_and_unstages(self):
         """REGRESSION: a failed commit must alert and leave the index clean."""
         hook = self.config / ".git" / "hooks" / "pre-commit"
