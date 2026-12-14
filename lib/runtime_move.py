@@ -75,8 +75,10 @@ def park(old, new, name):
     return aside
 
 
-def move_pair(old, new, link, aside=False, newer=False):
-    """Move one pair; True when nothing is left to refuse."""
+def move_pair(old, new, link, aside=False, newer=False, only=None):
+    """Move one pair; True when nothing is left to refuse. With `only`,
+    just those names move, from the caller's own listing; any other
+    stays in OLD untouched (logs_move.py: a held job's files)."""
     if os.path.islink(old):
         return True
     if not os.path.lexists(old):
@@ -102,7 +104,7 @@ def move_pair(old, new, link, aside=False, newer=False):
         else:
             os.makedirs(new, exist_ok=True)
             left = []
-            for name in sorted(os.listdir(old)):
+            for name in sorted(os.listdir(old) if only is None else only):
                 if name == KEEP:
                     continue
                 try:
