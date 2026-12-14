@@ -22,6 +22,9 @@
 #                  --strict-mcp-config, gets only the tools these rules name,
 #                  and never --dangerously-skip-permissions (sd:13576)
 #   JOB_DISALLOWED_TOOLS optional deny rules, passed as --disallowedTools
+#   JOB_MCP_SERVERS optional MCP server names an allowlisted job loads, each
+#                  with an mcp__<server> rule in JOB_ALLOWED_TOOLS and a
+#                  definition in ~/.claude.json mcpServers (sd:14045)
 #   JOB_UNRESTRICTED=1 a legacy prompt job's explicit opt-in to
 #                  --dangerously-skip-permissions; `watchdog` flags a prompt
 #                  job that sets neither this nor JOB_ALLOWED_TOOLS
@@ -176,6 +179,11 @@ holds_files() { # folder
   return 1
 }
 home_owns=""
+# The job this invocation runs, for the move and job_files_dir.
+move_job=""
+case "${1:-}" in
+  run|exec|reinstall-after-run) move_job="${2:-}" ;;
+esac
 case "$ROOT/" in
   "${HOME%/}"/?*) [ -z "${HOME%/}" ] || home_owns=1 ;;
 esac
@@ -192,14 +200,16 @@ if [ -d "$ROOT/logs" ] && [ ! -L "$ROOT/logs" ]; then
     # logs_move.py decides and moves in one step, with every job lock in
     # logs/ held: a probe that let go first left a window for a run to
     # take its lock, or file its report, and have it parked under it.
-    # 3: a run holds a lock there, or a report waits and a file is in
-    # both, so the move waits and this run writes in logs/, where that
+    # A job whose lock a run holds, or whose report waits with a file in
+    # both, keeps its files there; every other job's move (sd:14065).
+    # 3: this run's job kept its files, so it writes in logs/, where that
     # run and replay read. Nothing is removed.
     move_rc=0
-    python3 -I "$ROOT/logs_move.py" "$ROOT/logs" "$LOG_DIR" || move_rc=$?
+    python3 -I "$ROOT/logs_move.py" "$ROOT/logs" "$LOG_DIR" ${move_job:+"$move_job"} || move_rc=$?
     if [ "$move_rc" -eq 3 ]; then
+      # Only this job's files stay; failures.log, which every job shares,
+      # moved, so FAIL_LOG stays HOME's, where status reads it.
       LOG_DIR="$ROOT/logs"
-      FAIL_LOG="$LOG_DIR/failures.log"
     elif [ "$move_rc" -ne 0 ]; then
       echo "cron-jobs.sh: could not move $ROOT/logs to $LOG_DIR; nothing runs until it moves" >&2
       exit 1
@@ -360,7 +370,7 @@ load_job() {
   [ -f "$f" ] || { echo "ERROR: no such job '$1' (expected $f)" >&2; exit 1; }
   JOB_SCHEDULE="" JOB_PROMPT="" JOB_COMMAND="" JOB_DIR="" JOB_MODEL="" JOB_CLAUDE_ARGS=""
   JOB_RESULT_OK="" JOB_TIMEOUT="" CRON_JOBS_TIMEOUT_GRACE="$BASE_TIMEOUT_GRACE"
-  JOB_ALLOWED_TOOLS="" JOB_DISALLOWED_TOOLS="" JOB_UNRESTRICTED=""
+  JOB_ALLOWED_TOOLS="" JOB_DISALLOWED_TOOLS="" JOB_UNRESTRICTED="" JOB_MCP_SERVERS=""
   # shellcheck source=/dev/null
   # shellcheck disable=SC1090
   . "$f"
@@ -1495,15 +1505,41 @@ record_stamp() { # job, started, [ended, exit]
 # outcome is gone and nothing will ever write it. It costs nothing to ignore,
 # because a reboot moves `boot_token` and the record's own identity stops
 # matching at the same moment.
+# Whether folder $1, a checkout's logs/, holds an entry of job $2's
+# unit: a name whose first dot-separated part is the job's. logs_move.py
+# keeps or moves a unit whole, as a job name may hold dots and no parse
+# tells `a.b`'s file from a kind of `a`'s (sd:14065 review). A glob,
+# not ls, as for holds_files.
+unit_waits_in() { # folder, job
+  local unit="${2%%.*}" e
+  for e in "$1/$unit".* "$1/.$unit".*; do
+    if [ -e "$e" ] || [ -L "$e" ]; then return 0; fi
+  done
+  return 1
+}
+
+# The folder that holds a job's files, for a reader that is not the
+# job's own run (status, watchdog, logs). A unit a run held at the move
+# keeps every file in the checkout's logs/ until they can move
+# (sd:14065). A run reads where it writes: LOG_DIR, set once at its
+# start, never a folder an entry arriving mid-run would switch it to.
+job_files_dir() { # job
+  if [ "$LOG_DIR" != "$ROOT/logs" ] && [ "$1" != "$move_job" ] && unit_waits_in "$ROOT/logs" "$1"; then
+    printf '%s\n' "$ROOT/logs"
+  else
+    printf '%s\n' "$LOG_DIR"
+  fi
+}
+
 attempt_is_dangling() { # job
-  set -- "$(cat "$LOG_DIR/.$1.attempt" 2>/dev/null)"
+  set -- "$(cat "$(job_files_dir "$1")/.$1.attempt" 2>/dev/null)"
   [ -n "$1" ] || return 1
   [ "$1" = "$(boot_token)" ] || return 1
   return 0
 }
 
 recorded_field() { # job, key
-  sed -n "s/^$2=//p" "$LOG_DIR/.$1.runs" 2>/dev/null | tail -1
+  sed -n "s/^$2=//p" "$(job_files_dir "$1")/.$1.runs" 2>/dev/null | tail -1
 }
 
 # The exit code of the run launchd last spawned, when the record proves the
@@ -1852,12 +1888,15 @@ if attrs:
     # --restricted drops the inherited settings files (their Bash and MCP
     # grants) and every code-running tool --tools does not name, so --tools
     # is the rules' tool names: `Bash(gh pr view:*) Read` gives Bash,Read.
-    # --strict-mcp-config drops every MCP server (sd:13576).
-    local skip_permissions="--dangerously-skip-permissions" job_tools=""
+    # --strict-mcp-config drops every MCP server (sd:13576) but the ones
+    # JOB_MCP_SERVERS names, which mcp_servers.py checks against the rules
+    # and writes to --mcp-config (sd:14045). --tools names built-in tools
+    # only, so an mcp__ rule stays out of it.
+    local skip_permissions="--dangerously-skip-permissions" job_tools="" mcp_config=""
     if [ -n "$JOB_ALLOWED_TOOLS" ]; then
       skip_permissions=""
       job_tools="$(printf '%s\n' "$JOB_ALLOWED_TOOLS" | sed 's/([^)]*)//g' \
-        | tr ' ,\t' '\n\n\n' | grep -v '^$' | sort -u | paste -sd, -)"
+        | tr ' ,\t' '\n\n\n' | grep -v -e '^$' -e '^mcp__' | sort -u | paste -sd, -)"
     else
       echo "[$job] $(date '+%Y-%m-%dT%H:%M:%S%z') permissions: unrestricted (no JOB_ALLOWED_TOOLS)"
     fi
@@ -1865,8 +1904,20 @@ if attrs:
     # exec_exit with this shell's stdout, which has to be the log, and a
     # hand-run's tee waited for ever on the copy of the FIFO that bash kept
     # while a redirect on run_bounded stood (sd:7105).
+    # A refusal here comes before claude starts and touches no data, so it
+    # grades its data safe: no at-risk push for a job file to fix.
+    if [ -n "$JOB_MCP_SERVERS" ]; then
+      mcp_config="$STATE_DIR/$job.mcp.json"
+      if ! { mkdir -p "$STATE_DIR" && python3 "$ROOT/mcp_servers.py" "$job" "$HOME/.claude.json" \
+          "$mcp_config" "$JOB_MCP_SERVERS" "$JOB_ALLOWED_TOOLS"; }; then
+        echo "SD_REPORT_ATTENTION: data safe, one step failed: JOB_MCP_SERVERS check, before claude started"
+        rc=1
+      fi
+    fi
     # shellcheck disable=SC2086,SC2016 # extra args split on purpose; sh -c source
-    if ! agent_quarantine "$job" "$claude_bin"; then
+    if [ "$rc" -ne 0 ]; then
+      :
+    elif ! agent_quarantine "$job" "$claude_bin"; then
       rc=1
     elif [ -n "$JOB_RESULT_OK" ]; then
       run_bounded "$job" "$JOB_TIMEOUT_SECONDS" \
@@ -1876,6 +1927,7 @@ if attrs:
         ${skip_permissions:+"$skip_permissions"} \
         ${JOB_ALLOWED_TOOLS:+--permission-mode dontAsk --restricted --strict-mcp-config --tools "$job_tools" --allowedTools "$JOB_ALLOWED_TOOLS"} \
         ${JOB_DISALLOWED_TOOLS:+--disallowedTools "$JOB_DISALLOWED_TOOLS"} \
+        ${mcp_config:+--mcp-config "$mcp_config"} \
         --debug-file "$debug_file" \
         ${JOB_MODEL:+--model "$JOB_MODEL"} \
         ${otel_settings:+--settings "$otel_settings"} \
@@ -1900,6 +1952,7 @@ if attrs:
         ${skip_permissions:+"$skip_permissions"} \
         ${JOB_ALLOWED_TOOLS:+--permission-mode dontAsk --restricted --strict-mcp-config --tools "$job_tools" --allowedTools "$JOB_ALLOWED_TOOLS"} \
         ${JOB_DISALLOWED_TOOLS:+--disallowedTools "$JOB_DISALLOWED_TOOLS"} \
+        ${mcp_config:+--mcp-config "$mcp_config"} \
         --debug-file "$debug_file" \
         ${JOB_MODEL:+--model "$JOB_MODEL"} \
         ${otel_settings:+--settings "$otel_settings"} \
@@ -1963,8 +2016,13 @@ wait_unloaded() { # job
 # Prints the lock file a run of the job takes, by the rule above; fails,
 # saying why, when a loaded label names no log. The reinstall helper waits
 # on the same file install then tests (sd:9826 review).
+# A job's files the move kept in a checkout's logs/ (sd:14065) are
+# where its run writes and locks: with no label loaded, the folder
+# job_files_dir names; for a label logging to HOME, the logs/ of the
+# checkout launchd runs, its working directory (lane review of sd:14065).
 job_lock_path() { # job
-  local lock="$LOG_DIR/.$1.flock" out stdout
+  local lock out stdout wd
+  lock="$(job_files_dir "$1")/.$1.flock"
   if out=$(launchctl print "$DOMAIN/$(label_for "$1")" 2>/dev/null); then
     stdout=$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*stdout path = //p' | head -1)
     if [ -z "$stdout" ]; then
@@ -1974,12 +2032,20 @@ job_lock_path() { # job
     if [ -d "${stdout%/*}" ]; then
       lock="${stdout%/*}/.$1.flock"
       # A plist from before sd:13544 names a checkout's logs/. Once that
-      # checkout's code (logs_move.py beside it) moved the files out, its
-      # runs lock under HOME; logs/ stays a real folder, so no link
-      # leads there (sd:13544 review).
+      # checkout's code (logs_move.py beside it) moved the job's files
+      # out, its runs lock under HOME; logs/ stays a real folder, so no
+      # link leads there (sd:13544 review). Another unit's files may stay
+      # there while a run holds its lock (sd:14065).
       if [ ! -L "${stdout%/*}" ] && [ -f "${stdout%/*}/../logs_move.py" ] &&
-          ! holds_files "${stdout%/*}"; then
+          ! unit_waits_in "${stdout%/*}" "$1"; then
         lock="$LOG_HOME/.$1.flock"
+      fi
+      if [ "${stdout%/*}" = "$LOG_HOME" ]; then
+        wd=$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*working directory = //p' | head -1)
+        wd="${wd:-$ROOT}/logs"
+        if [ -d "$wd" ] && [ ! -L "$wd" ] && unit_waits_in "$wd" "$1"; then
+          lock="$wd/.$1.flock"
+        fi
       fi
     fi
   fi
@@ -2510,8 +2576,9 @@ last_outcome() { # job
 # log records for a run that skipped or died, and its time is UTC where the
 # log's carries the offset the callers compare; the log stays the one source.
 last_log_line() { # job, outcome ERE
-  local f line
-  for f in "$LOG_DIR/$1.log" "$LOG_DIR/$1.log.1"; do
+  local f line log
+  log="$(job_files_dir "$1")/$1.log"
+  for f in "$log" "$log.1"; do
     line=$(grep -oE "^\[$1\] [0-9T:+-]+ $2" "$f" 2>/dev/null | tail -1)
     if [ -n "$line" ]; then printf '%s\n' "$line"; return 0; fi
   done
@@ -2567,7 +2634,7 @@ cmd_status() {
              "not recorded an outcome yet"
       # A live hand run first: it is the recovery from whatever the last run
       # recorded, and a failure verdict would hide it behind FAIL.
-      elif attempt_is_dangling "$job" && lock_is_live "$LOG_DIR/.$job.flock"; then
+      elif attempt_is_dangling "$job" && lock_is_live "$(job_files_dir "$job")/.$job.flock"; then
         echo "  a hand run is in progress; it has not recorded an outcome yet"
       elif job_is_broken "$job"; then
         broken=$((broken + 1))
@@ -2595,9 +2662,9 @@ cmd_status() {
     else
       echo "  not loaded"
     fi
-    if [ -f "$LOG_DIR/$job.log" ]; then
+    if [ -f "$(job_files_dir "$job")/$job.log" ]; then
       echo "  --- job log, every run (hand or scheduled) ---"
-      tail -n 3 "$LOG_DIR/$job.log" | sed 's/^/  /'
+      tail -n 3 "$(job_files_dir "$job")/$job.log" | sed 's/^/  /'
     fi
   done
   if [ -s "$FAIL_LOG" ]; then
@@ -2651,7 +2718,7 @@ failure_resolved() { # job, failure-timestamp
 
 cmd_logs() {
   local job="$1" lines="${2:-40}"
-  tail -n "$lines" "$LOG_DIR/$job.log"
+  tail -n "$lines" "$(job_files_dir "$job")/$job.log"
 }
 
 # Is the automation layer itself alive? For every job installed on this

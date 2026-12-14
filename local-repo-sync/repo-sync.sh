@@ -246,6 +246,13 @@ list() {
   echo "profile : $PROFILE"
   echo "root    : $ROOT"
   echo "source  : $LIST_SOURCE"
+  # A conf on disk the run did not read looked live to an operator editing
+  # it (sd:14041): name each one, and what the list came from instead.
+  if [ "$LIST_SOURCE" != conf ]; then
+    ( IFS=$NL; for f in $CONF_FILES; do
+        [ ! -e "$f" ] || echo "ignored : $f (the list comes from the $LIST_SOURCE)"
+      done )
+  fi
   echo
   repo_list | awk '{ printf "%-12s %s\n", $1, $2 }'
   echo
@@ -3636,7 +3643,8 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              names (DIFFERS). Fetches nothing, so a repo that is merely
              behind still reports ok. Exits 1 when anything was reported —
              this is what machine-setup's `status` folds into its drift count
-  list       print the resolved profile, root, the list's source and the
+  list       print the resolved profile, root, the list's source, each
+             conf on disk that source makes it ignore, and the
              repo list without touching the checkouts
   reconcile  compare the list with the checkouts on disk. A GitHub checkout
              with no row in the workflow database joins it: `sd-db repo add`,
