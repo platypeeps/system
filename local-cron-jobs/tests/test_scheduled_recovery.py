@@ -28,6 +28,8 @@ class ScheduledRecovery(unittest.TestCase):
         self.fixture = FixtureHome(self.root)
         self.cron = self.root / "system/local-cron-jobs"
         self.cron.mkdir(parents=True)
+        # Logs live under HOME, out of the checkout (sd:13544).
+        self.logs = self.fixture.path / ".local/state/system/cron-jobs/logs"
         shutil.copy2(SYSTEM / "local-cron-jobs/cron-jobs.sh", self.cron / "cron-jobs.sh")
         # `install` builds the job launcher from its source (sd:6456).
         shutil.copy2(SYSTEM / "local-cron-jobs/job-launch.c", self.cron / "job-launch.c")
@@ -148,7 +150,7 @@ class ScheduledRecovery(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("row prune skipped (--no-row-prune)", result.stdout)
         self.assertEqual(len(list(self.fixture.backups.glob("*/sd.db"))), 2)
-        self.assertFalse((self.cron / "logs/.sd-db-backup-hourly.lock").exists())
+        self.assertFalse((self.logs / ".sd-db-backup-hourly.lock").exists())
 
     def test_real_backup_runs_through_cron_and_can_restart(self):
         for _ in range(2):
@@ -156,7 +158,7 @@ class ScheduledRecovery(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("restored and compared", result.stdout)
         self.assertEqual(len(list(self.fixture.backups.glob("*/sd.db"))), 2)
-        self.assertFalse((self.cron / "logs/.sd-db-backup.lock").exists())
+        self.assertFalse((self.logs / ".sd-db-backup.lock").exists())
 
     def test_command_failure_is_logged_and_does_not_leak_overlap_lock(self):
         pack = self.root / "pack/bin"
@@ -167,8 +169,8 @@ class ScheduledRecovery(unittest.TestCase):
         self.env["SD_PACK_ROOT"] = str(pack.parent)
         result = self.run_job("run", "shadow-sync-nightly")
         self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
-        self.assertIn("shadow-sync-nightly", (self.cron / "logs/failures.log").read_text())
-        self.assertFalse((self.cron / "logs/.shadow-sync-nightly.lock").exists())
+        self.assertIn("shadow-sync-nightly", (self.logs / "failures.log").read_text())
+        self.assertFalse((self.logs / ".shadow-sync-nightly.lock").exists())
         command.write_text('#!/bin/sh\n[ "$1 $2" = "shadow sync" ] || exit 9\nexit 0\n')
         result = self.run_job("run", "shadow-sync-nightly")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -224,12 +226,12 @@ with (Path(os.environ["SD_FIXTURE_STUBS"]) / "shadow-notifications.jsonl").open(
         self.assertTrue(any(call[:2] == ["api", "graphql"] for call in calls))
         with closing(connect(home=self.fixture.path)) as connection:
             self.assertEqual(read_watermark(connection), before)
-        failures = (self.cron / "logs/failures.log").read_text()
+        failures = (self.logs / "failures.log").read_text()
         self.assertIn("shadow-sync-nightly FAILED rc=1", failures)
         # The failure reaches the run's report and failures.log; no banner (sd:3454).
         notifications = self.fixture.stubs.data / "shadow-notifications.jsonl"
         self.assertFalse(notifications.exists())
-        self.assertFalse((self.cron / "logs/.shadow-sync-nightly.lock").exists())
+        self.assertFalse((self.logs / ".shadow-sync-nightly.lock").exists())
 
         (self.fixture.stubs.data / "shadow-healthy").touch()
         result = self.run_job("run", "shadow-sync-nightly")
@@ -240,9 +242,9 @@ with (Path(os.environ["SD_FIXTURE_STUBS"]) / "shadow-notifications.jsonl").open(
         with closing(connect(home=self.fixture.path)) as connection:
             self.assertNotEqual(read_watermark(connection), before)
         # The recovery adds one line and no failure (sd:13133).
-        after = (self.cron / "logs/failures.log").read_text()
+        after = (self.logs / "failures.log").read_text()
         self.assertTrue(after.startswith(failures), after)
         self.assertRegex(after[len(failures):],
                          r"^\S+ shadow-sync-nightly recovered rc=0 \(log: \S+\)\n$")
         self.assertFalse(notifications.exists())
-        self.assertFalse((self.cron / "logs/.shadow-sync-nightly.lock").exists())
+        self.assertFalse((self.logs / ".shadow-sync-nightly.lock").exists())

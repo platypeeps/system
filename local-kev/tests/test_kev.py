@@ -22,6 +22,7 @@ FOLDER = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = FOLDER / "kev.sh"
 TEMPLATE = FOLDER / "kev.plist.template"
 LIB_CONFIG = FOLDER.parent / "lib" / "config.sh"
+LIB_MOVE = FOLDER.parent / "lib" / "runtime_move.py"
 
 # launchd holds no label: `launchctl print` fails, anything else succeeds.
 LAUNCHCTL = """#!/bin/sh
@@ -65,7 +66,7 @@ class Answer(http.server.BaseHTTPRequestHandler):
 
 class KevCase(unittest.TestCase):
     def setUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="kev-test."))
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix=getattr(self, "PREFIX", "kev-test.")))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         folder = self.tmp / "local-kev"
         folder.mkdir()
@@ -73,12 +74,15 @@ class KevCase(unittest.TestCase):
         shutil.copy(TEMPLATE, folder / "kev.plist.template")
         (self.tmp / "lib").mkdir()
         shutil.copy(LIB_CONFIG, self.tmp / "lib" / "config.sh")
+        if LIB_MOVE.exists():
+            shutil.copy(LIB_MOVE, self.tmp / "lib" / "runtime_move.py")
         self.folder = folder
         self.script = folder / "kev.sh"
         self.config = self.tmp / "config"
         (self.config / "kev").mkdir(parents=True)
-        self.home = self.tmp / "home"
-        self.home.mkdir()
+        # HOME holds the checkout, as on a real machine: kev.sh moves the
+        # data beside it only to a HOME that owns it (sd:13544 review).
+        self.home = self.tmp
         self.checkout = self.tmp / "kev-checkout"
         self.calls = self.tmp / "calls.txt"
         self.calls.write_text("")
@@ -142,12 +146,109 @@ class TheEntrypoint(KevCase):
 
 
 class TheDefaultCheckout(KevCase):
-    def test_unset_kev_dir_runs_the_checkout_beside_the_wrapper(self):
+    def test_unset_kev_dir_runs_the_checkout_under_local_share(self):
+        data = self.home / ".local" / "share" / "system" / "kev"
+        self.installed(data)
+        result = self.run_script("serve", env={"KEV_DIR": None})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"python [{data}] -m kev.serve", self.calls.read_text())
+
+    def test_a_checkout_beside_the_wrapper_moves_once_and_leaves_a_link(self):
+        # sd:13544: the 2 GB checkout sat in the system checkout. The link
+        # keeps the venv's editable install, which names the old path.
+        beside = self.folder / "kev"
+        self.installed(beside)
+        (self.folder / "logs").mkdir()
+        (self.folder / "logs" / ".gitkeep").write_text("")
+        (self.folder / "logs" / "kev.err.log").write_text("old\n")
+        result = self.run_script("serve", env={"KEV_DIR": None})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = self.home / ".local" / "share" / "system" / "kev"
+        state = self.home / ".local" / "state" / "system" / "kev"
+        self.assertIn(f"python [{data}] -m kev.serve", self.calls.read_text())
+        self.assertTrue(beside.is_symlink())
+        self.assertTrue((data / "pyproject.toml").exists())
+        self.assertEqual((state / "kev.err.log").read_text(), "old\n")
+        # logs/ is tracked: it stays a folder with its .gitkeep, so an
+        # older pin checks out over it (sd:13544 lane review).
+        self.assertTrue((self.folder / "logs").is_dir())
+        self.assertFalse((self.folder / "logs").is_symlink())
+        self.assertEqual(sorted(p.name for p in (self.folder / "logs").iterdir()), [".gitkeep"])
+
+    def test_a_home_that_does_not_hold_the_checkout_moves_nothing(self):
+        # Lane review of sd:13544: `make test SUITE=kev` and every help
+        # sweep run this checkout's kev.sh under a temporary HOME, which
+        # the runner deletes after; the 2 GB checkout and its logs moved
+        # into it. That HOME owns none of the data: kev runs it in place.
+        other = self.tmp / "elsewhere" / "home"
+        other.mkdir(parents=True)
+        beside = self.folder / "kev"
+        self.installed(beside)
+        (self.folder / "logs").mkdir()
+        (self.folder / "logs" / "kev.err.log").write_text("old\n")
+        for args in (["help"], ["serve"]):
+            result = self.run_script(*args, env={"KEV_DIR": None, "HOME": str(other)})
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(beside.is_symlink())
+        self.assertTrue((beside / "pyproject.toml").exists())
+        self.assertEqual((self.folder / "logs" / "kev.err.log").read_text(), "old\n")
+        self.assertFalse((other / ".local").exists())
+        self.assertIn(f"python [{beside}] -m kev.serve", self.calls.read_text())
+
+    def test_a_kev_dir_from_the_config_moves_nothing(self):
+        beside = self.folder / "kev"
+        self.installed(beside)
+        self.installed()
+        result = self.run_script("serve")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(beside.is_symlink())
+
+    def test_logs_in_both_places_are_set_aside(self):
+        # After a checkout moved back, older code filled logs/ again.
+        self.installed(self.home / ".local" / "share" / "system" / "kev")
+        state = self.home / ".local" / "state" / "system" / "kev"
+        state.mkdir(parents=True)
+        (state / "kev.err.log").write_text("new\n")
+        (self.folder / "logs").mkdir()
+        (self.folder / "logs" / "kev.err.log").write_text("old\n")
+        result = self.run_script("serve", env={"KEV_DIR": None})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((state / "kev.err.log").read_text(), "new\n")
+        [parked] = list(state.parent.glob("kev.from-checkout-*"))
+        self.assertEqual((parked / "kev.err.log").read_text(), "old\n")
+
+    def test_a_checkout_without_the_move_helper_runs_the_checkout_beside_it(self):
+        (self.tmp / "lib" / "runtime_move.py").unlink()
         beside = self.folder / "kev"
         self.installed(beside)
         result = self.run_script("serve", env={"KEV_DIR": None})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"python [{beside}] -m kev.serve", self.calls.read_text())
+        self.assertFalse(beside.is_symlink())
+
+    def test_a_move_that_is_refused_fails_naming_it(self):
+        beside = self.folder / "kev"
+        self.installed(beside)
+        self.installed(self.home / ".local" / "share" / "system" / "kev")
+        result = self.run_script("status", env={"KEV_DIR": None})
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("pyproject.toml is in both", result.stderr)
+
+
+class ACheckoutPathWithASpace(KevCase):
+    PREFIX = "kev test."
+
+    def test_the_checkout_and_logs_move(self):
+        # Review advisory of sd:13544: the move split "<old> <new>" pairs
+        # on spaces, so a checkout under a path with one moved nothing.
+        beside = self.folder / "kev"
+        self.installed(beside)
+        (self.folder / "logs").mkdir()
+        (self.folder / "logs" / "kev.err.log").write_text("old\n")
+        result = self.run_script("serve", env={"KEV_DIR": None})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(beside.is_symlink())
+        self.assertEqual((self.home / ".local/state/system/kev/kev.err.log").read_text(), "old\n")
 
 
 class TheStatus(KevCase):
@@ -242,7 +343,9 @@ class TheAgent(KevCase):
         calls = self.calls.read_text()
         self.assertIn(f"launchctl bootstrap gui/{os.getuid()} {plist}", calls)
         self.assertIn(f"launchctl kickstart gui/{os.getuid()}/example.test.kev", calls)
-        self.assertTrue((self.folder / "logs").is_dir())
+        logs = self.home / ".local" / "state" / "system" / "kev"
+        self.assertTrue(logs.is_dir())
+        self.assertIn(f"<string>{logs}/kev.err.log</string>", text)
 
     def test_the_agent_runs_at_standard_priority(self):
         # sd:3175. launchd's Background process type throttles the agent under

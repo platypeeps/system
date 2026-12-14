@@ -11,15 +11,17 @@ one, pointed at local HTTP servers that answer with the code a test asks for.
 import http.server
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
 FOLDER = Path(__file__).resolve().parent.parent
 ENTRYPOINT = FOLDER / "telemetry.sh"
-LIBS = [FOLDER.parent / "lib" / name for name in ("config.sh", "bounded.sh")]
+LIBS = [FOLDER.parent / "lib" / name for name in ("config.sh", "bounded.sh", "runtime_move.py")]
 COLLECTOR = "local-genai-collector"
 PHOENIX = "local-genai-phoenix"
 
@@ -52,6 +54,40 @@ case "$1" in
 esac
 exit 0
 """ % {"c": COLLECTOR, "p": PHOENIX}
+
+
+def end_group(proc):
+    """SIGKILL the group proc leads. macOS refuses killpg with EPERM
+    while the leader is a zombie (sd:2261): reap it, then retry."""
+    for _ in range(2):
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            break
+        except PermissionError:
+            if proc.poll() is None:
+                raise
+            continue
+        break
+    proc.wait()
+
+
+def run_grouped(argv, env, timeout):
+    """subprocess.run in its own process group, ended on every exit path,
+    timeout included: a stub the script started never outlives the test
+    (sd:13936). Output goes to files, so a child left holding it cannot
+    keep the call waiting on a pipe."""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                env=env, start_new_session=True)
+        try:
+            proc.wait(timeout=timeout)
+        finally:
+            end_group(proc)
+        out.seek(0)
+        err.seek(0)
+        return subprocess.CompletedProcess(argv, proc.returncode, out.read().decode(),
+                                           err.read().decode())
 
 
 class Answer(http.server.BaseHTTPRequestHandler):
@@ -88,7 +124,13 @@ class StatusCase(unittest.TestCase):
             key: value for key, value in os.environ.items()
             if not key.startswith(("GENAI_TRACES_", "TRACES_FORWARD_"))
         }
+        # Data and records go under HOME (sd:13544): a HOME of its own.
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.data = self.home / ".local" / "share" / "system" / "telemetry"
+        self.state = self.home / ".local" / "state" / "system" / "telemetry"
         self.env.update(
+            HOME=str(self.home),
             SYSTEM_TOOLS_CONFIG=str(self.config),
             PATH=f"{stubs}:{os.environ['PATH']}",
             STUB_LOG=str(self.root / "docker.log"),
@@ -109,16 +151,14 @@ class StatusCase(unittest.TestCase):
         self.env[variable] = str(server.server_address[1])
         server.server_close()
 
-    def run_verb(self, *args, expect):
-        done = subprocess.run(
-            ["/bin/sh", str(self.folder / ENTRYPOINT.name), *args],
-            capture_output=True, text=True, input="", env=self.env, timeout=60,
-        )
+    def run_verb(self, *args, expect, timeout=60):
+        argv = ["/bin/sh", str(self.folder / ENTRYPOINT.name), *args]
+        done = run_grouped(argv, self.env, timeout)
         self.assertEqual(done.returncode, expect, done.stdout + done.stderr)
         return done
 
     def marker(self):
-        return self.folder / "state" / "started"
+        return self.state / "started"
 
 
 class TheUsage(StatusCase):
@@ -166,7 +206,7 @@ class TheUsage(StatusCase):
         # PR #61 review: Phoenix keeps traces forever unless told otherwise.
         compose = (FOLDER / "docker-compose.yml").read_text(encoding="utf-8")
         self.assertIn(
-            "PHOENIX_DEFAULT_RETENTION_POLICY_DAYS: ${GENAI_TRACES_RETENTION_DAYS:-30}",
+            "PHOENIX_DEFAULT_RETENTION_POLICY_DAYS: ${GENAI_TRACES_RETENTION_DAYS:-14}",
             compose)
 
 
@@ -281,3 +321,61 @@ class AContainerThatIsGone(StatusCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheHarness(StatusCase):
+    """sd:13936: a stub the script started outlived the test and spun at
+    100% CPU for hours. run_verb ends the script's whole process group on
+    every exit path."""
+
+    def stub_python(self, body):
+        stub = self.root / "bin" / "python3"
+        stub.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        stub.chmod(0o755)
+        self.env["PYTHON"] = str(stub)
+        return self.root / "child-pid"
+
+    def assert_gone(self, pid_file, bound=5.0):
+        # A SIGKILLed child stays a zombie until launchd reaps it, and
+        # kill(pid, 0) answers for a zombie: poll, and count a zombie as
+        # gone, until the bound.
+        pid = int(pid_file.read_text())
+        deadline = time.monotonic() + bound
+        while True:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
+                                   capture_output=True, text=True, timeout=10).stdout
+            if state.strip().startswith("Z"):
+                return
+            if time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
+        os.kill(pid, signal.SIGKILL)
+        self.fail(f"pid {pid} outlived run_verb")
+
+    def test_a_child_left_behind_ends_with_the_verb(self):
+        pid_file = self.stub_python(
+            f'sleep 300 &\necho $! > "{self.root}/child-pid"\n')
+        self.run_verb("push", expect=0)
+        self.assert_gone(pid_file)
+
+    def test_a_verb_past_its_timeout_takes_its_children_with_it(self):
+        pid_file = self.stub_python(
+            f'sleep 300 &\necho $! > "{self.root}/child-pid"\nwait\n')
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.run_verb("push", expect=0, timeout=2)
+        self.assert_gone(pid_file)
+
+    def test_a_killed_child_not_yet_reaped_counts_as_gone(self):
+        # Review of sd:13936: kill(pid, 0) answers for a SIGKILLed
+        # process until its parent reaps it; launchd reaps an orphan
+        # when it gets to it. A zombie is gone: no CPU, no work.
+        child = subprocess.Popen(["sleep", "300"])
+        self.addCleanup(child.wait)
+        child.kill()
+        pid_file = self.root / "child-pid"
+        pid_file.write_text(str(child.pid))
+        self.assert_gone(pid_file)

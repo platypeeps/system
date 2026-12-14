@@ -1,7 +1,6 @@
 ---
 paths:
   - "local-cron-jobs/**"
-  - "local-msgsnap/**"
   - "local-mirror-sync/**"
   - "local-notify/**"
   - "local-kev/**"

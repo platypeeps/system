@@ -15,6 +15,7 @@ import re
 import shutil
 import socket
 import subprocess
+import unittest
 from pathlib import Path
 
 from tests.test_backbone import PACK, ROOT, SCRIPT, write_stub
@@ -33,7 +34,9 @@ MOVED_HEAD = "3" * 40
 SD_GATE = r'''
 if [ "$1 $2" = "gate run" ]; then
   echo "sd $*" >> "$STUB_LOG"
-  while [ "$1" != -- ]; do shift; done; shift
+  # Bounded by $#: with no `--`, shift alone would spin forever.
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done
+  [ $# -gt 0 ] || { echo "sd gate run: no --" >&2; exit 2; }; shift
   case "$5" in "$SD_PACK_ROOT") which=pack ;; *) which=system ;; esac
   eval "rc=\${STUB_GATE_$which:-run}"
   case $rc in
@@ -124,6 +127,16 @@ class GateCase(PromoteCase):
         lines = [line for line in out.splitlines() if "weekly gate" in line]
         self.assertEqual(1, len(lines), out)
         return lines[0]
+
+
+class TheGateStub(unittest.TestCase):
+    def test_a_call_with_no_separator_exits_rather_than_spinning(self):
+        # sd:13936: a stub that shifts until a marker spun at 100% CPU
+        # once the marker was missing, and outlived its test.
+        done = subprocess.run(["/bin/sh", "-c", SD_GATE + "exit 0", "sd", "gate", "run", "x"],
+                              capture_output=True, text=True, timeout=10,
+                              env=dict(os.environ, STUB_LOG=os.devnull))
+        self.assertEqual(2, done.returncode, done.stderr)
 
 
 class DoctorGate(GateCase):

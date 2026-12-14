@@ -103,7 +103,12 @@ JOBS_DIR="$CONF_DIR/jobs"
 JOB_HOST="$(printf '%s' "${CRON_JOBS_HOST:-$(hostname -s 2>/dev/null || hostname)}" | tr '[:upper:]' '[:lower:]')"
 HOST_JOBS_DIR="$JOBS_DIR/$JOB_HOST"
 EXTRA_JOB_DIRS="${CRON_JOBS_EXTRA_DIRS:-}"
-LOG_DIR="$ROOT/logs"
+# Logs and run records live under HOME, out of the checkout (sd:13544),
+# beside STATE_DIR and for the same reason: never XDG_STATE_HOME.
+LOG_HOME="$HOME/.local/state/system/cron-jobs/logs"
+LOG_DIR="$LOG_HOME"
+# lib/runtime_move.py's lock for that folder, which logs_move.py holds.
+MOVE_GATE="${LOG_DIR%/*}/.${LOG_DIR##*/}.move.lock"
 FAIL_LOG="$LOG_DIR/failures.log"
 AGENT_DIR="$HOME/Library/LaunchAgents"
 # Per-label state: a LaunchAgent belongs to the user, not to a checkout, so
@@ -148,6 +153,59 @@ JOB_PATH="$JOB_PATH$HOME/.local/bin"
 [ "$BREW_PREFIX" = /usr/local ] || JOB_PATH="$JOB_PATH:/usr/local/bin"
 JOB_PATH="$JOB_PATH:/usr/bin:/bin:/usr/sbin:/sbin"
 
+# A checkout whose logs/ still holds files moves them to LOG_DIR, one
+# rename each under a lock; logs/ itself stays a real folder with its
+# tracked .gitkeep, so an older pin checks out over it (sd:13544 review).
+# A file in both places is parked beside LOG_DIR (--aside), never
+# refused: after a checkout moved back (a pin a satellite follows, a
+# revert) older code fills logs/ again, and a refusal would stop every
+# job, the follow job too. Its logs/ stays the log folder, and nothing
+# moves, when:
+# - the helper is missing: an older checkout, moved back under this
+#   run, whose code writes there;
+# - the checkout is not under HOME: this HOME does not own it, as for a
+#   test runner's temporary one, which is deleted after (sd:13544 review).
+# Whether folder $1 holds an entry but .gitkeep. A glob, not ls: macOS
+# ls opens its working folder, which drew Full Disk Access denials (sd:6437).
+holds_files() { # folder
+  local e
+  for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    [ "${e##*/}" = .gitkeep ] || return 0
+  done
+  return 1
+}
+home_owns=""
+case "$ROOT/" in
+  "${HOME%/}"/?*) [ -z "${HOME%/}" ] || home_owns=1 ;;
+esac
+if [ -d "$ROOT/logs" ] && [ ! -L "$ROOT/logs" ]; then
+  if [ ! -f "$ROOT/../lib/runtime_move.py" ] || [ ! -f "$ROOT/logs_move.py" ]; then
+    LOG_DIR="$ROOT/logs"
+    FAIL_LOG="$LOG_DIR/failures.log"
+  elif ! holds_files "$ROOT/logs"; then
+    : # moved, or nothing to move: LOG_DIR as set
+  elif [ -z "$home_owns" ]; then
+    LOG_DIR="$ROOT/logs"
+    FAIL_LOG="$LOG_DIR/failures.log"
+  else
+    # logs_move.py decides and moves in one step, with every job lock in
+    # logs/ held: a probe that let go first left a window for a run to
+    # take its lock, or file its report, and have it parked under it.
+    # 3: a run holds a lock there, or a report waits and a file is in
+    # both, so the move waits and this run writes in logs/, where that
+    # run and replay read. Nothing is removed.
+    move_rc=0
+    python3 -I "$ROOT/logs_move.py" "$ROOT/logs" "$LOG_DIR" || move_rc=$?
+    if [ "$move_rc" -eq 3 ]; then
+      LOG_DIR="$ROOT/logs"
+      FAIL_LOG="$LOG_DIR/failures.log"
+    elif [ "$move_rc" -ne 0 ]; then
+      echo "cron-jobs.sh: could not move $ROOT/logs to $LOG_DIR; nothing runs until it moves" >&2
+      exit 1
+    fi
+  fi
+fi
 mkdir -p "$LOG_DIR"
 
 # Where the agent is, not what it is called. Same problem as the PATH above,
@@ -671,7 +729,7 @@ push_at_risk() { # job, exit code, log offset of this run's own output, [cause; 
   # not hold the next run off.
   if st_bounded 60 sh "$ROOT/../local-notify/notify.sh" \
       -t "$job failed on $(hostname -s): data at risk" -p high -c ntfy \
-      "${cause}exit $rc, and the run did not grade its data safe. Today has the report; log: local-cron-jobs/logs/$job.log" \
+      "${cause}exit $rc, and the run did not grade its data safe. Today has the report; log: ~/.local/state/system/cron-jobs/logs/$job.log" \
       >/dev/null 2>&1 8>&-; then
     date '+%Y-%m-%dT%H:%M:%S%z' > "$pushed" || true
   else
@@ -820,13 +878,13 @@ report_unrecorded() { # job, log offset, run identity, start, end, exit
   local saved=0
   queue_append "$LOG_DIR/.$1.unreported" "$2 $3 $4 $5 $6
 " || saved=1
-  osascript -e "display notification \"Job '$1': report not recorded. See local-cron-jobs/logs/$1.log.\" with title \"cron-jobs report\"" 2>/dev/null || true
+  osascript -e "display notification \"Job '$1': report not recorded. See ~/.local/state/system/cron-jobs/logs/$1.log.\" with title \"cron-jobs report\"" 2>/dev/null || true
   # Optional phone push via ntfy.sh: set NTFY_TOPIC in <config>/cron-jobs/notify.conf.
   local NTFY_TOPIC=""
   # shellcheck source=/dev/null
   [ ! -f "$CONF_DIR/notify.conf" ] || . "$CONF_DIR/notify.conf"
   [ -z "$NTFY_TOPIC" ] || curl -s -m 10 -H "Title: cron-jobs: $1 report not recorded" -H "Priority: high" \
-    -d "On $(hostname -s). Log: local-cron-jobs/logs/$1.log from byte $2." \
+    -d "On $(hostname -s). Log: ~/.local/state/system/cron-jobs/logs/$1.log from byte $2." \
     "https://ntfy.sh/$NTFY_TOPIC" >/dev/null || true
   return "$saved"
 }
@@ -1013,7 +1071,38 @@ EXEC_OWN_OFFSET=0
 # runs could both win. Perl, because macOS ships no flock(1); `>&=` locks the
 # shell's own open file, so the lock outlives the perl that took it.
 # shellcheck disable=SC2016 # perl source, expanded by perl
-LOCK_TAKE='use Fcntl ":flock"; open(my $fh, ">&=", 8) or exit 2; flock($fh, LOCK_EX|LOCK_NB) or exit 1; exit 0'
+LOCK_TAKE='use Fcntl ":flock"; open(my $fh, ">&=", 8) or exit 2; flock($fh, LOCK_EX|LOCK_NB) or exit 1; if (@ARGV) { my @held = stat($fh); my @named = stat($ARGV[0]); exit 3 unless @held && @named && $held[0] == $named[0] && $held[1] == $named[1]; } exit 0'
+# Takes the lock on file $1, already open on fd 8. LOCK_TAKE, given the
+# path, exits 3 when the path no longer names the file it locked: the
+# move of logs/ parked or moved it between the open and the lock
+# (sd:13544), and a lock no later run looks at excludes nothing. So the
+# path is opened again, which lets the other go, and taken once more.
+# A lock in the checkout's logs/, where a run the move made wait writes,
+# is taken under MOVE_GATE, the mover's own lock: a mover that listed the
+# locks before this one existed would park it and this run's log. With
+# the gate held no mover runs, and the next finds this lock held.
+take_lock() { # lock file
+  local rc=0 tries=0 gated=""
+  case "$1" in
+    "$ROOT/logs/"*)
+      # No helper, no mover from this checkout: nothing to exclude.
+      if [ ! -L "$ROOT/logs" ] && [ -f "$ROOT/logs_move.py" ] && [ -f "$ROOT/../lib/runtime_move.py" ]; then
+        mkdir -p "${MOVE_GATE%/*}" && exec 6>>"$MOVE_GATE" || return 2
+        perl -e "$GATE_TAKE" || { exec 6>&-; return 2; }
+        gated=1
+      fi ;;
+  esac
+  while [ "$tries" -lt 3 ]; do
+    tries=$((tries + 1))
+    rc=0
+    perl -e "$LOCK_TAKE" "$1" || rc=$?
+    [ "$rc" -eq 3 ] || break
+    exec 8>>"$1" || { rc=2; break; }
+  done
+  [ -z "$gated" ] || exec 6>&-
+  return "$rc"
+}
+GATE_TAKE='use Fcntl ":flock"; open(my $fh, ">&=", 6) or exit 2; $SIG{ALRM} = sub { exit 1 }; alarm 120; flock($fh, LOCK_EX) or exit 1; exit 0'
 # The install lock on fd 7 waits, bounded: installs and uninstalls are short.
 INSTALL_LOCK_TAKE='use Fcntl ":flock"; open(my $fh, ">&=", 7) or exit 2; $SIG{ALRM} = sub { exit 1 }; alarm 120; flock($fh, LOCK_EX) or exit 1; exit 0'
 
@@ -1617,7 +1706,7 @@ cmd_exec() { # invoked by launchd (and by `run`)
     echo "[$job] cannot open the lock file $lock" >&2
     exit 1
   }
-  perl -e "$LOCK_TAKE" || taken=$?
+  take_lock "$lock" || taken=$?
   if [ "$taken" -eq 1 ]; then
     echo "[$job] $(date '+%Y-%m-%dT%H:%M:%S%z') skipped: previous run still active" >&2
     exit 0
@@ -1882,7 +1971,17 @@ job_lock_path() { # job
       echo "cron-jobs.sh: $1: launchd names no log for $(label_for "$1"), so its lock is unknown; nothing changed" >&2
       return 1
     fi
-    [ ! -d "${stdout%/*}" ] || lock="${stdout%/*}/.$1.flock"
+    if [ -d "${stdout%/*}" ]; then
+      lock="${stdout%/*}/.$1.flock"
+      # A plist from before sd:13544 names a checkout's logs/. Once that
+      # checkout's code (logs_move.py beside it) moved the files out, its
+      # runs lock under HOME; logs/ stays a real folder, so no link
+      # leads there (sd:13544 review).
+      if [ ! -L "${stdout%/*}" ] && [ -f "${stdout%/*}/../logs_move.py" ] &&
+          ! holds_files "${stdout%/*}"; then
+        lock="$LOG_HOME/.$1.flock"
+      fi
+    fi
   fi
   printf '%s\n' "$lock"
 }
@@ -1915,7 +2014,7 @@ hold_job_lock() { # job
     echo "cron-jobs.sh: $1: could not test the lock on $lock; nothing changed" >&2
     return 1
   }
-  perl -e "$LOCK_TAKE" || taken=$?
+  take_lock "$lock" || taken=$?
   [ "$taken" -ne 0 ] || return 0
   exec 8>&-
   if [ "$taken" -eq 1 ]; then

@@ -8,8 +8,9 @@ records free bytes before and after.
 """
 
 import fcntl
+import pathlib
 
-from tests.test_report import Harness, _stub
+from tests.test_report import PARK_LOCK, Harness, _stub
 
 
 class DiskProbeTest(Harness):
@@ -35,7 +36,8 @@ class DiskProbeTest(Harness):
         self.first.mkdir()
         self.second.mkdir()
         self.conf = f"disk|{self.first}|10\ndisk|{self.second}|15\n"
-        self.lock_dir = self.tmp / "local-cron-jobs" / "logs"
+        # cron-jobs' LOG_DIR, under HOME since sd:13544.
+        self.lock_dir = pathlib.Path(self.env["HOME"]) / ".local/state/system/cron-jobs/logs"
         self.lock_dir.mkdir(parents=True)
 
     def logged(self, tool):
@@ -87,6 +89,61 @@ class DiskProbeTest(Harness):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(self.logged("brew"), [])
         self.assertIn("maintenance-nightly holds its lock", run.stdout)
+
+    def test_a_lock_parked_before_the_probe_takes_it_is_taken_again(self):
+        # Round 7, class check-then-act: the probe opened the nightly
+        # lock, then locked it, and never asked whether the path still
+        # named it. Parked in between, it cleaned under a lock the nightly
+        # run does not look at. brew, run by the cleanup, asks whether
+        # the lock at the path is held.
+        lock = self.lock_dir / ".maintenance-nightly.flock"
+        lock.write_bytes(b"")
+        _stub(self.bin / "perl", PARK_LOCK)
+        answer = self.tmp / "answer"
+        _stub(self.bin / "brew", 'case "$1" in cleanup) echo 80 > "$DF_USED_FILE"\n'
+              f'  /usr/bin/perl -e \'use Fcntl ":flock"; open(my $f, ">>", $ARGV[0]) or exit 2; '
+              f'print flock($f, LOCK_EX|LOCK_NB) ? "free" : "held"\' "{lock}" > "{answer}" ;;\nesac\n')
+        run = self.maintenance(self.conf, "probe", PARK=str(lock))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertTrue(lock.with_name(lock.name + ".parked").exists())
+        self.assertEqual(answer.read_text(), "held")
+
+    def test_before_cron_jobs_moved_its_logs_the_probe_locks_there(self):
+        # Review of sd:13544: a lock made under HOME before cron-jobs moved
+        # its logs/ is a file in both places, and the move then refuses
+        # every run. Until the move, the probe takes the checkout's lock.
+        self.lock_dir.rmdir()
+        legacy = self.tmp / "local-cron-jobs" / "logs"
+        legacy.mkdir(parents=True)
+        with open(legacy / ".maintenance-nightly.flock", "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            run = self.maintenance(self.conf, "probe")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("maintenance-nightly holds its lock", run.stdout)
+        self.assertFalse(self.lock_dir.exists())
+
+    def test_once_cron_jobs_moved_its_logs_the_probe_locks_under_home(self):
+        # Lane review of sd:13544: the moved logs/ stays a real folder with
+        # its tracked .gitkeep (no link: an older pin must check out over
+        # it). The probe then locks where cron-jobs' runs do, under HOME.
+        legacy = self.tmp / "local-cron-jobs" / "logs"
+        legacy.mkdir(parents=True)
+        (legacy / ".gitkeep").write_text("")
+        with open(self.lock_dir / ".maintenance-nightly.flock", "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            run = self.maintenance(self.conf, "probe")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("maintenance-nightly holds its lock", run.stdout)
+        self.assertEqual(sorted(p.name for p in legacy.iterdir()), [".gitkeep"])
+
+    def test_with_no_logs_folder_anywhere_the_probe_makes_its_own(self):
+        # A checkout without logs/ and a fresh HOME: the probe still
+        # takes its lock.
+        self.lock_dir.rmdir()
+        run = self.maintenance(self.conf, "probe")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(self.logged("brew"), ["brew cleanup -s"])
+        self.assertTrue((self.lock_dir / ".maintenance-nightly.flock").exists())
 
     def test_a_held_lock_still_names_a_path_that_failed(self):
         missing = self.tmp / "missing"
