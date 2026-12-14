@@ -67,7 +67,8 @@ def main(argv):
     chosen, refused = choose(servers.split(), rules.replace(",", " ").split(), definitions(claude_json))
     if refused:
         server, why = refused
-        print(f"ERROR: job {job}: JOB_MCP_SERVERS server {json.dumps(server, ensure_ascii=False)} {why}", file=sys.stderr)
+        named = json.dumps(server, ensure_ascii=False)
+        print(f"ERROR: job {job}: JOB_MCP_SERVERS server {named} {why}", file=sys.stderr)
         return 1
     try:
         write(out, {"mcpServers": chosen})
