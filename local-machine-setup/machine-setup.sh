@@ -3346,6 +3346,11 @@ stage_cron() {
           "$seed_dir"/*)
             if printf '%s\n' $held_steps | grep -qxF -- "$j"; then
               cron_copy_refresh "$cf" "$j" keep
+            # A restored calendar stays while no runner runs the step:
+            # refreshed, it went manual and was restored again, on every
+            # run (sd:14017 review).
+            elif printf '%s\n' $norun_steps | grep -qxF -- "$j" && cron_copy_restored "$cf"; then
+              :
             else
               cron_copy_refresh "$cf" "$j"
             fi ;;

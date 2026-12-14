@@ -918,6 +918,28 @@ class CronRunnerWaitsForEditedStep(Case):
                               "jobs, so it runs nowhere", out)
                 self.assertEqual((self.jobs / f"{steps[0]}.job").read_text(), mine, out)
 
+    def test_a_restored_calendar_is_not_rewritten_on_the_next_run(self):
+        """Class partial restore, over time: a restored copy read as an
+        untouched older example, so each later run replaced it with the
+        manual example and restored it again: a backup, a reinstall and
+        a DIFFERS line every night."""
+        for runner, steps in RUNNER_STEPS.items():
+            manual = re.sub(r'^JOB_SCHEDULE=.*$', 'JOB_SCHEDULE="manual"',
+                            (self.examples / f"{runner}.job").read_text(), flags=re.M)
+            for kind, kw in (("dropped", {"profile": f"!{runner}\n"}),
+                             ("manual copy", {"runner_copy": manual + "JOB_TIMEOUT=9h\n"})):
+                with self.subTest(runner=runner, kind=kind):
+                    (self.jobs / f"{runner}.job").unlink(missing_ok=True)
+                    self.apply(runner, {s: self.olds[s][1] for s in steps}, **kw)
+                    before = {s: (self.jobs / f"{s}.job").read_text() for s in steps}
+                    result = self.run_script("update", "cron", "--apply")
+                    out = result.stdout
+                    self.assertEqual(result.returncode, 0, out + result.stderr)
+                    self.assertNotIn("base calendar (", out)
+                    for step in steps:
+                        self.assertNotIn(f"STALE   {self.jobs / step}.job", out)
+                        self.assertEqual((self.jobs / f"{step}.job").read_text(), before[step])
+
     def test_doctor_reads_a_held_runner_as_held_not_unloaded(self):
         """sd:14017: the cron stage leaves a held runner uninstalled on
         purpose; doctor read it as WARN not loaded."""
