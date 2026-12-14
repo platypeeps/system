@@ -3637,7 +3637,7 @@ container_for() {
     local-graphiti-mcp)            echo local-graphiti-mcp-graphiti-falkordb-1 ;;
     # Its GENAI_TRACES_MODE picks them (sd:12651): off runs none. A mode
     # it refuses keeps both, so the stage's start shows the refusal.
-    local-telemetry|local-genai-traces)
+    local-telemetry)
       case "$(sh "$ROOT/local-telemetry/telemetry.sh" mode 2>/dev/null </dev/null)" in
         off) ;;
         external) echo local-genai-collector ;;
@@ -3664,7 +3664,7 @@ service_running() {
 # the running names, one per line. A tool that does not answer is no
 # drift: its own start or status reports that.
 service_drift() {
-  case "$1" in local-telemetry|local-genai-traces) ;; *) return 0 ;; esac
+  case "$1" in local-telemetry) ;; *) return 0 ;; esac
   sdr_tool="$ROOT/local-telemetry/telemetry.sh"
   sdr_want=$(sh "$sdr_tool" mode 2>/dev/null </dev/null) || return 0
   sdr_have=$(sh "$sdr_tool" mode --applied 2>/dev/null </dev/null) || return 0
@@ -3821,7 +3821,7 @@ node_link_one() { # target, link
 # global npm CLIs of the .npm files, which status reports through this stage.
 # Everything is idempotent — present things are skipped, not reinstalled.
 # The hub's OTLP endpoint and protocol, the one value both agents' exports
-# take (sd:6944): `genai-traces.sh endpoint` answers it, on the hub its
+# take (sd:6944): `telemetry.sh endpoint` answers it, on the hub its
 # loopback one, on a satellite (hub.json) the hub's tailnet route
 # (sd:6945). Sets TELEMETRY_ENDPOINT, TELEMETRY_PROTOCOL and
 # TELEMETRY_OTEL (the claude_settings.py arguments); all three are empty
@@ -4946,7 +4946,7 @@ sd_serve_scan() { # [https port, target]
 sd_route_origin() { sd_serve_scan "$@" | sed -n 's/^route //p'; }
 sd_route_holder() { sd_serve_scan "$@" | sed -n 's/^held //p'; }
 # Satellites' agent telemetry reaches the hub's genai-traces through this
-# HTTPS port (sd:6945); `genai-traces.sh endpoint tailnet` names the same.
+# HTTPS port (sd:6945); `telemetry.sh endpoint tailnet` names the same.
 GENAI_TRACES_TAILNET_PORT="${GENAI_TRACES_TAILNET_PORT:-4339}"
 
 # The `database` an sd service config names, or nothing when the file or the
@@ -8272,7 +8272,7 @@ doctor_telemetry() {
     if [ -n "$dt_ep" ] && [ "$dt_code" != 000 ]; then
       echo "  ok      agent telemetry: the hub's collector answers over $dt_ep"
     else
-      echo "  WARN    agent telemetry is on but ${dt_ep:-no endpoint} does not answer — sessions drop their telemetry until it does; on the hub run: $(basename "$SELF") update sd --apply, and local-genai-traces/genai-traces.sh start"
+      echo "  WARN    agent telemetry is on but ${dt_ep:-no endpoint} does not answer — sessions drop their telemetry until it does; on the hub run: $(basename "$SELF") update sd --apply, and local-telemetry/telemetry.sh start"
     fi
     return 0
   fi

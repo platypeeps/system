@@ -63,9 +63,6 @@ the `GENAI_TRACES_*` variables, the ports, the container names
 (`local-genai-collector`, `local-genai-phoenix`) and the compose project,
 so a running service and its clients need no edit.
 
-- `local-genai-traces/genai-traces.sh` runs this tool with the same
-  arguments, for callers that name the old path: an installed cron job, a
-  profile's `.service` line, Aura's `GENAI_TRACES_HOME`.
 - Config: `<config>/telemetry/` wins; a machine without it still reads
   `<config>/genai-traces/`. Rename the folder to move.
 - Data: the first `start` or `update` stops the containers and moves the
@@ -198,7 +195,7 @@ traces-only, so a config written for it sends no more than it did.
 ## What exports here
 
 - The Aura helper, kept in its own repository (set `GENAI_TRACES_HOME`
-  in its `.env` to the `local-genai-traces` alias folder): `aura.sh server`, `server-repo` and
+  in its `.env` to this folder): `aura.sh server`, `server-repo` and
   `experiment` set `OTEL_EXPORTER_OTLP_ENDPOINT` to this service unless
   one is already exported.
 - `local-jev`: with `JEV_TRACES_URL=http://127.0.0.1:4338/v1/traces` in

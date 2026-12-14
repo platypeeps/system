@@ -2,9 +2,9 @@
 
 On the hub the tooling stage adds the telemetry env block to settings.json and
 an [otel] table to codex's config.toml, both at the one endpoint
-`genai-traces.sh endpoint` prints; the source wins over another value. A
+`telemetry.sh endpoint` prints; the source wins over another value. A
 satellite gets neither. doctor warns when the block is on and genai-traces is
-down. `genai-traces.sh` and `codex` are stubs.
+down. `telemetry.sh` and `codex` are stubs.
 """
 
 import http.server
