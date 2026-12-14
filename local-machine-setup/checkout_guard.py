@@ -1221,7 +1221,10 @@ class Reader:
     def simple(self, worlds):
         _, words, targets = self.peek()
         match = self.line and self.i == 0 and PLAIN_CD.match(self.line)
-        plain = bool(match) and ".." not in match.group(1).split("/")
+        # a link on the way keeps its name in bash, so a later `cd ..` climbs
+        # back through it: only a path that is its own realpath counts
+        plain = bool(match) and ".." not in match.group(1).split("/") and (
+            os.path.realpath(match.group(1)) == os.path.normpath(match.group(1)))
         self.advance()
         while self.op("("):  # $( ), <( ) and >( ) run in a subshell inside this command
             if words and ASSIGNMENT.fullmatch(words[-1]):  # NAME=( ) is an array

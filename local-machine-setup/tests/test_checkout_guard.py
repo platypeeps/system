@@ -474,7 +474,11 @@ class CheckoutGuard(unittest.TestCase):
                         "cd link/..; touch x",
                         f"cd {lane}/link/..; touch x",
                         f"cd {work}/d/../../../repos/system/link/..; touch x",
-                        f"cd -L {lane}/link/..; touch x"):
+                        f"cd -L {lane}/link/..; touch x",
+                        # sd:14035 ruling: bash keeps the link's name, so
+                        # `cd ..` after it climbs back into the lane
+                        f"cd {lane}/link && cd ..; echo new > README.md",
+                        f"cd {lane}/link && cd ..; touch x"):
             with self.subTest(command=command):
                 self.assertDenied(self.bash(command, cwd=lane), lane)
 
