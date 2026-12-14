@@ -80,13 +80,21 @@ note() { printf -- '%s\n' "$1" >> "$NOTES"; }
 # One line per stage from `sd-db judgments compare --json`: the live arm's
 # calls, Jev or the local Kev (the default since sd:13552), and how often its
 # verdict differed from the old mechanism's answer of the same pair. A Kev
-# line names the arm. Other arms stay in that report.
+# line names the arm. Other arms stay in that report. The comparison runner
+# also wrote arm=kev rows, under a live Jev call's pair: compare counts
+# those as "paired", which a live Kev row never is, so such an entry is no
+# live decision (sd:13701).
 DIVERGENCE='
 import json, sys
 lines = []
 for stage in json.load(sys.stdin)["stages"]:
     for arm in stage["arms"]:
         if arm["arm"] not in ("jev", "kev"):
+            continue
+        if arm["arm"] == "kev" and arm.get("paired"):
+            if arm["calls"] > arm["paired"]:
+                lines.append("  %-28s comparison-runner rows mixed in; see sd-db judgments compare"
+                             % (stage["stage"] + " (kev)"))
             continue
         pairs, compared = arm["old_pairs"], arm["old_compared"]
         if compared:

@@ -151,13 +151,39 @@ step with it by hand. Copy the ones you want:
 ```sh
 mkdir -p ~/.config/system/cron-jobs/jobs
 cp examples/health-check-nightly.job ~/.config/system/cron-jobs/jobs/
-./cron-jobs.sh install health-check-nightly
+cp examples/runner-maintenance-nightly.job ~/.config/system/cron-jobs/jobs/
+./cron-jobs.sh install runner-maintenance-nightly
 ```
+
+health-check-nightly is manual: its runner runs it (below).
 
 A runner job runs other jobs in order, each through `cron-jobs.sh run`:
 `runner-maintenance-nightly` and `runner-backup-nightly` (sd:13527).
-They ship manual; sd:13704 schedules them and makes their steps
-manual, so no step runs twice a night.
+Since sd:13704 the runners are scheduled (02:45 and 05:05, their first
+step's old slots) and their steps are manual, so no step runs twice a
+night. A runner runs the steps machine-setup's cron stage wants on its
+machine, from the stage's record `~/.local/state/cron-jobs/wanted`,
+and names each one it skips. The stage wants a runner when it wants
+any of its steps, so a profile that lists a step but not its runner
+still runs it; a `!runner-…` line drops the runner. A lost plist skips
+nothing. With no record, as on a
+machine set up by hand, every step with a job file runs and one with
+none is skipped and named. While a step it would run keeps a calendar
+of its own, as a config copy edited by hand may, the runner runs none
+of its steps and prints one `SD_REPORT_ATTENTION` line naming each
+such file; the steps' own calendars run as before. Run beside such a
+step, a later one ran before the step it needs: offsite-verify passed
+on a day-old snapshot. machine-setup's cron stage then lets the runner
+wait: it reports `DIFFERS <runner>` naming each such file, installs no
+runner (and removes one installed before), and migrates none of its
+steps' untouched copies to the manual example, so every step keeps its
+own calendar, as before the runners. Set `JOB_SCHEDULE="manual"` in
+each named file, and the next update migrates the steps together and
+installs the runner. The stage ends on one check: each wanted step is
+scheduled itself or run by a wanted runner with a calendar. A step that
+is neither (its runner waits, a `!runner-…` line drops it, or its copy
+is manual) gets back the calendar it had before the runners, the
+example's `# BASE_SCHEDULE=` line, with a `DIFFERS <step>` line why.
 
 A copy does not follow later fixes to its example. A PR that changes an
 example names, in its body, the commit that ports the change to the

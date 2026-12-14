@@ -8,10 +8,12 @@
 #
 # It is the full run (CHECK_FULL=1): the lane gate runs only the suites a
 # change needs (sd:11314), so this run catches what that scope misses.
-# Nightly since sd:11314; the file keeps its name, as hub-ready reads its
-# stamp, `.doctor-gate-weekly.stamp`. A copy made before then runs weekly:
-# copy it again. Until a pass under 26 h old is recorded, the lane gate
-# on that machine runs every suite (tests/check.sh).
+# Nightly since sd:11314, and named so since sd:13704: rename a config
+# copy of doctor-gate-weekly.job to this name (move it, never copy, or
+# the gate runs twice) and its profile line with it. Until then
+# hub-ready reads the old name's stamp. Until a pass under 26 h old is
+# recorded, the lane gate on that machine runs every suite
+# (tests/check.sh).
 #
 # JOB_TIMEOUT is above both gate waits (60 min each) plus both checks, so
 # the limit never stops a check that would finish. Nightly at 03:20, when
