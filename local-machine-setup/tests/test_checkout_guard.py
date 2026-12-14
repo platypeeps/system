@@ -430,19 +430,18 @@ class CheckoutGuard(unittest.TestCase):
 
     def test_a_leading_cd_to_a_folder_that_exists_works(self):
         """sd:14035: the first command of the line, a `cd` to a folder that
-        exists and opens, cannot fail, so a relative write after `;` or a
-        newline lands there; any other `cd` may still fail."""
+        exists and opens, joined by `&&`, cannot fail, so a relative write
+        after it lands there; any other `cd` may still fail."""
         lane, work = self.system, self.worktree
         for command in (f"cd {work} && echo a > f.txt",
-                        f"cd {work}; echo a > f.txt",
-                        f"cd {work}; cat > f.py <<EOF\nprint(1)\nEOF",
-                        f"cd {work}\ncat > f.py <<'EOF'\nx\nEOF",
-                        f"cd {work}/; mkdir -p d && touch d/x",
-                        f"cd -P {work}; touch x",
-                        f"cd -- {work}; touch x",
-                        f"\n\ncd {work}\ntouch x",
-                        f"cd '{work}'; touch x",
-                        f"cd {work} # a comment\ntouch x"):
+                        f"cd {work} && cat > f.py <<EOF\nprint(1)\nEOF",
+                        f"cd {work} && true; cat > f.py <<'EOF'\nx\nEOF",
+                        f"cd {work}/ && mkdir -p d && touch d/x",
+                        f"cd -P {work} && touch x",
+                        f"cd -- {work} && touch x",
+                        f"\n\ncd {work} &&\ntouch x",
+                        f"cd '{work}' && true || touch x",
+                        f"cd {work} && # a comment\ntouch x"):
             with self.subTest(command=command):
                 self.assertEqual(self.bash(command, cwd=lane), "allow")
         (work / "d").mkdir()
@@ -480,6 +479,26 @@ class CheckoutGuard(unittest.TestCase):
                         f"cd {lane}/link/..; touch x",
                         f"cd {work}/d/../../../repos/system/link/..; touch x",
                         f"cd -L {lane}/link/..; touch x"):
+            with self.subTest(command=command):
+                self.assertDenied(self.bash(command, cwd=lane), lane)
+
+    def test_a_leading_cd_counts_only_before_and_and(self):
+        """sd:14035 ruling: a leading `cd` moves the write base only when
+        `&&` joins it to the rest; after `;`, a newline, `||`, `&`, `|`, in
+        a subshell or as `pushd`, a write may run in the hook's folder."""
+        lane, work = self.system, self.worktree
+        for command in (f"cd {work}; touch x",
+                        f"cd {work}\ntouch x",
+                        f"cd {work}; cat > f.py <<EOF\nprint(1)\nEOF",
+                        f"cd {work} # a comment\ntouch x",
+                        f"cd {work} || touch x",
+                        f"cd {work} & touch x",
+                        f"cd {work} | touch x",
+                        f"(cd {work}; touch x)",
+                        f"(cd {work}) && touch x",
+                        f"pushd {work}; touch x",
+                        f"pushd {work} && true; touch x",
+                        f"cd {work}/missing && true; touch x"):
             with self.subTest(command=command):
                 self.assertDenied(self.bash(command, cwd=lane), lane)
 

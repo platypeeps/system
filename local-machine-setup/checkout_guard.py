@@ -31,9 +31,9 @@ agents write, so a copy of this file run from one protects nothing there.
   `shift`, `cd`, `pushd`, `eval` and an assignment to a name the shell may
   hold readonly may fail. The reader carries every (folder, folder stack,
   variables, status) world and denies a write in any of them (sd:6083).
-  One `cd` cannot fail: the first words of the line, bare, with one
-  absolute operand free of `..` that exists and opens now (sd:14035;
-  certain() lists what keeps the failed world).
+  One `cd` cannot fail: the first words of the line, bare, joined to
+  the rest by `&&`, with one absolute operand free of `..` that exists
+  and opens now (sd:14035; certain() lists what keeps the failed world).
   A loop body runs zero, one or two times; what the second pass still
   changes is unknown after it.
 - A word expands as the shell expands it: braces, `~`, variables, the
@@ -1242,6 +1242,9 @@ class Reader:
                 self.advance()
                 words, targets = words + item[1], targets + item[2]
                 redirected = redirected or item[3]
+        # only `&&` holds the rest of the line back when the `cd` fails; after
+        # `;`, a newline, `||`, `&` or `|` it runs in the folder the hook saw
+        joined = self.peek()[:2] == ("op", "&&")
         out = set()
         for world in worlds:
             if "IFS" in dict(world.changes):  # fields split where the reader does not
@@ -1259,14 +1262,14 @@ class Reader:
                     out |= self.effect(world, found, forked or child, words, handed + more)
             else:
                 out |= self.effect(world, command, forked, words, handed,
-                                   leading and not redirected and command == words)
+                                   leading and joined and not redirected and command == words)
         return out
 
     def effect(self, world, command, forked, words, handed=(), plain=False):
         """The worlds COMMAND leaves WORLD in; FORKED when it runs in a child.
         HANDED are the `NAME=value` words before it, which a child shell and
-        `eval` read set; PLAIN when it is the first words of the line, bare:
-        no wrapper, no `NAME=value` and no redirection."""
+        `eval` read set; PLAIN when it is the first words of the line, bare
+        (no wrapper, no `NAME=value`, no redirection) and joined by `&&`."""
         name = os.path.basename(command[0]) if command else ""
         args = [word for word in command[1:] if not word.startswith("-")]
         # a builtin's effect reaches this shell; a path names a program
@@ -1334,8 +1337,9 @@ class Reader:
         return out | with_status({world}, {True, False})
 
     def certain(self, command, world, variables, moves):
-        """True when this `cd`, the first words of the line and bare (PLAIN
-        in effect()), cannot fail and lands where the reader says (sd:14035).
+        """True when this `cd`, the first words of the line, bare and joined
+        to the rest by `&&` (PLAIN in effect()), cannot fail and lands where
+        the reader says (sd:14035).
 
         Bash decides that from more than the folder, so each of these keeps
         the failed world: a `cd` after any command, keyword, `{` or `(`
