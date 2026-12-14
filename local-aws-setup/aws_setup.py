@@ -451,6 +451,15 @@ class Setup:
     def secret_name(self):
         return vault.name(self.a.name, self.a.agent_user)
 
+    def require_stable_path(self):
+        """keys and rotate write the secrets.sh path into the profile: one
+        a removed worktree takes with it is refused before any key is made
+        (review of sd:13913)."""
+        try:
+            vault.secrets_sh()
+        except vault.Failed as error:
+            raise Die(error) from None
+
     def require_terminal(self, command):
         """keys and rotate write 1Password, which asks on a terminal; a job
         has only the read-only service account (ruling #128728)."""
@@ -492,7 +501,12 @@ class Setup:
         then no static key, which the CLI would read first. False when a
         step failed."""
         a = self.a
-        for field, value in (("credential_process", vault.process_command(secret)),
+        try:
+            command = vault.process_command(secret)
+        except vault.Failed as error:
+            warn(error)
+            return False
+        for field, value in (("credential_process", command),
                              ("region", a.agent_region)):
             if run(["aws", "configure", "set", field, value, "--profile", a.agent_profile],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)[0] != 0:
@@ -688,6 +702,7 @@ class Setup:
         self.require_aws()
         self.refuse_dry_run("keys")
         self.require_terminal("keys")
+        self.require_stable_path()
         self.propagation()
         status, static = self.configure_get("aws_access_key_id")
         name = self.secret_name()
@@ -732,6 +747,7 @@ class Setup:
         self.require_aws()
         self.refuse_dry_run("rotate")
         self.require_terminal("rotate")
+        self.require_stable_path()
         self.propagation()
         # Kept so the profile can be put back exactly as it was: a static
         # key with its secret, or a 1Password one by its registry line.

@@ -366,7 +366,9 @@ Prerequisites: `aws` CLI v2, Python 3, and an admin login for the account.
    date 90 days out that `secrets.sh doctor` reports once passed. The profile
    reads it through `credential_process = <checkout>/local-secrets/secrets.sh
    get aws-<account>-<user>-key`, about a second per CLI call, and
-   `~/.aws/credentials` holds no agent key. On a second machine, `keys`
+   `~/.aws/credentials` holds no agent key. Run from a linked worktree, it
+   names the main checkout's copy, since a worktree goes once its branch
+   lands; it refuses when that copy is missing. On a second machine, `keys`
    finds the key 1Password already holds and points the profile at it; it
    never makes a second key, which would take the user's last key slot.
    With no registry line here but a key the user already holds, it refuses:

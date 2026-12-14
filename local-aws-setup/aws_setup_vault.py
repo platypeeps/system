@@ -56,8 +56,31 @@ def registry() -> Path:
     return (stc.root(dict(os.environ)) / "secrets" / "secrets.list").resolve()
 
 
-def process_command(secret: str) -> str:
-    return "%s get %s" % (shlex.quote(str(SECRETS_SH)), secret)
+def secrets_sh(root: Path = HERE.parent) -> Path:
+    """The secrets.sh a credential_process may name: one that outlives
+    this run (review of sd:13913). In a linked worktree, whose `.git` is a
+    file, that is the main checkout's; a worktree is removed after its
+    branch lands, and the profile would break with it. Raises Failed when
+    the main checkout has none or the `.git` file does not read."""
+    dotgit = root / ".git"
+    if not dotgit.is_file():
+        return root / "local-secrets" / "secrets.sh"
+    try:
+        line = dotgit.read_text(encoding="utf-8").strip()
+        gitdir = (root / line.split("gitdir:", 1)[1].strip()).resolve()
+        common = (gitdir / (gitdir / "commondir").read_text(encoding="utf-8").strip()).resolve()
+    except (OSError, IndexError) as error:
+        raise Failed("%s does not read as a worktree's .git file: %s" % (dotgit, error)) from None
+    found = common.parent / "local-secrets" / "secrets.sh"
+    if common.name != ".git" or not found.is_file():
+        raise Failed("%s is a linked worktree and its main checkout has no %s; run this "
+                     "from the main checkout, so the profile does not name a path the "
+                     "worktree takes with it" % (root, found))
+    return found
+
+
+def process_command(secret: str, root: Path = HERE.parent) -> str:
+    return "%s get %s" % (shlex.quote(str(secrets_sh(root))), secret)
 
 
 def payload(key_id: str, secret: str) -> str:

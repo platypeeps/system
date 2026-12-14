@@ -40,6 +40,9 @@ import unittest.mock
 from datetime import datetime
 
 HERE = pathlib.Path(__file__).resolve().parent
+# The secrets.sh the suite's credential_process runs: this checkout's,
+# wherever it sits, so a run from a linked worktree tests its own copy.
+PINNED_SECRETS_SH = HERE.parent.parent / "local-secrets" / "secrets.sh"
 SCRIPT = HERE.parent / "aws-setup.sh"
 README = HERE.parent / "README.md"
 FAKE = HERE / "fake_aws.py"
@@ -194,17 +197,24 @@ class Sandbox:
                 ini.write(handle)
         return self
 
+    def python(self, name="python-pinned", patch=""):
+        """A python for aws-setup.sh whose secrets.sh is PINNED_SECRETS_SH,
+        so the suite never depends on where its checkout sits; `patch` is
+        more Python run before the script."""
+        wrapper = self.dir / name
+        wrapper.write_text(
+            "#!%s\nimport pathlib, runpy, sys\nsys.path.insert(0, %r)\nimport aws_setup_vault\n"
+            "aws_setup_vault.secrets_sh = lambda root=None: pathlib.Path(%r)\n%s"
+            "sys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n"
+            % (sys.executable, str(HERE.parent), str(PINNED_SECRETS_SH), patch))
+        wrapper.chmod(0o755)
+        return wrapper
+
     def strip_misses(self):
         """A python for aws-setup.sh whose strip_static changes nothing: a
         static key line the strip cannot see, whatever form it takes."""
-        wrapper = self.dir / "python-strip-misses"
-        wrapper.write_text(
-            "#!%s\nimport runpy, sys\nsys.path.insert(0, %r)\nimport aws_setup_vault\n"
-            "aws_setup_vault.strip_static = lambda profile: None\n"
-            "sys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n"
-            % (sys.executable, str(HERE.parent)))
-        wrapper.chmod(0o755)
-        return wrapper
+        return self.python("python-strip-misses",
+                           "aws_setup_vault.strip_static = lambda profile: None\n")
 
     @property
     def credentials(self):
@@ -303,6 +313,7 @@ class Sandbox:
                     "KEY_PROPAGATION_SLEEP": "0",
                     "FAKE_OP": str(self.op),
                     "OP_SERVICE_ACCOUNT_TOKEN": "sa",
+                    "PYTHON": str(self.python()),
                     **environment,
                 },
             )
@@ -1016,7 +1027,7 @@ class CommandCase(unittest.TestCase):
         # nor a registry line naming it.
         box = self.ready()
         box.identity(NEW_KEY, AGENT_ARN)
-        process = "%s get aws-x-agent-key" % shlex.quote(str(HERE.parent.parent / "local-secrets/secrets.sh"))
+        process = "%s get aws-x-agent-key" % shlex.quote(str(PINNED_SECRETS_SH))
         box.refuse("configure", "set", "credential_process", process,
                    stderr="cannot write the config file")
         done = box.run("keys", "x")
@@ -1855,6 +1866,40 @@ class RoleAndRuleCase(unittest.TestCase):
         done = box.run("simulate", "x")
         for action in DISK_ROUTES:
             self.assertIn("PASS explicitDeny " + action + " ", done.stdout)
+
+
+class StableSecretsShCase(unittest.TestCase):
+    """credential_process names a secrets.sh that outlives the run: never
+    one inside a linked worktree (review of sd:13913)."""
+
+    def setUp(self):
+        sys.path.insert(0, str(HERE.parent))
+        self.addCleanup(sys.path.remove, str(HERE.parent))
+        import aws_setup_vault
+        self.vault = aws_setup_vault
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.main = pathlib.Path(tmp.name).resolve() / "main"
+        self.tree = pathlib.Path(tmp.name).resolve() / "wt"
+        gitdir = self.main / ".git" / "worktrees" / "wt"
+        gitdir.mkdir(parents=True)
+        (gitdir / "commondir").write_text("../..\n")
+        (self.main / "local-secrets").mkdir()
+        (self.main / "local-secrets" / "secrets.sh").write_text("")
+        (self.tree / "local-secrets").mkdir(parents=True)
+        (self.tree / ".git").write_text("gitdir: %s\n" % gitdir)
+
+    def test_a_linked_worktree_names_the_main_checkout(self):
+        command = self.vault.process_command("n", self.tree)
+        self.assertEqual(command, "%s get n" % shlex.quote(str(self.main / "local-secrets/secrets.sh")))
+
+    def test_the_main_checkout_names_its_own(self):
+        self.assertEqual(self.vault.secrets_sh(self.main), self.main / "local-secrets/secrets.sh")
+
+    def test_a_worktree_whose_main_checkout_has_none_is_refused(self):
+        (self.main / "local-secrets" / "secrets.sh").unlink()
+        with self.assertRaises(self.vault.Failed):
+            self.vault.process_command("n", self.tree)
 
 
 class StripStaticCase(unittest.TestCase):
