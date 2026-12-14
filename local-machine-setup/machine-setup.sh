@@ -3053,6 +3053,14 @@ cron_job_file() { # job
 # holds no runner once its sibling's hold ends (sd:14017). A schedule
 # the operator changed since is an edit, read as the file is.
 RESTORED_MARK="# restored by machine-setup while its runner waits: "
+# Does this copy carry the mark and still hold exactly the schedule it
+# names? The stage's own restored copy, which runner_norun's steps keep.
+cron_copy_restored() { # job file
+  ccs_mark=$(grep -F -- "$RESTORED_MARK" "$1" 2>/dev/null | head -n 1) || ccs_mark=""
+  ccs_sched=${ccs_mark#"$RESTORED_MARK"}
+  [ -n "$ccs_mark" ] && [ "$ccs_sched" != "$ccs_mark" ] &&
+    [ -z "$(grep '^JOB_SCHEDULE=' "$1" | grep -vxF -- "$ccs_sched")" ]
+}
 cron_copy_from_example() { # job file, job
   cce_mark=$(grep -F -- "$RESTORED_MARK" "$1" 2>/dev/null | head -n 1) || cce_mark=""
   cce_sched=${cce_mark#"$RESTORED_MARK"}
@@ -3256,7 +3264,9 @@ stage_cron() {
   # A `!name` line drops one, as it drops a fleet job.
   jobs=$( { manifest cron; printf '%s\n' "$repo_jobs"; printf '%s\n' "$host_jobs"; role_cron_jobs; } | awk 'NF && !seen[$0]++')
   jobs=$( { printf '%s\n' "$jobs"; runner_cron_jobs "$jobs"; } | awk 'NF && !seen[$0]++')
-  # Before any job: which runners wait, and whose steps keep their copies.
+  # Before any job: the steps no runner runs, which runners wait, and
+  # whose steps keep their copies.
+  runner_norun "$jobs"
   runner_hold "$jobs"
   # No return here: the sweep below still reports what is installed
   # (sd:10427).
@@ -4670,6 +4680,28 @@ RHEOF
     [ -n "$rh_held" ] || continue
     held_runners="$held_runners $rh_job"
     held_steps="$held_steps $rh_steps"
+  done
+}
+# The wanted steps no runner runs here: those of a runner this machine
+# does not run (a `!runner-…` line) or of one kept manual in its own
+# copy. Sets norun_steps; their restored calendars stay as they are
+# (sd:14017 review), or each run refreshed them to manual and restored
+# them again.
+runner_norun() { # wanted jobs
+  norun_steps=''
+  for rn_file in "$ROOT/local-cron-jobs/examples"/runner-*.job; do
+    [ -f "$rn_file" ] || continue
+    rn_job=$(basename "$rn_file" .job)
+    ! { sd_hub_only "$LABEL_PREFIX.cron.$rn_job" && is_satellite && ! hub_holder; } || continue
+    rn_steps=
+    for rn_step in $(runner_steps "$rn_file"); do
+      ! printf '%s\n' "$1" | grep -qxF -- "$rn_step" || rn_steps="$rn_steps $rn_step"
+    done
+    [ -n "$rn_steps" ] || continue
+    if printf '%s\n' "$1" | grep -qxF -- "$rn_job"; then
+      runner_calendar "$rn_job" >/dev/null 2>&1 && [ "$rc_kind" = manual ] || continue
+    fi
+    norun_steps="$norun_steps $rn_steps"
   done
 }
 # The cron stage's post-condition (sd:13704 lead ruling): each wanted
