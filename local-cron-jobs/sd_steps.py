@@ -53,6 +53,10 @@ HERE = Path(__file__).resolve().parent
 
 #: A job name as cron-jobs.sh takes one: no path, no option.
 JOB_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
+# A profile name as machine-setup takes it: capitals, `_` and `.` too,
+# but no slash and no leading dot, so it names a file in the profiles
+# folder and nothing outside it (sd:14017).
+PROFILE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 #: Under HOME: one job name per line, written whole by machine-setup's
 #: cron stage (stage_cron) when it could read every list it decides from.
 WANTED = ".local/state/cron-jobs/wanted"
@@ -170,7 +174,7 @@ def profile_drops(environ) -> set[str]:
             environ.get("SYSTEM_TOOLS_CONFIG") or os.path.join(
                 environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "system"),
             "machine-setup", "profiles")
-        if not JOB_NAME.fullmatch(name):
+        if not PROFILE_NAME.fullmatch(name):
             return set()
         text = Path(folder, f"{name}.cron").read_text(encoding="utf-8")
     except (OSError, UnicodeError):

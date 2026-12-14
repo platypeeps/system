@@ -3046,8 +3046,19 @@ cron_job_file() { # job
 # check too: the copy's blob is one the example's history holds. Exits 0
 # for such a copy, 1 for one git does not know (a local edit), and 2 when
 # git cannot answer: no git, no repository, or an example with no history.
+# The line runner_step_base adds to a copy whose base calendar it put
+# back. Such a copy is read as it was before: the line dropped and
+# JOB_SCHEDULE manual again, so an untouched one stays untouched and
+# holds no runner once its sibling's hold ends (sd:14017).
+RESTORED_MARK="# restored by machine-setup: the base calendar, while its runner waits"
 cron_copy_from_example() { # job file, job
-  cce_blob=$(git -C "$ROOT" hash-object --no-filters -- "$1" </dev/null 2>/dev/null) || return 2
+  if grep -qxF -- "$RESTORED_MARK" "$1" 2>/dev/null; then
+    cce_blob=$(grep -vxF -- "$RESTORED_MARK" "$1" |
+      sed 's/^JOB_SCHEDULE=.*/JOB_SCHEDULE="manual"/' |
+      git -C "$ROOT" hash-object --no-filters --stdin 2>/dev/null) || return 2
+  else
+    cce_blob=$(git -C "$ROOT" hash-object --no-filters -- "$1" </dev/null 2>/dev/null) || return 2
+  fi
   cce_hist=$(git -C "$ROOT" log --no-abbrev --raw --format= \
     -- "local-cron-jobs/examples/$2.job" </dev/null 2>/dev/null) || return 2
   [ -n "$cce_hist" ] || return 2
@@ -4715,8 +4726,9 @@ runner_step_base() { # step, why
   fi
   echo "  DIFFERS $1 — $2; its base calendar ($rsb_base) is back in $rsb_file"
   run_ok backup_file "$rsb_file" &&
-    run_ok sh -c 'sed "s/^JOB_SCHEDULE=.*/JOB_SCHEDULE=\"$1\"/" "$2" > "$2.tmp" && mv -f "$2.tmp" "$2"' \
-      sh "$rsb_base" "$rsb_file" &&
+    run_ok sh -c 'sed "s/^JOB_SCHEDULE=.*/JOB_SCHEDULE=\"$1\"/" "$2" > "$2.tmp" &&
+        { grep -qxF -- "$3" "$2.tmp" || printf "%s\n" "$3" >> "$2.tmp"; } && mv -f "$2.tmp" "$2"' \
+      sh "$rsb_base" "$rsb_file" "$RESTORED_MARK" &&
     cron_jobs install "$1"
 }
 # Ask the fence once, in the main shell, before any pipeline.
@@ -8586,13 +8598,20 @@ cmd_doctor() {
     fi
     hub_ask
     jobs=$( { manifest cron; repo_cron_jobs; printf '%s\n' "$dr_host"; role_cron_jobs; } | awk 'NF && !seen[$0]++')
-    jobs=$( { printf '%s\n' "$jobs"; runner_cron_jobs "$jobs"; } | awk 'NF && !seen[$0]++' \
-      | awk -v p="$LABEL_PREFIX.cron." '{ print p $0 }')
+    jobs=$( { printf '%s\n' "$jobs"; runner_cron_jobs "$jobs"; } | awk 'NF && !seen[$0]++')
+    # The cron stage installs no held runner (runner_hold): not loaded is
+    # the wanted state there, not a warning (sd:14017). Its DIFFERS lines
+    # are the cron stage's to print.
+    seed_dir=$(cron_jobs_dir 2>/dev/null) || seed_dir=""
+    runner_hold "$jobs" >/dev/null
+    jobs=$(printf '%s\n' "$jobs" | awk -v p="$LABEL_PREFIX.cron." 'NF { print p $0 }')
     for label in $labels $jobs; do
       # The cron and agents stages' guard: a satellite never loads these, so
       # not loaded is the wanted state, not a warning (sd:4797).
       if sd_hub_only "$label" && is_satellite && ! hub_holder; then
         echo "  SKIP    $label — hub only, and this machine is a satellite"
+      elif printf '%s\n' $held_runners | grep -qxF -- "${label#"$LABEL_PREFIX.cron."}"; then
+        echo "  SKIP    $label — held: a step keeps its own calendar (update cron names it)"
       # The cron stage leaves it off, and the runner skips its tick.
       elif [ "$label" = "$LABEL_PREFIX.cron.build-dispatch" ] && ! plain_hub && ! hub_holder &&
           ! dispatch_pack_held; then
