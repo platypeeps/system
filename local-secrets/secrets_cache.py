@@ -156,6 +156,13 @@ def read_all(names, env, out) -> dict[str, bytes] | None:
         rc, text, why = op_inject(op_template(ops, refs, cut), signed)
         if rc != 0:
             print(f"CACHE: op inject {why}; nothing written", file=out)
+            if rc is not None:
+                # One name's failure fails the batch: ask for each alone,
+                # so the report names the ref op refuses (sd:14033).
+                for name in ops:
+                    one, _, alone = op_inject(op_template([name], refs, cut), signed)
+                    if one != 0:
+                        print(f"CACHE {name}: {refs[name]} does not read: op inject {alone}", file=out)
             return None
         parts = text.split(f"{cut} ".encode())
         got = {}

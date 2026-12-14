@@ -1239,8 +1239,8 @@ class ShellCache(Fixture):
                 self.assertEqual(self.cache.read_bytes(), old)
 
     def test_a_failed_inject_names_ops_error_and_the_ref(self):
-        # sd:14032: "op inject exited 1" alone left the nightly refill's
-        # cause unknown; op's own error line names it.
+        # sd:14032, sd:14033: "op inject exited 1" alone left the nightly
+        # refill's cause unknown; one missing item fails the whole batch.
         self.registry_shell({"alpha-token": "a1", "beta-token": "b1"})
         (self.op / "system-tools/beta-token/credential").unlink()
         done = self.run_verb("cache")
@@ -1248,6 +1248,9 @@ class ShellCache(Fixture):
         self.assertIn("CACHE: op inject exited 1: [ERROR] 2026/12/13 10:00:00 could not"
                       " resolve op://system-tools/beta-token/credential: item not found?[0m;"
                       " nothing written", done.stdout)
+        self.assertIn("CACHE beta-token: op://system-tools/beta-token/credential does not"
+                      " read: op inject exited 1", done.stdout)
+        self.assertNotIn("CACHE alpha-token", done.stdout)
         self.assertNotIn("a1", done.stdout + done.stderr)
         self.assertFalse(self.cache.exists())
 
