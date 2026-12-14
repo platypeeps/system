@@ -220,11 +220,12 @@ def own_calendar(path: Path, run=subprocess.run):
     return value if done.returncode == 0 and value else UNKNOWN
 
 
-def installed_agent(step: str, environ) -> bool:
-    """Whether the step's own plist is installed, at the path cron-jobs.sh
-    install writes (plist_for): ~/Library/LaunchAgents/<prefix>.cron.<step>.plist,
-    the prefix as st_label_prefix reads it. False when it cannot be told:
-    the runner then runs the step rather than leave it to no agent."""
+def installed_agent(step: str, environ) -> str | None:
+    """The step's label when its own plist is installed, at the path
+    cron-jobs.sh install writes (plist_for):
+    ~/Library/LaunchAgents/<prefix>.cron.<step>.plist, the prefix as
+    st_label_prefix reads it. None when it cannot be told: the runner
+    then runs the step rather than leave it to no agent."""
     home = environ.get("HOME") or os.path.expanduser("~")
     try:
         # Here, not at the top: the other steps need no lib/ beside them.
@@ -232,8 +233,21 @@ def installed_agent(step: str, environ) -> bool:
             sys.path.insert(0, str(HERE.parent / "lib"))
         import system_tools_config
         prefix = system_tools_config.label_prefix(dict(environ))
-        return Path(home, "Library/LaunchAgents", f"{prefix}.cron.{step}.plist").is_file()
+        label = f"{prefix}.cron.{step}"
+        return label if Path(home, "Library/LaunchAgents", f"{label}.plist").is_file() else None
     except (ImportError, OSError, ValueError, UnicodeError):
+        return None
+
+
+def loaded_agent(label: str, run=subprocess.run) -> bool:
+    """Whether launchd holds the label: a plist on disk that a failed
+    bootstrap or a bootout left unloaded runs no calendar (sd:13920).
+    False when launchctl cannot answer, as for installed_agent."""
+    try:
+        return run(["launchctl", "print", f"gui/{os.getuid()}/{label}"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   stdin=subprocess.DEVNULL, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
         return False
 
 
@@ -283,11 +297,16 @@ def plan(environ, step: str, run=subprocess.run, say=print) -> tuple[bool, str |
         say(f"skipped: {step} is not one of this machine's jobs (~/{WANTED})")
         return False, None
     kept = kept_calendar(step, path, run, say)
-    if kept and not installed_agent(step, environ):
-        # A lost plist runs no calendar: left out, the step ran nowhere
-        # (lead review, sd:13704).
-        say(f"runs here: {step} has a calendar but no installed agent")
-        kept = None
+    if kept:
+        label = installed_agent(step, environ)
+        if label is None:
+            # A lost plist runs no calendar: left out, the step ran nowhere
+            # (lead review, sd:13704).
+            say(f"runs here: {step} has a calendar but no installed agent")
+            kept = None
+        elif not loaded_agent(label, run):
+            say(f"runs here: {step} has a calendar but launchd has not loaded its agent")
+            kept = None
     return True, kept
 
 

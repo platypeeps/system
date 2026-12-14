@@ -123,7 +123,8 @@ class OrderedRunners(unittest.TestCase):
                    profile: str | None = None, own: dict[str, str] | None = None,
                    host: dict[str, str] | None = None, agents: list[str] = (),
                    env: dict[str, str] | None = None,
-                   args: list[str] | None = None) -> tuple[int, list[str], str]:
+                   args: list[str] | None = None,
+                   loaded: list[str] | None = None) -> tuple[int, list[str], str]:
         """Run the runner's command. `wanted` is the cron stage's record of
         this machine's jobs, as text; None leaves no record. `defined` names
         the steps with a job file here (default: every step); `dirs_rc` is
@@ -137,7 +138,8 @@ class OrderedRunners(unittest.TestCase):
         own plist is installed, under the default label prefix unless
         `env` sets SYSTEM_TOOLS_LABEL_PREFIX; `env` adds to the run's
         environment. `args` runs `sd_steps.py ARGS...` in place of the
-        runner's command."""
+        runner's command. `loaded` names the steps whose label a stub
+        `launchctl print` finds loaded (default: `agents`)."""
         import shutil
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
@@ -152,6 +154,14 @@ class OrderedRunners(unittest.TestCase):
             prefix = (env or {}).get("SYSTEM_TOOLS_LABEL_PREFIX") or "local.system-tools"
             for step in agents:
                 (launch / f"{prefix}.cron.{step}.plist").write_text("<plist/>\n")
+            stubs = root / "stubs"
+            stubs.mkdir()
+            names = " ".join(agents if loaded is None else loaded)
+            (stubs / "launchctl").write_text(
+                '#!/bin/sh\n[ "$1" = print ] || exit 1\n'
+                f'for j in {names}; do [ "${{2##*.cron.}}" != "$j" ] || exit 0; done\n'
+                'exit 113\n')
+            (stubs / "launchctl").chmod(0o755)
             log = root / "calls"
             (folder / "cron-jobs.sh").write_text(
                 'if [ "$1" = dirs ]; then echo "$JOBS/host name"; echo "$JOBS"; exit "$DIRS_RC"; fi\n'
@@ -179,7 +189,7 @@ class OrderedRunners(unittest.TestCase):
             if args is not None:
                 command = " ".join(["python3", f"'{folder}/sd_steps.py'", *args])
             run = subprocess.run(["/bin/bash", "-c", command], capture_output=True, text=True,
-                                 timeout=30, env={"PATH": os.environ.get("PATH", ""),
+                                 timeout=30, env={"PATH": f"{stubs}:{os.environ.get('PATH', '')}",
                                                   "HOME": str(root / "home"),
                                                   "CALLS": str(log), "FAIL": fail,
                                                   "JOBS": str(jobs), "DIRS_RC": str(dirs_rc),
@@ -376,6 +386,18 @@ class OrderedRunners(unittest.TestCase):
                         self.assertEqual(rc, 0, out)
                         self.assertIn(f"runs here: {step} has a calendar but no installed agent",
                                       out)
+
+    def test_a_calendar_step_whose_agent_launchd_has_not_loaded_runs_here(self) -> None:
+        """sd:13920: a plist on disk that launchd never loaded (a failed
+        bootstrap, a bootout) runs no calendar; read as installed, the
+        step ran nowhere that night. launchd decides, not the file."""
+        custom = 'JOB_SCHEDULE="10 2 * * *"\nJOB_COMMAND="true"\n'
+        steps = RUNNERS["runner-backup-nightly"]
+        rc, calls, out = self.run_runner("runner-backup-nightly", own={"sd-db-backup": custom},
+                                         agents=["sd-db-backup"], loaded=[])
+        self.assertEqual(calls, [f"run {s}" for s in steps], out)
+        self.assertIn("runs here: sd-db-backup has a calendar but launchd has not "
+                      "loaded its agent", out)
 
     def test_the_agent_is_looked_up_under_the_label_prefix(self) -> None:
         """cron-jobs.sh names a plist <prefix>.cron.<job>: a plist under

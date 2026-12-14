@@ -3239,7 +3239,9 @@ stage_cron() {
   # no profile line named them, so the hub ran no needs sweep (sd:10411).
   # A `!name` line drops one, as it drops a fleet job.
   jobs=$( { manifest cron; printf '%s\n' "$repo_jobs"; printf '%s\n' "$host_jobs"; role_cron_jobs; } | awk 'NF && !seen[$0]++')
-  jobs=$( { printf '%s\n' "$jobs"; runner_cron_jobs "$jobs"; } | awk 'NF && !seen[$0]++')
+  # Runners first: a step's copy goes manual only once its runner loaded
+  # (sd:13920), so the loop has to know before it reaches the step.
+  jobs=$( { runner_cron_jobs "$jobs"; printf '%s\n' "$jobs"; } | awk 'NF && !seen[$0]++')
   # Before any job: which runners wait, and whose steps keep their copies.
   runner_hold "$jobs"
   # No return here: the sweep below still reports what is installed
@@ -3264,7 +3266,7 @@ stage_cron() {
   # from: the same test as the sweep's, so an unread fence, which reads
   # as "not the holder", never drops the role's jobs from it.
   cw_file="$HOME/.local/state/cron-jobs/wanted"
-  cw_tmp=""
+  cw_tmp="" unloaded_steps=""
   if [ "$APPLY" -eq 1 ] && [ "$sweep" = 1 ]; then
     if mkdir -p "$(dirname "$cw_file")" && : > "$cw_file.tmp"; then
       cw_tmp="$cw_file.tmp"
@@ -3317,7 +3319,7 @@ stage_cron() {
       else
         case "$cf" in
           "$seed_dir"/*)
-            if printf '%s\n' $held_steps | grep -qxF -- "$j"; then
+            if printf '%s\n' $held_steps $unloaded_steps | grep -qxF -- "$j"; then
               cron_copy_refresh "$cf" "$j" keep
             else
               cron_copy_refresh "$cf" "$j"
@@ -3364,6 +3366,15 @@ stage_cron() {
       cron_jobs install "$j"
     else
       echo "  ok      $j"
+    fi
+    # A runner launchd does not hold after all that (a failed bootstrap)
+    # runs no step tonight: its steps keep their own calendars, and the
+    # next update migrates them once it loads (sd:13920).
+    case "$j" in runner-*) ;; *) continue ;; esac
+    [ "$APPLY" -eq 1 ] && [ -f "$ROOT/local-cron-jobs/examples/$j.job" ] || continue
+    if ! launchctl print "gui/$(id -u)/$LABEL_PREFIX.cron.$j" >/dev/null 2>&1; then
+      echo "  FAILED  $j — launchd has not loaded it; its steps keep their own calendars until it does"
+      unloaded_steps="$unloaded_steps $(runner_steps "$ROOT/local-cron-jobs/examples/$j.job" | tr '\n' ' ')"
     fi
   done
   if [ -n "$cw_tmp" ] && ! mv -f "$cw_tmp" "$cw_file"; then
