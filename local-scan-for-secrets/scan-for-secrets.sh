@@ -468,11 +468,11 @@ fi
 # export left above, and most carry no prefix the pattern pass knows.
 # store_pairs.py prints them to this substitution alone: memory only, never
 # a file or an argument. Refresh keeps to env.sh: it writes what it reads.
+s4s_store_rc=0
 if [ "$MODE" != refresh ] && [ "$MODE" != prune ]; then
   export S4S_PAIRS
   # Its output stands even when it exits non-zero: a failure after some
   # values read keeps those (review of sd:13543).
-  s4s_store_rc=0
   S4S_STORE_PAIRS=$(python3 "$DIR/store_pairs.py") || s4s_store_rc=$?
   [ "$s4s_store_rc" -eq 0 ] \
     || echo "local-secrets values: store_pairs.py exited $s4s_store_rc; searching the values it printed" >&2
@@ -1674,6 +1674,11 @@ else
 fi
 
 echo "== done"
+# A store that did not read searched none of its values: say so, never
+# plain "no secrets found" (sd:13819). store_pairs.py named each on stderr.
+if [ "$s4s_store_rc" -ne 0 ]; then
+  echo "local-secrets values were not searched in full: store_pairs.py exited $s4s_store_rc"
+fi
 if [ "$FOUND" -gt 0 ]; then
   echo "findings above — matches truncated, open the files to inspect"
   exit 2
@@ -1682,4 +1687,8 @@ if [ "$TRANSIENT_FOUND" -gt 0 ]; then
   echo "only transient findings — reported above, in dirs their tool rewrites, not treated as a leak (exit 0)"
   exit 0
 fi
-echo "no secrets found"
+if [ "$s4s_store_rc" -ne 0 ]; then
+  echo "nothing found in what was searched"
+else
+  echo "no secrets found"
+fi

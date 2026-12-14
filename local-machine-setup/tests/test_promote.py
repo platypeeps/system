@@ -27,7 +27,11 @@ def utc_today():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
 ROLE_AGENTS = [f"{PREFIX}.sd-dashboard", f"{PREFIX}.sd-serve"]
 ROLE_JOBS = ["sd-db-backup", "sd-db-backup-hourly", "offsite-verify", "shadow-sync-nightly",
-             "night-build", "build-dispatch", "needs-sweep-nightly", "skill-intake-weekly"]
+             "runner-backup-nightly", "night-build", "build-dispatch", "needs-sweep-nightly", "skill-intake-weekly"]
+# The role jobs the cron stage installs here. The fixtures' step copies
+# keep their own calendars (50 * * * *), so the stage holds
+# runner-backup-nightly and its steps run on those calendars (sd:13704).
+INSTALLED_ROLE_JOBS = [j for j in ROLE_JOBS if j != "runner-backup-nightly"]
 # The logins the role needs and no machine copies (sd:5986, #31094): promote
 # lists each login, the hand-back each sign-out.
 # The Google logins are listed again (sd:11928): the promoted hub serves
@@ -298,7 +302,7 @@ class PromoteCase(unittest.TestCase):
         (f.home / ".config/jev/enabled").write_text("off\n")
         # A weekly gate pass from an hour ago; the job's stamp is not there.
         self.gate_record = f.home / ".local/state/machine-setup/doctor-gate-last"
-        self.gate_stamp = self.tmp / "logs" / ".doctor-gate-weekly.stamp"
+        self.gate_stamp = self.tmp / "logs" / ".doctor-gate-nightly.stamp"
         self.write_gate_record("pass", datetime.timedelta(hours=1))
 
     def write_gate_record(self, verdict, ago, system_exit=0, pack_exit=0):
@@ -493,7 +497,7 @@ class Promote(PromoteCase):
         self.assertIn(f"restore --newest {self.nas}/sd-backups-hourly {self.nas}/sd-backups", self.calls("restore")[0])
         self.assertTrue((self.hourly / "2026-10-14.5" / "backup-manifest.json").exists(), "the hourly root was not seeded")
         self.assertEqual(["tailscale set --hostname=hub"], self.calls("tailscale set"))
-        self.assertEqual(sorted(ROLE_AGENTS + [f"{PREFIX}.cron.{j}" for j in ROLE_JOBS]), self.installed())
+        self.assertEqual(sorted(ROLE_AGENTS + [f"{PREFIX}.cron.{j}" for j in INSTALLED_ROLE_JOBS]), self.installed())
         self.assertEqual([f"prove {self.fixture.pack}/lib {HUB} {self.port} {self.fixture.db} 2026-10-14.5"],
                          self.calls("prove"))
         self.assertIn("writes after this time are lost", result.stdout)
@@ -911,7 +915,7 @@ class Promote(PromoteCase):
         self.assertEqual("8", self.marker_step())
         self.run_promote("--apply")
         self.assertIsNone(self.marker_step())
-        self.assertEqual(sorted(ROLE_AGENTS + [f"{PREFIX}.cron.{j}" for j in ROLE_JOBS]), self.installed())
+        self.assertEqual(sorted(ROLE_AGENTS + [f"{PREFIX}.cron.{j}" for j in INSTALLED_ROLE_JOBS]), self.installed())
 
     def test_a_backup_job_launchd_did_not_load_stops_at_step_8(self):
         """Round 4: the cron stage logs a failed bootstrap and exits 0, and the
@@ -941,7 +945,7 @@ class Promote(PromoteCase):
         (self.log.parent / "stub.log.fences").unlink()
         self.run_promote("--apply")
         self.assertIsNone(self.marker_step())
-        self.assertEqual(sorted(ROLE_AGENTS + [f"{PREFIX}.cron.{j}" for j in ROLE_JOBS]), self.installed())
+        self.assertEqual(sorted(ROLE_AGENTS + [f"{PREFIX}.cron.{j}" for j in INSTALLED_ROLE_JOBS]), self.installed())
 
     # Step 9.
 
@@ -961,7 +965,7 @@ class Promote(PromoteCase):
         self.hub_profile()
         self.run_promote("--apply")
         # A plain hub also seeds its NAS bulk copy, no role job (sd:10899).
-        self.assertEqual(sorted(ROLE_AGENTS + [f"{PREFIX}.cron.{j}" for j in ROLE_JOBS]
+        self.assertEqual(sorted(ROLE_AGENTS + [f"{PREFIX}.cron.{j}" for j in INSTALLED_ROLE_JOBS]
                                 + [f"{PREFIX}.cron.mirror-sync-nas"]), self.installed())
         self.assertEqual(1, len(self.calls("prove")))
         self.assertIsNone(self.marker_step())
@@ -970,7 +974,7 @@ class Promote(PromoteCase):
         """A hub profile that also names a satellite: holding the role still installs its hub-only labels."""
         self.hub_profile(satellite=True)
         self.run_promote("--apply")
-        self.assertEqual(sorted(ROLE_AGENTS + [f"{PREFIX}.cron.{j}" for j in ROLE_JOBS]), self.installed())
+        self.assertEqual(sorted(ROLE_AGENTS + [f"{PREFIX}.cron.{j}" for j in INSTALLED_ROLE_JOBS]), self.installed())
         self.assertIsNone(self.marker_step())
 
     def test_a_hub_profile_stopped_at_step_9_reads_as_the_holder(self):
@@ -1669,9 +1673,13 @@ class HubRole(unittest.TestCase):
                 self.assertEqual([], self.installed())
 
     def test_the_holder_gets_the_role_but_the_icloud_mirror(self):
+        """The fixture's step copies keep their own calendars, so the
+        backup runner waits and is not installed (sd:13704); its steps
+        run on those calendars."""
         self.update("agents", "holder")
         self.update("cron", "holder")
-        self.assertEqual(sorted(ROLE_AGENTS + [f"{PREFIX}.cron.{j}" for j in ROLE_JOBS]), self.installed())
+        self.assertEqual(sorted(ROLE_AGENTS + [f"{PREFIX}.cron.{j}" for j in INSTALLED_ROLE_JOBS]),
+                         self.installed())
 
     def test_the_live_hub_asks_no_fence(self):
         """A hub profile with no hub.json and no satellite: every stage runs as before the role existed."""

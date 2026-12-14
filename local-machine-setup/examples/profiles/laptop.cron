@@ -1,4 +1,7 @@
 # Cron jobs (local-cron-jobs) this profile installs.
+# Its manual steps run from the runner, which skips those not listed
+# here (sd:13704).
+runner-maintenance-nightly
 health-check-nightly
 repo-sync-nightly
 night-triage

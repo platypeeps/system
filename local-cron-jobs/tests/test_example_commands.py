@@ -26,6 +26,11 @@ from unittest import mock
 
 from tests.test_cron_jobs import FOLDER, Fixture
 
+import importlib.util
+_spec = importlib.util.spec_from_file_location("sd_steps", FOLDER / "sd_steps.py")
+sd_steps = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(sd_steps)
+
 EXAMPLES = FOLDER / "examples"
 
 # A pack interpreter, `sd` and `sd-ship` that only say they were the ones run.
@@ -1548,11 +1553,15 @@ class NightlyBackupGradeTest(unittest.TestCase):
 
         bound = int(re.search(r'st_step (\d+) sh \\"\$ROOT/\.\./local-mirror-sync/sd-backup-publish\.sh\\" nightly',
                               self.JOB.read_text()).group(1))
-        run = at(self.JOB.name)
+        # The runner starts sd-db-backup first; the step is manual (sd:13704).
+        run = at("runner-backup-nightly.job")
         self.assertFalse(busy(run), f"sd-db-backup starts at minute {run}, inside "
                          f"nas-full-copy's window {start}..{end}")
         self.assertFalse(busy(run + bound // 60), "the copy's bound reaches the window")
-        self.assertLess(run, at("offsite-verify.job"), "verify reads tonight's copy")
+        steps = re.search(r'runner ([\w -]+)"', (EXAMPLES / "runner-backup-nightly.job").read_text())
+        order = steps.group(1).split()
+        self.assertLess(order.index("sd-db-backup"), order.index("offsite-verify"),
+                        "verify reads tonight's copy")
 
     def test_a_copy_stopped_at_its_bound_warns_and_passes(self):
         """sd:11057: the snapshot is verified and local; the next night's
@@ -1942,6 +1951,18 @@ echo synced
 """
 
 
+def locked(times):
+    """A stand-in for subprocess.run whose first `times` runs lose the lock."""
+    def run(argv, **_kw):
+        run.calls += 1
+        locked_out = run.calls <= times
+        return subprocess.CompletedProcess(
+            argv, 1 if locked_out else 0,
+            b"error: database is locked\n" if locked_out else b"synced\n")
+    run.calls = 0
+    return run
+
+
 class ShadowSyncLockRetryTest(unittest.TestCase):
     """A run that loses the lock to another writer retries (sd:8437, sd:8550).
 
@@ -1972,7 +1993,10 @@ class ShadowSyncLockRetryTest(unittest.TestCase):
         return result, runs
 
     def test_the_default_wait_is_two_minutes(self):
-        self.assertIn("${SHADOW_SYNC_RETRY_WAIT:-120}", self.JOB.read_text())
+        waits = []
+        sd_steps.shadow_sync({"SD_PACK_ROOT": "/nonexistent.example.test"}, run=locked(5),
+                             sleep=waits.append)
+        self.assertEqual(waits, [120] * 4)
 
     def test_a_locked_run_is_retried_once_and_passes(self):
         result, runs = self.run_job(1, "database is locked")
@@ -1980,7 +2004,15 @@ class ShadowSyncLockRetryTest(unittest.TestCase):
         self.assertEqual(runs, ["shadow sync --strict"] * 2)
 
     def test_the_default_is_four_retries(self):
-        self.assertIn("${SHADOW_SYNC_RETRIES:-4}", self.JOB.read_text())
+        run = locked(9)
+        self.assertEqual(sd_steps.shadow_sync({}, run=run, sleep=lambda _s: None), 1)
+        self.assertEqual(run.calls, 5)
+
+    def test_a_retry_count_that_is_no_number_fails(self):
+        for value in ("-1", "x", "1e3", "\u0664", " 4"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    sd_steps.count({"SHADOW_SYNC_RETRIES": value}, "SHADOW_SYNC_RETRIES", 4)
 
     def test_a_run_locked_four_times_passes(self):
         # A 30-minute ship holds the lock past one retry (sd:8550).
@@ -1997,6 +2029,33 @@ class ShadowSyncLockRetryTest(unittest.TestCase):
         result, runs = self.run_job(1, "collection failed")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(runs, ["shadow sync --strict"])
+
+
+class SdStepsHelpTest(unittest.TestCase):
+    """Convention 1: help exits 0, a bare or unknown call exits 1."""
+
+    def test_help_and_bare_calls(self):
+        script = FOLDER / "sd_steps.py"
+        for args, rc, stream in ((["help"], 0, "stdout"), ([], 1, "stderr"), (["bogus"], 1, "stderr")):
+            with self.subTest(args=args):
+                run = subprocess.run([sys.executable, str(script), *args], capture_output=True,
+                                     text=True, timeout=30)
+                self.assertEqual(run.returncode, rc)
+                self.assertIn("shadow-sync", getattr(run, stream))
+
+
+class RunnerStepNamesTest(unittest.TestCase):
+    """sd:13704: a runner step is a job name, never a path or an option."""
+
+    def test_a_step_that_is_no_job_name_is_refused_before_any_run(self):
+        ran = []
+        for steps in ([], [""], ["../x"], ["-h"], ["a b"], ["job\nx"], ["\u00fcber"],
+                      ["UPPER"], ["a" * 5000 + "/"], ["ok-job", "../x"]):
+            with self.subTest(steps=steps):
+                with self.assertRaises(ValueError):
+                    sd_steps.runner({"HOME": "/nonexistent.example.test"}, steps,
+                                    run=lambda *a, **k: ran.append(a))
+        self.assertEqual(ran, [])
 
 
 class SkillIntakeWeeklyTest(unittest.TestCase):

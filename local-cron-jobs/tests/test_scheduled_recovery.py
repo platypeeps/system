@@ -33,6 +33,8 @@ class ScheduledRecovery(unittest.TestCase):
         shutil.copy2(SYSTEM / "local-cron-jobs/cron-jobs.sh", self.cron / "cron-jobs.sh")
         # `install` builds the job launcher from its source (sd:6456).
         shutil.copy2(SYSTEM / "local-cron-jobs/job-launch.c", self.cron / "job-launch.c")
+        # shadow-sync-nightly runs its retry loop from here (sd:13704).
+        shutil.copy2(SYSTEM / "local-cron-jobs/sd_steps.py", self.cron / "sd_steps.py")
         # cron-jobs.sh sources the shared config and bounded-step helpers
         # from its checkout.
         (self.cron.parent / "lib").mkdir()
@@ -43,7 +45,8 @@ class ScheduledRecovery(unittest.TestCase):
         self.config = self.root / "config"
         self.jobs = self.config / "cron-jobs/jobs"
         self.jobs.mkdir(parents=True)
-        for job in ("sd-db-backup", "sd-db-backup-hourly", "shadow-sync-nightly"):
+        for job in ("sd-db-backup", "sd-db-backup-hourly", "shadow-sync-nightly",
+                    "runner-backup-nightly"):
             shutil.copy2(SYSTEM / f"local-cron-jobs/examples/{job}.job", self.jobs / f"{job}.job")
         # The jobs run the pack's bin/sd-db. An installed job names no
         # SD_PACK_ROOT, so the pack stands where the default looks.
@@ -69,8 +72,9 @@ class ScheduledRecovery(unittest.TestCase):
     def test_both_profile_jobs_install_with_their_real_calendar_and_verify(self):
         # The machine profile that lists these jobs is private configuration and
         # is not in this repository; the jobs themselves are.
-        # 05:05, after nas-full-copy leaves the share (sd:11551).
-        for job, hour, minute in (("sd-db-backup", 5, 5),):
+        # 05:05, after nas-full-copy leaves the share (sd:11551); the
+        # runner starts sd-db-backup then, which is manual (sd:13704).
+        for job, hour, minute in (("runner-backup-nightly", 5, 5),):
             result = self.run_job("install", job)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             path = self.fixture.path / f"Library/LaunchAgents/{PREFIX}{job}.plist"
@@ -80,6 +84,14 @@ class ScheduledRecovery(unittest.TestCase):
                 calendar = calendar[0]
             self.assertEqual((calendar["Hour"], calendar["Minute"]), (hour, minute))
             self.assertEqual(self.run_job("verify", job).returncode, 0)
+
+    def test_the_nightly_backup_step_installs_with_no_calendar(self):
+        """sd:13704: scheduled beside its runner it would snapshot twice."""
+        result = self.run_job("install", "sd-db-backup")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        path = self.fixture.path / f"Library/LaunchAgents/{PREFIX}sd-db-backup.plist"
+        self.assertNotIn("StartCalendarInterval", plistlib.loads(path.read_bytes()))
+        self.assertEqual(self.run_job("verify", "sd-db-backup").returncode, 0)
 
     def test_the_hourly_job_installs_every_hour_at_fifty(self):
         result = self.run_job("install", "sd-db-backup-hourly")
