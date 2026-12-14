@@ -36,7 +36,10 @@ Usage: secrets.sh <command>
               BAD (a rotate-by that is no date, or a line of more than
               five fields: a ref with a space),
               UNREGISTERED (a `@secret:<name>` in a config file with no
-              line), UNUSED (a line no config file names; a warning).
+              line), UNUSED (a line no config file names; a warning),
+              LEGACY (a shell-* name from before the
+              <system>-<target>-<purpose> names that nothing on this
+              machine reads; a warning, not a delete advice).
               CACHE (the shell cache is missing, unreadable, filled
               over two days ago, or lacks a `used-by shell` name
               ~/.config/shell/env.sh reads).
@@ -64,6 +67,8 @@ Usage: secrets.sh <command>
               The same for ~/.config/shell/env.sh, then `cache`, then a
               new env.sh whose lines read the cache, put in place only when
               it exports what the old one does in clean sh and zsh shells.
+              A line it rewrote before that reads a shell-* name or the
+              old missing mark moves again, its value read from the store.
   test        Run this folder's tests.
   help        This text.
 
@@ -180,6 +185,17 @@ doctor() {
             *,shell,*) ;; # env.sh reads it from the cache, not as @secret:
             *) printf '%s\n' "$refs" | grep -Fxq -- "$name" ||
                 echo "UNUSED  $name: no config file names @secret:$name" ;;
+        esac
+        # sd:13896 B3: a shell-* name still reads; it goes once every
+        # machine's `import --write shell` moved env.sh to the new name.
+        # A name env.sh or a config file still reads is no legacy one:
+        # `export TOKEN=` keeps shell-token. No delete advice: this machine
+        # cannot see what another reads (review of sd:13900).
+        case "$name" in
+            shell-*) cached=__st_s_$(printf '%s' "$name" | tr '.-' '__')
+                printf '%s\n' "$refs" | grep -Fxq -- "$name" ||
+                    grep -Eq "[$][{]$cached([^A-Za-z0-9_]|$)" "$HOME/.config/shell/env.sh" 2>/dev/null ||
+                    echo "LEGACY  $name: not read on this machine" ;;
         esac
         if [ -n "$problem" ]; then bad=1; else echo "ok      $name"; fi
     done

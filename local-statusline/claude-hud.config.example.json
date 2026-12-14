@@ -2,6 +2,7 @@
   "display": {
     "contextValue": "both",
     "showDuration": true,
+    "showEffortLevel": true,
     "showSessionTokens": true,
     "showTokenBreakdown": true,
     "showPromptCache": true,
