@@ -240,7 +240,9 @@ A prompt job that sets `JOB_ALLOWED_TOOLS` runs under
 `--permission-mode dontAsk`, `--restricted` and `--strict-mcp-config`: no
 inherited settings grant, no MCP server, and only the tools its rules name,
 for example `JOB_ALLOWED_TOOLS="Read Grep Bash(gh pr view:*)"`.
-`JOB_DISALLOWED_TOOLS` adds deny rules. A prompt job that sets neither still
+`JOB_DISALLOWED_TOOLS` adds deny rules. `--restricted` loads no skills, so a
+`Skill` rule is refused at load: have the prompt read the skill's file
+instead (sd:14085). A prompt job that sets neither still
 runs with `--dangerously-skip-permissions` and logs
 `permissions: unrestricted`, and `watchdog` flags it each day (sd:13576).
 `JOB_UNRESTRICTED=1` is a legacy job's explicit opt-in to that skip; it

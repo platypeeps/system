@@ -373,6 +373,12 @@ load_job() {
   if [ -n "$JOB_ALLOWED_TOOLS" ] && [ -n "$JOB_UNRESTRICTED" ]; then
     echo "ERROR: $f sets both JOB_ALLOWED_TOOLS and JOB_UNRESTRICTED — pick one" >&2; exit 1
   fi
+  # --restricted loads no skills, so a Skill rule can never match (sd:14085).
+  if printf '%s\n' "$JOB_ALLOWED_TOOLS" | sed 's/([^)]*)//g' | tr ' ,\t' '\n\n\n' \
+      | grep -qx 'Skill'; then
+    echo "ERROR: $f: JOB_ALLOWED_TOOLS names Skill, but an allowlisted job runs --restricted, which loads no skills; drop the rule and have the prompt read the skill's file, or set JOB_UNRESTRICTED=1 instead" >&2
+    exit 1
+  fi
   case "$JOB_UNRESTRICTED" in
     ""|1) ;;
     *) echo "ERROR: $f: JOB_UNRESTRICTED is '$JOB_UNRESTRICTED'; set it to 1 or leave it unset" >&2; exit 1 ;;

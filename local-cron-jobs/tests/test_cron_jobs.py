@@ -450,6 +450,24 @@ class PromptJobPermissionsTest(unittest.TestCase):
         self.assertIn("pick one", result.stderr + log)
         self.assertFalse(self.fx.claude_was_called())
 
+    def test_a_skill_rule_is_refused(self):
+        # sd:14085: --restricted loads no skills, so a Skill(...) rule can
+        # never match; cfp-watch ran 2 minutes and failed on the missing
+        # skill. Refuse it before claude starts, naming the rule.
+        for rules in ("Read Skill(watch-list) Grep", "Skill", "Read,Skill(x)"):
+            with self.subTest(rules=rules):
+                self.fx.write_job("nightly", PROMPT_JOB + f'JOB_ALLOWED_TOOLS="{rules}"\n')
+                result = self.fx.exec_job("nightly")
+                self.assertNotEqual(result.returncode, 0)
+                log = (self.fx.logs / "nightly.log").read_text()
+                self.assertIn("loads no skills", result.stderr + log)
+                self.assertFalse(self.fx.claude_was_called())
+
+    def test_a_tool_named_like_skill_is_not_refused(self):
+        self.fx.write_job("nightly", PROMPT_JOB + 'JOB_ALLOWED_TOOLS="Read Bash(sd skill list:*)"\n')
+        result = self.fx.exec_job("nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_dependabot_daily_names_its_tools(self):
         text = (pathlib.Path(__file__).resolve().parents[1] / "examples" / "dependabot-daily.job").read_text()
         self.assertRegex(text, r'(?m)^JOB_ALLOWED_TOOLS=')
