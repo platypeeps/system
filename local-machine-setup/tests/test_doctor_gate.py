@@ -282,6 +282,14 @@ class GateLine(GateCase):
         self.assertTrue(line.startswith("  ok      weekly gate passed"), line)
         self.assertTrue(line.endswith("; last try timed out"), line)
 
+    def test_a_try_under_the_old_job_name_is_read(self):
+        """sd:13704: a config copy not yet renamed from doctor-gate-weekly
+        writes the old stamp; hub-ready reads it while no new one exists."""
+        self.run_gate()
+        self.later_try(75)
+        self.gate_stamp.rename(self.gate_stamp.with_name(".doctor-gate-weekly.stamp"))
+        self.assertTrue(self.gate_line().endswith("; last try timed out"))
+
     def test_a_killed_gate_run_keeps_the_last_verdict(self):
         self.run_gate()
         passed = self.gate_record.read_text()

@@ -5,10 +5,21 @@
 # its own before, and health-check still reports after a failed sync.
 # The runner exits 1 when any step failed; the step's own report names it.
 #
-# Manual until sd:13704 makes the step jobs manual in one change:
-# scheduled beside them, each step would run twice a night. Add this job
-# to each machine's profile .cron first (operator ruling, sd:13527).
-JOB_SCHEDULE="manual"
+# A step the cron stage does not want here is skipped and named: a
+# profile that lists only some of the steps (the laptop example) gets
+# those (sd:13704). The stage's record,
+# ~/.local/state/cron-jobs/wanted, decides, not a plist: a lost
+# plist skips nothing. With no record, as on a machine set up by
+# hand, every step with a job file runs. A `!name` line in this
+# machine's profile .cron skips that step on every run, record or none.
+#
+# Nightly at 02:45, repo-sync-nightly's old slot; the step jobs are
+# manual since sd:13704, so each runs once a night, from here. While a
+# step's own job file keeps a calendar, as an edited config copy may,
+# the runner runs no step and names that file in one attention line;
+# the steps' own calendars run (see the README on runner jobs). Each
+# machine's profile .cron names this job (operator ruling, sd:13527).
+JOB_SCHEDULE="45 2 * * *"
 # Four steps of up to 2 h each.
 JOB_TIMEOUT="8h"
-JOB_COMMAND="rc=0; for step in repo-sync-nightly machine-setup-update-nightly maintenance-nightly health-check-nightly; do sh \"$ROOT/cron-jobs.sh\" run \"\$step\" || rc=1; done; exit \$rc"
+JOB_COMMAND="python3 \"$ROOT/sd_steps.py\" runner repo-sync-nightly machine-setup-update-nightly maintenance-nightly health-check-nightly"

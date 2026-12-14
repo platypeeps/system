@@ -11,6 +11,10 @@ or one file. For a folder, the newest entry the glob matches (default
 passes when that entry exists, is no older than the bound, is not dated
 more than an hour ahead of this clock, and can be read: a file is opened
 and its first byte read (an empty file fails), a folder is listed.
+Its content is checked too (sd:13700): a .gz or .tgz copy decompresses
+to its end; a snapshot's backup-manifest.json is an object with
+non-empty counts and entries, and its sd.db hashes to the manifest's
+sha256 for it.
 
 offsite-verify restores the NAS snapshots; this checks the rest
 (sd:13528). It reads only. Exit 0 when every target passes, 1 when one
@@ -19,10 +23,14 @@ fails, 3 when no target is configured.
 from __future__ import annotations
 
 import fnmatch
+import gzip
+import hashlib
+import json
 import math
 import os
 import sys
 import time
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
@@ -100,6 +108,41 @@ def newest(path: Path, glob: str) -> Path | None:
 SNAPSHOT_PARTS = ("sd.db", "backup-manifest.json")
 
 
+def damage(entry: Path) -> str | None:
+    """None when the copy's content checks out, else what is wrong.
+
+    Reads only, and opens no database: nothing here opens the sd store
+    (tests/test_one_store.py). sd.db must hash to the digest its
+    manifest records, as `sd-db backup` writes and checks it."""
+    if entry.is_dir():
+        # SQLite opens a file shorter than its header as an empty database.
+        with open(entry / "sd.db", "rb") as handle:
+            if handle.read(16) != b"SQLite format 3\0":
+                return f"{entry}/sd.db has no SQLite header"
+        try:
+            manifest = json.loads((entry / "backup-manifest.json").read_bytes())
+        except ValueError as exc:
+            return f"{entry}/backup-manifest.json does not parse ({exc})"
+        if not isinstance(manifest, dict) or not all(
+                isinstance(manifest.get(key), dict) and manifest[key] for key in ("counts", "entries")):
+            return f"{entry}/backup-manifest.json lacks its counts or entries"
+        digest = manifest["entries"].get("sd.db")
+        if not isinstance(digest, str):
+            return f"{entry}/backup-manifest.json records no digest for sd.db"
+        with open(entry / "sd.db", "rb") as handle:
+            if hashlib.file_digest(handle, "sha256").hexdigest() != digest:
+                return f"{entry}/sd.db differs from its manifest's digest"
+        return None
+    if entry.name.endswith((".gz", ".tgz")):
+        try:
+            with gzip.open(entry, "rb") as handle:
+                while handle.read(1 << 20):
+                    pass
+        except (EOFError, gzip.BadGzipFile, zlib.error) as exc:
+            return f"{entry} is no whole gzip ({exc or 'cut short'})"
+    return None
+
+
 def check(path: Path, bound: float, glob: str, now: float) -> str | None:
     """None when the target passes, else the reason it fails."""
     try:
@@ -134,7 +177,10 @@ def check(path: Path, bound: float, glob: str, now: float) -> str | None:
         return f"{entry} is dated {-age:.1f} h in the future"
     if age > bound:
         return f"{entry} is {age:.1f} h old, over {bound:g} h"
-    return None
+    try:
+        return damage(entry)
+    except OSError as exc:
+        return f"{entry} cannot be read ({exc.strerror})"
 
 
 def main(argv: list[str], environ: dict[str, str] | None = None) -> int:
