@@ -90,7 +90,6 @@ STAGES="brew release shell appstore bin dotfiles envs prompts repos tmpdisk cron
 # The verbs dispatch accepts, in help's order. Help and the no-arg usage print
 # this list; three hand copies of it disagreed (sd:3548).
 VERBS="setup update capture status doctor test upgrade upgrade-report decommission profiles candidates promote"
-KINDS="tap brew cask mas service cron agent macos app obsidian iterm2 spotlight satellite node npm mailto release sdconfig unity"
 
 # Directories that hold credentials in the clear and are created world-readable
 # by the tools that own them. Codex snapshots the whole shell environment —
@@ -4320,15 +4319,19 @@ stage_tooling() {
         run cp -n "$ROOT/local-statusline/claude-hud.config.example.json" "$hud_config"
       fi
     fi
-    # One option is kept in an existing config too: the speed readout
-    # (`out: N tok/s`) stays off on every profile (sd:6069); every other
-    # option stays as the operator set it.
-    if [ -f "$hud_config" ] && python3 -c 'import json, sys
-sys.exit(0 if json.load(open(sys.argv[1])).get("display", {}).get("showSpeed") is True else 1)' "$hud_config" 2>/dev/null; then
-      echo "  DIFFERS claude-hud showSpeed on"
-      run python3 -c 'import json, sys
-d = json.load(open(sys.argv[1])); d["display"]["showSpeed"] = False
-open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")' "$hud_config"
+    # Two options are kept in an existing config too, on every profile: the
+    # speed readout (`out: N tok/s`) stays off (sd:6069) and the model's
+    # effort level stays on (sd:13970; the plugin's default is off). Every
+    # other option stays as the operator set it.
+    if [ -f "$hud_config" ]; then
+      if hud_gaps=$(python3 "$DIR/claude_settings.py" hud-missing "$hud_config" 2>/dev/null); then
+        if [ -n "$hud_gaps" ]; then
+          printf '%s\n' "$hud_gaps" | sed 's/^/  DIFFERS claude-hud /'
+          run python3 "$DIR/claude_settings.py" hud-merge "$hud_config"
+        fi
+      else
+        echo "  DIFFERS claude-hud config is not a JSON object with a display object; not checked"
+      fi
     fi
     if [ ! -f "$HOME/.claude/settings.json" ]; then
       echo "  SKIP    statusLine not set (no ~/.claude/settings.json; start claude once)"

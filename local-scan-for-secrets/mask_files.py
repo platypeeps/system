@@ -410,11 +410,12 @@ def print_patterns() -> int:
     return 0
 
 
-def redact(text: str, pairs) -> str:
-    """`text` with every form of each value masked: a file path printed in
-    a report can hold a value (review of sd:13543)."""
+def redact(text: str, pairs, pats=()) -> str:
+    """`text` with every form of each value masked, and each pattern match:
+    a file path printed in a report can hold a value (review of sd:13543)
+    or a credential no pair names (review of sd:13932)."""
     data = text.encode("utf-8", "surrogateescape")
-    return masked(data, pairs, [])[0].decode("utf-8", "surrogateescape")
+    return masked(data, pairs, list(pats))[0].decode("utf-8", "surrogateescape")
 
 
 def main() -> int:
@@ -427,11 +428,14 @@ def main() -> int:
         return 0
     apply = os.environ.get("S4S_APPLY") == "1"
 
-    def say(text: str, **kwargs) -> None:   # each line names a path
-        print(redact(text, pairs), **kwargs)
-
     pats = parse_patterns(os.environ.get("S4S_PATTERNS", ""))
-    total = ptotal = files = failed = 0
+
+    def say(text: str, **kwargs) -> None:   # each line names a path
+        print(redact(text, pairs, pats), **kwargs)
+
+    total = ptotal = files = 0
+    # (path, reason) per failed file: the count line names each (sd:13932).
+    failures: list[tuple[str, str]] = []
     for path in sys.stdin.read().splitlines():
         if not path:
             continue
@@ -442,15 +446,15 @@ def main() -> int:
             continue
         except WriteFailed as e:
             say("  FAILED %s" % e, file=sys.stderr)
-            failed += 1
+            failures.append((path, str(e).split("\n", 1)[0][len(path) + 2:]))
             continue
         count, pcount = result.count, result.pcount
         if result.left:
             # Named by offset, never by text: the match is a secret.
             lines = ["    offset %d length %d" % (start, end - start) for start, end in sorted(result.left)]
-            say("  LEFT %s: %d match(es) a mask would break the JSON at; edit or rotate:\n%s"
-                % (path, len(result.left), "\n".join(lines)), file=sys.stderr)
-            failed += 1
+            reason = "%d match(es) a mask would break the JSON at; edit or rotate" % len(result.left)
+            say("  LEFT %s: %s:\n%s" % (path, reason, "\n".join(lines)), file=sys.stderr)
+            failures.append((path, reason))
         if count or pcount:
             files += 1
             total += count
@@ -458,11 +462,13 @@ def main() -> int:
             say("  %s: %d your-key value(s), %d pattern match(es)" % (path, count, pcount))
     if apply:
         say("== masked %d your-key value(s) + %d pattern match(es) in %d file(s); %d failed"
-            % (total, ptotal, files, failed))
-        return 1 if failed else 0
+            % (total, ptotal, files, len(failures)))
+        for path, reason in failures:
+            say("  failed %s: %s" % (path, reason))
+        return 1 if failures else 0
     say("== would mask %d your-key value(s) + %d pattern match(es) in %d file(s)"
         " (dry run; add --apply)" % (total, ptotal, files))
-    return 2 if (total or ptotal or failed) else 0
+    return 2 if (total or ptotal or failures) else 0
 
 
 if __name__ == "__main__":

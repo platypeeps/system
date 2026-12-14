@@ -566,7 +566,7 @@ exec /bin/cp "$@"
         # The plugin and its config are present, so only the baseline is due.
         (self.home / ".claude/plugins/cache/x/claude-hud/1.0").mkdir(parents=True)
         (self.home / ".claude/plugins/claude-hud").mkdir(parents=True)
-        (self.home / ".claude/plugins/claude-hud/config.json").write_text("{}\n")
+        (self.home / ".claude/plugins/claude-hud/config.json").write_text('{"display": {"showEffortLevel": true}}\n')
         write_exec(self.stubs / "cp", '#!/bin/sh\ncase "$*" in */backups/*) exit 1 ;; esac\n'
                    f'exec {shutil.which("cp")} "$@"\n')
         result = self.run_verb("update", "tooling", "--apply", CLAUDE_LOG=str(self.base / "claude.log"))
