@@ -1283,6 +1283,19 @@ class StoreValues(unittest.TestCase):
                 self.assertTrue(self.argv_log.exists())
                 self.assertNotIn(self.SECRET, self.argv_log.read_text())
 
+    def test_a_credential_pattern_in_a_reported_file_name_prints_masked(self):
+        # sd:14049: Pass 2's report redacted its paths of your-key values
+        # alone, so a PAT in the file name printed raw.
+        token = "gh" + "p_" + "A1b2C3d4" * 5
+        (self.root / "tree" / ("notes-%s.txt" % token)).write_text(
+            "pasted %s here\n" % self.SECRET, encoding="utf-8")
+        for searcher, path in UrlCredentials.SEARCHERS.items():
+            with self.subTest(searcher=searcher):
+                result = self.run_script("scan", path=path)
+                self.assertIn("YOURS: $secret:line-1 found in", result.stdout, result.stderr)
+                self.assertNotIn(token, result.stdout + result.stderr)
+                self.assertIn("notes-<masked:pattern>", result.stdout)
+
     def test_scan_finds_a_quoted_value_in_its_json_escaped_form(self):
         # Lead ruling on sd:13543: a value holding a quote or a backslash
         # stays in Pass 2, and a JSON file holds it escaped.
