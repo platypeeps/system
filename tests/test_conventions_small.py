@@ -222,7 +222,12 @@ class ConventionText(unittest.TestCase):
         # sd:13830: the alias folder is gone; a path to it, or a hint to
         # run its script, sends the reader to a file that is not there.
         # docs/ keeps history; telemetry.sh still adopts the old data.
-        self.assertFalse((REPO_ROOT / "local-genai-traces").exists())
+        # Tracked files only: a checkout that ran the alias keeps its
+        # git-ignored data folder there until telemetry.sh adopts it.
+        tracked = subprocess.run(
+            ["git", "ls-files", "--", "local-genai-traces"],
+            cwd=REPO_ROOT, capture_output=True, text=True, timeout=60, check=True)
+        self.assertEqual(tracked.stdout, "")
         found = subprocess.run(
             ["git", "grep", "-nE", r"local-genai-traces/|genai-traces\.sh",
              "--", ".", ":!docs", ":!tests/test_conventions_small.py"],
