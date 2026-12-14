@@ -203,8 +203,9 @@ if [ -d "$ROOT/logs" ] && [ ! -L "$ROOT/logs" ]; then
     esac
     python3 -I "$ROOT/logs_move.py" "$ROOT/logs" "$LOG_DIR" ${move_job:+"$move_job"} || move_rc=$?
     if [ "$move_rc" -eq 3 ]; then
+      # Only this job's files stay; failures.log, which every job shares,
+      # moved, so FAIL_LOG stays HOME's, where status reads it.
       LOG_DIR="$ROOT/logs"
-      FAIL_LOG="$LOG_DIR/failures.log"
     elif [ "$move_rc" -ne 0 ]; then
       echo "cron-jobs.sh: could not move $ROOT/logs to $LOG_DIR; nothing runs until it moves" >&2
       exit 1
@@ -1500,15 +1501,27 @@ record_stamp() { # job, started, [ended, exit]
 # outcome is gone and nothing will ever write it. It costs nothing to ignore,
 # because a reboot moves `boot_token` and the record's own identity stops
 # matching at the same moment.
+# The folder that holds a job's files, for a reader that may not be the
+# job's own run (status, watchdog, logs). A job whose run held its lock
+# at the move keeps every file, its lock too, in the checkout's logs/
+# until they can move (sd:14065); a run of that job writes there.
+job_files_dir() { # job
+  if [ "$LOG_DIR" != "$ROOT/logs" ] && [ -f "$ROOT/logs/.$1.flock" ]; then
+    printf '%s\n' "$ROOT/logs"
+  else
+    printf '%s\n' "$LOG_DIR"
+  fi
+}
+
 attempt_is_dangling() { # job
-  set -- "$(cat "$LOG_DIR/.$1.attempt" 2>/dev/null)"
+  set -- "$(cat "$(job_files_dir "$1")/.$1.attempt" 2>/dev/null)"
   [ -n "$1" ] || return 1
   [ "$1" = "$(boot_token)" ] || return 1
   return 0
 }
 
 recorded_field() { # job, key
-  sed -n "s/^$2=//p" "$LOG_DIR/.$1.runs" 2>/dev/null | tail -1
+  sed -n "s/^$2=//p" "$(job_files_dir "$1")/.$1.runs" 2>/dev/null | tail -1
 }
 
 # The exit code of the run launchd last spawned, when the record proves the
@@ -2515,19 +2528,9 @@ last_outcome() { # job
 # such line. The job's `.stamp` holds a run's times too, but not what the
 # log records for a run that skipped or died, and its time is UTC where the
 # log's carries the offset the callers compare; the log stays the one source.
-# A job's log, for a reader: a job whose run held its lock at the move
-# keeps its files in the checkout's logs/ until they can move (sd:14065).
-read_log() { # job
-  if [ "$LOG_DIR" != "$ROOT/logs" ] && [ -f "$ROOT/logs/$1.log" ]; then
-    printf '%s\n' "$ROOT/logs/$1.log"
-  else
-    printf '%s\n' "$LOG_DIR/$1.log"
-  fi
-}
-
 last_log_line() { # job, outcome ERE
   local f line log
-  log=$(read_log "$1")
+  log="$(job_files_dir "$1")/$1.log"
   for f in "$log" "$log.1"; do
     line=$(grep -oE "^\[$1\] [0-9T:+-]+ $2" "$f" 2>/dev/null | tail -1)
     if [ -n "$line" ]; then printf '%s\n' "$line"; return 0; fi
@@ -2584,7 +2587,7 @@ cmd_status() {
              "not recorded an outcome yet"
       # A live hand run first: it is the recovery from whatever the last run
       # recorded, and a failure verdict would hide it behind FAIL.
-      elif attempt_is_dangling "$job" && lock_is_live "$LOG_DIR/.$job.flock"; then
+      elif attempt_is_dangling "$job" && lock_is_live "$(job_files_dir "$job")/.$job.flock"; then
         echo "  a hand run is in progress; it has not recorded an outcome yet"
       elif job_is_broken "$job"; then
         broken=$((broken + 1))
@@ -2612,9 +2615,9 @@ cmd_status() {
     else
       echo "  not loaded"
     fi
-    if [ -f "$(read_log "$job")" ]; then
+    if [ -f "$(job_files_dir "$job")/$job.log" ]; then
       echo "  --- job log, every run (hand or scheduled) ---"
-      tail -n 3 "$(read_log "$job")" | sed 's/^/  /'
+      tail -n 3 "$(job_files_dir "$job")/$job.log" | sed 's/^/  /'
     fi
   done
   if [ -s "$FAIL_LOG" ]; then
@@ -2668,7 +2671,7 @@ failure_resolved() { # job, failure-timestamp
 
 cmd_logs() {
   local job="$1" lines="${2:-40}"
-  tail -n "$lines" "$(read_log "$job")"
+  tail -n "$lines" "$(job_files_dir "$job")/$job.log"
 }
 
 # Is the automation layer itself alive? For every job installed on this

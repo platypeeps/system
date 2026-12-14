@@ -26,9 +26,11 @@ Then, with no run able to write there but the ones holding a lock:
   OLD stays a real folder with its .gitkeep: an older pin checks it
   out again (sd:13544 review), so no link replaces it.
 
-A job's files are `<job>.log`, `<job>.log.*`, `<job>.debug.*` and
-`.<job>.*`, matched against the kept job's exact name; a name another
-kept job's prefix also matches stays, the safe side.
+Each entry has one exact owner (`owner`): `<job>.log`, `.log.1`,
+`.log.fifo.*`, `<job>.debug.*.log` and `.<job>.<kind>` for each kind
+in KINDS. A prefix match let a held `a` keep `a.b`'s record and move
+its log. Only the names of one listing move: a record a held run
+files after it stays beside its log.
 
 Exit 0: moved, or nothing to move, or only other jobs' files wait.
 3: JOB's files wait, the reason on stderr; the caller writes in OLD.
@@ -49,9 +51,33 @@ def waits(why, job):
           file=sys.stderr)
 
 
-def owns(job, name):
-    """Whether entry `name` in logs/ is one of `job`'s files."""
-    return (name == f"{job}.log" or name.startswith((f"{job}.log.", f"{job}.debug.", f".{job}.")))
+#: The `.<job>.<kind>` files cron-jobs.sh writes; a test reads its
+#: script and fails on a kind missing here.
+KINDS = ("flock", "runs", "stamp", "attempt", "failing", "timeouts", "pushed",
+         "unreported", "reinstall.err", "reply")
+
+
+def owner(name):
+    """The one job entry `name` in logs/ belongs to, or None for a file
+    every job shares (failures.log, .watchdog-stale). Exact, never a
+    prefix: a held `a` must not keep `a.b`'s record from its log."""
+    if name.startswith("."):
+        if ".reporting." in name[1:]:
+            return name[1:name.rindex(".reporting.")] or None
+        for kind in KINDS:
+            if name.endswith(f".{kind}") and len(name) > len(kind) + 2:
+                return name[1:-len(kind) - 1]
+        return None
+    if name == "failures.log":
+        return None
+    if fnmatch.fnmatch(name, "?*.debug.*.log"):
+        return name[:name.rindex(".debug.")]
+    for tail in (".log", ".log.1"):
+        if name.endswith(tail) and len(name) > len(tail):
+            return name[:-len(tail)]
+    if fnmatch.fnmatch(name, "?*.log.fifo.*"):
+        return name[:name.rindex(".log.fifo.")]
+    return None
 
 
 def lock_names(names):
@@ -78,36 +104,35 @@ def move(old, new, job=None):
             path = os.path.join(old, name)
             if os.path.islink(path) or (os.path.lexists(path) and not os.path.isfile(path)):
                 continue
-            owner = name[1:-len(".flock")]
+            who = owner(name)
             try:
                 lock = open(path, "ab")
             except OSError as exc:
-                kept[owner] = f"cannot open the lock {name} ({exc.strerror})"
+                kept[who] = f"cannot open the lock {name} ({exc.strerror})"
                 continue
             held.append(lock)
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
-                kept[owner] = f"a run holds its lock ({name})"
+                kept[who] = f"a run holds its lock ({name})"
         names = os.listdir(old)
         both = set(runtime_move.in_both(old, new))
         for name in names:
-            if fnmatch.fnmatch(name, ".*.unreported"):
-                owner = name[1:-len(".unreported")]
-            elif fnmatch.fnmatch(name, ".*.reporting.*"):
-                owner = name[1:name.rindex(".reporting.")]
-            else:
+            if not (fnmatch.fnmatch(name, ".*.unreported") or fnmatch.fnmatch(name, ".*.reporting.*")):
                 continue
-            mine = sorted(n for n in both if owns(owner, n))
-            if mine and owner not in kept:
-                kept[owner] = f"a report waits ({name}) and {mine[0]} is in both places"
-        for owner, why in sorted(kept.items()):
-            waits(why, owner)
-        skip = {n for n in names if any(owns(k, n) for k in kept)}
-        if not runtime_move.move_pair(old, new, False, True, skip=skip):
+            who = owner(name)
+            mine = sorted(n for n in both if owner(n) == who)
+            if who is not None and mine and who not in kept:
+                kept[who] = f"a report waits ({name}) and {mine[0]} is in both places"
+        for who, why in sorted(kept.items()):
+            waits(why, who)
+        # This one listing alone: a held run may file a record after it,
+        # and that record stays beside its log (review of sd:14065).
+        if not runtime_move.move_pair(old, new, False, True,
+                                      only=[n for n in names if owner(n) not in kept]):
             return 1
         # 3: the caller's own files stayed, so it writes where they are.
-        return 3 if job is not None and (job in kept or any(owns(job, n) for n in skip)) else 0
+        return 3 if job is not None and job in kept else 0
     finally:
         for lock in held:
             lock.close()

@@ -1334,6 +1334,87 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         for name in ("ab-c.log", ".ab-c.runs", "a.log", ".a.runs"):
             self.assertEqual((state / name).read_text(), name + "\n")
 
+    def test_a_held_job_keeps_no_file_of_a_job_its_name_prefixes(self):
+        # Review of sd:14065, class "a job's files matched by prefix": a
+        # held `a` kept `.a.b.unreported` while `a.b.log` moved, so the
+        # record's offset named a log in the other folder. Each file has
+        # one exact owner; a dotted job's files move together.
+        state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
+        old = self.fx.folder / "logs"
+        for name in ("a.log", "a.b.log", ".a.b.unreported", ".a.b.runs", "a.b.debug.r1.log"):
+            (old / name).write_text(name + "\n")
+        (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        with (old / ".a.flock").open("ab") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = self.fx.exec_job("private", extra_env=self.extra_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(p.name for p in old.iterdir()), [".a.flock", ".gitkeep", "a.log"])
+        for name in ("a.b.log", ".a.b.unreported", ".a.b.runs", "a.b.debug.r1.log"):
+            self.assertEqual((state / name).read_text(), name + "\n")
+
+    def test_a_dotted_job_held_keeps_its_own_files_and_the_run_writes_there(self):
+        # The same class, the other way: a held `a.b` keeps every file of
+        # its own, and a run of `a.b` reads exit 3 and writes beside them.
+        old = self.fx.folder / "logs"
+        for name in ("a.b.log", ".a.b.unreported", "a.log", ".a.runs"):
+            (old / name).write_text(name + "\n")
+        mover = [sys.executable, "-I", str(self.fx.folder / "logs_move.py"), str(old),
+                 str(self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs")]
+        with (old / ".a.b.flock").open("ab") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            done = subprocess.run([*mover, "a.b"], capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 3, done.stderr)
+            again = subprocess.run([*mover, "a"], capture_output=True, text=True, timeout=60)
+            self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(sorted(p.name for p in old.iterdir()),
+                         [".a.b.flock", ".a.b.unreported", ".gitkeep", "a.b.log"])
+
+    def test_every_job_file_kind_the_runner_writes_has_one_owner(self):
+        # The owner list must name each `.<job>.<kind>` cron-jobs.sh
+        # writes, or a held job's new kind of file would move without it.
+        sys.path.insert(0, str(FOLDER))
+        self.addCleanup(sys.path.remove, str(FOLDER))
+        import logs_move
+        text = (FOLDER / "cron-jobs.sh").read_text()
+        kinds = set(re.findall(r'\$LOG_DIR/\.\$(?:1|job)\.([a-z.]+[a-z])', text))
+        self.assertTrue(kinds)
+        for kind in kinds:
+            name = ".x.y.reporting.r1" if kind == "reporting" else f".x.y.{kind}"
+            with self.subTest(kind=kind):
+                self.assertEqual(logs_move.owner(name), "x.y")
+        for name, job in (("x.y.log", "x.y"), ("x.y.log.1", "x.y"), ("x.y.log.fifo.12", "x.y"),
+                          ("x.y.debug.r1.log", "x.y"), ("failures.log", None),
+                          (".watchdog-stale", None), (".gitkeep", None)):
+            with self.subTest(name=name):
+                self.assertEqual(logs_move.owner(name), job)
+
+    def test_a_report_a_held_run_files_during_the_move_stays_with_it(self):
+        # Review of sd:14065, class "entries listed twice": the skip list
+        # came from one listing and runtime_move listed again, so a report
+        # the held run filed in between moved away from its log. The move
+        # now takes only the names it decided on. The stand-in files the
+        # record at the moment of the move.
+        lib = self.fx.tmp / "lib"
+        (lib / "runtime_move.py").rename(lib / "runtime_move_real.py")
+        (lib / "runtime_move.py").write_text(
+            "import os, sys\n"
+            "sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))\n"
+            "import runtime_move_real as real\n"
+            "in_both = real.in_both\n"
+            "def move_pair(old, new, link, aside=False, **kw):\n"
+            "    open(os.path.join(old, '.other.unreported'), 'w').write('0 r 1 2 1\\n')\n"
+            "    return real.move_pair(old, new, link, aside, **kw)\n")
+        state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
+        old = self.fx.folder / "logs"
+        (old / "other.log").write_text("the running run\n")
+        (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        with (old / ".other.flock").open("ab") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = self.fx.exec_job("private", extra_env=self.extra_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((old / ".other.unreported").exists())
+        self.assertFalse((state / ".other.unreported").exists())
+
     def test_the_move_holds_every_job_lock_while_it_moves(self):
         # Round 7, class check-then-act: the move probed each lock, let it
         # go, then moved; a run could take its lock in between and have it
@@ -6216,6 +6297,23 @@ class AbandonedRunTest(UnfinishedRunTest.__base__):
         self.assertEqual(done.returncode, 0, done.stdout)
         self.assertNotIn("abandoned", done.stdout)
         self.assertIn("hand run is in progress", done.stdout)
+
+    def test_a_hand_run_whose_files_wait_in_the_checkout_is_in_progress(self):
+        """Review of sd:14065, class "a reader of a kept job's files reads
+        LOG_DIR": a hand run that holds its lock in the checkout's logs/
+        keeps its attempt marker and record there; `status` read HOME's
+        and called the job failed."""
+        self.assertEqual(self.exec_job('"exit 7"').returncode, 7)
+        old = self.fx.folder / "logs"
+        for path in self.fx.logs.glob("*demo*"):
+            path.rename(old / path.name)
+        (old / ".demo.attempt").write_text(BOOT + "\n")
+        (self.fx.logs / "failures.log").write_text("")
+        with (old / ".demo.flock").open("ab") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            done = self.status(last_exit=1)
+        self.assertIn("hand run is in progress", done.stdout)
+        self.assertEqual(done.returncode, 0, done.stdout)
 
     def test_a_hand_run_after_a_failure_is_in_progress_not_failed(self):
         """REGRESSION (#576 review). A live hand run is the recovery in
