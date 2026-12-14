@@ -10,7 +10,8 @@ GitHub tools are deny-by-default for writes: a tool touching a protected owner
 is blocked unless it is on the read-only allowlist, so a new write tool is
 blocked rather than permitted. Reads are never blocked.
 
-A Bash push, `gh` write or `curl` write is judged by the owner it goes to,
+A Bash push (a git alias followed to its command), `gh` write or
+`curl`, `wget` or httpie write is judged by the owner it goes to,
 matched exactly: a checkout path that names the org is not a target. One
 lexer models the shell (quotes, continuations, comments, redirections); a
 part it cannot read adds the text rule and never drops an owner already
@@ -25,6 +26,7 @@ Exit 0 with no output = allow.
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -64,10 +66,11 @@ WORKSPACE_WRITE = re.compile(
 # A Bash command that may write to GitHub: the gate before any parsing. It is
 # loose on purpose; the parser below decides, and every write it parses must
 # pass this gate first.
-BASH_WRITE = re.compile(r"\bgit\b[\s\S]*\bpush\b|\bgh\b|\bcurl\b")
+# Any git command counts: an alias may push without the word (sd:13975).
+BASH_WRITE = re.compile(r"\b(git|gh|curl|wget|https?|xhs?)\b")
 
 # A write inside a word the parser does not read into (`"$(gh pr merge 1)"`).
-HIDDEN_WRITE = re.compile(r"\bgit\b[^;|&]*\bpush\b|\bcurl\s"
+HIDDEN_WRITE = re.compile(r"\bgit\b[^;|&]*\bpush\b|\b(curl|wget|xhs?)\s|\bhttps?\s+[A-Z]+\s"
                           r"|\bgh\s+(api|pr|issue|release|repo|label|secret|variable"
                           r"|workflow|run|ruleset|cache)\b")
 
@@ -137,6 +140,29 @@ GH_API_VALUE = {"-X", "--method", "--field", "--raw-field", "--input", "--header
 API_FIELDS = {"-f", "-F", "--field", "--raw-field", "--input"}
 CURL_DATA = {"-d", "-F", "-T", "--data", "--data-ascii", "--data-binary", "--data-raw",
              "--data-urlencode", "--json", "--form", "--form-string", "--upload-file"}
+# git builtins: git ignores an alias of one, so none is looked up. A builtin
+# missing here is looked up, and an alias of it is followed (fails closed).
+GIT_BUILTINS = set("""add am apply bisect blame branch cat-file checkout cherry-pick
+    clean clone commit config describe diff fetch for-each-ref format-patch gc grep
+    help init log ls-files ls-remote ls-tree merge merge-base mv notes pull rebase
+    reflog remote reset restore rev-list rev-parse revert rm shortlog show show-ref
+    stash status submodule switch symbolic-ref tag update-ref var version
+    worktree""".split())
+WGET_VALUE = {"-O", "--output-document", "-o", "--output-file", "-a", "--append-output",
+              "-e", "--execute", "-U", "--user-agent", "-P", "--directory-prefix",
+              "-t", "--tries", "-T", "--timeout", "-w", "--wait", "-i", "--input-file",
+              "-B", "--base", "--header", "--method", "--body-data", "--body-file",
+              "--post-data", "--post-file", "--user", "--password"}
+WGET_DATA = {"--post-data", "--post-file", "--body-data", "--body-file"}
+HTTPIE_VALUE = {"-a", "--auth", "-A", "--auth-type", "-o", "--output", "--session",
+                "--session-read-only", "--verify", "--cert", "--cert-key",
+                "--cert-key-pass", "--proxy", "--timeout", "--max-redirects", "-s",
+                "--style", "--pretty", "-p", "--print", "--format-options",
+                "--default-scheme", "--boundary", "--response-charset",
+                "--response-mime", "--ssl", "--ciphers", "--max-headers", "--raw"}
+# The separator an httpie request item starts with; `==` and `:` add a query
+# parameter or header, every other one a body.
+HTTPIE_ITEM = re.compile(r"(?:\\.|[^\\:=@])*(:=@|=@|:=|==|=|@|:)")
 # Words before a command that run it unchanged.
 WRAPPERS = {"command", "exec", "nohup", "time", "sudo", "nice", "builtin", "env", "rtk",
             "if", "then", "else", "elif", "do", "while", "until", "!", "{"}
@@ -193,6 +219,10 @@ class Op(str):
 
 class Sub(str):
     """The command inside a `$(...)` or backtick substitution."""
+
+
+class Feed(str):
+    """An input redirection (`<`, `<<`, `<<<`): the command reads a body from it."""
 
 
 def word(text, dynamic=False):
@@ -543,6 +573,8 @@ def lex(command):
                 buf.clear()  # the file descriptor of `2>`
                 state["has"] = False
             flush()
+            if ch == "<":
+                tokens.append(Feed(ch))
             if command.startswith("<<", i) and not command.startswith("<<<", i):
                 i = here_document(command, i, state["docs"])
                 continue
@@ -641,6 +673,8 @@ class Shell:
         self.owners, self.writes, self.sent, self.urls = set(), 0, [], []
         self.unknown, self.refused, self.cwd_dynamic = False, None, False
         self.shapes = set()  # shapes this parser does not model fully
+        self.fed = False  # the simple command reads a pipe or a redirection
+        self.aliases = ()  # git aliases being expanded, so a loop ends
 
     def run(self, command):
         try:
@@ -648,20 +682,24 @@ class Shell:
         except Unknown:
             self.unknown = True
             return self
-        stack, words = [], []
+        stack, words, fed = [], [], False
         for token in tokens + [Op(";")]:
             if isinstance(token, Sub):
                 self.nested(token, self.env)
+                continue
+            if isinstance(token, Feed):
+                fed = True
                 continue
             if not isinstance(token, Op):
                 words.append(token)
                 continue
             if words:
+                self.fed = fed
                 try:
                     self.simple(words)
                 except Unknown:
                     self.unknown = True
-            words = []
+            words, fed = [], "|" in token and "||" not in token
             if token == "(":
                 stack.append((self.cwd, self.cwd_dynamic))
             elif token == ")" and stack:
@@ -740,7 +778,9 @@ class Shell:
                 raise Unknown
             self.nested(" ".join(words[1:]), env)
             return
-        handlers = {"git": self.git, "gh": self.gh, "curl": self.curl}
+        handlers = {"git": self.git, "gh": self.gh, "curl": self.curl, "wget": self.wget,
+                    "http": self.httpie, "https": self.httpie, "xh": self.httpie,
+                    "xhs": self.httpie}
         if head in handlers:
             handlers[head](words[1:], env)
             return
@@ -805,7 +845,7 @@ class Shell:
 
     def nested(self, command, env):
         inner = Shell(self.cwd, env, self.protected)
-        inner.cwd_dynamic = self.cwd_dynamic
+        inner.cwd_dynamic, inner.aliases = self.cwd_dynamic, self.aliases
         inner.run(command)
         self.owners |= inner.owners
         self.writes += inner.writes
@@ -815,7 +855,7 @@ class Shell:
         self.refuse(inner.refused)
         self.shapes |= inner.shapes
 
-    def git(self, args, env):
+    def git(self, args, env, seen=None):
         flags, i = [], 0
         while i < len(args) and args[i].startswith("-"):
             name, eq, value = args[i].partition("=")
@@ -826,11 +866,30 @@ class Shell:
                     raise Unknown
                 value, i = args[i], i + 1
             flags.append((name, value))
-        if args[i:i + 1] != ["push"]:
-            if args[i:] and is_dynamic(args[i]):
-                raise Unknown  # the subcommand itself is computed
+        if i >= len(args) or args[i] in GIT_BUILTINS:
+            return
+        if is_dynamic(args[i]):
+            raise Unknown  # the subcommand itself is computed
+        repo, dynamic = self.git_repo(flags, env)
+        if args[i] != "push":
+            self.git_alias(args, i, repo, dynamic, env, seen)
             return
         self.writes += 1
+        pushed, words = options(args[i + 1:], GIT_PUSH_VALUE)
+        named = [value for name, value in pushed if name == "--repo"]
+        target = named[-1] if named else (words[0] if words else None)
+        if target is not None and is_dynamic(target):
+            self.refuse("a push whose remote the shell computes")
+        elif target and token_owner(target):
+            self.owners.add(token_owner(target))
+        elif dynamic:
+            self.refuse("a push from a directory the shell computes")
+        else:
+            self.owners |= repo.owners(target or repo.push_remote())
+
+    def git_repo(self, flags, env):
+        """(Git, dynamic): where git runs, with its -c values and env; DYNAMIC
+        when the shell computes any of them."""
         # The directory's own flag apart: a literal -C must not clear a
         # computed -c or --git-dir before it.
         cwd, cwd_dynamic, dynamic, configs = self.cwd, self.cwd_dynamic, False, []
@@ -848,18 +907,43 @@ class Shell:
                 raise Unknown
         dynamic = dynamic or cwd_dynamic or any(
             is_dynamic(env.get(k)) for k in ("GIT_DIR", "GIT_WORK_TREE"))
-        repo = Git(cwd, env, configs)
-        pushed, words = options(args[i + 1:], GIT_PUSH_VALUE)
-        named = [value for name, value in pushed if name == "--repo"]
-        target = named[-1] if named else (words[0] if words else None)
-        if target is not None and is_dynamic(target):
-            self.refuse("a push whose remote the shell computes")
-        elif target and token_owner(target):
-            self.owners.add(token_owner(target))
-        elif dynamic:
-            self.refuse("a push from a directory the shell computes")
-        else:
-            self.owners |= repo.owners(target or repo.push_remote())
+        return Git(cwd, env, configs), dynamic
+
+    def git_alias(self, args, i, repo, dynamic, env, seen):
+        """Follow `git <alias>` to the command git runs for it (sd:13975)."""
+        name, seen = args[i], self.aliases if seen is None else seen
+        if name in seen:
+            return  # git refuses a recursive alias
+        if dynamic:
+            self.refuse("a git command whose alias the shell computes")
+            return
+        value = repo.out("config", "--get", f"alias.{name}")
+        if not value:
+            return  # no alias: a git-<name> program, which this guard does not read
+        rest = args[i + 1:]
+        if not value.startswith("!"):
+            try:
+                expansion = [word(w) for w in shlex.split(value)]
+            except ValueError:
+                raise Unknown from None
+            self.git(args[:i] + expansion + rest, env, (*seen, name))
+            return
+        # A shell alias: git runs it with the arguments after it, at the top
+        # of the work tree, and hands its -c values on in the environment.
+        command = value[1:] + "".join(
+            " " + (w if is_dynamic(w) else shlex.quote(w)) for w in rest)
+        params = " ".join("'%s'" % c.replace("'", "'\\''") for c in repo.configs)
+        inner = dict(repo.env)
+        if params:
+            inner["GIT_CONFIG_PARAMETERS"] = " ".join(
+                p for p in (inner.get("GIT_CONFIG_PARAMETERS"), params) if p)
+        saved = self.cwd, self.cwd_dynamic, self.aliases
+        self.cwd = repo.out("rev-parse", "--show-toplevel") or repo.cwd
+        self.cwd_dynamic, self.aliases = False, (*seen, name)
+        try:
+            self.nested(command, inner)
+        finally:
+            self.cwd, self.cwd_dynamic, self.aliases = saved
 
     def checkout_owners(self, env):
         """Owners gh falls back to: GH_REPO, else the checkout's default repo."""
@@ -926,9 +1010,37 @@ class Shell:
                                CURL_SHORT)
         if method(flags, CURL_DATA, ("-G", "--get")) == "GET":
             return
+        self.http_write(args, words + [value for name, value in flags if name == "--url"])
+
+    def wget(self, args, env):
+        flags, words = options(args, WGET_VALUE, set("OoaeUPtTwiB"))
+        if method(flags, WGET_DATA, ()) == "GET":
+            return
+        if any(name in ("-i", "--input-file") for name, _ in flags):
+            self.unknown = True  # the URLs are in a file
+        self.http_write(args, words)
+
+    def httpie(self, args, env):
+        """httpie and xh: `http [flags] [METHOD] URL [items]`."""
+        flags, words = options(args, HTTPIE_VALUE, set("aAosp"))
+        if not words:
+            return
+        named = None
+        if len(words) > 1 and re.fullmatch(r"[A-Za-z]+", words[0]):
+            named, words = words[0].upper(), words[1:]
+        url, items = words[0], words[1:]
+        body = self.fed or any(name == "--raw" for name, _ in flags) or any(
+            is_dynamic(item) or not (m := HTTPIE_ITEM.match(item))
+            or m.group(1) not in ("==", ":") for item in items)
+        if (named or ("POST" if body else "GET")) == "GET":
+            return
+        self.http_write(args, [url])
+
+    def http_write(self, args, urls):
+        """A write to URLS: their owners, and all ARGS as what it sends."""
         self.writes += 1
         self.sent += args  # a body may name a Drive object
-        for token in words + [value for name, value in flags if name == "--url"]:
+        for token in urls:
             self.urls.append(token)
             if is_dynamic(token):
                 self.unknown = True
