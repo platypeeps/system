@@ -2412,6 +2412,32 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
         state.mkdir(parents=True, exist_ok=True)
         return state / f"{LABEL_PREFIX}.cron-reinstall.{job}.plist"
 
+    def test_the_logs_move_queues_a_reinstall_of_a_plist_naming_the_checkout(self):
+        """sd:14080: a plist installed before the move still names the
+        checkout's logs/, so launchd opened <job>.log there before each
+        run and the next move parked it (40 park folders in an hour).
+        The move now hands each such job to the reinstall helper, whose
+        plist logs to HOME; a plist logging to HOME is left alone, and a
+        queued helper is not queued again."""
+        self.fx.write_job("other", 'JOB_SCHEDULE="0 * * * *"\nJOB_COMMAND="true"\n')
+        self.plist().write_text(f"<string>{self.fx.folder}/logs/demo.log</string>\n")
+        self.plist("other").write_text(f"<string>{self.fx.logs}/other.log</string>\n")
+        stale = self.run_script("verify", "demo")
+        self.assertIn("STALE   demo", stale.stdout)
+        (self.fx.folder / "logs" / "demo.log").write_text("launchd opened this\n")
+        result = self.run_script("list")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("deferred: demo", result.stderr)
+        self.assertEqual(sorted(p.name for p in (self.fx.folder / "logs").iterdir()), [".gitkeep"])
+        helper = self.helper_plist().read_text()
+        self.assertIn(f"<string>{self.fx.logs}/demo.log</string>", helper)
+        self.assertFalse(self.helper_plist("other").exists())
+        (self.fx.folder / "logs" / "demo.log").write_text("launchd opened this again\n")
+        again = self.run_script("list")
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertNotIn("deferred:", again.stderr)
+        self.assertEqual(self.calls.read_text().count("launchctl bootstrap"), 1)
+
     def test_a_run_that_reinstalls_its_own_job_hands_it_to_a_helper(self):
         """sd:9826. machine-setup-update-nightly runs the cron stage, which
         found its own plist stale and asked to reinstall it: refused under its

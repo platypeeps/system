@@ -179,6 +179,7 @@ holds_files() { # folder
   return 1
 }
 home_owns=""
+logs_moved=""
 # The job this invocation runs, for the move and job_files_dir.
 move_job=""
 case "${1:-}" in
@@ -206,6 +207,7 @@ if [ -d "$ROOT/logs" ] && [ ! -L "$ROOT/logs" ]; then
     # run and replay read. Nothing is removed.
     move_rc=0
     python3 -I "$ROOT/logs_move.py" "$ROOT/logs" "$LOG_DIR" ${move_job:+"$move_job"} || move_rc=$?
+    [ "$move_rc" -ne 0 ] || logs_moved=1
     if [ "$move_rc" -eq 3 ]; then
       # Only this job's files stay; failures.log, which every job shares,
       # moved, so FAIL_LOG stays HOME's, where status reads it.
@@ -2834,6 +2836,29 @@ each_or_one() { # cmd, target
     "$cmd" "$target"
   fi
 }
+
+# After a move, a plist still naming the checkout's logs/ has launchd
+# open <job>.log there before each run, and the next move parks it
+# (sd:14080: 40 park folders in an hour). Each such job goes to the
+# reinstall helper, which waits for its run, then installs a plist that
+# logs to HOME. A queue that fails is retried at the next move, which
+# launchd's next run of that job brings; a loaded helper is left alone.
+requeue_moved_logs() {
+  local j plist old
+  old="<string>$(xml_escape "$ROOT/logs/")"
+  for j in $(all_jobs); do
+    plist="$(plist_for "$j")"
+    { [ -f "$plist" ] && grep -qF "$old" "$plist"; } || continue
+    if [ -f "$(helper_plist_for "$j")" ] &&
+       launchctl print "$DOMAIN/$(reinstall_label "$j")" >/dev/null 2>&1; then
+      continue
+    fi
+    # A child: load_job exits on a broken job file, and errexit is off here.
+    ( load_job "$j" && ensure_job_launch && defer_install "$j" ) >&2 ||
+      echo "cron-jobs.sh: $j: its plist still logs to $ROOT/logs; reinstall not queued, the next move retries" >&2
+  done
+}
+[ -z "$logs_moved" ] || requeue_moved_logs
 
 # One usage line for help and the no-arg error, so neither drifts (sd:3541).
 USAGE="usage: cron-jobs.sh list [job]|dirs|install <job>|--all|verify [job]|uninstall <job>|--all|run <job>|exec <job>|status [job]|logs <job> [lines]|watchdog|test"
