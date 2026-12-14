@@ -519,7 +519,7 @@ class CheckoutGuard(unittest.TestCase):
                         f'cd "{work}" && true; touch x',
                         f"cd {work}\\/ && true; touch x",
                         f"D={work}; cd $D && true; touch x",
-                        f"cd $HOME && true; touch x",
+                        "cd $HOME && true; touch x",
                         f"cd {work}; touch x",
                         f"cd {work} || touch x"):
             with self.subTest(command=command):
