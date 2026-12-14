@@ -678,6 +678,19 @@ class PromptDistribution(unittest.TestCase):
         self.assertNotIn(self.claude_part().strip(), self.source.read_bytes())
         self.assertNotIn(b"\r", self.source.read_bytes())
 
+    def test_two_crlf_captures_in_a_row_succeed(self):
+        # sd:13876: the first capture's record_hash dropped the .src record
+        # of a CRLF block, so the second capture refused for want of it.
+        self.run_script("refresh", "--apply")
+        target = self.targets["claude"]
+        for heading in (b"# First edit\n", b"# Second edit\n"):
+            first = self.source.read_bytes().splitlines(keepends=True)[0]
+            lf = target.read_bytes().replace(b"\r\n", b"\n")
+            target.write_bytes(lf.replace(first, heading, 1).replace(b"\n", b"\r\n"))
+            self.run_script("capture", "claude", "--apply")
+            self.assertTrue(self.source.read_bytes().startswith(heading))
+            self.assertTrue((self.state / "claude.src").is_file())
+
     def test_capture_refuses_an_edit_in_the_claude_part(self):
         self.run_script("refresh", "--apply")
         target = self.targets["claude"]
