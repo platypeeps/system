@@ -317,7 +317,7 @@ class Secrets(Fixture):
         # Equal values share one secret, the first place's name (sd:11641).
         self.assertIn(f"{self.config}/pager/.env:1 NTFY_TOKEN -> mail-api-key", out)
         # The write step leaves env.sh alone, so the dry run says so.
-        self.assertIn(f"{shell}/env.sh:1 GH_TOKEN -> shell-gh-token", out)
+        self.assertIn(f"{shell}/env.sh:1 GH_TOKEN -> gh-token", out)
         self.assertIn("listed only", out)
         # A tool with a raw reader lends no name and takes none.
         self.dotenv("notify", f"NTFY_TOKEN={VALUE}\n")
@@ -895,6 +895,18 @@ export NOW_SET=$(printf set)
 """
 
 
+MEZMO_SH = """#!/bin/sh
+case "$MEZMO_TARGET" in
+    alpha-dev)
+        export MEZMO_SERVICE_KEY_RO=alpha-dev-key
+        ;;
+    beta-dev)
+        export MEZMO_SERVICE_KEY_RO=beta-dev-key
+        ;;
+esac
+"""
+
+
 class ShellCache(Fixture):
     """Slice 4 (sd:11683): `import --write shell`, `cache`, and the env.sh
     that loads it; one test per failure table row of the design."""
@@ -965,18 +977,18 @@ class ShellCache(Fixture):
         self.assertNotIn("key-value", text)
         self.assertEqual(self.shell.stat().st_mode & 0o777, 0o600)
         self.assertTrue(text.startswith("#!/bin/sh\n# Secrets come from"))
-        self.assertEqual(self.stored("shell-gh-token"), VALUE)
-        self.assertEqual(self.stored("shell-work-service-key"), "work-key-value")
-        self.assertEqual(self.stored("shell-default-service-key"), "home-key-value")
-        self.assertIn("shell-gh-token op://system-tools/shell-gh-token/credential shell personal -",
+        self.assertEqual(self.stored("gh-token"), VALUE)
+        self.assertEqual(self.stored("service-work-key"), "work-key-value")
+        self.assertEqual(self.stored("service-default-key"), "home-key-value")
+        self.assertIn("gh-token op://system-tools/gh-token/credential shell personal -",
                       (self.config / "secrets/secrets.list").read_text())
         self.assertEqual(self.cache.stat().st_mode & 0o777, 0o600)
         self.assertNotIn(VALUE.encode(), self.cache.read_bytes())
         for shell in ("sh", "zsh"):
             with self.subTest(shell=shell):
-                out = self.source(shell, "WORK_LABEL=work", "GH_TOKEN GITHUB_TOKEN SERVICE_KEY __st_s_shell_gh_token")
+                out = self.source(shell, "WORK_LABEL=work", "GH_TOKEN GITHUB_TOKEN SERVICE_KEY __st_s_gh_token")
                 self.assertEqual(out.stdout, f"GH_TOKEN={VALUE}\nGITHUB_TOKEN={VALUE}\n"
-                                 "SERVICE_KEY=work-key-value\n__st_s_shell_gh_token unset\n", out.stderr)
+                                 "SERVICE_KEY=work-key-value\n__st_s_gh_token unset\n", out.stderr)
         self.assertEqual(self.run_verb("doctor").returncode, 0, self.run_verb("doctor").stdout)
         # A rerun finds no literal left and moves nothing.
         again = self.write()
@@ -1007,7 +1019,7 @@ class ShellCache(Fixture):
         self.shell.write_text(ENV_SH + line)
         done = self.write()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIsNone(self.stored("shell-op-backup-service-account-token"))
+        self.assertIsNone(self.stored("op-backup-service-account-token"))
         self.assertIn(line, self.shell.read_text())
 
     def test_a_deliberate_empty_export_stays_empty(self):
@@ -1021,9 +1033,10 @@ class ShellCache(Fixture):
                 out = self.source(shell, "", "SERVICE_KEY")
                 self.assertEqual(out.stdout, "SERVICE_KEY=\n", out.stderr)
 
-    def test_a_copy_of_a_missing_secret_is_unset_too(self):
-        # Round 7 of sd:11683: a line that copies a moved secret
-        # (GITHUB_TOKEN="$GH_TOKEN") must not export the missing mark.
+    def test_a_copy_of_a_missing_secret_reads_it_empty(self):
+        # Round 7 of sd:11683 unset a copy (GITHUB_TOKEN="x-$GH_TOKEN") by
+        # the mark its value carried; sd:13900 rules out a stand-in value,
+        # so the moved name is unset and a copy reads it empty.
         self.shell.write_text(ENV_SH.replace(f'GITHUB_TOKEN="{VALUE}"', 'GITHUB_TOKEN="x-$GH_TOKEN"'))
         done = self.write()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -1031,7 +1044,142 @@ class ShellCache(Fixture):
         for shell in ("sh", "zsh"):
             with self.subTest(shell=shell):
                 out = self.source(shell, "", "GH_TOKEN GITHUB_TOKEN")
-                self.assertEqual(out.stdout, "GH_TOKEN unset\nGITHUB_TOKEN unset\n", out.stderr)
+                self.assertEqual(out.stdout, "GH_TOKEN unset\nGITHUB_TOKEN=x-\n", out.stderr)
+
+    def test_a_missing_name_is_unset_with_no_stand_in_value(self):
+        # sd:13900: no __st_missing_cached_secret mark in env.sh or in any
+        # variable, exported or not.
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("__st_miss", self.shell.read_text())
+        self.cache.unlink()
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                out = self.source(shell, "", "GH_TOKEN __st_u_GH_TOKEN")
+                self.assertEqual(out.stdout, "GH_TOKEN unset\n__st_u_GH_TOKEN unset\n", out.stderr)
+                every = subprocess.run([shell, "-c", '. "$1"; set', "sh", str(self.shell)],
+                                       env={"HOME": str(self.tmp), "PATH": self.env["PATH"]},
+                                       capture_output=True, text=True, timeout=60).stdout
+                self.assertNotIn("__st_miss", every)
+
+    def test_env_sh_names_a_key_by_system_target_and_purpose(self):
+        # sd:13896 naming: <system>-<target>-<purpose>[-<access>], read
+        # back through st_secret.
+        self.shell.write_text(MEZMO_SH)
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.stored("mezmo-alpha-dev-service-key-ro"), "alpha-dev-key")
+        self.assertEqual(self.stored("mezmo-beta-dev-service-key-ro"), "beta-dev-key")
+        self.assertIn("mezmo-alpha-dev-service-key-ro op://system-tools/mezmo-alpha-dev-service-key-ro/credential"
+                      " shell work -", (self.config / "secrets/secrets.list").read_text())
+        got = self.run_verb("get", "mezmo-beta-dev-service-key-ro")
+        self.assertEqual((got.returncode, got.stdout), (0, "beta-dev-key"), got.stderr)
+
+    def test_another_target_never_keeps_the_caller_s_key(self):
+        # sd:13896 review B2: MEZMO_TARGET=beta-dev under a shell that
+        # exported the alpha-dev key re-derives the key from the target;
+        # a target the cache lacks leaves it unset, never the old key.
+        self.shell.write_text(MEZMO_SH)
+        self.assertEqual(self.write().returncode, 0)
+        pre = "export MEZMO_SERVICE_KEY_RO=alpha-dev-key MEZMO_TARGET=beta-dev"
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                out = self.source(shell, pre, "MEZMO_SERVICE_KEY_RO")
+                self.assertEqual(out.stdout, "MEZMO_SERVICE_KEY_RO=beta-dev-key\n", out.stderr)
+        registry = self.config / "secrets/secrets.list"
+        registry.write_text("".join(line for line in registry.read_text().splitlines(keepends=True)
+                                    if not line.startswith("mezmo-beta-dev-")))
+        self.assertEqual(self.run_verb("cache").returncode, 0)
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell, cache="lacks beta-dev"):
+                out = self.source(shell, pre, "MEZMO_SERVICE_KEY_RO")
+                self.assertEqual(out.stdout, "MEZMO_SERVICE_KEY_RO unset\n", out.stderr)
+
+    def test_a_shell_name_from_before_moves_to_the_convention_and_still_reads(self):
+        # sd:13896 review B3: an env.sh switched before sd:13900 reads
+        # shell-* names and the old mark. A rerun stores each value under
+        # its new name, keeps the old item, and rewrites the lines; doctor
+        # warns about each shell-* name until the operator deletes it.
+        importer = self.module("secrets_import")
+        self.registry_shell({"shell-alpha-dev-mezmo-service-key-ro": "alpha-dev-key", "shell-gh-token": VALUE})
+        self.assertEqual(self.run_verb("cache").returncode, 0)
+        self.shell.write_text(
+            "#!/bin/sh\n" + importer.LEGACY_HEAD
+            + 'export GH_TOKEN="${__st_s_shell_gh_token-$__st_miss}"\n'
+            + 'case "$MEZMO_TARGET" in\n    alpha-dev)\n'
+            + '        export MEZMO_SERVICE_KEY_RO="${__st_s_shell_alpha_dev_mezmo_service_key_ro-$__st_miss}"\n'
+            + '        ;;\nesac\n' + importer.LEGACY_FOOT)
+        dry = self.run_verb("import")
+        self.assertIn("GH_TOKEN -> gh-token  (switched: --write shell renames it from __st_s_shell_gh_token)",
+                      dry.stdout)
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        text = self.shell.read_text()
+        self.assertNotIn("__st_miss", text)
+        self.assertNotIn("__st_s_shell_", text)
+        self.assertEqual(text.count("# Secrets come from"), 1)
+        self.assertEqual(self.stored("gh-token"), VALUE)
+        self.assertEqual(self.stored("mezmo-alpha-dev-service-key-ro"), "alpha-dev-key")
+        self.assertEqual(self.stored("shell-gh-token"), VALUE, "the old item stays until every machine moved")
+        out = self.source("sh", "MEZMO_TARGET=alpha-dev", "GH_TOKEN MEZMO_SERVICE_KEY_RO")
+        self.assertEqual(out.stdout, f"GH_TOKEN={VALUE}\nMEZMO_SERVICE_KEY_RO=alpha-dev-key\n", out.stderr)
+        doctor = self.run_verb("doctor")
+        self.assertEqual(doctor.returncode, 0, doctor.stdout)
+        self.assertIn("LEGACY  shell-gh-token", doctor.stdout)
+        self.assertIn("LEGACY  shell-alpha-dev-mezmo-service-key-ro", doctor.stdout)
+        # A rerun finds nothing left to move.
+        again = self.write()
+        self.assertIn("0 plaintext value(s)", again.stdout)
+        self.assertEqual(self.shell.read_text(), text)
+
+    def test_doctor_never_calls_a_shell_name_env_sh_still_reads_legacy(self):
+        # Review of sd:13900: `export TOKEN=...` takes the name shell-token,
+        # and env.sh reads it after the move; doctor called it LEGACY and
+        # told the operator to delete the item env.sh reads.
+        self.registry_shell({"shell-token": VALUE, "shell-gone": VALUE})
+        self.shell.parent.mkdir(parents=True, exist_ok=True)
+        self.shell.write_text('#!/bin/sh\nexport TOKEN="${__st_s_shell_token-}"\n')
+        doctor = self.run_verb("doctor")
+        self.assertNotIn("LEGACY  shell-token", doctor.stdout)
+        self.assertIn("LEGACY  shell-gone", doctor.stdout)
+
+    def test_doctor_never_advises_deleting_an_item(self):
+        # Review of sd:13900: one machine cannot see what another reads;
+        # a name unread here may be another machine's active secret.
+        self.registry_shell({"shell-gone": VALUE})
+        doctor = self.run_verb("doctor")
+        legacy = [line for line in doctor.stdout.splitlines() if line.startswith("LEGACY")]
+        self.assertEqual(legacy, ["LEGACY  shell-gone: not read on this machine"], doctor.stdout)
+
+    def test_a_switched_line_whose_name_does_not_read_stops_the_write(self):
+        importer = self.module("secrets_import")
+        self.registry_shell({"shell-gh-token": VALUE})
+        self.assertEqual(self.run_verb("cache").returncode, 0)
+        (self.op / "system-tools/shell-gh-token/credential").unlink()
+        before = ("#!/bin/sh\n" + importer.LEGACY_HEAD
+                  + 'export GH_TOKEN="${__st_s_shell_gh_token-$__st_miss}"\n' + importer.LEGACY_FOOT)
+        self.shell.write_text(before)
+        done = self.write()
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("UNREADABLE", done.stdout)
+        self.assertEqual(self.shell.read_text(), before)
+        self.assertIsNone(self.stored("gh-token"))
+
+    def test_a_backup_whose_old_name_is_gone_does_not_stop_the_write(self):
+        # Review of sd:13900 (advisory): a read-only env.sh.bak-* copy still
+        # names a shell-* item the operator deleted; only env.sh moves.
+        importer = self.module("secrets_import")
+        self.registry_shell({"shell-gh-token": VALUE})
+        self.assertEqual(self.run_verb("cache").returncode, 0)
+        line = 'export GH_TOKEN="${__st_s_shell_gh_token-$__st_miss}"\n'
+        self.shell.write_text("#!/bin/sh\n" + importer.LEGACY_HEAD + line + importer.LEGACY_FOOT)
+        backup = self.shell.with_name("env.sh.bak-1")
+        backup.write_text("#!/bin/sh\n" + importer.LEGACY_HEAD
+                          + 'export OLD="${__st_s_shell_old_token-$__st_miss}"\n' + importer.LEGACY_FOOT)
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertNotIn("UNREADABLE", done.stdout)
+        self.assertEqual(self.stored("gh-token"), VALUE)
 
     def test_verbose_mode_prints_no_cached_value(self):
         # Round 7 of sd:11683: set -v echoes the eval's input, the whole
@@ -1064,7 +1212,7 @@ class ShellCache(Fixture):
         self.assertEqual(done.returncode, 1)
         self.assertIn("SWITCH", done.stdout)
         self.assertEqual(self.shell.read_text(), ENV_SH)
-        self.assertEqual(self.stored("shell-gh-token"), VALUE)
+        self.assertEqual(self.stored("gh-token"), VALUE)
         self.assertFalse(self.cache.exists())
 
     def test_write_shell_takes_no_other_tool(self):
@@ -1305,7 +1453,7 @@ done
         text = self.shell.read_text()
         self.assertNotIn(VALUE, text)
         self.assertEqual(text.count("# Secrets come from"), 1)
-        self.assertEqual(text.count('eval "unset __st_v __st_miss __st_t'), 1)
+        self.assertEqual(text.count('eval "unset __st_v __st_t'), 1)
         self.assertEqual(text.count("for __st_v in "), 1)
         out = self.source("sh", show="GH_TOKEN NEW_TOKEN")
         self.assertEqual(out.stdout, f"GH_TOKEN={VALUE}\nNEW_TOKEN={VALUE}-new\n", out.stderr)

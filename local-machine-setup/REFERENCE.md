@@ -283,7 +283,7 @@ Delegates to: `python3`.
 
 ### `tooling`
 
-The `~/.config/shell/env.sh` block that reads the headless claude key of the account cswap made active (an old one-line export is `DIFFERS` and `--apply` turns it into the block; a line with its own value is a `WARN` by line number, sd:9905; a hand-written read by email alone, with no `-a`, is `DIFFERS` with the block printed to paste, sd:9940), herdr's agent integrations where herdr is installed (`herdr integration install` for claude and codex where their CLI is, and a reinstall of any installed one not `current`, as `MISSING` or `DIFFERS`; sd:11173), fnm node versions, each exact pin a managed checkout's `.node-version` names (`MISSING node 26.13.1 (fnm, pinned by <repo>/.node-version)`, and a `doctor` `WARN`; sd:10878), rtk hooks and rtk's `[hooks] suppress_hook_warning = true`, since rtk reads the guarded hook as missing (set in rtk's config, never by `rtk init -g`; sd:13212), a missing `claude` as `MISSING` naming the `claude-code@latest` cask (sd:4738), the Claude Code HUD (claude-hud plugin, `local-statusline` as `statusLine`, and a seeded display config when none exists), the `claude_settings.py` baseline merged into `~/.claude/settings.json` (with `checkout_guard.py`, the PreToolUse hook that refuses agent writes in the system and pack checkouts, sd:6001; a `CLAUDE_CODE_SHELL=/bin/bash` an older baseline wrote is removed as `STALE`, sd:6466; a bare `rtk hook claude` is guarded to skip rtk where `SD_BUILD_RUN` is set, so headless builders run without it, sd:9714; on the hub, the OTel env block that exports metrics and logs to `telemetry.sh endpoint`, prompts and tool details off, kept at the source's values, sd:6944) and its secret-read denies into opencode's `opencode.json` (adds missing entries only, after a backup), claude-mem's `CLAUDE_MEM_WORK_STATE_ENABLED` held at `"false"` where `~/.claude-mem/settings.json` exists (sd:5995), codex's `[otel]` table on the hub, at the same endpoint (sd:6944), the mailto handler, the global npm CLIs, the pack settings; node versions, the handler, the CLIs and the settings come from `.node`, `.mailto`, `.npm` and `.sdconfig`.
+The `~/.config/shell/env.sh` block that reads the headless claude key of the account cswap made active (an old one-line export is `DIFFERS` and `--apply` turns it into the block; a line with its own value is a `WARN` by line number, sd:9905; a hand-written read by email alone, with no `-a`, is `DIFFERS` with the block printed to paste, sd:9940), herdr's agent integrations where herdr is installed (`herdr integration install` for claude and codex where their CLI is, and a reinstall of any installed one not `current`, as `MISSING` or `DIFFERS`; sd:11173), fnm node versions, each exact pin a managed checkout's `.node-version` names (`MISSING node 26.13.1 (fnm, pinned by <repo>/.node-version)`, and a `doctor` `WARN`; sd:10878), rtk hooks and rtk's `[hooks] suppress_hook_warning = true`, since rtk reads the guarded hook as missing (set in rtk's config, never by `rtk init -g`; sd:13212), a missing `claude` as `MISSING` naming the `claude-code@latest` cask (sd:4738), the Claude Code HUD (claude-hud plugin, `local-statusline` as `statusLine`, a seeded display config when none exists, and in any config the speed readout off and the effort level on as `DIFFERS`, sd:13970), the `claude_settings.py` baseline merged into `~/.claude/settings.json` (with `checkout_guard.py`, the PreToolUse hook that refuses agent writes in the system and pack checkouts, sd:6001; a `CLAUDE_CODE_SHELL=/bin/bash` an older baseline wrote is removed as `STALE`, sd:6466; a bare `rtk hook claude` is guarded to skip rtk where `SD_BUILD_RUN` is set, so headless builders run without it, sd:9714; on the hub, the OTel env block that exports metrics and logs to `telemetry.sh endpoint`, prompts and tool details off, kept at the source's values, sd:6944) and its secret-read denies into opencode's `opencode.json` (adds missing entries only, after a backup), claude-mem's `CLAUDE_MEM_WORK_STATE_ENABLED` held at `"false"` where `~/.claude-mem/settings.json` exists (sd:5995), codex's `[otel]` table on the hub, at the same endpoint (sd:6944), the mailto handler, the global npm CLIs, the pack settings; node versions, the handler, the CLIs and the settings come from `.node`, `.mailto`, `.npm` and `.sdconfig`.
 
 Delegates to: `fnm`, `npm`, `rtk`, `claude`, `opencode`, `duti`.
 
@@ -679,13 +679,15 @@ names each roster it writes, with the git blob hash, in the file
 `MACHINE_SETUP_CAPTURE_LOG` names (sd:13554). A file someone saves or edits
 while capture runs is never committed, restored or removed.
 
-Exit `3` means a removal was held. The nightly job lets that fire the failure
-banner, which is the intended trade: an entry disappearing from a machine is
+Capture's exit `3` means a removal was held. The roster keeps the entry,
+so nothing is lost: the job prints one
+`SD_REPORT_ATTENTION: held removal on <host>: <manifest>: <entries>` line
+per held manifest and exits `0`. An entry disappearing from a machine is
 either a deliberate uninstall worth one `capture --apply` by hand, or a
-machine that has broken in a way worth knowing about tonight. It fires once
-per held set: while the same removal stands, later nights print it and exit
-`0`, keeping it in `~/.config/machine-setup/autocapture-held`
-(`MACHINE_SETUP_STATE`); a changed set alerts again.
+machine that has broken; either way a person rules on it from Reports. The
+same held set prints the same line each night, so it stays one open report;
+a changed set opens a new one. Each new set used to fail the nightly
+(sd:13949). A held exit whose output names no manifest still exits `3`.
 
 ### Unattended sudo
 
