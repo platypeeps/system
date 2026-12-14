@@ -283,7 +283,10 @@ next job and names every failed job at the end (sd:2574).
 `<job>: a run is in progress; retry after it ends`, change nothing and exit 1.
 They refuse the same way when they cannot test the lock. The lock sits beside
 the log launchd names for the loaded label, so a label that another checkout
-installed is judged by that checkout's runs. They keep the lock until the label
+installed is judged by that checkout's runs. A job whose files still wait in
+a checkout's `logs/` is judged by the lock there, where its run writes: the
+label's working directory, or this checkout with no label loaded (sd:14065).
+They keep the lock until the label
 is back, so a slot that fires mid-install logs `skipped`. `--all` goes on to the
 next job. The `machine-setup` cron stage prints `FAILED` for that job and goes
 on; its next update retries (sd:3317).
