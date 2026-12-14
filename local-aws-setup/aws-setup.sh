@@ -4,7 +4,7 @@
 # level (readonly, operator, sandbox); the level decides the policy rendered
 # for that account's agent user. The IAM policy simulator checks every policy
 # before it is applied and again against the user it was attached to.
-# Usage: aws-setup.sh accounts | render|simulate|apply|keys|rotate|check|audit <account>
+# Usage: aws-setup.sh accounts | render|simulate|apply|keys|rotate|revoke-old|check|audit <account>
 #        aws-setup.sh events <account> [hours]
 #
 # This file only finds and sources the account file; aws_setup.py does the
@@ -47,7 +47,7 @@ export AWS_SETUP_ACCOUNTS_DIR POLICY_NAME MANAGED_TAG_KEY SIMULATE_PROFILE AUDIT
   DRY_RUN KEY_PROPAGATION_TRIES KEY_PROPAGATION_SLEEP POLICY_OWNER_TAG_KEY POLICY_OWNER_TAG_VALUE
 
 usage() {
-  echo "usage: $(basename "$0") accounts | test | render|simulate|apply|keys|rotate|check|audit <account> | events <account> [hours]" >&2
+  echo "usage: $(basename "$0") accounts | test | render|simulate|apply|keys|rotate|revoke-old|check|audit <account> | events <account> [hours]" >&2
 }
 
 # printf, not echo: sh's echo turns a quoted "\n" into a real line break.
@@ -87,7 +87,7 @@ cmd_accounts() {
 
 case "${1:-}" in
   accounts) cmd_accounts ;;
-  render|simulate|apply|keys|rotate|check|audit|events)
+  render|simulate|apply|keys|rotate|revoke-old|check|audit|events)
     [ -n "${2:-}" ] || { echo "usage: $(basename "$0") $1 <account>" >&2; exit 1; }
     load_account "$2"
     # exec: a signal reaches the process holding the probe's secret file.

@@ -640,9 +640,9 @@ class CommandCase(unittest.TestCase):
         self.assertIn("rotated %s -> AKIASECOND" % NEW_KEY, done.stdout)
 
     # Review of sd:13913: every machine keeps its own registry checkout, so
-    # one that has not pulled the new line still reads the old item. A
-    # rotation leaves the old key and its item live; the next one revokes
-    # them, and only once no machine can still read them.
+    # one that has not pulled the new line still reads the old item. Rotate
+    # never revokes; revoke-old does, once the operator says every machine
+    # pulled, and never the key this machine reads.
     def rotated_once(self, box):
         box.identity(NEW_KEY, AGENT_ARN)
         self.assertEqual(box.run("keys", "x").returncode, 0)
@@ -658,55 +658,87 @@ class CommandCase(unittest.TestCase):
         self.assertEqual(box.state["deleted"], [])
         self.assertIn(NEW_KEY, box.vault_item("aws-x-agent-key-akianewkey"))
         self.assertIn("%s stays active" % NEW_KEY, done.stdout)
+        self.assertIn("revoke-old x", done.stdout)
 
-    def test_the_next_rotate_revokes_the_key_the_last_one_left(self):
+    def test_revoke_old_revokes_every_key_but_the_one_this_machine_reads(self):
         box = self.ready()
         self.rotated_once(box)
-        box.scenario["new_key"] = ["AKIATHIRD", "third-secret"]
-        box.identity("AKIATHIRD", AGENT_ARN)
-        done = box.run("rotate", "x")
+        done = box.run("revoke-old", "x")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(box.state["deleted"], [NEW_KEY])
         self.assertIsNone(box.vault_item("aws-x-agent-key-akianewkey"))
-        self.assertIn("AKIASECOND", box.vault_item("aws-x-agent-key-akiasecond"))
-        order = [call["rest"][:2] for call in box.calls()]
-        self.assertLess(order.index(["iam", "delete-access-key"]),
-                        order.index(["iam", "create-access-key"], len(order) - 20))
+        self.assert_in_vault(box, "AKIASECOND", "second-secret")
+        self.assertIn("revoked %s" % NEW_KEY, done.stdout)
 
-    def test_rotate_refuses_to_revoke_a_key_used_after_its_successor(self):
-        box = self.ready()
-        self.rotated_once(box)
-        box.scenario["last_used"] = {NEW_KEY: "2026-03-01T00:00:00+00:00"}
-        box.scenario["new_key"] = ["AKIATHIRD", "third-secret"]
-        done = box.run("rotate", "x")
-        self.assertEqual(done.returncode, 1)
-        self.assertIn("still reads", done.stderr)
-        self.assertEqual(box.state["deleted"], [])
-        self.assertNotIn("AKIATHIRD", box.state["created"])
-
-    def test_rotate_refuses_a_last_used_it_cannot_read(self):
-        box = self.ready()
-        self.rotated_once(box)
-        box.refuse("iam", "get-access-key-last-used", "--access-key-id", NEW_KEY)
-        done = box.run("rotate", "x")
-        self.assertEqual(done.returncode, 1)
-        self.assertEqual(box.state["deleted"], [])
-        self.assertEqual(len(box.state["created"]), 2)
-
-    def test_rotate_on_a_machine_behind_never_revokes_the_newer_key(self):
+    def test_revoke_old_never_revokes_the_key_this_machine_reads(self):
         box = self.ready()
         box.identity(NEW_KEY, AGENT_ARN)
         self.assertEqual(box.run("keys", "x").returncode, 0)
-        behind = box.registry()
-        box.scenario["new_key"] = ["AKIASECOND", "second-secret"]
-        box.identity("AKIASECOND", AGENT_ARN)
-        self.assertEqual(box.run("rotate", "x").returncode, 0)
-        (box.config / "secrets" / "secrets.list").write_text(behind)
+        done = box.run("revoke-old", "x")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(box.state["deleted"], [])
+        self.assertIn("nothing to revoke", done.stdout)
+
+    def test_revoke_old_refuses_without_a_terminal_or_under_a_dry_run(self):
+        box = self.ready()
+        self.rotated_once(box)
+        self.assertEqual(box.run("revoke-old", "x", tty=False).returncode, 1)
+        self.assertEqual(box.run("revoke-old", "x", DRY_RUN="1").returncode, 1)
+        self.assertEqual(box.state["deleted"], [])
+
+    def test_rotate_again_before_revoke_old_names_it(self):
+        box = self.ready()
+        self.rotated_once(box)
         box.scenario["new_key"] = ["AKIATHIRD", "third-secret"]
         done = box.run("rotate", "x")
         self.assertEqual(done.returncode, 1)
-        self.assertIn("newer", done.stderr)
+        self.assertIn("revoke-old x", done.stderr)
         self.assertEqual(box.state["deleted"], [])
+        self.assertEqual(box.run("revoke-old", "x").returncode, 0)
+        box.identity("AKIATHIRD", AGENT_ARN)
+        again = box.run("rotate", "x")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assert_in_vault(box, "AKIATHIRD", "third-secret")
+
+    def static_machine_behind(self, box):
+        """Two machines held the static OLD_KEY; the first rotated it into
+        1Password. This one pulled the registry but still holds OLD_KEY."""
+        box.scenario["keys"] = [OLD_KEY]
+        box.profile("agent-x", aws_access_key_id=OLD_KEY, aws_secret_access_key="old-secret")
+        box.identity(OLD_KEY, AGENT_ARN)
+        box.identity(NEW_KEY, AGENT_ARN)
+        self.assertEqual(box.run("rotate", "x").returncode, 0)
+        box.state["profiles"]["agent-x"].pop("credential_process")
+        box.profile("agent-x", aws_access_key_id=OLD_KEY, aws_secret_access_key="old-secret")
+
+    def test_rotate_on_a_static_machine_adopts_the_newer_stored_key(self):
+        box = self.ready()
+        self.static_machine_behind(box)
+        done = box.run("rotate", "x")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assert_in_vault(box, NEW_KEY, NEW_SECRET)
+        self.assertEqual(box.state["created"], [NEW_KEY])
+        self.assertEqual(box.state["deleted"], [])
+        self.assertIn("now reads %s" % NEW_KEY, done.stdout)
+
+    def test_keys_on_a_static_machine_adopts_the_newer_stored_key(self):
+        box = self.ready()
+        self.static_machine_behind(box)
+        done = box.run("keys", "x")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assert_in_vault(box, NEW_KEY, NEW_SECRET)
+        self.assertEqual(box.state["created"], [NEW_KEY])
+        self.assertIn("already in 1Password", done.stdout)
+
+    def test_an_adoption_the_profile_does_not_take_puts_the_static_key_back(self):
+        box = self.ready()
+        self.static_machine_behind(box)
+        box.scenario["process_refused"] = True
+        done = box.run("keys", "x")
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(box.static("agent-x"),
+                         {"aws_access_key_id": OLD_KEY, "aws_secret_access_key": "old-secret"})
+        self.assertEqual(box.state["created"], [NEW_KEY])
 
     def test_keys_refuses_when_the_user_holds_a_key_no_registry_line_names(self):
         box = self.ready()

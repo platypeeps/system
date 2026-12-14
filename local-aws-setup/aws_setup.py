@@ -1,5 +1,5 @@
 """The commands behind `aws-setup.sh`: render, simulate, apply, keys, rotate,
-check, audit and events, one account at a time.
+revoke-old, check, audit and events, one account at a time.
 
 aws-setup.sh sources the account file and exports its names, then runs
 `aws_setup.py <command> <account> [arg]`; see Account in aws_setup_policy.py.
@@ -8,7 +8,6 @@ Every aws call is bounded by CALL_TIMEOUT. A refusal prints one
 exits with the aws CLI's own status, as the shell's `set -e` did.
 """
 
-import datetime
 import fnmatch
 import os
 import pathlib
@@ -33,7 +32,7 @@ MAX_POLICY_VERSIONS = 5
 
 HELP = """\
 usage: aws-setup.sh accounts | test
-       aws-setup.sh render|simulate|apply|keys|rotate|check|audit <account>
+       aws-setup.sh render|simulate|apply|keys|rotate|revoke-old|check|audit <account>
        aws-setup.sh events <account> [hours]
 
   accounts  list the account files in ./accounts.
@@ -49,18 +48,26 @@ usage: aws-setup.sh accounts | test
             the registry name aws-<account>-<user>-key, and point
             AGENT_PROFILE's credential_process at local-secrets'
             `secrets.sh get`; ~/.aws/credentials holds no agent key.
-            Refuses a profile holding a static key, and runs only from a
-            terminal. When 1Password already holds the account's key (a
+            Refuses a profile holding a static key unless the registry
+            names a stored one, and runs only from a terminal. When 1Password already holds the account's key (a
             second machine), it points the profile at that key and makes
             none. The secret is never printed and never reaches a
             command line; a key that never answers is deleted again. Not
             dry-runnable: it always creates a real key, so DRY_RUN=1 is
             refused rather than ignored.
   rotate    create a new key, prove it answers as AGENT_USER, store it as
-            keys does, then delete the old key and its item. The old key
-            stays live until the new one has answered, and is put back if
-            the profile does not take it; a static key moves to 1Password.
-            Refuses without a terminal. Not dry-runnable either.
+            keys does, and point the profile at it. The old key and its
+            item stay live for machines that have not pulled the registry
+            line; the profile goes back to the old key if it does not take
+            the new one; a static key moves to 1Password. A static key that
+            another machine's rotate replaced gives way to the stored key,
+            and no key is made. Refuses without a terminal. Not
+            dry-runnable either.
+  revoke-old
+            once every machine pulled the registry line, revoke each key of
+            AGENT_USER but the one this machine reads and the one the
+            registry names, with its 1Password item. Refuses without a
+            terminal and under DRY_RUN=1.
   check     confirm AGENT_PROFILE is AGENT_USER in ACCOUNT_ID, then simulate the
             level's allowed and denied actions against the user's attached
             policies. Exits 1 on any mismatch.
@@ -228,7 +235,7 @@ class Setup:
         # keys and rotate have no printing path: they create and store a real
         # access key whatever DRY_RUN says.
         if self.a.dry_run == "1":
-            raise Die("%s cannot be dry-run: it creates and stores a real access key. "
+            raise Die("%s cannot be dry-run: it changes a real access key. "
                       "Unset DRY_RUN to run it." % command)
 
     def agent_user_arn(self):
@@ -446,7 +453,7 @@ class Setup:
         """keys and rotate write 1Password, which asks on a terminal; a job
         has only the read-only service account (ruling #128728)."""
         if not sys.stdin.isatty():
-            raise Die("%s writes the key into 1Password: run it from a terminal" % command)
+            raise Die("%s writes 1Password: run it from a terminal" % command)
 
     def held(self):
         """(key id, secret) the profile holds now: a static key with its
@@ -527,8 +534,9 @@ class Setup:
                                  "--query", "AccessKey.[AccessKeyId,SecretAccessKey]",
                                  "--output", "text")
         if status != 0:
-            raise Die("could not create an access key for %s (a user holds at most two)"
-                      % a.agent_user)
+            raise Die("could not create an access key for %s (a user holds at most two: "
+                      "once every machine reads the newest, 'revoke-old %s' frees one)"
+                      % (a.agent_user, a.name))
         # Key id and secret are whitespace-free.
         fields = out.split()
         if len(fields) < 2:
@@ -573,58 +581,62 @@ class Setup:
         return key_id, ref, previous
 
     def live_keys(self):
-        """[(key id, CreateDate)] of the agent user's keys. Raises Die when
-        IAM does not answer: an unread list is no empty one."""
+        """The agent user's key ids. Raises Die when IAM does not answer:
+        an unread list is no empty one."""
         a = self.a
         status, out = self.admin("iam", "list-access-keys", "--user-name", a.agent_user,
-                                 "--query", "AccessKeyMetadata[].[AccessKeyId,CreateDate]",
-                                 "--output", "text")
-        rows = [line.split() for line in out.splitlines() if line.strip()]
-        if status != 0 or any(len(row) != 2 for row in rows):
+                                 "--query", "AccessKeyMetadata[].AccessKeyId", "--output", "text")
+        if status != 0:
             raise Die("could not list the access keys of %s; nothing was changed" % a.agent_user)
-        return [(row[0], row[1]) for row in rows]
+        return out.split()
 
-    def revoke_leftovers(self, held_id):
-        """Revoke each key of the agent user but `held_id`, with its
-        1Password item: the key the last rotation left live so machines
-        that had not pulled the new registry line kept working (review of
-        sd:13913). Refuses, changing nothing, while a machine may still
-        read one: a key newer than `held_id` (this registry is behind), or
-        one used after `held_id` was made. An unread date refuses too."""
+    def adopt_stored(self, old_id="", old_secret=""):
+        """Point AGENT_PROFILE at the key the registry line names: another
+        machine stored it, or rotated past the static key this profile
+        holds (review of sd:13913). Returns that key id, or "" when no line
+        names one. A profile that does not take it gets its static key
+        back before this raises Die."""
         a = self.a
-        keys = dict(self.live_keys())
-        leftovers = [key for key in keys if key != held_id]
-        if not leftovers:
+        name = self.secret_name()
+        if vault.current(name) is None:
+            return ""
+        stored = vault.held_key_id(name)
+        if not stored:
+            raise Die("the registry line %s in %s does not read; fix or remove it first; "
+                      "no key was made" % (name, vault.registry()))
+        if not (self.use_vault(name) and self.profile_uses(name, stored)):
+            repair = self.restore_old_profile(old_id, old_secret) if old_id else "it was left alone"
+            raise Die("profile %s could not read key %s from 1Password; %s"
+                      % (a.agent_profile, stored, repair))
+        return stored
+
+    def revoke_old(self):
+        """Revoke each key of AGENT_USER but the one this machine reads and
+        the one its registry line names, with its 1Password item. Run it once
+        every machine pulled the registry line rotate wrote: rotate leaves
+        the replaced key live for them (review of sd:13913)."""
+        a = self.a
+        self.require_admin_profile()
+        self.require_aws()
+        self.refuse_dry_run("revoke-old")
+        self.require_terminal("revoke-old")
+        self.require_admin_account()
+        held = self.held()[0]
+        if not held:
+            raise Die("profile '%s' reads no key here; nothing was revoked" % a.agent_profile)
+        keep = {held, vault.held_key_id(self.secret_name()) or held}
+        old = [key for key in self.live_keys() if key not in keep]
+        if not old:
+            print("nothing to revoke: %s holds only %s" % (a.agent_user, " ".join(sorted(keep))))
             return
-        try:
-            held_made = datetime.datetime.fromisoformat(keys[held_id])
-        except (KeyError, ValueError):
-            raise Die("profile %s reads key %s, which IAM does not list for %s; "
-                      "nothing was revoked" % (a.agent_profile, held_id, a.agent_user)) from None
-        for key in leftovers:
-            status, used = self.admin("iam", "get-access-key-last-used", "--access-key-id", key,
-                                      "--query", "AccessKeyLastUsed.LastUsedDate", "--output", "text")
-            try:
-                made = datetime.datetime.fromisoformat(keys[key])
-                last = None if used == "None" else datetime.datetime.fromisoformat(used)
-            except ValueError:
-                status = 1
-            if status != 0:
-                raise Die("could not read when key %s was last used; nothing was revoked" % key)
-            if made > held_made:
-                raise Die("key %s is newer than %s, which this machine reads: its registry is "
-                          "behind; pull it (machine-setup apply) and rotate again" % (key, held_id))
-            if last is not None and last > held_made:
-                raise Die("key %s was used at %s, after %s was made: a machine still reads it; "
-                          "pull the registry there, then rotate again" % (key, used, held_id))
-        for key in leftovers:
+        for key in old:
             must(self.admin("iam", "delete-access-key", "--user-name", a.agent_user,
                             "--access-key-id", key, stdout=None)[0])
             ref = "op://%s/%s-%s/credential" % (vault.vault(), self.secret_name(), key.lower())
             if not vault.drop(ref):
                 warn("could not delete the 1Password item %s; if it exists, delete it by hand"
                      % vault.title_of(ref))
-            print("revoked %s, which the last rotation left active" % key)
+            print("revoked %s" % key)
 
     def profile_is_agent(self):
         """Does AGENT_PROFILE itself answer as the agent user? Both sides are
@@ -647,29 +659,24 @@ class Setup:
         self.require_terminal("keys")
         self.propagation()
         status, static = self.configure_get("aws_access_key_id")
-        if status == 0 and static:
+        name = self.secret_name()
+        if status == 0 and static and vault.current(name) is None:
             raise Die("profile '%s' already has a key; use 'rotate %s' to replace it"
                       % (a.agent_profile, a.name))
         self.require_admin_account()
-        name = self.secret_name()
         # Another machine stored the account's key: read it, never make a
         # second one, which takes the user's last key slot and strands the
-        # first live once the registry moves (review of sd:13913).
-        if vault.current(name) is not None:
-            stored = vault.held_key_id(name)
-            if not stored:
-                raise Die("the registry line %s in %s does not read; fix or remove it before "
-                          "'keys %s'; no key was made" % (name, vault.registry(), a.name))
-            if not (self.use_vault(name) and self.profile_uses(name, stored)):
-                raise Die("profile %s could not read key %s from 1Password; the key and its "
-                          "registry line were left alone" % (a.agent_profile, stored))
+        # first live once the registry moves; a static key here gives way
+        # to it (review of sd:13913).
+        stored = self.adopt_stored(*self.held()) if static else self.adopt_stored()
+        if stored:
             print("key %s is already in 1Password (%s); profile %s reads it through "
                   "credential_process" % (stored, name, a.agent_profile))
             return
         # No registry line, yet the user may hold a key another machine made
         # and this one has not pulled: a second key strands it (review of
         # sd:13913).
-        held = [key for key, _ in self.live_keys()]
+        held = self.live_keys()
         if held:
             raise Die("%s already holds key %s, which no registry line here names: pull the "
                       "registry (machine-setup apply) and run 'keys %s' again, or 'rotate %s' "
@@ -701,9 +708,16 @@ class Setup:
         if not old_id:
             raise Die("profile '%s' has no key; use 'keys %s' first" % (a.agent_profile, a.name))
         self.require_admin_account()
-        # The user holds at most two keys: the one the last rotation left
-        # live goes first, once no machine can still read it.
-        self.revoke_leftovers(old_id)
+        # A static key here that another machine's rotate replaced: take the
+        # stored key, make none (review of sd:13913).
+        if old_secret:
+            stored = vault.held_key_id(self.secret_name())
+            if stored and stored != old_id:
+                self.adopt_stored(old_id, old_secret)
+                print("profile %s held %s; it now reads %s from 1Password, which another "
+                      "machine's rotate made; %s stays active until 'revoke-old %s'"
+                      % (a.agent_profile, old_id, stored, old_id, a.name))
+                return
         # The old key stays live until the new one has answered; a store that
         # failed part-way may have moved the profile, so roll back then too.
         try:
@@ -715,10 +729,10 @@ class Setup:
                       % (a.agent_user, old_id, repair)) from error
         del old_secret
         # Another machine's registry checkout still names the old item until
-        # it pulls: the old key and its item stay live, and the next rotate
-        # revokes them (review of sd:13913).
-        print("rotated %s -> %s; %s stays active until the next rotate, so every machine "
-              "can pull the new registry line" % (old_id, new_id, old_id))
+        # it pulls: the old key and its item stay live until revoke-old
+        # (review of sd:13913).
+        print("rotated %s -> %s; %s stays active: once every machine pulled the new "
+              "registry line, run 'revoke-old %s'" % (old_id, new_id, old_id, a.name))
 
     # --- simulator -----------------------------------------------------------
 
@@ -983,8 +997,8 @@ def main(argv):
             sys.stdout.buffer.write(text.encode("utf-8", "surrogateescape"))
         elif command == "events":
             setup.events(argv[2] if len(argv) > 2 else "24")
-        elif command in ("simulate", "apply", "keys", "rotate", "check", "audit"):
-            getattr(setup, command)()
+        elif command in ("simulate", "apply", "keys", "rotate", "revoke-old", "check", "audit"):
+            getattr(setup, command.replace("-", "_"))()
         else:
             sys.stderr.write("aws_setup.py: unknown command '%s'\n" % command)
             return 1

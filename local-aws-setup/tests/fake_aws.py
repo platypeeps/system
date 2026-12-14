@@ -255,24 +255,22 @@ def main():
         done(json.dumps({"User": {"Arn": arn}}))
 
     if rest[:2] == ["iam", "create-access-key"]:
+        # IAM's limit: a user holds at most two keys.
+        live = [k for k in scenario.get("keys", []) + state.get("created", [])
+                if k not in state.get("deleted", [])]
+        if len(live) >= 2:
+            done(code=254, stderr="LimitExceeded: cannot exceed quota for AccessKeysPerUser: 2")
         key_id, secret = scenario.get("new_key", ["AKIANEWKEY", "new-secret"])
         state.setdefault("created", []).append(key_id)
         write_json(state_path, state)
         done("%s\t%s" % (key_id, secret))
 
     if rest[:2] == ["iam", "list-access-keys"]:
-        # The user's live keys, oldest first: the scenario's own, then each
-        # one made here and not deleted. A made key's CreateDate follows the
-        # order it was made in, so a later key always reads as newer.
+        # The user's live keys: the scenario's own, then each one made here
+        # and not deleted.
         deleted = state.get("deleted", [])
-        made = state.get("created", [])
-        rows = [(key, "2025-06-01T00:00:00+00:00") for key in scenario.get("keys", [])]
-        rows += [(key, "2026-01-%02dT00:00:00+00:00" % (index + 1)) for index, key in enumerate(made)]
-        done("\n".join("%s\t%s" % row for row in rows if row[0] not in deleted))
-
-    if rest[:2] == ["iam", "get-access-key-last-used"]:
-        key_id = rest[rest.index("--access-key-id") + 1]
-        done(scenario.get("last_used", {}).get(key_id, "None"))
+        done("\t".join(k for k in scenario.get("keys", []) + state.get("created", [])
+                       if k not in deleted))
 
     if rest[:2] == ["iam", "delete-access-key"]:
         state.setdefault("deleted", []).append(options.get("access-key-id") or rest[-1])

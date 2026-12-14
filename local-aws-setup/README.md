@@ -370,7 +370,8 @@ Prerequisites: `aws` CLI v2, Python 3, and an admin login for the account.
    finds the key 1Password already holds and points the profile at it; it
    never makes a second key, which would take the user's last key slot.
    With no registry line here but a key the user already holds, it refuses:
-   pull the registry first (`machine-setup` apply).
+   pull the registry first (`machine-setup` apply). A profile still holding
+   a static key gives way to the key the registry names.
    Before it keeps a key, it checks the profile holds no static key and
    runs this credential_process, which reads that key. The secret is never printed and
    never reaches a command line, so it is not readable out of `ps` while the
@@ -509,16 +510,26 @@ aws logout --profile default
   deleted, and a static key the profile held is written back. On success the
   old key and its item stay live: each machine keeps its own registry
   checkout, and one that has not pulled the new line still reads the old
-  item. The next rotate revokes them first, and refuses, changing nothing,
-  while a machine may still read the old key: one newer than the key this
-  machine reads, or one used after it was made. IAM records a key's last
-  use up to about four hours late. A profile that still holds a static key
-  in `~/.aws/credentials` moves to 1Password at its next rotate. Each
-  account's key is separate, so rotate each.
+  item. A profile that still holds a static key in `~/.aws/credentials`
+  moves to 1Password at its next rotate; on a machine whose static key
+  another machine's rotate replaced, `rotate` and `keys` point the profile
+  at the stored key and make none. Each account's key is separate, so
+  rotate each.
 
-  `keys` and `rotate` are the two commands `DRY_RUN=1` cannot preview: they
-  have no printing path, so they refuse a dry run rather than create a real
-  key under one.
+  Once every machine pulled the registry line, revoke the replaced key:
+
+  ```sh
+  ./aws-setup.sh revoke-old dev
+  ```
+
+  It revokes each key of the agent user but the one this machine reads and
+  the one the registry names, and deletes its 1Password item. A user holds
+  at most two keys, so the next `rotate` fails until `revoke-old` ran.
+  Running it before a machine pulled breaks that machine until it does.
+
+  `keys`, `rotate` and `revoke-old` are the commands `DRY_RUN=1` cannot
+  preview: they have no printing path, so they refuse a dry run rather than
+  change a real key under one.
 - **Change a policy** by editing the account file (level, buckets) or the
   `stmt_*` functions, then `simulate` and `apply` again. `apply` prunes the
   oldest non-default version at IAM's five-version limit.
