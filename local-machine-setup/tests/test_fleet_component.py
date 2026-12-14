@@ -803,6 +803,19 @@ class CronRunnerWaitsForEditedStep(Case):
                 for step in steps:
                     self.assert_base_back(step, f"{runner} is not one of this machine's jobs", out)
 
+    def test_a_dropped_runner_with_a_job_file_is_uninstalled(self):
+        """sd:13877: `!runner-…` dropped the runner, its steps got their
+        base calendars back, and its config copy kept it installed as a
+        DIFFERS line: each step then ran twice a night."""
+        for runner, steps in RUNNER_STEPS.items():
+            with self.subTest(runner=runner):
+                out = self.apply(runner, {s: self.olds[s][1] for s in steps},
+                                 profile=f"!{runner}\n",
+                                 runner_copy=(self.examples / f"{runner}.job").read_text())
+                self.assertIn(f"  EXTRA   {runner} — ", out)
+                self.assertNotIn(f"  DIFFERS {runner} — has a job file", out)
+                self.assertIn(f"uninstall {runner}", self.cron_calls(), out)
+
     def test_an_unread_step_is_left_as_it_is(self):
         """Lead review of sd:13704: a step file that does not load read as
         manual: an opted-out runner's step got a base calendar written

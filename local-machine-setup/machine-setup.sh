@@ -3394,7 +3394,11 @@ stage_cron() {
       owner=0
       cron_plist_ours "$xp" "$xj" || owner=$?
       case "$owner" in
-        0) if printf '%s\n' "$defined_jobs" | grep -qxF "$xj" &&
+        # A runner is wanted only through its steps: a dropped one has
+        # given them their base calendars back (runner_unscheduled), so
+        # left installed beside them it ran each step twice (sd:13877).
+        0) if ! { [ "${xj#runner-}" != "$xj" ] && [ -f "$ROOT/local-cron-jobs/examples/$xj.job" ]; } &&
+              printf '%s\n' "$defined_jobs" | grep -qxF "$xj" &&
               ! { sd_hub_only "$LABEL_PREFIX.cron.$xj" && is_satellite && ! hub_holder; }; then
              echo "  DIFFERS $xj — has a job file, but neither this profile nor this host's folder names it; left installed: add it to $PROFILE.cron, or run local-cron-jobs/cron-jobs.sh uninstall $xj"
            else
