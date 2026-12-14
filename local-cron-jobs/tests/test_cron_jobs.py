@@ -1573,31 +1573,30 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         self.assertFalse((state / ".other.unreported").exists())
 
     def test_a_deferred_run_also_takes_the_home_lock(self):
-        # sd:13917 (1): a run of `private` holds HOME's lock; another job
-        # holds its lock in logs/, so the move waits and a hand rerun of
-        # `private` writes in logs/. It took logs/' lock alone, and two
-        # runs of one job ran at once.
+        # sd:13917 (1): a run of `private` holds HOME's lock; `private`'s
+        # files stay in logs/, so a hand rerun of it writes there. It took
+        # logs/' lock alone, and two runs of one job ran at once. Since
+        # sd:14065 another job's held lock no longer keeps `private` in
+        # logs/; its waiting report beside a log in both places does.
         state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
         state.mkdir(parents=True, exist_ok=True)
+        (state / "private.log").write_text("other bytes\n")
         old = self.fx.folder / "logs"
-        (old / "other.log").write_text("the running run\n")
+        (old / "private.log").write_text("the run the record names\n")
+        (old / ".private.unreported").write_text("0 20260101T000000Z-1 1 2 1\n")
         (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
-        with (old / ".other.flock").open("ab") as other, \
-                (state / ".private.flock").open("ab") as running:
-            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with (state / ".private.flock").open("ab") as running:
             fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)
             result = self.fx.exec_job("private", extra_env=self.extra_env())
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("a run holds its lock", result.stderr)
+        self.assertIn("a report waits", result.stderr)
         self.assertIn("skipped: previous run still active", result.stderr)
-        self.assertNotIn("[private]", (old / "private.log").read_text()
-                         if (old / "private.log").exists() else "")
+        self.assertNotIn("[private]", (old / "private.log").read_text())
         # With HOME's lock free the deferred run goes on, in logs/.
-        with (old / ".other.flock").open("ab") as other:
-            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            result = self.fx.exec_job("private", extra_env=self.extra_env())
+        result = self.fx.exec_job("private", extra_env=self.extra_env())
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("[private]", (old / "private.log").read_text())
+        self.assertEqual((state / "private.log").read_text(), "other bytes\n")
 
     def test_the_move_holds_every_job_lock_while_it_moves(self):
         # Round 7, class check-then-act: the move probed each lock, let it
