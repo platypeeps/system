@@ -490,10 +490,11 @@ export S4S_PAIRS
 value_pattern() {
   printf '%s\n' "$1" | python3 "$DIR/mask_files.py" --patterns
 }
-# Report lines on stdin, each value in S4S_PAIRS masked: rg, grep and the
-# pattern report print each hit's path, and a path can hold a value.
+# Report lines on stdin, each value in S4S_PAIRS and each PATTERNS match
+# masked: rg, grep and the pattern report print each hit's path, and a
+# path can hold either (sd:14049).
 redact_values() {
-  python3 "$DIR/mask_files.py" --redact
+  S4S_PATTERNS="$PATTERNS" python3 "$DIR/mask_files.py" --redact
 }
 
 # --- mask mode: rewrite YOUR key values in safe files ----------------------
