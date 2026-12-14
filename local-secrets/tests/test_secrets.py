@@ -988,6 +988,17 @@ class ShellCache(Fixture):
         self.addCleanup(sys.path.remove, str(FOLDER))
         return __import__(name)
 
+    def test_a_leftover_readable_cache_tmp_does_not_publish_its_mode(self):
+        # sd:14045 class pass: O_CREAT keeps a leftover file's mode.
+        cache = self.module("secrets_cache")
+        target = self.tmp / "cache" / "values"
+        target.parent.mkdir(mode=0o700)
+        leftover = target.with_name("values.tmp")
+        leftover.write_bytes(b"old")
+        os.chmod(leftover, 0o644)
+        cache.replace(target, b"secret")
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+
     def registry_shell(self, values):
         self.registry("".join(f"{n} - shell personal -\n" for n in values))
         for n, v in values.items():
