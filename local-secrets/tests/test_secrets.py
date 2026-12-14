@@ -5,6 +5,7 @@ and HOME point at a temp folder, and PATH starts with the fakes.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1060,7 +1061,7 @@ class ShellCache(Fixture):
     def test_a_skipped_later_override_leaves_a_missing_name_unset(self):
         # Review of sd:14051: a later plain line in a branch not taken
         # left the missing secret exported empty.
-        self.shell.write_text(ENV_SH + '[ -z "$OVERRIDE" ] || export SERVICE_KEY=""\n')
+        self.shell.write_text(ENV_SH + 'if [ -n "$OVERRIDE" ]; then\n    export SERVICE_KEY=""\nfi\n')
         done = self.write()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.cache.unlink()
@@ -1068,6 +1069,24 @@ class ShellCache(Fixture):
             with self.subTest(shell=shell):
                 self.assertEqual(self.source(shell, "", "SERVICE_KEY").stdout, "SERVICE_KEY unset\n")
                 self.assertEqual(self.source(shell, "OVERRIDE=1", "SERVICE_KEY").stdout, "SERVICE_KEY=\n")
+
+    def test_text_that_is_no_assignment_never_clears_a_missing_name(self):
+        # Review of sd:14051, round 2: a mark on a command's argument, a
+        # prefix assignment, a quoted string, a continued line or a
+        # here-document cleared the marker with no value set, and the
+        # missing secret was exported empty.
+        for extra in ('env SERVICE_KEY= true\n', 'SERVICE_KEY= true\n', 'echo "x SERVICE_KEY=" >/dev/null\n',
+                      'true \\\n    SERVICE_KEY=\n', 'cat >/dev/null <<EOF\nSERVICE_KEY=\nEOF\n',
+                      ': ; SERVICE_KEY=""\n'):
+            self.cache.unlink(missing_ok=True)
+            self.shell.write_text(ENV_SH + extra)
+            done = self.write()
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn(extra, self.shell.read_text())
+            self.cache.unlink()
+            for shell in ("sh", "zsh"):
+                with self.subTest(shell=shell, extra=extra):
+                    self.assertEqual(self.source(shell, "", "SERVICE_KEY").stdout, "SERVICE_KEY unset\n")
 
     def test_a_missing_line_after_a_plain_one_unsets_the_name_again(self):
         # Review of sd:14051, same class: the last line that ran decides.
@@ -1088,7 +1107,7 @@ class ShellCache(Fixture):
         importer = self.module("secrets_import")
         miss = 'export K="${__st_s_absent-%s}"\n' % importer.new_form("K")
         hit = 'export K="${__st_s_held-%s}"\n' % importer.new_form("K")
-        plain = importer.mark_plain('export K=""\n', {"K"})
+        plain = importer.mark_plain('export K=""', {"K"}) + "\n"
         for body, want in ((miss + plain + miss, "K unset\n"), (miss + plain, "K=\n"),
                            (miss + hit, "K=held\n"), (miss, "K unset\n")):
             self.shell.write_text("#!/bin/sh\n" + importer.SHELL_HEAD + body + importer.SHELL_FOOT)
@@ -1100,12 +1119,84 @@ class ShellCache(Fixture):
     def test_a_plain_line_is_marked_only_where_it_sets_the_name(self):
         importer = self.module("secrets_import")
         clear = importer.plain_form("K")
-        self.assertEqual(importer.mark_plain("A=1; export K=x\n", {"K"}), f"A=1; export K={clear}x\n")
-        for line in ("# K=x\n", "echo 1 # K=x\n", "alias k='K=x cmd'\n", "OTHER_K=x\n", "KK=x\n"):
+        for line, want in (("export K=x", f"export K={clear}x"), ('    K=""', f'    K={clear}""'),
+                           ('K="$O"  # why', f'K={clear}"$O"  # why'), ("K=", f"K={clear}")):
+            with self.subTest(line=line):
+                self.assertEqual(importer.mark_plain(line, {"K"}), want)
+        for line in ("# K=x", "echo 1 # K=x", "alias k='K=x cmd'", "OTHER_K=x", "KK=x", "A=1; export K=x",
+                     "K=x cmd", "env K=x cmd", 'echo "a K=b"', "K=$(cmd)", '[ -z "$O" ] || export K=""'):
             with self.subTest(line=line):
                 self.assertEqual(importer.mark_plain(line, {"K"}), line)
-        once = importer.mark_plain("K=x\n", {"K"})
+        once = importer.mark_plain("K=x", {"K"})
         self.assertEqual(importer.mark_plain(once, {"K"}), once)
+        lines = importer.remark(['export K="${__st_s_k-${__st_u_K=}}"', "K=x"])
+        self.assertEqual(lines, ['export K="${__st_s_k-%s}"' % importer.new_form("K"), once])
+        self.assertEqual(importer.remark(lines), lines)
+
+    def base_env_sh(self):
+        """env.sh as the base (sd:13900) wrote it: its head, its foot and
+        its `${__st_u_VAR=}` slots."""
+        importer = self.module("secrets_import")
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        text = self.shell.read_text()
+        text = re.sub(r"\$\{__st_z##\*\[!\$\(\(__st_u_(\w+)=1\)\)\]\}", r"${__st_u_\1=}", text)
+        text = text.replace(importer.SHELL_HEAD, importer.PREV_HEAD).replace(importer.SHELL_FOOT, importer.PREV_FOOT)
+        self.assertIn(importer.PREV_HEAD, text)
+        self.assertIn(importer.PREV_FOOT, text)
+        self.assertNotIn("__st_z", text)
+        self.shell.write_text(text)
+        return importer
+
+    def test_a_base_env_sh_with_a_secret_appended_imports_again(self):
+        # Review of sd:14051, round 2.
+        importer = self.base_env_sh()
+        self.shell.write_text(self.shell.read_text() + "export EXTRA_TOKEN='extra-value-12345'\n")
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        text = self.shell.read_text()
+        self.assertNotIn("extra-value-12345", text)
+        self.assertNotIn("${__st_u_", text)
+        self.assertEqual(text.count(importer.SHELL_HEAD), 1)
+        self.assertTrue(text.endswith(importer.SHELL_FOOT))
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                out = self.source(shell, "", "GH_TOKEN EXTRA_TOKEN")
+                self.assertEqual(out.stdout, f"GH_TOKEN={VALUE}\nEXTRA_TOKEN=extra-value-12345\n", out.stderr)
+
+    def drop_from_registry(self, name):
+        path = self.config / "secrets/secrets.list"
+        path.write_text("".join(line for line in path.read_text().splitlines(keepends=True)
+                                if line.split()[:1] != [name]))
+
+    def test_a_base_env_sh_whose_later_line_sets_a_missing_name_imports_again(self):
+        # Review of sd:14051, round 2: the switch's check compared the old
+        # file, whose foot unset the name, with the new one, which keeps
+        # what the later line set, and refused the rewrite.
+        self.base_env_sh()
+        text = self.shell.read_text().replace("for d in a b;", 'export SERVICE_KEY=""\nfor d in a b;')
+        self.shell.write_text(text + "export EXTRA_TOKEN='extra-value-12345'\n")
+        self.drop_from_registry("service-default-key")
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("SERVICE_KEY", done.stdout)
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                out = self.source(shell, "", "SERVICE_KEY EXTRA_TOKEN")
+                self.assertEqual(out.stdout, "SERVICE_KEY=\nEXTRA_TOKEN=extra-value-12345\n", out.stderr)
+
+    def test_a_base_slot_after_a_plain_line_never_exports_the_marker(self):
+        # Review of sd:14051, round 2: a kept `${__st_u_VAR=}` slot read
+        # the 0 a marked plain line left, and exported it.
+        self.base_env_sh()
+        text = self.shell.read_text().replace('case "$WORK_LABEL" in', 'export SERVICE_KEY=""\ncase "$WORK_LABEL" in')
+        self.shell.write_text(text + "export EXTRA_TOKEN='extra-value-12345'\n")
+        self.drop_from_registry("service-default-key")
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                self.assertEqual(self.source(shell, "", "SERVICE_KEY").stdout, "SERVICE_KEY unset\n")
 
     def test_a_rerun_replaces_the_foot_before_sd_14051(self):
         importer = self.module("secrets_import")

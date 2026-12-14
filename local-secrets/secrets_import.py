@@ -106,15 +106,19 @@ def files(env: dict[str, str]) -> list[tuple[Path, str, bool]]:
 #: expansions; an optional trailing comment. Anything else can join lines
 #: or hide an assignment inside another value (sd:11641 rounds 4-8).
 _EXPAND = r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})"
+_VALUE = (r"(?:'[^'\r]*'"
+          r'|"(?:[^"$`\\\r]|' + _EXPAND + r')*"'
+          r"|(?:[A-Za-z0-9_./:@+,%=~-]|" + _EXPAND + r")*)"
+          r"(?:[ \t]+#[^\r]*)?[ \t]*")
 PLAIN = re.compile(
     r"[ \t]*(?:#[^\r]*)?"
     r'|[ \t]*case[ \t]+"?' + _EXPAND + r'"?[ \t]+in[ \t]*'
     r"|[ \t]*\(?[A-Za-z0-9_.*|-]+\)[ \t]*|[ \t]*;;[ \t]*|[ \t]*esac[ \t]*"
-    r"|[ \t]*(?:export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*="
-    r"(?:'[^'\r]*'"
-    r'|"(?:[^"$`\\\r]|' + _EXPAND + r')*"'
-    r"|(?:[A-Za-z0-9_./:@+,%=~-]|" + _EXPAND + r")*)"
-    r"(?:[ \t]+#[^\r]*)?[ \t]*")
+    r"|[ \t]*(?:export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*=" + _VALUE)
+#: PLAIN's assignment alone: the one statement a physical line is, so
+#: the shell runs it as that assignment or not at all (sd:14051).
+PLAIN_SET = re.compile(r"([ \t]*(?:export[ \t]+)?)([A-Za-z_][A-Za-z0-9_]*)=(" + _VALUE + ")")
+HEREDOC = re.compile(r"""(?<!<)<<(?!<)-?[ \t]*["']?([A-Za-z_][A-Za-z0-9_]*)""")
 
 
 def not_plain(text: str) -> str | None:
@@ -496,16 +500,47 @@ def plain_form(var: str) -> str:
 
 
 def mark_plain(line: str, names: set[str]) -> str:
-    """`line` with plain_form after each `NAME=` of a switched name. Not in
-    a comment or inside single quotes; once."""
-    for name in sorted(names):
-        clear = plain_form(name)
-        for at in reversed([m.end() for m in re.finditer(rf"(?<![^\s;&|(]){re.escape(name)}=", line)]):
-            before = line[:at]
-            if before.count("'") % 2 or re.search(r"(?:^|\s)#", before) or line.startswith(clear, at):
-                continue
-            line = line[:at] + clear + line[at:]
-    return line
+    """`line` with plain_form first in its value when the whole line is
+    one assignment of a switched name (PLAIN_SET). An allow list: a mark
+    on text the shell does not run as that assignment (a command's
+    argument, `NAME=x cmd`, a quoted string) would clear the marker with
+    no value set, and export a missing secret empty. A line it does not
+    read stays unmarked: an empty value it sets is then unset."""
+    found = PLAIN_SET.fullmatch(line)
+    if not found or found.group(2) not in names:
+        return line
+    prefix, name, rest = found.groups()
+    return f"{prefix}{name}={plain_form(name)}{rest}"
+
+
+#: sd:13900's slot, which reads the marker's value: beside a marked plain
+#: line it would export that 0, so every rewrite turns it into new_form.
+OLD_SLOT = re.compile(r"-\$\{__st_u_([A-Za-z0-9_]+)=\}\}\"")
+
+
+def remark(lines: list[str]) -> list[str]:
+    """Every line in today's marker protocol: each switched line with
+    new_form, each plain assignment of a switched name marked. A line a
+    backslash continues from, and a here-document's body, stay as they
+    are: neither is a statement of its own.
+    ponytail: a multi-line quoted string is read line by line, as ASSIGN
+    reads it; track quotes if an env.sh ever holds one."""
+    names = {m.group(2) for m in map(SWITCHED.match, lines) if m}
+    out, heredoc, continued = [], None, False
+    for line in lines:
+        if heredoc is not None:
+            if line.strip() == heredoc:
+                heredoc = None
+        elif SWITCHED.match(line):
+            line = OLD_SLOT.sub(lambda m: f"-{new_form(m.group(1))}}}\"", line)
+        else:
+            if not continued:
+                line = mark_plain(line, names)
+            opened = HEREDOC.search(line)
+            heredoc = opened.group(1) if opened else None
+        continued = line.endswith("\\")
+        out.append(line)
+    return out
 
 
 SHELL_SKIP = {"_"}
@@ -526,8 +561,7 @@ def shell_text(before: bytes, entries: list[Entry]) -> bytes:
     # runs, so the foot keeps what the last line that ran set (sd:14051).
     for e in entries:
         lines[e.number - 1] = f'{e.prefix}{e.var}="${{{secrets_cache.var(e.secret)}-{new_form(e.var)}}}"{e.tail}'
-    names = {m.group(2) for m in map(SWITCHED.match, lines) if m}
-    lines = [line if SWITCHED.match(line) else mark_plain(line, names) for line in lines]
+    lines = remark(lines)
     head = [lines.pop(0)] if lines and lines[0].startswith("#!") else []
     # A rerun over a switched file: one load block and one cleanup, the
     # cleanup last, so a line appended after it still reads the cache.
@@ -559,8 +593,11 @@ def shells(env) -> list[list[str]]:
     return [["sh"]] + ([[zsh, "-f"]] if zsh else [])
 
 
-def same_exports(old: Path, env):
-    """The verify step of the switch: old and new export the same."""
+def same_exports(old: Path, env, fixed: frozenset[str] = frozenset(), kept: list[str] | None = None):
+    """The verify step of the switch: old and new export the same. One
+    difference is the fix itself (sd:14051): a name in `fixed` the old
+    file left unset and the new one exports, as a later line set it and
+    the old foot unset it all the same. `kept` gets those names."""
     def check(new: Path) -> None:
         for shell in shells(env):
             a, b = exported(shell, old, env), exported(shell, new, env)
@@ -568,6 +605,10 @@ def same_exports(old: Path, env):
                 raise Refused(f"{Path(shell[0]).name} could not source {old if a is None else 'the new file'}")
             differ = sorted(k.decode("utf-8", "replace") for k in set(a) | set(b)
                             if a.get(k) != b.get(k) and k.decode("utf-8", "replace") not in SHELL_SKIP)
+            now_kept = [k for k in differ if k in fixed and k.encode() not in a]
+            if kept is not None:
+                kept.extend(now_kept)
+            differ = [k for k in differ if k not in now_kept]
             if differ:
                 raise Refused(f"under {Path(shell[0]).name} these differ: {' '.join(differ)}")
     return check
@@ -579,14 +620,23 @@ def switch(path: Path, before: bytes, entries: list[Entry], env, out) -> int:
     if secrets_cache.fill(env, out) != 0:
         print(f"SWITCH {path}: the cache did not fill; not rewritten", file=out)
         return 1
+    after = shell_text(before, entries)
+    # Only a file sd:13900's foot ends can differ this way.
+    fixed: frozenset[str] = frozenset()
+    if PREV_FOOT.encode() in before:
+        fixed = frozenset(m.group(2) for m in map(SWITCHED.match, after.decode("utf-8", "surrogateescape").split("\n")) if m)
+    kept: list[str] = []
     try:
-        done = replace(path, before, shell_text(before, entries), same_exports(path, env))
+        done = replace(path, before, after, same_exports(path, env, fixed, kept))
     except Refused as why:
         print(f"SWITCH {path}: {why}; not rewritten", file=out)
         return 1
     if not done:
         print(f"CHANGED {path}: edited while import ran; not rewritten, rerun", file=out)
         return 1
+    if kept:
+        print(f"NOTE {path}: {' '.join(sorted(set(kept)))} now keep(s) what a later line sets;"
+              " the old foot unset it", file=out)
     print(f"rewrote {path}: {len(entries)} line(s) read the cache", file=out)
     return 0
 
