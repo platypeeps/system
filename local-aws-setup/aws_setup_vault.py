@@ -15,6 +15,7 @@ op's stderr is never shown, as it may quote the template.
 
 from __future__ import annotations
 
+import configparser
 import datetime
 import json
 import os
@@ -33,6 +34,8 @@ OP_TIMEOUT = 120
 # The registry's rotate-by: secrets.sh doctor reports OVERDUE after it.
 ROTATE_DAYS = 90
 STATIC = ("aws_access_key_id", "aws_secret_access_key", "aws_session_token")
+#: The header pattern of the parser botocore reads the file with.
+SECTCRE = configparser.RawConfigParser.SECTCRE
 
 
 class Failed(Exception):
@@ -163,15 +166,25 @@ def strip_static(profile: str) -> None:
     path = credentials_file()
     if not path.is_file():
         return
-    # Read as the CLI's configparser reads it: `=` or `:` separates, an
-    # option name in any case is the same option, and a header names its
-    # section exactly (review of sd:13913).
-    section, out = None, []
+    # Read as botocore's RawConfigParser reads it (review of sd:13913):
+    # a line starting `#` or `;` is a comment; a header is SECTCRE's match,
+    # `[` up to the last `]`, so `[backup] # note` names `backup`; `=` or
+    # `:` separates, an option name in any case is the same option; a
+    # deeper-indented line goes on the value above, and goes with it.
+    section, out, skipping, indent = None, [], False, 0
     for line in path.read_text(encoding="utf-8").splitlines(keepends=True):
         stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
-            section = stripped[1:-1]
+        lead = len(line) - len(line.lstrip())
+        if skipping and (not stripped or lead > indent):
+            continue
+        skipping = False
+        header = SECTCRE.match(stripped)
+        if not stripped or stripped[0] in "#;":
+            pass
+        elif header:
+            section = header.group("header")
         elif section == profile and re.split(r"[=:]", stripped, maxsplit=1)[0].strip().lower() in STATIC:
+            skipping, indent = True, lead
             continue
         out.append(line)
     tmp = path.with_name(path.name + ".aws-setup-tmp")

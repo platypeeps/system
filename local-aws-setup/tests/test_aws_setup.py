@@ -36,6 +36,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from datetime import datetime
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -1780,6 +1781,53 @@ class RoleAndRuleCase(unittest.TestCase):
         done = box.run("simulate", "x")
         for action in DISK_ROUTES:
             self.assertIn("PASS explicitDeny " + action + " ", done.stdout)
+
+
+class StripStaticCase(unittest.TestCase):
+    """strip_static reads sections as botocore's RawConfigParser does and
+    takes out only the rotated profile's static key (review of sd:13913)."""
+
+    FILES = (
+        "[agent-x]\naws_access_key_id = AKIAOLDKEY\naws_secret_access_key = s\n"
+        "[backup] # backup login\naws_access_key_id = AKIABACKUP\naws_secret_access_key = b\n",
+        "[agent-x]\naws_access_key_id = AKIAOLDKEY\n"
+        "[backup] ; note\naws_access_key_id = AKIABACKUP\n",
+        "[agent-x]\naws_access_key_id = AKIAOLDKEY\n"
+        "[backup]]\naws_access_key_id = AKIABACKUP\n",
+        "[agent-x]\naws_access_key_id = AKIAOLDKEY\n  continued\n"
+        "# [agent-x]\n[backup]\naws_access_key_id = AKIABACKUP\n",
+        "[backup]\naws_access_key_id = AKIABACKUP\n"
+        "[agent-x] # the agent\naws_access_key_id: AKIAOLDKEY\nregion = eu-west-1\n",
+    )
+
+    def setUp(self):
+        sys.path.insert(0, str(HERE.parent))
+        self.addCleanup(sys.path.remove, str(HERE.parent))
+        import aws_setup_vault
+        self.vault = aws_setup_vault
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    @staticmethod
+    def parse(text):
+        parser = configparser.RawConfigParser()
+        parser.read_string(text)
+        return {name: dict(parser[name]) for name in parser.sections()}
+
+    def test_only_the_agent_profile_loses_its_static_key(self):
+        path = pathlib.Path(self.tmp.name) / "credentials"
+        for text in self.FILES:
+            with self.subTest(text=text):
+                path.write_text(text)
+                before = self.parse(text)
+                with unittest.mock.patch.dict(os.environ, {"AWS_SHARED_CREDENTIALS_FILE": str(path)}):
+                    self.vault.strip_static("agent-x")
+                after = self.parse(path.read_text())
+                want = {name: dict(options) for name, options in before.items()}
+                want["agent-x"] = {k: v for k, v in want["agent-x"].items()
+                                   if k not in self.vault.STATIC}
+                self.assertEqual(after, want)
+
 
 if __name__ == "__main__":
     unittest.main()
