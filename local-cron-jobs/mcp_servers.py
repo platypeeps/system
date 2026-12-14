@@ -69,7 +69,14 @@ def main(argv):
         server, why = refused
         print(f"ERROR: job {job}: JOB_MCP_SERVERS server {json.dumps(server)} {why}", file=sys.stderr)
         return 1
-    write(out, {"mcpServers": chosen})
+    try:
+        write(out, {"mcpServers": chosen})
+    except OSError as error:
+        # One line, as a refusal: the run stops before claude starts.
+        named = " ".join(json.dumps(server) for server in chosen)
+        print(f"ERROR: job {job}: JOB_MCP_SERVERS server {named}: cannot write {out}: {error.strerror}",
+              file=sys.stderr)
+        return 1
     return 0
 
 

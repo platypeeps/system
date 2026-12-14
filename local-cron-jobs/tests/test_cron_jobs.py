@@ -493,6 +493,24 @@ class PromptJobPermissionsTest(unittest.TestCase):
     def test_a_server_with_no_definition_is_refused(self):
         self.assert_refused(self.mcp_job("gamma", rules="Read mcp__gamma"), "gamma")
 
+    def test_a_config_file_that_cannot_be_written_is_refused(self):
+        # Class pass on sd:14045: every way the check step fails ends in
+        # one line naming the job and the server, graded data safe.
+        state = self.fx.home / ".local/state/cron-jobs"
+        (state / "nightly.mcp.json").mkdir(parents=True)
+        result = self.mcp_job("alpha")
+        self.assert_refused(result, "alpha")
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+
+    def test_a_claude_json_that_does_not_parse_defines_no_server(self):
+        result_ok = self.mcp_job("alpha")
+        self.assertEqual(result_ok.returncode, 0, result_ok.stderr)
+        (self.fx.tmp / "claude-call.argv").unlink()
+        self.fx.write_job("nightly", PROMPT_JOB + 'JOB_ALLOWED_TOOLS="Read mcp__alpha"\n'
+                          'JOB_MCP_SERVERS="alpha"\n')
+        (self.fx.home / ".claude.json").write_text('{"mcpServers": ["alpha"]')
+        self.assert_refused(self.fx.exec_job("nightly"), "alpha")
+
     def test_a_server_name_matches_its_rule_exactly(self):
         self.assert_refused(self.mcp_job("alp", rules="Read mcp__alpha__search"), "alp")
 
