@@ -1096,15 +1096,18 @@ class ShellCache(Fixture):
 
     def test_a_skipped_later_override_leaves_a_missing_name_unset(self):
         # Review of sd:14051: a later plain line in a branch not taken
-        # left the missing secret exported empty.
-        self.shell.write_text(ENV_SH + 'if [ -n "$OVERRIDE" ]; then\n    export SERVICE_KEY=""\nfi\n')
-        done = self.write()
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.cache.unlink()
-        for shell in ("sh", "zsh"):
-            with self.subTest(shell=shell):
-                self.assertEqual(self.source(shell, "", "SERVICE_KEY").stdout, "SERVICE_KEY unset\n")
-                self.assertEqual(self.source(shell, "OVERRIDE=1", "SERVICE_KEY").stdout, "SERVICE_KEY=\n")
+        # left the missing secret exported empty; sd:14094 adds a case arm.
+        for extra in ('if [ -n "$OVERRIDE" ]; then\n    export SERVICE_KEY=""\nfi\n',
+                      'case "$OVERRIDE" in\n    ?*)\n        export SERVICE_KEY=""\n        ;;\nesac\n'):
+            self.cache.unlink(missing_ok=True)
+            self.shell.write_text(ENV_SH + extra)
+            done = self.write()
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.cache.unlink()
+            for shell in ("sh", "zsh"):
+                with self.subTest(shell=shell, extra=extra):
+                    self.assertEqual(self.source(shell, "", "SERVICE_KEY").stdout, "SERVICE_KEY unset\n")
+                    self.assertEqual(self.source(shell, "OVERRIDE=1", "SERVICE_KEY").stdout, "SERVICE_KEY=\n")
 
     def test_text_that_is_no_assignment_never_clears_a_missing_name(self):
         # Review of sd:14051, round 2: a mark on a command's argument, a
