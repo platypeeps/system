@@ -428,6 +428,34 @@ class CheckoutGuard(unittest.TestCase):
         self.assertEqual(self.bash(f"D={self.worktree}; /usr/bin/read D; cd \"$D\" && touch x",
                                    cwd=lane), "allow")
 
+    def test_a_leading_cd_to_a_folder_that_exists_works(self):
+        """sd:14035: the first command of the line, a `cd` to a folder that
+        exists and opens, cannot fail, so a relative write after `;` or a
+        newline lands there; any other `cd` may still fail."""
+        lane, work = self.system, self.worktree
+        for command in (f"cd {work} && echo a > f.txt",
+                        f"cd {work}; echo a > f.txt",
+                        f"cd {work}; cat > f.py <<EOF\nprint(1)\nEOF",
+                        f"cd {work}\ncat > f.py <<'EOF'\nx\nEOF",
+                        f"cd {work}/; mkdir -p d && touch d/x",
+                        f"pushd {work}; touch x"):
+            with self.subTest(command=command):
+                self.assertEqual(self.bash(command, cwd=lane, fixed="pushd" in command),
+                                 "allow")
+        locked = work / "locked"
+        locked.mkdir(mode=0o600)
+        self.addCleanup(locked.chmod, 0o700)
+        for command in ("echo a > f.txt",
+                        f"cd {lane} && echo a > f.txt",
+                        f"cd {work}/missing; touch x",
+                        f"cd {locked}; touch x",
+                        f"true; cd {work}; touch x",
+                        f"D={work}; cd \"$D\"; touch x",
+                        f"rm -rf {work}/d; cd {work}/d; touch x",
+                        f"while :; do cd {work}/missing; break; done; touch x"):
+            with self.subTest(command=command):
+                self.assertDenied(self.bash(command, cwd=lane), lane)
+
     def test_every_state_change_may_fail(self):
         """sd:6083 round 3: an assignment, cd or eval may fail, so the world it started
         in stays possible: `readonly` makes `export` fail, `cd` may meet a mode."""
@@ -454,7 +482,7 @@ class CheckoutGuard(unittest.TestCase):
                         f'set -- /tmp {work} && shift && touch "$1/x"'):
             with self.subTest(command=command):
                 self.assertEqual(self.bash(command, cwd=work), "allow")
-        self.assertDenied(self.bash(f"cd {work}; touch x", cwd=lane), lane)
+        self.assertDenied(self.bash(f"true; cd {work}; touch x", cwd=lane), lane)
         # a failed `popd` stays in the lane; one past the known stack is unknown
         self.assertTrue(self.bash(f"pushd {lane}; popd; touch x", cwd=work).startswith("deny: "))
 

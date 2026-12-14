@@ -31,6 +31,8 @@ agents write, so a copy of this file run from one protects nothing there.
   `shift`, `cd`, `pushd`, `eval` and an assignment to a name the shell may
   hold readonly may fail. The reader carries every (folder, folder stack,
   variables, status) world and denies a write in any of them (sd:6083).
+  One `cd` cannot fail: the first command of the line, to a folder that
+  exists and opens now (sd:14035).
   A loop body runs zero, one or two times; what the second pass still
   changes is unknown after it.
 - A word expands as the shell expands it: braces, `~`, variables, the
@@ -163,6 +165,7 @@ class Budget:
 
     def __init__(self):
         self.left, self.unknown, self.near = BUDGET, None, False
+        self.ran = False  # a command ran before this one (sd:14035)
 
     def note(self, reason):
         self.unknown = self.unknown or reason
@@ -1255,6 +1258,7 @@ class Reader:
         `eval` read set."""
         name = os.path.basename(command[0]) if command else ""
         args = [word for word in command[1:] if not word.startswith("-")]
+        first, self.spend.ran = not self.spend.ran, True
         # a builtin's effect reaches this shell; a path names a program
         here, out = not forked and "/" not in (command or [""])[0], set()
         # every change may fail (a readonly variable, a missing folder, a bad
@@ -1274,8 +1278,14 @@ class Reader:
             moves = self.moves(name, command[1:], world, variables)
             self.spend.near |= any(folder and inside(folder, self.protected)
                                    for folder, _ in moves)
-            return out | {world._replace(ok=False)} | {world.moved(folder, stack)
-                                                       for folder, stack in moves}
+            # the first command of the line, to a folder that exists and opens
+            # now, works: nothing ran before it to remove that folder (sd:14035)
+            # ponytail: another process may remove it in between; not guarded
+            works = first and moves and all(
+                folder and os.path.isdir(folder) and os.access(folder, os.X_OK)
+                for folder, _ in moves)
+            failed = set() if works else {world._replace(ok=False)}
+            return out | failed | {world.moved(folder, stack) for folder, stack in moves}
         if name == "exit" and here:
             return out
         if name == "eval" and here:  # its words expand, then read again
