@@ -69,7 +69,7 @@ class ToolingHerdrTest(unittest.TestCase):
         # The claude-hud plugin and config in place: that block stays quiet.
         (self.home / ".claude/plugins/cache/claude-hud/claude-hud/0.10.0").mkdir(parents=True)
         (self.home / ".claude/plugins/claude-hud").mkdir(parents=True)
-        (self.home / ".claude/plugins/claude-hud/config.json").write_text("{}\n")
+        (self.home / ".claude/plugins/claude-hud/config.json").write_text('{"display": {"showEffortLevel": true}}\n')
         self.state = self.home / ".config/machine-setup"
         self.state.mkdir(parents=True)
         (self.state / "profile").write_text("personal\n")

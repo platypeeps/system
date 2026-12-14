@@ -296,10 +296,23 @@ class TestErrors(Harness):
         first, _ = self.first_line()
         self.assertEqual("failed : config", first)
 
-    def test_status_before_any_fetch(self):
+    def test_status_before_any_finished_fetch_is_broken(self):
+        # Review of sd:13940: a state folder means a fetch started here; with
+        # no state file none finished, which the sweep must see.
         code, text = self.run_verb("status")
-        self.assertEqual(code, di.EXIT_NONE)
-        self.assertIn("no fetch has run", text)
+        self.assertEqual(code, di.EXIT_ERROR, text)
+        self.assertIn("none finished", text)
+
+    def test_a_fetch_that_found_no_mount_still_fails_status(self):
+        # Review of sd:13940: fetch refused a missing mount before it made
+        # the state folder, so status read the machine as one that never
+        # ran drive-intake and exited 3; the sweep never saw the outage.
+        self.config.write_text(f"root|gone|{self.base / 'not-there'}\n", encoding="utf-8")
+        self.state.rmdir()
+        self.assertEqual(self.run_verb("fetch")[0], di.EXIT_ERROR)
+        code, text = self.run_verb("status")
+        self.assertEqual(code, di.EXIT_ERROR, text)
+        self.assertIn("MISSING", text)
 
     def test_status_fresh_after_fetch(self):
         self.make("a.pdf")
@@ -307,6 +320,15 @@ class TestErrors(Harness):
         code, text = self.run_verb("status")
         self.assertEqual(code, di.EXIT_FOUND)
         self.assertIn("1 files", text)
+
+    def test_status_on_a_machine_that_never_ran_it_is_nothing_to_check(self):
+        # sd:13940: the tracked config folder ships the conf to every machine; one with no
+        # state folder never ran drive-intake, so a missing root there is not broken.
+        self.config.write_text(f"root|gone|{self.base / 'not-there'}\n", encoding="utf-8")
+        self.state.rmdir()
+        code, text = self.run_verb("status")
+        self.assertEqual(code, di.EXIT_NONE, text)
+        self.assertIn("never ran drive-intake", text)
 
     def test_report_without_a_fetch_is_an_error(self):
         code, text = self.run_verb("report")

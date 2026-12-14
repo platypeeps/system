@@ -5,7 +5,8 @@ The HUD is three pieces: the claude-hud plugin, a statusLine in
 config. A machine missing any is drift, and `update tooling --apply` installs
 what is missing. The config is seeded from the committed example only when
 absent, and an existing one is never touched (sd:2929), except that a speed
-readout switched on is switched off (sd:6069).
+readout switched on is switched off (sd:6069) and the effort level is
+switched on (sd:13970).
 
 The script runs from a copy of this folder under a temporary root. `claude`
 is a stub on PATH that logs its arguments, and local-statusline/statusline.sh
@@ -130,7 +131,7 @@ class ToolingClaudeHudTest(unittest.TestCase):
 
     def test_an_existing_config_is_kept_byte_identical(self):
         self.hud_config.parent.mkdir(parents=True)
-        mine = b'{"language": "en",\n  "display": {"showDuration": false}}'
+        mine = b'{"language": "en",\n  "display": {"showDuration": false, "showEffortLevel": true}}'
         self.hud_config.write_bytes(mine)
 
         out = self.run_tooling("--apply")
@@ -140,7 +141,8 @@ class ToolingClaudeHudTest(unittest.TestCase):
 
     def test_the_speed_readout_is_switched_off_and_nothing_else_moves(self):
         self.hud_config.parent.mkdir(parents=True)
-        self.hud_config.write_text('{"language": "en", "display": {"showSpeed": true, "showDuration": false}}\n')
+        self.hud_config.write_text('{"language": "en", "display": {"showSpeed": true, "showDuration": false,'
+                                   ' "showEffortLevel": true}}\n')
 
         dry = self.run_tooling()
         self.assertIn("DIFFERS claude-hud showSpeed on", dry)
@@ -148,14 +150,54 @@ class ToolingClaudeHudTest(unittest.TestCase):
 
         self.run_tooling("--apply")
         config = json.loads(self.hud_config.read_text())
-        self.assertEqual(config, {"language": "en", "display": {"showSpeed": False, "showDuration": False}})
+        self.assertEqual(config, {"language": "en", "display": {"showSpeed": False, "showDuration": False,
+                                                                "showEffortLevel": True}})
         self.assertNotIn("showSpeed", self.run_tooling())
+
+    def test_the_effort_level_is_switched_on_and_nothing_else_moves(self):
+        """REGRESSION (sd:13970): the model's effort level showed on one
+        machine only; the plugin's default is off. An existing config that
+        lacks it or turns it off is DIFFERS, and --apply turns it on."""
+        for display in ({"showDuration": False},
+                        {"showEffortLevel": False, "showDuration": False}):
+            self.hud_config.parent.mkdir(parents=True, exist_ok=True)
+            self.hud_config.write_text(json.dumps({"language": "en", "display": display}) + "\n")
+
+            dry = self.run_tooling()
+            self.assertIn("DIFFERS claude-hud showEffortLevel off", dry)
+            self.assertNotEqual(json.loads(self.hud_config.read_text())["display"].get("showEffortLevel"), True)
+
+            self.run_tooling("--apply")
+            config = json.loads(self.hud_config.read_text())
+            self.assertEqual(config, {"language": "en",
+                                      "display": {"showEffortLevel": True, "showDuration": False}})
+            self.assertNotIn("showEffortLevel", self.run_tooling())
+
+    def test_a_config_without_a_display_block_gets_one(self):
+        self.hud_config.parent.mkdir(parents=True)
+        self.hud_config.write_text('{"language": "en"}\n')
+
+        self.run_tooling("--apply")
+
+        self.assertEqual(json.loads(self.hud_config.read_text()),
+                         {"language": "en", "display": {"showEffortLevel": True}})
+
+    def test_a_config_that_is_not_an_object_is_named_and_left_alone(self):
+        self.hud_config.parent.mkdir(parents=True)
+        for text in ("[1, 2]\n", '{"display": null}\n', "not json\n"):
+            self.hud_config.write_text(text)
+            out = self.run_tooling("--apply")
+            self.assertIn("DIFFERS claude-hud config is not a JSON object", out)
+            self.assertEqual(self.hud_config.read_text(), text)
+
+    def test_the_example_shows_the_effort_level(self):
+        self.assertIs(json.loads(EXAMPLE.read_text())["display"]["showEffortLevel"], True)
 
     def test_a_machine_with_every_piece_reports_ok_and_runs_nothing(self):
         self.install_plugin()
         self.wire_statusline()
         self.hud_config.parent.mkdir(parents=True)
-        self.hud_config.write_text("{}\n")
+        self.hud_config.write_text('{"display": {"showEffortLevel": true}}\n')
 
         out = self.run_tooling("--apply")
 

@@ -1042,6 +1042,47 @@ class MaskRewrite(unittest.TestCase):
         self.assertIn(self.TOKEN.encode(), held.read_bytes())
         self.assertEqual(self.run_main([clean], apply=True).returncode, 0)
 
+    def test_the_count_line_names_each_failed_file_and_its_reason(self):
+        """REGRESSION (sd:13932): `mask --apply` printed "25 failed" on stdout
+        and named the files only on stderr, so a run that kept stdout alone
+        could not tell which. Each failed file follows the count line on
+        stdout, with its reason, one line each."""
+        held = self.log("held.jsonl")
+        held.chmod(0o444)
+        left = self.root / "left.jsonl"
+        left.write_bytes(b'{"n": 123456789012345}\n')
+        env = dict(os.environ, S4S_PATTERNS="", S4S_APPLY="1",
+                   S4S_PAIRS="secret:x=123456789012\nsecret:t=" + self.TOKEN)
+        result = subprocess.run([sys.executable, str(FOLDER / "mask_files.py")],
+                                input="%s\n%s\n" % (held, left), env=env,
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        out = result.stdout.splitlines()
+        count = [line for line in out if line.startswith("== masked")]
+        self.assertEqual(len(count), 1, result.stdout)
+        self.assertTrue(count[0].endswith("; 2 failed"), count[0])
+        after = out[out.index(count[0]) + 1:]
+        self.assertEqual(after, [
+            "  failed %s: not writable; 1 match(es) found, none masked" % held,
+            "  failed %s: 1 match(es) a mask would break the JSON at; edit or rotate" % left])
+
+    def test_no_output_line_carries_a_pattern_match_from_a_file_name(self):
+        """REGRESSION (review of sd:13932): the failed-file line on stdout
+        printed its path redacted of your-key values alone, so a PAT in a
+        file name, outside S4S_PAIRS, reached retained stdout. Every line
+        that names a path masks the patterns too, stdout and stderr."""
+        held = self.log("rollout-%s.jsonl" % self.TOKEN)
+        held.chmod(0o444)
+        done = self.log("done-%s.jsonl" % self.TOKEN)
+        for apply in (False, True):
+            result = self.run_main([held, done], apply=apply)
+            self.assertNotIn(self.TOKEN, result.stdout)
+            self.assertNotIn(self.TOKEN, result.stderr)
+            self.assertIn("done-%s.jsonl: 0 your-key" % self.MASKED, result.stdout)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("  failed %s/rollout-%s.jsonl: not writable" % (self.root, self.MASKED),
+                      result.stdout)
+
     # Row 6: links and dry runs.
     def test_a_hard_link_sees_the_mask(self):
         path = self.log("old.jsonl")

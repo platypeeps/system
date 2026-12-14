@@ -616,6 +616,15 @@ def summarise(rows: list[dict]) -> str:
 
 
 def cmd_fetch(config_path: Path, state_dir: Path, url: str, out, dry_run: bool = False) -> int:
+    # The state folder marks a machine that runs mail-intake, made before the
+    # server is asked: a fetch that never reaches it still leaves the mark, so
+    # status checks the server (review of sd:13940). A dry run writes nothing.
+    if not dry_run:
+        try:
+            state_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            print(f"error: cannot make {state_dir}: {error}", file=out)
+            return EXIT_ERROR
     config = load_config(config_path, out)
     if config is None:
         return EXIT_ERROR
@@ -759,6 +768,11 @@ def _status(config_path: Path, state_dir: Path, url: str, out) -> int:
         except OSError:
             pass
         return EXIT_ERROR
+    # sd:13940: the tracked config folder ships the conf to every machine; with no state
+    # folder this one never ran mail-intake, so its server is nothing to check (convention 6).
+    if not state_dir.is_dir():
+        print("state  : none; this machine never ran mail-intake", file=out)
+        return EXIT_NONE
     print(f"account: {config.account}", file=out)
     for label, address in sorted(config.aliases.items()):
         print(f"alias  : {label}  {address}", file=out)
@@ -776,8 +790,9 @@ def _status(config_path: Path, state_dir: Path, url: str, out) -> int:
     pending = len(read_arrivals(log_path))
     print(f"log    : {total} arrivals recorded, {pending} undelivered", file=out)
     if not threads_path.exists():
-        print("state  : MISSING, no fetch has run", file=out)
-        return EXIT_NONE
+        # The folder says a fetch started here; none finished (review of sd:13940).
+        print("state  : MISSING, a fetch started here but none finished", file=out)
+        return EXIT_ERROR
     print(f"state  : {len(read_threads(threads_path))} threads tracked", file=out)
     return EXIT_FOUND
 

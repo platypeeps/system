@@ -124,7 +124,9 @@ rewrote, or a failed or short write, stops that file as `FAILED <path>`
 with exit 1. The lines under it give the offset and length of every match not yet fully
 masked. A half-masked value no longer matches, so another run cannot find
 it: rotate that key. A failed fsync lists every match. A file that will not open to write
-fails when it holds a match and passes when it holds none. The rewrite is in `mask_files.py`.
+fails when it holds a match and passes when it holds none. The count line
+on stdout ends `; N failed`, and one `failed <path>: <reason>` line
+follows it for each such file (sd:13932). The rewrite is in `mask_files.py`.
 
 With no key-like export, `mask` still masks the known patterns and says so on
 stderr. With no target present at all (no history, AI store or scratchpad),

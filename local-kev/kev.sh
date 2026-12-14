@@ -176,8 +176,16 @@ cmd_status() {
     exit 3
   fi
   if [ -n "${KEV_API_KEY:-}" ]; then
-    body=$(curl -s --max-time 5 -H "Authorization: Bearer $KEV_API_KEY" \
-      -w '\n%{http_code}' "$URL/v1/models" 2>/dev/null) || code=$?
+    # The key goes to curl on stdin as a config line, never on its argument
+    # list, which any process can read (sd:13896); printf is a builtin. In
+    # a quoted config value, \ and " are escaped.
+    # A newline would end the line and start another curl option.
+    case "$KEV_API_KEY" in *"
+"*) echo "kev: KEV_API_KEY holds a newline; no request sent"; exit 1 ;; esac
+    key=$(printf '%s' "$KEV_API_KEY" | sed 's/[\\"]/\\&/g')
+    body=$(printf 'header = "Authorization: Bearer %s"\n' "$key" |
+      curl -s --max-time 5 -K - -w '\n%{http_code}' "$URL/v1/models" 2>/dev/null) || code=$?
+    unset key
   else
     body=$(curl -s --max-time 5 -w '\n%{http_code}' "$URL/v1/models" 2>/dev/null) || code=$?
   fi
