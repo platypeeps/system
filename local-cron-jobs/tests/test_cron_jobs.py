@@ -89,6 +89,7 @@ class Fixture:
         shutil.copy(script, self.folder / "cron-jobs.sh")
         # The steps two example jobs call (sd:13704).
         shutil.copy(FOLDER / "sd_steps.py", self.folder / "sd_steps.py")
+        shutil.copy(FOLDER / "mcp_servers.py", self.folder / "mcp_servers.py")
         (self.tmp / "lib").mkdir()
         shutil.copy(LIB_CONFIG, self.tmp / "lib" / "config.sh")
         shutil.copy(LIB_BOUNDED, self.tmp / "lib" / "bounded.sh")
@@ -449,6 +450,88 @@ class PromptJobPermissionsTest(unittest.TestCase):
         log = (self.fx.logs / "nightly.log").read_text()
         self.assertIn("pick one", result.stderr + log)
         self.assertFalse(self.fx.claude_was_called())
+
+    # sd:14045: an allowlisted job names the MCP servers it may load in
+    # JOB_MCP_SERVERS; each needs an mcp__<server> rule in JOB_ALLOWED_TOOLS.
+    SERVERS = {"alpha": {"command": "alpha-mcp", "args": ["--stdio"]},
+               "beta": {"type": "http", "url": "https://beta.example.test/mcp"}}
+
+    def mcp_job(self, servers, rules="Read mcp__alpha__search"):
+        (self.fx.home / ".claude.json").write_text(json.dumps({"mcpServers": self.SERVERS}))
+        allowed = f'JOB_ALLOWED_TOOLS="{rules}"\n' if rules else ""
+        self.fx.write_job("nightly", PROMPT_JOB + allowed + f'JOB_MCP_SERVERS="{servers}"\n')
+        return self.fx.exec_job("nightly")
+
+    def assert_refused(self, result, server):
+        self.assertNotEqual(result.returncode, 0)
+        lines = [line for line in (result.stdout + result.stderr).splitlines()
+                 if "nightly" in line and server in line and "JOB_MCP_SERVERS" in line]
+        self.assertEqual(len(lines), 1, result.stdout + result.stderr)
+        self.assertFalse(self.fx.claude_was_called())
+        # Review of sd:14045: a refusal before claude starts touched no
+        # data, so it grades its data safe and sends no at-risk push.
+        log = (self.fx.logs / "nightly.log").read_text()
+        self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: JOB_MCP_SERVERS", log)
+        self.assertNotIn("at-risk push", result.stdout + result.stderr + log)
+
+    def test_an_allowlisted_job_loads_exactly_its_named_server(self):
+        result = self.mcp_job("alpha")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = self.fx.claude_argv()
+        self.assertIn("--strict-mcp-config", argv)
+        config = json.loads(pathlib.Path(self.flag(argv, "--mcp-config")).read_text())
+        self.assertEqual(config, {"mcpServers": {"alpha": self.SERVERS["alpha"]}})
+        self.assertEqual(self.flag(argv, "--tools"), "Read")
+        self.assertEqual(self.flag(argv, "--allowedTools"), "Read mcp__alpha__search")
+
+    def test_a_server_outside_the_allowlist_is_refused(self):
+        self.assert_refused(self.mcp_job("alpha beta"), "beta")
+
+    def test_a_job_without_an_allowlist_naming_a_server_is_refused(self):
+        self.assert_refused(self.mcp_job("alpha", rules=""), "alpha")
+
+    def test_a_server_with_no_definition_is_refused(self):
+        self.assert_refused(self.mcp_job("gamma", rules="Read mcp__gamma"), "gamma")
+
+    def test_a_config_file_that_cannot_be_written_is_refused(self):
+        # Class pass on sd:14045: every way the check step fails ends in
+        # one line naming the job and the server, graded data safe.
+        state = self.fx.home / ".local/state/cron-jobs"
+        (state / "nightly.mcp.json").mkdir(parents=True)
+        result = self.mcp_job("alpha")
+        self.assert_refused(result, "alpha")
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+
+    def test_a_claude_json_that_does_not_parse_defines_no_server(self):
+        result_ok = self.mcp_job("alpha")
+        self.assertEqual(result_ok.returncode, 0, result_ok.stderr)
+        (self.fx.tmp / "claude-call.argv").unlink()
+        self.fx.write_job("nightly", PROMPT_JOB + 'JOB_ALLOWED_TOOLS="Read mcp__alpha"\n'
+                          'JOB_MCP_SERVERS="alpha"\n')
+        (self.fx.home / ".claude.json").write_text('{"mcpServers": ["alpha"]')
+        self.assert_refused(self.fx.exec_job("nightly"), "alpha")
+
+    def test_a_server_name_matches_its_rule_exactly(self):
+        self.assert_refused(self.mcp_job("alp", rules="Read mcp__alpha__search"), "alp")
+
+    def test_a_temp_file_an_interrupted_run_left_is_replaced(self):
+        # Class pass on sd:14045: a run killed between the write and the
+        # rename leaves nightly.mcp.json.tmp; the next run replaces it.
+        state = self.fx.home / ".local/state/cron-jobs"
+        state.mkdir(parents=True)
+        (state / "nightly.mcp.json.tmp").write_text('{"mcpServers": {"stale": {}}' + " " * 4096)
+        result = self.mcp_job("alpha")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        written = json.loads((state / "nightly.mcp.json").read_text())
+        self.assertEqual(list(written["mcpServers"]), ["alpha"])
+        self.assertFalse((state / "nightly.mcp.json.tmp").exists())
+
+    def test_a_name_that_is_no_server_name_is_refused(self):
+        # Class pass on sd:14045: the refusal names the server as the job
+        # file wrote it, non-ASCII too, not as a JSON escape.
+        for server in ("al/pha", "<b>", "\u00e4lpha"):
+            with self.subTest(server=server):
+                self.assert_refused(self.mcp_job(server, rules="Read mcp__alpha"), server)
 
     def test_dependabot_daily_names_its_tools(self):
         text = (pathlib.Path(__file__).resolve().parents[1] / "examples" / "dependabot-daily.job").read_text()

@@ -22,6 +22,9 @@
 #                  --strict-mcp-config, gets only the tools these rules name,
 #                  and never --dangerously-skip-permissions (sd:13576)
 #   JOB_DISALLOWED_TOOLS optional deny rules, passed as --disallowedTools
+#   JOB_MCP_SERVERS optional MCP server names an allowlisted job loads, each
+#                  with an mcp__<server> rule in JOB_ALLOWED_TOOLS and a
+#                  definition in ~/.claude.json mcpServers (sd:14045)
 #   JOB_UNRESTRICTED=1 a legacy prompt job's explicit opt-in to
 #                  --dangerously-skip-permissions; `watchdog` flags a prompt
 #                  job that sets neither this nor JOB_ALLOWED_TOOLS
@@ -367,7 +370,7 @@ load_job() {
   [ -f "$f" ] || { echo "ERROR: no such job '$1' (expected $f)" >&2; exit 1; }
   JOB_SCHEDULE="" JOB_PROMPT="" JOB_COMMAND="" JOB_DIR="" JOB_MODEL="" JOB_CLAUDE_ARGS=""
   JOB_RESULT_OK="" JOB_TIMEOUT="" CRON_JOBS_TIMEOUT_GRACE="$BASE_TIMEOUT_GRACE"
-  JOB_ALLOWED_TOOLS="" JOB_DISALLOWED_TOOLS="" JOB_UNRESTRICTED=""
+  JOB_ALLOWED_TOOLS="" JOB_DISALLOWED_TOOLS="" JOB_UNRESTRICTED="" JOB_MCP_SERVERS=""
   # shellcheck source=/dev/null
   # shellcheck disable=SC1090
   . "$f"
@@ -1885,12 +1888,15 @@ if attrs:
     # --restricted drops the inherited settings files (their Bash and MCP
     # grants) and every code-running tool --tools does not name, so --tools
     # is the rules' tool names: `Bash(gh pr view:*) Read` gives Bash,Read.
-    # --strict-mcp-config drops every MCP server (sd:13576).
-    local skip_permissions="--dangerously-skip-permissions" job_tools=""
+    # --strict-mcp-config drops every MCP server (sd:13576) but the ones
+    # JOB_MCP_SERVERS names, which mcp_servers.py checks against the rules
+    # and writes to --mcp-config (sd:14045). --tools names built-in tools
+    # only, so an mcp__ rule stays out of it.
+    local skip_permissions="--dangerously-skip-permissions" job_tools="" mcp_config=""
     if [ -n "$JOB_ALLOWED_TOOLS" ]; then
       skip_permissions=""
       job_tools="$(printf '%s\n' "$JOB_ALLOWED_TOOLS" | sed 's/([^)]*)//g' \
-        | tr ' ,\t' '\n\n\n' | grep -v '^$' | sort -u | paste -sd, -)"
+        | tr ' ,\t' '\n\n\n' | grep -v -e '^$' -e '^mcp__' | sort -u | paste -sd, -)"
     else
       echo "[$job] $(date '+%Y-%m-%dT%H:%M:%S%z') permissions: unrestricted (no JOB_ALLOWED_TOOLS)"
     fi
@@ -1898,8 +1904,20 @@ if attrs:
     # exec_exit with this shell's stdout, which has to be the log, and a
     # hand-run's tee waited for ever on the copy of the FIFO that bash kept
     # while a redirect on run_bounded stood (sd:7105).
+    # A refusal here comes before claude starts and touches no data, so it
+    # grades its data safe: no at-risk push for a job file to fix.
+    if [ -n "$JOB_MCP_SERVERS" ]; then
+      mcp_config="$STATE_DIR/$job.mcp.json"
+      if ! { mkdir -p "$STATE_DIR" && python3 "$ROOT/mcp_servers.py" "$job" "$HOME/.claude.json" \
+          "$mcp_config" "$JOB_MCP_SERVERS" "$JOB_ALLOWED_TOOLS"; }; then
+        echo "SD_REPORT_ATTENTION: data safe, one step failed: JOB_MCP_SERVERS check, before claude started"
+        rc=1
+      fi
+    fi
     # shellcheck disable=SC2086,SC2016 # extra args split on purpose; sh -c source
-    if ! agent_quarantine "$job" "$claude_bin"; then
+    if [ "$rc" -ne 0 ]; then
+      :
+    elif ! agent_quarantine "$job" "$claude_bin"; then
       rc=1
     elif [ -n "$JOB_RESULT_OK" ]; then
       run_bounded "$job" "$JOB_TIMEOUT_SECONDS" \
@@ -1909,6 +1927,7 @@ if attrs:
         ${skip_permissions:+"$skip_permissions"} \
         ${JOB_ALLOWED_TOOLS:+--permission-mode dontAsk --restricted --strict-mcp-config --tools "$job_tools" --allowedTools "$JOB_ALLOWED_TOOLS"} \
         ${JOB_DISALLOWED_TOOLS:+--disallowedTools "$JOB_DISALLOWED_TOOLS"} \
+        ${mcp_config:+--mcp-config "$mcp_config"} \
         --debug-file "$debug_file" \
         ${JOB_MODEL:+--model "$JOB_MODEL"} \
         ${otel_settings:+--settings "$otel_settings"} \
@@ -1933,6 +1952,7 @@ if attrs:
         ${skip_permissions:+"$skip_permissions"} \
         ${JOB_ALLOWED_TOOLS:+--permission-mode dontAsk --restricted --strict-mcp-config --tools "$job_tools" --allowedTools "$JOB_ALLOWED_TOOLS"} \
         ${JOB_DISALLOWED_TOOLS:+--disallowedTools "$JOB_DISALLOWED_TOOLS"} \
+        ${mcp_config:+--mcp-config "$mcp_config"} \
         --debug-file "$debug_file" \
         ${JOB_MODEL:+--model "$JOB_MODEL"} \
         ${otel_settings:+--settings "$otel_settings"} \

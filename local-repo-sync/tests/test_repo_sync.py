@@ -934,6 +934,30 @@ class DatabaseListTest(unittest.TestCase):
         self.assertEqual(f.db_calls(), ["repo list --clones terra"])
         self.assertNotIn("invalid choice", result.stderr)
 
+    def test_a_conf_the_database_overrides_is_reported_as_ignored(self):
+        """REGRESSION. sd:14041: with the database answering, a
+        repos.<profile>.conf on
+        disk is not read, yet nothing said so: an operator editing it saw
+        no effect. `list` names each conf that is ignored, and why."""
+        f = self.fixture()
+        f.write_conf("a owner/from-conf\n")
+        f.clones("a owner/from-db\n")
+
+        result = f.run("list")
+
+        conf = f.folder / f"repos.{f.profile}.conf"
+        self.assertIn(f"ignored : {conf} (the list comes from the database)", result.stdout)
+
+    def test_the_conf_read_is_not_reported_as_ignored(self):
+        """PIN. A conf the run read is the list, not ignored."""
+        f = self.fixture()
+        f.write_conf("a owner/from-conf\n")
+
+        result = f.run("list", extra_env={"CLONES_RC": "1"})
+
+        self.assertIn("source  : conf", result.stdout)
+        self.assertNotIn("ignored :", result.stdout)
+
     def test_an_answer_replaces_the_snapshot_through_a_temp_file(self):
         """REGRESSION. The answer goes to a temp file, then `mv`. A temp file
         a killed run left is overwritten, not read."""
