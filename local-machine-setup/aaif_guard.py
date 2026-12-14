@@ -140,6 +140,21 @@ CURL_DATA = {"-d", "-F", "-T", "--data", "--data-ascii", "--data-binary", "--dat
 # Words before a command that run it unchanged.
 WRAPPERS = {"command", "exec", "nohup", "time", "sudo", "nice", "builtin", "env", "rtk",
             "if", "then", "else", "elif", "do", "while", "until", "!", "{"}
+# Wrapper options that take a value, so the value is not the command (sd:14025).
+WRAPPER_VALUE = {
+    "timeout": {"-s", "--signal", "-k", "--kill-after"},
+    "nice": {"-n", "--adjustment"},
+    "time": {"-f", "--format", "-o", "--output"},
+    "exec": {"-a"},
+    "env": {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"},
+    "sudo": {"-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir",
+             "-h", "--host", "-p", "--prompt", "-r", "--role", "-t", "--type",
+             "-U", "--other-user", "-T", "--command-timeout"},
+}
+# The wrapper options that run the command in another directory.
+WRAPPER_CHDIR = {"env": {"-C", "--chdir"}, "sudo": {"-D", "--chdir"}}
+# Mail arguments that name a thread, message or draft: its recipients come from it.
+MAIL_REF = re.compile(r"thread|draft|message_?id|in_?reply_?to|references")
 SHELLS = {"sh", "bash", "zsh", "dash"}
 
 # A GitHub host and the path after it: github.com/<owner>/..., git@github.com:<owner>/...,
@@ -347,7 +362,8 @@ class Git:
 
     def gh_owners(self):
         """Owners gh writes to: the repository `gh repo set-default` chose,
-        else every remote (gh picks one we cannot predict)."""
+        else every remote's fetch URLs (gh picks one we cannot predict, and
+        acts on the repository it fetches from, not where git pushes)."""
         chosen = self.out("config", "--get-regexp", r"^remote\..*\.gh-resolved$")
         for line in (chosen or "").splitlines():
             key, _, value = line.partition(" ")
@@ -355,7 +371,7 @@ class Git:
                 return self.owners(key[len("remote."):-len(".gh-resolved")], push=False)
             if "/" in value:
                 return {repo_owner(value)}  # an older gh stored OWNER/REPO
-        return self.owners(None)
+        return self.owners(None, push=False)
 
 
 def substitution_end(command, i):
@@ -510,6 +526,14 @@ def lex(command):
         elif ch == "#" and not state["has"]:
             while i < n and command[i] != "\n":
                 i += 1
+        elif ch in "<>" and nxt == "(":
+            # A process substitution: one computed word (a /dev/fd path), its
+            # command read apart, like `$(...)`.
+            end = substitution_end(command, i)
+            buf.append(command[i:end])
+            state["subs"].append((command[i:end], command[i + 2:end - 1]))
+            state["has"] = state["dyn"] = True
+            i = end
         elif ch in "<>" or (ch == "&" and nxt == ">"):
             if state["has"] and "".join(buf).isdigit():
                 buf.clear()  # the file descriptor of `2>`
@@ -657,11 +681,19 @@ class Shell:
         text = VARIABLE.sub(value, token)
         return word(text, left[0] or bool(re.search(r"[$`]", VARIABLE.sub("", token))))
 
-    def chdir(self, cwd, target):
-        """(directory, dynamic) after moving from CWD to TARGET."""
+    def chdir(self, cwd, target, dynamic=False):
+        """(directory, dynamic) after moving from CWD, computed if DYNAMIC, to TARGET.
+
+        A move to no existing directory fails, and the shell stays where it
+        was: `cd x; git push` pushes from there, so the directory is unknown.
+        """
         if is_dynamic(target) or target == "-":
             return cwd, True
-        return os.path.normpath(os.path.join(cwd, os.path.expanduser(target))), False
+        path = os.path.expanduser(target)
+        if dynamic and not os.path.isabs(path):
+            return cwd, True
+        moved = os.path.normpath(os.path.join(cwd, path))
+        return moved, not os.path.isdir(moved)
 
     def refuse(self, what):
         self.refused = self.refused or what
@@ -684,33 +716,12 @@ class Shell:
                 if eq:
                     self.env[key] = word(value, is_dynamic(item))
             return
-        if head in WRAPPERS:
-            rest = words[2:] if words[:2] == ["rtk", "proxy"] else words[1:]
-            while rest and (rest[0].startswith("-") or (head == "env" and "=" in rest[0])):
-                first = rest.pop(0)
-                if first.startswith("-"):
-                    self.shapes.add("a wrapper or timeout option")
-                key, eq, value = first.partition("=")
-                if eq and not key.startswith("-"):
-                    env[key] = word(value, is_dynamic(first))
-            saved, self.env = self.env, env
-            try:
-                if rest:
-                    self.simple(rest)
-            finally:
-                self.env = saved
-            return
-        if head == "timeout":
-            rest = [w for w in words[1:]]
-            while rest and rest[0].startswith("-"):
-                rest.pop(0)
-                self.shapes.add("a wrapper or timeout option")
-            if rest[1:]:
-                self.simple(rest[1:])  # past the duration
+        if head in WRAPPERS or head == "timeout":
+            self.wrapped(head, words, env)
             return
         if head in ("cd", "pushd"):
             target = words[1] if len(words) > 1 else "~"
-            self.cwd, self.cwd_dynamic = self.chdir(self.cwd, target)
+            self.cwd, self.cwd_dynamic = self.chdir(self.cwd, target, self.cwd_dynamic)
             return
         at_c = next((k for k, w in enumerate(words[1:], 1)
                      if re.fullmatch(r"-[A-Za-z]*c", w)), None)  # -c, -lc, -ec
@@ -741,6 +752,52 @@ class Shell:
                 self.unknown = self.unknown or self.writes > before
         elif HIDDEN_WRITE.search(bare):
             raise Unknown  # a write inside a string this parser does not read
+
+    def wrapped(self, head, words, env):
+        """The command a wrapper (`env`, `sudo`, `timeout 60`) runs, past its options."""
+        rest = words[2:] if words[:2] == ["rtk", "proxy"] else words[1:]
+        values, target = WRAPPER_VALUE.get(head, set()), None
+        while rest:
+            first = rest[0]
+            if head == "env" and not first.startswith("-") and "=" in first:
+                rest.pop(0)
+                key, _, value = first.partition("=")
+                env[key] = word(value, is_dynamic(first))
+                continue
+            if not first.startswith("-"):
+                break
+            rest.pop(0)
+            if first == "--":
+                break
+            self.shapes.add("a wrapper or timeout option")
+            name, value = first, None
+            if first.startswith("--"):
+                name, eq, given = first.partition("=")
+                value = word(given, is_dynamic(first)) if eq else None
+            else:
+                for j, letter in enumerate(first[1:], 1):
+                    if "-" + letter in values:
+                        name, value = "-" + letter, word(first[j + 1:], is_dynamic(first))
+                        break
+            if name in values and not value:
+                value = rest.pop(0) if rest else word("")
+            if name in ("-S", "--split-string") and head == "env":
+                self.refuse("a command `env -S` splits")
+                return
+            if name in WRAPPER_CHDIR.get(head, ()):
+                target = value
+        if head == "timeout":
+            rest = rest[1:]  # past the duration
+        if not rest:
+            return
+        saved = self.env, self.cwd, self.cwd_dynamic
+        self.env = env
+        if target is not None:
+            self.cwd, self.cwd_dynamic = self.chdir(self.cwd, target, self.cwd_dynamic)
+        try:
+            self.simple(rest)
+        finally:
+            self.env, self.cwd, self.cwd_dynamic = saved
 
     def nested(self, command, env):
         inner = Shell(self.cwd, env, self.protected)
@@ -773,8 +830,7 @@ class Shell:
         cwd, dynamic, configs = self.cwd, self.cwd_dynamic, []
         for name, value in flags:
             if name == "-C":
-                cwd, moved = self.chdir(cwd, value)
-                dynamic = dynamic or moved
+                cwd, dynamic = self.chdir(cwd, value, dynamic)
             elif name == "-c":
                 configs.append(value)
                 dynamic = dynamic or is_dynamic(value)
@@ -936,7 +992,23 @@ def recipients(args):
             found.append(str(value))
 
     walk(None, args)
-    return " ".join(found) if seen[0] else None
+    joined = " ".join(found)
+    return joined if seen[0] and joined.strip() else None
+
+
+def mail_reference(args):
+    """The first argument naming a thread, message or draft by a non-empty ID."""
+    if isinstance(args, dict):
+        for key, value in args.items():
+            if MAIL_REF.search(str(key).lower()) and isinstance(value, (str, int)) \
+                    and str(value).strip():
+                return key
+            found = mail_reference(value)
+            if found:
+                return found
+    elif isinstance(args, list):
+        return next((k for k in map(mail_reference, args) if k), None)
+    return None
 
 
 def main():
@@ -973,6 +1045,13 @@ def main():
                         "mcp__claude_ai_Gmail__create_draft", "mcp__gmail__send")):
         # The recipients decide; a tool that names none is judged on all it sends.
         to = recipients(args)
+        ref = mail_reference(args) if to is None else None
+        if ref:
+            # A reply or a saved draft goes to the recipients its thread or
+            # draft holds, which the guard cannot read (sd:14025).
+            deny("Blocked: `%s` names `%s` but no recipients, so the guard cannot "
+                 "tell whether it reaches an AAIF list. Name the recipients "
+                 "(to, cc, bcc) explicitly." % (tool, ref))
         hit = domain_hit(json.dumps(args) if to is None else to, domains)
         if hit:
             deny("Blocked: `%s` would send mail involving `%s`. The AAIF setup reads "
