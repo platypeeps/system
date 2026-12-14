@@ -434,12 +434,35 @@ check_process() { # name label
   pgrep -xq "$1" 2>/dev/null || finding "process: $2 ($1) is not running"
 }
 
-check_age() { # file max-days label
-  if [ ! -e "$1" ]; then
+# moved_home PATH: where a checkout log folder's files live since they
+# moved under HOME (sd:13544), or the file of that name there; nothing
+# for any other path. A maintenance.conf copied from the example before
+# the move names the checkout's local-cron-jobs/logs, which then holds
+# only its .gitkeep: its rules apply to both places.
+moved_home() { # path
+  case "$1" in
+    */local-cron-jobs/logs|*/local-cron-jobs/logs/) echo "$HOME/.local/state/system/cron-jobs/logs" ;;
+    */local-cron-jobs/logs/*) echo "$HOME/.local/state/system/cron-jobs/logs/${1##*/local-cron-jobs/logs/}" ;;
+    */local-kev/logs|*/local-kev/logs/) echo "$HOME/.local/state/system/kev" ;;
+    */local-kev/logs/*) echo "$HOME/.local/state/system/kev/${1##*/local-kev/logs/}" ;;
+  esac
+}
+
+check_age() { # file max-days label [moved-to]
+  # A path whose files moved (moved_home) counts as touched when either
+  # place is.
+  if [ -n "${4:-}" ] && [ -e "$4" ]; then
+    set -- "$1" "$2" "$3" "$4"
+  else
+    set -- "$1" "$2" "$3" ""
+  fi
+  if [ ! -e "$1" ] && [ -z "$4" ]; then
     finding "age: $3 — $1 missing"
     return 0
   fi
-  if [ -z "$(find "$1" -mtime -"$2" 2>/dev/null)" ]; then
+  # -H: a conf path that is a link reads its folder, not the link's own
+  # mtime.
+  if [ -z "$(find -H "$1" ${4:+"$4"} -mtime -"$2" 2>/dev/null)" ]; then
     finding "age: $3 — $1 not touched in over $2 day(s)"
   fi
 }
@@ -452,7 +475,8 @@ check_logs() { # dir-or-file max-mb
   if [ -f "$1" ]; then
     set -- "$1" "$2"; targets="$1"
   elif [ -d "$1" ]; then
-    targets=$(find "$1" -maxdepth 1 -name '*.log' 2>/dev/null)
+    # -H: a conf path that is a link reads its folder's logs.
+    targets=$(find -H "$1" -maxdepth 1 -name '*.log' 2>/dev/null)
   else
     finding "logs: $1 missing"
     return 0
@@ -477,9 +501,12 @@ check_logs() { # dir-or-file max-mb
       lock_wait=${MAINTENANCE_LOCK_WAIT:-10}
       case "$lock_wait" in ''|*[!0-9]*) lock_wait=10 ;; esac
       rot_rc=0
+      # The lock counts only while its path still names the file locked:
+      # the move of cron-jobs' logs/ (sd:13544) can park it between the
+      # open and the lock, and then the rotation waits for the next run.
       ( if [ -f "$job_lock" ]; then
           exec 8>>"$job_lock" || exit 9
-          perl -e 'use Fcntl ":flock"; use Time::HiRes qw(sleep time); open(my $fh, ">&=", 8) or exit 2; my $end = time + $ARGV[0]; while (1) { flock($fh, LOCK_EX|LOCK_NB) and exit 0; time < $end or exit 1; sleep 0.5 }' "$lock_wait" || exit 9
+          perl -e 'use Fcntl ":flock"; use Time::HiRes qw(sleep time); open(my $fh, ">&=", 8) or exit 2; my $end = time + $ARGV[0]; while (1) { last if flock($fh, LOCK_EX|LOCK_NB); time < $end or exit 1; sleep 0.5 } my @held = stat($fh); my @named = stat($ARGV[1]); exit(@held && @named && $held[0] == $named[0] && $held[1] == $named[1] ? 0 : 1)' "$lock_wait" "$job_lock" || exit 9
         fi
         [ ! -e "$pending" ] || exit 9
         # A whole run id only: a job named `<job>.reporting.x` has files
@@ -525,8 +552,10 @@ read_conf() { # file
       cert)    check_cert "$a1" "$a2" ;;
       mount)   check_mount "$a1" ;;
       process) check_process "$a1" "$a2" ;;
-      age)     check_age "$a1" "$a2" "$a3" ;;
-      logs)    check_logs "$a1" "$a2" ;;
+      age)     check_age "$a1" "$a2" "$a3" "$(moved_home "$a1")" ;;
+      logs)    check_logs "$a1" "$a2"
+               moved=$(moved_home "$a1")
+               [ -z "$moved" ] || [ ! -e "$moved" ] || check_logs "$moved" "$a2" ;;
       *)       finding "conf: unknown directive in $conf_name line $lineno: $raw" ;;
     esac
   done < "$1"
@@ -565,11 +594,33 @@ else
     grep -q '^ok' "$TMPD/disk.before" || exit 1
     exit 0
   fi
-  lock="$DIR/../local-cron-jobs/logs/.maintenance-nightly.flock"
-  exec 9>>"$lock" || { echo "maintenance.sh probe: cannot open the lock file $lock" >&2; exit 1; }
-  taken=0
-  # shellcheck disable=SC2016 # perl source
-  perl -e 'use Fcntl ":flock"; open(my $fh, ">&=", 9) or exit 2; flock($fh, LOCK_EX|LOCK_NB) or exit 1; exit 0' || taken=$?
+  # cron-jobs.sh's run lock for the job, in its LOG_DIR (sd:13544). Until
+  # cron-jobs moves the files out of the checkout's logs/, the lock is the
+  # checkout's: one made under HOME first would be a file in both, and the
+  # move would park it. Once moved, logs/ stays a real folder holding only
+  # its .gitkeep, and the lock is HOME's.
+  lock_dir="$DIR/../local-cron-jobs/logs"
+  held=""
+  for e in "$lock_dir"/* "$lock_dir"/.[!.]* "$lock_dir"/..?*; do
+    { [ -e "$e" ] || [ -L "$e" ]; } && [ "${e##*/}" != .gitkeep ] && held=1
+  done
+  if [ ! -d "$lock_dir" ] || [ -L "$lock_dir" ] || [ -z "$held" ]; then
+    lock_dir="$HOME/.local/state/system/cron-jobs/logs"
+    mkdir -p "$lock_dir"
+  fi
+  lock="$lock_dir/.maintenance-nightly.flock"
+  # 3: the path no longer names the file locked. The move of cron-jobs'
+  # logs/ (sd:13544) parked it between the open and the lock, and a lock
+  # the nightly run does not look at excludes nothing: open and take again.
+  tries=0
+  while [ "$tries" -lt 3 ]; do
+    tries=$((tries + 1))
+    exec 9>>"$lock" || { echo "maintenance.sh probe: cannot open the lock file $lock" >&2; exit 1; }
+    taken=0
+    # shellcheck disable=SC2016 # perl source
+    perl -e 'use Fcntl ":flock"; open(my $fh, ">&=", 9) or exit 2; flock($fh, LOCK_EX|LOCK_NB) or exit 1; my @held = stat($fh); my @named = stat($ARGV[0]); exit 3 unless @held && @named && $held[0] == $named[0] && $held[1] == $named[1]; exit 0' "$lock" || taken=$?
+    [ "$taken" -eq 3 ] || break
+  done
   if [ "$taken" -eq 1 ]; then
     echo "disk: below threshold, and maintenance-nightly holds its lock; its cleanup runs now"
     if [ -s "$FINDINGS" ]; then

@@ -7,8 +7,8 @@ Kev is Jared Palmer's open reproduction. It answers typed questions about a
 state (`noul`, `choice`, `score`) with probabilities, as its hosted peer does.
 `local-jev` sends every call here by default (`JEV_LOCAL_ONLY=1`,
 sd:13552). Kev itself is not part of this
-repository: `install` clones it to `kev/` in this folder, which the root
-`.gitignore` excludes. This folder holds the wrapper and the LaunchAgent.
+repository: `install` clones it to `~/.local/share/system/kev`, outside
+this checkout. This folder holds the wrapper and the LaunchAgent.
 
 ## Usage
 
@@ -49,7 +49,7 @@ over the file, an empty one too: `KEV_API_KEY=` switches auth off, and
 | --- | --- | --- |
 | `KEV_MODEL` | `jaredpalmer/kev-4b@v1.0` | The checkpoint: a Hub id, optionally `@revision`, or a run directory |
 | `KEV_PORT` | `8009` | The loopback port |
-| `KEV_DIR` | `kev/` beside `kev.sh` | The checkout `install` makes and `serve` runs |
+| `KEV_DIR` | `~/.local/share/system/kev` (sd:13544) | The checkout `install` makes and `serve` runs |
 | `KEV_REPO_URL` | Kev's GitHub repository | Where `install` clones from |
 | `KEV_API_KEY` | unset | A bearer token the server then requires |
 | `HF_HOME` | see above | The Hugging Face cache |
@@ -65,7 +65,14 @@ The server runs on MLX, so it needs Apple Silicon.
 `agent-install` renders `kev.plist.template` into
 `~/Library/LaunchAgents/<prefix>.kev.plist` and starts it with `RunAtLoad` and
 `KeepAlive`. A crash restarts it after at most 60 seconds (`ThrottleInterval`).
-Its output goes to `logs/kev.log` and `logs/kev.err.log` in this folder.
+Its output goes to `kev.log` and `kev.err.log` in `~/.local/state/system/kev`.
+The checkout lives in `~/.local/share/system/kev` (sd:13544). With `KEV_DIR`
+unset, the first `kev.sh` run moves a checkout still in this folder there,
+in one rename, and leaves a link: the venv's editable install names the old
+path. Run `kev.sh install` to rebuild the venv on the new path. The files
+in `logs/` move one by one; `logs/` stays a real folder with its tracked
+`.gitkeep`, so an older pin checks out over it. A HOME that does not hold
+this checkout, such as a test runner's, moves nothing.
 The agent runs `kev.sh serve`, so a change to `.env` takes effect at the next
 restart: `agent-install` again.
 

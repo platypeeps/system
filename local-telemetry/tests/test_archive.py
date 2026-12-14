@@ -24,7 +24,7 @@ ALARM = 20
 class Archive(StatusCase):
     def setUp(self):
         super().setUp()
-        self.raw = self.folder / "storage" / "raw"
+        self.raw = self.data / "raw"
         self.raw.mkdir(parents=True)
         self.contents = {}
         for name in (LIVE, *ROTATED):
@@ -214,7 +214,7 @@ class DiskGrowth(Archive):
         self.configure(self.archive)
         self.run_verb("start", expect=0)
         self.run_verb("archive", expect=0)
-        state = sorted(p.name for p in (self.folder / "state").iterdir())
+        state = sorted(p.name for p in self.state.iterdir())
         self.assertEqual(state, ["started"])
 
 

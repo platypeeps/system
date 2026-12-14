@@ -16,6 +16,7 @@ So no case asks the real launchd, cswap or workflow database anything.
 import json
 import os
 import pathlib
+import re
 import shutil
 import stat
 import subprocess
@@ -645,7 +646,7 @@ class APinFollow(Machine):
         self.publish(THREE)
         result = self.sync("elsewhere", FAKE_SD_MISMATCH="1")
         self.assertIn("skipped: the hub refuses this sd_db build until repo-sync.sh follow "
-                      "catches up (run 1 of 15); nothing switched", result.stdout)
+                      "catches up (run 1 of 6); nothing switched", result.stdout)
         self.assertNotIn("SD_REPORT_ATTENTION", result.stdout)
         self.assertEqual(self.called("cswap switch"), [])
         self.assertEqual(self.active(), 1)
@@ -660,22 +661,22 @@ class APinFollow(Machine):
 
     def test_a_refusal_that_outlasts_the_follow_window_fails(self):
         self.publish(THREE)
-        self.seed("13\n")
+        self.seed("4\n")
         self.sync("elsewhere", FAKE_SD_MISMATCH="1")
-        self.assertEqual(self.count(), "14")
+        self.assertEqual(self.count(), "5")
         result = self.sync("elsewhere", code=1, FAKE_SD_MISMATCH="1")
         self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: cswap sync read",
                       result.stdout)
-        self.assertIn("15 runs in a row could not read the hub's account", result.stderr)
+        self.assertIn("6 runs in a row could not read the hub's account", result.stderr)
         self.assertIn("this run: the hub refuses this sd_db build", result.stderr)
         self.assertEqual(self.called("cswap switch"), [])
         # It keeps failing, one open report, until a read passes.
         self.sync("elsewhere", code=1, FAKE_SD_MISMATCH="1")
-        self.assertEqual(self.count(), "16")
+        self.assertEqual(self.count(), "7")
 
     def test_a_good_read_clears_the_count(self):
         self.publish(THREE)
-        self.seed("14\n")
+        self.seed("5\n")
         self.sync("elsewhere")
         self.assertIsNone(self.count())
         self.assertEqual(self.active(), 3)
@@ -715,22 +716,22 @@ class APinFollow(Machine):
     def test_an_unreachable_hub_skips_until_it_lasts(self):
         # A tailnet blip of a minute or two opened a report each time on
         # both satellites (sd:7650): an unreachable hub counts like a
-        # build refusal and fails from the 15th run in a row.
+        # build refusal and fails from the 6th run in a row.
         for text in (UNREACHABLE, TAILNET_DOWN):
             with self.subTest(text[:20]):
                 self.publish(THREE)
                 self.seed("0\n")
                 result = self.sync("elsewhere", FAKE_SD_UNREACHABLE=text)
-                self.assertIn("skipped: the hub is unreachable (run 1 of 15); "
+                self.assertIn("skipped: the hub is unreachable (run 1 of 6); "
                               "nothing switched", result.stdout)
                 self.assertNotIn("SD_REPORT_ATTENTION", result.stdout)
                 self.assertEqual(self.called("cswap switch"), [])
                 self.assertEqual(self.count(), "1")
-                self.seed("14\n")
+                self.seed("5\n")
                 result = self.sync("elsewhere", code=1, FAKE_SD_UNREACHABLE=text)
                 self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: cswap sync read",
                               result.stdout)
-                self.assertIn("15 runs in a row could not read the hub's account",
+                self.assertIn("6 runs in a row could not read the hub's account",
                               result.stderr)
                 self.assertIn("this run: the hub is unreachable", result.stderr)
 
@@ -744,7 +745,7 @@ class APinFollow(Machine):
                 self.seed("0\n")
                 result = self.sync("elsewhere", **env)
                 self.assertNotIn("SD_REPORT_ATTENTION", result.stdout)
-                self.assertIn("(run 1 of 15); nothing switched", result.stdout)
+                self.assertIn("(run 1 of 6); nothing switched", result.stdout)
                 self.assertEqual(self.called("cswap switch"), [])
                 result = self.sync("elsewhere")
                 self.assertNotIn("SD_REPORT_ATTENTION", result.stdout)
@@ -754,7 +755,7 @@ class APinFollow(Machine):
 
     def test_a_slow_read_that_lasts_fails(self):
         self.publish(THREE)
-        self.seed("14\n")
+        self.seed("5\n")
         result = self.sync("elsewhere", code=1, FAKE_SD_SLOW="1")
         self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: cswap sync read",
                       result.stdout)
@@ -770,14 +771,14 @@ class APinFollow(Machine):
 
     def test_a_mixed_run_of_causes_fails_naming_both(self):
         # Build refusals and unreachable runs share one count (sd:7722):
-        # 14 refusals and one unreachable run are no 15 unreachable runs.
+        # 5 refusals and one unreachable run are no 6 unreachable runs.
         self.publish(THREE)
         self.seed("0\n")
         self.sync("elsewhere", FAKE_SD_MISMATCH="1")
-        self.seed("14\n")
+        self.seed("5\n")
         result = self.sync("elsewhere", code=1, FAKE_SD_UNREACHABLE=UNREACHABLE)
-        self.assertNotIn("unreachable for 15 runs", result.stderr)
-        self.assertIn("15 runs in a row could not read the hub's account, each one "
+        self.assertNotIn("unreachable for 6 runs", result.stderr)
+        self.assertIn("6 runs in a row could not read the hub's account, each one "
                       "a refused sd_db build, an unreachable hub or a read past its bound; "
                       "this run: the hub "
                       "is unreachable", result.stderr)
@@ -2769,13 +2770,23 @@ class HeadlessKeys(Machine):
 
 
 class TheJob(unittest.TestCase):
-    def test_the_catalogue_runs_sync_every_two_minutes(self):
-        # Every minute on each machine filed about 4,200 run reports a
-        # day (sd:13658); every two minutes halves them.
+    def test_the_catalogue_runs_sync_every_five_minutes(self):
+        # sd:13542: a run a minute woke launchd and read the hub's
+        # database 1440 times a day; every 5 minutes does the same job.
         job = (FOLDER.parent / "local-cron-jobs/examples/cswap-sync.job").read_text()
-        self.assertIn('JOB_SCHEDULE="*/2 * * * *"', job)
+        self.assertIn('JOB_SCHEDULE="*/5 * * * *"', job)
         self.assertIn("local-cswap/cswap.sh\\\" sync", job)
         self.assertIn("JOB_TIMEOUT=", job)
+
+    def test_the_refusal_limit_still_spans_thirty_minutes(self):
+        # The count exists to outlast repo-sync follow (5 min slots, up to
+        # 10 min a follow): REFUSAL_LIMIT runs of the job's step must
+        # still cover 30 minutes, not 150 (sd:13542).
+        job = (FOLDER.parent / "local-cron-jobs/examples/cswap-sync.job").read_text()
+        step = int(re.search(r'JOB_SCHEDULE="\*/(\d+) ', job).group(1))
+        script = (FOLDER / "cswap.sh").read_text()
+        limit = int(re.search(r"^REFUSAL_LIMIT=(\d+)$", script, re.M).group(1))
+        self.assertEqual(step * limit, 30)
 
 
 if __name__ == "__main__":

@@ -44,7 +44,7 @@ class Config(unittest.TestCase):
         for signal in ("metrics", "logs"):
             pipeline = blocks[signal]
             self.assertIn("receivers: [otlp]", pipeline)
-            self.assertIn("processors: [batch]", pipeline)
+            self.assertIn("processors: [memory_limiter, batch]", pipeline)
             self.assertIn(f"exporters: [file/{signal}]", pipeline)
             exporter = blocks[f"file/{signal}"]
             self.assertIn(f"path: /out/{signal}.jsonl", exporter)
