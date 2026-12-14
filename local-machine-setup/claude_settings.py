@@ -631,7 +631,7 @@ def main(argv):
                 if words in gaps:
                     display[key] = value
             config["display"] = display
-            write(path, json.dumps(config, indent=2, ensure_ascii=False) + "\n", before=text)
+            write(path, json.dumps(config, indent=2, ensure_ascii=False) + "\n", text)
         return
     if argv[:1] in (["rtk-missing"], ["rtk-merge"]):
         verb, path = argv
@@ -645,7 +645,7 @@ def main(argv):
             sys.exit(f"claude_settings.py: {gap}")
         elif gap:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            write(path, rtk_merge(text))
+            write(path, rtk_merge(text), text)
         return
     if argv[:1] in (["pref-missing"], ["pref-merge"]):
         verb, path, key, value = argv
@@ -662,11 +662,7 @@ def main(argv):
             merged = pref_merge(text, key, value)
             if pref_gap(merged, key, value):
                 sys.exit(f"claude_settings.py: the merged {path} does not hold {key}")
-            if text:
-                write(path, merged)
-            else:
-                with open(path, "w", encoding="utf-8") as fh:
-                    fh.write(merged)
+            write(path, merged, text)
         return
     if argv[:1] in (["codex-missing"], ["codex-merge"]) and argv[2:] == ["--off"]:
         verb, path = argv[:2]
@@ -677,7 +673,7 @@ def main(argv):
         elif gap.startswith("DIFFERS"):
             sys.exit(f"claude_settings.py: {gap}")
         elif gap:
-            write(path, codex_off_merge(text))
+            write(path, codex_off_merge(text), text)
         return
     if argv[:1] in (["codex-missing"], ["codex-merge"]):
         verb, path, endpoint, protocol = argv
@@ -692,7 +688,7 @@ def main(argv):
             merged = codex_merge(text, block)
             if codex_gap(merged, block) or not toml_holds(text, merged, block):
                 sys.exit("claude_settings.py: the merged config.toml does not hold [otel]; set it by hand")
-            write(path, merged)
+            write(path, merged, text)
         return
     if argv[:1] in (["codex-hub-missing"], ["codex-hub-merge"]):
         verb, path, hub_json = argv
@@ -716,7 +712,7 @@ def main(argv):
                 holds = False
             if not holds:
                 sys.exit("claude_settings.py: the merged config.toml does not hold only the sd-hub profile; set it by hand")
-            write(path, merged)
+            write(path, merged, text)
         return
     verb, path, *extra = argv
     if verb.startswith("local-"):
@@ -729,7 +725,7 @@ def main(argv):
             for gap in gaps:
                 print(gap)
         elif gaps:
-            write(path, local_merge(text))
+            write(path, local_merge(text), text)
         return
     with open(path, encoding="utf-8") as fh:
         text = fh.read()
@@ -739,7 +735,7 @@ def main(argv):
             for gap in gaps:
                 print(gap)
         elif gaps and gaps[0].startswith("permission.read"):
-            write(path, opencode_merge(text))
+            write(path, opencode_merge(text), text)
         return
     settings = json.loads(text)
     otel = otel_env(*extra[1:]) if extra[:1] == ["--otel"] and len(extra) == 4 else None
@@ -750,32 +746,88 @@ def main(argv):
         for gap in missing(settings, otel, off):
             print(gap)
     elif verb == "merge" and missing(settings, otel, off):
-        write(path, json.dumps(merge(settings, otel, off), indent=2, ensure_ascii=False) + "\n")
+        write(path, json.dumps(merge(settings, otel, off), indent=2, ensure_ascii=False) + "\n", text)
     elif verb != "merge":
         sys.exit("usage: claude_settings.py missing|merge|opencode-missing|opencode-merge|local-missing|local-merge FILE"
                  f" | pref-missing|pref-merge FILE KEY VALUE (got {verb})")
 
 
-def write(path, text, before=None):
-    """Replace PATH with TEXT through a temporary file of its own, so no file
-    beside PATH is overwritten (review of sd:13970). With BEFORE, the text
-    read at the start, refuse when PATH changed since: an edit saved while
-    the merge ran would be lost."""
-    fd, temporary = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp",
-                                     dir=os.path.dirname(path) or ".")
+def write(path, text, before):
+    """Replace PATH with TEXT if it still holds BEFORE, the text the merge
+    read ("" for no file), as a compare-and-swap no save can slip past
+    (review of sd:13949). The file is renamed aside first, so the bytes
+    compared are the bytes displaced; TEXT goes in with a link, which fails
+    when a save made a new file meanwhile. On a change or an unreadable
+    aside file the operator's file stays: put back, or kept aside and named.
+    The temporary and the aside file have names of their own, so no file
+    beside PATH is overwritten (review of sd:13970). PATH is missing for
+    the moment between the rename and the link."""
+    directory = os.path.dirname(path) or "."
+    prefix = "." + os.path.basename(path) + "."
+    fd, temporary = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=directory)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
-        if os.path.exists(path):
+        try:
             shutil.copymode(path, temporary)
-        if before is not None:
-            with open(path, encoding="utf-8") as fh:
-                if fh.read() != before:
-                    sys.exit(f"claude_settings.py: {path} changed while it was merged; left as it is")
-        os.replace(temporary, path)
+        except FileNotFoundError:
+            # A new file gets the mode open() gives, not mkstemp's 0600.
+            mask = os.umask(0)
+            os.umask(mask)
+            os.chmod(temporary, 0o666 & ~mask)
+        fd, aside = tempfile.mkstemp(prefix=prefix, suffix=".displaced", dir=directory)
+        os.close(fd)
+        try:
+            os.rename(path, aside)
+        except FileNotFoundError:
+            os.unlink(aside)
+            aside = None
+        if not holds(aside, before):
+            put_back(aside, path)
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            put_back(aside, path)
+        except OSError as error:
+            put_back(aside, path, f"not written: {error}")
+        if not holds(aside, before):
+            sys.exit(f"claude_settings.py: {path} took a write while it was merged; that write is in {aside}")
+        if aside is not None:
+            os.unlink(aside)
     finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+        os.unlink(temporary)
+
+
+def holds(path, before):
+    """True when PATH (None: no file) reads as BEFORE; an unreadable file
+    does not."""
+    if path is None:
+        return before == ""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read() == before
+    except (OSError, ValueError):
+        return False
+
+
+def put_back(aside, path, reason="changed while it was merged; left as it is"):
+    """Return the displaced file ASIDE to PATH, keep it aside when a save
+    made a new PATH meanwhile, and stop: the merge is not written."""
+    why = f"claude_settings.py: {path} {reason}"
+    if aside is None:
+        sys.exit(why)
+    try:
+        os.link(aside, path)
+    except FileExistsError:
+        sys.exit(f"{why}, and the file it replaced is in {aside}")
+    except OSError:
+        # No hard links here: a rename puts it back unless a save came first.
+        if os.path.lexists(path):
+            sys.exit(f"{why}, and the file it replaced is in {aside}")
+        os.rename(aside, path)
+        sys.exit(why)
+    os.unlink(aside)
+    sys.exit(why)
 
 
 if __name__ == "__main__":

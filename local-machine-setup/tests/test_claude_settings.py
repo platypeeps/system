@@ -6,6 +6,7 @@ stage runs from a copy of this folder against a synthetic home.
 """
 
 import json
+import os
 import pathlib
 import shutil
 import stat
@@ -544,10 +545,6 @@ class CodexHubProfile(unittest.TestCase):
                 self.assertEqual(self.config.read_text(), text)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class HudMergeKeepsData(unittest.TestCase):
     """Review of sd:13970: hud-merge loses no bytes it did not write."""
 
@@ -586,3 +583,104 @@ class HudMergeKeepsData(unittest.TestCase):
         self.assertIn("changed while", str(stop.exception.code))
         self.assertEqual(self.config.read_text(), edited)
         self.assertEqual([p.name for p in self.config.parent.iterdir()], ["config.json"])
+
+
+class SettingsWriteIsCompareAndSwap(unittest.TestCase):
+    """Review of sd:13949: a save that lands between the merge's last
+    comparison and its replace was discarded. Each boundary where the file
+    system moves PATH gets a save injected just before it; the save must
+    survive, whole, at PATH or in a file the refusal names."""
+
+    EDITED = '{"display": {"showDuration": false}}\n'
+
+    def setUp(self):
+        import claude_settings
+
+        self.mod = claude_settings
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        # Resolved: hud-merge writes the real path, and /var is a link.
+        self.config = pathlib.Path(self.tmp.name).resolve() / "config.json"
+        self.config.write_text('{"display": {"showDuration": true}}\n')
+
+    def merge_with_save_at(self, call):
+        """Run hud-merge with the operator's save made just before the
+        first os.CALL that touches the config path."""
+        real = getattr(os, call)
+        fired = []
+
+        def save_first(src, dst, *args, **kwargs):
+            if not fired and str(self.config) in (os.fspath(src), os.fspath(dst)):
+                fired.append(call)
+                self.config.write_text(self.EDITED)
+            return real(src, dst, *args, **kwargs)
+
+        with unittest.mock.patch.object(os, call, save_first):
+            try:
+                self.mod.main(["hud-merge", str(self.config)])
+                code = None
+            except SystemExit as stop:
+                code = stop.code
+        return fired, code
+
+    def test_a_save_just_before_the_swap_is_kept(self):
+        for call in ("replace", "rename", "link"):
+            with self.subTest(call=call):
+                self.config.write_text('{"display": {"showDuration": true}}\n')
+                for p in self.config.parent.iterdir():
+                    if p != self.config:
+                        p.unlink()
+                fired, code = self.merge_with_save_at(call)
+                if not fired:
+                    continue
+                self.assertIn("changed while", str(code))
+                self.assertEqual(self.config.read_text(), self.EDITED)
+
+    def test_some_boundary_fires(self):
+        """The merge moves the config with one of the calls above, so the
+        test above checks a real boundary."""
+        fired = []
+        for call in ("replace", "rename", "link"):
+            self.config.write_text('{"display": {"showDuration": true}}\n')
+            fired += self.merge_with_save_at(call)[0]
+        self.assertTrue(fired)
+
+    def test_a_write_into_the_displaced_file_after_the_link_is_kept(self):
+        """A writer that opened the config before the rename writes into
+        the file set aside; the merge names that file, never deletes it."""
+        real_rename, real_link = os.rename, os.link
+        aside = []
+
+        def rename(src, dst):
+            if os.fspath(src) == str(self.config):
+                aside.append(os.fspath(dst))
+            return real_rename(src, dst)
+
+        def link(src, dst):
+            real_link(src, dst)
+            if aside and os.fspath(dst) == str(self.config):
+                pathlib.Path(aside[0]).write_text(self.EDITED)
+
+        with unittest.mock.patch.object(os, "rename", rename), \
+                unittest.mock.patch.object(os, "link", link), \
+                self.assertRaises(SystemExit) as stop:
+            self.mod.main(["hud-merge", str(self.config)])
+        self.assertIn(aside[0], str(stop.exception.code))
+        self.assertEqual(pathlib.Path(aside[0]).read_text(), self.EDITED)
+
+    def test_an_unchanged_file_is_merged_and_nothing_is_left_beside_it(self):
+        self.mod.main(["hud-merge", str(self.config)])
+        display = json.loads(self.config.read_text())["display"]
+        self.assertEqual((display["showDuration"], display["showEffortLevel"]), (True, True))
+        self.assertEqual([p.name for p in self.config.parent.iterdir()], ["config.json"])
+
+    def test_a_new_file_gets_the_umask_mode_not_0600(self):
+        target = pathlib.Path(self.tmp.name) / "rtk.toml"
+        self.mod.main(["rtk-merge", str(target)])
+        mask = os.umask(0)
+        os.umask(mask)
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o666 & ~mask)
+
+
+if __name__ == "__main__":
+    unittest.main()
