@@ -437,10 +437,6 @@ class CheckoutGuard(unittest.TestCase):
                         f"cd {work} && cat > f.py <<EOF\nprint(1)\nEOF",
                         f"cd {work} && true; cat > f.py <<'EOF'\nx\nEOF",
                         f"cd {work}/ && mkdir -p d && touch d/x",
-                        f"cd -P {work} && touch x",
-                        f"cd -- {work} && touch x",
-                        f"\n\ncd {work} &&\ntouch x",
-                        f"cd '{work}' && true || touch x",
                         f"cd {work} && # a comment\ntouch x"):
             with self.subTest(command=command):
                 self.assertEqual(self.bash(command, cwd=lane), "allow")
@@ -499,6 +495,33 @@ class CheckoutGuard(unittest.TestCase):
                         f"pushd {work}; touch x",
                         f"pushd {work} && true; touch x",
                         f"cd {work}/missing && true; touch x"):
+            with self.subTest(command=command):
+                self.assertDenied(self.bash(command, cwd=lane), lane)
+
+    def test_only_the_plain_leading_cd_counts(self):
+        """sd:14035 ruling: only `cd /absolute/path && ...`, with no option,
+        quote, tilde or variable, moves the write base; every other form
+        reads relative writes against the hook's folder, as before."""
+        lane, work = self.system, self.worktree
+        pathlib.Path(self.env["HOME"]).mkdir()  # `~` names a real folder
+        for command in (f"cd {work} -P && true; echo new > README.md",
+                        f"cd -- -L {work} && true; touch x",
+                        f"cd {work} -- && true; touch x",
+                        f"cd -- -- {work} && true; touch x",
+                        f"cd -P {work} && true; touch x",
+                        f"cd -L {work} && true; touch x",
+                        f"cd -- {work} && true; touch x",
+                        'cd ~"/" && true; echo new > README.md',
+                        'cd ""~/ && true; touch x',
+                        "cd ~ && true; touch x",
+                        "cd ~/ && true; touch x",
+                        f"cd '{work}' && true; touch x",
+                        f'cd "{work}" && true; touch x',
+                        f"cd {work}\\/ && true; touch x",
+                        f"D={work}; cd $D && true; touch x",
+                        f"cd $HOME && true; touch x",
+                        f"cd {work}; touch x",
+                        f"cd {work} || touch x"):
             with self.subTest(command=command):
                 self.assertDenied(self.bash(command, cwd=lane), lane)
 
