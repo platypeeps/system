@@ -568,6 +568,14 @@ def summarise(rows: list[dict]) -> str:
 
 def cmd_fetch(config_path: Path, state_dir: Path, out) -> int:
     """Walk both mounts, append what is new to the log, advance the state."""
+    # The state folder marks a machine that runs drive-intake, made before the
+    # mounts are checked: a fetch that finds none still leaves the mark, so
+    # status checks them (review of sd:13940).
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        print(f"error: cannot make {state_dir}: {error}", file=out)
+        return EXIT_ERROR
     loaded = load_roots(config_path, out)
     if loaded is None:
         return EXIT_ERROR
@@ -702,7 +710,7 @@ def cmd_stamp(state_dir: Path, through: str | None, out) -> int:
 def cmd_status(config_path: Path, state_dir: Path, stale_hours: float, out) -> int:
     """Is the state fresh, is the config sound, and what is undelivered.
 
-    0 fresh, 3 stale or not configured, 1 unusable. Reports everything wrong in one pass rather
+    0 fresh, 3 stale, not configured or never run here, 1 unusable. Reports everything wrong in one pass rather
     than returning on the first problem.
     """
     state_path = state_dir / "intake-state.csv"
@@ -744,8 +752,9 @@ def cmd_status(config_path: Path, state_dir: Path, stale_hours: float, out) -> i
     print(f"log    : {total} arrivals recorded, {pending} undelivered", file=out)
 
     if not state_path.exists():
-        print("state  : MISSING, no fetch has run", file=out)
-        return EXIT_NONE
+        # The folder says a fetch started here; none finished (review of sd:13940).
+        print("state  : MISSING, a fetch started here but none finished", file=out)
+        return EXIT_ERROR
 
     age_hours = (time.time() - state_path.stat().st_mtime) / 3600.0
     with state_path.open(encoding="utf-8") as handle:
