@@ -431,14 +431,23 @@ class Setup:
                 return False
             time.sleep(self.pause)
 
-    def write_profile(self, key_id, secret):
+    def write_profile(self, key_id, secret, token=""):
         """Write a key pair into AGENT_PROFILE with the secret on stdin: the
         wizard reads all four answers from the pipe, so the secret is in no
-        process's arguments. The empty fourth answer keeps the output format."""
+        process's arguments. The empty fourth answer keeps the output format.
+        A session token, which the wizard does not ask for, goes into the
+        credentials file directly (sd:14051)."""
         status, _ = run(["aws", "configure", "--profile", self.a.agent_profile],
                         stdout=subprocess.DEVNULL,
                         stdin_text="%s\n%s\n%s\n\n" % (key_id, secret, self.a.agent_region))
-        return status == 0
+        if status != 0:
+            return False
+        try:
+            if token:
+                vault.put_static(self.a.agent_profile, "aws_session_token", token)
+        except (OSError, ValueError):
+            return False
+        return True
 
     def discard_key(self, key_id):
         """Delete a key that must not stay live, saying so if it cannot."""
@@ -468,17 +477,19 @@ class Setup:
             raise Die("%s writes 1Password: run it from a terminal" % command)
 
     def held(self):
-        """(key id, secret) the profile holds now: a static key with its
-        secret, else the key its credential_process reads with no secret,
-        else two empty strings. An empty field is no key."""
+        """(key id, secret, session token) the profile holds now: a static
+        key with its secret and token, else the key its credential_process
+        reads with no secret, else empty strings. An empty field is no key.
+        The token is kept so a restore puts every field back (sd:14051)."""
         status, key_id = self.configure_get("aws_access_key_id")
         if status == 0 and key_id:
             status, secret = self.configure_get("aws_secret_access_key")
-            return key_id, secret if status == 0 else ""
+            got, token = self.configure_get("aws_session_token")
+            return key_id, secret if status == 0 else "", token if got == 0 else ""
         # The registry and 1Password are shared by every machine, so the key
         # they hold is the account's whatever this machine's profile says: a
         # second machine never makes a key of its own (review of sd:13913).
-        return vault.held_key_id(self.secret_name()), ""
+        return vault.held_key_id(self.secret_name()), "", ""
 
     def profile_uses(self, secret, key_id):
         """Does the CLI read `key_id` for AGENT_PROFILE? No static key, which
@@ -520,14 +531,25 @@ class Setup:
         return True
 
     def unstore(self, secret, previous, ref):
-        """Put the registry line back as it was and delete the new item."""
+        """Put the registry line back as it was and delete the new item.
+        False when the registry may still name the item: then the item and
+        its key stay, as the profile reads them (sd:14051)."""
         try:
             vault.point(secret, previous)
         except OSError as error:
-            warn("could not put the registry line for %s back: %s; fix %s by hand"
-                 % (secret, error.strerror, vault.registry()))
+            # A write that failed may have left the old file in place.
+            try:
+                back = vault.current(secret) == previous
+            except OSError:
+                back = False
+            if not back:
+                warn("could not put the registry line for %s back: %s; the new key and its "
+                     "1Password item %s were kept, as the registry names them; fix %s by hand"
+                     % (secret, error.strerror, ref, vault.registry()))
+                return False
         if not vault.drop(ref):
             warn("could not delete the 1Password item %s; delete it by hand" % ref)
+        return True
 
     def store_new_key(self):
         """Create a key, prove it answers as AGENT_USER, store it in
@@ -547,6 +569,14 @@ class Setup:
             want = ""
         if not want:
             raise Die("could not read the ARN of '%s' in %s" % (a.agent_user, a.account_id))
+        # Read before the key exists: a registry that does not read after
+        # create-access-key left a live key with no stored secret (sd:14051).
+        name = self.secret_name()
+        try:
+            previous = vault.current(name)
+        except OSError as error:
+            raise Die("could not read the registry %s: %s; no key was made"
+                      % (vault.registry(), error.strerror)) from None
         status, out = self.admin("iam", "create-access-key", "--user-name", a.agent_user,
                                  "--query", "AccessKey.[AccessKeyId,SecretAccessKey]",
                                  "--output", "text")
@@ -560,8 +590,6 @@ class Setup:
             raise Die("create-access-key returned no usable key for %s" % a.agent_user)
         key_id, secret = fields[0], fields[1]
         del out, fields
-        name = self.secret_name()
-        previous = vault.current(name)
         # Any exit before the registry line is written deletes the key and
         # any item made for it: a Die, and an interrupt at 1Password's
         # approval prompt too, which no vault.Failed catches (review of
@@ -577,37 +605,42 @@ class Setup:
             except vault.Failed as error:
                 raise Die("%s; key %s was deleted and %s was left alone"
                           % (error, key_id, a.agent_profile)) from error
+            # A write that failed may still have moved the line: the
+            # rollback below reads the registry again to tell.
+            published = True
             try:
                 vault.point(name, vault.new_line(name, ref))
             except OSError as error:
-                self.unstore(name, previous, ref)
-                ref = None
-                raise Die("could not write the registry line for %s: %s; key %s was deleted"
-                          % (name, error.strerror, key_id)) from error
-            published = True
+                raise Die("could not write the registry line for %s: %s"
+                          % (name, error.strerror)) from error
             secret = None
             if not self.use_vault(name):
-                raise Die("could not point profile %s at 1Password; key %s was deleted"
-                          % (a.agent_profile, key_id))
+                raise Die("could not point profile %s at 1Password" % a.agent_profile)
             # The key was proved from a file of its own, which says nothing
             # about the profile: a static key, a role_arn or a source_profile
             # there can break it, or answer with another key, while the raw
             # key works.
             if not self.profile_uses(name, key_id):
-                raise Die("profile %s did not authenticate as %s with %s; the key was deleted"
+                raise Die("profile %s did not authenticate as %s with %s"
                           % (a.agent_profile, a.agent_user, key_id))
             kept = True
-        finally:
+        except BaseException as error:
             secret = None
             # An interrupt while the profile is verified unwinds as a Die
             # does: registry line back, item and key gone (review of
-            # sd:13913); the caller puts the profile back.
+            # sd:13913); the caller puts the profile back. A registry that
+            # did not go back still names the item: then the item and key
+            # stay, and the error says so (sd:14051).
+            if published:
+                kept = not self.unstore(name, previous, ref)
+            elif ref is not None and not vault.drop(ref):
+                warn("could not delete the 1Password item %s; delete it by hand" % ref)
             if not kept:
-                if published:
-                    self.unstore(name, previous, ref)
-                elif ref is not None and not vault.drop(ref):
-                    warn("could not delete the 1Password item %s; delete it by hand" % ref)
                 self.discard_key(key_id)
+            if published and isinstance(error, Die):
+                raise Die("%s; key %s was %s" % (error, key_id, "kept, as the registry still "
+                                                 "names it" if kept else "deleted")) from error
+            raise
         return key_id, ref, previous
 
     def live_keys(self):
@@ -627,7 +660,7 @@ class Setup:
             raise Die("could not list the access keys of %s; nothing was changed"
                       % a.agent_user) from None
 
-    def adopt_stored(self, old_id="", old_secret=""):
+    def adopt_stored(self, old_id="", old_secret="", old_token=""):
         """Point AGENT_PROFILE at the key the registry line names: another
         machine stored it, or rotated past the static key this profile
         holds (review of sd:13913). Returns that key id, or "" when no line
@@ -642,7 +675,8 @@ class Setup:
             raise Die("the registry line %s in %s does not read; fix or remove it first; "
                       "no key was made" % (name, vault.registry()))
         if not (self.use_vault(name) and self.profile_uses(name, stored)):
-            repair = self.restore_old_profile(old_id, old_secret) if old_id else "it was left alone"
+            repair = (self.restore_old_profile(old_id, old_secret, old_token) if old_id
+                      else "it was left alone")
             raise Die("profile %s could not read key %s from 1Password; %s"
                       % (a.agent_profile, stored, repair))
         return stored
@@ -743,12 +777,12 @@ class Setup:
         print("stored key %s in 1Password (%s); profile %s reads it through credential_process"
               % (key_id, name, a.agent_profile))
 
-    def restore_old_profile(self, old_id, old_secret):
+    def restore_old_profile(self, old_id, old_secret, old_token=""):
         """Put AGENT_PROFILE back to the key it held; say what happened. A
         key in 1Password is back once its registry line is."""
         if self.held()[0] == old_id:
             return "the profile still holds it"
-        if old_secret and self.write_profile(old_id, old_secret):
+        if old_secret and self.write_profile(old_id, old_secret, old_token):
             return "the profile was put back"
         return "write %s back into %s by hand" % (old_id, self.a.agent_profile)
 
@@ -762,7 +796,7 @@ class Setup:
         self.propagation()
         # Kept so the profile can be put back exactly as it was: a static
         # key with its secret, or a 1Password one by its registry line.
-        old_id, old_secret = self.held()
+        old_id, old_secret, old_token = self.held()
         if not old_id:
             raise Die("profile '%s' has no key; use 'keys %s' first" % (a.agent_profile, a.name))
         self.require_admin_account()
@@ -771,7 +805,7 @@ class Setup:
         if old_secret:
             stored = vault.held_key_id(self.secret_name())
             if stored and stored != old_id:
-                self.adopt_stored(old_id, old_secret)
+                self.adopt_stored(old_id, old_secret, old_token)
                 print("profile %s held %s; it now reads %s from 1Password, which another "
                       "machine's rotate made; %s stays active until 'revoke-old %s'"
                       % (a.agent_profile, old_id, stored, old_id, a.name))
@@ -782,16 +816,16 @@ class Setup:
             new_id, _, _ = self.store_new_key()
         except Die as error:
             warn(error)
-            repair = self.restore_old_profile(old_id, old_secret)
+            repair = self.restore_old_profile(old_id, old_secret, old_token)
             raise Die("could not store a new key for %s; %s is still active and %s"
                       % (a.agent_user, old_id, repair)) from error
         except (SystemExit, KeyboardInterrupt):
             # Interrupted: the profile goes back as for a Die, then the
             # interrupt goes on (review of sd:13913).
             warn("interrupted; %s is still active and %s"
-                 % (old_id, self.restore_old_profile(old_id, old_secret)))
+                 % (old_id, self.restore_old_profile(old_id, old_secret, old_token)))
             raise
-        del old_secret
+        del old_secret, old_token
         # Another machine's registry checkout still names the old item until
         # it pulls: the old key and its item stay live until revoke-old
         # (review of sd:13913).

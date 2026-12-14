@@ -89,6 +89,7 @@ class Fixture:
         shutil.copy(script, self.folder / "cron-jobs.sh")
         # The steps two example jobs call (sd:13704).
         shutil.copy(FOLDER / "sd_steps.py", self.folder / "sd_steps.py")
+        shutil.copy(FOLDER / "mcp_servers.py", self.folder / "mcp_servers.py")
         (self.tmp / "lib").mkdir()
         shutil.copy(LIB_CONFIG, self.tmp / "lib" / "config.sh")
         shutil.copy(LIB_BOUNDED, self.tmp / "lib" / "bounded.sh")
@@ -449,6 +450,88 @@ class PromptJobPermissionsTest(unittest.TestCase):
         log = (self.fx.logs / "nightly.log").read_text()
         self.assertIn("pick one", result.stderr + log)
         self.assertFalse(self.fx.claude_was_called())
+
+    # sd:14045: an allowlisted job names the MCP servers it may load in
+    # JOB_MCP_SERVERS; each needs an mcp__<server> rule in JOB_ALLOWED_TOOLS.
+    SERVERS = {"alpha": {"command": "alpha-mcp", "args": ["--stdio"]},
+               "beta": {"type": "http", "url": "https://beta.example.test/mcp"}}
+
+    def mcp_job(self, servers, rules="Read mcp__alpha__search"):
+        (self.fx.home / ".claude.json").write_text(json.dumps({"mcpServers": self.SERVERS}))
+        allowed = f'JOB_ALLOWED_TOOLS="{rules}"\n' if rules else ""
+        self.fx.write_job("nightly", PROMPT_JOB + allowed + f'JOB_MCP_SERVERS="{servers}"\n')
+        return self.fx.exec_job("nightly")
+
+    def assert_refused(self, result, server):
+        self.assertNotEqual(result.returncode, 0)
+        lines = [line for line in (result.stdout + result.stderr).splitlines()
+                 if "nightly" in line and server in line and "JOB_MCP_SERVERS" in line]
+        self.assertEqual(len(lines), 1, result.stdout + result.stderr)
+        self.assertFalse(self.fx.claude_was_called())
+        # Review of sd:14045: a refusal before claude starts touched no
+        # data, so it grades its data safe and sends no at-risk push.
+        log = (self.fx.logs / "nightly.log").read_text()
+        self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: JOB_MCP_SERVERS", log)
+        self.assertNotIn("at-risk push", result.stdout + result.stderr + log)
+
+    def test_an_allowlisted_job_loads_exactly_its_named_server(self):
+        result = self.mcp_job("alpha")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = self.fx.claude_argv()
+        self.assertIn("--strict-mcp-config", argv)
+        config = json.loads(pathlib.Path(self.flag(argv, "--mcp-config")).read_text())
+        self.assertEqual(config, {"mcpServers": {"alpha": self.SERVERS["alpha"]}})
+        self.assertEqual(self.flag(argv, "--tools"), "Read")
+        self.assertEqual(self.flag(argv, "--allowedTools"), "Read mcp__alpha__search")
+
+    def test_a_server_outside_the_allowlist_is_refused(self):
+        self.assert_refused(self.mcp_job("alpha beta"), "beta")
+
+    def test_a_job_without_an_allowlist_naming_a_server_is_refused(self):
+        self.assert_refused(self.mcp_job("alpha", rules=""), "alpha")
+
+    def test_a_server_with_no_definition_is_refused(self):
+        self.assert_refused(self.mcp_job("gamma", rules="Read mcp__gamma"), "gamma")
+
+    def test_a_config_file_that_cannot_be_written_is_refused(self):
+        # Class pass on sd:14045: every way the check step fails ends in
+        # one line naming the job and the server, graded data safe.
+        state = self.fx.home / ".local/state/cron-jobs"
+        (state / "nightly.mcp.json").mkdir(parents=True)
+        result = self.mcp_job("alpha")
+        self.assert_refused(result, "alpha")
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+
+    def test_a_claude_json_that_does_not_parse_defines_no_server(self):
+        result_ok = self.mcp_job("alpha")
+        self.assertEqual(result_ok.returncode, 0, result_ok.stderr)
+        (self.fx.tmp / "claude-call.argv").unlink()
+        self.fx.write_job("nightly", PROMPT_JOB + 'JOB_ALLOWED_TOOLS="Read mcp__alpha"\n'
+                          'JOB_MCP_SERVERS="alpha"\n')
+        (self.fx.home / ".claude.json").write_text('{"mcpServers": ["alpha"]')
+        self.assert_refused(self.fx.exec_job("nightly"), "alpha")
+
+    def test_a_server_name_matches_its_rule_exactly(self):
+        self.assert_refused(self.mcp_job("alp", rules="Read mcp__alpha__search"), "alp")
+
+    def test_a_temp_file_an_interrupted_run_left_is_replaced(self):
+        # Class pass on sd:14045: a run killed between the write and the
+        # rename leaves nightly.mcp.json.tmp; the next run replaces it.
+        state = self.fx.home / ".local/state/cron-jobs"
+        state.mkdir(parents=True)
+        (state / "nightly.mcp.json.tmp").write_text('{"mcpServers": {"stale": {}}' + " " * 4096)
+        result = self.mcp_job("alpha")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        written = json.loads((state / "nightly.mcp.json").read_text())
+        self.assertEqual(list(written["mcpServers"]), ["alpha"])
+        self.assertFalse((state / "nightly.mcp.json.tmp").exists())
+
+    def test_a_name_that_is_no_server_name_is_refused(self):
+        # Class pass on sd:14045: the refusal names the server as the job
+        # file wrote it, non-ASCII too, not as a JSON escape.
+        for server in ("al/pha", "<b>", "\u00e4lpha"):
+            with self.subTest(server=server):
+                self.assert_refused(self.mcp_job(server, rules="Read mcp__alpha"), server)
 
     def test_dependabot_daily_names_its_tools(self):
         text = (pathlib.Path(__file__).resolve().parents[1] / "examples" / "dependabot-daily.job").read_text()
@@ -1228,20 +1311,22 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         # then deferred the move for ever. A real record still waits.
         old = self.fx.tmp / "home" / "old"
         new = self.fx.tmp / "home" / "new"
-        for record, code in ((".x.reporting.y.flock", 0),
-                             (".x.reporting.20260101T000000Z-7", 3),
-                             (".x.unreported", 3)):
+        # The move waits per job since sd:14065: job x's files wait when x has a
+        # real record and a file in both places; a lock named like one does not.
+        for record, waits in ((".x.reporting.y.flock", False),
+                              (".x.reporting.20260101T000000Z-7", True),
+                              (".x.unreported", True)):
             with self.subTest(record):
                 shutil.rmtree(self.fx.tmp / "home", ignore_errors=True)
                 old.mkdir(parents=True)
                 new.mkdir()
                 (old / record).write_text("")
-                (old / "failures.log").write_text("old\n")
-                (new / "failures.log").write_text("new\n")
+                (old / "x.log").write_text("old\n")
+                (new / "x.log").write_text("new\n")
                 done = subprocess.run(
                     [sys.executable, "-I", str(FOLDER / "logs_move.py"), str(old), str(new)],
                     capture_output=True, text=True, timeout=60)
-                self.assertEqual(done.returncode, code, done.stderr)
+                self.assertEqual("move waits" in done.stderr, waits, done.stderr)
 
     def test_the_test_verb_moves_nothing(self):
         # sd:14001: `cron-jobs.sh test` moved the live checkout logs
@@ -1316,15 +1401,159 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         self.assertFalse((state / ".private.unreported").exists())
         self.assertEqual(list(state.parent.glob("logs.from-checkout-*")), [])
 
-    def test_a_run_that_holds_its_lock_defers_the_move(self):
+    def test_a_run_that_holds_its_lock_keeps_only_its_own_files(self):
         # Round 6: a run of older code holds .<job>.flock in the checkout's
         # logs/ and writes its log and report record there. Parking its
         # log split the run from its record; parking its lock let a second
-        # run take HOME's. While any run holds a lock there, the move waits.
+        # run take HOME's. sd:14065: waiting for every lock to be free at
+        # once starved the move, as lane-run-pack holds its lock most of
+        # the time. The held job's files stay; every other job's move.
         state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
         state.mkdir(parents=True, exist_ok=True)
         (state / "other.log").write_text("other bytes\n")
         (state / ".other.flock").write_text("")
+        old = self.fx.folder / "logs"
+        (old / "other.log").write_text("the running run\n")
+        (old / ".other.runs").write_text("the running run's record\n")
+        (old / "private.log").write_text("an earlier private run\n")
+        (old / ".private.runs").write_text("private's record\n")
+        (old / "failures.log").write_text("an old failure\n")
+        (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        with (old / ".other.flock").open("ab") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = self.fx.exec_job("private", extra_env=self.extra_env())
+            logs = self.run_script("logs", "other", env=self.extra_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("a run holds its lock (.other.flock)", result.stderr)
+        self.assertFalse(old.is_symlink())
+        self.assertEqual(sorted(p.name for p in old.iterdir()),
+                         [".gitkeep", ".other.flock", ".other.runs", "other.log"])
+        self.assertEqual((old / "other.log").read_text(), "the running run\n")
+        self.assertTrue((state / "private.log").read_text().startswith("an earlier private run\n"))
+        self.assertIn("[private]", (state / "private.log").read_text())
+        self.assertEqual((state / "failures.log").read_text(), "an old failure\n")
+        self.assertEqual((state / "other.log").read_text(), "other bytes\n")
+        self.assertEqual(list(state.parent.glob("logs.from-checkout-*")), [])
+        # A reader finds the held job's live log where it still is.
+        self.assertEqual(logs.stdout, "the running run\n", logs.stderr)
+
+    def test_a_job_named_as_another_jobs_prefix_keeps_only_its_own(self):
+        # A held job's files are matched by its exact name: holding `ab`
+        # keeps neither `ab-c`'s files nor `a`'s.
+        state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
+        old = self.fx.folder / "logs"
+        for name in ("ab.log", "ab-c.log", ".ab-c.runs", "a.log", ".a.runs", "ab.debug.20260101T000000Z-1.log"):
+            (old / name).write_text(name + "\n")
+        (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        with (old / ".ab.flock").open("ab") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = self.fx.exec_job("private", extra_env=self.extra_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(p.name for p in old.iterdir()),
+                         [".ab.flock", ".gitkeep", "ab.debug.20260101T000000Z-1.log", "ab.log"])
+        for name in ("ab-c.log", ".ab-c.runs", "a.log", ".a.runs"):
+            self.assertEqual((state / name).read_text(), name + "\n")
+
+    STATE = (".local", "state", "system", "cron-jobs", "logs")
+
+    def held_move(self, lock, names, job="private"):
+        """Run `job` while `lock` in the checkout's logs/ is held, with
+        `names` there; what stayed and what reached HOME."""
+        old = self.fx.folder / "logs"
+        for name in names:
+            (old / name).write_text(name + "\n")
+        (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        with (old / lock).open("ab") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = self.fx.exec_job(job, extra_env=self.extra_env())
+            logs = [self.run_script("logs", n[:-4], env=self.extra_env()).stdout
+                    for n in names if n.endswith(".log") and ".debug." not in n]
+        self.assertEqual(result.returncode, 0, result.stderr)
+        state = self.fx.home.joinpath(*self.STATE)
+        # The mover makes a lock for each log; those are not the point.
+        stayed = sorted(p.name for p in old.iterdir()
+                        if p.name != ".gitkeep" and not p.name.endswith(".flock"))
+        return stayed, sorted(n for n in names if (state / n).exists()), logs
+
+    def test_jobs_that_share_a_first_name_part_stay_or_move_as_one(self):
+        # Review of sd:14065, rounds 1 to 3, class "a file's job read
+        # from its name": a job name may hold dots, so `.a.b.unreported`
+        # is `a.b`'s queue or a kind of `a`'s, and no parse can tell. A
+        # held `a` kept `a.b`'s record and moved its log; an exact parse
+        # then read `.a.reporting.b.unreported` as `a`'s. Every name
+        # with one first part is now one unit, kept or moved whole.
+        for lock, names in (
+                (".a.flock", ["a.log", "a.b.log", ".a.b.unreported", ".a.b.runs", "a.b.debug.r1.log"]),
+                (".a.b.flock", ["a.b.log", ".a.b.unreported", "a.log", ".a.runs"]),
+                (".a.reporting.b.flock", ["a.reporting.b.log", ".a.reporting.b.unreported",
+                                          "a.log", ".a.reporting.20260101T000000Z-1"]),
+                (".a.debug.x.flock", ["a.debug.x.log", "a.debug.20260101T000000Z-1.log", "a.log"])):
+            with self.subTest(lock=lock):
+                self.setUp()
+                stayed, moved, logs = self.held_move(lock, names)
+                self.assertEqual(stayed, sorted(names))
+                self.assertEqual(moved, [])
+                # A reader finds each kept job's log where it stayed.
+                self.assertEqual(logs, [n + "\n" for n in names
+                                        if n.endswith(".log") and ".debug." not in n])
+                self.doCleanups()
+
+    def test_a_held_jobs_files_of_any_suffix_stay(self):
+        # The same class: the parse knew a list of kinds, so a write in
+        # progress (`.<job>.stamp.tmp`, moved before its `mv`), a queue's
+        # temp file and a kind the list lacked all moved from a held run.
+        names = ["other.log", ".other.stamp.tmp", ".other.runs.tmp", ".other.unreported.tmp",
+                 ".other.reporting.20260101T000000Z-1.tmp", ".other.newkind", "other.log.fifo.12",
+                 "ab-c.log", ".ab-c.stamp.tmp"]
+        stayed, moved, _ = self.held_move(".other.flock", names)
+        self.assertEqual(stayed, sorted(n for n in names if "other" in n))
+        self.assertEqual(moved, sorted(["ab-c.log", ".ab-c.stamp.tmp"]))
+
+    def test_the_mover_makes_a_lock_for_a_job_named_like_a_debug_file(self):
+        # The same class: `a.debug.x.log` read as a debug file of `a`, so
+        # the job `a.debug.x` got no lock made and held. Only a whole run
+        # id in the middle makes a debug file, cron-jobs.sh's own rule.
+        sys.path.insert(0, str(FOLDER))
+        self.addCleanup(sys.path.remove, str(FOLDER))
+        import logs_move
+        self.assertEqual(logs_move.lock_names(
+            ["a.debug.x.log", "a.debug.20260101T000000Z-1.log", "a.log", "failures.log", ".b.flock"]),
+            [".a.debug.x.flock", ".a.flock", ".b.flock"])
+
+    def test_a_run_of_a_job_in_a_kept_unit_writes_beside_its_files(self):
+        # Exit 3 follows the unit: a run of `a.b` or of `a` writes in the
+        # checkout while `a.b` holds its lock there; a run of `ab` does not.
+        old = self.fx.folder / "logs"
+        for name in ("a.b.log", ".a.b.unreported", "a.log", ".a.runs", "ab.log"):
+            (old / name).write_text(name + "\n")
+        mover = [sys.executable, "-I", str(self.fx.folder / "logs_move.py"), str(old),
+                 str(self.fx.home.joinpath(*self.STATE))]
+        with (old / ".a.b.flock").open("ab") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for job, code in (("a.b", 3), ("a", 3), ("ab", 0)):
+                done = subprocess.run([*mover, job], capture_output=True, text=True, timeout=60)
+                self.assertEqual(done.returncode, code, job + done.stderr)
+        self.assertEqual(sorted(p.name for p in old.iterdir()),
+                         [".a.b.flock", ".a.b.unreported", ".a.flock", ".a.runs", ".gitkeep",
+                          "a.b.log", "a.log"])
+
+    def test_a_report_a_held_run_files_during_the_move_stays_with_it(self):
+        # Review of sd:14065, class "entries listed twice": the skip list
+        # came from one listing and runtime_move listed again, so a report
+        # the held run filed in between moved away from its log. The move
+        # now takes only the names it decided on. The stand-in files the
+        # record at the moment of the move.
+        lib = self.fx.tmp / "lib"
+        (lib / "runtime_move.py").rename(lib / "runtime_move_real.py")
+        (lib / "runtime_move.py").write_text(
+            "import os, sys\n"
+            "sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))\n"
+            "import runtime_move_real as real\n"
+            "in_both = real.in_both\n"
+            "def move_pair(old, new, link, aside=False, **kw):\n"
+            "    open(os.path.join(old, '.other.unreported'), 'w').write('0 r 1 2 1\\n')\n"
+            "    return real.move_pair(old, new, link, aside, **kw)\n")
+        state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
         old = self.fx.folder / "logs"
         (old / "other.log").write_text("the running run\n")
         (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
@@ -1332,12 +1561,8 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
             result = self.fx.exec_job("private", extra_env=self.extra_env())
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("a run holds its lock", result.stderr)
-        self.assertFalse(old.is_symlink())
-        self.assertEqual((old / "other.log").read_text(), "the running run\n")
-        self.assertTrue((old / ".other.flock").exists())
-        self.assertIn("[private]", (old / "private.log").read_text())
-        self.assertEqual(list(state.parent.glob("logs.from-checkout-*")), [])
+        self.assertTrue((old / ".other.unreported").exists())
+        self.assertFalse((state / ".other.unreported").exists())
 
     def test_the_move_holds_every_job_lock_while_it_moves(self):
         # Round 7, class check-then-act: the move probed each lock, let it
@@ -1361,9 +1586,9 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
             "        except OSError:\n"
             "            state = 'held'\n"
             f"    open({str(probe)!r}, 'w').write(state)\n"
-            "def move_pair(old, new, link, aside=False):\n"
+            "def move_pair(old, new, link, aside=False, **kw):\n"
             "    ask(old)\n"
-            "    return real.move_pair(old, new, link, aside)\n"
+            "    return real.move_pair(old, new, link, aside, **kw)\n"
             "if __name__ == '__main__':\n"
             "    if '--check' not in sys.argv:\n"
             "        ask([a for a in sys.argv[1:] if not a.startswith('--')][0])\n"
@@ -1390,7 +1615,7 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
             "sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))\n"
             "import runtime_move_real as real\n"
             "in_both = real.in_both\n"
-            "def move_pair(old, new, link, aside=False):\n"
+            "def move_pair(old, new, link, aside=False, **kw):\n"
             "    with open(os.path.join(old, '.other.flock'), 'ab') as fh:\n"
             "        try:\n"
             "            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
@@ -1398,7 +1623,7 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
             "        except OSError:\n"
             "            state = 'held'\n"
             f"    open({str(probe)!r}, 'w').write(state)\n"
-            "    return real.move_pair(old, new, link, aside)\n")
+            "    return real.move_pair(old, new, link, aside, **kw)\n")
         state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
         state.mkdir(parents=True, exist_ok=True)
         (state / "other.log").write_text("an earlier run\n")
@@ -1430,11 +1655,15 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
             f"exec '{real}' \"$@\"\n")
         (stubs / "perl").chmod(0o755)
         old = self.fx.folder / "logs"
+        # private's report waits beside a log in both places, so its
+        # files stay and the run writes in the checkout (sd:14065).
+        state.mkdir(parents=True, exist_ok=True)
+        (state / "private.log").write_text("other bytes\n")
+        (old / "private.log").write_text("the run the record names\n")
+        (old / ".private.unreported").write_text("0 20260101T000000Z-1 1 2 1\n")
         (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
         env = {**self.extra_env(), "PATH": self.fx.path(stubs)}
-        with (old / ".other.flock").open("ab") as held:
-            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            result = self.fx.exec_job("private", extra_env=env)
+        result = self.fx.exec_job("private", extra_env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(old.is_symlink())
         self.assertEqual(answer.read_text(), "held")
@@ -1981,6 +2210,9 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
             '  print) [ ! -e "$gone" ] || exit 1\n'
             + (f'    printf \'\\tstdout path = %s/%s.log\\n\' "${{CRON_TEST_STDOUT_DIR:-{self.fx.folder}/logs}}" "${{2##*.cron.}}"\n'
                if stdout else '') +
+            # launchd names the plist's WorkingDirectory, the checkout it
+            # runs; unset, the stub names none, as older tests expect.
+            '    [ -z "${CRON_TEST_WORKDIR:-}" ] || printf \'\\tworking directory = %s\\n\' "$CRON_TEST_WORKDIR"\n'
             '    exit 0 ;;\n'
             f'  bootout) {on_bootout}touch "$gone"; exit 0 ;;\n'
             f'  bootstrap) {on_bootstrap}rm -f "$gone"; exit 0 ;;\n', 1))
@@ -2108,6 +2340,96 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
             self.assertIn("demo: a run is in progress; retry after it ends", result.stderr)
         self.assertEqual(self.bootouts(), [])
         self.assertEqual(self.plist().read_text(), "the plist launchd holds\n")
+        self.assertTrue(self.lock_is_free())
+
+    def hold_in_checkout(self, checkout=None, job="demo"):
+        """A run whose files stayed in a checkout's logs/ at the move
+        (sd:14065): it writes and locks there, not in HOME's folder."""
+        logs = (checkout or self.fx.folder) / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        (logs / f"{job}.log").write_text("the running run\n")
+        held = open(logs / f".{job}.flock", "a")
+        self.addCleanup(held.close)
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return logs
+
+    def test_install_of_an_unloaded_job_refuses_while_its_checkout_run_holds_the_lock(self):
+        """REGRESSION (lane review of sd:14065). A hand run kept its files
+        in the checkout's logs/ and locks there. With no label loaded the
+        lock install tested was HOME's, free, so it bootstrapped the
+        label under the run. It now tests the folder the job's files
+        are in, the lock the move waits on."""
+        self.hold_in_checkout()
+        gone = self.fx.tmp / f"gone.{LABEL_PREFIX}.cron.demo"
+        gone.touch()
+        result = self.run_script("install", "demo")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("demo: a run is in progress; retry after it ends", result.stderr)
+        self.assertNotIn("launchctl bootstrap", self.calls.read_text())
+        self.assertFalse(self.plist().exists())
+
+    def test_a_label_logging_to_home_is_judged_by_its_checkouts_held_lock(self):
+        """Class pass of the same review: a label this checkout installed
+        logs to HOME's folder, but its checkout's run whose files stayed
+        locks the checkout's logs/. install and uninstall both refused
+        nothing; each now refuses, and boots nothing out."""
+        self.hold_in_checkout()
+        self.plist().write_text("the plist launchd holds\n")
+        for verb in ("install", "uninstall"):
+            result = self.run_script(verb, "demo", env={"CRON_TEST_STDOUT_DIR": str(self.fx.logs)})
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("demo: a run is in progress; retry after it ends", result.stderr)
+        self.assertEqual(self.bootouts(), [])
+        self.assertEqual(self.plist().read_text(), "the plist launchd holds\n")
+
+    def test_a_label_logging_to_home_from_another_checkout_uses_that_checkouts_lock(self):
+        """Class pass: the label's checkout is the one launchd names as
+        its working directory, a worktree or a moved clone, not this one."""
+        other = self.fx.tmp / "other-checkout" / "local-cron-jobs"
+        self.hold_in_checkout(other)
+        self.plist().write_text("the plist launchd holds\n")
+        env = {"CRON_TEST_STDOUT_DIR": str(self.fx.logs), "CRON_TEST_WORKDIR": str(other)}
+        for verb in ("install", "uninstall"):
+            result = self.run_script(verb, "demo", env=env)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("demo: a run is in progress; retry after it ends", result.stderr)
+        self.assertEqual(self.bootouts(), [])
+
+    def test_uninstall_keeps_a_pending_helper_while_a_checkout_run_holds_the_lock(self):
+        """Class pass: uninstall with no label loaded but a queued helper
+        takes the run lock to cancel it. HOME's free lock let it cancel
+        under a run whose files stayed in the checkout's logs/."""
+        self.hold_in_checkout()
+        self.helper_plist().write_text("helper\n")
+        gone = self.fx.tmp / f"gone.{LABEL_PREFIX}.cron.demo"
+        gone.touch()
+        result = self.run_script("uninstall", "demo")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("demo: a run is in progress; retry after it ends", result.stderr)
+        self.assertTrue(self.helper_plist().exists())
+        self.assertEqual(self.bootouts(), [])
+
+    def test_the_helper_waits_on_a_checkout_runs_lock_for_a_label_logging_home(self):
+        """PIN, class pass: the helper the run queued waits for the lock
+        the run holds in the checkout's logs/, then installs."""
+        self.hold_in_checkout()
+        self.helper_plist().write_text("helper\n")
+        result = self.run_script("reinstall-after-run", "demo",
+                                 env={"CRON_TEST_STDOUT_DIR": str(self.fx.logs),
+                                      "CRON_JOBS_REINSTALL_WAIT": "1"})
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("demo: a run still holds the lock", result.stderr)
+        self.assertNotIn("launchctl bootstrap", self.calls.read_text())
+
+    def test_a_checkout_unit_with_no_run_installs_and_lets_the_lock_go(self):
+        """PIN: files that wait with no run holding them refuse nothing."""
+        logs = self.fx.folder / "logs"
+        (logs / "demo.log").write_text("an earlier run\n")
+        gone = self.fx.tmp / f"gone.{LABEL_PREFIX}.cron.demo"
+        gone.touch()
+        result = self.run_script("install", "demo")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("installed: demo", result.stdout)
         self.assertTrue(self.lock_is_free())
 
     def test_a_loaded_label_that_names_no_log_is_refused(self):
@@ -2611,6 +2933,23 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
         self.assertIn("demo: a run is in progress", result.stderr)
         self.assertEqual(self.bootouts(), [])
         self.assertFalse(gone.exists(), "the accepted job is not loaded")
+
+    def test_recovery_refuses_while_a_checkout_run_holds_the_lock(self):
+        """Class pass of the lane review of sd:14065: an interrupted
+        install's recovery takes the run lock with no label loaded, the
+        path the review named. A run whose files stayed in the
+        checkout's logs/ holds that lock, and recovery loads nothing."""
+        self.plist().write_text("an untested plist\n")
+        self.accepted().write_text("the plist launchd holds\n")
+        self.accepted().with_name(self.accepted().name + ".pending").write_text("an untested plist\n")
+        gone = self.fx.tmp / f"gone.{LABEL_PREFIX}.cron.demo"
+        gone.touch()
+        self.hold_in_checkout()
+        result = self.run_script("install", "demo")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("demo: a run is in progress", result.stderr)
+        self.assertNotIn("launchctl bootstrap", self.calls.read_text())
+        self.assertTrue(gone.exists(), "nothing was loaded")
 
     def test_a_failed_promote_of_a_loaded_pending_plist_changes_nothing(self):
         """Review: recovery promoted a pending plist launchd holds with an
@@ -6236,6 +6575,23 @@ class AbandonedRunTest(UnfinishedRunTest.__base__):
         self.assertEqual(done.returncode, 0, done.stdout)
         self.assertNotIn("abandoned", done.stdout)
         self.assertIn("hand run is in progress", done.stdout)
+
+    def test_a_hand_run_whose_files_wait_in_the_checkout_is_in_progress(self):
+        """Review of sd:14065, class "a reader of a kept job's files reads
+        LOG_DIR": a hand run that holds its lock in the checkout's logs/
+        keeps its attempt marker and record there; `status` read HOME's
+        and called the job failed."""
+        self.assertEqual(self.exec_job('"exit 7"').returncode, 7)
+        old = self.fx.folder / "logs"
+        for path in self.fx.logs.glob("*demo*"):
+            path.rename(old / path.name)
+        (old / ".demo.attempt").write_text(BOOT + "\n")
+        (self.fx.logs / "failures.log").write_text("")
+        with (old / ".demo.flock").open("ab") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            done = self.status(last_exit=1)
+        self.assertIn("hand run is in progress", done.stdout)
+        self.assertEqual(done.returncode, 0, done.stdout)
 
     def test_a_hand_run_after_a_failure_is_in_progress_not_failed(self):
         """REGRESSION (#576 review). A live hand run is the recovery in

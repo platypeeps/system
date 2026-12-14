@@ -205,6 +205,7 @@ JOB_MODEL=""                 # optional
 JOB_CLAUDE_ARGS=""           # optional extra claude CLI flags
 JOB_ALLOWED_TOOLS=""         # permission rules; the job gets only these tools
 JOB_DISALLOWED_TOOLS=""      # optional deny rules
+JOB_MCP_SERVERS=""           # optional MCP servers an allowlisted job loads
 JOB_RESULT_OK=""             # optional ERE the reply's last `RESULT: ` line must match
 JOB_TIMEOUT=""               # optional run limit: N seconds, or Ns, Nm, Nh; 0 = none
 ```
@@ -240,6 +241,11 @@ A prompt job that sets `JOB_ALLOWED_TOOLS` runs under
 `--permission-mode dontAsk`, `--restricted` and `--strict-mcp-config`: no
 inherited settings grant, no MCP server, and only the tools its rules name,
 for example `JOB_ALLOWED_TOOLS="Read Grep Bash(gh pr view:*)"`.
+`JOB_MCP_SERVERS="alpha"` loads exactly the servers it names, from
+`~/.claude.json`'s `mcpServers`, each needing an `mcp__alpha` or
+`mcp__alpha__<tool>` rule; any other name, or a name in a job with no
+`JOB_ALLOWED_TOOLS`, refuses the run with one line naming the job and the
+server (sd:14045).
 `JOB_DISALLOWED_TOOLS` adds deny rules. A prompt job that sets neither still
 runs with `--dangerously-skip-permissions` and logs
 `permissions: unrestricted`, and `watchdog` flags it each day (sd:13576).
@@ -283,7 +289,10 @@ next job and names every failed job at the end (sd:2574).
 `<job>: a run is in progress; retry after it ends`, change nothing and exit 1.
 They refuse the same way when they cannot test the lock. The lock sits beside
 the log launchd names for the loaded label, so a label that another checkout
-installed is judged by that checkout's runs. They keep the lock until the label
+installed is judged by that checkout's runs. A job whose files still wait in
+a checkout's `logs/` is judged by the lock there, where its run writes: the
+label's working directory, or this checkout with no label loaded (sd:14065).
+They keep the lock until the label
 is back, so a slot that fires mid-install logs `skipped`. `--all` goes on to the
 next job. The `machine-setup` cron stage prints `FAILED` for that job and goes
 on; its next update retries (sd:3317).
