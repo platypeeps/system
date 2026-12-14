@@ -15,6 +15,10 @@ Metrics and log events, such as Claude Code's native OTel export, go to
 `storage/raw/metrics.jsonl` and `storage/raw/logs.jsonl` with the same
 rotation and archive rules. Phoenix takes traces only.
 
+`storage/` below is `~/.local/share/system/telemetry` and `state/` is
+`~/.local/state/system/telemetry`, out of the checkout (sd:13544); the
+compose files mount them.
+
 ```
 experiment --OTLP grpc :4337 / http :4338--> collector --> Phoenix :6016 (traces)
                                                     \--> storage/raw/{traces,metrics,logs}.jsonl
@@ -37,7 +41,7 @@ alone. Metric names and labels are in `push.py`'s docstring and code.
 
 `./telemetry.sh push` reads the host, and on the hub the workflow
 database (read-only, no new store), and sends one OTLP/HTTP request.
-Run it every five minutes with
+Run it every ten minutes (sd:13542) with
 `local-cron-jobs/examples/telemetry-push.job`, copied to
 `<config>/cron-jobs/jobs/`. Build and ship events go once each:
 `state/push-cursor.json` moves only after the collector took the request
@@ -65,7 +69,9 @@ so a running service and its clients need no edit.
 - Config: `<config>/telemetry/` wins; a machine without it still reads
   `<config>/genai-traces/`. Rename the folder to move.
 - Data: the first `start` or `update` stops the containers and moves the
-  `storage/` and `state/` the old folder kept here, one entry at a time.
+  `storage/` and `state/` the old folder, or this one (sd:13544), kept
+  under HOME, one entry at a time. Until then `push` keeps the cursor
+  there, and `status`, `archive` and `tail` read both places.
   A stopped move finishes on the next run; an entry in both places is
   refused and kept, never written over.
 
@@ -118,7 +124,7 @@ partly running or failing. `local-health-check` reads these codes.
 
 ## The permanent record
 
-Phoenix keeps 30 days. The raw traces are kept for good in `GENAI_TRACES_ARCHIVE_DIR`, set in
+Phoenix keeps 14 days. The raw traces are kept for good in `GENAI_TRACES_ARCHIVE_DIR`, set in
 `<config>/telemetry/.env`; a NAS share suits it. Create the folder once:
 `archive` never creates it.
 
@@ -153,7 +159,7 @@ are sent again:
 mkdir -p restore
 gunzip -c "<archive>/traces-<UTC time>-<reason>.jsonl.gz" > restore/traces.jsonl
 docker run --rm --network local-genai-traces_default \
-  -v "$PWD/restore:/in:ro" otel/opentelemetry-collector-contrib:latest \
+  -v "$PWD/restore:/in:ro" otel/opentelemetry-collector-contrib:0.163.2 \
   --config='yaml:receivers::otlpjsonfile::include: [/in/*.jsonl]' \
   --config='yaml:receivers::otlpjsonfile::start_at: beginning' \
   --config='yaml:exporters::otlp::endpoint: phoenix:4317' \
@@ -224,13 +230,19 @@ traces-only, so a config written for it sends no more than it did.
 - **Content may be recorded.** `aura.sh experiment` sets
   `OTEL_RECORD_CONTENT=true`, so its prompts and answers sit in Phoenix and
   the raw file. `aura.sh server` does not, unless that variable is exported.
-  Both stores live under `storage/`, which git ignores. Do not point
+  Both stores live under `storage/`, outside the checkout. Do not point
   production traffic here.
-- `update` pulls the latest images and recreates a started service on them.
+- **Pinned images.** `docker-compose.yml` names release tags, never
+  `latest` (sd:13548); bump a tag there to upgrade. `update` pulls the
+  pinned images and recreates a started service on them.
   It deletes no image: `local-opentelemetry-collector` runs the same
   collector image. Phoenix data in `storage/phoenix` survives.
 - **Retention.** Phoenix deletes traces older than
-  `GENAI_TRACES_RETENTION_DAYS` (default 30; 0 keeps them forever), checked
+  `GENAI_TRACES_RETENTION_DAYS` (default 14; 0 keeps them forever), checked
   weekly. Phoenix reads the value only when it creates its default policy,
   on a new `storage/phoenix`; on an existing store, change the policy in
   the Phoenix UI under data retention. The raw file rotates on its own.
+- **Limits.** The collector runs capped at `GENAI_TRACES_COLLECTOR_MEM`
+  (512m) and refuses data at 80% of it; Phoenix at
+  `GENAI_TRACES_PHOENIX_MEM` (2g). Both run as user 10001, not root:
+  Docker Desktop maps the bind mounts' files to that user.

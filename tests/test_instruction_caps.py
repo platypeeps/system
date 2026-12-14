@@ -35,7 +35,6 @@ lib/config.sh
 local-adversarial-gate/adversarial-gate.sh
 local-agent-prompt/agent-prompt.sh
 local-ai-apps/ai-apps.sh
-local-aws-setup/aws-setup.sh
 local-bin-links/bin-links.sh
 local-brew-doctor/brew-doctor.sh
 local-claude/claude.sh
@@ -57,7 +56,6 @@ local-milvus/standalone_embed.sh
 local-mirror-sync/mirror-sync.sh
 local-mirror-sync/nas-full-copy.sh
 local-mock-mcp/mock-mcp.sh
-local-msgsnap/msgsnap.sh
 local-notify/notify.sh
 local-opentelemetry-collector/opentelemetry-collector.sh
 local-opentelemetry-demo/opentelemetry-demo.sh

@@ -10,7 +10,7 @@ You may:
 
 - rerun a failed job: `<system checkout>/local-cron-jobs/cron-jobs.sh run <job>`;
 - restart a service: `launchctl kickstart -k gui/<uid>/<label>`;
-- clear a file in `local-cron-jobs/logs/` only after you prove it stale (its owning process is gone, `ps`/`pgrep`);
+- clear a file in `~/.local/state/system/cron-jobs/logs/` only after you prove it stale (its owning process is gone, `ps`/`pgrep`), and never a `.<job>.unreported` or `.<job>.reporting.<run>` record: it outlives its run by design, and the next run replays it;
 - file a code bug as an item in the repository that owns the code: `sd task add "<title>" --belongs-to <checkout>`. On a satellite, file system and pack work `--belongs-to` the system or pack checkout and do not try to fix it here.
 - hand a hub session an action this run lacks the tool for but a hub session has (delete a landed branch, restart a VM or app, rerun a job outside its window): `sd task add "<action>" --kind followup --ref hub:<host>-<slug>`, and answer `filed` with that item.
 

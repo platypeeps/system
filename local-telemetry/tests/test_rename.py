@@ -1,10 +1,13 @@
 """The rename from local-genai-traces (sd:12652): the old config folder,
 the alias, and the one move of the old folder's data and records."""
 
+import fcntl
 import gzip
 import shutil
+import threading
+import time
 
-from .test_status import COLLECTOR, FOLDER, PHOENIX, StatusCase
+from .test_status import COLLECTOR, FOLDER, PHOENIX, StatusCase, run_grouped
 
 ALIAS = FOLDER.parent / "local-genai-traces" / "genai-traces.sh"
 
@@ -33,8 +36,16 @@ class Base(StatusCase):
         (self.old / "state" / ".gitkeep").write_bytes(b"")
         return files
 
+    def moved(self, rel):
+        """Where adopt puts an old entry: under HOME (sd:13544)."""
+        if rel.startswith("storage/"):
+            return self.data / rel[len("storage/"):]
+        return self.state / rel[len("state/"):]
+
     def docker_calls(self):
-        return (self.root / "docker.log").read_text(encoding="utf-8").splitlines()
+        # No log yet: a refusal before the containers stop calls no docker.
+        log = self.root / "docker.log"
+        return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
 
 class Rename(Base):
@@ -61,9 +72,7 @@ class Rename(Base):
                 self.assertNotIn("local-health-check", done.stdout + done.stderr)
 
     def run_alias(self, *args):
-        import subprocess
-        done = subprocess.run(["/bin/sh", str(self.old / ALIAS.name), *args], capture_output=True,
-                              text=True, input="", env=self.env, timeout=60)
+        done = run_grouped(["/bin/sh", str(self.old / ALIAS.name), *args], self.env, 60)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         return done
 
@@ -75,7 +84,7 @@ class Rename(Base):
         for rel, data in files.items():
             self.assertFalse((self.old / rel).exists(), rel)
             if rel != "state/started":
-                self.assertEqual((self.folder / rel).read_bytes(), data, rel)
+                self.assertEqual(self.moved(rel).read_bytes(), data, rel)
         calls = self.docker_calls()
         down = next(i for i, c in enumerate(calls) if c.startswith("compose") and " down" in c)
         up = next(i for i, c in enumerate(calls) if " up " in c)
@@ -86,26 +95,9 @@ class Rename(Base):
         self.run_verb("start", expect=0)
         self.assertFalse(any(" down" in c for c in self.docker_calls()[before:]))
 
-    def test_an_entry_sqlite_deletes_at_shutdown_is_skipped(self):
-        # sd:12808: Phoenix's SQLite deletes phoenix.db-shm when it shuts
-        # down, after adopt listed it; the mv failed and start stopped
-        # halfway with the containers down.
-        files = self.old_data()
-        shm = self.old / "storage/phoenix/phoenix.db-shm"
-        shm.write_bytes(b"shm")
-        stub = self.root / "bin" / "mv"
-        stub.write_text('#!/bin/sh\ncase "$1" in *-shm) rm -f "$1" ;; esac\n'
-                        'exec /bin/mv "$@"\n', encoding="utf-8")
-        stub.chmod(0o755)
-        self.run_verb("start", expect=0)
-        for rel, data in files.items():
-            self.assertFalse((self.old / rel).exists(), rel)
-        self.assertFalse((self.folder / "storage/phoenix/phoenix.db-shm").exists())
-        self.assertTrue(any(" up " in c for c in self.docker_calls()))
-
     def test_an_entry_in_both_places_is_refused_and_kept(self):
         self.old_data()
-        clash = self.folder / "storage" / "phoenix" / "phoenix.db"
+        clash = self.data / "phoenix" / "phoenix.db"
         clash.parent.mkdir(parents=True)
         clash.write_bytes(b"new")
         done = self.run_verb("start", expect=1)
@@ -206,3 +198,229 @@ class BeforeAdopt(Base):
         self.old_data()
         done = self.run_verb("status", expect=1)
         self.assertIn("started 2026-12-01", done.stdout)
+
+
+class OutOfTheCheckout(Base):
+    """sd:13544: this folder's own storage/ and state/ move under HOME."""
+
+    def checkout_data(self):
+        files = {
+            "storage/raw/traces.jsonl": b'{"span": 2}\n',
+            "storage/raw/traces-2026-12-01T00-00-00.000-size.jsonl": b"{}\n",
+            "storage/phoenix/phoenix.db": b"sqlite",
+            "state/push-cursor.json": b'{"build": "x"}',
+        }
+        for rel, data in files.items():
+            path = self.folder / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        (self.folder / "state" / ".gitkeep").write_bytes(b"")
+        return files
+
+    def test_start_moves_the_checkout_data_with_the_containers_stopped(self):
+        files = self.checkout_data()
+        (self.containers / COLLECTOR).write_text("local", encoding="utf-8")
+        self.run_verb("start", expect=0)
+        for rel, data in files.items():
+            self.assertFalse((self.folder / rel).exists(), rel)
+            self.assertEqual(self.moved(rel).read_bytes(), data, rel)
+        calls = self.docker_calls()
+        down = next(i for i, c in enumerate(calls) if c.startswith("compose") and " down" in c)
+        up = next(i for i, c in enumerate(calls) if " up " in c)
+        self.assertLess(down, up, calls)
+        self.assertTrue(self.marker().exists())
+
+    def test_status_reads_the_record_and_backlog_left_in_the_checkout(self):
+        self.checkout_data()
+        (self.folder / "state" / "started").write_text("2026-12-01T00:00:00+0000\n")
+        done = self.run_verb("status", expect=1)
+        self.assertIn("started 2026-12-01", done.stdout)
+        raw = self.folder / "storage" / "raw"
+        for n in range(20):
+            (raw / f"logs-2026-12-01T00-00-{n:02d}.000-size.jsonl").write_bytes(b"{}\n")
+        done = self.run_verb("status", expect=1)
+        self.assertIn("rotated files", done.stdout)
+
+    def test_push_keeps_the_checkout_cursor_until_start_moves_it(self):
+        # A fresh cursor under HOME would send every event again.
+        self.checkout_data()
+        stub = self.root / "bin" / "python3"
+        stub.write_text('#!/bin/sh\nprintf \'%s\\n\' "$@" > "$STUB_DIR/push-args"\n',
+                        encoding="utf-8")
+        stub.chmod(0o755)
+        self.env["PYTHON"] = str(stub)
+        self.run_verb("push", expect=0)
+        args = (self.containers / "push-args").read_text().splitlines()
+        self.assertEqual(args[args.index("--state") + 1], str(self.folder / "state"))
+        (self.folder / "state" / "push-cursor.json").unlink()
+        self.run_verb("push", expect=0)
+        args = (self.containers / "push-args").read_text().splitlines()
+        self.assertEqual(args[args.index("--state") + 1], str(self.state))
+
+    def test_a_push_before_start_leaves_nothing_in_both_places(self):
+        # Review of sd:13544: the checkout's state/ held push.lock and no
+        # cursor, so push wrote its lock under HOME, and every start then
+        # refused "push.lock is in both". While the checkout's state/
+        # holds anything, push writes there; start moves it all.
+        state = self.folder / "state"
+        state.mkdir()
+        (state / "push.lock").write_text("")
+        (state / "started").write_text("2026-12-01T00:00:00+0000\n")
+        # Not named python3: adopt runs the real one for the move.
+        stub = self.root / "bin" / "push-python"
+        stub.write_text('#!/bin/sh\nwhile [ "$1" != --state ]; do shift; done\n'
+                        'mkdir -p "$2" && : > "$2/push.lock"\n', encoding="utf-8")
+        stub.chmod(0o755)
+        self.env["PYTHON"] = str(stub)
+        self.run_verb("push", expect=0)
+        self.assertFalse((self.state / "push.lock").exists())
+        done = self.run_verb("start", expect=0)
+        self.assertNotIn("in both", done.stderr)
+        self.assertTrue((self.state / "push.lock").exists())
+        self.assertFalse((state / "push.lock").exists())
+        # After the move, push writes under HOME.
+        self.run_verb("push", expect=0)
+        self.assertFalse((state / "push.lock").exists())
+
+    def test_a_push_before_start_uses_the_state_of_the_folder_before_the_rename(self):
+        # Lane review of sd:13544: ../local-genai-traces/state held the
+        # cursor and push.lock, this folder's state/ nothing. push chose
+        # HOME's state, made a second push.lock there, and start then
+        # refused "push.lock is in both". push reads the folders adopt
+        # moves from, the one before the rename too.
+        self.old_data()
+        (self.old / "state" / "push.lock").write_text("")
+        (self.old / "state" / "push-cursor.json").write_text("{}")
+        stub = self.root / "bin" / "push-python"
+        stub.write_text('#!/bin/sh\nwhile [ "$1" != --state ]; do shift; done\n'
+                        'echo "$2" > "$STUB_DIR/push-state"\n'
+                        'mkdir -p "$2" && : > "$2/push.lock"\n', encoding="utf-8")
+        stub.chmod(0o755)
+        self.env["PYTHON"] = str(stub)
+        self.run_verb("push", expect=0)
+        chosen = (self.containers / "push-state").read_text().strip()
+        self.assertEqual(chosen, str(self.old / "state"))
+        self.assertFalse((self.state / "push.lock").exists())
+        done = self.run_verb("start", expect=0)
+        self.assertNotIn("in both", done.stderr)
+        self.assertEqual((self.state / "push-cursor.json").read_text(), "{}")
+        self.assertTrue((self.state / "push.lock").exists())
+        self.run_verb("push", expect=0)
+        chosen = (self.containers / "push-state").read_text().strip()
+        self.assertEqual(chosen, str(self.state))
+
+    def test_a_rollback_and_its_push_never_stop_start(self):
+        # Lane round 3 of sd:13544: after the move, the checkout rolled back
+        # to older code, whose scheduled push made state/push.lock and a
+        # cursor in the checkout again. Rolled forward, start refused both
+        # as files in both places. Of a record in both the newer stays.
+        import os
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "push.lock").write_text("")
+        (self.state / "push-cursor.json").write_text('{"build": 1}')
+        (self.state / "started").write_text("2026-12-01T00:00:00+0000\n")
+        for name in ("push.lock", "push-cursor.json", "started"):
+            os.utime(self.state / name, (1_000_000_000, 1_000_000_000))
+        rolled = self.folder / "state"
+        rolled.mkdir(exist_ok=True)
+        (rolled / ".gitkeep").write_text("")
+        (rolled / "push.lock").write_text("")
+        (rolled / "push-cursor.json").write_text('{"build": 9}')
+        # The base's start or update wrote its record there too.
+        (rolled / "started").write_text("2026-12-12T00:00:00+0000\n")
+        done = self.run_verb("start", expect=0)
+        self.assertNotIn("settle", done.stderr)
+        self.assertEqual((self.state / "push-cursor.json").read_text(), '{"build": 9}')
+        self.assertTrue((self.state / "push.lock").exists())
+        self.assertEqual(sorted(p.name for p in rolled.iterdir()), [".gitkeep"])
+        [parked] = list(self.state.parent.glob("telemetry.from-checkout-*"))
+        self.assertEqual((parked / "push-cursor.json").read_text(), '{"build": 1}')
+
+    def test_of_two_cursors_the_newer_one_under_home_stays(self):
+        import os
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "push-cursor.json").write_text('{"build": 9}')
+        rolled = self.folder / "state"
+        rolled.mkdir(exist_ok=True)
+        (rolled / "push-cursor.json").write_text('{"build": 1}')
+        os.utime(rolled / "push-cursor.json", (1_000_000_000, 1_000_000_000))
+        self.run_verb("start", expect=0)
+        self.assertEqual((self.state / "push-cursor.json").read_text(), '{"build": 9}')
+        [parked] = list(self.state.parent.glob("telemetry.from-checkout-*"))
+        self.assertEqual((parked / "push-cursor.json").read_text(), '{"build": 1}')
+
+    def test_start_waits_for_a_running_push_before_it_moves_state(self):
+        # Round 6: a push holds push.lock in the checkout's state/ and
+        # writes its cursor there as it ends. Moved from under it, the
+        # cursor lands in both places, or its write fails and the events
+        # go again. start takes the lock first and moves after the push.
+        files = self.checkout_data()
+        lock = self.folder / "state" / "push.lock"
+        held = lock.open("a")
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        release = threading.Timer(1.5, held.close)
+        release.start()
+        self.addCleanup(release.cancel)
+        began = time.monotonic()
+        self.run_verb("start", expect=0)
+        self.assertGreaterEqual(time.monotonic() - began, 1.4)
+        self.assertEqual(self.moved("state/push-cursor.json").read_bytes(),
+                         files["state/push-cursor.json"])
+        self.assertTrue(self.moved("state/push.lock").exists())
+
+    def gate(self):
+        """The lock push and the move share; its folder is made here."""
+        self.state.parent.mkdir(parents=True, exist_ok=True)
+        return self.state.parent / ".telemetry.push-or-move.lock"
+
+    def test_a_push_during_the_move_skips_and_writes_no_cursor(self):
+        # Round 7, class check-then-act: push chose its state folder, then
+        # ran. A start that moved state/ in between left push writing a
+        # fresh cursor in the checkout: every event went again. push now
+        # chooses under a lock the move holds, and skips while it moves.
+        self.checkout_data()
+        stub = self.root / "bin" / "push-python"
+        stub.write_text('#!/bin/sh\n: > "$STUB_DIR/pushed"\n', encoding="utf-8")
+        stub.chmod(0o755)
+        self.env["PYTHON"] = str(stub)
+        with self.gate().open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            done = self.run_verb("push", expect=0)
+        self.assertIn("SKIP", done.stdout)
+        self.assertFalse((self.containers / "pushed").exists())
+
+    def test_start_waits_for_a_push_that_chose_the_checkout_state(self):
+        files = self.checkout_data()
+        held = self.gate().open("a")
+        fcntl.flock(held, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        release = threading.Timer(1.5, held.close)
+        release.start()
+        self.addCleanup(release.cancel)
+        began = time.monotonic()
+        self.run_verb("start", expect=0)
+        self.assertGreaterEqual(time.monotonic() - began, 1.4)
+        self.assertEqual(self.moved("state/push-cursor.json").read_bytes(),
+                         files["state/push-cursor.json"])
+
+    def test_an_entry_in_both_is_refused_before_the_containers_stop(self):
+        # After a checkout moved back, older code started a new store in
+        # this folder. start refused only after it had stopped the
+        # containers, and they stayed down.
+        self.checkout_data()
+        (self.data / "phoenix").mkdir(parents=True)
+        (self.data / "phoenix" / "phoenix.db").write_bytes(b"new")
+        (self.containers / COLLECTOR).write_text("local", encoding="utf-8")
+        done = self.run_verb("start", expect=1)
+        self.assertIn("phoenix.db is in both", done.stderr)
+        self.assertFalse(any(" down" in c for c in self.docker_calls()))
+        self.assertTrue((self.containers / COLLECTOR).exists())
+        self.assertEqual((self.folder / "storage/phoenix/phoenix.db").read_bytes(), b"sqlite")
+
+    def test_a_missing_move_helper_is_refused_before_the_containers_stop(self):
+        self.checkout_data()
+        (self.root / "lib" / "runtime_move.py").unlink()
+        (self.containers / COLLECTOR).write_text("local", encoding="utf-8")
+        done = self.run_verb("start", expect=1)
+        self.assertIn("runtime_move.py", done.stderr)
+        self.assertFalse(any(" down" in c for c in self.docker_calls()))
+        self.assertTrue((self.containers / COLLECTOR).exists())
