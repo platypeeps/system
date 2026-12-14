@@ -270,7 +270,9 @@ def resolve_switched(entries, env, out) -> list[str]:
     names = {secrets_cache.var(name): name for name, _ in secrets_cache.shell_names(env)}
     stops = []
     for e in entries:
-        if e.cached is None:
+        # Only env.sh moves; an env.sh.bak-* copy may name an item the
+        # operator deleted since (review of sd:13900).
+        if e.cached is None or e.path != shell_env(env):
             continue
         old = names.get(e.cached)
         e.value = read_as_job(old, env) if old else None

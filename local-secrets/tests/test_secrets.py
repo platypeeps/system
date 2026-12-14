@@ -1132,6 +1132,17 @@ class ShellCache(Fixture):
         self.assertIn("0 plaintext value(s)", again.stdout)
         self.assertEqual(self.shell.read_text(), text)
 
+    def test_doctor_never_calls_a_shell_name_env_sh_still_reads_legacy(self):
+        # Review of sd:13900: `export TOKEN=...` takes the name shell-token,
+        # and env.sh reads it after the move; doctor called it LEGACY and
+        # told the operator to delete the item env.sh reads.
+        self.registry_shell({"shell-token": VALUE, "shell-gone": VALUE})
+        self.shell.parent.mkdir(parents=True, exist_ok=True)
+        self.shell.write_text('#!/bin/sh\nexport TOKEN="${__st_s_shell_token-}"\n')
+        doctor = self.run_verb("doctor")
+        self.assertNotIn("LEGACY  shell-token", doctor.stdout)
+        self.assertIn("LEGACY  shell-gone", doctor.stdout)
+
     def test_a_switched_line_whose_name_does_not_read_stops_the_write(self):
         importer = self.module("secrets_import")
         self.registry_shell({"shell-gh-token": VALUE})
@@ -1145,6 +1156,22 @@ class ShellCache(Fixture):
         self.assertIn("UNREADABLE", done.stdout)
         self.assertEqual(self.shell.read_text(), before)
         self.assertIsNone(self.stored("gh-token"))
+
+    def test_a_backup_whose_old_name_is_gone_does_not_stop_the_write(self):
+        # Review of sd:13900 (advisory): a read-only env.sh.bak-* copy still
+        # names a shell-* item the operator deleted; only env.sh moves.
+        importer = self.module("secrets_import")
+        self.registry_shell({"shell-gh-token": VALUE})
+        self.assertEqual(self.run_verb("cache").returncode, 0)
+        line = 'export GH_TOKEN="${__st_s_shell_gh_token-$__st_miss}"\n'
+        self.shell.write_text("#!/bin/sh\n" + importer.LEGACY_HEAD + line + importer.LEGACY_FOOT)
+        backup = self.shell.with_name("env.sh.bak-1")
+        backup.write_text("#!/bin/sh\n" + importer.LEGACY_HEAD
+                          + 'export OLD="${__st_s_shell_old_token-$__st_miss}"\n' + importer.LEGACY_FOOT)
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertNotIn("UNREADABLE", done.stdout)
+        self.assertEqual(self.stored("gh-token"), VALUE)
 
     def test_verbose_mode_prints_no_cached_value(self):
         # Round 7 of sd:11683: set -v echoes the eval's input, the whole

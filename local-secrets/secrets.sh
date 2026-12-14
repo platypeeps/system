@@ -187,8 +187,13 @@ doctor() {
         esac
         # sd:13896 B3: a shell-* name still reads; it goes once every
         # machine's `import --write shell` moved env.sh to the new name.
+        # A name env.sh or a config file still reads is no legacy one:
+        # `export TOKEN=` keeps shell-token (review of sd:13900).
         case "$name" in
-            shell-*) echo "LEGACY  $name: a shell-* name; once every machine's import --write shell ran, delete it" ;;
+            shell-*) cached=__st_s_$(printf '%s' "$name" | tr '.-' '__')
+                printf '%s\n' "$refs" | grep -Fxq -- "$name" ||
+                    grep -Eq "[$][{]$cached([^A-Za-z0-9_]|$)" "$HOME/.config/shell/env.sh" 2>/dev/null ||
+                    echo "LEGACY  $name: no env.sh line or config file reads it; once every machine's import --write shell ran, delete it" ;;
         esac
         if [ -n "$problem" ]; then bad=1; else echo "ok      $name"; fi
     done
