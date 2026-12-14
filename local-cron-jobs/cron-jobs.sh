@@ -1752,6 +1752,7 @@ cmd_exec() { # invoked by launchd (and by `run`)
     echo "[$job] could not take the lock on $lock (perl exit $taken)" >&2
     exit 1
   fi
+  [ -z "$logs_moved" ] || requeue_moved_logs
   if ! breaker_allows "$job"; then
     skip_run "$job" "breaker open after $BREAKER_COUNT timeouts in a row; next probe after ${BREAKER_PROBE_SECONDS}s"
   fi
@@ -2843,6 +2844,9 @@ each_or_one() { # cmd, target
 # reinstall helper, which waits for its run, then installs a plist that
 # logs to HOME. A queue that fails is retried at the next move, which
 # launchd's next run of that job brings; a loaded helper is left alone.
+# Only a run queues, once it holds its lock (cmd_exec): a read-only or
+# refused command reinstalled jobs, and a queue before the lock let the
+# helper find it free and boot out the run that asked (review).
 requeue_moved_logs() {
   local j plist old
   old="<string>$(xml_escape "$ROOT/logs/")"
@@ -2858,7 +2862,6 @@ requeue_moved_logs() {
       echo "cron-jobs.sh: $j: its plist still logs to $ROOT/logs; reinstall not queued, the next move retries" >&2
   done
 }
-[ -z "$logs_moved" ] || requeue_moved_logs
 
 # One usage line for help and the no-arg error, so neither drifts (sd:3541).
 USAGE="usage: cron-jobs.sh list [job]|dirs|install <job>|--all|verify [job]|uninstall <job>|--all|run <job>|exec <job>|status [job]|logs <job> [lines]|watchdog|test"
