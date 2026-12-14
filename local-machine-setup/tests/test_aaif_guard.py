@@ -765,6 +765,25 @@ class Hardening(RulingRound6):
             ("echo >(gh pr merge 1 -R aaif/x)", "deny"),
         ])
 
+    def test_a_comment_inside_a_substitution_ends_at_the_newline(self):
+        # The shell's comment hides a quote or paren; the guard must not read
+        # it as an open quote and drop the push before it (review round 1).
+        self.table([
+            ("git push upstream main; cat <(# it's\n)", "deny"),
+            ("git push upstream main; echo $(# it's\n)", "deny"),
+            ("git push upstream main; cat <(echo hi # it's)\n)", "deny"),
+            ("git push origin main; cat <(echo hi # it's)\n)", "allow"),
+            ("echo $((16#ff)); git push origin main", "allow"),
+        ], cwd=self.fork)
+
+    def test_a_literal_git_dash_c_keeps_earlier_computed_options(self):
+        self.table([
+            (f'git -c "$X" -C {self.fork} push origin main', "deny"),
+            (f"git --git-dir=$X -C {self.fork} push origin main", "deny"),
+            ("git -C $X -C sub push origin main", "deny"),
+            (f"git -c core.x=1 -C {self.fork} push origin main", "allow"),
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -395,6 +395,10 @@ def substitution_end(command, i):
             quote = None if ch == '"' else quote
         elif ch in "'\"":
             quote = ch
+        elif ch == "#" and command[j - 1] in " \t\n;&|()<>":
+            # A comment hides its quotes and parens to the end of the line.
+            while j + 1 < n and command[j + 1] != "\n":
+                j += 1
         elif ch == "(":
             depth += 1
         elif ch == ")":
@@ -827,10 +831,12 @@ class Shell:
                 raise Unknown  # the subcommand itself is computed
             return
         self.writes += 1
-        cwd, dynamic, configs = self.cwd, self.cwd_dynamic, []
+        # The directory's own flag apart: a literal -C must not clear a
+        # computed -c or --git-dir before it.
+        cwd, cwd_dynamic, dynamic, configs = self.cwd, self.cwd_dynamic, False, []
         for name, value in flags:
             if name == "-C":
-                cwd, dynamic = self.chdir(cwd, value, dynamic)
+                cwd, cwd_dynamic = self.chdir(cwd, value, cwd_dynamic)
             elif name == "-c":
                 configs.append(value)
                 dynamic = dynamic or is_dynamic(value)
@@ -840,7 +846,8 @@ class Shell:
                 dynamic = dynamic or is_dynamic(value)
             elif name == "--config-env":
                 raise Unknown
-        dynamic = dynamic or any(is_dynamic(env.get(k)) for k in ("GIT_DIR", "GIT_WORK_TREE"))
+        dynamic = dynamic or cwd_dynamic or any(
+            is_dynamic(env.get(k)) for k in ("GIT_DIR", "GIT_WORK_TREE"))
         repo = Git(cwd, env, configs)
         pushed, words = options(args[i + 1:], GIT_PUSH_VALUE)
         named = [value for name, value in pushed if name == "--repo"]
