@@ -52,6 +52,8 @@ def choose(servers, rules, defined):
 def write(path, config):
     tmp = path + ".tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    # A tmp left by a failed run keeps its mode under O_CREAT; set it before any secret goes in.
+    os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         json.dump(config, handle)
     os.replace(tmp, path)

@@ -749,6 +749,29 @@ class ImportWrite(Fixture):
         self.assertEqual(path.read_text(), "EDITED=yes\n")
         self.assertFalse(path.with_name(".env.import-tmp").exists())
 
+    def test_a_leftover_readable_tmp_is_private_before_the_secret_goes_in(self):
+        # sd:14045 class pass: O_CREAT keeps a leftover file's mode, so a
+        # tmp left readable by a killed run would hold the value readable.
+        from unittest import mock
+        sys.path.insert(0, str(ENTRYPOINT.parent))
+        import secrets_import as si
+        path = self.config / "alerts/.env"
+        tmp = path.with_name(".env.import-tmp")
+        tmp.write_text("left\n")
+        os.chmod(tmp, 0o644)
+        before = path.read_bytes()
+        entry = si.Entry(path, 2, "NTFY_TOKEN", VALUE, "alerts-ntfy-token",
+                         "export ", "  # the token", True)
+        modes = []
+        real_fsync = os.fsync
+
+        def record_then_fsync(fd):
+            modes.append(os.fstat(fd).st_mode & 0o777)
+            real_fsync(fd)
+        with mock.patch.object(si.os, "fsync", record_then_fsync):
+            si.rewrite(path, before, [entry])
+        self.assertEqual(modes, [0o600])
+
     def test_a_run_the_reader_cannot_authenticate_creates_nothing(self):
         # Round 6 (sd:11641): op may answer the import's own calls (the
         # app) while st_secret, with no terminal, no service token and no
