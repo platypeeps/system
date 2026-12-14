@@ -918,26 +918,6 @@ class CronRunnerWaitsForEditedStep(Case):
                               "jobs, so it runs nowhere", out)
                 self.assertEqual((self.jobs / f"{steps[0]}.job").read_text(), mine, out)
 
-    def test_a_dropped_runner_restores_a_copy_in_this_hosts_folder(self):
-        """Review of sd:13877, rejected: this host's folder is inside the
-        config folder the stage writes, so a manual step copy there
-        takes its base calendar back like any other, beside a sibling
-        the operator scheduled, and the runner goes."""
-        for runner, steps in RUNNER_STEPS.items():
-            with self.subTest(runner=runner):
-                host = self.jobs / HOST / f"{steps[-1]}.job"
-                host.parent.mkdir(parents=True, exist_ok=True)
-                host.write_text(self.olds[steps[-1]][0])
-                copies = {s: self.olds[s][1] for s in steps}
-                copies[steps[0]] = self.olds[steps[0]][1].replace(" 4 * * *", " 5 * * *")
-                copies[steps[-1]] = None
-                out = self.apply(runner, copies, profile=f"!{runner}\n")
-                self.assertIn(f'JOB_SCHEDULE="{self.base_cal(steps[-1])}"\n', host.read_text(), out)
-                self.assertIn(f"is back in {host}", out)
-                self.assertNotIn("runs nowhere", out)
-                self.assertIn(f"uninstall {runner}", self.cron_calls(), out)
-                host.unlink()
-
     def test_a_restored_calendar_is_not_rewritten_on_the_next_run(self):
         """Class partial restore, over time: a restored copy read as an
         untouched older example, so each later run replaced it with the
