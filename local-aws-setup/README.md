@@ -518,7 +518,9 @@ aws logout --profile default
   at the stored key and make none. Each account's key is separate, so
   rotate each.
 
-  Once every machine pulled the registry line, revoke the replaced key:
+  Once every machine pulled the registry line and then ran `keys` or
+  `rotate` (a machine still on its static key uses the old key until it
+  does), revoke the replaced key:
 
   ```sh
   ./aws-setup.sh revoke-old dev
@@ -529,7 +531,7 @@ aws logout --profile default
   revoking nothing, a key newer than every key it keeps: this machine's
   registry is behind, so pull it first. A user holds
   at most two keys, so the next `rotate` fails until `revoke-old` ran.
-  Running it before a machine pulled breaks that machine until it does.
+  Running it before a machine did both breaks that machine until it does.
 
   `keys`, `rotate` and `revoke-old` are the commands `DRY_RUN=1` cannot
   preview: they have no printing path, so they refuse a dry run rather than

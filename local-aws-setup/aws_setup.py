@@ -65,7 +65,8 @@ usage: aws-setup.sh accounts | test
             and no key is made. Refuses without a terminal. Not
             dry-runnable either.
   revoke-old
-            once every machine pulled the registry line, revoke each key of
+            once every machine pulled the registry line and ran keys or
+            rotate after it, revoke each key of
             AGENT_USER but the one this machine reads and the one the
             registry names, with its 1Password item. Refuses a key newer
             than every key it keeps (pull the registry first), and refuses
@@ -566,7 +567,7 @@ class Setup:
         # approval prompt too, which no vault.Failed catches (review of
         # sd:13913). An orphan key would block the next keys and fill the
         # user's second key slot.
-        ref, registered = None, False
+        ref, published, kept = None, False, False
         try:
             if not self.wait_for_key(want, key_id, secret):
                 raise Die("new key %s never answered as %s in %s; it was deleted and %s was "
@@ -583,26 +584,30 @@ class Setup:
                 ref = None
                 raise Die("could not write the registry line for %s: %s; key %s was deleted"
                           % (name, error.strerror, key_id)) from error
-            registered = True
+            published = True
+            secret = None
+            if not self.use_vault(name):
+                raise Die("could not point profile %s at 1Password; key %s was deleted"
+                          % (a.agent_profile, key_id))
+            # The key was proved from a file of its own, which says nothing
+            # about the profile: a static key, a role_arn or a source_profile
+            # there can break it, or answer with another key, while the raw
+            # key works.
+            if not self.profile_uses(name, key_id):
+                raise Die("profile %s did not authenticate as %s with %s; the key was deleted"
+                          % (a.agent_profile, a.agent_user, key_id))
+            kept = True
         finally:
-            del secret
-            if not registered:
-                if ref is not None and not vault.drop(ref):
+            secret = None
+            # An interrupt while the profile is verified unwinds as a Die
+            # does: registry line back, item and key gone (review of
+            # sd:13913); the caller puts the profile back.
+            if not kept:
+                if published:
+                    self.unstore(name, previous, ref)
+                elif ref is not None and not vault.drop(ref):
                     warn("could not delete the 1Password item %s; delete it by hand" % ref)
                 self.discard_key(key_id)
-        if not self.use_vault(name):
-            self.unstore(name, previous, ref)
-            self.discard_key(key_id)
-            raise Die("could not point profile %s at 1Password; key %s was deleted"
-                      % (a.agent_profile, key_id))
-        # The key was proved from a file of its own, which says nothing about
-        # the profile: a static key, a role_arn or a source_profile there can
-        # break it, or answer with another key, while the raw key works.
-        if not self.profile_uses(name, key_id):
-            self.unstore(name, previous, ref)
-            self.discard_key(key_id)
-            raise Die("profile %s did not authenticate as %s with %s; the key was deleted"
-                      % (a.agent_profile, a.agent_user, key_id))
         return key_id, ref, previous
 
     def live_keys(self):
@@ -674,6 +679,12 @@ class Setup:
         if not old:
             print("nothing to revoke: %s holds only %s" % (a.agent_user, " ".join(sorted(keep))))
             return
+        # Pulling the registry is not enough: a machine still on its static
+        # key reads the old key until it runs keys or rotate (review of
+        # sd:13913).
+        print("every machine must have run 'keys %s' or 'rotate %s' after pulling the "
+              "registry: one still on its static key uses the old key until then"
+              % (a.name, a.name))
         for key in old:
             must(self.admin("iam", "delete-access-key", "--user-name", a.agent_user,
                             "--access-key-id", key, stdout=None)[0])
@@ -774,6 +785,12 @@ class Setup:
             repair = self.restore_old_profile(old_id, old_secret)
             raise Die("could not store a new key for %s; %s is still active and %s"
                       % (a.agent_user, old_id, repair)) from error
+        except (SystemExit, KeyboardInterrupt):
+            # Interrupted: the profile goes back as for a Die, then the
+            # interrupt goes on (review of sd:13913).
+            warn("interrupted; %s is still active and %s"
+                 % (old_id, self.restore_old_profile(old_id, old_secret)))
+            raise
         del old_secret
         # Another machine's registry checkout still names the old item until
         # it pulls: the old key and its item stay live until revoke-old

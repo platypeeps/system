@@ -35,6 +35,7 @@ passed ``--profile`` removes the environment provider from the chain, so
 import configparser
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -161,6 +162,15 @@ def main():
     # writing a secret to a temporary file and removing it again. It matches
     # the probe and not the identical call `require_admin_account` makes
     # first: only the probe hands its credentials over in a file of its own.
+    # Ctrl-C while the profile itself is asked: the terminal sends SIGINT
+    # to the caller, here aws-setup's python.
+    stop = scenario.get("interrupt")
+    if stop is not None and rest == stop["match"] and profile == stop["profile"] \
+            and not os.environ.get("AWS_SHARED_CREDENTIALS_FILE"):
+        os.kill(os.getppid(), signal.SIGINT)
+        time.sleep(5)
+        done(code=130)
+
     hang = scenario.get("hang")
     if hang is not None and rest == hang and os.environ.get("AWS_SHARED_CREDENTIALS_FILE"):
         time.sleep(300)

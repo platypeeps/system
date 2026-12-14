@@ -283,6 +283,7 @@ class Sandbox:
                 "KEY_PROPAGATION_SLEEP": "0",
                 "FAKE_OP": str(self.op),
                 "OP_SERVICE_ACCOUNT_TOKEN": "sa",
+                "PYTHON": str(self.python()),
                 **environment,
             },
         )
@@ -685,6 +686,11 @@ class CommandCase(unittest.TestCase):
         self.assertIsNone(box.vault_item("aws-x-agent-key-akianewkey"))
         self.assert_in_vault(box, "AKIASECOND", "second-secret")
         self.assertIn("revoked %s" % NEW_KEY, done.stdout)
+        # Review of sd:13913: a machine still on its static key uses the
+        # old key until it runs keys or rotate; say so before revoking.
+        self.assertIn("every machine must have run 'keys x' or 'rotate x' after pulling "
+                      "the registry", done.stdout)
+        self.assertLess(done.stdout.index("every machine must"), done.stdout.index("revoked"))
 
     def test_revoke_old_never_revokes_the_key_this_machine_reads(self):
         box = self.ready()
@@ -833,6 +839,22 @@ class CommandCase(unittest.TestCase):
                 self.assertNotEqual(done.returncode, 0)
                 self.assertEqual(box.state["deleted"], [NEW_KEY], done.stderr)
                 self.assertNotIn("aws-x-agent-key ", box.registry())
+
+    def test_ctrl_c_while_the_profile_is_verified_puts_everything_back(self):
+        # Review of sd:13913: an interrupt after the registry switched left
+        # the unverified key published and the static key gone.
+        box = self.ready()
+        box.profile("agent-x", aws_access_key_id=OLD_KEY, aws_secret_access_key="old-secret")
+        box.identity(OLD_KEY, AGENT_ARN)
+        box.identity(NEW_KEY, AGENT_ARN)
+        box.scenario["interrupt"] = {"match": ["sts", "get-caller-identity"], "profile": "agent-x"}
+        done = box.run("rotate", "x")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertNotIn("aws-x-agent-key ", box.registry(), done.stderr)
+        self.assertEqual(box.static("agent-x"),
+                         {"aws_access_key_id": OLD_KEY, "aws_secret_access_key": "old-secret"})
+        self.assertEqual(box.state["deleted"], [NEW_KEY])
+        self.assertIsNone(box.vault_item("aws-x-agent-key-akianewkey"))
 
     def test_a_rotation_the_profile_does_not_take_puts_the_old_key_back(self):
         box = self.ready()
