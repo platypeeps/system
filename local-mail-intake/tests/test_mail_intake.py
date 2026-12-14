@@ -248,6 +248,70 @@ class TestConfigLocation(unittest.TestCase):
                 "WORKSPACE_MCP_URL": "http://127.0.0.1:9/mcp"})
         self.assertEqual(code, mi.EXIT_NONE)
 
+    def test_a_machine_that_never_ran_it_is_nothing_to_check(self):
+        # sd:13940: the tracked config folder ships the conf everywhere; no state folder
+        # means this machine never ran mail-intake, so an unreachable server is not broken.
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "mail-intake.conf"
+            conf.write_text(CONF, encoding="utf-8")
+            code = mi.main(["status"], out=out, environ={
+                "MAIL_INTAKE_CONFIG": str(conf), "MAIL_INTAKE_STATE": str(Path(tmp) / "no-state"),
+                "WORKSPACE_MCP_URL": "http://127.0.0.1:9/mcp"})
+        self.assertEqual(code, mi.EXIT_NONE, out.getvalue())
+        self.assertIn("never ran mail-intake", out.getvalue())
+
+    def test_a_machine_that_ran_it_still_reports_an_unreachable_server(self):
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as state:
+            conf = Path(tmp) / "mail-intake.conf"
+            conf.write_text(CONF, encoding="utf-8")
+            code = mi.main(["status"], out=out, environ={
+                "MAIL_INTAKE_CONFIG": str(conf), "MAIL_INTAKE_STATE": state,
+                "WORKSPACE_MCP_URL": "http://127.0.0.1:9/mcp"})
+        self.assertEqual(code, mi.EXIT_ERROR, out.getvalue())
+
+    def test_a_fetch_that_never_reached_the_server_still_fails_status(self):
+        # Review of sd:13940: a daily job whose fetch never reaches the server
+        # wrote no state, so status read the machine as one that never ran
+        # mail-intake and exited 3; the health sweep never saw the outage.
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "mail-intake.conf"
+            conf.write_text(CONF, encoding="utf-8")
+            environ = {"MAIL_INTAKE_CONFIG": str(conf),
+                       "MAIL_INTAKE_STATE": str(Path(tmp) / "state"),
+                       "WORKSPACE_MCP_URL": "http://127.0.0.1:9/mcp"}
+            self.assertEqual(mi.main(["fetch"], out=io.StringIO(), environ=environ),
+                             mi.EXIT_ERROR)
+            out = io.StringIO()
+            code = mi.main(["status"], out=out, environ=environ)
+        self.assertEqual(code, mi.EXIT_ERROR, out.getvalue())
+        self.assertIn("server : ERROR", out.getvalue())
+
+    def test_a_peek_marks_nothing(self):
+        # A dry run writes nothing, the state folder included.
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "mail-intake.conf"
+            conf.write_text(CONF, encoding="utf-8")
+            mi.main(["peek"], out=io.StringIO(), environ={
+                "MAIL_INTAKE_CONFIG": str(conf), "MAIL_INTAKE_STATE": str(Path(tmp) / "state"),
+                "WORKSPACE_MCP_URL": "http://127.0.0.1:9/mcp"})
+            self.assertFalse((Path(tmp) / "state").exists())
+
+    def test_a_reachable_server_with_no_finished_fetch_is_broken(self):
+        # A state folder means a fetch started here; no threads file means
+        # none finished, which is no healthy "nothing yet".
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as state:
+            conf = Path(tmp) / "mail-intake.conf"
+            conf.write_text(CONF, encoding="utf-8")
+            out = io.StringIO()
+            with mock.patch.object(mi.Mcp, "connect", return_value=None):
+                code = mi.main(["status"], out=out, environ={
+                    "MAIL_INTAKE_CONFIG": str(conf), "MAIL_INTAKE_STATE": state,
+                    "WORKSPACE_MCP_URL": "http://127.0.0.1:9/mcp"})
+        self.assertEqual(code, mi.EXIT_ERROR, out.getvalue())
+        self.assertIn("none finished", out.getvalue())
+
     def test_an_unreadable_conf_is_broken(self):
         out = io.StringIO()
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as state:

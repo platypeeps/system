@@ -300,6 +300,30 @@ class TheStatus(KevCase):
         self.run_script("status", env={"KEV_API_KEY": "test-key"})
         self.assertEqual(handler.seen, [("/v1/models", "Bearer test-key")])
 
+    def test_the_key_never_reaches_curl_s_argument_list(self):
+        # sd:13896: any process may read an argument list (ps); the key
+        # goes to curl on stdin as a config line instead.
+        self.installed()
+        handler = self.serve()
+        wrapper = self.tmp / "stub-bin" / "curl"
+        wrapper.write_text('#!/bin/sh\necho "curl $*" >> "$KEV_TEST_CALLS"\nexec /usr/bin/curl "$@"\n')
+        wrapper.chmod(0o755)
+        key = 'test-"key\\x'
+        result = self.run_script("status", env={"KEV_API_KEY": key})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(handler.seen, [("/v1/models", f"Bearer {key}")])
+        calls = self.calls.read_text()
+        self.assertIn("curl ", calls)
+        self.assertNotIn("test-", calls)
+
+    def test_a_key_with_a_newline_sends_nothing(self):
+        self.installed()
+        handler = self.serve()
+        result = self.run_script("status", env={"KEV_API_KEY": "a\nurl = http://example.test/"})
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("newline", result.stdout)
+        self.assertEqual(handler.seen, [])
+
     def test_a_placeholder_key_is_no_key(self):
         self.installed()
         handler = self.serve()
