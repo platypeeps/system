@@ -1783,9 +1783,28 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         for verb in ("git -C", "sd note list", "sd skill list",
                      "sd store items", "sd task add", "sd task note",
                      "sd task show", "sd task status", "sd today",
-                     "sd-db repo list"):
+                     "sd-db repo list", "sd db repo list"):
             with self.subTest(verb=verb):
                 self.assertIn(f"Bash({verb}:*)", tools)
+
+    def test_a_model_job_grants_the_repo_list_under_both_names(self):
+        # Review of sd:13762: the pack's prompt names the command, and a
+        # pack before pack sd:11278 writes `sd-db repo list`, one after
+        # `sd db repo list`. A job granting one name fails under the
+        # other pack, so each grant of one carries the other.
+        granting = []
+        for job in sorted((FOLDER / "examples").glob("*.job")):
+            text = job.read_text()
+            if "Bash(sd-db " not in text and "Bash(sd db " not in text:
+                continue
+            granting.append(job.name)
+            for old in re.findall(r"Bash\(sd-db ([^)]*)\)", text):
+                with self.subTest(job=job.name, grant=old):
+                    self.assertIn(f"Bash(sd db {old})", text)
+            for new in re.findall(r"Bash\(sd db ([^)]*)\)", text):
+                with self.subTest(job=job.name, grant=new):
+                    self.assertIn(f"Bash(sd-db {new})", text)
+        self.assertEqual(granting, ["dependabot-daily.job", "kiss-audit-weekly.job"])
 
     def test_the_lane_run_example_outwaits_the_lane_unwind(self):
         # pack sd:9392 row 6: a lane run's TERM unwind (GROUP_CLEANUP_SECONDS,

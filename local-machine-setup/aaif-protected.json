@@ -1,0 +1,16 @@
+{
+  "_comment": "Namespaces this machine may read but never write. Drive IDs and extra entries go in <config>/machine-setup/aaif-protected.json, merged into these.",
+  "github_owners": [
+    "aaif",
+    "aaif-goose",
+    "a2aproject",
+    "modelcontextprotocol"
+  ],
+  "mail_domains": [
+    "aaif.io",
+    "lists.aaif.io",
+    "lfx.aaif.io",
+    "lfx.dev",
+    "linuxfoundation.org"
+  ]
+}

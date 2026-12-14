@@ -30,6 +30,7 @@ import contextlib
 import csv
 import fcntl
 import fnmatch
+import io
 import os
 import sys
 import time
@@ -707,12 +708,37 @@ def cmd_stamp(state_dir: Path, through: str | None, out) -> int:
     return EXIT_FOUND
 
 
+#: Each line a failed status marks a failed check with, and the check's
+#: name. Those lines quote the conf, a path or an error text (sd:13819).
+FAILED_CHECKS = (("config : ERROR", "config"), ("root   : MISSING", "root"))
+
+
 def cmd_status(config_path: Path, state_dir: Path, stale_hours: float, out) -> int:
     """Is the state fresh, is the config sound, and what is undelivered.
 
     0 fresh, 3 stale, not configured or never run here, 1 unusable. Reports everything wrong in one pass rather
     than returning on the first problem.
     """
+    buffer = io.StringIO()
+    code = EXIT_ERROR
+    try:
+        code = _status(config_path, state_dir, stale_hours, buffer)
+    finally:
+        # A crash part way still shows what was checked.
+        text = buffer.getvalue()
+        if code == EXIT_ERROR:
+            # local-health-check copies the first line into its report:
+            # name the failed checks there and quote nothing, as the
+            # lines that say why can quote a value pasted into the conf
+            # (sd:13819).
+            failed = [name for line in text.splitlines()
+                      for prefix, name in FAILED_CHECKS if line.startswith(prefix)]
+            text = f"failed : {', '.join(dict.fromkeys(failed)) or 'status'}\n" + text
+        out.write(text)
+    return code
+
+
+def _status(config_path: Path, state_dir: Path, stale_hours: float, out) -> int:
     state_path = state_dir / "intake-state.csv"
     log = state_dir / "arrivals.csv"
     print(f"config : {config_path}", file=out)
