@@ -1065,6 +1065,23 @@ class MaskRewrite(unittest.TestCase):
             "  failed %s: not writable; 1 match(es) found, none masked" % held,
             "  failed %s: 1 match(es) a mask would break the JSON at; edit or rotate" % left])
 
+    def test_no_output_line_carries_a_pattern_match_from_a_file_name(self):
+        """REGRESSION (review of sd:13932): the failed-file line on stdout
+        printed its path redacted of your-key values alone, so a PAT in a
+        file name, outside S4S_PAIRS, reached retained stdout. Every line
+        that names a path masks the patterns too, stdout and stderr."""
+        held = self.log("rollout-%s.jsonl" % self.TOKEN)
+        held.chmod(0o444)
+        done = self.log("done-%s.jsonl" % self.TOKEN)
+        for apply in (False, True):
+            result = self.run_main([held, done], apply=apply)
+            self.assertNotIn(self.TOKEN, result.stdout)
+            self.assertNotIn(self.TOKEN, result.stderr)
+            self.assertIn("done-%s.jsonl: 0 your-key" % self.MASKED, result.stdout)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("  failed %s/rollout-%s.jsonl: not writable" % (self.root, self.MASKED),
+                      result.stdout)
+
     # Row 6: links and dry runs.
     def test_a_hard_link_sees_the_mask(self):
         path = self.log("old.jsonl")

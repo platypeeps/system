@@ -410,11 +410,12 @@ def print_patterns() -> int:
     return 0
 
 
-def redact(text: str, pairs) -> str:
-    """`text` with every form of each value masked: a file path printed in
-    a report can hold a value (review of sd:13543)."""
+def redact(text: str, pairs, pats=()) -> str:
+    """`text` with every form of each value masked, and each pattern match:
+    a file path printed in a report can hold a value (review of sd:13543)
+    or a credential no pair names (review of sd:13932)."""
     data = text.encode("utf-8", "surrogateescape")
-    return masked(data, pairs, [])[0].decode("utf-8", "surrogateescape")
+    return masked(data, pairs, list(pats))[0].decode("utf-8", "surrogateescape")
 
 
 def main() -> int:
@@ -427,10 +428,11 @@ def main() -> int:
         return 0
     apply = os.environ.get("S4S_APPLY") == "1"
 
-    def say(text: str, **kwargs) -> None:   # each line names a path
-        print(redact(text, pairs), **kwargs)
-
     pats = parse_patterns(os.environ.get("S4S_PATTERNS", ""))
+
+    def say(text: str, **kwargs) -> None:   # each line names a path
+        print(redact(text, pairs, pats), **kwargs)
+
     total = ptotal = files = 0
     # (path, reason) per failed file: the count line names each (sd:13932).
     failures: list[tuple[str, str]] = []
