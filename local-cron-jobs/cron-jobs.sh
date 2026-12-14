@@ -192,11 +192,16 @@ if [ -d "$ROOT/logs" ] && [ ! -L "$ROOT/logs" ]; then
     # logs_move.py decides and moves in one step, with every job lock in
     # logs/ held: a probe that let go first left a window for a run to
     # take its lock, or file its report, and have it parked under it.
-    # 3: a run holds a lock there, or a report waits and a file is in
-    # both, so the move waits and this run writes in logs/, where that
+    # A job whose lock a run holds, or whose report waits with a file in
+    # both, keeps its files there; every other job's move (sd:14065).
+    # 3: this run's job kept its files, so it writes in logs/, where that
     # run and replay read. Nothing is removed.
     move_rc=0
-    python3 -I "$ROOT/logs_move.py" "$ROOT/logs" "$LOG_DIR" || move_rc=$?
+    move_job=""
+    case "${1:-}" in
+      run|exec|reinstall-after-run) move_job="${2:-}" ;;
+    esac
+    python3 -I "$ROOT/logs_move.py" "$ROOT/logs" "$LOG_DIR" ${move_job:+"$move_job"} || move_rc=$?
     if [ "$move_rc" -eq 3 ]; then
       LOG_DIR="$ROOT/logs"
       FAIL_LOG="$LOG_DIR/failures.log"
@@ -1974,11 +1979,12 @@ job_lock_path() { # job
     if [ -d "${stdout%/*}" ]; then
       lock="${stdout%/*}/.$1.flock"
       # A plist from before sd:13544 names a checkout's logs/. Once that
-      # checkout's code (logs_move.py beside it) moved the files out, its
-      # runs lock under HOME; logs/ stays a real folder, so no link
-      # leads there (sd:13544 review).
+      # checkout's code (logs_move.py beside it) moved the job's files
+      # out, its runs lock under HOME; logs/ stays a real folder, so no
+      # link leads there (sd:13544 review). Another job's files may stay
+      # there while a run holds its lock (sd:14065).
       if [ ! -L "${stdout%/*}" ] && [ -f "${stdout%/*}/../logs_move.py" ] &&
-          ! holds_files "${stdout%/*}"; then
+          [ ! -e "${stdout%/*}/.$1.flock" ]; then
         lock="$LOG_HOME/.$1.flock"
       fi
     fi
@@ -2509,9 +2515,20 @@ last_outcome() { # job
 # such line. The job's `.stamp` holds a run's times too, but not what the
 # log records for a run that skipped or died, and its time is UTC where the
 # log's carries the offset the callers compare; the log stays the one source.
+# A job's log, for a reader: a job whose run held its lock at the move
+# keeps its files in the checkout's logs/ until they can move (sd:14065).
+read_log() { # job
+  if [ "$LOG_DIR" != "$ROOT/logs" ] && [ -f "$ROOT/logs/$1.log" ]; then
+    printf '%s\n' "$ROOT/logs/$1.log"
+  else
+    printf '%s\n' "$LOG_DIR/$1.log"
+  fi
+}
+
 last_log_line() { # job, outcome ERE
-  local f line
-  for f in "$LOG_DIR/$1.log" "$LOG_DIR/$1.log.1"; do
+  local f line log
+  log=$(read_log "$1")
+  for f in "$log" "$log.1"; do
     line=$(grep -oE "^\[$1\] [0-9T:+-]+ $2" "$f" 2>/dev/null | tail -1)
     if [ -n "$line" ]; then printf '%s\n' "$line"; return 0; fi
   done
@@ -2595,9 +2612,9 @@ cmd_status() {
     else
       echo "  not loaded"
     fi
-    if [ -f "$LOG_DIR/$job.log" ]; then
+    if [ -f "$(read_log "$job")" ]; then
       echo "  --- job log, every run (hand or scheduled) ---"
-      tail -n 3 "$LOG_DIR/$job.log" | sed 's/^/  /'
+      tail -n 3 "$(read_log "$job")" | sed 's/^/  /'
     fi
   done
   if [ -s "$FAIL_LOG" ]; then
@@ -2651,7 +2668,7 @@ failure_resolved() { # job, failure-timestamp
 
 cmd_logs() {
   local job="$1" lines="${2:-40}"
-  tail -n "$lines" "$LOG_DIR/$job.log"
+  tail -n "$lines" "$(read_log "$job")"
 }
 
 # Is the automation layer itself alive? For every job installed on this

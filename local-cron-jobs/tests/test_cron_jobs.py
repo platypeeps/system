@@ -1281,28 +1281,58 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         self.assertFalse((state / ".private.unreported").exists())
         self.assertEqual(list(state.parent.glob("logs.from-checkout-*")), [])
 
-    def test_a_run_that_holds_its_lock_defers_the_move(self):
+    def test_a_run_that_holds_its_lock_keeps_only_its_own_files(self):
         # Round 6: a run of older code holds .<job>.flock in the checkout's
         # logs/ and writes its log and report record there. Parking its
         # log split the run from its record; parking its lock let a second
-        # run take HOME's. While any run holds a lock there, the move waits.
+        # run take HOME's. sd:14065: waiting for every lock to be free at
+        # once starved the move, as lane-run-pack holds its lock most of
+        # the time. The held job's files stay; every other job's move.
         state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
         state.mkdir(parents=True, exist_ok=True)
         (state / "other.log").write_text("other bytes\n")
         (state / ".other.flock").write_text("")
         old = self.fx.folder / "logs"
         (old / "other.log").write_text("the running run\n")
+        (old / ".other.runs").write_text("the running run's record\n")
+        (old / "private.log").write_text("an earlier private run\n")
+        (old / ".private.runs").write_text("private's record\n")
+        (old / "failures.log").write_text("an old failure\n")
         (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
         with (old / ".other.flock").open("ab") as held:
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
             result = self.fx.exec_job("private", extra_env=self.extra_env())
+            logs = self.run_script("logs", "other", env=self.extra_env())
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("a run holds its lock", result.stderr)
+        self.assertIn("a run holds its lock (.other.flock)", result.stderr)
         self.assertFalse(old.is_symlink())
+        self.assertEqual(sorted(p.name for p in old.iterdir()),
+                         [".gitkeep", ".other.flock", ".other.runs", "other.log"])
         self.assertEqual((old / "other.log").read_text(), "the running run\n")
-        self.assertTrue((old / ".other.flock").exists())
-        self.assertIn("[private]", (old / "private.log").read_text())
+        self.assertTrue((state / "private.log").read_text().startswith("an earlier private run\n"))
+        self.assertIn("[private]", (state / "private.log").read_text())
+        self.assertEqual((state / "failures.log").read_text(), "an old failure\n")
+        self.assertEqual((state / "other.log").read_text(), "other bytes\n")
         self.assertEqual(list(state.parent.glob("logs.from-checkout-*")), [])
+        # A reader finds the held job's live log where it still is.
+        self.assertEqual(logs.stdout, "the running run\n", logs.stderr)
+
+    def test_a_job_named_as_another_jobs_prefix_keeps_only_its_own(self):
+        # A held job's files are matched by its exact name: holding `ab`
+        # keeps neither `ab-c`'s files nor `a`'s.
+        state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
+        old = self.fx.folder / "logs"
+        for name in ("ab.log", "ab-c.log", ".ab-c.runs", "a.log", ".a.runs", "ab.debug.1.log"):
+            (old / name).write_text(name + "\n")
+        (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        with (old / ".ab.flock").open("ab") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = self.fx.exec_job("private", extra_env=self.extra_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(p.name for p in old.iterdir()),
+                         [".ab.flock", ".gitkeep", "ab.debug.1.log", "ab.log"])
+        for name in ("ab-c.log", ".ab-c.runs", "a.log", ".a.runs"):
+            self.assertEqual((state / name).read_text(), name + "\n")
 
     def test_the_move_holds_every_job_lock_while_it_moves(self):
         # Round 7, class check-then-act: the move probed each lock, let it
@@ -1326,9 +1356,9 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
             "        except OSError:\n"
             "            state = 'held'\n"
             f"    open({str(probe)!r}, 'w').write(state)\n"
-            "def move_pair(old, new, link, aside=False):\n"
+            "def move_pair(old, new, link, aside=False, **kw):\n"
             "    ask(old)\n"
-            "    return real.move_pair(old, new, link, aside)\n"
+            "    return real.move_pair(old, new, link, aside, **kw)\n"
             "if __name__ == '__main__':\n"
             "    if '--check' not in sys.argv:\n"
             "        ask([a for a in sys.argv[1:] if not a.startswith('--')][0])\n"
@@ -1355,7 +1385,7 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
             "sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))\n"
             "import runtime_move_real as real\n"
             "in_both = real.in_both\n"
-            "def move_pair(old, new, link, aside=False):\n"
+            "def move_pair(old, new, link, aside=False, **kw):\n"
             "    with open(os.path.join(old, '.other.flock'), 'ab') as fh:\n"
             "        try:\n"
             "            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
@@ -1363,7 +1393,7 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
             "        except OSError:\n"
             "            state = 'held'\n"
             f"    open({str(probe)!r}, 'w').write(state)\n"
-            "    return real.move_pair(old, new, link, aside)\n")
+            "    return real.move_pair(old, new, link, aside, **kw)\n")
         state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
         state.mkdir(parents=True, exist_ok=True)
         (state / "other.log").write_text("an earlier run\n")
@@ -1395,11 +1425,15 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
             f"exec '{real}' \"$@\"\n")
         (stubs / "perl").chmod(0o755)
         old = self.fx.folder / "logs"
+        # private's report waits beside a log in both places, so its
+        # files stay and the run writes in the checkout (sd:14065).
+        state.mkdir(parents=True, exist_ok=True)
+        (state / "private.log").write_text("other bytes\n")
+        (old / "private.log").write_text("the run the record names\n")
+        (old / ".private.unreported").write_text("0 20260101T000000Z-1 1 2 1\n")
         (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
         env = {**self.extra_env(), "PATH": self.fx.path(stubs)}
-        with (old / ".other.flock").open("ab") as held:
-            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            result = self.fx.exec_job("private", extra_env=env)
+        result = self.fx.exec_job("private", extra_env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(old.is_symlink())
         self.assertEqual(answer.read_text(), "held")

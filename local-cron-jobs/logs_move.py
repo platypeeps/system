@@ -1,6 +1,6 @@
 """Move cron-jobs' logs/ out of the checkout, with every job lock held.
 
-    python3 -I logs_move.py OLD NEW
+    python3 -I logs_move.py OLD NEW [JOB]
 
 cron-jobs.sh runs this before each run while OLD, the checkout's logs/,
 is a real folder (sd:13544). The decision and the move are one step: a
@@ -13,18 +13,26 @@ only a `<job>.log` there, and keeps them through the move. A run that
 starts meanwhile finds its lock held and skips, as for any overlap. A
 run that writes in OLD takes its lock under the same lock for NEW
 (cron-jobs.sh take_lock), so none makes a lock here mid-move.
-Then, with no run able to write there:
+Then, with no run able to write there but the ones holding a lock:
 
-- a lock some run holds: nothing moves, exit 3;
-- a waiting report (`.<job>.unreported`, `.<job>.reporting.<run>`) and
-  an entry in both places: nothing moves, exit 3. The record names a
-  byte offset in its own log, so neither may be parked from the other;
-- else runtime_move moves OLD's entries and parks an entry in both.
+- a job whose lock some run holds keeps its files in OLD, where that
+  run writes: waiting for every lock at once starved the move, as a
+  lane job holds its lock most of the time (sd:14065);
+- a job with a waiting report (`.<job>.unreported`,
+  `.<job>.reporting.<run>`) and an entry of its own in both places
+  keeps its files too. The record names a byte offset in its own log,
+  so neither may be parked from the other;
+- runtime_move moves every other entry and parks one in both.
   OLD stays a real folder with its .gitkeep: an older pin checks it
   out again (sd:13544 review), so no link replaces it.
 
-Exit 0: moved, or nothing to move. 3: the move waits, the reason on
-stderr; the caller writes in OLD. 1: the move failed. 2: bad arguments.
+A job's files are `<job>.log`, `<job>.log.*`, `<job>.debug.*` and
+`.<job>.*`, matched against the kept job's exact name; a name another
+kept job's prefix also matches stays, the safe side.
+
+Exit 0: moved, or nothing to move, or only other jobs' files wait.
+3: JOB's files wait, the reason on stderr; the caller writes in OLD.
+1: the move failed. 2: bad arguments.
 """
 
 import fcntl
@@ -35,12 +43,15 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "lib"))
 import runtime_move  # noqa: E402
 
-WAITING = (".*.unreported", ".*.reporting.*")
+
+def waits(why, job):
+    print(f"cron-jobs: {why}; {job}'s files stay in the checkout's logs/, and their move waits",
+          file=sys.stderr)
 
 
-def waits(why):
-    print(f"cron-jobs: {why}; this run writes in the checkout's logs/, and the move waits", file=sys.stderr)
-    return 3
+def owns(job, name):
+    """Whether entry `name` in logs/ is one of `job`'s files."""
+    return (name == f"{job}.log" or name.startswith((f"{job}.log.", f"{job}.debug.", f".{job}.")))
 
 
 def lock_names(names):
@@ -58,46 +69,63 @@ def lock_names(names):
     return sorted(locks)
 
 
-def move(old, new):
+def move(old, new, job=None):
     if os.path.islink(old) or not os.path.isdir(old):
         return 0
-    held = []
+    held, kept = [], {}
     try:
         for name in lock_names(os.listdir(old)):
             path = os.path.join(old, name)
             if os.path.islink(path) or (os.path.lexists(path) and not os.path.isfile(path)):
                 continue
+            owner = name[1:-len(".flock")]
             try:
                 lock = open(path, "ab")
             except OSError as exc:
-                return waits(f"cannot open the lock {name} ({exc.strerror})")
+                kept[owner] = f"cannot open the lock {name} ({exc.strerror})"
+                continue
             held.append(lock)
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
-                return waits(f"a run holds its lock ({name})")
+                kept[owner] = f"a run holds its lock ({name})"
         names = os.listdir(old)
-        waiting = sorted(n for n in names if any(fnmatch.fnmatch(n, w) for w in WAITING))
-        both = runtime_move.in_both(old, new)
-        if waiting and both:
-            return waits(f"a report waits ({waiting[0]}) and {both[0]} is in both places")
-        return 0 if runtime_move.move_pair(old, new, False, True) else 1
+        both = set(runtime_move.in_both(old, new))
+        for name in names:
+            if fnmatch.fnmatch(name, ".*.unreported"):
+                owner = name[1:-len(".unreported")]
+            elif fnmatch.fnmatch(name, ".*.reporting.*"):
+                owner = name[1:name.rindex(".reporting.")]
+            else:
+                continue
+            mine = sorted(n for n in both if owns(owner, n))
+            if mine and owner not in kept:
+                kept[owner] = f"a report waits ({name}) and {mine[0]} is in both places"
+        for owner, why in sorted(kept.items()):
+            waits(why, owner)
+        skip = {n for n in names if any(owns(k, n) for k in kept)}
+        if not runtime_move.move_pair(old, new, False, True, skip=skip):
+            return 1
+        # 3: the caller's own files stayed, so it writes where they are.
+        return 3 if job is not None and (job in kept or any(owns(job, n) for n in skip)) else 0
     finally:
         for lock in held:
             lock.close()
 
 
 def main(argv):
-    if len(argv) != 2 or not all(os.path.isabs(p) and "\n" not in p for p in argv):
+    if (len(argv) not in (2, 3) or not all(os.path.isabs(p) and "\n" not in p for p in argv[:2])
+            or (len(argv) == 3 and not argv[2])):
         print(__doc__.strip().splitlines()[2].strip(), file=sys.stderr)
         return 2
-    old, new = (os.path.normpath(p) for p in argv)
+    old, new = (os.path.normpath(p) for p in argv[:2])
+    job = argv[2] if len(argv) == 3 else None
     parent = os.path.dirname(new)
     os.makedirs(parent, exist_ok=True)
     # runtime_move.main's lock for NEW: one mover at a time, of either kind.
     with open(os.path.join(parent, f".{os.path.basename(new)}.move.lock"), "a") as gate:
         fcntl.flock(gate, fcntl.LOCK_EX)
-        return move(old, new)
+        return move(old, new, job)
 
 
 if __name__ == "__main__":
