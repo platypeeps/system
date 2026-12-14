@@ -67,13 +67,13 @@ def main(argv):
     chosen, refused = choose(servers.split(), rules.replace(",", " ").split(), definitions(claude_json))
     if refused:
         server, why = refused
-        print(f"ERROR: job {job}: JOB_MCP_SERVERS server {json.dumps(server)} {why}", file=sys.stderr)
+        print(f"ERROR: job {job}: JOB_MCP_SERVERS server {json.dumps(server, ensure_ascii=False)} {why}", file=sys.stderr)
         return 1
     try:
         write(out, {"mcpServers": chosen})
     except OSError as error:
         # One line, as a refusal: the run stops before claude starts.
-        named = " ".join(json.dumps(server) for server in chosen)
+        named = " ".join(json.dumps(server, ensure_ascii=False) for server in chosen)
         print(f"ERROR: job {job}: JOB_MCP_SERVERS server {named}: cannot write {out}: {error.strerror}",
               file=sys.stderr)
         return 1

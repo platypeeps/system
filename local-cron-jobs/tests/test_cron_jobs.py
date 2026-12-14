@@ -514,6 +514,13 @@ class PromptJobPermissionsTest(unittest.TestCase):
     def test_a_server_name_matches_its_rule_exactly(self):
         self.assert_refused(self.mcp_job("alp", rules="Read mcp__alpha__search"), "alp")
 
+    def test_a_name_that_is_no_server_name_is_refused(self):
+        # Class pass on sd:14045: the refusal names the server as the job
+        # file wrote it, non-ASCII too, not as a JSON escape.
+        for server in ("al/pha", "<b>", "\u00e4lpha"):
+            with self.subTest(server=server):
+                self.assert_refused(self.mcp_job(server, rules="Read mcp__alpha"), server)
+
     def test_dependabot_daily_names_its_tools(self):
         text = (pathlib.Path(__file__).resolve().parents[1] / "examples" / "dependabot-daily.job").read_text()
         self.assertRegex(text, r'(?m)^JOB_ALLOWED_TOOLS=')
