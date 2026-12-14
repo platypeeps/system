@@ -112,14 +112,24 @@ def store(secret: str, key_id: str, secret_key: str) -> str:
     value = payload(key_id, secret_key)
     item = {"title": title, "category": "API_CREDENTIAL",
             "fields": [{"id": "credential", "type": "CONCEALED", "label": "credential", "value": value}]}
-    status, _ = op(["item", "create", "--vault", where, "--format", "json", "-"], json.dumps(item))
-    if status != 0:
-        raise Failed("op could not create item %s in vault %s (exit %d)" % (title, where, status))
     ref = "op://%s/%s/credential" % (where, title)
-    status, held = op(["read", "--no-newline", ref])
+    try:
+        status, _ = op(["item", "create", "--vault", where, "--format", "json", "-"], json.dumps(item))
+        if status != 0:
+            raise Failed("op could not create item %s in vault %s (exit %d)" % (title, where, status))
+        status, held = op(["read", "--no-newline", ref])
+    except (SystemExit, KeyboardInterrupt):
+        # An interrupt inside op's create or read-back: the item may exist
+        # for a key the caller deletes next (sd:14051).
+        if not drop(ref):
+            sys.stderr.write("aws-setup.sh: could not delete the 1Password item %s; if it "
+                             "exists, delete it by hand\n" % title)
+        raise
     if status != 0 or held != value:
-        drop(ref)
-        raise Failed("item %s did not read back as stored; it was deleted" % title)
+        if drop(ref):
+            raise Failed("item %s did not read back as stored; it was deleted" % title)
+        raise Failed("item %s did not read back as stored and could not be deleted; "
+                     "delete it by hand" % title)
     return ref
 
 
@@ -182,12 +192,14 @@ def credentials_file() -> Path:
     return Path(os.environ.get("AWS_SHARED_CREDENTIALS_FILE") or Path.home() / ".aws" / "credentials").resolve()
 
 
-def strip_static(profile: str) -> None:
+def strip_static(profile: str, fields: tuple[str, ...] = STATIC, add: str = "") -> None:
     """Take the static key lines of [profile] out of the credentials file:
     the CLI reads them before credential_process, an empty one too. Other
-    lines and profiles stay as they are; a temp file and a rename."""
+    lines and profiles stay as they are; a temp file and a rename. `add`
+    goes in under the [profile] header, a new one at the end if none:
+    put_static's way to write a value off the argument list."""
     path = credentials_file()
-    if not path.is_file():
+    if not path.is_file() and not add:
         return
     # Read as botocore's RawConfigParser reads it (review of sd:13913):
     # a line starting `#` or `;` is a comment; a header is SECTCRE's match,
@@ -195,7 +207,8 @@ def strip_static(profile: str) -> None:
     # `:` separates, an option name in any case is the same option; a
     # deeper-indented line goes on the value above, and goes with it.
     section, out, skipping, indent = None, [], False, 0
-    for line in path.read_text(encoding="utf-8").splitlines(keepends=True):
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    for line in text.splitlines(keepends=True):
         stripped = line.strip()
         lead = len(line) - len(line.lstrip())
         if skipping and (not stripped or lead > indent):
@@ -206,12 +219,29 @@ def strip_static(profile: str) -> None:
             pass
         elif header:
             section = header.group("header")
-        elif section == profile and re.split(r"[=:]", stripped, maxsplit=1)[0].strip().lower() in STATIC:
+            if section == profile and add:
+                out += [line if line.endswith("\n") else line + "\n", add]
+                add = ""
+                continue
+        elif section == profile and re.split(r"[=:]", stripped, maxsplit=1)[0].strip().lower() in fields:
             skipping, indent = True, lead
             continue
         out.append(line)
+    if add:
+        if out and not out[-1].endswith("\n"):
+            out[-1] += "\n"
+        out += ["[%s]\n" % profile, add]
     tmp = path.with_name(path.name + ".aws-setup-tmp")
+    path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write("".join(out))
     os.replace(tmp, path)
+
+
+def put_static(profile: str, field: str, value: str) -> None:
+    """Set `field` of [profile] in the credentials file; the value goes on
+    no argument list, as `aws configure set` would put it (sd:14051)."""
+    if "\n" in value or "\r" in value:
+        raise ValueError("a %s holds a line break" % field)
+    strip_static(profile, (field,), "%s = %s\n" % (field, value))

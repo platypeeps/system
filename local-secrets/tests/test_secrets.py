@@ -1033,6 +1033,39 @@ class ShellCache(Fixture):
                 out = self.source(shell, "", "SERVICE_KEY")
                 self.assertEqual(out.stdout, "SERVICE_KEY=\n", out.stderr)
 
+    def test_a_missing_default_keeps_a_later_deliberate_empty_export(self):
+        # sd:14051: the foot unset every name the cache lacked, so a later
+        # line that exports it empty on purpose lost its value.
+        self.shell.write_text(ENV_SH + 'export SERVICE_KEY=""\n')
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.cache.unlink()
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                out = self.source(shell, "", "SERVICE_KEY GH_TOKEN")
+                self.assertEqual(out.stdout, "SERVICE_KEY=\nGH_TOKEN unset\n", out.stderr)
+
+    def test_a_missing_default_keeps_a_later_target_override(self):
+        # sd:14051: a missing default secret erased a valid override a
+        # later line set from another variable.
+        self.shell.write_text(ENV_SH + '[ -z "$OVERRIDE" ] || export SERVICE_KEY="$OVERRIDE"\n')
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.cache.unlink()
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                out = self.source(shell, "OVERRIDE=target", "SERVICE_KEY")
+                self.assertEqual(out.stdout, "SERVICE_KEY=target\n", out.stderr)
+
+    def test_a_rerun_replaces_the_foot_before_sd_14051(self):
+        importer = self.module("secrets_import")
+        before = ("#!/bin/sh\n" + importer.SHELL_HEAD + "export A=1\n" + importer.PREV_FOOT).encode()
+        after = importer.shell_text(before, []).decode()
+        self.assertNotEqual(importer.PREV_FOOT, importer.SHELL_FOOT)
+        self.assertNotIn(importer.PREV_FOOT, after)
+        self.assertEqual(after.count(importer.SHELL_FOOT), 1)
+        self.assertTrue(after.endswith(importer.SHELL_FOOT))
+
     def test_a_copy_of_a_missing_secret_reads_it_empty(self):
         # Round 7 of sd:11683 unset a copy (GITHUB_TOKEN="x-$GH_TOKEN") by
         # the mark its value carried; sd:13900 rules out a stand-in value,

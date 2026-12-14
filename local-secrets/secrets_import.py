@@ -433,13 +433,21 @@ SHELL_HEAD = """\
 """ + _LOAD % dict(_PARAMS, miss="")
 SHELL_FOOT = """\
 for __st_v in $(set | sed -n 's/^__st_u_\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do
-    unset "$__st_v" "__st_u_$__st_v"
+    eval "[ -n \\"\\${$__st_v-}\\" ]" || unset "$__st_v"
+    unset "__st_u_$__st_v"
 done
 eval "unset __st_v __st_t __st_c __st_names ${__st_names:-}"
 [ -z "$__st_x" ] || set -x
 [ -z "$__st_vb" ] || set -v
 unset __st_x __st_vb
 """
+#: The foot before sd:14051, which unset a marked name a later line had
+#: set again; a rerun replaces it.
+PREV_FOOT = SHELL_FOOT.replace(
+    """    eval "[ -n \\"\\${$__st_v-}\\" ]" || unset "$__st_v"
+    unset "__st_u_$__st_v"
+""", """    unset "$__st_v" "__st_u_$__st_v"
+""")
 #: The blocks before sd:13900, which marked a missing name with a value;
 #: a rerun replaces them and every line that read the mark.
 LEGACY_HEAD = """\
@@ -475,13 +483,22 @@ def shell_text(before: bytes, entries: list[Entry]) -> bytes:
     # unsets each marked variable; a branch empty on purpose stays empty.
     # A line that copies a missing secret (B="x-$A") reads it empty: no
     # value marks it any more (sd:13900).
+    # The foot keeps a marked name a later line set non-empty; one a later
+    # plain line sets (empty on purpose too) is not marked at all (sd:14051).
+    # ponytail: textual, so a plain line in a branch not taken leaves the
+    # name empty, not unset; instrument plain lines if that ever matters.
+    switched = {e.number for e in entries}
     for e in entries:
-        lines[e.number - 1] = f'{e.prefix}{e.var}="${{{secrets_cache.var(e.secret)}-{new_form(e.var)}}}"{e.tail}'
+        again = re.compile(rf"(?:^|[\s;&|(]){re.escape(e.var)}=")
+        later = any(again.search(line) for n, line in enumerate(lines[e.number:], e.number + 1)
+                    if n not in switched)
+        miss = "" if later else new_form(e.var)
+        lines[e.number - 1] = f'{e.prefix}{e.var}="${{{secrets_cache.var(e.secret)}-{miss}}}"{e.tail}'
     head = [lines.pop(0)] if lines and lines[0].startswith("#!") else []
     # A rerun over a switched file: one load block and one cleanup, the
     # cleanup last, so a line appended after it still reads the cache.
     body = "\n".join(lines)
-    for block in (SHELL_HEAD, SHELL_FOOT, LEGACY_HEAD, LEGACY_FOOT):
+    for block in (SHELL_HEAD, SHELL_FOOT, PREV_FOOT, LEGACY_HEAD, LEGACY_FOOT):
         body = body.replace(block, "", 1)
     text = "\n".join(head + [SHELL_HEAD + body]) + ("" if body.endswith("\n") else "\n") + SHELL_FOOT
     return text.encode("utf-8", "surrogateescape")
