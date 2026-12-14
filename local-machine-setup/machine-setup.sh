@@ -3180,20 +3180,14 @@ sys.exit(0 if ours else 1)
 PY
 }
 
-# cron-jobs.sh install or uninstall for one job. A failure is reported and
-# returned: cron-jobs.sh refuses both while a run holds the job's lock
-# (sd:3317), and launchd can refuse a bootstrap. A refused job keeps its
-# plist as it was, so the next update finds the same drift and retries.
-# A caller that only reports appends `|| :`: lane-run fires every five
-# minutes, so ending the nightly run under set -e would skip every later
-# stage. One that acts on the result reads it: runner_step_base, whose
-# failed install keeps a dropped runner (sd:14001 lane review).
+# cron-jobs.sh install or uninstall for one job. A failure is reported and the
+# stage goes on: cron-jobs.sh refuses both while a run holds the job's lock
+# (sd:3317), and lane-run fires every five minutes, so ending the nightly run
+# under set -e would skip every later stage. A refused job keeps its plist as
+# it was, so the next update finds the same drift and retries.
 cron_jobs() { # install|uninstall, job
-  try_run "$ROOT/local-cron-jobs/cron-jobs.sh" "$1" "$2" || {
-    cj_rc=$?
+  try_run "$ROOT/local-cron-jobs/cron-jobs.sh" "$1" "$2" ||
     echo "  FAILED  $2 — cron-jobs.sh $1 $2 did not finish; the next update retries it"
-    return "$cj_rc"
-  }
 }
 
 # The jobs the repository itself says every machine runs: the entries of
@@ -3322,7 +3316,7 @@ stage_cron() {
       jp="$HOME/Library/LaunchAgents/$LABEL_PREFIX.cron.$j.plist"
       if [ -f "$jp" ] && cron_plist_ours "$jp" "$j" 2>/dev/null; then
         echo "  EXTRA   $j — installed, but it waits for a step's own calendar (DIFFERS above)"
-        cron_jobs uninstall "$j" || :
+        cron_jobs uninstall "$j"
       fi
       continue
     fi
@@ -3372,7 +3366,7 @@ stage_cron() {
     [ ! -f "$jp" ] || cron_plist_ours "$jp" "$j" 2>/dev/null || owner=$?
     if [ ! -f "$jp" ]; then
       echo "  MISSING $j — no plist installed"
-      cron_jobs install "$j" || :
+      cron_jobs install "$j"
     elif [ "$owner" = 1 ]; then
       echo "  FOREIGN $j — in this profile, but another installer's agent holds its label; left in place"
     elif ! "$ROOT/local-cron-jobs/cron-jobs.sh" verify "$j" >/dev/null 2>&1 &&
@@ -3387,19 +3381,19 @@ stage_cron() {
       echo "  PENDING $j — reinstalls once its own run ends ($LABEL_PREFIX.cron-reinstall.$j)"
     elif ! "$ROOT/local-cron-jobs/cron-jobs.sh" verify "$j" >/dev/null 2>&1; then
       echo "  STALE   $j — installed plist no longer matches the generator"
-      cron_jobs install "$j" || :
+      cron_jobs install "$j"
     # A plist can be present and current yet not registered with launchd — a
     # failed bootstrap, a bootout, files restored onto a machine that never
     # loaded them. No content check can see that; ask launchd. install
     # bootstraps, so re-running it is the repair as well as the install.
     elif ! launchctl print "gui/$(id -u)/$LABEL_PREFIX.cron.$j" >/dev/null 2>&1; then
       echo "  UNLOADED $j — plist current but launchd is not running it"
-      cron_jobs install "$j" || :
+      cron_jobs install "$j"
     # Its FAILED line is above. A deferred install can load and record the
     # plist, then fail at `launchctl enable`: verify and launchd then read
     # fine, and only an install clears the record (sd:9826 review).
     elif [ -f "$jf" ]; then
-      cron_jobs install "$j" || :
+      cron_jobs install "$j"
     else
       echo "  ok      $j"
     fi
@@ -3436,17 +3430,14 @@ stage_cron() {
         # given them their base calendars back (runner_unscheduled), so
         # left installed beside them it ran each step twice (sd:13877).
         # One whose chain could not be restored whole is in $jobs
-        # (runner_chain), so it is not here; one whose restore failed
-        # this run stays too (runner_unscheduled named it).
-        0) if printf '%s\n' $unrestored_runners | grep -qxF -- "$xj"; then
-             :
-           elif ! { [ "${xj#runner-}" != "$xj" ] && [ -f "$ROOT/local-cron-jobs/examples/$xj.job" ]; } &&
+        # (runner_chain), so it is not here.
+        0) if ! { [ "${xj#runner-}" != "$xj" ] && [ -f "$ROOT/local-cron-jobs/examples/$xj.job" ]; } &&
               printf '%s\n' "$defined_jobs" | grep -qxF "$xj" &&
               ! { sd_hub_only "$LABEL_PREFIX.cron.$xj" && is_satellite && ! hub_holder; }; then
              echo "  DIFFERS $xj — has a job file, but neither this profile nor this host's folder names it; left installed: add it to $PROFILE.cron, or run local-cron-jobs/cron-jobs.sh uninstall $xj"
            else
              echo "  EXTRA   $xj — installed but no longer in this profile"
-             cron_jobs uninstall "$xj" || :
+             cron_jobs uninstall "$xj"
            fi ;;
         1) echo "  FOREIGN $xj — not installed by local-cron-jobs; left in place" ;;
         *) echo "  UNKNOWN $xj — cannot tell who installed it; left in place" ;;
@@ -4698,8 +4689,6 @@ RHEOF
     held_steps="$held_steps $rh_steps"
   done
 }
-# A tab, the field separator of runner_step_undo's records.
-TAB=$(printf '\t')
 # The cron stage's post-condition (sd:13704 lead ruling): each wanted
 # step of a runner is scheduled itself, or named by a runner installed
 # here whose own JOB_SCHEDULE is a calendar. A wanted runner not held is
@@ -4711,21 +4700,10 @@ TAB=$(printf '\t')
 # Such a step gets its example's BASE_SCHEDULE, the calendar it had
 # before the runners, back in its config copy, with one DIFFERS line
 # naming why. A calendar that cannot be read leaves the step as it is.
-# A dropped runner is still installed until the sweep: a step of it that
-# cannot take its calendar back (a failed write or install) keeps the
-# chain whole as runner_chain does. Its later steps are not restored,
-# its earlier ones are put back as they were, and it is named in
-# unrestored_runners, which the sweep leaves installed. Before, a FAILED
-# install read as done, and the sweep removed the runner: sd-db-backup
-# then ran nowhere (sd:14001 lane review).
 runner_unscheduled() { # wanted jobs
-  unrestored_runners=''
   for ru_file in "$ROOT/local-cron-jobs/examples"/runner-*.job; do
     ru_job=$(basename "$ru_file" .job)
-    ru_dropped='' ru_undo='' ru_failed=''
-    printf '%s\n' "$1" | grep -qxF -- "$ru_job" || ru_dropped=1
     for ru_step in $(runner_steps "$ru_file"); do
-      [ -z "$ru_failed" ] || break
       printf '%s\n' "$1" | grep -qxF -- "$ru_step" || continue
       ! { sd_hub_only "$LABEL_PREFIX.cron.$ru_step" && is_satellite && ! hub_holder; } || continue
       # Silence alone is a manual step: a step or a runner with no file,
@@ -4741,40 +4719,9 @@ runner_unscheduled() { # wanted jobs
         [ "$rc_kind" = manual ] || continue
         ru_why="$ru_job is manual in $(cron_job_file "$ru_job")"
       fi
-      if runner_step_base "$ru_step" "$ru_why"; then
-        [ -z "$ru_dropped" ] || [ -z "$rsb_undo" ] || ru_undo="$ru_undo$rsb_undo
-"
-      elif [ -n "$ru_dropped" ]; then
-        ru_failed=$ru_step
-        # The failed step's own copy goes back; its install failed, so
-        # no plist of it runs the calendar.
-        [ -z "$rsb_undo" ] || runner_step_undo "$rsb_undo" ""
-      fi
+      runner_step_base "$ru_step" "$ru_why"
     done
-    [ -n "$ru_failed" ] || continue
-    unrestored_runners="$unrestored_runners $ru_job"
-    while IFS= read -r ru_line; do
-      [ -z "$ru_line" ] || runner_step_undo "$ru_line" install
-    done <<RUEOF
-$ru_undo
-RUEOF
-    echo "  DIFFERS $ru_job — \`!$ru_job\` is not followed: $ru_failed could not take its base calendar back (FAILED above), so the runner stays and runs its steps in order; the next update retries"
   done
-}
-# Put a step copy runner_step_base rewrote back as it was: the record is
-# "step<TAB>file<TAB>backup". With `install`, reinstall it too, since its
-# plist now runs the base calendar the copy no longer names.
-runner_step_undo() { # record, [install]
-  rsu_step=${1%%"$TAB"*}
-  rsu_rest=${1#*"$TAB"}
-  rsu_file=${rsu_rest%%"$TAB"*}
-  rsu_backup=${rsu_rest#*"$TAB"}
-  if ! run_ok sh -c 'cp "$1" "$2.tmp" && mv -f "$2.tmp" "$2"' sh "$rsu_backup" "$rsu_file"; then
-    echo "  FAILED  $rsu_step — its base calendar stays in $rsu_file; the copy before it is $rsu_backup"
-    return 0
-  fi
-  echo "  DIFFERS $rsu_step — put back as it was in $rsu_file: its runner stays"
-  [ -z "$2" ] || cron_jobs install "$rsu_step" || :
 }
 # A runner's chain stays whole (sd:13877 review). A runner runs none of
 # its steps beside one that keeps a calendar, so calendars put back one
@@ -4853,7 +4800,6 @@ runner_calendar() { # job, [step it decides]
 # Put a step's BASE_SCHEDULE back in its config copy (backup kept) and
 # reinstall it; a copy in another folder is never written: DIFFERS alone.
 runner_step_base() { # step, why
-  rsb_undo=''
   rsb_base=$(sed -n 's/^# BASE_SCHEDULE="\([^"]*\)"$/\1/p' "$ROOT/local-cron-jobs/examples/$1.job" 2>/dev/null | head -n 1)
   rsb_file=$(cron_job_file "$1") || rsb_file=""
   if [ -z "$rsb_base" ]; then
@@ -4865,15 +4811,11 @@ runner_step_base() { # step, why
     return 0
   fi
   echo "  DIFFERS $1 — $2; its base calendar ($rsb_base) is back in $rsb_file"
-  # backup_file sets bf_to in this shell; the rewrite is one rename, so
-  # a failure before it leaves the copy as it was.
-  bf_to=''
-  run_ok backup_file "$rsb_file" || return 1
-  run_ok sh -c '{ grep -vF -- "$3" "$2" || :; } | sed "s/^JOB_SCHEDULE=.*/JOB_SCHEDULE=\"$1\"/" > "$2.tmp" &&
-      printf "%sJOB_SCHEDULE=\"%s\"\n" "$3" "$1" >> "$2.tmp" && mv -f "$2.tmp" "$2"' \
-    sh "$rsb_base" "$rsb_file" "$RESTORED_MARK" || return 1
-  [ -z "$bf_to" ] || rsb_undo="$1$TAB$rsb_file$TAB$bf_to"
-  cron_jobs install "$1"
+  run_ok backup_file "$rsb_file" &&
+    run_ok sh -c '{ grep -vF -- "$3" "$2" || :; } | sed "s/^JOB_SCHEDULE=.*/JOB_SCHEDULE=\"$1\"/" > "$2.tmp" &&
+        printf "%sJOB_SCHEDULE=\"%s\"\n" "$3" "$1" >> "$2.tmp" && mv -f "$2.tmp" "$2"' \
+      sh "$rsb_base" "$rsb_file" "$RESTORED_MARK" &&
+    cron_jobs install "$1"
 }
 # Ask the fence once, in the main shell, before any pipeline.
 hub_ask() { plain_hub || hub_holder || :; }
@@ -4914,7 +4856,7 @@ dispatch_pack_ok() {
   dp_plist="$HOME/Library/LaunchAgents/$LABEL_PREFIX.cron.build-dispatch.plist"
   if [ -f "$dp_plist" ] && cron_plist_ours "$dp_plist" build-dispatch 2>/dev/null; then
     echo "  EXTRA   build-dispatch — installed on that pack, where its tick dispatches nothing; uninstalled"
-    cron_jobs uninstall build-dispatch || :
+    cron_jobs uninstall build-dispatch
   fi
   return 1
 }
