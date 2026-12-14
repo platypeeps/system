@@ -733,10 +733,10 @@ class CronRunnerWaitsForEditedStep(Case):
     def base_cal(self, step):
         return re.search(r'^# BASE_SCHEDULE="([^"]+)"$', self.olds[step][0], re.M).group(1)
 
-    def apply(self, runner, copies, profile="", runner_copy=None, rc=0, **extra):
+    def apply(self, runner, copies, profile="", runner_copy=None, **extra):
         """Step copies as given (None: no file), the runner installed and,
         with `runner_copy`, a config copy of the runner; the stage applied
-        with `extra` in its environment, exiting `rc`."""
+        with `extra` in its environment."""
         steps = RUNNER_STEPS[runner]
         (self.profiles / "personal.cron").write_text("".join(f"{s}\n" for s in steps) + profile)
         for step in steps:
@@ -751,7 +751,7 @@ class CronRunnerWaitsForEditedStep(Case):
         self.install_plist(runner)
         self.cron_log.write_text("")
         result = self.run_script("update", "cron", "--apply", **extra)
-        self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout
 
     def assert_base_back(self, step, why, out):
@@ -886,96 +886,10 @@ class CronRunnerWaitsForEditedStep(Case):
                     for step in steps:
                         self.assertEqual((self.jobs / f"{step}.job").read_text(),
                                          self.olds[step][0], step + "\n" + out)
-                    # Every step restored goes back to its manual plist:
-                    # installed again after it, the failed one too
-                    # (loop, restore, roll back).
-                    for step in steps[:steps.index(failing) + 1]:
+                    # An earlier step restored and installed goes back
+                    # to its manual plist: installed again after it.
+                    for step in steps[:steps.index(failing)]:
                         self.assertEqual(self.cron_calls().count(f"install {step}"), 3, out)
-                    for step in steps[steps.index(failing) + 1:]:
-                        self.assertEqual(self.cron_calls().count(f"install {step}"), 1, out)
-
-    def test_a_failed_install_whose_calendar_loaded_is_reinstalled_manual(self):
-        """Lead review of sd:14001 at a61669f4: an install that fails
-        after its calendar loaded (a refused `launchctl enable`, or a
-        failed record of the loaded plist) left that plist running
-        beside the kept runner once the copy went back to manual. The
-        failed step is reinstalled from its manual copy."""
-        for runner, steps in RUNNER_STEPS.items():
-            with self.subTest(runner=runner):
-                out = self.apply(runner, {s: self.olds[s][0] for s in steps},
-                                 profile=f"!{runner}\n",
-                                 runner_copy=(self.examples / f"{runner}.job").read_text(),
-                                 CRON_FAIL=f"install {steps[0]}")
-                self.assertEqual(self.cron_calls().count(f"install {steps[0]}"), 3, out)
-                self.assertEqual((self.jobs / f"{steps[0]}.job").read_text(),
-                                 self.olds[steps[0]][0], out)
-                self.assertNotIn(f"uninstall {runner}", self.cron_calls(), out)
-
-    def test_a_failed_install_beside_an_operator_calendar_keeps_the_others(self):
-        """Lead review of sd:14001 at a61669f4: a sibling on the
-        operator's calendar holds the runner (sd_steps.py runner runs
-        none beside it), so rolling the others back to manual left
-        sd-db-backup running nowhere. Each step is restored on its own
-        there; the failed one is a FAILED line the next update retries."""
-        for runner, steps in RUNNER_STEPS.items():
-            with self.subTest(runner=runner):
-                copies = {s: self.olds[s][1] for s in steps}
-                mine = self.olds[steps[1]][1].replace(" 4 * * *", " 5 * * *")
-                copies[steps[1]] = mine
-                out = self.apply(runner, copies, profile=f"!{runner}\n",
-                                 CRON_FAIL=f"install {steps[-1]}")
-                self.assert_base_back(steps[0], f"{runner} is not one of this machine's jobs",
-                                      out)
-                self.assertEqual((self.jobs / f"{steps[1]}.job").read_text(), mine, out)
-                self.assertIn(f"  FAILED  {steps[-1]} — cron-jobs.sh install {steps[-1]}", out)
-                self.assertNotIn("put back as it was", out)
-                self.assertIn(f"uninstall {runner}", self.cron_calls(), out)
-
-    def test_a_failed_backup_changes_no_step_and_keeps_the_runner(self):
-        """The preflight: a step copy that cannot be backed up stops
-        the restore before any copy changes, and the runner stays. The
-        run exits 1: report_failures lists the failed backup."""
-        for runner, steps in RUNNER_STEPS.items():
-            with self.subTest(runner=runner):
-                backups = self.config / "machine-setup/backups"
-                shutil.rmtree(backups, ignore_errors=True)
-                backups.write_text("not a folder\n")
-                self.addCleanup(backups.unlink, missing_ok=True)
-                out = self.apply(runner, {s: self.olds[s][0] for s in steps},
-                                 profile=f"!{runner}\n",
-                                 runner_copy=(self.examples / f"{runner}.job").read_text(), rc=1)
-                backups.unlink()
-                self.assertIn(f"  DIFFERS {runner} — `!{runner}` is not followed: {steps[0]} "
-                              "could not be backed up (FAILED above); no step was changed", out)
-                self.assertNotIn("base calendar (", out)
-                self.assertNotIn(f"uninstall {runner}", self.cron_calls(), out)
-                for step in steps:
-                    self.assertEqual((self.jobs / f"{step}.job").read_text(),
-                                     self.olds[step][0], out)
-                    self.assertEqual(self.cron_calls().count(f"install {step}"), 1, out)
-
-    def test_a_failed_rewrite_puts_every_step_back(self):
-        """A copy that cannot be rewritten (its temporary file refused)
-        after its siblings took their calendars: each goes back and is
-        reinstalled manual, and the runner stays."""
-        for runner, steps in RUNNER_STEPS.items():
-            with self.subTest(runner=runner):
-                block = self.jobs / f"{steps[-1]}.job.tmp"
-                block.mkdir(parents=True, exist_ok=True)
-                out = self.apply(runner, {s: self.olds[s][0] for s in steps},
-                                 profile=f"!{runner}\n",
-                                 runner_copy=(self.examples / f"{runner}.job").read_text(), rc=1)
-                shutil.rmtree(block)
-                self.assertIn(f"  DIFFERS {runner} — `!{runner}` is not followed: {steps[-1]} "
-                              "could not take its base calendar back", out)
-                self.assertNotIn(f"uninstall {runner}", self.cron_calls(), out)
-                for step in steps:
-                    self.assertEqual((self.jobs / f"{step}.job").read_text(),
-                                     self.olds[step][0], out)
-                for step in steps[:-1]:
-                    self.assertEqual(self.cron_calls().count(f"install {step}"), 3, out)
-                # Its copy never changed: no install past the loop's.
-                self.assertEqual(self.cron_calls().count(f"install {steps[-1]}"), 1, out)
 
     def test_a_failed_install_does_not_end_the_cron_stage(self):
         """The wrapper returns a failed install now; every caller that

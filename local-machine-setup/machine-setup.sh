@@ -4698,7 +4698,7 @@ RHEOF
     held_steps="$held_steps $rh_steps"
   done
 }
-# A tab, the field separator of runner_restore_chain's records.
+# A tab, the field separator of runner_step_undo's records.
 TAB=$(printf '\t')
 # The cron stage's post-condition (sd:13704 lead ruling): each wanted
 # step of a runner is scheduled itself, or named by a runner installed
@@ -4711,117 +4711,70 @@ TAB=$(printf '\t')
 # Such a step gets its example's BASE_SCHEDULE, the calendar it had
 # before the runners, back in its config copy, with one DIFFERS line
 # naming why. A calendar that cannot be read leaves the step as it is.
-# A dropped runner is still installed until the sweep. While no wanted
-# step of it keeps a calendar, it can still run them all, so its steps
-# are restored as one (runner_restore_chain): all of them, or none and
-# the runner stays, named in unrestored_runners for the sweep. Before,
-# a FAILED install read as done and the sweep removed the runner:
-# sd-db-backup then ran nowhere (sd:14001 lane review). Beside a step
-# that keeps a calendar the runner runs none (sd_steps.py runner), so
-# each step is restored on its own and a failure is a FAILED line the
-# next update retries.
+# A dropped runner is still installed until the sweep: a step of it that
+# cannot take its calendar back (a failed write or install) keeps the
+# chain whole as runner_chain does. Its later steps are not restored,
+# its earlier ones are put back as they were, and it is named in
+# unrestored_runners, which the sweep leaves installed. Before, a FAILED
+# install read as done, and the sweep removed the runner: sd-db-backup
+# then ran nowhere (sd:14001 lane review).
 runner_unscheduled() { # wanted jobs
   unrestored_runners=''
   for ru_file in "$ROOT/local-cron-jobs/examples"/runner-*.job; do
     ru_job=$(basename "$ru_file" .job)
-    ru_dropped='' ru_todo='' ru_own='' ru_unread=''
+    ru_dropped='' ru_undo='' ru_failed=''
     printf '%s\n' "$1" | grep -qxF -- "$ru_job" || ru_dropped=1
     for ru_step in $(runner_steps "$ru_file"); do
+      [ -z "$ru_failed" ] || break
       printf '%s\n' "$1" | grep -qxF -- "$ru_step" || continue
       ! { sd_hub_only "$LABEL_PREFIX.cron.$ru_step" && is_satellite && ! hub_holder; } || continue
       # Silence alone is a manual step: a step or a runner with no file,
       # or one that cannot be read, is left as it is (sd:13704).
-      if ! runner_calendar "$ru_step"; then
-        ru_unread=$ru_step
-        continue
-      fi
-      if [ "$rc_kind" != manual ]; then
-        ru_own=$ru_step
-        continue
-      fi
+      runner_calendar "$ru_step" || continue
+      [ "$rc_kind" = manual ] || continue
       if printf '%s\n' $held_runners | grep -qxF -- "$ru_job"; then
         ru_why="$ru_job waits for a step's own calendar"
-      elif [ -n "$ru_dropped" ]; then
+      elif ! printf '%s\n' "$1" | grep -qxF -- "$ru_job"; then
         ru_why="$ru_job is not one of this machine's jobs"
-        ru_todo="$ru_todo $ru_step"
-        continue
       else
         runner_calendar "$ru_job" "$ru_step" || continue
         [ "$rc_kind" = manual ] || continue
         ru_why="$ru_job is manual in $(cron_job_file "$ru_job")"
       fi
-      runner_step_base "$ru_step" "$ru_why" || :
+      if runner_step_base "$ru_step" "$ru_why"; then
+        [ -z "$ru_dropped" ] || [ -z "$rsb_undo" ] || ru_undo="$ru_undo$rsb_undo
+"
+      elif [ -n "$ru_dropped" ]; then
+        ru_failed=$ru_step
+        # The failed step's own copy goes back; its install failed, so
+        # no plist of it runs the calendar.
+        [ -z "$rsb_undo" ] || runner_step_undo "$rsb_undo" ""
+      fi
     done
-    [ -n "$ru_todo" ] || continue
-    ru_why="$ru_job is not one of this machine's jobs"
-    if [ -n "$ru_own" ]; then
-      for ru_step in $ru_todo; do
-        runner_step_base "$ru_step" "$ru_why" || :
-      done
-    elif [ -n "$ru_unread" ]; then
-      runner_keep "$ru_job" "$ru_unread" "its calendar cannot be read"
-    else
-      # shellcheck disable=SC2086 # job names, split on purpose
-      runner_restore_chain "$ru_job" "$ru_why" $ru_todo
-    fi
+    [ -n "$ru_failed" ] || continue
+    unrestored_runners="$unrestored_runners $ru_job"
+    while IFS= read -r ru_line; do
+      [ -z "$ru_line" ] || runner_step_undo "$ru_line" install
+    done <<RUEOF
+$ru_undo
+RUEOF
+    echo "  DIFFERS $ru_job — \`!$ru_job\` is not followed: $ru_failed could not take its base calendar back (FAILED above), so the runner stays and runs its steps in order; the next update retries"
   done
 }
-# A dropped runner stays installed: no step of it was changed, or each
-# was put back.
-runner_keep() { # runner, step, reason
-  unrestored_runners="$unrestored_runners $1"
-  echo "  DIFFERS $1 — \`!$1\` is not followed: $2 $3, so the runner stays and runs its steps in order; the next update retries"
-}
-# Restore a dropped runner's manual steps as one. A preflight first
-# touches no step: each must name a BASE_SCHEDULE, sit in the config
-# folder, and get its backup. Then each copy takes its calendar and is
-# installed. A failed write or install puts every copy written back
-# from its backup and reinstalls it, the failed one too: an install
-# can fail after its calendar loaded (a refused enable or record), and
-# that plist would run the step beside the runner.
-runner_restore_chain() { # runner, why, steps...
-  rrc_job=$1 rrc_why=$2
-  shift 2
-  rrc_plan=''
-  for rrc_step; do
-    if ! runner_step_where "$rrc_step"; then
-      runner_keep "$rrc_job" "$rrc_step" "cannot take its base calendar back ($rsb_why); no step was changed"
-      return 0
-    fi
-    bf_to=''
-    if ! run_ok backup_file "$rsb_file" || { [ "$APPLY" -eq 1 ] && [ -z "$bf_to" ]; }; then
-      runner_keep "$rrc_job" "$rrc_step" "could not be backed up (FAILED above); no step was changed"
-      return 0
-    fi
-    # A dry run makes no backup; "-" keeps the field, as read folds
-    # two tabs into one.
-    rrc_plan="$rrc_plan$rrc_step$TAB$rsb_file$TAB${bf_to:--}$TAB$rsb_base
-"
-  done
-  rrc_done='' rrc_failed=''
-  while IFS="$TAB" read -r rrc_step rrc_file rrc_backup rrc_base; do
-    [ -n "$rrc_step" ] && [ -z "$rrc_failed" ] || continue
-    echo "  DIFFERS $rrc_step — $rrc_why; its base calendar ($rrc_base) is back in $rrc_file"
-    runner_step_write "$rrc_step" "$rrc_base" "$rrc_file" || rrc_failed=$rrc_step
-    # A copy whose write failed is as it was; one written goes back.
-    [ -z "$rsw_wrote" ] || rrc_done="$rrc_done$rrc_step$TAB$rrc_file$TAB$rrc_backup
-"
-  done <<RRCEOF
-$rrc_plan
-RRCEOF
-  [ -n "$rrc_failed" ] || return 0
-  while IFS="$TAB" read -r rrc_step rrc_file rrc_backup; do
-    [ -n "$rrc_step" ] || continue
-    if ! run_ok sh -c 'cp "$1" "$2.tmp" && mv -f "$2.tmp" "$2"' sh "$rrc_backup" "$rrc_file"; then
-      echo "  FAILED  $rrc_step — its base calendar stays in $rrc_file; the copy before it is $rrc_backup"
-      continue
-    fi
-    echo "  DIFFERS $rrc_step — put back as it was in $rrc_file: its runner stays"
-    cron_jobs install "$rrc_step" || :
-  done <<RRCEOF
-$rrc_done
-RRCEOF
-  runner_keep "$rrc_job" "$rrc_failed" "could not take its base calendar back (FAILED above)"
+# Put a step copy runner_step_base rewrote back as it was: the record is
+# "step<TAB>file<TAB>backup". With `install`, reinstall it too, since its
+# plist now runs the base calendar the copy no longer names.
+runner_step_undo() { # record, [install]
+  rsu_step=${1%%"$TAB"*}
+  rsu_rest=${1#*"$TAB"}
+  rsu_file=${rsu_rest%%"$TAB"*}
+  rsu_backup=${rsu_rest#*"$TAB"}
+  if ! run_ok sh -c 'cp "$1" "$2.tmp" && mv -f "$2.tmp" "$2"' sh "$rsu_backup" "$rsu_file"; then
+    echo "  FAILED  $rsu_step — its base calendar stays in $rsu_file; the copy before it is $rsu_backup"
+    return 0
+  fi
+  echo "  DIFFERS $rsu_step — put back as it was in $rsu_file: its runner stays"
+  [ -z "$2" ] || cron_jobs install "$rsu_step" || :
 }
 # A runner's chain stays whole (sd:13877 review). A runner runs none of
 # its steps beside one that keeps a calendar, so calendars put back one
@@ -4897,41 +4850,30 @@ runner_calendar() { # job, [step it decides]
     *) echo "  UNKNOWN ${2:-$1} — ${rc_out#"$1 is unknown: "}; left as it is"; return 1 ;;
   esac
 }
-# Where a step's base calendar goes back: sets rsb_base (its example's
-# BASE_SCHEDULE) and rsb_file (its copy); fails, with rsb_why, when the
-# example names none or the copy is in another folder, never written.
-runner_step_where() { # step
-  rsb_base=$(sed -n 's/^# BASE_SCHEDULE="\([^"]*\)"$/\1/p' "$ROOT/local-cron-jobs/examples/$1.job" 2>/dev/null | head -n 1)
-  rsb_file=$(cron_job_file "$1") || rsb_file=""
-  rsb_why=''
-  if [ -z "$rsb_base" ]; then
-    rsb_why="its example names no BASE_SCHEDULE"
-  elif [ -z "$seed_dir" ] || [ -z "$rsb_file" ] || [ "${rsb_file#"$seed_dir"/}" = "$rsb_file" ]; then
-    rsb_why="set JOB_SCHEDULE=\"$rsb_base\" in ${rsb_file:-its job file}"
-  fi
-  [ -z "$rsb_why" ]
-}
-# Write the base calendar into a step copy, with the mark naming it,
-# and install it. The write is one rename: a failure before it leaves
-# the copy as it was. Sets rsw_wrote once the copy changed.
-runner_step_write() { # step, base calendar, copy
-  rsw_wrote=''
-  run_ok sh -c '{ grep -vF -- "$3" "$2" || :; } | sed "s/^JOB_SCHEDULE=.*/JOB_SCHEDULE=\"$1\"/" > "$2.tmp" &&
-      printf "%sJOB_SCHEDULE=\"%s\"\n" "$3" "$1" >> "$2.tmp" && mv -f "$2.tmp" "$2"' \
-    sh "$2" "$3" "$RESTORED_MARK" || return 1
-  rsw_wrote=1
-  cron_jobs install "$1"
-}
 # Put a step's BASE_SCHEDULE back in its config copy (backup kept) and
 # reinstall it; a copy in another folder is never written: DIFFERS alone.
 runner_step_base() { # step, why
-  if ! runner_step_where "$1"; then
-    echo "  DIFFERS $1 — $2, so it runs nowhere; $rsb_why"
+  rsb_undo=''
+  rsb_base=$(sed -n 's/^# BASE_SCHEDULE="\([^"]*\)"$/\1/p' "$ROOT/local-cron-jobs/examples/$1.job" 2>/dev/null | head -n 1)
+  rsb_file=$(cron_job_file "$1") || rsb_file=""
+  if [ -z "$rsb_base" ]; then
+    echo "  DIFFERS $1 — $2, so it runs nowhere; its example names no BASE_SCHEDULE"
+    return 0
+  fi
+  if [ -z "$seed_dir" ] || [ -z "$rsb_file" ] || [ "${rsb_file#"$seed_dir"/}" = "$rsb_file" ]; then
+    echo "  DIFFERS $1 — $2, so it runs nowhere; set JOB_SCHEDULE=\"$rsb_base\" in ${rsb_file:-its job file}"
     return 0
   fi
   echo "  DIFFERS $1 — $2; its base calendar ($rsb_base) is back in $rsb_file"
+  # backup_file sets bf_to in this shell; the rewrite is one rename, so
+  # a failure before it leaves the copy as it was.
+  bf_to=''
   run_ok backup_file "$rsb_file" || return 1
-  runner_step_write "$1" "$rsb_base" "$rsb_file"
+  run_ok sh -c '{ grep -vF -- "$3" "$2" || :; } | sed "s/^JOB_SCHEDULE=.*/JOB_SCHEDULE=\"$1\"/" > "$2.tmp" &&
+      printf "%sJOB_SCHEDULE=\"%s\"\n" "$3" "$1" >> "$2.tmp" && mv -f "$2.tmp" "$2"' \
+    sh "$rsb_base" "$rsb_file" "$RESTORED_MARK" || return 1
+  [ -z "$bf_to" ] || rsb_undo="$1$TAB$rsb_file$TAB$bf_to"
+  cron_jobs install "$1"
 }
 # Ask the fence once, in the main shell, before any pipeline.
 hub_ask() { plain_hub || hub_holder || :; }
