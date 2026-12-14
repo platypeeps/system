@@ -652,7 +652,8 @@ def is_operator(token):
 
 
 def items(command):
-    """The command as ("cmd", words, redirect targets) and ("op", operator) items.
+    """The command as ("cmd", words, redirect targets, redirected) and ("op",
+    operator) items; REDIRECTED when it carries any redirection, `<` too.
 
     A quoted operator stays a word; a run such as `&&;` (`&&` then a newline)
     splits into the shell's operators.
@@ -666,10 +667,11 @@ def items(command):
             tokens += CONTROL.findall(token) if is_operator(token) else [token]
     except ValueError as error:
         raise Unsplittable(error) from error
-    out, words, targets, i = [], [], [], 0
+    out, words, targets, redirected, i = [], [], [], False, 0
     while i < len(tokens):
         token = tokens[i]
         if is_operator(token) and ("<" in token or ">" in token):
+            redirected = True
             target = tokens[i + 1] if i + 1 < len(tokens) else ""
             if is_operator(target):
                 target = ""
@@ -682,14 +684,14 @@ def items(command):
                     targets.append(word(target))
         elif is_operator(token):
             if words or targets:
-                out.append(("cmd", words, targets))
+                out.append(("cmd", words, targets, redirected))
             out.append(("op", token))
-            words, targets = [], []
+            words, targets, redirected = [], [], False
         else:
             words.append(word(token))
         i += 1
     if words or targets:
-        out.append(("cmd", words, targets))
+        out.append(("cmd", words, targets, redirected))
     return out
 
 
@@ -926,7 +928,7 @@ class Reader:
         if self.i >= len(self.items):
             return ("end",)
         item = self.items[self.i]
-        return ("cmd", item[1][self.skip:], item[2]) if item[0] == "cmd" else item
+        return ("cmd", item[1][self.skip:], item[2], item[3]) if item[0] == "cmd" else item
 
     def advance(self):
         self.i, self.skip = self.i + 1, 0
@@ -1213,7 +1215,7 @@ class Reader:
         return reader.run(worlds)
 
     def simple(self, worlds):
-        _, words, targets = self.peek()
+        _, words, targets, redirected = self.peek()
         self.advance()
         while self.op("("):  # $( ), <( ) and >( ) run in a subshell inside this command
             if words and ASSIGNMENT.fullmatch(words[-1]):  # NAME=( ) is an array
@@ -1233,6 +1235,7 @@ class Reader:
             if item[0] == "cmd":
                 self.advance()
                 words, targets = words + item[1], targets + item[2]
+                redirected = redirected or item[3]
         out = set()
         for world in worlds:
             if "IFS" in dict(world.changes):  # fields split where the reader does not
@@ -1247,15 +1250,16 @@ class Reader:
                 # the name comes from an expansion: each value it may take, split
                 for text in expand(head, world.variables(self.inherited), self.spend):
                     found, child, more = unwrap(text.split() + command[1:])
-                    out |= self.effect(world, found, forked or child, words, handed + more)
+                    out |= self.effect(world, found, forked or child, words, handed + more,
+                                       redirected)
             else:
-                out |= self.effect(world, command, forked, words, handed)
+                out |= self.effect(world, command, forked, words, handed, redirected)
         return out
 
-    def effect(self, world, command, forked, words, handed=()):
+    def effect(self, world, command, forked, words, handed=(), redirected=False):
         """The worlds COMMAND leaves WORLD in; FORKED when it runs in a child.
         HANDED are the `NAME=value` words before it, which a child shell and
-        `eval` read set."""
+        `eval` read set; REDIRECTED when the command carries a redirection."""
         name = os.path.basename(command[0]) if command else ""
         args = [word for word in command[1:] if not word.startswith("-")]
         first, self.spend.ran = not self.spend.ran, True
@@ -1278,12 +1282,8 @@ class Reader:
             moves = self.moves(name, command[1:], world, variables)
             self.spend.near |= any(folder and inside(folder, self.protected)
                                    for folder, _ in moves)
-            # the first command of the line, to a folder that exists and opens
-            # now, works: nothing ran before it to remove that folder (sd:14035)
-            # ponytail: another process may remove it in between; not guarded
-            works = first and moves and all(
-                folder and os.path.isdir(folder) and os.access(folder, os.X_OK)
-                for folder, _ in moves)
+            works = first and self.certain(name, command[1:], handed, redirected, world,
+                                           variables, moves)
             failed = set() if works else {world._replace(ok=False)}
             return out | failed | {world.moved(folder, stack) for folder, stack in moves}
         if name == "exit" and here:
@@ -1327,6 +1327,24 @@ class Reader:
             for path in args if name in PATH_WRITERS else args[-1:]:
                 self.check(path, world)
         return out | with_status({world}, {True, False})
+
+    def certain(self, name, words, handed, redirected, world, variables, moves):
+        """True when this `cd` or `pushd`, the first command of the line,
+        cannot fail (sd:14035): nothing ran before it to remove its folder,
+        it carries no redirection (a `<` that fails, a heredoc whose `$( )`
+        runs first) and no `NAME=value`, takes only options it knows, one
+        word that expands to one field, and each folder it may reach
+        exists and opens now.
+        ponytail: another process may remove the folder in between; not guarded
+        """
+        known = {"cd": {"-L", "-P", "-e"}, "pushd": {"-n"}}.get(name)
+        options = [word for word in words if word.startswith("-") and word not in ("-", "--")]
+        args = [word for word in words if word not in options and word != "--"]
+        return (known is not None and not handed and not redirected
+                and set(options) <= known and len(args) <= 1
+                and all(len(fields(arg, variables, world.cwd, self.spend)) == 1 for arg in args)
+                and bool(moves) and all(folder and os.path.isdir(folder)
+                                        and os.access(folder, os.X_OK) for folder, _ in moves))
 
     def restored(self, worlds, handed, before):
         """WORLDS after a command that saw HANDED set: bash puts each name

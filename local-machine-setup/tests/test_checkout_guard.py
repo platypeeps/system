@@ -438,7 +438,9 @@ class CheckoutGuard(unittest.TestCase):
                         f"cd {work}; cat > f.py <<EOF\nprint(1)\nEOF",
                         f"cd {work}\ncat > f.py <<'EOF'\nx\nEOF",
                         f"cd {work}/; mkdir -p d && touch d/x",
-                        f"pushd {work}; touch x"):
+                        f"pushd {work}; touch x",
+                        f"cd -P {work}; touch x",
+                        f"cd -- {work}; touch x"):
             with self.subTest(command=command):
                 self.assertEqual(self.bash(command, cwd=lane, fixed="pushd" in command),
                                  "allow")
@@ -452,7 +454,16 @@ class CheckoutGuard(unittest.TestCase):
                         f"true; cd {work}; touch x",
                         f"D={work}; cd \"$D\"; touch x",
                         f"rm -rf {work}/d; cd {work}/d; touch x",
-                        f"while :; do cd {work}/missing; break; done; touch x"):
+                        f"while :; do cd {work}/missing; break; done; touch x",
+                        # bash refuses each `cd` though its folder exists
+                        f"cd {work} extra; touch x",
+                        f"cd {{{work},{work}}}; touch x",
+                        f"cd {work} < {work}/missing; touch x",
+                        f"cd {work} > {work}/missing/a; touch x",
+                        f"cd -x {work}; touch x",
+                        f"pushd -x {work}; touch x",
+                        f"cd {work} <<EOF\n$(rm -rf {work})\nEOF\ntouch x",
+                        f"cd {work} <<<$(rm -rf {work}); touch x"):
             with self.subTest(command=command):
                 self.assertDenied(self.bash(command, cwd=lane), lane)
 
@@ -1023,7 +1034,11 @@ class CheckoutGuard(unittest.TestCase):
                   # review of cd702481: quoted patterns, moved places, `$!`, IFS
                   'touch ${D%%"*"}/y', 'touch "${D%%"*"}/y"', 'k() { touch "$2/y"; }',
                   "k $F d1", "k {d1,y} d1", "E=", "k $E y", "touch $!y", "IFS=,",
-                  f"F=d1,{lane}"]
+                  f"F=d1,{lane}",
+                  # sd:14035: a leading `cd` that bash still refuses
+                  f"cd {work}", f"mkdir -p {work}/d1", f"cd {work}/d1 d1",
+                  f"cd {work}/d1 < y", f"cd -x {work}/d1", f"pushd -x {work}/d1",
+                  f"cd {work}/d1 <<<$(rm -rf {work}/d1)"]
 
         def gen(depth):
             kind = min(rng.randrange(14 if depth < 3 else 1), 11)  # case weighs three
