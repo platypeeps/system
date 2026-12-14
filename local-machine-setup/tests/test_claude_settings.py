@@ -234,6 +234,26 @@ class ClaudeSettingsBaseline(SyntheticHome):
         self.assertEqual(json.loads(self.settings.read_text())["env"].get("UV_CACHE_DIR"),
                          str(self.home / ".cache" / "uv-claude"))
 
+    def test_a_fresh_baseline_lets_sessions_push_the_config_repo(self):
+        """sd:14038: auto mode refused the push to the config repo, so the
+        operator pushed by hand. The rule names exactly that push, with its
+        rtk form, and the path comes from HOME."""
+        self.settings.write_text("{}\n")
+        self.run_tooling("--apply")
+
+        allow = json.loads(self.settings.read_text())["permissions"]["allow"]
+        push = f"git -C {self.home}/.config/system push origin HEAD:main"
+        self.assertEqual(allow, [f"Bash({push})", f"Bash(rtk {push})"])
+
+    def test_an_operators_allow_list_keeps_its_entries(self):
+        self.settings.write_text(json.dumps({"permissions": {"allow": ["Bash(ls)"]}}) + "\n")
+        out = self.run_tooling("--apply")
+
+        self.assertIn("MISSING settings.json permissions.allow Bash(git -C ", out)
+        allow = json.loads(self.settings.read_text())["permissions"]["allow"]
+        self.assertEqual(allow[0], "Bash(ls)")
+        self.assertEqual(len(allow), 3)
+
     def test_an_operators_updater_setting_is_left_alone(self):
         self.settings.write_text(json.dumps({"env": {"DISABLE_AUTOUPDATER": "0", "OTHER": "x"}}) + "\n")
         out = self.run_tooling("--apply")
