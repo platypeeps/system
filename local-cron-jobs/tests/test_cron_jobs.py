@@ -2189,6 +2189,9 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
                "HOME": str(self.fx.home),
                "SYSTEM_TOOLS_CONFIG": str(self.fx.config),
                "CRON_TEST_CALLS": str(self.calls),
+               # As Fixture.exec_job: a run here files nothing with the
+               # real `sd` on PATH (review of sd:14080).
+               "SD_REPORT_BIN": "/usr/bin/true",
                "PROBE_LOCK": PROBE_LOCK, **(env or {})}
         return subprocess.run([shell, str(self.fx.folder / "cron-jobs.sh"), *args],
                               env=env, cwd=cwd, capture_output=True, text=True, timeout=60)
@@ -2437,6 +2440,24 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertNotIn("deferred: demo", again.stderr)
         self.assertEqual(self.calls.read_text().count("launchctl bootstrap"), 1)
+
+    def test_a_run_through_run_script_files_no_report_with_the_sd_on_path(self):
+        """Review of sd:14080: the tests above run `exec` through
+        run_script, which named no report sink, so each run filed a
+        synthetic job report with whatever `sd` PATH held: on the
+        operator's machine, the workflow database. run_script now names
+        a sink that records nothing, as Fixture.exec_job does."""
+        front = self.fx.tmp / "sd-bin"
+        front.mkdir()
+        seen = self.fx.tmp / "sd-calls"
+        (front / "sd").write_text(f'#!/bin/sh\necho "$*" >> "{seen}"\n')
+        (front / "sd").chmod(0o755)
+        self.stale_checkout_plist()
+        for name in ("launchd-bin", "probe-bin"):
+            path = self.fx.path(front, self.launchd(name))
+            result = self.run_script("exec", "demo", path=path)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(seen.exists(), seen.read_text() if seen.exists() else "")
 
     def stale_checkout_plist(self):
         self.plist().write_text(f"<string>{self.fx.folder}/logs/demo.log</string>\n")
