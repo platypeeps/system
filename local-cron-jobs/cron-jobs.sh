@@ -736,7 +736,7 @@ push_at_risk() { # job, exit code, log offset of this run's own output, [cause; 
   if st_bounded 60 sh "$ROOT/../local-notify/notify.sh" \
       -t "$job failed on $(hostname -s): data at risk" -p high -c ntfy \
       "${cause}exit $rc, and the run did not grade its data safe. Today has the report; log: ~/.local/state/system/cron-jobs/logs/$job.log" \
-      >/dev/null 2>&1 8>&-; then
+      >/dev/null 2>&1 8>&- 9>&-; then
     date '+%Y-%m-%dT%H:%M:%S%z' > "$pushed" || true
   else
     echo "[$job] the at-risk push did not go out; the next failing run tries again" >&2
@@ -760,14 +760,15 @@ TEE_FIFO=""
 start_tee() { # log path
   # Is stdout already this file? Device+inode is the obvious test, but
   # /dev/fd/1 reports the devfs device rather than the file's, so compare
-  # inodes. Read through a duplicate on fd 9: inside $( ) fd 1 is the
+  # inodes. Read through a duplicate on fd 6: inside $( ) fd 1 is the
   # substitution's pipe, and stat'ing that compares the pipe to the log and
   # always disagrees — which duplicated every line of a launchd run.
   # Not isatty: `run` redirected into a file or piped to a pager is still a
   # hand-run and still has to reach the log.
-  exec 9>&1
-  tee_fd=$(stat -f '%i' /dev/fd/9 2>/dev/null || true)
-  exec 9>&-
+  # Not fd 9, which holds HOME's lock (home_lock).
+  exec 6>&1
+  tee_fd=$(stat -f '%i' /dev/fd/6 2>/dev/null || true)
+  exec 6>&-
   if [ -f "$1" ] && [ -n "$tee_fd" ] &&
      [ "$tee_fd" = "$(stat -f '%i' "$1" 2>/dev/null)" ]; then
     return 0
@@ -777,7 +778,7 @@ start_tee() { # log path
   if ! mkfifo "$TEE_FIFO" 2>/dev/null; then TEE_FIFO=""; return 0; fi
   # Without the job's lock (fd 8): tee is a helper, not the job, and one left
   # blocked after a killed runner would otherwise hold the lock for good.
-  tee -a "$1" < "$TEE_FIFO" 8>&- &
+  tee -a "$1" < "$TEE_FIFO" 8>&- 9>&- &
   TEE_PID=$!
   exec 3>&1 4>&2 > "$TEE_FIFO" 2>&1
 }
@@ -1077,7 +1078,7 @@ EXEC_OWN_OFFSET=0
 # runs could both win. Perl, because macOS ships no flock(1); `>&=` locks the
 # shell's own open file, so the lock outlives the perl that took it.
 # shellcheck disable=SC2016 # perl source, expanded by perl
-LOCK_TAKE='use Fcntl ":flock"; open(my $fh, ">&=", 8) or exit 2; flock($fh, LOCK_EX|LOCK_NB) or exit 1; if (@ARGV) { my @held = stat($fh); my @named = stat($ARGV[0]); exit 3 unless @held && @named && $held[0] == $named[0] && $held[1] == $named[1]; } exit 0'
+LOCK_TAKE='use Fcntl ":flock"; open(my $fh, ">&=", $ENV{LOCK_FD} || 8) or exit 2; flock($fh, LOCK_EX|LOCK_NB) or exit 1; if (@ARGV) { my @held = stat($fh); my @named = stat($ARGV[0]); exit 3 unless @held && @named && $held[0] == $named[0] && $held[1] == $named[1]; } exit 0'
 # Takes the lock on file $1, already open on fd 8. LOCK_TAKE, given the
 # path, exits 3 when the path no longer names the file it locked: the
 # move of logs/ parked or moved it between the open and the lock
@@ -1106,6 +1107,25 @@ take_lock() { # lock file
     exec 8>>"$1" || { rc=2; break; }
   done
   [ -z "$gated" ] || exec 6>&-
+  [ "$rc" -eq 0 ] || return "$rc"
+  home_lock "$1"
+}
+# A lock in a moving checkout's logs/ (logs_move.py beside it, under
+# HOME) is not the only one: a run that started after the move holds
+# HOME's. So such a lock comes with HOME's, on fd 9, or a hand rerun
+# while the move waits, or an install through a legacy plist naming
+# logs/, missed a run in progress (sd:13917). Never moved: the move
+# parks logs/' copy of an entry in both, never HOME's.
+home_lock() { # lock file, held on fd 8
+  local dir="${1%/*}" rc=0
+  [ "$dir" != "$LOG_HOME" ] && [ ! -L "$dir" ] && [ -f "$dir/../logs_move.py" ] || return 0
+  case "$dir/" in
+    "${HOME%/}"/?*) [ -n "${HOME%/}" ] || return 0 ;;
+    *) return 0 ;;
+  esac
+  mkdir -p "$LOG_HOME" && exec 9>>"$LOG_HOME/${1##*/}" || return 2
+  LOCK_FD=9 perl -e "$LOCK_TAKE" || rc=$?
+  [ "$rc" -eq 0 ] || exec 9>&-
   return "$rc"
 }
 GATE_TAKE='use Fcntl ":flock"; open(my $fh, ">&=", 6) or exit 2; $SIG{ALRM} = sub { exit 1 }; alarm 120; flock($fh, LOCK_EX) or exit 1; exit 0'
@@ -2022,7 +2042,7 @@ hold_job_lock() { # job
   }
   take_lock "$lock" || taken=$?
   [ "$taken" -ne 0 ] || return 0
-  exec 8>&-
+  exec 8>&- 9>&-
   if [ "$taken" -eq 1 ]; then
     echo "cron-jobs.sh: $1: a run is in progress; retry after it ends" >&2
   else
@@ -2254,7 +2274,7 @@ recover_interrupted() { # job
   # Copied, not moved: the record goes only once the reload below loads,
   # so a recovery killed after its bootout leaves the next one a trigger.
   if is_loaded "$job" && cmp -s "$pending" "$plist" && ! copy_whole "$pending" "$accepted"; then
-    exec 8>&-
+    exec 8>&- 9>&-
     echo "cron-jobs.sh: $job: could not save the loaded plist to $accepted; nothing changed" >&2
     return 1
   fi
@@ -2262,7 +2282,7 @@ recover_interrupted() { # job
     launchctl bootout "$DOMAIN/$(label_for "$job")" 2>/dev/null || true
     wait_unloaded "$job"
     if is_loaded "$job"; then
-      exec 8>&-
+      exec 8>&- 9>&-
       echo "cron-jobs.sh: $job: launchd still holds the label after bootout; an interrupted install is not recovered yet, retry" >&2
       return 1
     fi
@@ -2274,7 +2294,7 @@ recover_interrupted() { # job
     *"did not load"*) echo "failed: $job (interrupted install)$err" >&2 ;;
     *) echo "recovered: $job (an interrupted install)$err" ;;
   esac
-  exec 8>&-
+  exec 8>&- 9>&-
 }
 
 cmd_install() {
@@ -2296,7 +2316,7 @@ cmd_install() {
   hold_job_lock "$job" || { exec 7>&-; return 1; }
   # The helper's cancellation, read under the lock uninstall takes too.
   if [ -n "${REINSTALL_HELPER:-}" ] && [ ! -f "$(helper_plist_for "$job")" ]; then
-    exec 8>&- 7>&-
+    exec 8>&- 9>&- 7>&-
     echo "cancelled: $job: reinstall cancelled; uninstalled or installed since its run asked for it"
     return 0
   fi
@@ -2318,7 +2338,7 @@ cmd_install() {
   if [ ! -f "$accepted" ] && is_loaded "$job" && [ -f "$plist" ] &&
      ! { mkdir -p "$STATE_DIR" && copy_whole "$plist" "$accepted"; }; then
     echo "cron-jobs.sh: $job: could not save the loaded plist to $accepted; nothing changed" >&2
-    exec 8>&- 7>&-
+    exec 8>&- 9>&- 7>&-
     return 1
   fi
   if ! { mkdir -p "$AGENT_DIR" "$STATE_DIR" && write_plist "$job" "$new" &&
@@ -2328,7 +2348,7 @@ cmd_install() {
     # the next install's trigger, and this run wrote none.
     rm -f "$new"
     echo "cron-jobs.sh: $job: could not write $plist; nothing changed" >&2
-    exec 8>&- 7>&-
+    exec 8>&- 9>&- 7>&-
     return 1
   fi
   # The pending copy goes in before the old label goes out: a pending copy
@@ -2344,14 +2364,14 @@ cmd_install() {
   if is_loaded "$job"; then
     rm -f "$new"
     echo "cron-jobs.sh: $job: launchd still holds the old label after bootout; nothing changed" >&2
-    exec 8>&- 7>&-
+    exec 8>&- 9>&- 7>&-
     return 1
   fi
   if ! mv "$new" "$plist"; then
     rm -f "$new"
     err="failed: $job (could not replace $plist)$(restore_accepted "$job" "$plist" "$accepted")"
     echo "$err" >&2
-    exec 8>&- 7>&-
+    exec 8>&- 9>&- 7>&-
     return 1
   fi
   # One retry: a refused bootstrap is reported, never followed by `installed:`.
@@ -2362,7 +2382,7 @@ cmd_install() {
       err="failed: $job ($(printf '%s' "$err" | tr '\n' ' ' | sed 's/ *$//'))"
       err="$err$(restore_accepted "$job" "$plist" "$accepted")"
       echo "$err" >&2
-      exec 8>&- 7>&-
+      exec 8>&- 9>&- 7>&-
       return 1
     fi
   fi
@@ -2384,7 +2404,7 @@ cmd_install() {
     err="failed: $job (launchctl enable $(printf '%s' "$err" | tr '\n' ' ' | sed 's/ *$//'))"
     printf '%s\n' "$err" > "$(failed_record_for "$job")" || true
     echo "$err" >&2
-    exec 8>&- 7>&-
+    exec 8>&- 9>&- 7>&-
     return 1
   fi
   # Any install that loads the job repairs what a failed deferred reinstall
@@ -2392,7 +2412,7 @@ cmd_install() {
   # It supersedes a queued helper too, under the install lock: that one
   # would put its older request back once its run ends (review).
   rm -f "$(failed_record_for "$job")" "$(helper_plist_for "$job")"
-  exec 8>&- 7>&-
+  exec 8>&- 9>&- 7>&-
   if [ -n "$unrecorded" ]; then
     echo "failed: $job ($unrecorded)" >&2
     return 1
@@ -2427,7 +2447,7 @@ cmd_uninstall() {
       launchctl bootout "$DOMAIN/$(reinstall_label "$job")" 2>/dev/null || true
     fi
     ! is_loaded "$job" || launchctl bootout "$DOMAIN/$(label_for "$job")" 2>/dev/null || true
-    exec 8>&-
+    exec 8>&- 9>&-
   fi
   # Still under the install lock: an install waiting on it sees no state.
   rm -f "$(plist_for "$job")" "$(failed_record_for "$job")" "$(accepted_plist_for "$job")" \

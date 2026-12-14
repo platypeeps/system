@@ -1324,6 +1324,33 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         self.assertIn("[private]", (old / "private.log").read_text())
         self.assertEqual(list(state.parent.glob("logs.from-checkout-*")), [])
 
+    def test_a_deferred_run_also_takes_the_home_lock(self):
+        # sd:13917 (1): a run of `private` holds HOME's lock; another job
+        # holds its lock in logs/, so the move waits and a hand rerun of
+        # `private` writes in logs/. It took logs/' lock alone, and two
+        # runs of one job ran at once.
+        state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
+        state.mkdir(parents=True, exist_ok=True)
+        old = self.fx.folder / "logs"
+        (old / "other.log").write_text("the running run\n")
+        (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        with (old / ".other.flock").open("ab") as other, \
+                (state / ".private.flock").open("ab") as running:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = self.fx.exec_job("private", extra_env=self.extra_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("a run holds its lock", result.stderr)
+        self.assertIn("skipped: previous run still active", result.stderr)
+        self.assertNotIn("[private]", (old / "private.log").read_text()
+                         if (old / "private.log").exists() else "")
+        # With HOME's lock free the deferred run goes on, in logs/.
+        with (old / ".other.flock").open("ab") as other:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = self.fx.exec_job("private", extra_env=self.extra_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("[private]", (old / "private.log").read_text())
+
     def test_the_move_holds_every_job_lock_while_it_moves(self):
         # Round 7, class check-then-act: the move probed each lock, let it
         # go, then moved; a run could take its lock in between and have it
@@ -1977,6 +2004,25 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
         self.assertNotIn("launchctl bootstrap", self.calls.read_text())
         # Unwritten, so `verify` still reads it STALE and the next install retries.
         self.assertEqual(self.plist().read_text(), "the plist launchd holds\n")
+
+    def test_a_legacy_plist_and_a_deferred_move_keep_a_home_run(self):
+        # sd:13917 (2): launchd still holds a plist naming the checkout's
+        # logs/, which holds files while the move waits, so install took
+        # logs/' lock and booted out a run that holds HOME's.
+        old = self.fx.folder / "logs"
+        (old / "demo.log").write_text("older code\n")
+        # Another job's run in logs/ makes the move wait.
+        other = open(old / ".other.flock", "a")
+        self.addCleanup(other.close)
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.hold()
+        for verb in ("install", "uninstall"):
+            with self.subTest(verb=verb):
+                self.plist().write_text("the plist launchd holds\n")
+                result = self.run_script(verb, "demo")
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("demo: a run is in progress; retry after it ends", result.stderr)
+                self.assertEqual(self.bootouts(), [])
 
     def test_uninstall_refuses_while_a_run_holds_the_lock(self):
         self.plist().write_text("the plist launchd holds\n")

@@ -669,9 +669,17 @@ case "$1" in
       echo "local-telemetry: SKIP — start moves state/ now; the next push sends"
       exit 0
     }
+    # A legacy state/ loses to a HOME cursor it lacks or holds older: a
+    # rolled-back push that failed left push.lock alone there, and every
+    # acknowledged event would go again (sd:13917).
     pstate="$TELEMETRY_STATE"
+    home_cursor="$TELEMETRY_STATE/push-cursor.json"
     for d in "$OLD/state" "$DIR/state"; do
       [ -d "$d" ] && [ ! -L "$d" ] || continue
+      if [ -f "$home_cursor" ] && { [ ! -f "$d/push-cursor.json" ] ||
+          [ "$d/push-cursor.json" -ot "$home_cursor" ]; }; then
+        continue
+      fi
       for e in "$d"/* "$d"/.[!.]* "$d"/..?*; do
         { [ -e "$e" ] || [ -L "$e" ]; } && [ "${e##*/}" != .gitkeep ] && pstate="$d"
       done

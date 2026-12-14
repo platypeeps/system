@@ -13,6 +13,7 @@ stay one, or an older pin cannot check out over it (sd:13544 review).
 --link is for an untracked folder alone (local-kev/kev, an ignored
 clone): a missing NEW takes OLD in one rename, and a symlink to NEW
 replaces OLD, so the venv's editable install still finds its files.
+A rerun after a cut between the two makes the missing link.
 
 --aside parks an entry that is in both, never refusing it: it goes to
 NEW.from-checkout-<UTC time>, beside NEW, named on stderr. For logs,
@@ -76,7 +77,18 @@ def park(old, new, name):
 
 def move_pair(old, new, link, aside=False, newer=False):
     """Move one pair; True when nothing is left to refuse."""
-    if os.path.islink(old) or not os.path.lexists(old):
+    if os.path.islink(old):
+        return True
+    if not os.path.lexists(old):
+        # A --link move cut between its rename and its symlink left OLD
+        # gone; the editable install still names it (sd:13917).
+        if link and os.path.isdir(new) and not os.path.islink(new) \
+                and os.path.isdir(os.path.dirname(old)):
+            try:
+                os.symlink(new, old)
+            except OSError as exc:
+                refuse(old, new, f"{exc.strerror}; the link to the new path is missing")
+                return False
         return True
     if not os.path.isdir(old):
         refuse(old, new, "the old path is no folder; nothing moved")
