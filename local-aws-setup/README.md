@@ -523,7 +523,9 @@ aws logout --profile default
   ```
 
   It revokes each key of the agent user but the one this machine reads and
-  the one the registry names, and deletes its 1Password item. A user holds
+  the one the registry names, and deletes its 1Password item. It refuses,
+  revoking nothing, a key newer than every key it keeps: this machine's
+  registry is behind, so pull it first. A user holds
   at most two keys, so the next `rotate` fails until `revoke-old` ran.
   Running it before a machine pulled breaks that machine until it does.
 

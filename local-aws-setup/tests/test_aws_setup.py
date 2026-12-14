@@ -679,6 +679,27 @@ class CommandCase(unittest.TestCase):
         self.assertEqual(box.state["deleted"], [])
         self.assertIn("nothing to revoke", done.stdout)
 
+    def test_revoke_old_on_a_machine_behind_never_revokes_the_newer_key(self):
+        # Ruling on sd:13913: a machine whose registry is behind keeps the
+        # old key; the key others now read is newer and must stay.
+        box = self.ready()
+        box.identity(NEW_KEY, AGENT_ARN)
+        self.assertEqual(box.run("keys", "x").returncode, 0)
+        behind = box.registry()
+        self.rotate_to(box, "AKIASECOND")
+        (box.config / "secrets" / "secrets.list").write_text(behind)
+        done = box.run("revoke-old", "x")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("AKIASECOND", done.stderr)
+        self.assertIn("pull the registry", done.stderr)
+        self.assertEqual(box.state["deleted"], [])
+
+    def rotate_to(self, box, key_id):
+        box.scenario["new_key"] = [key_id, key_id.lower() + "-secret"]
+        box.identity(key_id, AGENT_ARN)
+        done = box.run("rotate", "x")
+        self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_revoke_old_refuses_without_a_terminal_or_under_a_dry_run(self):
         box = self.ready()
         self.rotated_once(box)

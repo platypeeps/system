@@ -266,11 +266,14 @@ def main():
         done("%s\t%s" % (key_id, secret))
 
     if rest[:2] == ["iam", "list-access-keys"]:
-        # The user's live keys: the scenario's own, then each one made here
-        # and not deleted.
+        # The user's live keys, oldest first: the scenario's own, then each
+        # one made here and not deleted. A made key's CreateDate follows the
+        # order it was made in, so a later key always reads as newer.
         deleted = state.get("deleted", [])
-        done("\t".join(k for k in scenario.get("keys", []) + state.get("created", [])
-                       if k not in deleted))
+        rows = [(key, "2025-06-01T00:00:00+00:00") for key in scenario.get("keys", [])]
+        rows += [(key, "2026-01-%02dT00:00:00+00:00" % (n + 1))
+                 for n, key in enumerate(state.get("created", []))]
+        done("\n".join("%s\t%s" % row for row in rows if row[0] not in deleted))
 
     if rest[:2] == ["iam", "delete-access-key"]:
         state.setdefault("deleted", []).append(options.get("access-key-id") or rest[-1])

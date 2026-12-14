@@ -8,6 +8,7 @@ Every aws call is bounded by CALL_TIMEOUT. A refusal prints one
 exits with the aws CLI's own status, as the shell's `set -e` did.
 """
 
+import datetime
 import fnmatch
 import os
 import pathlib
@@ -66,8 +67,9 @@ usage: aws-setup.sh accounts | test
   revoke-old
             once every machine pulled the registry line, revoke each key of
             AGENT_USER but the one this machine reads and the one the
-            registry names, with its 1Password item. Refuses without a
-            terminal and under DRY_RUN=1.
+            registry names, with its 1Password item. Refuses a key newer
+            than every key it keeps (pull the registry first), and refuses
+            without a terminal and under DRY_RUN=1.
   check     confirm AGENT_PROFILE is AGENT_USER in ACCOUNT_ID, then simulate the
             level's allowed and denied actions against the user's attached
             policies. Exits 1 on any mismatch.
@@ -581,14 +583,21 @@ class Setup:
         return key_id, ref, previous
 
     def live_keys(self):
-        """The agent user's key ids. Raises Die when IAM does not answer:
-        an unread list is no empty one."""
+        """{key id: CreateDate} of the agent user's keys. Raises Die when
+        IAM does not answer or a date does not read: an unread list is no
+        empty one."""
         a = self.a
         status, out = self.admin("iam", "list-access-keys", "--user-name", a.agent_user,
-                                 "--query", "AccessKeyMetadata[].AccessKeyId", "--output", "text")
-        if status != 0:
-            raise Die("could not list the access keys of %s; nothing was changed" % a.agent_user)
-        return out.split()
+                                 "--query", "AccessKeyMetadata[].[AccessKeyId,CreateDate]",
+                                 "--output", "text")
+        rows = [line.split() for line in out.splitlines() if line.strip()]
+        try:
+            if status != 0 or any(len(row) != 2 for row in rows):
+                raise ValueError
+            return {row[0]: datetime.datetime.fromisoformat(row[1]) for row in rows}
+        except ValueError:
+            raise Die("could not list the access keys of %s; nothing was changed"
+                      % a.agent_user) from None
 
     def adopt_stored(self, old_id="", old_secret=""):
         """Point AGENT_PROFILE at the key the registry line names: another
@@ -625,7 +634,20 @@ class Setup:
         if not held:
             raise Die("profile '%s' reads no key here; nothing was revoked" % a.agent_profile)
         keep = {held, vault.held_key_id(self.secret_name()) or held}
-        old = [key for key in self.live_keys() if key not in keep]
+        live = self.live_keys()
+        if not keep & set(live):
+            raise Die("IAM lists none of %s for %s; nothing was revoked"
+                      % (" ".join(sorted(keep)), a.agent_user))
+        old = [key for key in live if key not in keep]
+        # A key newer than every key kept is one this machine's registry has
+        # not caught up with, and others may read it: never revoke it
+        # (ruling on sd:13913).
+        newest = max(live[key] for key in keep if key in live)
+        newer = [key for key in old if live[key] > newest]
+        if newer:
+            raise Die("key %s is newer than every key this machine keeps (%s): pull the "
+                      "registry first (machine-setup apply); nothing was revoked"
+                      % (" ".join(newer), " ".join(sorted(keep))))
         if not old:
             print("nothing to revoke: %s holds only %s" % (a.agent_user, " ".join(sorted(keep))))
             return
@@ -676,7 +698,7 @@ class Setup:
         # No registry line, yet the user may hold a key another machine made
         # and this one has not pulled: a second key strands it (review of
         # sd:13913).
-        held = self.live_keys()
+        held = list(self.live_keys())
         if held:
             raise Die("%s already holds key %s, which no registry line here names: pull the "
                       "registry (machine-setup apply) and run 'keys %s' again, or 'rotate %s' "
