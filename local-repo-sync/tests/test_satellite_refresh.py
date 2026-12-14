@@ -228,6 +228,23 @@ class RefreshTest(unittest.TestCase):
         self.assertEqual([], f.full_updates())
         self.assertEqual(["check", "check", "start"], self.asked(f))
 
+    def test_a_move_that_removes_the_helper_still_writes_the_finish(self):
+        """NEW (review of sd:13544). A pin that moves this script's own
+        checkout back to before satellite_refresh.py removes it mid-run: the
+        finish runs the copy taken before the move. A post-checkout hook in
+        system removes it, as such a switch would."""
+        f = self.fixture()
+        (f.folder / "satellite_refresh.py").write_text(WRITES_STUB)
+        f.set_hub_pin(f.system, f.advance_origin(f.system), pack=f.head(f.pack))
+        hook = f.system / ".git" / "hooks" / "post-checkout"
+        hook.write_text(f"#!/bin/sh\nrm -f '{f.folder / 'satellite_refresh.py'}'\n")
+        hook.chmod(0o755)
+
+        f.run("follow", expect=0)
+
+        self.assertFalse((f.folder / "satellite_refresh.py").exists())
+        self.assertEqual(["check", "check", "start", "finish"], self.asked(f))
+
     def test_a_failed_finish_exits_1_and_says_the_row_still_reads_running(self):
         """NEW. Failures: a result that was not written is not a success. The
         run exits 1 and names it; the row still reads running, so the next

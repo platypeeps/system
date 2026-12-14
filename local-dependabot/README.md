@@ -32,7 +32,7 @@ watching this run.
 ```sh
 ../local-cron-jobs/cron-jobs.sh install dependabot-daily   # load into launchd
 ../local-cron-jobs/cron-jobs.sh run dependabot-daily       # run once, now
-tail -f ../local-cron-jobs/logs/dependabot-daily.log       # watch it work
+tail -f ~/.local/state/system/cron-jobs/logs/dependabot-daily.log       # watch it work
 ./dependabot.sh holds --dry-run --repo platypeeps/example-site  # the watcher, reading only
 ./dependabot.sh allowed                                    # repositories outside platypeeps it may take
 ./dependabot.sh test -v                                    # its suite
