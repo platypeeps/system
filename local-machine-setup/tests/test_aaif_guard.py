@@ -57,6 +57,11 @@ class Base(unittest.TestCase):
     def bash(self, command, cwd=None):
         return self.run_guard("Bash", {"command": command}, cwd)
 
+    def table(self, rows, cwd=None):
+        for command, want in rows:
+            with self.subTest(command=command):
+                self.assertEqual(self.bash(command, cwd=cwd or self.own), want)
+
 
 class Guard(Base):
     # --- the false positive -------------------------------------------------
@@ -180,11 +185,6 @@ class TargetResolution(Base):
         self.fork = self.checkout("work/fork", origin="https://github.com/operator/spec.git",
                                   upstream="https://github.com/modelcontextprotocol/spec.git")
         self.spaced = self.checkout("work/with space", origin="https://github.com/aaif/y.git")
-
-    def table(self, rows, cwd=None):
-        for command, want in rows:
-            with self.subTest(command=command):
-                self.assertEqual(self.bash(command, cwd=cwd or self.own), want)
 
     def test_gh_positional_urls_and_repo_names_are_targets(self):
         self.table([
@@ -782,6 +782,78 @@ class Hardening(RulingRound6):
             (f"git --git-dir=$X -C {self.fork} push origin main", "deny"),
             ("git -C $X -C sub push origin main", "deny"),
             (f"git -c core.x=1 -C {self.fork} push origin main", "allow"),
+        ])
+
+
+class AliasesAndClients(Base):
+    """sd:13975: a git alias and the wget and httpie clients reach no owner check.
+
+    git runs an alias as the command it names, or as a shell command for
+    `!`; wget and httpie write with POST and other methods as curl does.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.theirs = self.checkout("work/theirs", origin="git@github.com:aaif/x.git")
+        self.fork = self.checkout("work/fork", origin="https://github.com/operator/spec.git",
+                                  upstream="https://github.com/modelcontextprotocol/spec.git")
+
+    def test_a_git_alias_for_push_is_judged_like_push(self):
+        for path in (self.theirs, self.own, self.fork):
+            git("config", "alias.x", "!git push", cwd=path)
+            git("config", "alias.up", "push upstream", cwd=path)
+        self.table([
+            ("git -c alias.p=push p origin HEAD", "deny"),
+            ("git x", "deny"),
+            ("git x origin main", "deny"),
+            ("git -c alias.q='!sh -c \"git push\"' q", "deny"),
+        ], cwd=self.theirs)
+        self.table([
+            ("git -c alias.p=push p origin HEAD", "allow"),
+            ("git x", "allow"),
+            ("git -c remote.origin.pushurl=https://github.com/aaif/z.git x", "deny"),
+            ("git -c alias.a=b -c alias.b=a a", "allow"),
+            ("git -c alias.a='a --x' a", "allow"),
+            ("git -c alias.a='!git a' a", "allow"),
+            ("grep -rn 'http ' docs/aaif/", "allow"),
+            ("git status", "allow"),
+        ], cwd=self.own)
+        self.table([
+            ("git up main", "deny"),
+            ("git x upstream main", "deny"),
+            ("git x origin main", "allow"),
+            ("git -c alias.o='push origin' o main", "allow"),
+            (f"git -C {self.theirs} x", "deny"),
+            ("git -c alias.p=$X p", "deny"),
+        ], cwd=self.fork)
+
+    def test_wget_writes_are_judged_by_their_url(self):
+        self.table([
+            ("wget --post-data=x https://api.github.com/repos/aaif/x/issues", "deny"),
+            ("wget --post-file body.json https://api.github.com/repos/aaif/x/issues",
+             "deny"),
+            ("wget --method=DELETE https://api.github.com/repos/aaif/x", "deny"),
+            ("wget -q -O- --post-data x https://example.test/aaif/hook", "deny"),
+            ("wget --post-data=x https://api.github.com/repos/operator/x/issues",
+             "allow"),
+            ("wget https://github.com/aaif/x/archive/main.zip", "allow"),
+        ])
+
+    def test_httpie_writes_are_judged_by_their_url(self):
+        self.table([
+            ("http POST https://api.github.com/repos/aaif/x/issues title=t", "deny"),
+            ("http api.github.com/repos/aaif/x/issues title=t", "deny"),
+            ("https PATCH api.github.com/repos/aaif/x state=closed", "deny"),
+            ("xh post api.github.com/repos/aaif/x/issues title:=1", "deny"),
+            ("http -f example.test/aaif/hook a=b", "deny"),
+            ("echo '{}' | http https://api.github.com/repos/aaif/x/issues", "deny"),
+            ("http https://api.github.com/repos/aaif/x/issues < body.json", "deny"),
+            ("http --raw x https://api.github.com/repos/aaif/x/issues", "deny"),
+            ("http POST https://api.github.com/repos/operator/x/issues title=t",
+             "allow"),
+            ("http https://api.github.com/repos/aaif/x", "allow"),
+            ("http GET api.github.com/repos/aaif/x/issues state==open", "allow"),
+            ("http api.github.com/repos/aaif/x Accept:application/json", "allow"),
         ])
 
 
