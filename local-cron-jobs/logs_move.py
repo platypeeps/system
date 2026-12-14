@@ -26,11 +26,11 @@ Then, with no run able to write there but the ones holding a lock:
   OLD stays a real folder with its .gitkeep: an older pin checks it
   out again (sd:13544 review), so no link replaces it.
 
-Each entry has one exact owner (`owner`): `<job>.log`, `.log.1`,
-`.log.fifo.*`, `<job>.debug.*.log` and `.<job>.<kind>` for each kind
-in KINDS. A prefix match let a held `a` keep `a.b`'s record and move
-its log. Only the names of one listing move: a record a held run
-files after it stays beside its log.
+Entries are kept or moved by unit (`unit`): every name with the same
+first dot-separated part. A job name may hold dots, so `a` and `a.b`
+are one unit; a parse of the name split one job's record from its log
+three ways (sd:14065 review). Only the names of one listing move: a
+record a held run files after it stays beside its log.
 
 Exit 0: moved, or nothing to move, or only other jobs' files wait.
 3: JOB's files wait, the reason on stderr; the caller writes in OLD.
@@ -40,44 +40,34 @@ Exit 0: moved, or nothing to move, or only other jobs' files wait.
 import fcntl
 import fnmatch
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "lib"))
 import runtime_move  # noqa: E402
 
 
-def waits(why, job):
-    print(f"cron-jobs: {why}; {job}'s files stay in the checkout's logs/, and their move waits",
+def waits(why, who):
+    print(f"cron-jobs: {why}; the files of {who} and {who}.* stay in the checkout's logs/,"
+          " and their move waits",
           file=sys.stderr)
 
 
-#: The `.<job>.<kind>` files cron-jobs.sh writes; a test reads its
-#: script and fails on a kind missing here.
-KINDS = ("flock", "runs", "stamp", "attempt", "failing", "timeouts", "pushed",
-         "unreported", "reinstall.err", "reply")
+#: `<job>.debug.<run id>.log`, the run id as cron-jobs.sh's is_run_id
+#: reads one: only that tells a debug file from the log of a job named
+#: `<job>.debug.x`.
+DEBUG_FILE = re.compile(r".+\.debug\.\d{8}T\d{6}Z-\d[^.]*\.log", re.S)
 
 
-def owner(name):
-    """The one job entry `name` in logs/ belongs to, or None for a file
-    every job shares (failures.log, .watchdog-stale). Exact, never a
-    prefix: a held `a` must not keep `a.b`'s record from its log."""
-    if name.startswith("."):
-        if ".reporting." in name[1:]:
-            return name[1:name.rindex(".reporting.")] or None
-        for kind in KINDS:
-            if name.endswith(f".{kind}") and len(name) > len(kind) + 2:
-                return name[1:-len(kind) - 1]
-        return None
-    if name == "failures.log":
-        return None
-    if fnmatch.fnmatch(name, "?*.debug.*.log"):
-        return name[:name.rindex(".debug.")]
-    for tail in (".log", ".log.1"):
-        if name.endswith(tail) and len(name) > len(tail):
-            return name[:-len(tail)]
-    if fnmatch.fnmatch(name, "?*.log.fifo.*"):
-        return name[:name.rindex(".log.fifo.")]
-    return None
+def unit(name):
+    """The unit entry or job `name` moves with: its first dot-separated
+    part, a leading dot apart. A job name may hold dots and a writer
+    adds suffixes (`.tmp`, a run id, a new kind), so no parse can tell
+    `a.b`'s `.a.b.unreported` from a kind of `a`'s; `a`, `a.b` and each
+    file of either are one unit, kept or moved whole (sd:14065 review).
+    A shared file is a unit no job holds: `failures` and `watchdog-stale`.
+    """
+    return name[1:].split(".", 1)[0] if name.startswith(".") else name.split(".", 1)[0]
 
 
 def lock_names(names):
@@ -90,7 +80,7 @@ def lock_names(names):
     locks = {n for n in names if fnmatch.fnmatch(n, ".*.flock")}
     for name in names:
         if (name.endswith(".log") and not name.startswith(".") and name != "failures.log"
-                and not fnmatch.fnmatch(name, "*.debug.*.log")):
+                and not DEBUG_FILE.fullmatch(name)):
             locks.add(f".{name[:-len('.log')]}.flock")
     return sorted(locks)
 
@@ -104,35 +94,35 @@ def move(old, new, job=None):
             path = os.path.join(old, name)
             if os.path.islink(path) or (os.path.lexists(path) and not os.path.isfile(path)):
                 continue
-            who = owner(name)
+            who = unit(name)
             try:
                 lock = open(path, "ab")
             except OSError as exc:
-                kept[who] = f"cannot open the lock {name} ({exc.strerror})"
+                kept.setdefault(who, f"cannot open the lock {name} ({exc.strerror})")
                 continue
             held.append(lock)
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
-                kept[who] = f"a run holds its lock ({name})"
+                kept.setdefault(who, f"a run holds its lock ({name})")
         names = os.listdir(old)
         both = set(runtime_move.in_both(old, new))
-        for name in names:
+        for name in sorted(names):
             if not (fnmatch.fnmatch(name, ".*.unreported") or fnmatch.fnmatch(name, ".*.reporting.*")):
                 continue
-            who = owner(name)
-            mine = sorted(n for n in both if owner(n) == who)
-            if who is not None and mine and who not in kept:
+            who = unit(name)
+            mine = sorted(n for n in both if unit(n) == who)
+            if mine and who not in kept:
                 kept[who] = f"a report waits ({name}) and {mine[0]} is in both places"
         for who, why in sorted(kept.items()):
             waits(why, who)
         # This one listing alone: a held run may file a record after it,
         # and that record stays beside its log (review of sd:14065).
         if not runtime_move.move_pair(old, new, False, True,
-                                      only=[n for n in names if owner(n) not in kept]):
+                                      only=[n for n in names if unit(n) not in kept]):
             return 1
         # 3: the caller's own files stayed, so it writes where they are.
-        return 3 if job is not None and job in kept else 0
+        return 3 if job is not None and unit(job) in kept else 0
     finally:
         for lock in held:
             lock.close()

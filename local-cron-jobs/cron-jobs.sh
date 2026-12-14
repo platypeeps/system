@@ -176,6 +176,11 @@ holds_files() { # folder
   return 1
 }
 home_owns=""
+# The job this invocation runs, for the move and job_files_dir.
+move_job=""
+case "${1:-}" in
+  run|exec|reinstall-after-run) move_job="${2:-}" ;;
+esac
 case "$ROOT/" in
   "${HOME%/}"/?*) [ -z "${HOME%/}" ] || home_owns=1 ;;
 esac
@@ -197,10 +202,6 @@ if [ -d "$ROOT/logs" ] && [ ! -L "$ROOT/logs" ]; then
     # 3: this run's job kept its files, so it writes in logs/, where that
     # run and replay read. Nothing is removed.
     move_rc=0
-    move_job=""
-    case "${1:-}" in
-      run|exec|reinstall-after-run) move_job="${2:-}" ;;
-    esac
     python3 -I "$ROOT/logs_move.py" "$ROOT/logs" "$LOG_DIR" ${move_job:+"$move_job"} || move_rc=$?
     if [ "$move_rc" -eq 3 ]; then
       # Only this job's files stay; failures.log, which every job shares,
@@ -1501,12 +1502,26 @@ record_stamp() { # job, started, [ended, exit]
 # outcome is gone and nothing will ever write it. It costs nothing to ignore,
 # because a reboot moves `boot_token` and the record's own identity stops
 # matching at the same moment.
-# The folder that holds a job's files, for a reader that may not be the
-# job's own run (status, watchdog, logs). A job whose run held its lock
-# at the move keeps every file, its lock too, in the checkout's logs/
-# until they can move (sd:14065); a run of that job writes there.
+# Whether folder $1, a checkout's logs/, holds an entry of job $2's
+# unit: a name whose first dot-separated part is the job's. logs_move.py
+# keeps or moves a unit whole, as a job name may hold dots and no parse
+# tells `a.b`'s file from a kind of `a`'s (sd:14065 review). A glob,
+# not ls, as for holds_files.
+unit_waits_in() { # folder, job
+  local unit="${2%%.*}" e
+  for e in "$1/$unit".* "$1/.$unit".*; do
+    if [ -e "$e" ] || [ -L "$e" ]; then return 0; fi
+  done
+  return 1
+}
+
+# The folder that holds a job's files, for a reader that is not the
+# job's own run (status, watchdog, logs). A unit a run held at the move
+# keeps every file in the checkout's logs/ until they can move
+# (sd:14065). A run reads where it writes: LOG_DIR, set once at its
+# start, never a folder an entry arriving mid-run would switch it to.
 job_files_dir() { # job
-  if [ "$LOG_DIR" != "$ROOT/logs" ] && [ -f "$ROOT/logs/.$1.flock" ]; then
+  if [ "$LOG_DIR" != "$ROOT/logs" ] && [ "$1" != "$move_job" ] && unit_waits_in "$ROOT/logs" "$1"; then
     printf '%s\n' "$ROOT/logs"
   else
     printf '%s\n' "$LOG_DIR"
@@ -1994,10 +2009,10 @@ job_lock_path() { # job
       # A plist from before sd:13544 names a checkout's logs/. Once that
       # checkout's code (logs_move.py beside it) moved the job's files
       # out, its runs lock under HOME; logs/ stays a real folder, so no
-      # link leads there (sd:13544 review). Another job's files may stay
+      # link leads there (sd:13544 review). Another unit's files may stay
       # there while a run holds its lock (sd:14065).
       if [ ! -L "${stdout%/*}" ] && [ -f "${stdout%/*}/../logs_move.py" ] &&
-          [ ! -e "${stdout%/*}/.$1.flock" ]; then
+          ! unit_waits_in "${stdout%/*}" "$1"; then
         lock="$LOG_HOME/.$1.flock"
       fi
     fi

@@ -1322,7 +1322,7 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         # keeps neither `ab-c`'s files nor `a`'s.
         state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
         old = self.fx.folder / "logs"
-        for name in ("ab.log", "ab-c.log", ".ab-c.runs", "a.log", ".a.runs", "ab.debug.1.log"):
+        for name in ("ab.log", "ab-c.log", ".ab-c.runs", "a.log", ".a.runs", "ab.debug.20260101T000000Z-1.log"):
             (old / name).write_text(name + "\n")
         (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
         with (old / ".ab.flock").open("ab") as held:
@@ -1330,63 +1330,92 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
             result = self.fx.exec_job("private", extra_env=self.extra_env())
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sorted(p.name for p in old.iterdir()),
-                         [".ab.flock", ".gitkeep", "ab.debug.1.log", "ab.log"])
+                         [".ab.flock", ".gitkeep", "ab.debug.20260101T000000Z-1.log", "ab.log"])
         for name in ("ab-c.log", ".ab-c.runs", "a.log", ".a.runs"):
             self.assertEqual((state / name).read_text(), name + "\n")
 
-    def test_a_held_job_keeps_no_file_of_a_job_its_name_prefixes(self):
-        # Review of sd:14065, class "a job's files matched by prefix": a
-        # held `a` kept `.a.b.unreported` while `a.b.log` moved, so the
-        # record's offset named a log in the other folder. Each file has
-        # one exact owner; a dotted job's files move together.
-        state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
+    STATE = (".local", "state", "system", "cron-jobs", "logs")
+
+    def held_move(self, lock, names, job="private"):
+        """Run `job` while `lock` in the checkout's logs/ is held, with
+        `names` there; what stayed and what reached HOME."""
         old = self.fx.folder / "logs"
-        for name in ("a.log", "a.b.log", ".a.b.unreported", ".a.b.runs", "a.b.debug.r1.log"):
+        for name in names:
             (old / name).write_text(name + "\n")
         (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
-        with (old / ".a.flock").open("ab") as held:
+        with (old / lock).open("ab") as held:
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            result = self.fx.exec_job("private", extra_env=self.extra_env())
+            result = self.fx.exec_job(job, extra_env=self.extra_env())
+            logs = [self.run_script("logs", n[:-4], env=self.extra_env()).stdout
+                    for n in names if n.endswith(".log") and ".debug." not in n]
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(sorted(p.name for p in old.iterdir()), [".a.flock", ".gitkeep", "a.log"])
-        for name in ("a.b.log", ".a.b.unreported", ".a.b.runs", "a.b.debug.r1.log"):
-            self.assertEqual((state / name).read_text(), name + "\n")
+        state = self.fx.home.joinpath(*self.STATE)
+        # The mover makes a lock for each log; those are not the point.
+        stayed = sorted(p.name for p in old.iterdir()
+                        if p.name != ".gitkeep" and not p.name.endswith(".flock"))
+        return stayed, sorted(n for n in names if (state / n).exists()), logs
 
-    def test_a_dotted_job_held_keeps_its_own_files_and_the_run_writes_there(self):
-        # The same class, the other way: a held `a.b` keeps every file of
-        # its own, and a run of `a.b` reads exit 3 and writes beside them.
-        old = self.fx.folder / "logs"
-        for name in ("a.b.log", ".a.b.unreported", "a.log", ".a.runs"):
-            (old / name).write_text(name + "\n")
-        mover = [sys.executable, "-I", str(self.fx.folder / "logs_move.py"), str(old),
-                 str(self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs")]
-        with (old / ".a.b.flock").open("ab") as held:
-            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            done = subprocess.run([*mover, "a.b"], capture_output=True, text=True, timeout=60)
-            self.assertEqual(done.returncode, 3, done.stderr)
-            again = subprocess.run([*mover, "a"], capture_output=True, text=True, timeout=60)
-            self.assertEqual(again.returncode, 0, again.stderr)
-        self.assertEqual(sorted(p.name for p in old.iterdir()),
-                         [".a.b.flock", ".a.b.unreported", ".gitkeep", "a.b.log"])
+    def test_jobs_that_share_a_first_name_part_stay_or_move_as_one(self):
+        # Review of sd:14065, rounds 1 to 3, class "a file's job read
+        # from its name": a job name may hold dots, so `.a.b.unreported`
+        # is `a.b`'s queue or a kind of `a`'s, and no parse can tell. A
+        # held `a` kept `a.b`'s record and moved its log; an exact parse
+        # then read `.a.reporting.b.unreported` as `a`'s. Every name
+        # with one first part is now one unit, kept or moved whole.
+        for lock, names in (
+                (".a.flock", ["a.log", "a.b.log", ".a.b.unreported", ".a.b.runs", "a.b.debug.r1.log"]),
+                (".a.b.flock", ["a.b.log", ".a.b.unreported", "a.log", ".a.runs"]),
+                (".a.reporting.b.flock", ["a.reporting.b.log", ".a.reporting.b.unreported",
+                                          "a.log", ".a.reporting.20260101T000000Z-1"]),
+                (".a.debug.x.flock", ["a.debug.x.log", "a.debug.20260101T000000Z-1.log", "a.log"])):
+            with self.subTest(lock=lock):
+                self.setUp()
+                stayed, moved, logs = self.held_move(lock, names)
+                self.assertEqual(stayed, sorted(names))
+                self.assertEqual(moved, [])
+                # A reader finds each kept job's log where it stayed.
+                self.assertEqual(logs, [n + "\n" for n in names
+                                        if n.endswith(".log") and ".debug." not in n])
+                self.doCleanups()
 
-    def test_every_job_file_kind_the_runner_writes_has_one_owner(self):
-        # The owner list must name each `.<job>.<kind>` cron-jobs.sh
-        # writes, or a held job's new kind of file would move without it.
+    def test_a_held_jobs_files_of_any_suffix_stay(self):
+        # The same class: the parse knew a list of kinds, so a write in
+        # progress (`.<job>.stamp.tmp`, moved before its `mv`), a queue's
+        # temp file and a kind the list lacked all moved from a held run.
+        names = ["other.log", ".other.stamp.tmp", ".other.runs.tmp", ".other.unreported.tmp",
+                 ".other.reporting.20260101T000000Z-1.tmp", ".other.newkind", "other.log.fifo.12",
+                 "ab-c.log", ".ab-c.stamp.tmp"]
+        stayed, moved, _ = self.held_move(".other.flock", names)
+        self.assertEqual(stayed, sorted(n for n in names if "other" in n))
+        self.assertEqual(moved, sorted(["ab-c.log", ".ab-c.stamp.tmp"]))
+
+    def test_the_mover_makes_a_lock_for_a_job_named_like_a_debug_file(self):
+        # The same class: `a.debug.x.log` read as a debug file of `a`, so
+        # the job `a.debug.x` got no lock made and held. Only a whole run
+        # id in the middle makes a debug file, cron-jobs.sh's own rule.
         sys.path.insert(0, str(FOLDER))
         self.addCleanup(sys.path.remove, str(FOLDER))
         import logs_move
-        text = (FOLDER / "cron-jobs.sh").read_text()
-        kinds = set(re.findall(r'\$LOG_DIR/\.\$(?:1|job)\.([a-z.]+[a-z])', text))
-        self.assertTrue(kinds)
-        for kind in kinds:
-            name = ".x.y.reporting.r1" if kind == "reporting" else f".x.y.{kind}"
-            with self.subTest(kind=kind):
-                self.assertEqual(logs_move.owner(name), "x.y")
-        for name, job in (("x.y.log", "x.y"), ("x.y.log.1", "x.y"), ("x.y.log.fifo.12", "x.y"),
-                          ("x.y.debug.r1.log", "x.y"), ("failures.log", None),
-                          (".watchdog-stale", None), (".gitkeep", None)):
-            with self.subTest(name=name):
-                self.assertEqual(logs_move.owner(name), job)
+        self.assertEqual(logs_move.lock_names(
+            ["a.debug.x.log", "a.debug.20260101T000000Z-1.log", "a.log", "failures.log", ".b.flock"]),
+            [".a.debug.x.flock", ".a.flock", ".b.flock"])
+
+    def test_a_run_of_a_job_in_a_kept_unit_writes_beside_its_files(self):
+        # Exit 3 follows the unit: a run of `a.b` or of `a` writes in the
+        # checkout while `a.b` holds its lock there; a run of `ab` does not.
+        old = self.fx.folder / "logs"
+        for name in ("a.b.log", ".a.b.unreported", "a.log", ".a.runs", "ab.log"):
+            (old / name).write_text(name + "\n")
+        mover = [sys.executable, "-I", str(self.fx.folder / "logs_move.py"), str(old),
+                 str(self.fx.home.joinpath(*self.STATE))]
+        with (old / ".a.b.flock").open("ab") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for job, code in (("a.b", 3), ("a", 3), ("ab", 0)):
+                done = subprocess.run([*mover, job], capture_output=True, text=True, timeout=60)
+                self.assertEqual(done.returncode, code, job + done.stderr)
+        self.assertEqual(sorted(p.name for p in old.iterdir()),
+                         [".a.b.flock", ".a.b.unreported", ".a.flock", ".a.runs", ".gitkeep",
+                          "a.b.log", "a.log"])
 
     def test_a_report_a_held_run_files_during_the_move_stays_with_it(self):
         # Review of sd:14065, class "entries listed twice": the skip list
