@@ -108,11 +108,16 @@ def actions_of(item):
 # `item create --vault V ... -` stores the template on stdin there, and
 # `item delete T --vault V` removes it. Each argv goes to op-argv.log.
 FAKE_OP = """#!%s
-import json, os, shutil, sys
+import json, os, shutil, signal, sys, time
 root = os.environ["FAKE_OP"]
 with open(os.path.join(os.path.dirname(root), "op-argv.log"), "a") as log:
     log.write(" ".join(sys.argv[1:]) + "\\n")
 args = sys.argv[1:]
+# Ctrl-C at the approval prompt: the terminal sends SIGINT to the caller.
+if os.environ.get("FAKE_OP_INTERRUPT") == " ".join(args[:2]):
+    os.kill(os.getppid(), signal.SIGINT)
+    time.sleep(5)
+    sys.exit(130)
 if os.environ.get("FAKE_OP_FAIL") in (args[0], " ".join(args[:2])):
     sys.exit(1)
 if args[:1] == ["read"]:
@@ -801,6 +806,22 @@ class CommandCase(unittest.TestCase):
         self.assertEqual(box.state["deleted"], [NEW_KEY])
         self.assertNotIn("aws-x-agent-key ", box.registry())
         self.assertNotIn("credential_process", box.state["profiles"].get("agent-x", {}))
+
+    def test_ctrl_c_at_the_1password_prompt_deletes_the_new_key(self):
+        # Review of sd:13913: an interrupt is no vault.Failed; the key IAM
+        # made stayed live with no registry line, blocking the next keys.
+        for command in ("keys", "rotate"):
+            with self.subTest(command=command):
+                box = self.ready()
+                self.addCleanup(box.cleanup)
+                if command == "rotate":
+                    box.profile("agent-x", aws_access_key_id=OLD_KEY, aws_secret_access_key="old-secret")
+                    box.identity(OLD_KEY, AGENT_ARN)
+                box.identity(NEW_KEY, AGENT_ARN)
+                done = box.run(command, "x", FAKE_OP_INTERRUPT="item create")
+                self.assertNotEqual(done.returncode, 0)
+                self.assertEqual(box.state["deleted"], [NEW_KEY], done.stderr)
+                self.assertNotIn("aws-x-agent-key ", box.registry())
 
     def test_a_rotation_the_profile_does_not_take_puts_the_old_key_back(self):
         box = self.ready()

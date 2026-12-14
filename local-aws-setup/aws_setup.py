@@ -545,28 +545,37 @@ class Setup:
             raise Die("create-access-key returned no usable key for %s" % a.agent_user)
         key_id, secret = fields[0], fields[1]
         del out, fields
-        if not self.wait_for_key(want, key_id, secret):
-            del secret
-            self.discard_key(key_id)
-            raise Die("new key %s never answered as %s in %s; it was deleted and %s was left alone"
-                      % (key_id, a.agent_user, a.account_id, a.agent_profile))
         name = self.secret_name()
         previous = vault.current(name)
+        # Any exit before the registry line is written deletes the key and
+        # any item made for it: a Die, and an interrupt at 1Password's
+        # approval prompt too, which no vault.Failed catches (review of
+        # sd:13913). An orphan key would block the next keys and fill the
+        # user's second key slot.
+        ref, registered = None, False
         try:
-            ref = vault.store(name, key_id, secret)
-        except vault.Failed as error:
-            self.discard_key(key_id)
-            raise Die("%s; key %s was deleted and %s was left alone"
-                      % (error, key_id, a.agent_profile)) from error
+            if not self.wait_for_key(want, key_id, secret):
+                raise Die("new key %s never answered as %s in %s; it was deleted and %s was "
+                          "left alone" % (key_id, a.agent_user, a.account_id, a.agent_profile))
+            try:
+                ref = vault.store(name, key_id, secret)
+            except vault.Failed as error:
+                raise Die("%s; key %s was deleted and %s was left alone"
+                          % (error, key_id, a.agent_profile)) from error
+            try:
+                vault.point(name, vault.new_line(name, ref))
+            except OSError as error:
+                self.unstore(name, previous, ref)
+                ref = None
+                raise Die("could not write the registry line for %s: %s; key %s was deleted"
+                          % (name, error.strerror, key_id)) from error
+            registered = True
         finally:
             del secret
-        try:
-            vault.point(name, vault.new_line(name, ref))
-        except OSError as error:
-            self.unstore(name, previous, ref)
-            self.discard_key(key_id)
-            raise Die("could not write the registry line for %s: %s; key %s was deleted"
-                      % (name, error.strerror, key_id)) from error
+            if not registered:
+                if ref is not None and not vault.drop(ref):
+                    warn("could not delete the 1Password item %s; delete it by hand" % ref)
+                self.discard_key(key_id)
         if not self.use_vault(name):
             self.unstore(name, previous, ref)
             self.discard_key(key_id)
