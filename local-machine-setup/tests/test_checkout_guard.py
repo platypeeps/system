@@ -438,12 +438,15 @@ class CheckoutGuard(unittest.TestCase):
                         f"cd {work}; cat > f.py <<EOF\nprint(1)\nEOF",
                         f"cd {work}\ncat > f.py <<'EOF'\nx\nEOF",
                         f"cd {work}/; mkdir -p d && touch d/x",
-                        f"pushd {work}; touch x",
                         f"cd -P {work}; touch x",
-                        f"cd -- {work}; touch x"):
+                        f"cd -- {work}; touch x",
+                        f"\n\ncd {work}\ntouch x",
+                        f"cd '{work}'; touch x",
+                        f"cd {work} # a comment\ntouch x"):
             with self.subTest(command=command):
-                self.assertEqual(self.bash(command, cwd=lane, fixed="pushd" in command),
-                                 "allow")
+                self.assertEqual(self.bash(command, cwd=lane), "allow")
+        (work / "d").mkdir()
+        (lane / "link").symlink_to(work / "d")  # bash drops `link/..` by name
         locked = work / "locked"
         locked.mkdir(mode=0o600)
         self.addCleanup(locked.chmod, 0o700)
@@ -463,7 +466,20 @@ class CheckoutGuard(unittest.TestCase):
                         f"cd -x {work}; touch x",
                         f"pushd -x {work}; touch x",
                         f"cd {work} <<EOF\n$(rm -rf {work})\nEOF\ntouch x",
-                        f"cd {work} <<<$(rm -rf {work}); touch x"):
+                        f"cd {work} <<<$(rm -rf {work}); touch x",
+                        # a redirection on the compound fails before its `cd` runs
+                        f"{{ cd {work}; }} < {work}/missing; touch x",
+                        f"{{ cd {work}; }} > {work}/missing/a; touch x",
+                        f"{{ cd {work}; }} <<EOF\n$(rm -rf {work})\nEOF\ntouch x",
+                        f"if cd {work}; then :; fi < {work}/missing; touch x",
+                        f"for i in 1; do cd {work}; done < {work}/missing; touch x",
+                        f"case a in a) cd {work};; esac < {work}/missing; touch x",
+                        f"while cd {work}; do break; done < {work}/missing; touch x",
+                        # bash lands in the lane: `..` after a link, by name
+                        "cd link/..; touch x",
+                        f"cd {lane}/link/..; touch x",
+                        f"cd {work}/d/../../../repos/system/link/..; touch x",
+                        f"cd -L {lane}/link/..; touch x"):
             with self.subTest(command=command):
                 self.assertDenied(self.bash(command, cwd=lane), lane)
 
@@ -1036,7 +1052,8 @@ class CheckoutGuard(unittest.TestCase):
                   "k $F d1", "k {d1,y} d1", "E=", "k $E y", "touch $!y", "IFS=,",
                   f"F=d1,{lane}",
                   # sd:14035: a leading `cd` that bash still refuses
-                  f"cd {work}", f"mkdir -p {work}/d1", f"cd {work}/d1 d1",
+                  f"cd {work}", f"mkdir -p {work}/d1",
+                  f"{{ cd {work}; }} < nope", f"if cd {work}; then :; fi < nope", f"cd {work}/d1 d1",
                   f"cd {work}/d1 < y", f"cd -x {work}/d1", f"pushd -x {work}/d1",
                   f"cd {work}/d1 <<<$(rm -rf {work}/d1)"]
 

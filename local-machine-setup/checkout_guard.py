@@ -31,8 +31,9 @@ agents write, so a copy of this file run from one protects nothing there.
   `shift`, `cd`, `pushd`, `eval` and an assignment to a name the shell may
   hold readonly may fail. The reader carries every (folder, folder stack,
   variables, status) world and denies a write in any of them (sd:6083).
-  One `cd` cannot fail: the first command of the line, to a folder that
-  exists and opens now (sd:14035).
+  One `cd` cannot fail: the first words of the line, bare, with one
+  absolute operand free of `..` that exists and opens now (sd:14035;
+  certain() lists what keeps the failed world).
   A loop body runs zero, one or two times; what the second pass still
   changes is unknown after it.
 - A word expands as the shell expands it: braces, `~`, variables, the
@@ -165,7 +166,6 @@ class Budget:
 
     def __init__(self):
         self.left, self.unknown, self.near = BUDGET, None, False
-        self.ran = False  # a command ran before this one (sd:14035)
 
     def note(self, reason):
         self.unknown = self.unknown or reason
@@ -917,6 +917,7 @@ class Reader:
 
     def __init__(self, command, protected, spend=None):
         self.protected, self.i, self.skip = protected, 0, 0
+        self.root = True  # the line itself, not text `eval` or a child reads
         self.spend, self.inherited, self.loops = spend or Budget(), environment(), []
         try:
             self.items = items(command)
@@ -1209,6 +1210,7 @@ class Reader:
             reader = Reader(command, self.protected, self.spend)
         except ValueError:
             return with_status(worlds, {True, False})
+        reader.root = False
         reader.inherited = self.inherited
         if not child:  # a child knows no loop of this shell
             reader.loops = self.loops
@@ -1216,6 +1218,10 @@ class Reader:
 
     def simple(self, worlds):
         _, words, targets, redirected = self.peek()
+        # the first words of the line: no command, keyword, `{` or `(` before
+        # them, so nothing ran yet and no compound's redirection holds them
+        leading = self.root and not self.skip and all(
+            item[0] == "op" and not item[1].strip(";") for item in self.items[:self.i])
         self.advance()
         while self.op("("):  # $( ), <( ) and >( ) run in a subshell inside this command
             if words and ASSIGNMENT.fullmatch(words[-1]):  # NAME=( ) is an array
@@ -1250,19 +1256,19 @@ class Reader:
                 # the name comes from an expansion: each value it may take, split
                 for text in expand(head, world.variables(self.inherited), self.spend):
                     found, child, more = unwrap(text.split() + command[1:])
-                    out |= self.effect(world, found, forked or child, words, handed + more,
-                                       redirected)
+                    out |= self.effect(world, found, forked or child, words, handed + more)
             else:
-                out |= self.effect(world, command, forked, words, handed, redirected)
+                out |= self.effect(world, command, forked, words, handed,
+                                   leading and not redirected and command == words)
         return out
 
-    def effect(self, world, command, forked, words, handed=(), redirected=False):
+    def effect(self, world, command, forked, words, handed=(), plain=False):
         """The worlds COMMAND leaves WORLD in; FORKED when it runs in a child.
         HANDED are the `NAME=value` words before it, which a child shell and
-        `eval` read set; REDIRECTED when the command carries a redirection."""
+        `eval` read set; PLAIN when it is the first words of the line, bare:
+        no wrapper, no `NAME=value` and no redirection."""
         name = os.path.basename(command[0]) if command else ""
         args = [word for word in command[1:] if not word.startswith("-")]
-        first, self.spend.ran = not self.spend.ran, True
         # a builtin's effect reaches this shell; a path names a program
         here, out = not forked and "/" not in (command or [""])[0], set()
         # every change may fail (a readonly variable, a missing folder, a bad
@@ -1282,8 +1288,7 @@ class Reader:
             moves = self.moves(name, command[1:], world, variables)
             self.spend.near |= any(folder and inside(folder, self.protected)
                                    for folder, _ in moves)
-            works = first and self.certain(name, command[1:], handed, redirected, world,
-                                           variables, moves)
+            works = plain and self.certain(command, world, variables, moves)
             failed = set() if works else {world._replace(ok=False)}
             return out | failed | {world.moved(folder, stack) for folder, stack in moves}
         if name == "exit" and here:
@@ -1328,23 +1333,32 @@ class Reader:
                 self.check(path, world)
         return out | with_status({world}, {True, False})
 
-    def certain(self, name, words, handed, redirected, world, variables, moves):
-        """True when this `cd` or `pushd`, the first command of the line,
-        cannot fail (sd:14035): nothing ran before it to remove its folder,
-        it carries no redirection (a `<` that fails, a heredoc whose `$( )`
-        runs first) and no `NAME=value`, takes only options it knows, one
-        word that expands to one field, and each folder it may reach
-        exists and opens now.
+    def certain(self, command, world, variables, moves):
+        """True when this `cd`, the first words of the line and bare (PLAIN
+        in effect()), cannot fail and lands where the reader says (sd:14035).
+
+        Bash decides that from more than the folder, so each of these keeps
+        the failed world: a `cd` after any command, keyword, `{` or `(`
+        (it may not run, or a redirection on the compound may fail first);
+        a wrapper, a `NAME=value` or a redirection of its own (a `<` that
+        fails, a heredoc whose `$( )` runs first); `pushd`; an option but
+        `-L` and `-P`; no operand or several, or one with several fields; a
+        relative operand (CDPATH, which the hook may not see, picks its
+        folder); a `..` (bash drops it by name, so a link's parent is not the
+        folder the reader resolves); a folder that is missing or does not
+        open now.
         ponytail: another process may remove the folder in between; not guarded
         """
-        known = {"cd": {"-L", "-P", "-e"}, "pushd": {"-n"}}.get(name)
-        options = [word for word in words if word.startswith("-") and word not in ("-", "--")]
-        args = [word for word in words if word not in options and word != "--"]
-        return (known is not None and not handed and not redirected
-                and set(options) <= known and len(args) <= 1
-                and all(len(fields(arg, variables, world.cwd, self.spend)) == 1 for arg in args)
-                and bool(moves) and all(folder and os.path.isdir(folder)
-                                        and os.access(folder, os.X_OK) for folder, _ in moves))
+        options = [word for word in command[1:] if word.startswith("-") and word != "--"]
+        args = [word for word in command[1:] if word not in options and word != "--"]
+        if command[0] != "cd" or not set(options) <= {"-L", "-P"} or len(args) != 1:
+            return False
+        texts = [text.translate(LITERAL) for text in
+                 fields(args[0], variables, world.cwd, self.spend)]
+        return (len(texts) == 1 and texts[0].startswith("/")
+                and ".." not in texts[0].split("/") and len(moves) == 1
+                and all(folder and os.path.isdir(folder) and os.access(folder, os.X_OK)
+                        for folder, _ in moves))
 
     def restored(self, worlds, handed, before):
         """WORLDS after a command that saw HANDED set: bash puts each name
