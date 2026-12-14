@@ -24,7 +24,7 @@ from sd_db.migrate import initialise  # noqa: E402
 
 PROMOTED = "2026-10-14.5"
 DRILL_MARK = ".sd-promote-drill"
-# Names a backup root may hold that are not snapshot folders `sd db backup` names.
+# Names a backup root may hold that are not snapshot folders `sd-db backup` names.
 NEAR_MISSES = ("2026-10-14.5.old", "2026-10-14-copy", "2026-10-14.05", "2026-10-14.0", "2026-1-14", "x2026-10-14")
 HANDBACK = "2026-10-14.6"
 
@@ -41,7 +41,7 @@ PRELUDE = ("import os, sys\nfrom pathlib import Path\nsys.path.insert(0, sys.arg
 
 
 def snapshot(folder, manifest=None):
-    """A folder as `sd db backup` writes one: its manifest carries the fields the pack always writes."""
+    """A folder as `sd-db backup` writes one: its manifest carries the fields the pack always writes."""
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "sd.db").write_text("records\n")
     (folder / "publications").mkdir()

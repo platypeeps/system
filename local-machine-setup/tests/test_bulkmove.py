@@ -29,11 +29,6 @@ PREFIX = fixture_config.LABEL_PREFIX
 # sd: `config set|get` keep the value in SD_CONFIG. sd.lane_root reads
 # LANE_ROOT, unset as the real sd says it.
 SD = """#!/bin/sh
-# sd db fence: holder when FENCE_HOLDER is set.
-if [ "$1" = db ]; then
-  [ "$2" = fence ] && [ -n "${FENCE_HOLDER:-}" ] && { echo "fence: holder: example"; exit 0; }
-  exit 1
-fi
 if [ "$1 $2 $3" = "config get sd.lane_root" ]; then
   [ -n "${LANE_ROOT:-}" ] && { printf '%s\\n' "$LANE_ROOT"; exit 0; }
   echo "sd: sd.lane_root is not set (example). Run:" >&2; exit 1
@@ -45,6 +40,12 @@ case "$1 $2" in
     cat "$SD_CONFIG" 2>/dev/null || { echo "sd: $3 is not set (example). Run:" >&2; exit 1; } ;;
   *) echo "sd stub: unexpected $*" >&2; exit 2 ;;
 esac
+"""
+
+# sd-db fence: holder when FENCE_HOLDER is set.
+SD_DB = """#!/bin/sh
+[ "$1" = fence ] && [ -n "${FENCE_HOLDER:-}" ] && { echo "fence: holder: example"; exit 0; }
+exit 1
 """
 
 # The database read under SD_DB_PYTHON: the Nth call prints RUNS_N; DB_FAIL
@@ -160,6 +161,7 @@ class BulkmoveTest(unittest.TestCase):
         self.pack = self.base / "pack"
         (self.pack / "bin").mkdir(parents=True)
         stub(self.pack / "bin", "sd", SD)
+        stub(self.pack / "bin", "sd-db", SD_DB)
         stub(self.stubs, "python-db", PYTHON)
         stub(self.stubs, "launchctl", LAUNCHCTL)
         stub(self.stubs, "mount", MOUNT)

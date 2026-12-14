@@ -4,7 +4,7 @@ SHARED_LOCAL_KEYS in claude_settings.py is the one source. The stage writes
 those keys into the SD-AI-COMMAND-PACK:LOCAL block of each auto repo checked
 out here, and keeps the repo's own keys, its comments and every line outside
 the block. A manual repo, a repo not checked out and a file git does not ignore
-are never written. `sd db repo list` is a stub, the pack's `bin/sd`; the repos are fixtures.
+are never written. `sd-db repo list` is a stub, the pack's `bin/sd-db`; the repos are fixtures.
 """
 
 import subprocess
@@ -44,7 +44,7 @@ class LocalBlock(base.SyntheticHome):
 
     def add_row(self, path, merge):
         self.rows.append(f"sd-db: {path}  https://example.test/x.git  file  yes  local  off  {merge}")
-        base.write_exec(self.pack / "bin/sd",
+        base.write_exec(self.pack / "bin/sd-db",
                         "#!/bin/sh\ncat <<'EOF'\n" + "\n".join(self.rows) + "\nEOF\n")
 
     def run_repos(self, *flags):
@@ -129,8 +129,8 @@ class LocalBlock(base.SyntheticHome):
         self.assertEqual((self.auto / "CLAUDE.local.md").read_text(), text)
 
     def test_a_failed_repo_list_is_a_skip(self):
-        base.write_exec(self.pack / "bin/sd", "#!/bin/sh\nexit 1\n")
+        base.write_exec(self.pack / "bin/sd-db", "#!/bin/sh\nexit 1\n")
 
         out = self.run_repos("--apply")
 
-        self.assertIn("SKIP    CLAUDE.local.md shared keys: sd db repo list failed", out)
+        self.assertIn("SKIP    CLAUDE.local.md shared keys: sd-db repo list failed", out)

@@ -3,7 +3,7 @@
 Step 8: the hub runs `<prefix>.sd-serve`, and the `sd` stage says when the
 profile or the config folder lacks it and when a `hub.json` sits on the hub.
 Step 9: the `satellite` stage, criterion 7 and a build mismatch, against a
-loopback `sd db serve` over a database in the case's own folder.
+loopback `sd-db serve` over a database in the case's own folder.
 
 Every case runs machine-setup.sh against a fixture home, with the stubs of
 test_backbone on PATH: `launchctl` never reaches the real one, and nothing
@@ -26,7 +26,7 @@ from tests.test_backbone import DRIFT_WORDS, FOLDER, PACK, ROOT, ROUTE_PRESENT, 
 from sd_db.migrate import initialise
 
 LABEL = f"{fixture_config.LABEL_PREFIX}.sd-serve"
-SD = PACK / "bin/sd"
+SD_DB = PACK / "bin/sd-db"
 REGISTRY = """\
 bills:
   fixture: { cost: subscription }
@@ -65,8 +65,8 @@ class TheServeAgent(unittest.TestCase):
                 # stays, so macOS charges its checks to bash, not to Homebrew
                 # python (sd:6427).
                 self.assertEqual(plist["ProgramArguments"],
-                                 ["/bin/bash", "-c", '"$0" db serve; exit $?',
-                                  "/home/someone/repos/platypeeps/sd-workflow/bin/sd"])
+                                 ["/bin/bash", "-c", '"$0" serve; exit $?',
+                                  "/home/someone/repos/platypeeps/sd-workflow/bin/sd-db"])
                 # launchd's own PATH holds no `tailscale`, which the listener runs.
                 self.assertIn("/opt/homebrew/bin", plist["EnvironmentVariables"]["PATH"].split(":"))
                 self.assertTrue(plist["KeepAlive"])
@@ -150,7 +150,7 @@ class TheHub(Case):
 
 
 class Hub:
-    """A loopback `sd db serve` over a fresh database, with a registry beside it."""
+    """A loopback `sd-db serve` over a fresh database, with a registry beside it."""
 
     def __init__(self, root, *, version=None):
         self.root = pathlib.Path(root)
@@ -160,14 +160,14 @@ class Hub:
         (self.root / "providers.yaml").write_text(REGISTRY)
         self.token_file = self.root / "sd.db.serve.token"
         self.log = self.root / "serve.log"
-        command = [sys.executable, str(SD), "db", "serve"]
+        command = [sys.executable, str(SD_DB), "serve"]
         if version is not None:
             # Another tag of the same build: the package says `version`.
             command = [sys.executable, "-c",
                        f"import sys, sd_db; sd_db.__version__ = {version!r}; "
                        "from sd_db import serve; sys.exit(serve.main(sys.argv[1:]))"]
         # The pack's lib/ on both sides, whatever this interpreter has
-        # installed: the pack's bin/sd reads lib/,
+        # installed: the pack's bin/sd-db reads lib/,
         # and the satellite's stub python runs that lib/ too (sd:3279).
         env = {"PATH": "/usr/bin:/bin", "HOME": str(self.root), "PYTHON": sys.executable,
                "PYTHONPATH": str(PACK / "lib"), "SD_PACK_ROOT": str(PACK)}

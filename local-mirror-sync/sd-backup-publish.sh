@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copy sd db snapshots to the NAS, each whole or not at all: the publish
+# Copy sd-db snapshots to the NAS, each whole or not at all: the publish
 # step of sd-db-backup (nightly) and sd-db-backup-hourly, moved out of
 # their .job files (sd:13528). The jobs' comments give the why of each
 # step; the jobs bound the whole call with st_step.

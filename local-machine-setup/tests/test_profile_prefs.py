@@ -170,8 +170,8 @@ class NodePins(Case):
             if pin is not None:
                 (repo / ".node-version").write_text(pin)
             rows.append(f"sd-db: {repo}  git@example.test:o/{name}.git  managed")
-        write_exec(self.pack / "bin/sd",
-                   "#!/bin/sh\n[ \"$*\" = \"db repo list --managed\" ] || exit 2\n"
+        write_exec(self.pack / "bin/sd-db",
+                   "#!/bin/sh\n[ \"$*\" = \"repo list --managed\" ] || exit 2\n"
                    + "".join(f"echo '{r}'\n" for r in rows))
 
     def run_pins(self, *args, **kw):
@@ -197,9 +197,9 @@ class NodePins(Case):
         self.assertIn("run: fnm install 26.13.1", out)
 
     def test_a_failed_repo_list_says_so(self):
-        write_exec(self.pack / "bin/sd", "#!/bin/sh\nexit 1\n")
+        write_exec(self.pack / "bin/sd-db", "#!/bin/sh\nexit 1\n")
         out = self.run_pins("update", "tooling", fnm_have="18 20 24").stdout
-        self.assertIn("  SKIP    node pins: sd db repo list --managed failed", out)
+        self.assertIn("  SKIP    node pins: sd-db repo list --managed failed", out)
 
 
 class MailtoHandler(Case):

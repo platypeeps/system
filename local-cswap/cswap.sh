@@ -11,7 +11,7 @@
 #   cswap.sh status   same account as the hub? (exit 0 yes, 1 no, 3 nothing to check)
 #   cswap.sh keys     store one `claude setup-token` key per account (a terminal)
 #
-# The role is the fence's: the machine whose `sd db fence` reads holder (exit
+# The role is the fence's: the machine whose `sd-db fence` reads holder (exit
 # 0) leads, so a promoted satellite leads by itself. Any other answer follows.
 # The account travels as its organizationUuid in the workflow database row
 # sys.cswap_account (sd-plugin.json declares it); account numbers differ
@@ -119,7 +119,7 @@ fail() { # step, message
 # leader.
 leads() {
   local out
-  out=$(st_bounded 60 "$PACK/bin/sd" db fence 2>/dev/null) || return 1
+  out=$(st_bounded 60 "$PACK/bin/sd-db" fence 2>/dev/null) || return 1
   case "$out" in *"fence: holder:"*) return 0 ;; esac
   return 1
 }
@@ -1330,7 +1330,7 @@ case "${1:-}" in
     cat <<'HELPEOF'
 usage: cswap.sh sync|status|keys
 
-  sync     the hub (sd db fence reads holder) runs one
+  sync     the hub (sd-db fence reads holder) runs one
            `cswap auto --once --strategy consume-first` tick and publishes
            its active account's organizationUuid as sys.cswap_account;
            any other machine switches to its account with that id. An

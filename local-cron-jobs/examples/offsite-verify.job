@@ -3,7 +3,7 @@
 # anywhere else, so the absence of every off-machine backup went unreported
 # until it was discovered by losing work.
 #
-# This does not check that files exist. It copies the newest sd db snapshot
+# This does not check that files exist. It copies the newest sd-db snapshot
 # directory off the share and runs sd_db's whole `restore` verb against a
 # throwaway home -- nothing writes to the share, nothing touches the live
 # store -- then compares the counts against the manifest and re-hashes every

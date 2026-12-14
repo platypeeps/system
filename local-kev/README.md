@@ -82,8 +82,8 @@ Label a Kev label file on the dashboard's Decide page, Scoring tab, not in the r
 File it as a batch, label it with the digits, then export Kev's `reviews.jsonl` shape:
 
 ```sh
-sd db review file --kev labels.jsonl --batch aura-names --blind
-sd db review export <item> --out reviews.jsonl --format reviews
+sd-db review file --kev labels.jsonl --batch aura-names --blind
+sd-db review export <item> --out reviews.jsonl --format reviews
 ```
 
 The last option of every question is `(drop)`.

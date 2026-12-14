@@ -411,7 +411,7 @@ class CronJobFromRepoExample(Case):
         (self.profiles / "personal.agent").write_text("# a standby: no sd agent\n")
         (self.profiles / "personal.cron").write_text("build-dispatch\n")
         pack = self.base / "pack"
-        write_exec(pack / "bin/sd", "#!/bin/sh\necho 'fence: holder: standby'\n")
+        write_exec(pack / "bin/sd-db", "#!/bin/sh\necho 'fence: holder: standby'\n")
         db = self.home / ".local/share/sd/sd.db"
         db.parent.mkdir(parents=True)
         db.touch()
@@ -451,7 +451,7 @@ class CronJobFromRepoExample(Case):
             "".join(f"!{j}\n" for j in (FLEET_JOB, "machine-health-hourly", "secrets-cache-daily",
                                         "needs-sweep-nightly")))
         pack = self.base / "pack"
-        write_exec(pack / "bin/sd", "#!/bin/sh\nexit 1\n")
+        write_exec(pack / "bin/sd-db", "#!/bin/sh\nexit 1\n")
         db = self.home / ".local/share/sd/sd.db"
         db.parent.mkdir(parents=True)
         db.touch()
@@ -472,7 +472,7 @@ class CronJobFromRepoExample(Case):
         (self.profiles / "personal.satellite").write_text("hub.example.test\n")
         (self.profiles / "personal.cron").write_text("build-dispatch\nown-job\n")
         pack = self.base / "pack"
-        write_exec(pack / "bin/sd", "#!/bin/sh\nexit 1\n")
+        write_exec(pack / "bin/sd-db", "#!/bin/sh\nexit 1\n")
         db = self.home / ".local/share/sd/sd.db"
         db.parent.mkdir(parents=True)
         db.touch()

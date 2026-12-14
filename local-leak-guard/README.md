@@ -98,7 +98,7 @@ worktree's path breaks every commit and push once it is removed.
 repository checked out on the machine, so a new machine or a new clone needs
 no manual step. Private repositories stay without the hook.
 
-- The managed list is the pack's `sd db repo list --managed`.
+- The managed list is the pack's `sd-db repo list --managed`.
 - A repository is public when GitHub serves its refs to an unauthenticated
   request (`200`); `401` or `404` is private. No credential is sent.
 - A failed list, a remote not on GitHub, no answer or any other answer is a

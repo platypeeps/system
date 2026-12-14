@@ -142,7 +142,7 @@ class MeterRun(unittest.TestCase):
         # The config folder the retired ledger lived in; it must stay empty.
         self.config = root / "config"
         (self.config / "agent-meter").mkdir(parents=True)
-        # A store as `sd db init` makes one, with the registry beside it as
+        # A store as `sd-db init` makes one, with the registry beside it as
         # the library reads it (`sd_db.registry.beside`). Seeding is the
         # library's, on the first sample through the writable connection.
         self.state = root / "state"

@@ -37,7 +37,7 @@ contents: per-job run/failure counts for the last 7 days (from
 local-cron-jobs logs), recent failures, machine-setup drift count, pending
 brew/mas updates, root disk usage, and per Jev stage its calls and how often
 Jev differed from the fallback (a read of the judgment ledger through
-sd db judgments compare; it asks Jev nothing).
+sd-db judgments compare; it asks Jev nothing).
 
 order: this week's failure lines are grouped by job, and the jobs ordered
 by failures this week, then by the newest failure, then by name; each line
@@ -52,10 +52,10 @@ environment:
                             digest reads (default: this checkout's
                             local-machine-setup; the line is left out when
                             that file does not exist)
-  SD_PACK_ROOT              the command pack whose bin/sd db reads the
+  SD_PACK_ROOT              the command pack whose bin/sd-db reads the
                             judgment ledger (default:
                             ~/repos/platypeeps/sd-workflow; the Jev
-                            block is left out when it has no bin/sd db)
+                            block is left out when it has no bin/sd-db)
 HELPEOF
     exit 0
     ;;
@@ -77,7 +77,7 @@ cutoff=$(date -v-7d '+%Y-%m-%d' 2>/dev/null || date -d '7 days ago' '+%Y-%m-%d')
 
 note() { printf -- '%s\n' "$1" >> "$NOTES"; }
 
-# One line per stage from `sd db judgments compare --json`: the live arm's
+# One line per stage from `sd-db judgments compare --json`: the live arm's
 # calls, Jev or the local Kev (the default since sd:13552), and how often its
 # verdict differed from the old mechanism's answer of the same pair. A Kev
 # line names the arm. Other arms stay in that report.
@@ -233,10 +233,10 @@ order_failures || note "failure order skipped: the ordering itself failed"
   # Per Jev stage, how often Jev's verdict differed from the caller's own
   # answer, read from the judgment ledger: a read only, it asks Jev nothing
   # (sd:3583). A read that failed is unknown, never a quiet week.
-  if [ -x "$PACK/bin/sd" ]; then
+  if [ -x "$PACK/bin/sd-db" ]; then
     echo
     # shellcheck disable=SC2034 # read by st_step in lib/bounded.sh
-    if ledger=$(ST_STEP_FD3=1; st_step 120 "$PACK/bin/sd" db judgments compare \
+    if ledger=$(ST_STEP_FD3=1; st_step 120 "$PACK/bin/sd-db" judgments compare \
           --since "$cutoff" --json 3>&2 2>/dev/null < /dev/null) \
         && divergence=$(printf '%s' "$ledger" | "${PYTHON:-python3}" -c "$DIVERGENCE"); then
       echo "jev against the fallback, last 7 days (per stage):"

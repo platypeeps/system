@@ -10,7 +10,7 @@ A local-cron-jobs job (`local-cron-jobs/examples/cswap-sync.job`) runs `cswap.sh
 Every minute filed about 4,200 run reports a day (sd:13658); an installed copy keeps its schedule until `cron-jobs.sh install cswap-sync` reinstalls it from an updated job file.
 The machine's role decides what sync does:
 
-- **The hub** is the machine whose `sd db fence` reads `holder` (exit 0).
+- **The hub** is the machine whose `sd-db fence` reads `holder` (exit 0).
   It runs one `cswap auto --once --strategy consume-first` tick, then publishes the active account's `organizationUuid` as the workflow database setting `sys.cswap_account`.
   It writes the row only when the value changes.
 - **Every other machine** reads `sys.cswap_account`, finds its own account with that `organizationUuid` in `cswap list --json`, and runs `cswap switch <n>` only when that account is not active.
@@ -26,7 +26,7 @@ Sync then prints a `skipped:` line, switches nothing and exits 0; it counts thes
 A hub this machine cannot reach (`HubUnreachable`, or Tailscale cannot name this node) counts the same way: a tailnet drop of a minute or two opened a report on each satellite (sd:7650).
 So do a read its 60 s bound ends and a hub whose `tailscale whois` fails: a busy hub answered the next minute, after 145 reports in 30 days (sd:11359).
 It reads the row with the pack's `SD_FOLLOWED` marker set, so `sd` starts no follow of its own that the 60 s bound would cut part way.
-Each `cswap`, `sd` and `sd db` call runs under `lib/bounded.sh`.
+Each `cswap`, `sd` and `sd-db` call runs under `lib/bounded.sh`.
 
 A switch drops each session's Remote Control link, and `/rc` in a dropped session reconnects it under the new account (sd:9427).
 So a sync that switches the account, on the hub or a satellite, writes `state/rc-pending` before any later step can fail. The mark names the account it was written for. Before a switch, and in a sync without one, a missing mark or one naming no account gains the active account and owes nothing. If a mark cannot be written, the sync sends no `/rc` and exits 1; the next sync finds a mark naming another account than the active one and owes `/rc` again. Only a state folder that stays unwritable from before that first mark through the switch loses the `/rc`; every such sync exits 1.

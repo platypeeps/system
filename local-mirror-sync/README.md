@@ -18,7 +18,7 @@ data too, so only a list that always copies quickly sets it. Before a pair under
 `MIRROR_SYNC_PROBE_TIMEOUT` seconds (default 60); a stale smbfs mount fails
 it by the bound and the pair is skipped; a probe that fails at once fails
 the pair. A pass whose only failures are such shares exits
-75, which the sd db backup jobs log as a warning, not a failure (sd:8549).
+75, which the sd-db backup jobs log as a warning, not a failure (sd:8549).
 
 ## Usage
 
@@ -76,7 +76,7 @@ job deletes nothing in `.incoming`, and its share steps outside mirror-sync
 run under `MIRROR_SYNC_PROBE_TIMEOUT`, exiting 75 when the share hangs. That
 copy is the 1-hour recovery point a failover restores from; the nightly copy
 below is the 24-hour one. After the
-copy, the same job runs `sd db backup --prune-only` over the NAS folder: it
+copy, the same job runs `sd-db backup --prune-only` over the NAS folder: it
 deletes copies whose checkpoint is more than 7 days old and that still match
 their manifests (sd:4011). With `--prune-unmanifested` it also deletes a dated
 folder with no manifest, a copy stopped partway, once its name is more than 14
@@ -202,7 +202,7 @@ python3 ./offsite-verify.py --root DIR   # against another share or a fixture
 
 A file-exists check proves nothing, so this does not run one. It **runs the
 restore**: it copies the newest `sd-db-backup` snapshot directory off the share
-and calls `sd_db.backup.restore()` -- the whole verb `sd db restore` runs --
+and calls `sd_db.backup.restore()` -- the whole verb `sd-db restore` runs --
 against a throwaway home. That is safe from a cron job because the snapshot is
 copied first, so nothing writes to the share; `home` is a temporary directory,
 so the restored database, configuration and journals land there and the live
@@ -272,7 +272,7 @@ it before it copies anything to the NAS, on the default root. A snapshot written
 already put the backup where the fire takes it, and finding that out at the
 next verify run is a night late. One preflight answers for the writer and the
 verifier, so they cannot drift into disagreeing about what off-machine means.
-The preflight also asks the pack's `sd db fence` (sd:4010), and refuses unless
+The preflight also asks the pack's `sd-db fence` (sd:4010), and refuses unless
 it exits 0: only the machine that holds the hub role writes the hub's backups,
 so a returning old hub copies nothing beside the promoted hub's.
 It refuses too while `~/.local/state/sd/promote-intent` exists: a promotion
@@ -306,7 +306,7 @@ calling it the newest.
 The backup jobs call tracked scripts here, not inline shell:
 
 - `sd-backup-publish.sh nightly|hourly SNAPSHOT_ROOT NAS_FOLDER` copies
-  sd db snapshots to the NAS, each whole or not at all, for
+  sd-db snapshots to the NAS, each whole or not at all, for
   `sd-db-backup.job` and `sd-db-backup-hourly.job`.
 - `system-config-backup.sh run` writes the config folder tarball for
   `system-config-backup.job`.

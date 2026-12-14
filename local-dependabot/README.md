@@ -67,7 +67,7 @@ which GitHub reports `CLEAN`. Never merges a major, a Docker image digest, or
 anything in a repository with no CI configured — "no checks reported" is not
 "checks passed".
 
-A repository whose CI is the local gate (`local` in `sd db repo list`) has no
+A repository whose CI is the local gate (`local` in `sd-db repo list`) has no
 check on a Dependabot head until `sd-ship` runs the gate. There the sweep lands
 each admitted PR through the itemless `sd-ship` review, prepare and merge,
 whose gate and exact-head merge prove the same two things. A blocking review
@@ -80,7 +80,7 @@ is *wanted*. Both must pass. The owner gate is a written deny list, the
 checked first, so a deny survives anything that would otherwise re-admit them.
 The allowed list is the operator's consent for repositories outside
 `platypeeps`; it lives in the workflow database as each repository row's
-Dependabot setting, set on the dashboard's Management page or with `sd db repo
+Dependabot setting, set on the dashboard's Management page or with `sd-db repo
 dependabot PATH yes`, and `./dependabot.sh allowed` prints it. Two checkouts
 of one repository are two rows, and a no on either withdraws it. When it cannot
 be read (no command pack, no hub), the gate takes no repository outside

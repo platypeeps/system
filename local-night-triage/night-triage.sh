@@ -80,7 +80,7 @@ run() {
   [ "$rc" -eq 0 ] || { python3 "$DIR/night_triage.py" release "$SD" "$host" "$claims" || :; return "$rc"; }
 
   role=satellite
-  fence=$(st_step 60 "$PACK/bin/sd" db fence 2>/dev/null) || fence=""
+  fence=$(st_step 60 "$PACK/bin/sd-db" fence 2>/dev/null) || fence=""
   case "$fence" in *"fence: holder:"*) role=hub ;; esac
   # A failed `sd today` fails the run: an empty Operations section would
   # hide the job's main input behind exit 0 (sd:8143 review).

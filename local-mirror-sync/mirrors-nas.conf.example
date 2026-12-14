@@ -6,10 +6,10 @@
 #
 # Format matches mirrors.conf. Run this list ADDITIVE (MIRROR_SYNC_ADDITIVE=1):
 # the NAS Backup folder may already hold history the USB disk does not have,
-# such as older sd db snapshots in sd-backups/. An exact mirror would delete
+# such as older sd-db snapshots in sd-backups/. An exact mirror would delete
 # that history on its first pass.
 #
-# /Volumes/change-me-backup-disk/Backup carries the nightly sd db snapshot in sd-backups/;
+# /Volumes/change-me-backup-disk/Backup carries the nightly sd-db snapshot in sd-backups/;
 # the job copies that folder in its own step before this list (sd:9070).
 #
 # A promoted satellite pairs its SD_DB_BACKUP_DESTINATION folder with the

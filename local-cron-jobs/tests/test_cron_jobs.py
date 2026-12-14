@@ -1736,7 +1736,7 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         for verb in ("git -C", "sd note list", "sd skill list",
                      "sd store items", "sd task add", "sd task note",
                      "sd task show", "sd task status", "sd today",
-                     "sd db repo list"):
+                     "sd-db repo list"):
             with self.subTest(verb=verb):
                 self.assertIn(f"Bash({verb}:*)", tools)
 

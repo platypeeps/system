@@ -178,7 +178,7 @@ that. Nothing it finds leaves the digest without the owner.
 
 It is also the email channel's inbound half; `local-notify` is the outbound
 half (sd:4191). A repo names the alias labels it owns in its channels
-(`sd db repo channels PATH email=LABEL,LABEL`, or the dashboard's repo
+(`sd-db repo channels PATH email=LABEL,LABEL`, or the dashboard's repo
 settings), and the dashboard's Today shows each thread that waits on you under
 that repo: the newest arrival of each thread, from the last 48 hours. Today
 reads `threads.csv` and `mail-arrivals.csv` and nothing else; it never fetches,
