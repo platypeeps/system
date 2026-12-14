@@ -48,10 +48,13 @@ FLEET_JOB = "fseventsd-hourly"
 OTHER_JOB = "volume-probe-hourly"
 
 # `dirs` is asked of a copy of the real script beside the stub: the
-# folder lookup is cron-jobs.sh's own (sd:10797). Every other call logs.
+# folder lookup is cron-jobs.sh's own (sd:10797). Every other call logs,
+# and a call CRON_FAIL names ("install job|uninstall job") fails, as a
+# bootstrap launchd refuses does.
 CRON_JOBS_STUB = r"""#!/bin/sh
 [ "$1" != dirs ] || exec sh "$(dirname "$0")/cron-jobs-real.sh" dirs
 printf '%s\n' "$*" >> "$CRON_LOG"
+case "|${CRON_FAIL:-}|" in *"|$*|"*) exit 1 ;; esac
 exit 0
 """
 REAL_CRON_JOBS = pathlib.Path(__file__).resolve().parents[2] / "local-cron-jobs/cron-jobs.sh"
@@ -730,9 +733,10 @@ class CronRunnerWaitsForEditedStep(Case):
     def base_cal(self, step):
         return re.search(r'^# BASE_SCHEDULE="([^"]+)"$', self.olds[step][0], re.M).group(1)
 
-    def apply(self, runner, copies, profile="", runner_copy=None):
+    def apply(self, runner, copies, profile="", runner_copy=None, **extra):
         """Step copies as given (None: no file), the runner installed and,
-        with `runner_copy`, a config copy of the runner; the stage applied."""
+        with `runner_copy`, a config copy of the runner; the stage applied
+        with `extra` in its environment."""
         steps = RUNNER_STEPS[runner]
         (self.profiles / "personal.cron").write_text("".join(f"{s}\n" for s in steps) + profile)
         for step in steps:
@@ -746,7 +750,7 @@ class CronRunnerWaitsForEditedStep(Case):
             (self.jobs / f"{runner}.job").write_text(runner_copy)
         self.install_plist(runner)
         self.cron_log.write_text("")
-        result = self.run_script("update", "cron", "--apply")
+        result = self.run_script("update", "cron", "--apply", **extra)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout
 
@@ -861,6 +865,56 @@ class CronRunnerWaitsForEditedStep(Case):
                 self.assertIn(f"  EXTRA   {runner} — ", out)
                 self.assertNotIn(f"  DIFFERS {runner} — has a job file", out)
                 self.assertIn(f"uninstall {runner}", self.cron_calls(), out)
+
+    def test_a_dropped_runner_stays_when_a_step_install_fails(self):
+        """Lane review of sd:14001: launchd refused a restored step's
+        bootstrap; the cron_jobs wrapper printed FAILED and returned 0,
+        so the restore read as done and the sweep uninstalled the
+        runner. sd-db-backup then ran nowhere. Now the runner stays,
+        every step copy is manual again, and the runner runs them."""
+        for runner, steps in RUNNER_STEPS.items():
+            for failing in (steps[0], steps[-1]):
+                with self.subTest(runner=runner, failing=failing):
+                    out = self.apply(runner, {s: self.olds[s][1] for s in steps},
+                                     profile=f"!{runner}\n",
+                                     runner_copy=(self.examples / f"{runner}.job").read_text(),
+                                     CRON_FAIL=f"install {failing}")
+                    self.assertNotIn(f"uninstall {runner}", self.cron_calls(), out)
+                    self.assertIn(f"  FAILED  {failing} — cron-jobs.sh install {failing}", out)
+                    self.assertIn(f"  DIFFERS {runner} — `!{runner}` is not followed: {failing} "
+                                  "could not take its base calendar back (FAILED above)", out)
+                    for step in steps:
+                        self.assertEqual((self.jobs / f"{step}.job").read_text(),
+                                         self.olds[step][0], step + "\n" + out)
+                    # An earlier step restored and installed goes back
+                    # to its manual plist: installed again after it.
+                    for step in steps[:steps.index(failing)]:
+                        self.assertEqual(self.cron_calls().count(f"install {step}"), 3, out)
+
+    def test_a_failed_install_does_not_end_the_cron_stage(self):
+        """The wrapper returns a failed install now; every caller that
+        only reports it goes on, so one refused job does not skip the
+        jobs after it, the sweep or the stages after cron (set -e)."""
+        for runner, steps in RUNNER_STEPS.items():
+            with self.subTest(runner=runner):
+                fail = "|".join(f"install {j}" for j in [runner, *steps])
+                out = self.apply(runner, {s: self.olds[s][1] for s in steps}, CRON_FAIL=fail)
+                for job in (runner, *steps):
+                    self.assertIn(f"  FAILED  {job} — cron-jobs.sh install {job}", out)
+                self.assertIn(f"install {steps[-1]}", self.cron_calls(), out)
+
+    def test_a_failed_uninstall_does_not_end_the_sweep(self):
+        """The sweep's uninstall of a dropped runner, failing, is
+        reported and the sweep goes on to the next plist."""
+        for runner, steps in RUNNER_STEPS.items():
+            with self.subTest(runner=runner):
+                self.install_plist("zz-dropped-job")
+                out = self.apply(runner, {s: self.olds[s][1] for s in steps},
+                                 profile=f"!{runner}\n",
+                                 runner_copy=(self.examples / f"{runner}.job").read_text(),
+                                 CRON_FAIL=f"uninstall {runner}")
+                self.assertIn(f"  FAILED  {runner} — cron-jobs.sh uninstall {runner}", out)
+                self.assertIn("uninstall zz-dropped-job", self.cron_calls(), out)
 
     def drop_with_copies_elsewhere(self, runner, first):
         """`!runner` in the profile; the first step's copy as given, in
