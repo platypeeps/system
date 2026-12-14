@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1515,6 +1516,9 @@ class StoreValues(unittest.TestCase):
         result = self.run_script("scan")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("local-secrets value not read: registry line 1:", result.stderr)
+        # sd:13819: with no store value searched, the run is not clean.
+        self.assertNotIn("no secrets found", result.stdout)
+        self.assertIn("local-secrets values were not searched", result.stdout)
 
 
 class StorePairs(unittest.TestCase):
@@ -1596,8 +1600,8 @@ class StorePairs(unittest.TestCase):
             env = {"SYSTEM_TOOLS_CONFIG": tmp}
             with mock.patch.object(store_pairs.sc, "read_all",
                                    return_value={self.PASTED: b"Qx7mP2abc123zz"}):
-                out = store_pairs.pairs(env, io.StringIO())
-        self.assertEqual(["secret:line-2=Qx7mP2abc123zz"], out)
+                out, read = store_pairs.pairs(env, io.StringIO())
+        self.assertEqual((["secret:line-2=Qx7mP2abc123zz"], True), (out, read))
 
     def test_which_values_become_pairs(self):
         # A quote or a backslash stays: Pass 2 must still find it (lead
@@ -1609,9 +1613,53 @@ class StorePairs(unittest.TestCase):
                   "binary": b"\xff" * 20, "known": b"Qx7mP2known1234", "empty": b""}
         with mock.patch.object(store_pairs, "registry_names", return_value=[(n, "op://v/i/f", i) for i, n in enumerate(values, 1)]), \
                 mock.patch.object(store_pairs, "read_each", return_value=values):
-            out = store_pairs.pairs({"S4S_PAIRS": "EXAMPLE_KEY=Qx7mP2known1234"}, io.StringIO())
+            out, _ = store_pairs.pairs({"S4S_PAIRS": "EXAMPLE_KEY=Qx7mP2known1234"}, io.StringIO())
         self.assertEqual(["secret:line-1=Qx7mP2abc123\\", 'secret:line-2=Qx7mP2abc12"3',
                           "secret:line-3=Qx7mP2abc123zz"], out)
+
+
+    def run_main(self, registry_text, read_all):
+        store_pairs = load_store_pairs()
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = Path(tmp) / "secrets" / "secrets.list"
+            registry.parent.mkdir()
+            registry.write_text(registry_text, encoding="utf-8")
+            with mock.patch.dict(os.environ, {"SYSTEM_TOOLS_CONFIG": tmp}), \
+                    mock.patch.object(store_pairs.sc, "read_all", side_effect=read_all), \
+                    mock.patch.object(store_pairs.sc, "ref_for", side_effect=lambda name, ref, env: ref), \
+                    mock.patch.object(store_pairs.sys, "stderr", err), \
+                    mock.patch.object(store_pairs.sys, "stdout", io.StringIO()):
+                code = store_pairs.main()
+        return code, err.getvalue()
+
+    def test_registered_items_none_of_which_read_fail_the_helper(self):
+        # sd:13819: op down read nothing, the helper exited 0, and the
+        # weekly scan said clean with no store value searched.
+        def read_all(names, env, why):
+            print("op inject timed out", file=why)
+            return None
+
+        code, err = self.run_main("one op://v/i/f\ntwo op://v/j/f\n", read_all)
+        self.assertNotEqual(0, code)
+        self.assertIn("registry line 1:", err)
+        self.assertIn("registry line 2:", err)
+        self.assertIn("none of 2 registered items read", err)
+
+    def test_one_item_that_reads_keeps_the_helper_passing(self):
+        def read_all(names, env, why):
+            if len(names) > 1 or names[0][0] != "one":
+                print("op inject failed", file=why)
+                return None
+            return {"one": b"Qx7mP2abc123zz"}
+
+        code, err = self.run_main("one op://v/i/f\ntwo op://v/j/f\n", read_all)
+        self.assertEqual(0, code, err)
+        self.assertIn("registry line 2:", err)
+
+    def test_an_empty_registry_passes(self):
+        code, err = self.run_main("# nothing registered\n", lambda *a: {})
+        self.assertEqual((0, ""), (code, err))
 
 
 class JsonAwareMask(unittest.TestCase):
@@ -1629,6 +1677,20 @@ class JsonAwareMask(unittest.TestCase):
         new, count, _, _ = self.mod.masked(data, [("secret:x", value)], [], json_aware)
         self.assertEqual(len(new), len(data))
         return new, count
+
+    def test_many_copies_mask_in_linear_time(self):
+        # sd:13819: each miss was checked against every match and every
+        # leftover, so 30000 copies of each took about 20 s; now well
+        # under a second. The bound leaves room for a loaded machine.
+        val = b"nQx7mP2abc123zz"
+        n = 30000
+        data = b'{"k": "' + b"\\nQx7mP2abc123zz nQx7mP2abc123zz " * n + b'"}\n'
+        left: list = []
+        began = time.monotonic()
+        _, count, _, _ = self.mod.masked(data, [("k", val)], [], json_aware=True, left=left)
+        took = time.monotonic() - began
+        self.assertEqual((n, n), (count, len(left)))
+        self.assertLess(took, 8, f"{n} copies took {took:.1f} s")
 
     def test_a_value_after_an_escaped_backslash_n_is_left(self):
         value = b"nQx7mP2abc123"

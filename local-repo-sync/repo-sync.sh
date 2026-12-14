@@ -979,7 +979,14 @@ keep_helpers() {
 
 # Makes pinned checkout $1's tracked files read-only (pin_lock.py,
 # sd:13541); flags a failure and returns 1. The move, if any, stands.
+# A follow back past sd:13541 moved this script's own checkout to a
+# commit without the helper: there is nothing to lock with, so skip
+# (sd:13796); the next move forward locks again.
 pin_lock() {
+  if [ ! -f "${HELPERS:-$DIR}/pin_lock.py" ]; then
+    echo "read-only lock skipped: $1 at $(git -C "$1" rev-parse --short HEAD); this commit of repo-sync has no pin_lock.py"
+    return 0
+  fi
   python3 "${HELPERS:-$DIR}/pin_lock.py" "$1" && return 0
   flag "!!! failed: read-only lock of $1 at $(git -C "$1" rev-parse --short HEAD); rerun: python3 $DIR/pin_lock.py $1"
   return 1
