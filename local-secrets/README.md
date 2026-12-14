@@ -153,8 +153,10 @@ the cache, so a shell that switches its target selector keeps no other
 target's key, even one its caller exported.
 
 Names from before the convention (`shell-<label>-<var>`) still read;
-`doctor` warns `LEGACY` for each. On each machine, `import --write shell`
-moves env.sh to the new names: it stores each value again under its new
-name, reading it through the old one, and rewrites the lines. Delete the
-old items and registry lines once every machine ran it. Any process running as you can
+`doctor` warns `LEGACY` for each one nothing on this machine reads. On
+each machine, `import --write shell` moves env.sh to the new names: it
+stores each value again under its new name, reading it through the old
+one, and rewrites the lines. Delete an old item and its registry line
+only once every machine ran it and every machine's `doctor` lists it
+`LEGACY`: one machine cannot see what another reads. Any process running as you can
 read the Keychain item; the gain is no plaintext at rest or in backups.

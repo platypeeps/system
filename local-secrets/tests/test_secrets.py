@@ -1143,6 +1143,14 @@ class ShellCache(Fixture):
         self.assertNotIn("LEGACY  shell-token", doctor.stdout)
         self.assertIn("LEGACY  shell-gone", doctor.stdout)
 
+    def test_doctor_never_advises_deleting_an_item(self):
+        # Review of sd:13900: one machine cannot see what another reads;
+        # a name unread here may be another machine's active secret.
+        self.registry_shell({"shell-gone": VALUE})
+        doctor = self.run_verb("doctor")
+        legacy = [line for line in doctor.stdout.splitlines() if line.startswith("LEGACY")]
+        self.assertEqual(legacy, ["LEGACY  shell-gone: not read on this machine"], doctor.stdout)
+
     def test_a_switched_line_whose_name_does_not_read_stops_the_write(self):
         importer = self.module("secrets_import")
         self.registry_shell({"shell-gh-token": VALUE})

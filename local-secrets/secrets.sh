@@ -38,7 +38,8 @@ Usage: secrets.sh <command>
               UNREGISTERED (a `@secret:<name>` in a config file with no
               line), UNUSED (a line no config file names; a warning),
               LEGACY (a shell-* name from before the
-              <system>-<target>-<purpose> names; a warning).
+              <system>-<target>-<purpose> names that nothing on this
+              machine reads; a warning, not a delete advice).
               CACHE (the shell cache is missing, unreadable, filled
               over two days ago, or lacks a `used-by shell` name
               ~/.config/shell/env.sh reads).
@@ -188,12 +189,13 @@ doctor() {
         # sd:13896 B3: a shell-* name still reads; it goes once every
         # machine's `import --write shell` moved env.sh to the new name.
         # A name env.sh or a config file still reads is no legacy one:
-        # `export TOKEN=` keeps shell-token (review of sd:13900).
+        # `export TOKEN=` keeps shell-token. No delete advice: this machine
+        # cannot see what another reads (review of sd:13900).
         case "$name" in
             shell-*) cached=__st_s_$(printf '%s' "$name" | tr '.-' '__')
                 printf '%s\n' "$refs" | grep -Fxq -- "$name" ||
                     grep -Eq "[$][{]$cached([^A-Za-z0-9_]|$)" "$HOME/.config/shell/env.sh" 2>/dev/null ||
-                    echo "LEGACY  $name: no env.sh line or config file reads it; once every machine's import --write shell ran, delete it" ;;
+                    echo "LEGACY  $name: not read on this machine" ;;
         esac
         if [ -n "$problem" ]; then bad=1; else echo "ok      $name"; fi
     done
