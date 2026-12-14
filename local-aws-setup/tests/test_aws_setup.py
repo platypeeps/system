@@ -622,7 +622,7 @@ class CommandCase(unittest.TestCase):
         self.assert_in_vault(box, NEW_KEY, NEW_SECRET)
         self.assertNotIn("old-secret", box.credentials.read_text())
         self.assertIn("[admin-x]", box.credentials.read_text(), "another profile's lines stay")
-        self.assertEqual(box.state["deleted"], [OLD_KEY])
+        self.assertEqual(box.state["deleted"], [], "the old key stays live until the next rotate")
 
     def test_rotate_in_1password_replaces_the_item(self):
         box = self.ready()
@@ -633,9 +633,88 @@ class CommandCase(unittest.TestCase):
         done = box.run("rotate", "x")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assert_in_vault(box, "AKIASECOND", "second-secret")
-        self.assertIsNone(box.vault_item("aws-x-agent-key-akianewkey"), "the old item goes")
-        self.assertEqual(box.state["deleted"], [NEW_KEY])
+        self.assertIn(NEW_KEY, box.vault_item("aws-x-agent-key-akianewkey"),
+                      "the old item stays until the next rotate")
+        self.assertEqual(box.state["deleted"], [])
         self.assertIn("rotated %s -> AKIASECOND" % NEW_KEY, done.stdout)
+
+    # Review of sd:13913: every machine keeps its own registry checkout, so
+    # one that has not pulled the new line still reads the old item. A
+    # rotation leaves the old key and its item live; the next one revokes
+    # them, and only once no machine can still read them.
+    def rotated_once(self, box):
+        box.identity(NEW_KEY, AGENT_ARN)
+        self.assertEqual(box.run("keys", "x").returncode, 0)
+        box.scenario["new_key"] = ["AKIASECOND", "second-secret"]
+        box.identity("AKIASECOND", AGENT_ARN)
+        done = box.run("rotate", "x")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done
+
+    def test_rotate_keeps_the_old_key_live_for_other_machines(self):
+        box = self.ready()
+        done = self.rotated_once(box)
+        self.assertEqual(box.state["deleted"], [])
+        self.assertIn(NEW_KEY, box.vault_item("aws-x-agent-key-akianewkey"))
+        self.assertIn("%s stays active" % NEW_KEY, done.stdout)
+
+    def test_the_next_rotate_revokes_the_key_the_last_one_left(self):
+        box = self.ready()
+        self.rotated_once(box)
+        box.scenario["new_key"] = ["AKIATHIRD", "third-secret"]
+        box.identity("AKIATHIRD", AGENT_ARN)
+        done = box.run("rotate", "x")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(box.state["deleted"], [NEW_KEY])
+        self.assertIsNone(box.vault_item("aws-x-agent-key-akianewkey"))
+        self.assertIn("AKIASECOND", box.vault_item("aws-x-agent-key-akiasecond"))
+        order = [call["rest"][:2] for call in box.calls()]
+        self.assertLess(order.index(["iam", "delete-access-key"]),
+                        order.index(["iam", "create-access-key"], len(order) - 20))
+
+    def test_rotate_refuses_to_revoke_a_key_used_after_its_successor(self):
+        box = self.ready()
+        self.rotated_once(box)
+        box.scenario["last_used"] = {NEW_KEY: "2026-03-01T00:00:00+00:00"}
+        box.scenario["new_key"] = ["AKIATHIRD", "third-secret"]
+        done = box.run("rotate", "x")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("still reads", done.stderr)
+        self.assertEqual(box.state["deleted"], [])
+        self.assertNotIn("AKIATHIRD", box.state["created"])
+
+    def test_rotate_refuses_a_last_used_it_cannot_read(self):
+        box = self.ready()
+        self.rotated_once(box)
+        box.refuse("iam", "get-access-key-last-used", "--access-key-id", NEW_KEY)
+        done = box.run("rotate", "x")
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(box.state["deleted"], [])
+        self.assertEqual(len(box.state["created"]), 2)
+
+    def test_rotate_on_a_machine_behind_never_revokes_the_newer_key(self):
+        box = self.ready()
+        box.identity(NEW_KEY, AGENT_ARN)
+        self.assertEqual(box.run("keys", "x").returncode, 0)
+        behind = box.registry()
+        box.scenario["new_key"] = ["AKIASECOND", "second-secret"]
+        box.identity("AKIASECOND", AGENT_ARN)
+        self.assertEqual(box.run("rotate", "x").returncode, 0)
+        (box.config / "secrets" / "secrets.list").write_text(behind)
+        box.scenario["new_key"] = ["AKIATHIRD", "third-secret"]
+        done = box.run("rotate", "x")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("newer", done.stderr)
+        self.assertEqual(box.state["deleted"], [])
+
+    def test_keys_refuses_when_the_user_holds_a_key_no_registry_line_names(self):
+        box = self.ready()
+        self.second_machine(box)
+        (box.config / "secrets" / "secrets.list").unlink()
+        done = box.run("keys", "x")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("already holds", done.stderr)
+        self.assertEqual(box.state["created"], [NEW_KEY])
 
     def test_keys_and_rotate_refuse_without_a_terminal(self):
         # Ruling #128728: rotation runs from a terminal, where 1Password
@@ -703,7 +782,7 @@ class CommandCase(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertEqual(box.static("agent-x"), {})
                 self.assertIn("[admin-x]", box.credentials.read_text())
-                self.assertEqual(box.state["deleted"], [OLD_KEY])
+                self.assertEqual(box.state["deleted"], [], "the old key stays live")
 
     def test_rotate_never_revokes_a_static_key_the_profile_still_reads(self):
         # Whatever the strip misses, the old key goes only once the profile
@@ -771,7 +850,7 @@ class CommandCase(unittest.TestCase):
         done = box.run("rotate", "x")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assert_in_vault(box, "AKIASECOND", "second-secret")
-        self.assertEqual(box.state["deleted"], [NEW_KEY])
+        self.assertEqual(box.state["deleted"], [])
 
     def test_keys_refuses_a_dry_run(self):
         # It has no printing path: it creates a real key whatever DRY_RUN says.
@@ -950,21 +1029,18 @@ class CommandCase(unittest.TestCase):
         self.assertEqual(box.static("agent-x"),
                          {"aws_access_key_id": OLD_KEY, "aws_secret_access_key": "old-secret"})
 
-    def test_rotate_deletes_the_old_key_only_after_the_profile_holds_the_new_one(self):
+    def test_rotate_never_deletes_the_key_it_replaces(self):
+        # Another machine may still read the old key; the next rotate
+        # revokes it (review of sd:13913).
         box = self.ready()
         box.profile("agent-x", aws_access_key_id=OLD_KEY, aws_secret_access_key="old-secret")
         box.identity(OLD_KEY, AGENT_ARN)
         box.identity(NEW_KEY, AGENT_ARN)
         done = box.run("rotate", "x")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(box.state["deleted"], [OLD_KEY])
+        self.assertEqual(box.state["deleted"], [])
         self.assertIn(NEW_KEY, box.vault_item("aws-x-agent-key-akianewkey"))
-        order = [call["rest"] for call in box.calls()]
-        wrote = [rest[:3] for rest in order].index(["configure", "set", "credential_process"])
-        deleted = [i for i, rest in enumerate(order)
-                   if rest[:2] == ["iam", "delete-access-key"]]
-        self.assertEqual(len(deleted), 1)
-        self.assertGreater(deleted[0], wrote)
+        self.assertFalse([c for c in box.calls() if c["rest"][:2] == ["iam", "delete-access-key"]])
 
     def test_simulate_passes_a_region_to_every_call_it_makes(self):
         # IAM is global, but the CLI refuses a call without a region and an

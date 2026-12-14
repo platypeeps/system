@@ -8,6 +8,7 @@ Every aws call is bounded by CALL_TIMEOUT. A refusal prints one
 exits with the aws CLI's own status, as the shell's `set -e` did.
 """
 
+import datetime
 import fnmatch
 import os
 import pathlib
@@ -571,6 +572,60 @@ class Setup:
                       % (a.agent_profile, a.agent_user, key_id))
         return key_id, ref, previous
 
+    def live_keys(self):
+        """[(key id, CreateDate)] of the agent user's keys. Raises Die when
+        IAM does not answer: an unread list is no empty one."""
+        a = self.a
+        status, out = self.admin("iam", "list-access-keys", "--user-name", a.agent_user,
+                                 "--query", "AccessKeyMetadata[].[AccessKeyId,CreateDate]",
+                                 "--output", "text")
+        rows = [line.split() for line in out.splitlines() if line.strip()]
+        if status != 0 or any(len(row) != 2 for row in rows):
+            raise Die("could not list the access keys of %s; nothing was changed" % a.agent_user)
+        return [(row[0], row[1]) for row in rows]
+
+    def revoke_leftovers(self, held_id):
+        """Revoke each key of the agent user but `held_id`, with its
+        1Password item: the key the last rotation left live so machines
+        that had not pulled the new registry line kept working (review of
+        sd:13913). Refuses, changing nothing, while a machine may still
+        read one: a key newer than `held_id` (this registry is behind), or
+        one used after `held_id` was made. An unread date refuses too."""
+        a = self.a
+        keys = dict(self.live_keys())
+        leftovers = [key for key in keys if key != held_id]
+        if not leftovers:
+            return
+        try:
+            held_made = datetime.datetime.fromisoformat(keys[held_id])
+        except (KeyError, ValueError):
+            raise Die("profile %s reads key %s, which IAM does not list for %s; "
+                      "nothing was revoked" % (a.agent_profile, held_id, a.agent_user)) from None
+        for key in leftovers:
+            status, used = self.admin("iam", "get-access-key-last-used", "--access-key-id", key,
+                                      "--query", "AccessKeyLastUsed.LastUsedDate", "--output", "text")
+            try:
+                made = datetime.datetime.fromisoformat(keys[key])
+                last = None if used == "None" else datetime.datetime.fromisoformat(used)
+            except ValueError:
+                status = 1
+            if status != 0:
+                raise Die("could not read when key %s was last used; nothing was revoked" % key)
+            if made > held_made:
+                raise Die("key %s is newer than %s, which this machine reads: its registry is "
+                          "behind; pull it (machine-setup apply) and rotate again" % (key, held_id))
+            if last is not None and last > held_made:
+                raise Die("key %s was used at %s, after %s was made: a machine still reads it; "
+                          "pull the registry there, then rotate again" % (key, used, held_id))
+        for key in leftovers:
+            must(self.admin("iam", "delete-access-key", "--user-name", a.agent_user,
+                            "--access-key-id", key, stdout=None)[0])
+            ref = "op://%s/%s-%s/credential" % (vault.vault(), self.secret_name(), key.lower())
+            if not vault.drop(ref):
+                warn("could not delete the 1Password item %s; if it exists, delete it by hand"
+                     % vault.title_of(ref))
+            print("revoked %s, which the last rotation left active" % key)
+
     def profile_is_agent(self):
         """Does AGENT_PROFILE itself answer as the agent user? Both sides are
         checked for emptiness rather than trusted to be there."""
@@ -611,6 +666,15 @@ class Setup:
             print("key %s is already in 1Password (%s); profile %s reads it through "
                   "credential_process" % (stored, name, a.agent_profile))
             return
+        # No registry line, yet the user may hold a key another machine made
+        # and this one has not pulled: a second key strands it (review of
+        # sd:13913).
+        held = [key for key, _ in self.live_keys()]
+        if held:
+            raise Die("%s already holds key %s, which no registry line here names: pull the "
+                      "registry (machine-setup apply) and run 'keys %s' again, or 'rotate %s' "
+                      "where a profile holds it; no key was made"
+                      % (a.agent_user, " ".join(held), a.name, a.name))
         key_id, _, _ = self.store_new_key()
         print("stored key %s in 1Password (%s); profile %s reads it through credential_process"
               % (key_id, name, a.agent_profile))
@@ -637,22 +701,24 @@ class Setup:
         if not old_id:
             raise Die("profile '%s' has no key; use 'keys %s' first" % (a.agent_profile, a.name))
         self.require_admin_account()
+        # The user holds at most two keys: the one the last rotation left
+        # live goes first, once no machine can still read it.
+        self.revoke_leftovers(old_id)
         # The old key stays live until the new one has answered; a store that
         # failed part-way may have moved the profile, so roll back then too.
         try:
-            new_id, ref, previous = self.store_new_key()
+            new_id, _, _ = self.store_new_key()
         except Die as error:
             warn(error)
             repair = self.restore_old_profile(old_id, old_secret)
             raise Die("could not store a new key for %s; %s is still active and %s"
                       % (a.agent_user, old_id, repair)) from error
         del old_secret
-        must(self.admin("iam", "delete-access-key", "--user-name", a.agent_user,
-                        "--access-key-id", old_id, stdout=None)[0])
-        old_ref = previous.split()[1] if previous and len(previous.split()) > 1 else ""
-        if vault.title_of(old_ref) and old_ref != ref and not vault.drop(old_ref):
-            warn("could not delete the old 1Password item %s; delete it by hand" % old_ref)
-        print("rotated %s -> %s" % (old_id, new_id))
+        # Another machine's registry checkout still names the old item until
+        # it pulls: the old key and its item stay live, and the next rotate
+        # revokes them (review of sd:13913).
+        print("rotated %s -> %s; %s stays active until the next rotate, so every machine "
+              "can pull the new registry line" % (old_id, new_id, old_id))
 
     # --- simulator -----------------------------------------------------------
 

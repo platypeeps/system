@@ -369,6 +369,8 @@ Prerequisites: `aws` CLI v2, Python 3, and an admin login for the account.
    `~/.aws/credentials` holds no agent key. On a second machine, `keys`
    finds the key 1Password already holds and points the profile at it; it
    never makes a second key, which would take the user's last key slot.
+   With no registry line here but a key the user already holds, it refuses:
+   pull the registry first (`machine-setup` apply).
    Before it keeps a key, it checks the profile holds no static key and
    runs this credential_process, which reads that key. The secret is never printed and
    never reaches a command line, so it is not readable out of `ps` while the
@@ -505,7 +507,12 @@ aws logout --profile default
   it; the old key stays live until the profile answers as the agent with the
   new one. On a failure the registry line goes back, the new item and key are
   deleted, and a static key the profile held is written back. On success the
-  old key and its item are deleted. A profile that still holds a static key
+  old key and its item stay live: each machine keeps its own registry
+  checkout, and one that has not pulled the new line still reads the old
+  item. The next rotate revokes them first, and refuses, changing nothing,
+  while a machine may still read the old key: one newer than the key this
+  machine reads, or one used after it was made. IAM records a key's last
+  use up to about four hours late. A profile that still holds a static key
   in `~/.aws/credentials` moves to 1Password at its next rotate. Each
   account's key is separate, so rotate each.
 

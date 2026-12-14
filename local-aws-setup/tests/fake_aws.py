@@ -260,6 +260,20 @@ def main():
         write_json(state_path, state)
         done("%s\t%s" % (key_id, secret))
 
+    if rest[:2] == ["iam", "list-access-keys"]:
+        # The user's live keys, oldest first: the scenario's own, then each
+        # one made here and not deleted. A made key's CreateDate follows the
+        # order it was made in, so a later key always reads as newer.
+        deleted = state.get("deleted", [])
+        made = state.get("created", [])
+        rows = [(key, "2025-06-01T00:00:00+00:00") for key in scenario.get("keys", [])]
+        rows += [(key, "2026-01-%02dT00:00:00+00:00" % (index + 1)) for index, key in enumerate(made)]
+        done("\n".join("%s\t%s" % row for row in rows if row[0] not in deleted))
+
+    if rest[:2] == ["iam", "get-access-key-last-used"]:
+        key_id = rest[rest.index("--access-key-id") + 1]
+        done(scenario.get("last_used", {}).get(key_id, "None"))
+
     if rest[:2] == ["iam", "delete-access-key"]:
         state.setdefault("deleted", []).append(options.get("access-key-id") or rest[-1])
         write_json(state_path, state)
