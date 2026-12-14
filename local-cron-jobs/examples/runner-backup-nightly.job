@@ -4,11 +4,23 @@
 # failed step does not stop the next: offsite-verify still checks the
 # share after a failed copy. The runner exits 1 when any step failed.
 #
-# Manual until sd:13704 makes the step jobs manual in one change:
-# scheduled beside them, sd-db-backup would take two snapshots a night
-# and halve --keep 14's two weeks. Add this job to each machine's
-# profile .cron first (operator ruling, sd:13527).
-JOB_SCHEDULE="manual"
+# A step the cron stage does not want here is skipped and named: a
+# promoted standby wants no mirror-sync-nas (SD_HUB_ROLE_EXCEPT), and
+# a hub may drop it with `!mirror-sync-nas` (sd:13704). The stage's
+# record, ~/.local/state/cron-jobs/wanted, decides, not a plist: a
+# lost plist skips nothing. With no record, as before the stage first
+# applies, every step with a job file runs. A `!name` line in this
+# machine's profile .cron skips that step on every run, record or none.
+#
+# Nightly at 05:05, sd-db-backup's old slot, after nas-full-copy leaves
+# the share at 05:00 (sd:11551). The step jobs are manual since
+# sd:13704: scheduled beside this, sd-db-backup would take two
+# snapshots a night and halve --keep 14's two weeks. While a step's own
+# job file keeps a calendar, as an edited config copy may, the runner
+# runs no step and names that file in one attention line; the steps'
+# own calendars run (see the README on runner jobs). The hub's profile
+# .cron names this job (operator ruling, sd:13527).
+JOB_SCHEDULE="5 5 * * *"
 # Three steps of up to 2 h each.
 JOB_TIMEOUT="6h"
-JOB_COMMAND="rc=0; for step in sd-db-backup mirror-sync-nas offsite-verify; do sh \"$ROOT/cron-jobs.sh\" run \"\$step\" || rc=1; done; exit \$rc"
+JOB_COMMAND="python3 \"$ROOT/sd_steps.py\" runner sd-db-backup mirror-sync-nas offsite-verify"

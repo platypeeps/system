@@ -1019,6 +1019,70 @@ class PreflightAlone(CheckFixture):
         self.assertFalse((self.root / "preflight-ran").exists())
 
 
+class PrecheckRecord(CheckFixture):
+    """sd:13843: the lane runs `make precheck`, then `make check` in the same worktree, and the preflight ran
+    twice, about 3 minutes each. A precheck that passed at a clean head records it in .ci/; `run` at that
+    head skips the preflight, builds the venv and says so in one line. Another head, a changed tree, no record
+    or CHECK_FULL=1 runs the preflight."""
+
+    def setUp(self):
+        super().setUp()
+        (self.root / ".gitignore").write_text(".ci/\nran\ncounts\nvenvs\nscopes\nrunning/\npreflight-ran\n"
+                                             "venv-ran\npids\n")
+        git("init", "-q", "-b", "main", cwd=self.root)
+        commit(self.root, "base")
+        self.head = git("rev-parse", "HEAD", cwd=self.root)
+
+    def precheck_then_run(self, **extra):
+        self.check("preflight")
+        (self.root / "preflight-ran").unlink()
+        return self.check("run", **extra)
+
+    def test_run_at_the_head_the_precheck_passed_skips_the_preflight(self):
+        done = self.precheck_then_run()
+        self.assertFalse((self.root / "preflight-ran").exists(), done.stdout)
+        self.assertTrue((self.root / "venv-ran").exists(), "a skipped preflight still builds the venv")
+        self.assertIn(f"check.sh: make precheck passed at {self.head}; the preflight is skipped\n", done.stdout)
+        self.assertEqual(len(self.ran()), JOBS)
+
+    def test_run_at_another_head_runs_the_preflight(self):
+        self.check("preflight")
+        (self.root / "preflight-ran").unlink()
+        (self.root / "new").write_text("x\n")
+        commit(self.root, "next")
+        done = self.check("run")
+        self.assertTrue((self.root / "preflight-ran").exists())
+        self.assertNotIn("the preflight is skipped", done.stdout)
+
+    def test_a_changed_tree_runs_the_preflight(self):
+        self.check("preflight")
+        (self.root / "preflight-ran").unlink()
+        (self.root / "untracked").write_text("x\n")
+        self.check("run")
+        self.assertTrue((self.root / "preflight-ran").exists())
+
+    def test_a_precheck_on_a_changed_tree_records_nothing(self):
+        (self.root / "untracked").write_text("x\n")
+        self.check("preflight")
+        self.assertFalse((self.root / ".ci/precheck-passed").exists())
+
+    def test_no_record_runs_the_preflight(self):
+        self.check("run")
+        self.assertTrue((self.root / "preflight-ran").exists())
+
+    def test_a_failed_precheck_removes_the_record(self):
+        self.check("preflight")
+        with open(self.root / ".git/info/exclude", "a") as exclude:
+            exclude.write("fail-preflight\n")
+        (self.root / "fail-preflight").touch()
+        self.check("preflight", expect=5)
+        self.assertFalse((self.root / ".ci/precheck-passed").exists())
+
+    def test_a_full_run_runs_the_preflight(self):
+        self.precheck_then_run(CHECK_FULL="1")
+        self.assertTrue((self.root / "preflight-ran").exists())
+
+
 class ThePrecheckTarget(unittest.TestCase):
     """sd:13840: the Makefile declares `precheck`, the target sd-check and a build run's review look for."""
 
