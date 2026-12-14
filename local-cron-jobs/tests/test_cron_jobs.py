@@ -2092,6 +2092,9 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
             '  print) [ ! -e "$gone" ] || exit 1\n'
             + (f'    printf \'\\tstdout path = %s/%s.log\\n\' "${{CRON_TEST_STDOUT_DIR:-{self.fx.folder}/logs}}" "${{2##*.cron.}}"\n'
                if stdout else '') +
+            # launchd names the plist's WorkingDirectory, the checkout it
+            # runs; unset, the stub names none, as older tests expect.
+            '    [ -z "${CRON_TEST_WORKDIR:-}" ] || printf \'\\tworking directory = %s\\n\' "$CRON_TEST_WORKDIR"\n'
             '    exit 0 ;;\n'
             f'  bootout) {on_bootout}touch "$gone"; exit 0 ;;\n'
             f'  bootstrap) {on_bootstrap}rm -f "$gone"; exit 0 ;;\n', 1))
@@ -2219,6 +2222,96 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
             self.assertIn("demo: a run is in progress; retry after it ends", result.stderr)
         self.assertEqual(self.bootouts(), [])
         self.assertEqual(self.plist().read_text(), "the plist launchd holds\n")
+        self.assertTrue(self.lock_is_free())
+
+    def hold_in_checkout(self, checkout=None, job="demo"):
+        """A run whose files stayed in a checkout's logs/ at the move
+        (sd:14065): it writes and locks there, not in HOME's folder."""
+        logs = (checkout or self.fx.folder) / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        (logs / f"{job}.log").write_text("the running run\n")
+        held = open(logs / f".{job}.flock", "a")
+        self.addCleanup(held.close)
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return logs
+
+    def test_install_of_an_unloaded_job_refuses_while_its_checkout_run_holds_the_lock(self):
+        """REGRESSION (lane review of sd:14065). A hand run kept its files
+        in the checkout's logs/ and locks there. With no label loaded the
+        lock install tested was HOME's, free, so it bootstrapped the
+        label under the run. It now tests the folder the job's files
+        are in, the lock the move waits on."""
+        self.hold_in_checkout()
+        gone = self.fx.tmp / f"gone.{LABEL_PREFIX}.cron.demo"
+        gone.touch()
+        result = self.run_script("install", "demo")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("demo: a run is in progress; retry after it ends", result.stderr)
+        self.assertNotIn("launchctl bootstrap", self.calls.read_text())
+        self.assertFalse(self.plist().exists())
+
+    def test_a_label_logging_to_home_is_judged_by_its_checkouts_held_lock(self):
+        """Class pass of the same review: a label this checkout installed
+        logs to HOME's folder, but its checkout's run whose files stayed
+        locks the checkout's logs/. install and uninstall both refused
+        nothing; each now refuses, and boots nothing out."""
+        self.hold_in_checkout()
+        self.plist().write_text("the plist launchd holds\n")
+        for verb in ("install", "uninstall"):
+            result = self.run_script(verb, "demo", env={"CRON_TEST_STDOUT_DIR": str(self.fx.logs)})
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("demo: a run is in progress; retry after it ends", result.stderr)
+        self.assertEqual(self.bootouts(), [])
+        self.assertEqual(self.plist().read_text(), "the plist launchd holds\n")
+
+    def test_a_label_logging_to_home_from_another_checkout_uses_that_checkouts_lock(self):
+        """Class pass: the label's checkout is the one launchd names as
+        its working directory, a worktree or a moved clone, not this one."""
+        other = self.fx.tmp / "other-checkout" / "local-cron-jobs"
+        self.hold_in_checkout(other)
+        self.plist().write_text("the plist launchd holds\n")
+        env = {"CRON_TEST_STDOUT_DIR": str(self.fx.logs), "CRON_TEST_WORKDIR": str(other)}
+        for verb in ("install", "uninstall"):
+            result = self.run_script(verb, "demo", env=env)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("demo: a run is in progress; retry after it ends", result.stderr)
+        self.assertEqual(self.bootouts(), [])
+
+    def test_uninstall_keeps_a_pending_helper_while_a_checkout_run_holds_the_lock(self):
+        """Class pass: uninstall with no label loaded but a queued helper
+        takes the run lock to cancel it. HOME's free lock let it cancel
+        under a run whose files stayed in the checkout's logs/."""
+        self.hold_in_checkout()
+        self.helper_plist().write_text("helper\n")
+        gone = self.fx.tmp / f"gone.{LABEL_PREFIX}.cron.demo"
+        gone.touch()
+        result = self.run_script("uninstall", "demo")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("demo: a run is in progress; retry after it ends", result.stderr)
+        self.assertTrue(self.helper_plist().exists())
+        self.assertEqual(self.bootouts(), [])
+
+    def test_the_helper_waits_on_a_checkout_runs_lock_for_a_label_logging_home(self):
+        """PIN, class pass: the helper the run queued waits for the lock
+        the run holds in the checkout's logs/, then installs."""
+        self.hold_in_checkout()
+        self.helper_plist().write_text("helper\n")
+        result = self.run_script("reinstall-after-run", "demo",
+                                 env={"CRON_TEST_STDOUT_DIR": str(self.fx.logs),
+                                      "CRON_JOBS_REINSTALL_WAIT": "1"})
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("demo: a run still holds the lock", result.stderr)
+        self.assertNotIn("launchctl bootstrap", self.calls.read_text())
+
+    def test_a_checkout_unit_with_no_run_installs_and_lets_the_lock_go(self):
+        """PIN: files that wait with no run holding them refuse nothing."""
+        logs = self.fx.folder / "logs"
+        (logs / "demo.log").write_text("an earlier run\n")
+        gone = self.fx.tmp / f"gone.{LABEL_PREFIX}.cron.demo"
+        gone.touch()
+        result = self.run_script("install", "demo")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("installed: demo", result.stdout)
         self.assertTrue(self.lock_is_free())
 
     def test_a_loaded_label_that_names_no_log_is_refused(self):
@@ -2722,6 +2815,23 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
         self.assertIn("demo: a run is in progress", result.stderr)
         self.assertEqual(self.bootouts(), [])
         self.assertFalse(gone.exists(), "the accepted job is not loaded")
+
+    def test_recovery_refuses_while_a_checkout_run_holds_the_lock(self):
+        """Class pass of the lane review of sd:14065: an interrupted
+        install's recovery takes the run lock with no label loaded, the
+        path the review named. A run whose files stayed in the
+        checkout's logs/ holds that lock, and recovery loads nothing."""
+        self.plist().write_text("an untested plist\n")
+        self.accepted().write_text("the plist launchd holds\n")
+        self.accepted().with_name(self.accepted().name + ".pending").write_text("an untested plist\n")
+        gone = self.fx.tmp / f"gone.{LABEL_PREFIX}.cron.demo"
+        gone.touch()
+        self.hold_in_checkout()
+        result = self.run_script("install", "demo")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("demo: a run is in progress", result.stderr)
+        self.assertNotIn("launchctl bootstrap", self.calls.read_text())
+        self.assertTrue(gone.exists(), "nothing was loaded")
 
     def test_a_failed_promote_of_a_loaded_pending_plist_changes_nothing(self):
         """Review: recovery promoted a pending plist launchd holds with an

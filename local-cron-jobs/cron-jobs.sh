@@ -1996,8 +1996,13 @@ wait_unloaded() { # job
 # Prints the lock file a run of the job takes, by the rule above; fails,
 # saying why, when a loaded label names no log. The reinstall helper waits
 # on the same file install then tests (sd:9826 review).
+# A job's files the move kept in a checkout's logs/ (sd:14065) are
+# where its run writes and locks: with no label loaded, the folder
+# job_files_dir names; for a label logging to HOME, the logs/ of the
+# checkout launchd runs, its working directory (lane review of sd:14065).
 job_lock_path() { # job
-  local lock="$LOG_DIR/.$1.flock" out stdout
+  local lock out stdout wd
+  lock="$(job_files_dir "$1")/.$1.flock"
   if out=$(launchctl print "$DOMAIN/$(label_for "$1")" 2>/dev/null); then
     stdout=$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*stdout path = //p' | head -1)
     if [ -z "$stdout" ]; then
@@ -2014,6 +2019,13 @@ job_lock_path() { # job
       if [ ! -L "${stdout%/*}" ] && [ -f "${stdout%/*}/../logs_move.py" ] &&
           ! unit_waits_in "${stdout%/*}" "$1"; then
         lock="$LOG_HOME/.$1.flock"
+      fi
+      if [ "${stdout%/*}" = "$LOG_HOME" ]; then
+        wd=$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*working directory = //p' | head -1)
+        wd="${wd:-$ROOT}/logs"
+        if [ -d "$wd" ] && [ ! -L "$wd" ] && unit_waits_in "$wd" "$1"; then
+          lock="$wd/.$1.flock"
+        fi
       fi
     fi
   fi
