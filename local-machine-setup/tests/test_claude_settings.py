@@ -255,6 +255,14 @@ class ClaudeSettingsBaseline(SyntheticHome):
 
         self.assertEqual(json.loads(self.settings.read_text())["env"].get("DISABLE_AUTOUPDATER"), "1")
 
+    def test_a_fresh_baseline_keeps_sessions_going_across_an_account_switch(self):
+        """sd:14315: cswap switches the account under open sessions, and Claude
+        Code then stops each one to ask which account to use."""
+        self.settings.write_text("{}\n")
+        self.run_tooling("--apply")
+
+        self.assertEqual(json.loads(self.settings.read_text())["env"].get("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"), "1")
+
     def test_a_fresh_baseline_gives_sessions_their_own_uv_cache(self):
         """sd:9848: a session's uvx MCP proxy holds uv's cache lock for the
         session's life, so the nightly prune of the main cache skipped

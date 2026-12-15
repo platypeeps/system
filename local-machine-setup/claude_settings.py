@@ -108,7 +108,10 @@ RTK_GUARD = '[ -n "$SD_BUILD_RUN" ] || '
 #: nothing signals it (sd:9460), so sessions get their own cache: the nightly prune frees
 #: the main one, and the login prune cleans this one (sd:9848). An absolute path, as
 #: settings.json expands no `~`; maintenance.sh's UV_PRUNE_SESSION_CACHE names the same.
+#: cswap switches the account under open sessions; without the dialog key Claude Code stops
+#: each one, builders too, to ask which account to use (operator 2026-12-15, sd:14315).
 ENV = {"DISABLE_AUTOUPDATER": "1",
+       "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1",
        "UV_CACHE_DIR": os.path.join(os.path.expanduser("~"), ".cache", "uv-claude")}
 #: The hub's sessions export metrics, logs and spans to genai-traces (sd:6944, sd:12284); the stage passes
 #: `--otel ENDPOINT PROTOCOL HOST` on the hub only. The source wins here: a key with another
