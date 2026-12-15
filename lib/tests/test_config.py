@@ -868,8 +868,10 @@ class ShellEnv(unittest.TestCase):
             result = shell(f"{script}; echo rc=$?", env)
             self.assertEqual(result.stdout,
                              "tok=tok-custom\ntext=unset\npath=unset\nrc=0\n", result.stderr)
-            # xtrace came back on: the caller's `set +x` shows in the trace.
-            self.assertIn("+ set +x", result.stderr)
+            # xtrace stays off after a load (sd:13891): the caller's
+            # `set +x` is not traced, and the note says why.
+            self.assertNotIn("+ set +x", result.stderr.splitlines())
+            self.assertIn("config.sh: xtrace off:", result.stderr)
             self.assertNotIn("never", result.stdout)
 
     def test_a_failing_line_in_env_sh_cannot_end_a_set_e_caller(self):
@@ -941,24 +943,38 @@ class ShellEnv(unittest.TestCase):
 
     def test_xtrace_never_prints_a_value(self):
         # sd:9652: a caller's set -x, or one env.sh turns on, must not
-        # trace the token; the caller's own xtrace comes back after.
+        # trace the token. After a load xtrace stays off (sd:13891).
         for text in ("export CUSTOM_CLAUDE_CODE_OAUTH_TOKEN=tok-custom\n",
                      "set -x\nexport CUSTOM_CLAUDE_CODE_OAUTH_TOKEN=tok-custom\n"):
             self.env_sh(text)
             env = {"PATH": os.environ["PATH"], "HOME": str(self.home)}
             result = shell('set -x; st_shell_env; case $- in *x*) echo on ;; esac', env)
             self.assertNotIn("tok-custom", result.stderr)
-            self.assertEqual(result.stdout, "on\n")
+            self.assertEqual(result.stdout, "")
             result = shell('st_shell_env; case $- in *x*) echo on ;; esac', env)
             self.assertEqual(result.stdout, "")
             self.assertNotIn("tok-custom", result.stderr)
 
-    def test_a_caller_set_x_traces_no_token_and_stays_on(self):
+    def test_a_caller_set_x_traces_no_token_after_the_load(self):
+        # sd:13891: the restore after the dot turned xtrace back on, so
+        # the next command that expanded the token printed it.
         self.env_sh("CUSTOM_CLAUDE_CODE_OAUTH_TOKEN=tok-secret\nexport CUSTOM_CLAUDE_CODE_OAUTH_TOKEN\n")
         env = {"PATH": os.environ["PATH"], "HOME": str(self.home), "WANT": "tok-secret"}
-        result = shell(f"set -x; st_shell_env; case $- in *x*) echo on ;; esac; sh -c '{self.SEEN}'", env)
+        result = shell("set -x; st_shell_env; case $- in *x*) echo on ;; *) echo off ;; esac; "
+                       f": \"Bearer $CLAUDE_CODE_OAUTH_TOKEN\"; sh -c '{self.SEEN}'", env)
         self.assertNotIn("tok-secret", result.stderr)
-        self.assertEqual(result.stdout, "on\nsame\n", result.stderr)
+        self.assertEqual(result.stdout, "off\nsame\n", result.stderr)
+        self.assertIn("config.sh: xtrace off:", result.stderr)
+
+    def test_a_caller_set_x_comes_back_when_no_env_sh_loaded(self):
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.home)}
+        result = shell("set -x; st_shell_env; case $- in *x*) echo on ;; esac", env)
+        self.assertEqual(result.stdout, "on\n", result.stderr)
+        self.assertNotIn("xtrace off", result.stderr)
+        # A file that fails the check loads nothing: xtrace comes back.
+        self.env_sh("export CUSTOM_CLAUDE_CODE_OAUTH_TOKEN=tok-custom\nif then fi (\n")
+        result = shell("set -x; st_shell_env; case $- in *x*) echo on ;; esac", env)
+        self.assertEqual(result.stdout, "on\n", result.stderr)
 
 
 #: `<environ>.get(X) or <file values>.get(X)`, the same name on both sides: an

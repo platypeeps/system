@@ -1242,10 +1242,32 @@ lock_is_live() { # lock file
 # A terminal on stdin is swapped for /dev/null: a background group that reads
 # it is stopped, and a hand-run would hang where a scheduled one, whose stdin
 # is /dev/null already, does not.
+#
+# The job shares the log's open file with the runner, and claude leaves it
+# O_NONBLOCK. With tee behind, the next write then got EAGAIN: `cat` cut a
+# long reply, and `set -e` failed a good run (sd:14355). So whoever writes
+# to the log after a job started clears the flag first: perl before its own
+# lines, unblock_log for the shell.
+#
+# Such a write can then wait on a stuck tee for ever, so none stands before
+# a step that ends the job (sd:14355 review): perl keeps its timeout lines,
+# each with the time it was made, and writes them once the group is ended;
+# exec_exit stops the job before it logs the interruption.
 # shellcheck disable=SC2016 # perl source, expanded by perl
-RUN_BOUNDED='use strict; use POSIX (); use Time::HiRes ();
+UNBLOCK_LOG='use Fcntl ();
+sub unblock_log {
+  for my $fh (*STDOUT, *STDERR) {
+    my $flags = fcntl($fh, Fcntl::F_GETFL(), 0) or next;
+    fcntl($fh, Fcntl::F_SETFL(), $flags & ~Fcntl::O_NONBLOCK()) if $flags & Fcntl::O_NONBLOCK();
+  }
+}'
+unblock_log() { perl -e "$UNBLOCK_LOG unblock_log();" || true; }
+# shellcheck disable=SC2016 # perl source, expanded by perl
+RUN_BOUNDED="$UNBLOCK_LOG"'
+use strict; use POSIX (); use Time::HiRes ();
 my ($job, $limit, $grace, @cmd) = @ARGV;
-sub say_log { printf STDERR "[%s] %s %s\n", $job, POSIX::strftime("%Y-%m-%dT%H:%M:%S%z", localtime), $_[0] }
+sub log_line { sprintf "[%s] %s %s\n", $job, POSIX::strftime("%Y-%m-%dT%H:%M:%S%z", localtime), $_[0] }
+sub say_log { unblock_log(); print STDERR log_line($_[0]) }
 my $pid = fork;
 defined $pid or do { say_log("cannot start the job: $!"); exit 1 };
 if (!$pid) {
@@ -1278,7 +1300,7 @@ eval {
   alarm 0;
 };
 if (defined $status) { exit($status & 127 ? 128 + ($status & 127) : $status >> 8) }
-say_log("timed out after ${limit}s (JOB_TIMEOUT); sending TERM to process group $pid");
+my @late = log_line("timed out after ${limit}s (JOB_TIMEOUT); sending TERM to process group $pid");
 # What hung: each process of the group, before TERM changes it (sd:5064).
 my @tree;
 if (open(my $ps, "-|", "ps", "-A", "-o", "pid=,ppid=,pgid=,etime=,command=")) {
@@ -1286,9 +1308,9 @@ if (open(my $ps, "-|", "ps", "-A", "-o", "pid=,ppid=,pgid=,etime=,command=")) {
   close $ps;
   @tree = grep { (split " ", $_)[2] == $pid } @all;
 }
-@tree ? print STDERR map { "  " . substr(join(" ", split(" ", $_, 5)), 0, 300) . "\n" }
-                     "PID PPID PGID ELAPSED COMMAND", @tree
-      : say_log("process tree of group $pid unknown: ps listed none of it");
+push @late, @tree ? map { "  " . substr(join(" ", split(" ", $_, 5)), 0, 300) . "\n" }
+                        "PID PPID PGID ELAPSED COMMAND", @tree
+                  : log_line("process tree of group $pid unknown: ps listed none of it");
 hit("TERM");
 my $end = Time::HiRes::time() + $grace;
 while (1) {
@@ -1296,13 +1318,15 @@ while (1) {
   my $running = reap(POSIX::WNOHANG()) == 0;
   last unless kill(0, -$pid) or $running;
   if (Time::HiRes::time() >= $end) {
-    say_log("process group $pid still running ${grace}s after TERM; sending KILL");
+    push @late, log_line("process group $pid still running ${grace}s after TERM; sending KILL");
     hit("KILL");
     last;
   }
   Time::HiRes::sleep(0.1);
 }
 reap(0);
+unblock_log();
+print STDERR @late;
 exit 124;'
 
 # Runs a command under the job's limit. 0 sets no limit; it still runs
@@ -1324,6 +1348,7 @@ run_bounded() { # job, seconds, command...
   EXEC_IN_JOB=1
   perl -e "$RUN_BOUNDED" "$job" "$limit" "$JOB_GRACE" "$@" || rc=$?
   EXEC_IN_JOB=""
+  unblock_log
   return "$rc"
 }
 
@@ -1346,6 +1371,7 @@ stop_workload() { # job
     case "$(ps -o stat= -p "$pid" 2>/dev/null)" in '' | Z*) return 0 ;; esac
     sleep 0.1
   done
+  unblock_log
   echo "[$1] $(date '+%Y-%m-%dT%H:%M:%S%z') the job still runs ${grace}s after TERM (perl pid $pid); its end goes unreported"
 }
 
@@ -1362,9 +1388,10 @@ exec_exit() {
     # log, the report and the push; the grade stays the job's own: at risk
     # unless it already logged its data-safe line (ruling on sd:6030).
     if [ -n "$EXEC_IN_JOB" ]; then
+      stop_workload "$EXEC_JOB"
+      unblock_log
       echo "[$EXEC_JOB] $(date '+%Y-%m-%dT%H:%M:%S%z') $INTERRUPTED"
       echo "SD_REPORT_ATTENTION: $INTERRUPTED"
-      stop_workload "$EXEC_JOB"
     fi
     prestart_safe "job setup"
     echo "[$EXEC_JOB] $(date '+%Y-%m-%dT%H:%M:%S%z') FAILED rc=$code"

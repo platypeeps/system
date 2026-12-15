@@ -319,7 +319,11 @@ class Step(unittest.TestCase):
 #: nightly `update --apply` run.
 def cron_scripts():
     root = LIB.parent
-    found = {root / "local-machine-setup" / "machine-setup.sh"}
+    setup = root / "local-machine-setup"
+    # machine-setup's stages and verbs are files it sources (sd:13792).
+    found = {setup / "machine-setup.sh",
+             *(path for folder in ("helpers", "stages", "verbs")
+               for path in (setup / folder).glob("*.sh"))}
     for job in sorted((root / "local-cron-jobs" / "examples").glob("*.job")):
         for name in re.findall(r'\$ROOT/\.\./([\w.-]+/[\w.-]+\.sh)', job.read_text()):
             found.add(root / name)
@@ -506,6 +510,8 @@ class CronCallsAreBounded(unittest.TestCase):
         for name in ("local-maintenance/maintenance.sh", "local-repo-sync/repo-sync.sh",
                      "local-health-check/health-check.sh", "local-machine-setup/machine-setup.sh"):
             self.assertIn(LIB.parent / name, scripts)
+        for name in ("helpers/steps.sh", "stages/brew.sh", "verbs/upgrade.sh"):
+            self.assertIn(LIB.parent / "local-machine-setup" / name, scripts)
         found = [line for path in scripts
                  for line in unbounded_calls(path, path.relative_to(LIB.parent))]
         self.assertEqual(found, [], "\n" + "\n".join(found))

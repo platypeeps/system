@@ -21,7 +21,7 @@ import tomllib
 import unittest
 
 from tests import fixture_config
-from tests.test_backbone import DRIFT_WORDS, FOLDER, PACK, ROOT, ROUTE_PRESENT, SCRIPT, Fixture, manifest, write_stub
+from tests.test_backbone import DRIFT_WORDS, FOLDER, PACK, ROOT, ROUTE_PRESENT, Fixture, manifest, write_stub
 
 from sd_db.migrate import initialise
 
@@ -45,7 +45,7 @@ def markers(text):
 
 # The hub's launchd jobs as the script lists them, so no test keeps a copy.
 HUB_ONLY = [f"{fixture_config.LABEL_PREFIX}.{suffix}" for suffix in
-            re.search(r'^SD_HUB_ONLY_AGENTS="([^"]*)"', SCRIPT.read_text(), re.M).group(1).split()]
+            re.search(r'^SD_HUB_ONLY_AGENTS="([^"]*)"', fixture_config.source_text(), re.M).group(1).split()]
 
 
 class TheServeAgent(unittest.TestCase):
@@ -623,7 +623,7 @@ class TheSatellite(Case):
                                         "install the pack (python3 bin/sd_install.py --user), then rerun"])
 
     def test_status_runs_the_stage_beside_sd_and_before_agents(self):
-        text = SCRIPT.read_text()
+        text = fixture_config.source_text()
         stages = re.search(r'^STAGES="([^"]*)"', text, re.M).group(1).split()
         self.assertEqual(stages.index("satellite"), stages.index("sd") + 1, stages)
         self.assertLess(stages.index("satellite"), stages.index("agents"), stages)

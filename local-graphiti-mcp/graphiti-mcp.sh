@@ -21,11 +21,22 @@ compose() {
 # Loads the .env for `start`; `stop` and `update` read none, so a secret
 # store that is down never keeps the stack from stopping. Tracing stays off
 # while values load and are checked: `sh -x` printed each assignment and
-# the password the placeholder check compared (review of sd:13530).
-load_env() {
+# the password the placeholder check compared (review of sd:13530). After a
+# file loaded, st_source_env keeps it off; only an exported password lets
+# the caller's trace come back (sd:13891).
+need_env() {
   # A reference that does not resolve has already named itself and both
   # remedies; nothing starts on a half-read file.
-  st_source_env graphiti-mcp || return 1
+  st_source_env graphiti-mcp || exit 1
+  case $- in *x*) n_x=1 ;; *) n_x= ;; esac
+  set +x
+  n_rc=0
+  check_password || n_rc=$?
+  [ -z "$n_x" ] || set -x
+  [ "$n_rc" = 0 ] || exit 1
+}
+
+check_password() {
   if [ -z "${FALKORDB_PASSWORD:-}" ]; then
     st_missing FALKORDB_PASSWORD graphiti-mcp .env
     return 1
@@ -36,15 +47,6 @@ load_env() {
       echo "$(basename "$0"): FALKORDB_PASSWORD is still the change-me placeholder; set a password." >&2
       return 1 ;;
   esac
-}
-
-need_env() {
-  case $- in *x*) n_x=1 ;; *) n_x= ;; esac
-  set +x
-  n_rc=0
-  load_env || n_rc=$?
-  [ -z "$n_x" ] || set -x
-  [ "$n_rc" = 0 ] || exit 1
 }
 
 case "$1" in

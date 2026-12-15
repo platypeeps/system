@@ -1082,6 +1082,165 @@ class HandRunMirrorTest(unittest.TestCase):
         self.assertEqual(list((self.fx.logs).glob("*.fifo.*")), [])
 
 
+# A tee that falls behind: 4 KB every 50 ms, so a full FIFO stays full while
+# the runner writes its next lines. Not perl: stop_workload ends the
+# runner's perl child, which is the job's.
+SLOW_TEE = f"""#!{sys.executable}
+import os, sys, time
+log = os.open(sys.argv[2], os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+while part := os.read(0, 4096):
+    os.write(log, part)
+    os.write(1, part)
+    time.sleep(0.05)
+"""
+
+# What claude does to the log it is handed as stderr: O_NONBLOCK on the open
+# file the runner shares. FILL then writes lines until the FIFO takes no more.
+NONBLOCK = ("perl -MFcntl -e '"
+            "fcntl(STDERR, F_SETFL, fcntl(STDERR, F_GETFL, 0) | O_NONBLOCK) or die;")
+SET_NONBLOCK = NONBLOCK + "'"
+FILL_NONBLOCK = NONBLOCK + " 1 while syswrite(STDERR, (q(x) x 63) . qq(\\n))'"
+
+# The same, kept full until the job's limit ends it.
+REFILL_NONBLOCK = NONBLOCK + (" while (1) { 1 while syswrite(STDERR, (q(x) x 63) . qq(\\n));"
+                              " select(undef, undef, undef, 0.01) }'")
+
+
+class NonblockingLogTest(unittest.TestCase):
+    """REGRESSION (sd:14355): an agent left the log FIFO O_NONBLOCK. With
+    tee behind, the runner's next write got EAGAIN: a long reply was cut
+    and a good run recorded as failed."""
+
+    def setUp(self):
+        self.fx = Fixture()
+        self.addCleanup(self.fx.destroy)
+        bin_dir = self.fx.tmp / "bin"
+        bin_dir.mkdir()
+        tee = bin_dir / "tee"
+        tee.write_text(SLOW_TEE)
+        tee.chmod(0o755)
+        self.env = {"PATH": self.fx.path(bin_dir), "CRON_JOBS_TIMEOUT_GRACE": "1"}
+
+    def run_job(self, text, **env):
+        self.fx.write_job("nightly", text)
+        result = self.fx.exec_job("nightly", {**self.env, **env})
+        return result, (self.fx.logs / "nightly.log").read_text()
+
+    def test_a_long_reply_reaches_the_log_whole(self):
+        reply = "".join(f"line {n} é {'x' * 60}\n" for n in range(1500)) + "RESULT: ok"
+        self.assertGreater(len(reply), 65536)
+        result, log = self.run_job(PROMPT_JOB + 'JOB_RESULT_OK="^RESULT: ok$"\n',
+                                   FAKE_CLAUDE_SAY=reply, FAKE_CLAUDE_RUN=SET_NONBLOCK)
+        self.assertEqual(result.returncode, 0, result.stderr + log[-500:])
+        self.assertIn(reply, log)
+        self.assertRegex(log, r"\[nightly\] \S+ done\n")
+        self.assertFalse((self.fx.logs / ".nightly.reply").exists())
+
+    def test_the_outcome_line_survives_a_full_log_pipe(self):
+        command = 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="$FILL"\n'
+        for name, job in (("prompt", PROMPT_JOB), ("command", command)):
+            with self.subTest(name):
+                result, log = self.run_job(job, FAKE_CLAUDE_RUN=FILL_NONBLOCK, FILL=FILL_NONBLOCK)
+                self.assertEqual(result.returncode, 0, result.stderr + log[-500:])
+                self.assertRegex(log[-200:], r"\[nightly\] \S+ done\n")
+                (self.fx.logs / "nightly.log").unlink()
+
+    def test_the_timeout_lines_survive_a_full_log_pipe(self):
+        result, log = self.run_job(PROMPT_JOB + 'JOB_TIMEOUT="2"\n',
+                                   FAKE_CLAUDE_RUN=REFILL_NONBLOCK)
+        self.assertEqual(result.returncode, 124, result.stderr + log[-500:])
+        self.assertRegex(log, r"timed out after 2s \(JOB_TIMEOUT\)")
+        self.assertRegex(log, r"PID PPID PGID ELAPSED COMMAND")
+        self.assertRegex(log, r"FAILED rc=124")
+
+    def test_the_signal_lines_survive_a_full_log_pipe(self):
+        result, log = self.run_job(
+            PROMPT_JOB, FAKE_CLAUDE_RUN=f"{FILL_NONBLOCK}; {TERM_THE_RUNNER}; sleep 1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("\nSD_REPORT_ATTENTION: interrupted by a signal to the runner", log)
+        self.assertRegex(log, r"FAILED rc=[0-9]+")
+
+
+# A tee that has stopped: it reads nothing until the test makes its file.
+STUCK_TEE = f"""#!{sys.executable}
+import os, pathlib, sys, time
+while not (pathlib.Path(__file__).parent / "release").exists():
+    time.sleep(0.05)
+os.execv("/usr/bin/tee", ["tee", *sys.argv[1:]])
+"""
+
+
+class StuckLogTest(unittest.TestCase):
+    """REGRESSION (sd:14355 review), class: a log write that can block
+    stands before a step that ends the workload. Each case fills the log
+    pipe, with nothing reading it, and the job still has to end; its lines
+    reach the log once tee reads again."""
+
+    def setUp(self):
+        self.fx = Fixture()
+        self.addCleanup(self.fx.destroy)
+        self.bin = self.fx.tmp / "bin"
+        self.bin.mkdir()
+        tee = self.bin / "tee"
+        tee.write_text(STUCK_TEE)
+        tee.chmod(0o755)
+
+    def end_with_the_log_stuck(self, before="", timeout="", signal_runner=False):
+        """Start the job, see it end while tee reads nothing, then let tee
+        read. Returns the run's exit code and the log."""
+        pid_file, full = self.fx.tmp / "job.pid", self.fx.tmp / "full"
+        command = names_its_pid(pid_file, f'{before}{FILL_NONBLOCK}; : > "{full}"; sleep 61.8033')
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="$STUCK_JOB"\n' + timeout)
+        run = subprocess.Popen(
+            ["sh", str(self.fx.folder / "cron-jobs.sh"), "exec", "demo"],
+            env={"PATH": self.fx.path(self.bin), "HOME": str(self.fx.home),
+                 "SYSTEM_TOOLS_CONFIG": str(self.fx.config), "SD_REPORT_BIN": "/usr/bin/true",
+                 "CRON_JOBS_TIMEOUT_GRACE": "1", "STUCK_JOB": command},
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(run.wait)
+        self.addCleanup(kill_group, run.pid)
+        pid = job_pid(pid_file)
+        self.assertIsNotNone(pid, "the job never wrote its pid")
+        self.addCleanup(kill_group, pid)
+        deadline = time.monotonic() + 10
+        while not full.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(full.exists(), "the job never filled the log pipe")
+        if signal_runner:
+            run.terminate()
+        self.assertTrue(group_gone(pid, within=15), "the job outlived its end: the log write held it")
+        (self.bin / "release").touch()
+        code = run.wait(timeout=30)
+        return code, (self.fx.logs / "demo.log").read_text()
+
+    def test_a_timeout_ends_the_job(self):
+        code, log = self.end_with_the_log_stuck(timeout='JOB_TIMEOUT="3"\n')
+        self.assertEqual(code, 124, log[-500:])
+        self.assertIn("timed out after 3s (JOB_TIMEOUT)", log)
+        self.assertIn("sleep 61.8033", log)
+        self.assertNotIn("sending KILL", log)
+        self.assertIn("FAILED rc=124", log)
+
+    def test_a_timeout_kills_a_job_that_ignores_term(self):
+        code, log = self.end_with_the_log_stuck(before='trap "" TERM; ', timeout='JOB_TIMEOUT="3"\n')
+        self.assertEqual(code, 124, log[-500:])
+        self.assertIn("still running 1s after TERM; sending KILL", log)
+
+    def test_a_timeout_with_no_process_tree_ends_the_job(self):
+        ps = self.bin / "ps"
+        ps.write_text("#!/bin/sh\nexit 1\n")
+        ps.chmod(0o755)
+        code, log = self.end_with_the_log_stuck(timeout='JOB_TIMEOUT="3"\n')
+        self.assertEqual(code, 124, log[-500:])
+        self.assertRegex(log, r"process tree of group \d+ unknown")
+
+    def test_a_signal_to_the_runner_ends_the_job(self):
+        code, log = self.end_with_the_log_stuck(signal_runner=True)
+        self.assertEqual(code, -signal.SIGTERM, log[-500:])
+        self.assertIn("\nSD_REPORT_ATTENTION: interrupted by a signal to the runner", log)
+        self.assertRegex(log, r"FAILED rc=[0-9]+")
+
+
 class FixtureCleanupTest(unittest.TestCase):
     """What Fixture.destroy does with a process a test left running."""
 

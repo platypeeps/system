@@ -450,7 +450,7 @@ exec /bin/mv "$@"
         self.assertEqual(self.calls(), [])
 
     def test_the_lock_is_one_atomic_link_to_the_pid(self):
-        text = SCRIPT.read_text()
+        text = fixture_config.source_text()
         self.assertIn('ln -s "$$" "$TMPDISK_LOCK"', text)
         self.assertNotIn("tmpdisk.lock/pid", text)
 
@@ -496,7 +496,7 @@ exec /bin/mv "$@"
         self.assert_ready()
 
     def test_the_stage_detaches_only_its_failed_erase_or_a_recycle(self):
-        text = SCRIPT.read_text()
+        text = fixture_config.source_text()
         body = text[text.index("TMPDISK_NAME=sd-tmp"):text.index("do_stages() {")]
         self.assertEqual(body.count("hdiutil detach \"$"), 2, "a third detach path")
         self.assertNotIn("tmpdisk.device", text)
@@ -1014,7 +1014,7 @@ exec /bin/mv "$@"
         self.assertEqual(self.mutations(), [])
 
     def test_the_stage_runs_before_cron_and_agents(self):
-        text = SCRIPT.read_text()
+        text = fixture_config.source_text()
         stages = re.search(r'^STAGES="([^"]*)"', text, re.M).group(1).split()
         self.assertLess(stages.index("tmpdisk"), stages.index("cron"), stages)
         self.assertLess(stages.index("tmpdisk"), stages.index("agents"), stages)

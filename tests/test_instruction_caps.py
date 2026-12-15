@@ -30,6 +30,8 @@ SHELL_CAP = 150
 SHEBANG = re.compile(rb"#!(/bin/(ba)?sh|/usr/bin/env (ba)?sh)\b")
 # Grandfathered scripts over SHELL_CAP (sd:13526): extract touched logic into
 # a sibling Python module; drop a name once its script fits the cap.
+# machine-setup's sourced parts are its old body, split by stage and verb
+# (sd:13792 ruling #126894), not new shell.
 LONG_SHELL = frozenset("""
 lib/config.sh
 local-adversarial-gate/adversarial-gate.sh
@@ -51,6 +53,24 @@ local-kev/kev.sh
 local-leak-guard/leak-guard.sh
 local-llama-cpp/llama-cpp.sh
 local-machine-setup/machine-setup.sh
+local-machine-setup/helpers/common.sh
+local-machine-setup/stages/agents.sh
+local-machine-setup/stages/brew.sh
+local-machine-setup/stages/bulkmove.sh
+local-machine-setup/stages/cron.sh
+local-machine-setup/stages/macos.sh
+local-machine-setup/stages/release.sh
+local-machine-setup/stages/repos.sh
+local-machine-setup/stages/sd.sh
+local-machine-setup/stages/system.sh
+local-machine-setup/stages/tmpdisk.sh
+local-machine-setup/stages/tooling.sh
+local-machine-setup/verbs/candidates.sh
+local-machine-setup/verbs/capture.sh
+local-machine-setup/verbs/doctor.sh
+local-machine-setup/verbs/promote.sh
+local-machine-setup/verbs/status.sh
+local-machine-setup/verbs/upgrade.sh
 local-maintenance/maintenance.sh
 local-milvus/standalone_embed.sh
 local-mirror-sync/mirror-sync.sh
