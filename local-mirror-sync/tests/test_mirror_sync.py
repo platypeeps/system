@@ -1566,6 +1566,145 @@ class VersionedMirror(Fixture):
         self.assertEqual([p.name for p in mirror.iterdir()], ["other.txt"])
 
 
+class FolderBecameLink(Fixture):
+    """sd:14149: a runtime folder moved out of a checkout left a symlink.
+    The additive backup still held the real folder, rsync could not replace
+    it, and every repos pass failed. The real rsync runs here."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.source = self.work / "source"
+        self.mirror = self.work / "mirror"
+        self.replaced = self.work / "replaced"
+        self.write(self.source / "tool" / "readme", "new\n")
+        self.write(self.mirror / "tool" / "kev" / "sub" / "file", "last copy\n")
+        self.conf = self.write(self.work / "pairs.conf", f"{self.source}|{self.mirror}|skipped\n")
+
+    def sync(self, root: bool = True) -> subprocess.CompletedProcess:
+        return self.run_sync(self.conf, backup_root=self.replaced if root else None, additive=True)
+
+    def kept(self, name: str) -> list[str]:
+        return [path.read_text() for path in self.replaced.glob(f"*/mirror.folders/{name}")]
+
+    def test_the_folder_is_kept_and_the_link_copied(self) -> None:
+        (self.source / "tool" / "kev").symlink_to("/nowhere/kev")
+
+        result = self.sync()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(os.readlink(self.mirror / "tool" / "kev"), "/nowhere/kev")
+        self.assertEqual(self.kept("tool/kev/sub/file"), ["last copy\n"])
+        self.assertEqual((self.mirror / "tool" / "readme").read_text(), "new\n")
+        again = self.sync()
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertNotIn("moved aside", again.stdout)
+
+    def test_every_such_folder_moves_in_one_pass(self) -> None:
+        (self.source / "tool" / "kev").symlink_to("/nowhere/kev")
+        (self.source / "tool" / "br\u00fccke \u2014 [a]*").symlink_to("gone")
+        self.write(self.mirror / "tool" / "br\u00fccke \u2014 [a]*" / "f", "odd name\n")
+        self.write(self.source / "plain", "now a file\n")
+        self.write(self.mirror / "plain" / "f", "was a folder\n")
+
+        result = self.sync()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.mirror / "plain").read_text(), "now a file\n")
+        self.assertTrue((self.mirror / "tool" / "br\u00fccke \u2014 [a]*").is_symlink())
+        self.assertEqual(self.kept("plain/f"), ["was a folder\n"])
+        self.assertEqual(len(list(self.replaced.glob("*/mirror.folders/tool/*"))), 2)
+
+    def test_an_excluded_folder_stays(self) -> None:
+        (self.source / "skipped").symlink_to("gone")
+        self.write(self.mirror / "skipped" / "f", "kept\n")
+        (self.source / "tool" / "kev").symlink_to("/nowhere/kev")
+
+        result = self.sync()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.mirror / "skipped" / "f").read_text(), "kept\n")
+
+    def test_without_a_backup_root_the_folder_stays_and_the_pair_fails(self) -> None:
+        (self.source / "tool" / "kev").symlink_to("/nowhere/kev")
+
+        result = self.sync(root=False)
+
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual((self.mirror / "tool" / "kev" / "sub" / "file").read_text(), "last copy\n")
+
+
+class BlockedFolders(Fixture):
+    """blocked_folders.py alone: what rsync's stderr may and may not move."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.source = self.work / "source"
+        self.mirror = self.work / "mirror"
+        self.aside = self.work / "aside"
+        self.source.mkdir()
+        self.write(self.mirror / "kev" / "f", "last copy\n")
+
+    def move(self, *lines: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-I", str(FOLDER / "blocked_folders.py"),
+             str(self.source), str(self.mirror), str(self.aside)],
+            input="".join(line + "\n" for line in lines), capture_output=True, text=True)
+
+    @staticmethod
+    def line(name: str) -> str:
+        return f"rsync(7): error: {name}: unlinkat: Directory not empty"
+
+    def assert_unmoved(self, result: subprocess.CompletedProcess) -> None:
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual((self.mirror / "kev" / "f").read_text(), "last copy\n")
+
+    def test_gnu_rsync_wording_and_escapes_are_read(self) -> None:
+        (self.source / "k\u00fc").symlink_to("gone")
+        self.write(self.mirror / "k\u00fc" / "f", "x\n")
+
+        result = self.move("cannot delete non-empty directory: k\\#303\\#274",
+                           "could not make way for new symlink: k\\#303\\#274")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.aside / "k\u00fc" / "f").is_file())
+
+    def test_a_folder_still_in_the_source_stays(self) -> None:
+        (self.source / "kev").mkdir()
+        self.assert_unmoved(self.move(self.line("kev")))
+
+    def test_a_path_gone_from_the_source_stays(self) -> None:
+        self.assert_unmoved(self.move(self.line("kev")))
+
+    def test_a_path_outside_the_destination_stays(self) -> None:
+        outside = self.write(self.work / "outside" / "kev" / "f", "x\n")
+        (self.mirror / "link").symlink_to(self.work / "outside")
+        (self.source / "link").mkdir()
+        self.write(self.source / "link" / "kev", "x\n")
+        self.write(self.work / "kev", "x\n")
+        for name in ("link/kev", "../outside/kev", str(outside.parent), "", ".", "kev/.."):
+            with self.subTest(name=name):
+                self.assert_unmoved(self.move(self.line(name)))
+                self.assertTrue(outside.is_file())
+
+    def test_a_folder_already_set_aside_is_not_written_over(self) -> None:
+        (self.source / "kev").symlink_to("gone")
+        self.write(self.aside / "kev" / "f", "first\n")
+
+        result = self.move(self.line("kev"))
+
+        self.assert_unmoved(result)
+        self.assertIn("could not move aside", result.stderr)
+        self.assertEqual((self.aside / "kev" / "f").read_text(), "first\n")
+
+    def test_a_rerun_after_the_move_moves_nothing(self) -> None:
+        # A pass cut between the move and the copy: the next one finds no
+        # folder there, and rsync copies the link.
+        (self.source / "kev").symlink_to("gone")
+        self.assertEqual(self.move(self.line("kev")).returncode, 0)
+        self.assertEqual(self.move(self.line("kev")).returncode, 1)
+        self.assertEqual((self.aside / "kev" / "f").read_text(), "last copy\n")
+
+
 class PruneReplaced(Fixture):
     """The replaced store keeps a run folder for MIRROR_SYNC_BACKUP_KEEP_DAYS.
 

@@ -117,6 +117,9 @@ counts as mirrored. A pair whose only errors are opens that failed with
 "Interrupted system call" is tried once more.
 With a backup root, a pair whose rsync died backing up a destination link
 that became a file is tried once more, into a fresh backup directory.
+A destination folder whose source path became a link or a file moves to
+$MIRROR_SYNC_BACKUP_ROOT/<run>/<destination basename>.folders/ when rsync
+could not replace it, and the pair is tried once more.
 
 Safety rails before each pair runs:
   - source must exist and be non-empty (an empty directory would wipe the
@@ -921,6 +924,17 @@ pairs | while IFS='|' read -r src dst excl; do
     # Its own backup directory, as above: openrsync refuses one that exists.
     set -- --backup --backup-dir "$KEEP.relinked"
     echo "--- retrying after a replaced link: $src"
+    rc=0
+    pair_rsync "$@" || rc=$?
+  fi
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "$rc" -ne 125 ] \
+     && [ "$MODE" = sync ] && [ -n "$KEEP" ] \
+     && python3 -I "$DIR/blocked_folders.py" "$src" "$dst" "$KEEP.folders" < "$ERRS"; then
+    # rsync cannot replace a full folder with the link or file its source
+    # path became; a runtime folder moved out of a checkout failed the repos
+    # pass that way (sd:14149). Its own backup directory, as above.
+    set -- --backup --backup-dir "$KEEP.unblocked"
+    echo "--- retrying after moving folders aside: $src"
     rc=0
     pair_rsync "$@" || rc=$?
   fi

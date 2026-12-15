@@ -355,6 +355,16 @@ and `unexpected end of file`. A pair whose only errors are those lines runs
 once more into `<destination>.relinked` and logs `--- retrying after a
 replaced link`; the link stays in the first backup directory (sd:12450).
 
+An additive pass keeps what the source dropped, so rsync cannot replace a
+full destination folder once its source path became a symlink or a file: it
+prints `<path>: unlinkat: Directory not empty`, copies the rest and exits 23.
+With `MIRROR_SYNC_BACKUP_ROOT` set, `blocked_folders.py` renames each folder
+rsync named to `<root>/<run>/<destination basename>.folders/<path>`, and the
+pair runs once more into `<destination>.unblocked` (sd:14149). It moves only a
+real folder inside the destination whose source path is no folder. A root on
+another disk than the destination, or no root, leaves the pair failed: the
+folder may hold the last copy of something, so nothing deletes it.
+
 ## Known limits
 
 These overlap and prune checks do not cover the cases below. Each line names
