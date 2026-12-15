@@ -95,7 +95,7 @@ Run `sd task add|note|status` alone on the line, no `cd` or chain; file for anot
 
 # Review rounds
 
-A change that moves state in steps, or changes a parser, a journal or event matching, gets a failure table (step, state moved, failure, recovery, test) in its `design.md` or PR body before the first review round (sd:9491).
+A change that moves state in steps, or changes a guard, a parser, a journal or event matching, gets a failure table (step, state moved, failure, recovery, test) in its `design.md` or PR body before the first review round (sd:9491).
 New validation code carries a property test over extreme values (overflow, inf, subnormal, zero, nested input) before round 1.
 After a review pass, only add commits; never amend, rebase or squash: a moved head forces a full re-review.
 After the first blocking round, stop single-finding fixes: name the class, enumerate every instance from the code within the change's scope, add each to the failure table, and fix each row lacking a recovery or test, fail-first; a new reader, audit or entry kind becomes its own item.
