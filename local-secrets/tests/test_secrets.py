@@ -1109,6 +1109,64 @@ class ShellCache(Fixture):
                     self.assertEqual(self.source(shell, "", "SERVICE_KEY").stdout, "SERVICE_KEY unset\n")
                     self.assertEqual(self.source(shell, "OVERRIDE=1", "SERVICE_KEY").stdout, "SERVICE_KEY=\n")
 
+    def test_a_guarded_empty_override_on_one_line_stays_empty(self):
+        # sd:14092: `[ test ] || export NAME=""` on one line was left
+        # unmarked, so its deliberate empty value was unset; a skipped
+        # guard still leaves the missing secret unset.
+        for extra, taken in (('[ -n "$OVERRIDE" ] || export SERVICE_KEY=""\n', ""),
+                             ('[ -n "$OVERRIDE" ] && export SERVICE_KEY=""\n', "OVERRIDE=1")):
+            self.cache.unlink(missing_ok=True)
+            self.shell.write_text(ENV_SH + extra)
+            done = self.write()
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.cache.unlink()
+            skipped = "" if taken else "OVERRIDE=1"
+            for shell in ("sh", "zsh"):
+                with self.subTest(shell=shell, extra=extra):
+                    self.assertEqual(self.source(shell, taken, "SERVICE_KEY").stdout, "SERVICE_KEY=\n")
+                    self.assertEqual(self.source(shell, skipped, "SERVICE_KEY").stdout, "SERVICE_KEY unset\n")
+
+    def test_a_rerun_marks_a_guarded_override_a_switched_file_left_bare(self):
+        # sd:14092: env.sh switched before the guarded form was marked
+        # unset the empty override; a rerun marks it, and the switch's
+        # check takes that one difference.
+        importer = self.module("secrets_import")
+        line = '[ -n "$OVERRIDE" ] || export SERVICE_KEY=""\n'
+        self.shell.write_text(ENV_SH + line)
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        marked = line.replace('SERVICE_KEY=""', f'SERVICE_KEY={importer.plain_form("SERVICE_KEY")}""')
+        self.assertIn(marked, self.shell.read_text())
+        self.shell.write_text(self.shell.read_text().replace(marked, line)
+                              + "export EXTRA_TOKEN='extra-value-12345'\n")
+        self.drop_from_registry("service-default-key")
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("NOTE", done.stdout)
+        self.assertIn(marked, self.shell.read_text())
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                self.assertEqual(self.source(shell, "", "SERVICE_KEY").stdout, "SERVICE_KEY=\n")
+
+    def test_a_rerun_with_nothing_to_move_upgrades_a_base_env_sh(self):
+        # sd:14092 (lead review of build/sd-3970): an env.sh sd:13900
+        # switched, with no plaintext left, kept its old head and foot.
+        importer = self.base_env_sh()
+        done = self.write()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        text = self.shell.read_text()
+        self.assertNotIn("${__st_u_", text)
+        self.assertNotIn(importer.PREV_HEAD, text)
+        self.assertEqual(text.count(importer.SHELL_HEAD), 1)
+        self.assertTrue(text.endswith(importer.SHELL_FOOT))
+        for shell in ("sh", "zsh"):
+            with self.subTest(shell=shell):
+                out = self.source(shell, "", "GH_TOKEN SERVICE_KEY")
+                self.assertEqual(out.stdout, f"GH_TOKEN={VALUE}\nSERVICE_KEY=home-key-value\n", out.stderr)
+        again = self.write()
+        self.assertEqual(again.returncode, 0, again.stdout)
+        self.assertEqual(self.shell.read_text(), text)
+
     def test_text_that_is_no_assignment_never_clears_a_missing_name(self):
         # Review of sd:14051, round 2: a mark on a command's argument, a
         # prefix assignment, a quoted string, a continued line or a
@@ -1162,8 +1220,15 @@ class ShellCache(Fixture):
                            ('K="$O"  # why', f'K={clear}"$O"  # why'), ("K=", f"K={clear}")):
             with self.subTest(line=line):
                 self.assertEqual(importer.mark_plain(line, {"K"}), want)
+        for line, want in (('[ -z "$O" ] || export K=""', f'[ -z "$O" ] || export K={clear}""'),
+                           ("test -n \"$O\" && K='x'", f"test -n \"$O\" && K={clear}'x'"),
+                           ('[ "$O" = "a b" ] && K="$O"', f'[ "$O" = "a b" ] && K={clear}"$O"')):
+            with self.subTest(line=line):
+                self.assertEqual(importer.mark_plain(line, {"K"}), want)
         for line in ("# K=x", "echo 1 # K=x", "alias k='K=x cmd'", "OTHER_K=x", "KK=x", "A=1; export K=x",
-                     "K=x cmd", "env K=x cmd", 'echo "a K=b"', "K=$(cmd)", '[ -z "$O" ] || export K=""'):
+                     "K=x cmd", "env K=x cmd", 'echo "a K=b"', "K=$(cmd)", 'echo x || K=""',
+                     '[ "$(cmd)" ] || K=""', '[ " ] || K=""', '[ a ]; K=""', '[ a ] | K=""',
+                     '[ a ] && [ b ] || K=""', '[ `cmd` ] || K=""', '[ a ] || K="" cmd'):
             with self.subTest(line=line):
                 self.assertEqual(importer.mark_plain(line, {"K"}), line)
         once = importer.mark_plain("K=x", {"K"})

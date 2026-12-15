@@ -118,6 +118,14 @@ PLAIN = re.compile(
 #: PLAIN's assignment alone: the one statement a physical line is, so
 #: the shell runs it as that assignment or not at all (sd:14051).
 PLAIN_SET = re.compile(r"([ \t]*(?:export[ \t]+)?)([A-Za-z_][A-Za-z0-9_]*)=(" + _VALUE + ")")
+#: One test guarding PLAIN_SET on its line, `[ ... ] || NAME=""` or
+#: `test ... && NAME=x` (sd:14092): the assignment runs only when the list
+#: reaches it, and so does its mark. Quotes must pair and no `$(`, backtick,
+#: `;`, `|`, `&` or redirect may hide another statement in the test.
+_WORD = (r"(?:[^]'\"`\\\r;&|()<>$]|'[^'\r]*'|\"(?:[^\"`\\\r$]|" + _EXPAND + r")*\"|"
+         + _EXPAND + ")*")
+GUARDED = re.compile(r"([ \t]*(?:\[[ \t]" + _WORD + r"\]|test[ \t]" + _WORD + r")[ \t]*(?:&&|\|\|)[ \t]*)"
+                     + PLAIN_SET.pattern)
 HEREDOC = re.compile(r"""(?<!<)<<(?!<)-?[ \t]*["']?([A-Za-z_][A-Za-z0-9_]*)""")
 
 
@@ -507,12 +515,19 @@ def mark_plain(line: str, names: set[str]) -> str:
     on text the shell does not run as that assignment (a command's
     argument, `NAME=x cmd`, a quoted string) would clear the marker with
     no value set, and export a missing secret empty. A line it does not
-    read stays unmarked: an empty value it sets is then unset."""
+    read stays unmarked: an empty value it sets is then unset. One test
+    may guard the assignment (GUARDED)."""
     found = PLAIN_SET.fullmatch(line)
-    if not found or found.group(2) not in names:
+    guard = ""
+    if not found:
+        found = GUARDED.fullmatch(line)
+        if not found:
+            return line
+        guard = found.group(1)
+    prefix, name, rest = found.groups()[-3:]
+    if name not in names:
         return line
-    prefix, name, rest = found.groups()
-    return f"{prefix}{name}={plain_form(name)}{rest}"
+    return f"{guard}{prefix}{name}={plain_form(name)}{rest}"
 
 
 #: sd:13900's slot, which reads the marker's value: beside a marked plain
@@ -546,6 +561,11 @@ def remark(lines: list[str]) -> list[str]:
 
 
 SHELL_SKIP = {"_"}
+
+
+def switched(data: bytes) -> bool:
+    """An env.sh an earlier `import --write shell` ended with its foot."""
+    return any(foot.encode() in data for foot in (SHELL_FOOT, PREV_FOOT))
 
 
 def shell_text(before: bytes, entries: list[Entry]) -> bytes:
@@ -623,10 +643,12 @@ def switch(path: Path, before: bytes, entries: list[Entry], env, out) -> int:
         print(f"SWITCH {path}: the cache did not fill; not rewritten", file=out)
         return 1
     after = shell_text(before, entries)
-    # Only a file sd:13900's foot ends can differ this way.
-    fixed: frozenset[str] = frozenset()
-    if PREV_FOOT.encode() in before:
-        fixed = frozenset(m.group(2) for m in map(SWITCHED.match, after.decode("utf-8", "surrogateescape").split("\n")) if m)
+    # Only a file sd:13900's foot ends can differ this way, or a name
+    # whose guarded line this run marks first (sd:14092).
+    old_text, new_text = (t.decode("utf-8", "surrogateescape") for t in (before, after))
+    fixed = frozenset(m.group(2) for m in map(SWITCHED.match, new_text.split("\n")) if m)
+    if PREV_FOOT not in old_text:
+        fixed = frozenset(n for n in fixed if new_text.count(plain_form(n)) > old_text.count(plain_form(n)))
     kept: list[str] = []
     try:
         done = replace(path, before, after, same_exports(path, env, fixed, kept))
@@ -683,8 +705,13 @@ def write(env, out, tools: list[str]) -> int:
         print(f"KEPT {path}: {reason}; --write rewrites only one statement per line", file=out)
         kept.append(path)
     moving = [e for e in entries if e.moves]
-    if tools == ["shell"] and moving:
-        path = moving[0].path
+    # A switched env.sh with nothing to move still takes today's head,
+    # foot and marks (sd:14092).
+    shell = shell_env(env)
+    upgrade = (tools == ["shell"] and not moving and shell in texts and switched(texts[shell])
+               and shell_text(texts[shell], []) != texts[shell])
+    if tools == ["shell"] and (moving or upgrade):
+        path = moving[0].path if moving else shell
         # A rename replaces the link, not the file it names: that file
         # would keep its plaintext (review of sd:11683).
         if path.is_symlink() or path.stat().st_nlink > 1:
@@ -790,6 +817,8 @@ def write(env, out, tools: list[str]) -> int:
     if tools == ["shell"]:
         for path, group in by_file.items():  # env.sh only, checked above
             rc = switch(path, texts[path], group, env, out)
+        if upgrade:
+            rc = switch(shell, texts[shell], [], env, out)
         print(f"import: {len(moving) if rc == 0 else 0} plaintext value(s) moved;"
               " run secrets.sh doctor", file=out)
         return rc
