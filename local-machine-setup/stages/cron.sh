@@ -116,8 +116,25 @@ cron_job_file() { # job
 # check too: the copy's blob is one the example's history holds. Exits 0
 # for such a copy, 1 for one git does not know (a local edit), and 2 when
 # git cannot answer: no git, no repository, or an example with no history.
+# Does this copy carry the mark and still hold exactly the schedule it
+# names? The stage's own restored copy, which runner_norun's steps keep.
+cron_copy_restored() { # job file
+  ccs_mark=$(grep -F -- "$RESTORED_MARK" "$1" 2>/dev/null | head -n 1) || ccs_mark=""
+  ccs_sched=${ccs_mark#"$RESTORED_MARK"}
+  [ -n "$ccs_mark" ] && [ "$ccs_sched" != "$ccs_mark" ] &&
+    [ -z "$(grep '^JOB_SCHEDULE=' "$1" | grep -vxF -- "$ccs_sched")" ]
+}
 cron_copy_from_example() { # job file, job
-  cce_blob=$(git -C "$ROOT" hash-object --no-filters -- "$1" </dev/null 2>/dev/null) || return 2
+  cce_mark=$(grep -F -- "$RESTORED_MARK" "$1" 2>/dev/null | head -n 1) || cce_mark=""
+  cce_sched=${cce_mark#"$RESTORED_MARK"}
+  if [ -n "$cce_mark" ] && [ "$cce_sched" != "$cce_mark" ] &&
+      [ -z "$(grep '^JOB_SCHEDULE=' "$1" | grep -vxF -- "$cce_sched")" ]; then
+    cce_blob=$(grep -vxF -- "$cce_mark" "$1" |
+      sed 's/^JOB_SCHEDULE=.*/JOB_SCHEDULE="manual"/' |
+      git -C "$ROOT" hash-object --no-filters --stdin 2>/dev/null) || return 2
+  else
+    cce_blob=$(git -C "$ROOT" hash-object --no-filters -- "$1" </dev/null 2>/dev/null) || return 2
+  fi
   cce_hist=$(git -C "$ROOT" log --no-abbrev --raw --format= \
     -- "local-cron-jobs/examples/$2.job" </dev/null 2>/dev/null) || return 2
   [ -n "$cce_hist" ] || return 2
@@ -165,12 +182,14 @@ EOF
 # example dropped, so a hand-adapted command or a changed schedule reads
 # ok. Unknown, when git cannot answer, is no license to write: DIFFERS
 # when its lines but comments and schedule are not the example's.
-cron_copy_refresh() { # job file, job
+cron_copy_refresh() { # job file, job, [keep: no untouched copy is replaced]
   ccr_ex="$ROOT/local-cron-jobs/examples/$2.job"
   ! cmp -s "$ccr_ex" "$1" || return 0
   ccr_rc=0
   cron_copy_from_example "$1" "$2" || ccr_rc=$?
   if [ "$ccr_rc" = 0 ]; then
+    # A step of a waiting runner keeps its calendar (runner_hold).
+    [ -z "${3:-}" ] || return 0
     echo "  STALE   $1 — an untouched copy of an older local-cron-jobs/examples/$2.job; the example replaces it (backup kept)"
     run_ok backup_file "$1" && run install -m 644 "$ccr_ex" "$1"
     return 0
@@ -307,6 +326,13 @@ stage_cron() {
   # no profile line named them, so the hub ran no needs sweep (sd:10411).
   # A `!name` line drops one, as it drops a fleet job.
   jobs=$( { manifest cron; printf '%s\n' "$repo_jobs"; printf '%s\n' "$host_jobs"; role_cron_jobs; } | awk 'NF && !seen[$0]++')
+  # Runners first: a step's copy goes manual only once its runner loaded
+  # (sd:13920), so the loop has to know before it reaches the step.
+  jobs=$( { runner_cron_jobs "$jobs"; printf '%s\n' "$jobs"; } | awk 'NF && !seen[$0]++')
+  # Before any job: the steps no runner runs, which runners wait, and
+  # whose steps keep their copies.
+  runner_norun "$jobs"
+  runner_hold "$jobs"
   # No return here: the sweep below still reports what is installed
   # (sd:10427).
   [ -n "$jobs" ] || echo "  no jobs in this profile"
@@ -321,6 +347,22 @@ stage_cron() {
   # file, ended the run before every later stage (sd:2538). The sweep's own
   # ownership test decides; only a plist proven another installer's (exit 1) is
   # skipped, so an unreadable one under a wanted name keeps the reinstall.
+  # The record of the jobs this stage wants here, for a runner job
+  # (local-cron-jobs/sd_steps.py runner): it runs the steps this machine
+  # runs, and no plist says which: one can be lost, and one stays for a
+  # dropped job whose file is still here (sd:13704). Written whole and
+  # renamed, on a run that applies and could read every list it decides
+  # from: the same test as the sweep's, so an unread fence, which reads
+  # as "not the holder", never drops the role's jobs from it.
+  cw_file="$HOME/.local/state/cron-jobs/wanted"
+  cw_tmp="" unloaded_steps=""
+  if [ "$APPLY" -eq 1 ] && [ "$sweep" = 1 ]; then
+    if mkdir -p "$(dirname "$cw_file")" && : > "$cw_file.tmp"; then
+      cw_tmp="$cw_file.tmp"
+    else
+      echo "  FAILED  $cw_file — could not be written; a runner job keeps the last record"
+    fi
+  fi
   printf '%s' "${jobs:+$jobs
 }" | while read -r j; do
     # The agents stage's guard: skipped, and left to the satellite stage's
@@ -330,6 +372,19 @@ stage_cron() {
       continue
     fi
     if [ "$j" = build-dispatch ] && ! dispatch_pack_ok; then continue; fi
+    [ -z "$cw_tmp" ] || printf '%s\n' "$j" >> "$cw_tmp"
+    # A waiting runner (runner_hold) is not installed; one installed before
+    # is removed, or it would hold its steps' chain while they keep their
+    # own calendars. One whose steps could not be read is left as it is.
+    if printf '%s\n' $held_runners | grep -qxF -- "$j"; then
+      jp="$HOME/Library/LaunchAgents/$LABEL_PREFIX.cron.$j.plist"
+      if [ -f "$jp" ] && cron_plist_ours "$jp" "$j" 2>/dev/null; then
+        echo "  EXTRA   $j — installed, but it waits for a step's own calendar (DIFFERS above)"
+        cron_jobs uninstall "$j"
+      fi
+      continue
+    fi
+    ! printf '%s\n' $unread_runners | grep -qxF -- "$j" || continue
     # A wanted job with no job file anywhere cron-jobs.sh reads: install the
     # repository's own example (sd:8607). Without this, a job every machine
     # runs took a file copied by hand on each of them, and the stage reported
@@ -352,7 +407,17 @@ stage_cron() {
         echo "  DIFFERS $j — cron-jobs.sh cannot say which file defines it; not compared with local-cron-jobs/examples/$j.job"
       else
         case "$cf" in
-          "$seed_dir"/*) cron_copy_refresh "$cf" "$j" ;;
+          "$seed_dir"/*)
+            if printf '%s\n' $held_steps $unloaded_steps | grep -qxF -- "$j"; then
+              cron_copy_refresh "$cf" "$j" keep
+            # A restored calendar stays while no runner runs the step:
+            # refreshed, it went manual and was restored again, on every
+            # run (sd:14017 review).
+            elif printf '%s\n' $norun_steps | grep -qxF -- "$j" && cron_copy_restored "$cf"; then
+              :
+            else
+              cron_copy_refresh "$cf" "$j"
+            fi ;;
         esac
       fi
     fi
@@ -396,7 +461,20 @@ stage_cron() {
     else
       echo "  ok      $j"
     fi
+    # A runner launchd does not hold after all that (a failed bootstrap)
+    # runs no step tonight: its steps keep their own calendars, and the
+    # next update migrates them once it loads (sd:13920).
+    case "$j" in runner-*) ;; *) continue ;; esac
+    [ "$APPLY" -eq 1 ] && [ -f "$ROOT/local-cron-jobs/examples/$j.job" ] || continue
+    if ! launchctl print "gui/$(id -u)/$LABEL_PREFIX.cron.$j" >/dev/null 2>&1; then
+      echo "  FAILED  $j — launchd has not loaded it; its steps keep their own calendars until it does"
+      unloaded_steps="$unloaded_steps $(runner_steps "$ROOT/local-cron-jobs/examples/$j.job" | tr '\n' ' ')"
+    fi
   done
+  if [ -n "$cw_tmp" ] && ! mv -f "$cw_tmp" "$cw_file"; then
+    echo "  FAILED  $cw_file — could not be replaced; a runner job keeps the last record"
+  fi
+  runner_unscheduled "$jobs"
   # The reverse direction: a job dropped from (or renamed in) the profile
   # leaves its installed plist firing forever — nothing above ever looks at
   # it again. A plist under <prefix>.cron.* whose job the manifest no longer

@@ -13,7 +13,7 @@ container_for() {
     local-graphiti-mcp)            echo local-graphiti-mcp-graphiti-falkordb-1 ;;
     # Its GENAI_TRACES_MODE picks them (sd:12651): off runs none. A mode
     # it refuses keeps both, so the stage's start shows the refusal.
-    local-telemetry|local-genai-traces)
+    local-telemetry)
       case "$(sh "$ROOT/local-telemetry/telemetry.sh" mode 2>/dev/null </dev/null)" in
         off) ;;
         external) echo local-genai-collector ;;
@@ -40,7 +40,7 @@ service_running() {
 # the running names, one per line. A tool that does not answer is no
 # drift: its own start or status reports that.
 service_drift() {
-  case "$1" in local-telemetry|local-genai-traces) ;; *) return 0 ;; esac
+  case "$1" in local-telemetry) ;; *) return 0 ;; esac
   sdr_tool="$ROOT/local-telemetry/telemetry.sh"
   sdr_want=$(sh "$sdr_tool" mode 2>/dev/null </dev/null) || return 0
   sdr_have=$(sh "$sdr_tool" mode --applied 2>/dev/null </dev/null) || return 0

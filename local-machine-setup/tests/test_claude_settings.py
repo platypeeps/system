@@ -135,8 +135,39 @@ class ClaudeSettingsBaseline(SyntheticHome):
         self.run_tooling("--apply")
 
         groups = json.loads(self.settings.read_text())["hooks"]["PreToolUse"]
-        self.assertEqual(groups, [{"matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
-                                   "hooks": [{"type": "command", "command": command}]}])
+        self.assertEqual(groups[0], {"matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
+                                     "hooks": [{"type": "command", "command": command}]})
+        self.assertIn("ok      settings.json baseline", self.run_tooling("--apply"))
+
+    def test_a_fresh_baseline_runs_the_aaif_guard(self):
+        """sd:13952: the read-only guard runs from this folder on every machine."""
+        guard = self.folder / "aaif_guard.py"
+        command = f"test ! -f {guard} || python3 {guard}"
+        self.settings.write_text("{}\n")
+
+        self.assertIn(f"MISSING settings.json hooks.PreToolUse {command}", self.run_tooling())
+        self.run_tooling("--apply")
+
+        [aaif] = [group for group in json.loads(self.settings.read_text())["hooks"]["PreToolUse"]
+                  if group["hooks"][0]["command"] == command]
+        self.assertIn("mcp__github__.*", aaif["matcher"].split("|"))
+        self.assertIn("Bash", aaif["matcher"].split("|"))
+
+    def test_the_old_home_aaif_guard_entry_is_stale_and_removed(self):
+        """sd:13952: the guard left ~/.claude/hooks; its old entry would run a second copy."""
+        old = {"type": "command", "command": "~/.claude/hooks/aaif-readonly-guard.py"}
+        own = {"type": "command", "command": "own-guard"}
+        self.settings.write_text(json.dumps({"hooks": {"PreToolUse": [
+            {"matcher": "Bash", "hooks": [old]},
+            {"matcher": "Read", "hooks": [own, dict(old)]}]}}) + "\n")
+
+        self.assertIn("STALE   settings.json hooks.PreToolUse ~/.claude/hooks/aaif-readonly-guard.py",
+                      self.run_tooling())
+        self.run_tooling("--apply")
+
+        groups = json.loads(self.settings.read_text())["hooks"]["PreToolUse"]
+        self.assertNotIn("aaif-readonly-guard", json.dumps(groups))
+        self.assertEqual(groups[0], {"matcher": "Read", "hooks": [own]})
         self.assertIn("ok      settings.json baseline", self.run_tooling("--apply"))
 
     def test_the_guard_command_allows_when_its_file_is_gone(self):
@@ -233,6 +264,26 @@ class ClaudeSettingsBaseline(SyntheticHome):
 
         self.assertEqual(json.loads(self.settings.read_text())["env"].get("UV_CACHE_DIR"),
                          str(self.home / ".cache" / "uv-claude"))
+
+    def test_a_fresh_baseline_lets_sessions_push_the_config_repo(self):
+        """sd:14038: auto mode refused the push to the config repo, so the
+        operator pushed by hand. The rule names exactly that push, with its
+        rtk form, and the path comes from HOME."""
+        self.settings.write_text("{}\n")
+        self.run_tooling("--apply")
+
+        allow = json.loads(self.settings.read_text())["permissions"]["allow"]
+        push = f"git -C {self.home}/.config/system push origin HEAD:main"
+        self.assertEqual(allow, [f"Bash({push})", f"Bash(rtk {push})"])
+
+    def test_an_operators_allow_list_keeps_its_entries(self):
+        self.settings.write_text(json.dumps({"permissions": {"allow": ["Bash(ls)"]}}) + "\n")
+        out = self.run_tooling("--apply")
+
+        self.assertIn("MISSING settings.json permissions.allow Bash(git -C ", out)
+        allow = json.loads(self.settings.read_text())["permissions"]["allow"]
+        self.assertEqual(allow[0], "Bash(ls)")
+        self.assertEqual(len(allow), 3)
 
     def test_an_operators_updater_setting_is_left_alone(self):
         self.settings.write_text(json.dumps({"env": {"DISABLE_AUTOUPDATER": "0", "OTHER": "x"}}) + "\n")

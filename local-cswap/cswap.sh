@@ -34,9 +34,13 @@ UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 # (system sd:7407). The follow job runs every
 # 5 minutes and its follow takes up to 10; 6 runs of the 5-minute sync job
 # (sd:13542) span 30 minutes and cover two of its slots, so only a follow
-# that keeps failing fails here too.
+# that keeps failing fails here too. The file holds the count and the
+# epoch of the first refusal: a run fails only once both the count and
+# REFUSAL_WINDOW seconds are reached, so an installed copy on an older
+# cadence (every 2 minutes) does not fail after 12 minutes (sd:14001).
 REFUSALS="$ROOT/state/build-refusals"
 REFUSAL_LIMIT=6
+REFUSAL_WINDOW=1500
 
 # Remote Control (sd:9427): a switch drops every session's link, and /rc in
 # a dropped session reconnects it under the new account. A switch writes
@@ -1047,12 +1051,17 @@ refused_build() {
     now="the hub refuses this sd_db build"
     skip="skipped: the hub refuses this sd_db build until repo-sync.sh follow catches up"
   fi
-  runs=$(cat "$REFUSALS" 2>/dev/null) || runs=0
-  [[ "$runs" =~ ^[0-9]+$ ]] || runs=0
+  local first epoch
+  read -r runs first <"$REFUSALS" 2>/dev/null || :
+  epoch=$(date +%s)
+  [[ "${runs:-}" =~ ^[0-9]+$ ]] || runs=0
+  # A count with no first epoch (older state), a garbled one or one
+  # from a clock that went back starts the window now.
+  [[ "${first:-}" =~ ^[0-9]+$ ]] && ((runs > 0 && first <= epoch)) || first=$epoch
   runs=$((runs + 1))
-  { mkdir -p "${REFUSALS%/*}" && printf '%s\n' "$runs" >"$REFUSALS"; } 2>/dev/null ||
+  { mkdir -p "${REFUSALS%/*}" && printf '%s %s\n' "$runs" "$first" >"$REFUSALS"; } 2>/dev/null ||
     fail read "$now, and $REFUSALS cannot be written; nothing switched"
-  if ((runs >= REFUSAL_LIMIT)); then
+  if ((runs >= REFUSAL_LIMIT && epoch - first >= REFUSAL_WINDOW)); then
     fail read "$runs runs in a row could not read the hub's account, each one a refused sd_db build, an unreachable hub or a read past its bound; this run: $now; check repo-sync.sh follow, Tailscale and the hub; nothing switched"
   fi
   echo "$skip (run $runs of $REFUSAL_LIMIT); nothing switched"

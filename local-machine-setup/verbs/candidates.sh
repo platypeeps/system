@@ -274,6 +274,7 @@ candidates_cron() {
   fi
   hub_ask
   cand_listed=$( { manifest cron; repo_cron_jobs; role_cron_jobs; } | sort -u)
+  cand_listed=$( { printf '%s\n' "$cand_listed"; runner_cron_jobs "$cand_listed"; } | sort -u)
   cand_all=$(discover_cron_jobs)
   cand_have=0
   cand_in=0

@@ -253,8 +253,16 @@ def literal_spans(data: bytes, val: bytes, spans, regions, left: list) -> list[t
             pos = end
         elif decoded(data[at:end]) == val:
             missed.append((at, end))
-    # A miss that a later match covers is no leftover.
-    left += [m for m in missed if m not in left and not any(s <= m[0] < e for s, e in found)]
+    # A miss that a later match covers is no leftover. `found` is sorted
+    # and disjoint, so the one span that can cover a miss is the last to
+    # start at or before it: a search, not a scan per miss, which was
+    # quadratic on a file of repeated copies (sd:13819).
+    starts, have = [s for s, _ in found], set(left)
+    for m in missed:
+        i = bisect.bisect_right(starts, m[0]) - 1
+        if m not in have and not (i >= 0 and m[0] < found[i][1]):
+            have.add(m)
+            left.append(m)
     return found
 
 
@@ -422,13 +430,13 @@ def main() -> int:
     if sys.argv[1:] == ["--patterns"]:
         return print_patterns()
     pairs = parse_pairs(os.environ.get("S4S_PAIRS", ""))
+    pats = parse_patterns(os.environ.get("S4S_PATTERNS", ""))
     if sys.argv[1:] == ["--redact"]:
-        # The scan's report lines, each value masked, stdin to stdout.
-        sys.stdout.write(redact(sys.stdin.read(), pairs))
+        # The scan's report lines, each value and pattern match masked,
+        # stdin to stdout: a file name can hold either (sd:14049).
+        sys.stdout.write(redact(sys.stdin.read(), pairs, pats))
         return 0
     apply = os.environ.get("S4S_APPLY") == "1"
-
-    pats = parse_patterns(os.environ.get("S4S_PATTERNS", ""))
 
     def say(text: str, **kwargs) -> None:   # each line names a path
         print(redact(text, pairs, pats), **kwargs)

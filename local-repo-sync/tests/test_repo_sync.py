@@ -266,9 +266,14 @@ class Fixture:
     @staticmethod
     def _git(args, cwd):
         # The operator's global and system config can sign commits or run
-        # hooks; the fixture's git sees neither (sd:9488).
+        # hooks; the fixture's git sees neither (sd:9488). Nor does it
+        # leave a detached auto-maintenance running (sd:13879).
         env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull,
-                   GIT_CONFIG_NOSYSTEM="1")
+                   GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_COUNT="2",
+                   GIT_CONFIG_KEY_0="maintenance.autoDetach",
+                   GIT_CONFIG_VALUE_0="false",
+                   GIT_CONFIG_KEY_1="gc.autoDetach",
+                   GIT_CONFIG_VALUE_1="false")
         subprocess.run(["git", *args], cwd=cwd, check=True,
                        capture_output=True, env=env)
 
@@ -912,6 +917,46 @@ class DatabaseListTest(unittest.TestCase):
         self.assertIn("source  : database", result.stdout)
         self.assertEqual(f.db_calls(), ["repo list --clones terra"])
         self.assertEqual("", result.stderr)
+
+    def test_a_pack_whose_sd_has_no_db_group_answers(self):
+        """REGRESSION (review of sd:13762). A pack from before pack
+        sd:11278 has bin/sd-db and an `sd` with no `db` group; the list
+        reads it all the same, as refresh may sit on such a pack."""
+        f = self.fixture()
+        old_sd = f.sd_pack / "bin" / "sd"
+        old_sd.write_text('#!/bin/sh\n[ "$1" = db ] && { echo "sd: invalid choice: \'db\'" >&2; exit 2; }\nexit 0\n')
+        old_sd.chmod(0o755)
+        f.clones("a owner/from-db\n")
+
+        result = f.run("list")
+
+        self.assertIn("source  : database", result.stdout)
+        self.assertEqual(f.db_calls(), ["repo list --clones terra"])
+        self.assertNotIn("invalid choice", result.stderr)
+
+    def test_a_conf_the_database_overrides_is_reported_as_ignored(self):
+        """REGRESSION. sd:14041: with the database answering, a
+        repos.<profile>.conf on
+        disk is not read, yet nothing said so: an operator editing it saw
+        no effect. `list` names each conf that is ignored, and why."""
+        f = self.fixture()
+        f.write_conf("a owner/from-conf\n")
+        f.clones("a owner/from-db\n")
+
+        result = f.run("list")
+
+        conf = f.folder / f"repos.{f.profile}.conf"
+        self.assertIn(f"ignored : {conf} (the list comes from the database)", result.stdout)
+
+    def test_the_conf_read_is_not_reported_as_ignored(self):
+        """PIN. A conf the run read is the list, not ignored."""
+        f = self.fixture()
+        f.write_conf("a owner/from-conf\n")
+
+        result = f.run("list", extra_env={"CLONES_RC": "1"})
+
+        self.assertIn("source  : conf", result.stdout)
+        self.assertNotIn("ignored :", result.stdout)
 
     def test_an_answer_replaces_the_snapshot_through_a_temp_file(self):
         """REGRESSION. The answer goes to a temp file, then `mv`. A temp file

@@ -70,7 +70,7 @@ node_link_one() { # target, link
 # global npm CLIs of the .npm files, which status reports through this stage.
 # Everything is idempotent — present things are skipped, not reinstalled.
 # The hub's OTLP endpoint and protocol, the one value both agents' exports
-# take (sd:6944): `genai-traces.sh endpoint` answers it, on the hub its
+# take (sd:6944): `telemetry.sh endpoint` answers it, on the hub its
 # loopback one, on a satellite (hub.json) the hub's tailnet route
 # (sd:6945). Sets TELEMETRY_ENDPOINT, TELEMETRY_PROTOCOL and
 # TELEMETRY_OTEL (the claude_settings.py arguments); all three are empty

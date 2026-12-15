@@ -26,7 +26,13 @@
 #
 # 05:20, after mirror-sync-nightly (03:30) has written Backup/Documents
 # and after nas-full-copy's 23:00 to 05:00 window on the same share.
-JOB_SCHEDULE="20 5 * * *"
+# Manual since sd:13704: runner-backup-nightly runs it in order;
+# a schedule here would run it twice a night. The times above are
+# its old slot.
+# The calendar before the runner; machine-setup restores it when no
+# installed, scheduled runner runs this step (sd:13704).
+# BASE_SCHEDULE="20 5 * * *"
+JOB_SCHEDULE="manual"
 MIRROR_SYNC_NAS_FOLDER="${SD_DB_BACKUP_NAS_FOLDER-}"
 MIRROR_SYNC_NAS_COPY="\"\${SD_DB_PYTHON:-python3}\" \"$ROOT/../local-mirror-sync/offsite-verify.py\" --preflight-only --destination \"$MIRROR_SYNC_NAS_FOLDER\" && env MIRROR_SYNC_CONF=mirrors-nas.conf MIRROR_SYNC_ADDITIVE=1 MIRROR_SYNC_PAIR_BOUND=3000 sh \"$ROOT/../local-mirror-sync/mirror-sync.sh\" sync"
 JOB_COMMAND="{ $MIRROR_SYNC_NAS_COPY || { rc=\$?; [ \$rc -ne 75 ] || { echo 'warning: Backup copy to the NAS did not finish (bound or share)'; exit 0; }; echo 'SD_REPORT_ATTENTION: data safe, one step failed: NAS copy'; exit \$rc; }; }"

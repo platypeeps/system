@@ -42,6 +42,160 @@ hub_role() { ! sd_in_profile && hub_holder; }
 # A hub profile with no satellite in it, as the live hub: no stage needs the
 # fence's answer there, so none asks it.
 plain_hub() { sd_in_profile && ! is_satellite; }
+# The runner jobs that run a step in $1 (one job per line), less those a
+# `!` line drops. Their steps are manual since sd:13704, so a profile that
+# lists a step but not its runner, as one written before then, ran that
+# step no more. The step list is the example's JOB_COMMAND.
+runner_steps() { # runner example file
+  sed -n 's/^JOB_COMMAND=.*sd_steps\.py\\" runner \([a-z0-9 -]*\)"$/\1/p' "$1"
+}
+runner_cron_jobs() { # wanted jobs
+  for rnj_file in "$ROOT/local-cron-jobs/examples"/runner-*.job; do
+    [ -f "$rnj_file" ] || continue
+    for rnj_step in $(runner_steps "$rnj_file"); do
+      if printf '%s\n' "$1" | grep -qxF -- "$rnj_step"; then
+        basename "$rnj_file" .job
+        break
+      fi
+    done
+  done | drop_negated "$(profile_drops "$PROFILE" cron)" exact
+}
+# A wanted runner waits while a wanted step of it keeps its own calendar
+# in a copy this stage does not migrate: an edited one, or one in another
+# folder (sd:13704 lead review). It runs none of its steps then
+# (local-cron-jobs/sd_steps.py runner), so a step migrated to the manual
+# example ran nowhere. The stage then installs no runner and migrates none
+# of its steps: each keeps its own calendar, as before the runners. Sets
+# held_runners and held_steps; unread_runners for a runner whose steps'
+# calendars could not be read, which is left as it is. The calendars are
+# read by the runner's own code, not a second parser.
+runner_hold() { # wanted jobs
+  held_runners='' held_steps='' unread_runners=''
+  for rh_file in "$ROOT/local-cron-jobs/examples"/runner-*.job; do
+    rh_job=$(basename "$rh_file" .job)
+    printf '%s\n' "$1" | grep -qxF -- "$rh_job" || continue
+    ! { sd_hub_only "$LABEL_PREFIX.cron.$rh_job" && is_satellite && ! hub_holder; } || continue
+    rh_steps=
+    for rh_step in $(runner_steps "$rh_file"); do
+      ! printf '%s\n' "$1" | grep -qxF -- "$rh_step" || rh_steps="$rh_steps $rh_step"
+    done
+    [ -n "$rh_steps" ] || continue
+    # shellcheck disable=SC2086 # job names, split on purpose
+    if ! rh_out=$(python3 "$ROOT/local-cron-jobs/sd_steps.py" calendars $rh_steps); then
+      printf '%s\n' "$rh_out" | sed -n "s/^\([a-z0-9-]*\) is unknown: /  UNKNOWN \1 — /p"
+      echo "  UNKNOWN $rh_job — cannot read its steps' calendars; it and its steps are left as they are"
+      unread_runners="$unread_runners $rh_job"
+      held_steps="$held_steps $rh_steps"
+      continue
+    fi
+    rh_held=
+    while IFS= read -r rh_line; do
+      # A step with no file is seeded from its manual example below.
+      case "$rh_line" in ''|*" has no job file") continue ;; esac
+      rh_step=${rh_line%% *}
+      rh_path=${rh_line##*) in }
+      # An untouched copy of an older example migrates with the others.
+      if [ -n "$seed_dir" ] && case "$rh_path" in "$seed_dir"/*) true ;; *) false ;; esac &&
+          cron_copy_from_example "$rh_path" "$rh_step"; then
+        continue
+      fi
+      echo "  DIFFERS $rh_job — $rh_line; the runner waits for it: not installed, and its steps keep their own calendars until that file sets JOB_SCHEDULE=\"manual\""
+      rh_held=1
+    done <<RHEOF
+$rh_out
+RHEOF
+    [ -n "$rh_held" ] || continue
+    held_runners="$held_runners $rh_job"
+    held_steps="$held_steps $rh_steps"
+  done
+}
+# The wanted steps no runner runs here: those of a runner this machine
+# does not run (a `!runner-…` line) or of one kept manual in its own
+# copy. Sets norun_steps; their restored calendars stay as they are
+# (sd:14017 review), or each run refreshed them to manual and restored
+# them again.
+runner_norun() { # wanted jobs
+  norun_steps=''
+  for rn_file in "$ROOT/local-cron-jobs/examples"/runner-*.job; do
+    [ -f "$rn_file" ] || continue
+    rn_job=$(basename "$rn_file" .job)
+    ! { sd_hub_only "$LABEL_PREFIX.cron.$rn_job" && is_satellite && ! hub_holder; } || continue
+    rn_steps=
+    for rn_step in $(runner_steps "$rn_file"); do
+      ! printf '%s\n' "$1" | grep -qxF -- "$rn_step" || rn_steps="$rn_steps $rn_step"
+    done
+    [ -n "$rn_steps" ] || continue
+    if printf '%s\n' "$1" | grep -qxF -- "$rn_job"; then
+      runner_calendar "$rn_job" >/dev/null 2>&1 && [ "$rc_kind" = manual ] || continue
+    fi
+    norun_steps="$norun_steps $rn_steps"
+  done
+}
+# The cron stage's post-condition (sd:13704 lead ruling): each wanted
+# step of a runner is scheduled itself, or named by a runner installed
+# here whose own JOB_SCHEDULE is a calendar. A wanted runner not held is
+# one this stage installs: a failed install is a FAILED line the next
+# update retries, not a reason to rewrite a step copy for good. A step
+# that is neither ran nowhere: its runner held (runner_hold), not one of
+# this machine's jobs (a `!runner-…` line), or kept manual in an edited
+# copy.
+# Such a step gets its example's BASE_SCHEDULE, the calendar it had
+# before the runners, back in its config copy, with one DIFFERS line
+# naming why. A calendar that cannot be read leaves the step as it is.
+runner_unscheduled() { # wanted jobs
+  for ru_file in "$ROOT/local-cron-jobs/examples"/runner-*.job; do
+    ru_job=$(basename "$ru_file" .job)
+    for ru_step in $(runner_steps "$ru_file"); do
+      printf '%s\n' "$1" | grep -qxF -- "$ru_step" || continue
+      ! { sd_hub_only "$LABEL_PREFIX.cron.$ru_step" && is_satellite && ! hub_holder; } || continue
+      # Silence alone is a manual step: a step or a runner with no file,
+      # or one that cannot be read, is left as it is (sd:13704).
+      runner_calendar "$ru_step" || continue
+      [ "$rc_kind" = manual ] || continue
+      if printf '%s\n' $held_runners | grep -qxF -- "$ru_job"; then
+        ru_why="$ru_job waits for a step's own calendar"
+      elif ! printf '%s\n' "$1" | grep -qxF -- "$ru_job"; then
+        ru_why="$ru_job is not one of this machine's jobs"
+      else
+        runner_calendar "$ru_job" "$ru_step" || continue
+        [ "$rc_kind" = manual ] || continue
+        ru_why="$ru_job is manual in $(cron_job_file "$ru_job")"
+      fi
+      runner_step_base "$ru_step" "$ru_why"
+    done
+  done
+}
+# A job's calendar as `sd_steps.py calendars` reads it: sets rc_kind to
+# "manual" or "calendar". A job with no file or one that cannot be read
+# prints an UNKNOWN line for the step it decides ($2, else $1) and fails.
+runner_calendar() { # job, [step it decides]
+  rc_out=$(python3 "$ROOT/local-cron-jobs/sd_steps.py" calendars "$1") || rc_out="${rc_out:-$1 is unknown: sd_steps.py calendars failed}"
+  case "$rc_out" in
+    "") rc_kind=manual ;;
+    "$1 keeps its own calendar "*) rc_kind=calendar ;;
+    *) echo "  UNKNOWN ${2:-$1} — ${rc_out#"$1 is unknown: "}; left as it is"; return 1 ;;
+  esac
+}
+# Put a step's BASE_SCHEDULE back in its config copy (backup kept) and
+# reinstall it; a copy in another folder is never written: DIFFERS alone.
+runner_step_base() { # step, why
+  rsb_base=$(sed -n 's/^# BASE_SCHEDULE="\([^"]*\)"$/\1/p' "$ROOT/local-cron-jobs/examples/$1.job" 2>/dev/null | head -n 1)
+  rsb_file=$(cron_job_file "$1") || rsb_file=""
+  if [ -z "$rsb_base" ]; then
+    echo "  DIFFERS $1 — $2, so it runs nowhere; its example names no BASE_SCHEDULE"
+    return 0
+  fi
+  if [ -z "$seed_dir" ] || [ -z "$rsb_file" ] || [ "${rsb_file#"$seed_dir"/}" = "$rsb_file" ]; then
+    echo "  DIFFERS $1 — $2, so it runs nowhere; set JOB_SCHEDULE=\"$rsb_base\" in ${rsb_file:-its job file}"
+    return 0
+  fi
+  echo "  DIFFERS $1 — $2; its base calendar ($rsb_base) is back in $rsb_file"
+  run_ok backup_file "$rsb_file" &&
+    run_ok sh -c '{ grep -vF -- "$3" "$2" || :; } | sed "s/^JOB_SCHEDULE=.*/JOB_SCHEDULE=\"$1\"/" > "$2.tmp" &&
+        printf "%sJOB_SCHEDULE=\"%s\"\n" "$3" "$1" >> "$2.tmp" && mv -f "$2.tmp" "$2"' \
+      sh "$rsb_base" "$rsb_file" "$RESTORED_MARK" &&
+    cron_jobs install "$1"
+}
 # Ask the fence once, in the main shell, before any pipeline.
 hub_ask() { plain_hub || hub_holder || :; }
 # The role jobs a machine runs on top of its profile's: the role's while it

@@ -258,6 +258,44 @@ class TestErrors(Harness):
         self.assertEqual(code, di.EXIT_ERROR)
         self.assertIn("MISSING", text)
 
+    # A value pasted into the conf by mistake: it must not reach the
+    # first line, which local-health-check copies into its report.
+    PASTED = "PASTED-SECRET-x7Qm2"
+
+    def first_line(self, conf_text=None):
+        if conf_text is not None:
+            self.config.write_text(conf_text, encoding="utf-8")
+        code, text = self.run_verb("status")
+        self.assertEqual(code, di.EXIT_ERROR, text)
+        return text.splitlines()[0], text
+
+    def test_a_failed_status_leads_with_the_failed_check(self):
+        """sd:13819. local-health-check alerts with status's first line;
+        it named the config path, not the missing mount."""
+        first, text = self.first_line(f"root|gone|{self.base / 'not-there'}\n")
+        self.assertEqual("failed : root", first)
+        self.assertIn("root   : MISSING gone", text)
+
+    def test_the_first_line_quotes_nothing_from_the_conf(self):
+        """Review of sd:13819: every line that can lead a failed status,
+        each with a pasted value, leads with the check's name alone."""
+        cases = {
+            "root label": (f"root|{self.PASTED}|{self.base / 'not-there'}\n", "failed : root"),
+            "route": (f"root|board|{self.base}\nroute|{self.PASTED}|*\n", "failed : config"),
+            "row type": (f"root|board|{self.base}\n{self.PASTED}|*|x\n", "failed : config"),
+        }
+        for case, (conf, want) in cases.items():
+            with self.subTest(case=case):
+                first, text = self.first_line(conf)
+                self.assertIn(self.PASTED, text)
+                self.assertEqual(want, first)
+
+    def test_an_unreadable_conf_leads_with_the_check_alone(self):
+        self.config.unlink(missing_ok=True)
+        self.config.mkdir()
+        first, _ = self.first_line()
+        self.assertEqual("failed : config", first)
+
     def test_status_before_any_finished_fetch_is_broken(self):
         # Review of sd:13940: a state folder means a fetch started here; with
         # no state file none finished, which the sweep must see.

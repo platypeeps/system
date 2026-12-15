@@ -882,7 +882,12 @@ for peer in (status.get("Peer") or {}).values():
   # the cron stage writes a plist before its bootstrap and logs a failed one
   # without failing, and a reboot after step 8 can drop one. A gap sends the
   # marker back to step 8, whose stages load it. Only print's 113 is "not loaded".
+  # A runner the cron stage holds (runner_hold) is not installed: its steps,
+  # role labels too, run on their own calendars (sd:13704).
+  seed_dir=$(cron_jobs_dir 2>/dev/null) || seed_dir=""
+  runner_hold "$(hub_role_labels cron)" >/dev/null
   for hr_label in $(hub_role_labels agent) $(hub_role_labels cron | sed "s/^/$LABEL_PREFIX.cron./"); do
+    ! printf '%s\n' $held_runners | sed "s/^/$LABEL_PREFIX.cron./" | grep -qxF -- "$hr_label" || continue
     if [ -f "$HOME/Library/LaunchAgents/$hr_label.plist" ]; then
       lr=0
       launchctl print "gui/$(id -u)/$hr_label" >/dev/null 2>&1 || lr=$?

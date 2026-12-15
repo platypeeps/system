@@ -299,14 +299,16 @@ SD_HUB_CONFIG="$HOME/.config/sd/hub.json"
 # so the role no longer moves them (sd:11919). The hub's other host jobs stay
 # off the list: they pause until the hub returns (#31095). build-dispatch is off it too: each lane host
 # runs its own tick for its own lanes (sd:7932); the role still moves it.
-SD_HUB_ONLY_AGENTS="sd-dashboard sd-serve cron.sd-db-backup cron.sd-db-backup-hourly cron.offsite-verify cron.mirror-sync-nightly cron.mirror-sync-nas cron.shadow-sync-nightly cron.night-build cron.needs-sweep-nightly cron.skill-intake-weekly"
+# runner-backup-nightly runs sd-db-backup and offsite-verify, manual
+# since sd:13704: without it a promoted hub took no nightly backup.
+SD_HUB_ONLY_AGENTS="sd-dashboard sd-serve cron.sd-db-backup cron.sd-db-backup-hourly cron.offsite-verify cron.mirror-sync-nightly cron.mirror-sync-nas cron.shadow-sync-nightly cron.runner-backup-nightly cron.night-build cron.needs-sweep-nightly cron.skill-intake-weekly"
 # Hub jobs whose bundled example runs as it is: a plain hub installs them
 # with no profile line, seeded from local-cron-jobs/examples. A role job
 # here also reads ready on a standby with no job file, since step 8's cron
 # stage seeds it; the other role jobs need the machine's own file
 # (sd:9764 review). mirror-sync-nas left sd-db-backup, which every hub
 # profile names, for its own job, which none does (sd:10899).
-SD_HUB_ROLE_SEEDED="needs-sweep-nightly mirror-sync-nas skill-intake-weekly"
+SD_HUB_ROLE_SEEDED="needs-sweep-nightly mirror-sync-nas skill-intake-weekly runner-backup-nightly"
 
 # The hub-role labels: the hub-only list but the iCloud mirror and the NAS
 # bulk copy, which copy the hub's own folders, which a satellite lacks; a
@@ -339,8 +341,16 @@ SD_DB_PYTHON="${SD_DB_PYTHON:-$SD_PACK_ROOT/.venv/bin/python}"
 # (sd:3279): every sd_db caller runs that lib/.
 SD_DB_RUN_LIB='import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module(sys.argv.pop(1), run_name="__main__", alter_sys=True)'
 
+# The line runner_step_base adds to a copy whose base calendar it put
+# back, naming the JOB_SCHEDULE it wrote. While the copy still holds
+# exactly that schedule, it is read as it was before: the line dropped
+# and JOB_SCHEDULE manual again, so an untouched one stays untouched and
+# holds no runner once its sibling's hold ends (sd:14017). A schedule
+# the operator changed since is an edit, read as the file is.
+RESTORED_MARK="# restored by machine-setup while its runner waits: "
+
 # Satellites' agent telemetry reaches the hub's genai-traces through this
-# HTTPS port (sd:6945); `genai-traces.sh endpoint tailnet` names the same.
+# HTTPS port (sd:6945); `telemetry.sh endpoint tailnet` names the same.
 GENAI_TRACES_TAILNET_PORT="${GENAI_TRACES_TAILNET_PORT:-4339}"
 
 # Soft SMB mounts: a dead NAS session hung shutdown twice in smbfs_unmount,
@@ -548,8 +558,8 @@ APPSTORE_PREFS=/Library/Preferences/com.apple.commerce
 # and leaves the record as it was, so a later try never hides an earlier
 # failure. hub-ready reads it.
 DOCTOR_GATE_RECORD="${XDG_STATE_HOME:-$HOME/.local/state}/machine-setup/doctor-gate-last"
-# The weekly job's stamp (cron-jobs.sh record_stamp); a test points it elsewhere.
-DOCTOR_GATE_STAMP="${DOCTOR_GATE_STAMP:-$HOME/.local/state/system/cron-jobs/logs/.doctor-gate-weekly.stamp}"
+# The nightly job's stamp (cron-jobs.sh record_stamp); a test points it elsewhere.
+DOCTOR_GATE_STAMP="${DOCTOR_GATE_STAMP:-$HOME/.local/state/system/cron-jobs/logs/.doctor-gate-nightly.stamp}"
 DOCTOR_GATE_WAIT=3600
 
 # An upgrade step: run_step, and a failure adds NAME to $failed. A cask with a

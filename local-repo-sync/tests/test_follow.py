@@ -1021,6 +1021,22 @@ class FollowTest(unittest.TestCase):
         self.assertIn("read-only lock", result.stdout)
         self.assertNotIn("put ", result.stdout)
 
+    def test_a_backward_pin_without_the_helper_skips_the_lock(self):
+        """NEW (sd:13796). Following a pin back past sd:13541 removes
+        pin_lock.py from the running sync's folder; the run skips the lock
+        and passes, not calling a missing file."""
+        f = self.fixture()
+        system, pack, _ = self.pair(f)
+        pinned = (f.advance_origin(system), f.advance_origin(pack))
+        f.set_hub_pin(system, pinned[0], pack=pinned[1])
+        (f.folder / "pin_lock.py").unlink(missing_ok=True)
+
+        result = f.run("follow", expect=0)
+
+        self.assertEqual(pinned, (f.head(system), f.head(pack)))
+        self.assertNotIn("No such file", result.stdout + result.stderr)
+        self.assertIn("read-only lock skipped", result.stdout)
+
     def locked(self, f, repo):
         return all(not os.stat(repo / name).st_mode & 0o222
                    for name in f.git(repo, "ls-files").splitlines())

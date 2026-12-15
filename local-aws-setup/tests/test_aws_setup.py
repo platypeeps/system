@@ -121,7 +121,8 @@ if os.environ.get("FAKE_OP_INTERRUPT") == " ".join(args[:2]):
     os.kill(os.getppid(), signal.SIGINT)
     time.sleep(5)
     sys.exit(130)
-if os.environ.get("FAKE_OP_FAIL") in (args[0], " ".join(args[:2])):
+# A comma-separated list of the calls that fail.
+if {args[0], " ".join(args[:2])} & set(os.environ.get("FAKE_OP_FAIL", "").split(",")) - {""}:
     sys.exit(1)
 if args[:1] == ["read"]:
     path = os.path.join(root, [a for a in args[1:] if a != "--no-newline"][0][len("op://"):])
@@ -839,6 +840,83 @@ class CommandCase(unittest.TestCase):
                 self.assertNotEqual(done.returncode, 0)
                 self.assertEqual(box.state["deleted"], [NEW_KEY], done.stderr)
                 self.assertNotIn("aws-x-agent-key ", box.registry())
+
+    def test_ctrl_c_at_the_read_back_deletes_the_new_item(self):
+        # sd:14051: an interrupt inside op's read-back left the item for a
+        # key that was deleted.
+        box = self.ready()
+        box.identity(NEW_KEY, AGENT_ARN)
+        done = box.run("keys", "x", FAKE_OP_INTERRUPT="read --no-newline")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(box.state["deleted"], [NEW_KEY], done.stderr)
+        self.assertIsNone(box.vault_item("aws-x-agent-key-akianewkey"), done.stderr)
+        self.assertNotIn("aws-x-agent-key ", box.registry())
+
+    def test_a_failed_read_back_whose_delete_fails_says_so(self):
+        # sd:14051: the error said the item was deleted when op could not.
+        box = self.ready()
+        box.identity(NEW_KEY, AGENT_ARN)
+        done = box.run("keys", "x", FAKE_OP_FAIL="read,item delete")
+        self.assertEqual(done.returncode, 1)
+        self.assertNotIn("it was deleted", done.stderr)
+        self.assertIn("delete it by hand", done.stderr)
+        self.assertIsNotNone(box.vault_item("aws-x-agent-key-akianewkey"))
+        self.assertEqual(box.state["deleted"], [NEW_KEY])
+
+    def test_an_unreadable_registry_makes_no_key(self):
+        # sd:14051: the registry was read after create-access-key, so a
+        # PermissionError there left a live key with no stored secret.
+        box = self.ready()
+        box.identity(NEW_KEY, AGENT_ARN)
+        registry = box.config / "secrets" / "secrets.list"
+        registry.parent.mkdir(parents=True)
+        registry.write_text("# name ref used-by scope rotate-by\n")
+        registry.chmod(0)
+        self.addCleanup(registry.chmod, 0o600)
+        box.profile("agent-x", aws_access_key_id=OLD_KEY, aws_secret_access_key="old-secret")
+        box.identity(OLD_KEY, AGENT_ARN)
+        done = box.run("rotate", "x")
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(box.state["created"], [], done.stderr)
+        self.assertIn(str(registry.resolve()), done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def test_a_failed_registry_rollback_keeps_the_key_and_item(self):
+        # sd:14051: the cleanup deleted the key and item the registry still
+        # named when putting the old line back failed.
+        box = self.ready()
+        box.identity(NEW_KEY, AGENT_ARN)
+        box.scenario["process_refused"] = True
+        second_point_fails = box.python("python-rollback-fails", (
+            "_point, _calls = aws_setup_vault.point, []\n"
+            "def point(secret, line):\n"
+            "    _calls.append(line)\n"
+            "    if len(_calls) > 1:\n"
+            "        raise PermissionError(13, 'Permission denied')\n"
+            "    return _point(secret, line)\n"
+            "aws_setup_vault.point = point\n"))
+        done = box.run("keys", "x", PYTHON=str(second_point_fails))
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("aws-x-agent-key op://system-tools/aws-x-agent-key-akianewkey/",
+                      box.registry(), done.stderr)
+        self.assertIsNotNone(box.vault_item("aws-x-agent-key-akianewkey"))
+        self.assertEqual(box.state["deleted"], [], done.stderr)
+        self.assertIn("kept", done.stderr)
+
+    def test_a_failed_rotation_puts_a_session_token_back(self):
+        # sd:14051: the snapshot kept only the key pair, so the restore
+        # dropped aws_session_token.
+        box = self.ready()
+        box.profile("agent-x", aws_access_key_id=OLD_KEY, aws_secret_access_key="old-secret",
+                    aws_session_token="old-token")
+        box.identity(OLD_KEY, AGENT_ARN)
+        box.identity(NEW_KEY, AGENT_ARN)
+        box.scenario["process_refused"] = True
+        done = box.run("rotate", "x")
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(box.static("agent-x"),
+                         {"aws_access_key_id": OLD_KEY, "aws_secret_access_key": "old-secret",
+                          "aws_session_token": "old-token"}, done.stderr)
 
     def test_ctrl_c_while_the_profile_is_verified_puts_everything_back(self):
         # Review of sd:13913: an interrupt after the registry switched left

@@ -651,6 +651,46 @@ class PromptDistribution(unittest.TestCase):
         self.assertTrue(self.source.read_bytes().startswith(b"# Edited heading\n"))
         self.assertNotIn(self.claude_part().strip(), self.source.read_bytes())
 
+    def test_a_second_capture_without_refresh_succeeds(self):
+        # sd:13682: a /memory line after the Claude part moves into
+        # shared.md; the block still holds it below the Claude part.
+        self.run_script("refresh", "--apply")
+        target = self.targets["claude"]
+        target.write_bytes(target.read_bytes().replace(END, b"- Appended rule\n" + END, 1))
+        self.run_script("capture", "claude", "--apply")
+        self.assertTrue(self.source.read_bytes().endswith(b"- Appended rule\n"))
+        first = self.source.read_bytes().splitlines(keepends=True)[0]
+        target.write_bytes(target.read_bytes().replace(first, b"# Second edit\n", 1))
+        self.run_script("capture", "claude", "--apply")
+        self.assertTrue(self.source.read_bytes().startswith(b"# Second edit\n"))
+        self.assertEqual(1, self.source.read_bytes().count(b"- Appended rule\n"))
+        self.assertNotIn(self.claude_part().strip(), self.source.read_bytes())
+
+    def test_capture_takes_a_shared_edit_from_a_crlf_target(self):
+        # sd:13682: the Claude part must match with CRLF line ends too.
+        self.run_script("refresh", "--apply")
+        target = self.targets["claude"]
+        first = self.source.read_bytes().splitlines(keepends=True)[0]
+        edited = target.read_bytes().replace(first, b"# Edited heading\n", 1)
+        target.write_bytes(edited.replace(b"\n", b"\r\n"))
+        self.run_script("capture", "claude", "--apply")
+        self.assertTrue(self.source.read_bytes().startswith(b"# Edited heading\n"))
+        self.assertNotIn(self.claude_part().strip(), self.source.read_bytes())
+        self.assertNotIn(b"\r", self.source.read_bytes())
+
+    def test_two_crlf_captures_in_a_row_succeed(self):
+        # sd:13876: the first capture's record_hash dropped the .src record
+        # of a CRLF block, so the second capture refused for want of it.
+        self.run_script("refresh", "--apply")
+        target = self.targets["claude"]
+        for heading in (b"# First edit\n", b"# Second edit\n"):
+            first = self.source.read_bytes().splitlines(keepends=True)[0]
+            lf = target.read_bytes().replace(b"\r\n", b"\n")
+            target.write_bytes(lf.replace(first, heading, 1).replace(b"\n", b"\r\n"))
+            self.run_script("capture", "claude", "--apply")
+            self.assertTrue(self.source.read_bytes().startswith(heading))
+            self.assertTrue((self.state / "claude.src").is_file())
+
     def test_capture_refuses_an_edit_in_the_claude_part(self):
         self.run_script("refresh", "--apply")
         target = self.targets["claude"]

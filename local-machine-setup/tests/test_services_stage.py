@@ -1,7 +1,7 @@
 """The services stage finds a running service by its container name (sd:2846).
 
-`local-genai-traces` runs as `local-genai-collector` and `local-genai-phoenix`,
-not `genai-traces`. Read as the folder suffix, it looked stopped on every
+`local-telemetry` runs as `local-genai-collector` and `local-genai-phoenix`,
+not `telemetry`. Read as the folder suffix, it looked stopped on every
 run, so `update --apply` ran its `start` again each night. It counts as
 running only while both are up: a stopped Phoenix is a stopped service
 (sd:2852). A `docker` stub lists the compose containers; the stage runs as a
@@ -38,7 +38,7 @@ class ServicesStage(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         base = pathlib.Path(self.tmp.name)
         self.config = fixture_config.copy_config(base)
-        (self.config / "machine-setup/profiles/personal.service").write_text("local-genai-traces\n")
+        (self.config / "machine-setup/profiles/personal.service").write_text("local-telemetry\n")
         self.home = base / "home"
         self.state = self.home / ".config/machine-setup"
         self.state.mkdir(parents=True)
@@ -66,15 +66,15 @@ class ServicesStage(unittest.TestCase):
 
     def test_a_running_genai_traces_is_ok_and_not_started_again(self):
         result = self.stage()
-        self.assertIn("  ok      local-genai-traces running", result.stdout)
+        self.assertIn("  ok      local-telemetry running", result.stdout)
         self.assertNotIn("[dry-run]", result.stdout)
 
     def test_a_stopped_phoenix_is_a_stopped_service_and_is_started(self):
         self.running("local-genai-collector")
         result = self.stage()
-        self.assertNotIn("local-genai-traces running", result.stdout)
+        self.assertNotIn("local-telemetry running", result.stdout)
         self.assertIn("[dry-run]", result.stdout)
-        self.assertIn("genai-traces.sh start", result.stdout)
+        self.assertIn("telemetry.sh start", result.stdout)
 
 
 class InstallTool(unittest.TestCase):
@@ -188,12 +188,8 @@ class GenaiMode(unittest.TestCase):
         tool.parent.mkdir()
         tool.write_text(GENAI_STUB)
         tool.chmod(0o755)
-        # The profile still names the old folder: its alias runs the tool.
-        alias = repo / "local-genai-traces/genai-traces.sh"
-        alias.parent.mkdir()
-        shutil.copy(FOLDER.parent / "local-genai-traces/genai-traces.sh", alias)
         self.config = fixture_config.copy_config(base)
-        (self.config / "machine-setup/profiles/personal.service").write_text("local-genai-traces\n")
+        (self.config / "machine-setup/profiles/personal.service").write_text("local-telemetry\n")
         self.home = base / "home"
         self.state = self.home / ".config/machine-setup"
         self.state.mkdir(parents=True)
@@ -226,31 +222,31 @@ class GenaiMode(unittest.TestCase):
 
     def test_off_with_nothing_running_is_ok(self):
         out = self.stage(mode="off")
-        self.assertIn("  ok      local-genai-traces off on this machine", out)
+        self.assertIn("  ok      local-telemetry off on this machine", out)
         self.assertEqual(self.ran(), [])
 
     def test_off_with_containers_left_running_stops_them(self):
         out = self.stage(mode="off", applied="local",
                          running="local-genai-collector local-genai-phoenix")
-        self.assertIn("DIFFERS local-genai-traces", out)
+        self.assertIn("DIFFERS local-telemetry", out)
         self.assertEqual(self.ran(), ["stop"])
 
     def test_external_running_the_local_config_is_started_again(self):
         out = self.stage(mode="external", applied="local",
                          running="local-genai-collector local-genai-phoenix")
-        self.assertIn("DIFFERS local-genai-traces runs mode local", out)
+        self.assertIn("DIFFERS local-telemetry runs mode local", out)
         self.assertEqual(self.ran(), ["start"])
 
     def test_external_applied_with_the_collector_alone_is_ok(self):
         out = self.stage(mode="external", applied="external", running="local-genai-collector")
-        self.assertIn("  ok      local-genai-traces running", out)
+        self.assertIn("  ok      local-telemetry running", out)
         self.assertEqual(self.ran(), [])
 
     def test_a_stopped_docker_daemon_does_not_abort_the_stage(self):
         # Round 3: `docker ps` failing ended the whole run under set -e,
         # so no later stage ran. It reads as nothing running, as before.
         out = self.run_script("update", "services", down="1")
-        self.assertIn("  MISSING local-genai-traces", out)
+        self.assertIn("  MISSING local-telemetry", out)
 
     def test_candidates_name_a_mode_drift(self):
         out = self.run_script("candidates", "service", mode="external", applied="local",

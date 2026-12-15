@@ -204,12 +204,20 @@ def own(captured):
     captured = based(captured)
     part = claude_part()
     if part and captured.count(part) != 1:
+        # A CRLF-saved target holds the same part (sd:13682).
+        captured = captured.replace(b"\r\n", b"\n")
+        part = part.replace(b"\r\n", b"\n")
+    if part and captured.count(part) != 1:
         raise ValueError(f"the block's Claude part differs from {claude_only}; edit it there, then refresh")
     return captured.replace(part, b"", 1) if part else captured
 
 def run():
     if operation == "block":
         sys.stdout.buffer.write(desired() + b"\n")
+        return
+    if operation == "source":
+        # The hash a block written from shared.md now would record.
+        print(hashlib.sha256(source_bytes()).hexdigest())
         return
     if operation == "size":
         print(len(desired()))
@@ -642,7 +650,15 @@ cmd_capture() {
     # shared.md now equals this target's block, so record it: without this the
     # target that was just captured from would read `unknown` on the next
     # refresh and demand a --force to accept its own content back.
-    record_hash "$label" "$path"
+    record_hash "$label" "$path" || return 1
+    # The block is now shared.md's: a rule captured from below the Claude
+    # part sits above it in shared.md, so the block's own order hashes
+    # differently and a second capture would refuse (sd:13682). Written
+    # even when record_hash dropped it: a CRLF block never matches the
+    # LF head `base` looks for, and the next capture needs it (sd:13876).
+    managed source "$path" "$label" > "$STATE_DIR/$label.src.tmp" &&
+      mv "$STATE_DIR/$label.src.tmp" "$STATE_DIR/$label.src" ||
+      { rm -f "$STATE_DIR/$label.src.tmp"; return 1; }
     echo "  captured $label -> prompt/shared.md"
   else
     echo "  [dry-run] would capture $label -> prompt/shared.md"

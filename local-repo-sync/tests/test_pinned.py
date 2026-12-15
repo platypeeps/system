@@ -11,6 +11,7 @@ NEW: written before pinning existed and seen to fail against the script
 without it.
 """
 
+import json
 import os
 import pathlib
 import shutil
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import time
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_hygiene import HygieneFixture  # noqa: E402
@@ -465,6 +467,29 @@ class HeldLockSyncTest(unittest.TestCase):
 
                 self.assertRegex(result.stdout, r"removed stale \S*/\.git/index\.lock, 60 min old")
                 self.assertFalse(lock.exists(), "sync kept the stale lock")
+
+    def test_the_fixture_leaves_no_detached_git_in_a_checkout(self):
+        """REGRESSION (sd:13879). A fixture commit started a detached
+        `git maintenance run --auto` in the checkout; under load it still
+        ran when sync probed, so the stale lock stayed and the fetch-only
+        case failed now and then. The fixture's git runs it in the
+        foreground, as the script's own git does (sd:8271)."""
+        f = self.fixture()
+        trace = f.tmp / "git-trace"
+        with unittest.mock.patch.dict(os.environ, {"GIT_TRACE2_EVENT": str(trace)}):
+            repo = f.repo()
+            f.commit(repo, "more", "more\n", "more")
+            f.advance_origin(repo)
+
+        # A bare origin's receive-pack detaches too, but works in no
+        # checkout sync probes; only a git with a worktree counts.
+        events = [json.loads(line) for line in trace.read_text().splitlines()]
+        worktree = {e["sid"]: e["worktree"] for e in events
+                    if e.get("event") == "def_repo" and "worktree" in e}
+        detached = [(worktree[e["sid"]], e["argv"]) for e in events
+                    if e.get("event") == "child_start" and "--detach" in e.get("argv", [])
+                    and e["sid"] in worktree]
+        self.assertEqual([], detached)
 
     def test_a_lock_with_content_is_never_removed(self):
         """NEW. sd:11719 review: a lock with content may hold the only copy

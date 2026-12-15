@@ -68,6 +68,25 @@ class LogRotationTest(Harness):
                 self.assertIn(f"- rotated {live}", run.stdout)
                 self.assertEqual(b"", live.read_bytes())
 
+    def test_a_file_rule_for_a_moved_checkout_log_is_not_missing(self):
+        # sd:14001: a per-file rule under the checkout's logs/ read the
+        # moved file as missing, a false finding every night.
+        home = pathlib.Path(self.env["HOME"])
+        for old, new, name in (
+                ("repo/local-cron-jobs/logs", ".local/state/system/cron-jobs/logs", "demo.log"),
+                ("repo/local-kev/logs", ".local/state/system/kev", "kev.err.log")):
+            with self.subTest(old):
+                checkout = self.tmp / old
+                checkout.mkdir(parents=True)
+                live = home / new / name
+                live.parent.mkdir(parents=True, exist_ok=True)
+                live.write_bytes(self.body)
+                run = self.maintenance(f"logs|{checkout}/{name}|1\n")
+                self.assertNotIn("missing", run.stdout)
+                self.assertIn(f"- rotated {live}", run.stdout)
+        run = self.maintenance(f"logs|{self.tmp}/repo/local-kev/logs/gone.log|1\n")
+        self.assertIn("gone.log missing", run.stdout)
+
     def test_an_age_rule_for_a_moved_checkout_log_folder_reads_its_home_folder(self):
         home = pathlib.Path(self.env["HOME"])
         checkout = self.tmp / "repo" / "local-cron-jobs" / "logs"

@@ -108,6 +108,27 @@ class DiskProbeTest(Harness):
         self.assertTrue(lock.with_name(lock.name + ".parked").exists())
         self.assertEqual(answer.read_text(), "held")
 
+    def test_a_lock_moved_under_home_before_the_probe_takes_it_is_taken_there(self):
+        # sd:14001: cron-jobs moved its logs/ between the probe's open and
+        # its lock; the retry reopened the checkout path, made a new lock
+        # there and cleaned under a lock the nightly run does not look at.
+        legacy = self.tmp / "local-cron-jobs" / "logs"
+        legacy.mkdir(parents=True)
+        old = legacy / ".maintenance-nightly.flock"
+        old.write_bytes(b"")
+        new = self.lock_dir / ".maintenance-nightly.flock"
+        _stub(self.bin / "perl", 'if [ -f "$FROM" ]; then\n'
+              '  case "$2" in *LOCK_EX*) mv "$FROM" "$TO" ;; esac\n'
+              'fi\nexec /usr/bin/perl "$@"\n')
+        answer = self.tmp / "answer"
+        _stub(self.bin / "brew", 'case "$1" in cleanup) echo 80 > "$DF_USED_FILE"\n'
+              f'  /usr/bin/perl -e \'use Fcntl ":flock"; open(my $f, ">>", $ARGV[0]) or exit 2; '
+              f'print flock($f, LOCK_EX|LOCK_NB) ? "free" : "held"\' "{new}" > "{answer}" ;;\nesac\n')
+        run = self.maintenance(self.conf, "probe", FROM=str(old), TO=str(new))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(answer.read_text(), "held")
+        self.assertFalse(old.exists())
+
     def test_before_cron_jobs_moved_its_logs_the_probe_locks_there(self):
         # Review of sd:13544: a lock made under HOME before cron-jobs moved
         # its logs/ is a file in both places, and the move then refuses

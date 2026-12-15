@@ -5,7 +5,14 @@
 # the run's report reaches Reports and Today. It exits 1, since 2026-09-01,
 # when half or more of the fleet failed to sync. A handful of unreachable repos stays a finding; losing the fleet is an
 # outage, and used to exit 0 and leave failures.log empty.
-JOB_SCHEDULE="45 2 * * *"
+# Manual since sd:13704: runner-maintenance-nightly runs it in order;
+# a schedule here would run it twice a night. machine-setup's cron
+# stage installs the runner wherever it wants this job. The times above are
+# its old slot.
+# The calendar before the runner; machine-setup restores it when no
+# installed, scheduled runner runs this step (sd:13704).
+# BASE_SCHEDULE="45 2 * * *"
+JOB_SCHEDULE="manual"
 JOB_COMMAND="sh \"$ROOT/../local-repo-sync/repo-sync.sh\" nightly"
 #
 # The commit is part of this job because the conf is this job's own output.

@@ -151,13 +151,39 @@ step with it by hand. Copy the ones you want:
 ```sh
 mkdir -p ~/.config/system/cron-jobs/jobs
 cp examples/health-check-nightly.job ~/.config/system/cron-jobs/jobs/
-./cron-jobs.sh install health-check-nightly
+cp examples/runner-maintenance-nightly.job ~/.config/system/cron-jobs/jobs/
+./cron-jobs.sh install runner-maintenance-nightly
 ```
+
+health-check-nightly is manual: its runner runs it (below).
 
 A runner job runs other jobs in order, each through `cron-jobs.sh run`:
 `runner-maintenance-nightly` and `runner-backup-nightly` (sd:13527).
-They ship manual; sd:13704 schedules them and makes their steps
-manual, so no step runs twice a night.
+Since sd:13704 the runners are scheduled (02:45 and 05:05, their first
+step's old slots) and their steps are manual, so no step runs twice a
+night. A runner runs the steps machine-setup's cron stage wants on its
+machine, from the stage's record `~/.local/state/cron-jobs/wanted`,
+and names each one it skips. The stage wants a runner when it wants
+any of its steps, so a profile that lists a step but not its runner
+still runs it; a `!runner-…` line drops the runner. A lost plist skips
+nothing. With no record, as on a
+machine set up by hand, every step with a job file runs and one with
+none is skipped and named. While a step it would run keeps a calendar
+of its own, as a config copy edited by hand may, the runner runs none
+of its steps and prints one `SD_REPORT_ATTENTION` line naming each
+such file; the steps' own calendars run as before. Run beside such a
+step, a later one ran before the step it needs: offsite-verify passed
+on a day-old snapshot. machine-setup's cron stage then lets the runner
+wait: it reports `DIFFERS <runner>` naming each such file, installs no
+runner (and removes one installed before), and migrates none of its
+steps' untouched copies to the manual example, so every step keeps its
+own calendar, as before the runners. Set `JOB_SCHEDULE="manual"` in
+each named file, and the next update migrates the steps together and
+installs the runner. The stage ends on one check: each wanted step is
+scheduled itself or run by a wanted runner with a calendar. A step that
+is neither (its runner waits, a `!runner-…` line drops it, or its copy
+is manual) gets back the calendar it had before the runners, the
+example's `# BASE_SCHEDULE=` line, with a `DIFFERS <step>` line why.
 
 A copy does not follow later fixes to its example. A PR that changes an
 example names, in its body, the commit that ports the change to the
@@ -179,6 +205,7 @@ JOB_MODEL=""                 # optional
 JOB_CLAUDE_ARGS=""           # optional extra claude CLI flags
 JOB_ALLOWED_TOOLS=""         # permission rules; the job gets only these tools
 JOB_DISALLOWED_TOOLS=""      # optional deny rules
+JOB_MCP_SERVERS=""           # optional MCP servers an allowlisted job loads
 JOB_RESULT_OK=""             # optional ERE the reply's last `RESULT: ` line must match
 JOB_TIMEOUT=""               # optional run limit: N seconds, or Ns, Nm, Nh; 0 = none
 ```
@@ -214,7 +241,16 @@ A prompt job that sets `JOB_ALLOWED_TOOLS` runs under
 `--permission-mode dontAsk`, `--restricted` and `--strict-mcp-config`: no
 inherited settings grant, no MCP server, and only the tools its rules name,
 for example `JOB_ALLOWED_TOOLS="Read Grep Bash(gh pr view:*)"`.
-`JOB_DISALLOWED_TOOLS` adds deny rules. A prompt job that sets neither still
+`JOB_MCP_SERVERS="alpha"` loads exactly the servers it names, from
+`~/.claude.json`'s `mcpServers`, each needing an `mcp__alpha` or
+`mcp__alpha__<tool>` rule; any other name, or a name in a job with no
+`JOB_ALLOWED_TOOLS`, refuses the run with one line naming the job and the
+server (sd:14045).
+`JOB_DISALLOWED_TOOLS` adds deny rules. `--restricted` loads no skills, so a
+`Skill` rule is refused at load: have the prompt read the skill's file
+instead (sd:14085). So is a rule list that cannot be read (an unclosed
+parenthesis or quote). `watchdog` names such an installed job as `INVALID`
+in its report and goes on with the others. A prompt job that sets neither still
 runs with `--dangerously-skip-permissions` and logs
 `permissions: unrestricted`, and `watchdog` flags it each day (sd:13576).
 `JOB_UNRESTRICTED=1` is a legacy job's explicit opt-in to that skip; it
@@ -257,7 +293,10 @@ next job and names every failed job at the end (sd:2574).
 `<job>: a run is in progress; retry after it ends`, change nothing and exit 1.
 They refuse the same way when they cannot test the lock. The lock sits beside
 the log launchd names for the loaded label, so a label that another checkout
-installed is judged by that checkout's runs. They keep the lock until the label
+installed is judged by that checkout's runs. A job whose files still wait in
+a checkout's `logs/` is judged by the lock there, where its run writes: the
+label's working directory, or this checkout with no label loaded (sd:14065).
+They keep the lock until the label
 is back, so a slot that fires mid-install logs `skipped`. `--all` goes on to the
 next job. The `machine-setup` cron stage prints `FAILED` for that job and goes
 on; its next update retries (sd:3317).
@@ -309,7 +348,11 @@ the first non-zero exit, then one `recovered` line at the next success
 One failure pushes to the phone: one that puts data at risk (sd:5997). A
 failed run that proved its data safe prints
 `SD_REPORT_ATTENTION: data safe, one step failed: <step>`, and any other
-failure is at risk (ruling on sd:6030). Only the run's own lines count. A
+failure is at risk (ruling on sd:6030). A run that fails before its
+workload starts (a job file refused at load, a `JOB_DIR` it cannot enter,
+no agent to start) touched no data, and the wrapper prints that line for it,
+after a `starting (refused: <step>)` line when the run had not printed its
+own: the report grades only lines after the run's start line (sd:14085). Only the run's own lines count. A
 signal that ends the runner while the job runs, such as launchd's TERM at
 shutdown, is named as the cause in the log, the report and the push
 (`interrupted by a signal to the runner`), and the grade stays the job's.

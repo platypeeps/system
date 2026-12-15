@@ -214,6 +214,17 @@ cmd_doctor_sd() {
   echo "  no hard failures"
 }
 
+# The stamp to read: the job was doctor-gate-weekly before sd:13704, and
+# a config copy not yet renamed writes that name's stamp beside it.
+doctor_gate_stamp() {
+  dgs_old="$(dirname "$DOCTOR_GATE_STAMP")/.doctor-gate-weekly.stamp"
+  if [ ! -f "$DOCTOR_GATE_STAMP" ] && [ -f "$dgs_old" ]; then
+    echo "$dgs_old"
+  else
+    echo "$DOCTOR_GATE_STAMP"
+  fi
+}
+
 cmd_doctor_gate() {
   echo "== doctor gate"
   tmp=$(mktemp -d)
@@ -285,7 +296,7 @@ doctor_gate_record() {
 # for a pass that ended under 8 days ago. A stamp whose run started after the
 # record's end adds a note, and changes nothing else.
 gate_ready_line() {
-  python3 - "$DOCTOR_GATE_RECORD" "$DOCTOR_GATE_STAMP" "$(basename "$SELF")" <<'PYEOF'
+  python3 - "$DOCTOR_GATE_RECORD" "$(doctor_gate_stamp)" "$(basename "$SELF")" <<'PYEOF'
 import datetime, re, sys
 record, stamp, script = sys.argv[1:4]
 STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
@@ -359,7 +370,7 @@ doctor_telemetry() {
     if [ -n "$dt_ep" ] && [ "$dt_code" != 000 ]; then
       echo "  ok      agent telemetry: the hub's collector answers over $dt_ep"
     else
-      echo "  WARN    agent telemetry is on but ${dt_ep:-no endpoint} does not answer — sessions drop their telemetry until it does; on the hub run: $(basename "$SELF") update sd --apply, and local-genai-traces/genai-traces.sh start"
+      echo "  WARN    agent telemetry is on but ${dt_ep:-no endpoint} does not answer — sessions drop their telemetry until it does; on the hub run: $(basename "$SELF") update sd --apply, and local-telemetry/telemetry.sh start"
     fi
     return 0
   fi
@@ -770,13 +781,21 @@ cmd_doctor() {
       dr_host=
     fi
     hub_ask
-    jobs=$( { manifest cron; repo_cron_jobs; printf '%s\n' "$dr_host"; role_cron_jobs; } | awk 'NF && !seen[$0]++' \
-      | awk -v p="$LABEL_PREFIX.cron." '{ print p $0 }')
+    jobs=$( { manifest cron; repo_cron_jobs; printf '%s\n' "$dr_host"; role_cron_jobs; } | awk 'NF && !seen[$0]++')
+    jobs=$( { printf '%s\n' "$jobs"; runner_cron_jobs "$jobs"; } | awk 'NF && !seen[$0]++')
+    # The cron stage installs no held runner (runner_hold): not loaded is
+    # the wanted state there, not a warning (sd:14017). Its DIFFERS lines
+    # are the cron stage's to print.
+    seed_dir=$(cron_jobs_dir 2>/dev/null) || seed_dir=""
+    runner_hold "$jobs" >/dev/null
+    jobs=$(printf '%s\n' "$jobs" | awk -v p="$LABEL_PREFIX.cron." 'NF { print p $0 }')
     for label in $labels $jobs; do
       # The cron and agents stages' guard: a satellite never loads these, so
       # not loaded is the wanted state, not a warning (sd:4797).
       if sd_hub_only "$label" && is_satellite && ! hub_holder; then
         echo "  SKIP    $label — hub only, and this machine is a satellite"
+      elif printf '%s\n' $held_runners | grep -qxF -- "${label#"$LABEL_PREFIX.cron."}"; then
+        echo "  SKIP    $label — held: a step keeps its own calendar (update cron names it)"
       # The cron stage leaves it off, and the runner skips its tick.
       elif [ "$label" = "$LABEL_PREFIX.cron.build-dispatch" ] && ! plain_hub && ! hub_holder &&
           ! dispatch_pack_held; then
