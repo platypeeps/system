@@ -1121,13 +1121,20 @@ EXEC_OWN_OFFSET=0
 # Set while a run owes an outcome but has not started its workload: what
 # fails then touched no data (sd:14085).
 EXEC_PRESTART=""
+# Set once this run printed its `starting` line.
+EXEC_START_LOGGED=""
 
 # A step that failed before the workload started grades the run's data
 # safe, once, so push_at_risk pages no phone for a job file to fix
-# (sd:14085 lane review). Clears EXEC_PRESTART.
+# (sd:14085 lane review). Clears EXEC_PRESTART. The pack's ingest reads
+# only the marks after the run's one `starting` line (reporting._grade)
+# and files a run with none at risk, so a run refused before that line
+# prints one first.
 prestart_safe() { # step
   [ -n "$EXEC_PRESTART" ] || return 0
   EXEC_PRESTART=""
+  [ -n "$EXEC_START_LOGGED" ] \
+    || echo "[$EXEC_JOB] $(date '+%Y-%m-%dT%H:%M:%S%z') starting (refused: $1)"
   echo "SD_REPORT_ATTENTION: data safe, one step failed: $1, before the job started"
 }
 
@@ -1881,7 +1888,7 @@ cmd_exec() { # invoked by launchd (and by `run`)
   EXEC_STARTED="$report_started"
   EXEC_RUN="$report_run"
   EXEC_OFFSET="$report_offset"
-  EXEC_PRESTART=1
+  EXEC_PRESTART=1 EXEC_START_LOGGED=""
   # From here the run owes an outcome, and the trap above writes one for every
   # exit it can see. The marker is what a run that dies unseen leaves behind.
   record_attempt "$job"
@@ -1936,6 +1943,7 @@ if attrs:
   # the runner's reinstall too: the runner holds its lock.
   CRON_JOBS_RUN="${CRON_JOBS_RUN:+$CRON_JOBS_RUN }$job"; export CRON_JOBS_RUN
   echo "[$job] $(date '+%Y-%m-%dT%H:%M:%S%z') starting (cwd: $PWD)"
+  EXEC_START_LOGGED=1
   local rc=0 claude_bin debug_file="$LOG_DIR/$job.debug.$report_run.log"
   if [ -n "$JOB_COMMAND" ]; then
     EXEC_PRESTART=""

@@ -350,8 +350,9 @@ failed run that proved its data safe prints
 `SD_REPORT_ATTENTION: data safe, one step failed: <step>`, and any other
 failure is at risk (ruling on sd:6030). A run that fails before its
 workload starts (a job file refused at load, a `JOB_DIR` it cannot enter,
-no agent to start) touched no data, and the wrapper prints that line for it
-(sd:14085). Only the run's own lines count. A
+no agent to start) touched no data, and the wrapper prints that line for it,
+after a `starting (refused: <step>)` line when the run had not printed its
+own: the report grades only lines after the run's start line (sd:14085). Only the run's own lines count. A
 signal that ends the runner while the job runs, such as launchd's TERM at
 shutdown, is named as the cause in the log, the report and the push
 (`interrupted by a signal to the runner`), and the grade stays the job's.

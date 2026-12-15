@@ -4379,9 +4379,12 @@ class EveryRunLeavesAnOutcomeTest(unittest.TestCase):
         result = self.fx.exec_job("demo")
         self.assertNotEqual(result.returncode, 0)
         text = self.log_text()
-        # The `cd` precedes the "starting" line, so this run reaches neither
-        # that nor the end of the function. The trap is the only writer left.
-        self.assertNotIn("starting", text)
+        # The `cd` precedes the "starting (cwd: ...)" line, so this run
+        # reaches neither that nor the end of the function. The trap is the
+        # only writer left; since sd:14085 it prints the start line the
+        # pack's grade needs, naming the refusal.
+        self.assertNotIn("starting (cwd:", text)
+        self.assertRegex(text, r"(?m)^\[demo\] \S+ starting \(refused: job setup\)$")
         self.assertRegex(text, r"FAILED rc=[0-9]+")
 
     def test_the_failure_is_what_status_reads(self):
@@ -5918,6 +5921,57 @@ class FailureNotificationTest(unittest.TestCase):
         self.assert_graded_safe(self.fx.exec_job(
             "demo", {"CLAUDE_BIN": "", "PATH": f"{self.fx.quiet}:/usr/bin:/bin",
                      "HOMEBREW_PREFIX": str(empty)}))
+
+    def recording_sd(self):
+        """An sd that keeps the arguments of the run's `reports ingest`."""
+        calls = self.fx.tmp / "ingest-call.txt"
+        sd = self.fx.tmp / "recording-sd"
+        sd.write_text("#!/bin/sh\n[ \"$1 $2\" = 'reports ingest' ] || exit 0\n"
+                      f"printf '%s\\n' \"$@\" > '{calls}'\n")
+        sd.chmod(0o755)
+        return {"SD_REPORT_BIN": str(sd)}, calls
+
+    def pack_title(self, calls):
+        """The title the pinned pack's ingest gives the recorded run."""
+        from sd_db import reporting
+        from sd_db.database import connect
+        from sd_db.migrate import initialise
+        args = calls.read_text().splitlines()
+        flag = {args[i]: args[i + 1] for i in range(3, len(args) - 1) if args[i].startswith("--")}
+        path = self.fx.tmp / f"sd-{flag['--run-id']}.db"
+        initialise(path)
+        db = connect(path)
+        try:
+            reporting.ingest_log(
+                db, job=args[2], run_id=flag["--run-id"], started=flag["--started"],
+                ended=flag["--ended"], exit_code=int(flag["--exit-code"]),
+                log_path=flag["--log"], offset=int(flag["--offset"]))
+            return db.execute("SELECT title FROM item WHERE kind='report'").fetchone()["title"]
+        finally:
+            db.close()
+
+    def test_the_pack_files_a_refused_run_as_data_safe(self):
+        # sd:14085 lane review 2: the page was gone, but the pack's ingest
+        # grades only the marks after the run's one start line, and a run
+        # refused before it printed none, so it filed "data at risk".
+        env, calls = self.recording_sd()
+        empty = self.fx.tmp / "no-brew"
+        empty.mkdir()
+        cases = {**{case: (text, {}) for case, text in self.PRESTART.items()},
+                 "no agent": (PROMPT_JOB, {"CLAUDE_BIN": "", "HOMEBREW_PREFIX": str(empty),
+                                           "PATH": f"{self.fx.quiet}:/usr/bin:/bin"})}
+        for case, (text, extra) in cases.items():
+            with self.subTest(case=case):
+                calls.unlink(missing_ok=True)
+                self.fx.write_job("demo", text)
+                self.assertNotEqual(self.fx.exec_job("demo", {**env, **extra}).returncode, 0)
+                self.assertRegex(self.pack_title(calls),
+                                 r"^demo: data safe, one step failed: .*before the job started$")
+
+    def test_the_pack_files_a_failed_workload_at_risk(self):
+        env, calls = self.recording_sd()
+        self.assertEqual(self.fx.exec_job("demo", env).returncode, 3)
+        self.assertEqual(self.pack_title(calls), "demo: data at risk")
 
     def test_a_failed_agent_run_still_pages(self):
         # The grade covers only the steps before the workload: an agent
