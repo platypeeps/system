@@ -124,7 +124,8 @@ class OrderedRunners(unittest.TestCase):
                    host: dict[str, str] | None = None, agents: list[str] = (),
                    env: dict[str, str] | None = None,
                    args: list[str] | None = None,
-                   loaded: list[str] | None = None) -> tuple[int, list[str], str]:
+                   loaded: list[str] | None = None,
+                   launchctl: str | None = None) -> tuple[int, list[str], str]:
         """Run the runner's command. `wanted` is the cron stage's record of
         this machine's jobs, as text; None leaves no record. `defined` names
         the steps with a job file here (default: every step); `dirs_rc` is
@@ -139,7 +140,8 @@ class OrderedRunners(unittest.TestCase):
         `env` sets SYSTEM_TOOLS_LABEL_PREFIX; `env` adds to the run's
         environment. `args` runs `sd_steps.py ARGS...` in place of the
         runner's command. `loaded` names the steps whose label a stub
-        `launchctl print` finds loaded (default: `agents`)."""
+        `launchctl print` finds loaded (default: `agents`); `launchctl`
+        replaces that stub's body."""
         import shutil
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
@@ -160,7 +162,7 @@ class OrderedRunners(unittest.TestCase):
             (stubs / "launchctl").write_text(
                 '#!/bin/sh\n[ "$1" = print ] || exit 1\n'
                 f'for j in {names}; do [ "${{2##*.cron.}}" != "$j" ] || exit 0; done\n'
-                'exit 113\n')
+                'exit 113\n' if launchctl is None else f'#!/bin/sh\n{launchctl}\n')
             (stubs / "launchctl").chmod(0o755)
             log = root / "calls"
             (folder / "cron-jobs.sh").write_text(
@@ -398,6 +400,50 @@ class OrderedRunners(unittest.TestCase):
         self.assertEqual(calls, [f"run {s}" for s in steps], out)
         self.assertIn("runs here: sd-db-backup has a calendar but launchd has not "
                       "loaded its agent", out)
+
+    def test_a_launchctl_that_cannot_answer_keeps_the_calendar(self) -> None:
+        """sd:14085 lead review: a probe failure is no answer. Read as
+        "not loaded", it ran sd-db-backup beside its own 02:10 calendar,
+        and `--keep 14` let the second snapshot push out an older backup.
+        Only launchctl's not-found exit (113) is "not loaded"."""
+        custom = 'JOB_SCHEDULE="10 2 * * *"\nJOB_COMMAND="true"\n'
+        for why, body in (("another exit", "exit 1"), ("a signal", "kill -9 $$"),
+                          ("an I/O error", "exit 5")):
+            with self.subTest(why):
+                rc, calls, out = self.run_runner(
+                    "runner-backup-nightly", own={"sd-db-backup": custom},
+                    agents=["sd-db-backup"], launchctl=body)
+                self.assertEqual(calls, [], out)
+                self.assertEqual(rc, 0, out)
+                self.assertIn("SD_REPORT_ATTENTION: this runner ran none of its steps: "
+                              "sd-db-backup may keep its own calendar (10 2 * * *)", out)
+                self.assertIn("launchctl could not say whether "
+                              "local.system-tools.cron.sd-db-backup is loaded", out)
+
+    def test_only_launchctls_not_found_exit_reads_as_unloaded(self) -> None:
+        """loaded_agent's three answers: 0 loaded, 113 not loaded, and
+        anything else, a timeout or a launchctl that will not start
+        included, unknown."""
+        import sys
+        sys.path.insert(0, str(FOLDER))
+        try:
+            import sd_steps
+        finally:
+            sys.path.remove(str(FOLDER))
+
+        def answering(code):
+            return lambda *a, **k: subprocess.CompletedProcess(a, code)
+
+        def raising(exc):
+            def run(*a, **k):
+                raise exc
+            return run
+        for run, want in ((answering(0), True), (answering(113), False),
+                          (answering(1), None), (answering(-9), None),
+                          (raising(subprocess.TimeoutExpired("launchctl", 30)), None),
+                          (raising(OSError(2, "No such file")), None)):
+            with self.subTest(want=want, run=run):
+                self.assertIs(sd_steps.loaded_agent("x", run), want)
 
     def test_the_agent_is_looked_up_under_the_label_prefix(self) -> None:
         """cron-jobs.sh names a plist <prefix>.cron.<job>: a plist under

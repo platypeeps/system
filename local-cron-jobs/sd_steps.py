@@ -239,16 +239,25 @@ def installed_agent(step: str, environ) -> str | None:
         return None
 
 
-def loaded_agent(label: str, run=subprocess.run) -> bool:
+# launchctl print's exit for a label launchd does not hold ("could not
+# find service"), as local-repo-sync's svc_state reads it.
+NOT_LOADED = 113
+
+
+def loaded_agent(label: str, run=subprocess.run) -> bool | None:
     """Whether launchd holds the label: a plist on disk that a failed
     bootstrap or a bootout left unloaded runs no calendar (sd:13920).
-    False when launchctl cannot answer, as for installed_agent."""
+    False only on launchctl's own not-found exit; None when it gives no
+    answer (a timeout, a signal, another exit, no launchctl). Unknown is
+    no "not loaded": the step's calendar may still run it, and a second
+    run of sd-db-backup pushes an older snapshot out (sd:14085)."""
     try:
-        return run(["launchctl", "print", f"gui/{os.getuid()}/{label}"],
+        code = run(["launchctl", "print", f"gui/{os.getuid()}/{label}"],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                   stdin=subprocess.DEVNULL, timeout=30).returncode == 0
+                   stdin=subprocess.DEVNULL, timeout=30).returncode
     except (OSError, subprocess.SubprocessError):
-        return False
+        return None
+    return True if code == 0 else False if code == NOT_LOADED else None
 
 
 def job_names(steps: list[str]) -> list[str]:
@@ -304,9 +313,16 @@ def plan(environ, step: str, run=subprocess.run, say=print) -> tuple[bool, str |
             # (lead review, sd:13704).
             say(f"runs here: {step} has a calendar but no installed agent")
             kept = None
-        elif not loaded_agent(label, run):
-            say(f"runs here: {step} has a calendar but launchd has not loaded its agent")
-            kept = None
+        else:
+            loaded = loaded_agent(label, run)
+            if loaded is False:
+                say(f"runs here: {step} has a calendar but launchd has not loaded its agent")
+                kept = None
+            elif loaded is None:
+                # The calendar guard holds: run beside a calendar that
+                # may still fire, the step ran twice (sd:14085).
+                kept = (kept.replace(" keeps ", " may keep ", 1)
+                        + f": launchctl could not say whether {label} is loaded")
     return True, kept
 
 

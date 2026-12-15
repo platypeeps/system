@@ -1602,6 +1602,28 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         self.assertIn("[private]", (old / "private.log").read_text())
         self.assertEqual((state / "private.log").read_text(), "other bytes\n")
 
+    def test_a_home_lock_it_cannot_test_runs_nothing(self):
+        # sd:14085 lead review, class "a probe failure read as an answer":
+        # HOME's lock probe failing (perl exit 2) is no "free"; the run
+        # that writes in logs/ refuses rather than run beside one in HOME.
+        state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
+        state.mkdir(parents=True, exist_ok=True)
+        (state / "private.log").write_text("other bytes\n")
+        old = self.fx.folder / "logs"
+        (old / "private.log").write_text("the run the record names\n")
+        (old / ".private.unreported").write_text("0 20260101T000000Z-1 1 2 1\n")
+        (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        stubs = self.fx.tmp / "home-lock-perl"
+        stubs.mkdir()
+        (stubs / "perl").write_text('#!/bin/sh\n[ "${CRON_JOBS_LOCK_FD:-}" != 9 ] || exit 2\n'
+                                    f"exec '{shutil.which('perl')}' \"$@\"\n")
+        (stubs / "perl").chmod(0o755)
+        result = self.fx.exec_job("private", extra_env={**self.extra_env(),
+                                                        "PATH": self.fx.path(stubs)})
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("could not take the lock", result.stderr)
+        self.assertNotIn("[private]", (old / "private.log").read_text())
+
     def test_the_move_holds_every_job_lock_while_it_moves(self):
         # Round 7, class check-then-act: the move probed each lock, let it
         # go, then moved; a run could take its lock in between and have it
