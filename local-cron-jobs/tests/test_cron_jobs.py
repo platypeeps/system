@@ -2502,7 +2502,8 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
         """Review of sd:14080: the queue ran at the top of every command,
         so a read-only one (list, verify, status, dirs, logs) or one
         refused (a usage error, `install --all` under a profile)
-        reinstalled jobs. Only a run of a job queues it."""
+        reinstalled jobs. Only a run of a job queues it. `help` moves no
+        log at all (sd:14001): the log stays where it is."""
         for args, env in ((["list"], {}), (["verify", "demo"], {}), (["status"], {}), (["dirs"], {}),
                           (["logs", "demo"], {}), (["help"], {}), (["install"], {}), (["watchdog"], {}),
                           (["uninstall"], {}),
@@ -2510,7 +2511,8 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
             with self.subTest(args=args):
                 self.stale_checkout_plist()
                 self.run_script(*args, env=env)
-                self.assertEqual(sorted(p.name for p in (self.fx.folder / "logs").iterdir()), [".gitkeep"])
+                left = [".gitkeep", "demo.log"] if args == ["help"] else [".gitkeep"]
+                self.assertEqual(sorted(p.name for p in (self.fx.folder / "logs").iterdir()), left)
                 self.assertFalse(self.helper_plist().exists())
                 self.assertNotIn("launchctl bootstrap", self.calls.read_text())
 
