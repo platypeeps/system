@@ -137,6 +137,15 @@ refuses, and the update stays a finding with sudo's reason. A macOS
 update that needs a restart stays a finding: the restart is yours.
 `check` installs nothing.
 
+Xcode and the Command Line Tools wait while the machine compiles
+(sd:14307): an install swaps the compiler under a running build. Right
+before each one, `run` reads `sd gate status --json` and looks for
+`cargo`, `rustc`, `clang`, `swift-build` or `xcodebuild`. A gate that holds
+or waits for a slot, such a process, or an answer it cannot read defers the
+install to the next run. The report lists the deferral and its reason, and
+the update stays in the pending finding. A machine without the command pack
+has no gates to ask about.
+
 `run` deletes each cargo `target/` folder under `~/worktrees` or
 `~/repos` (main checkouts, sd:8779), at depth 2 or 3, that nothing
 wrote or ran for 3 days; `check` names them. An exec sets a file's access time on APFS, so a file accessed within 3 days keeps

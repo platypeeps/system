@@ -140,7 +140,7 @@ each `sync` deletes a run folder under it once the folder is older than
 The age comes from the folder name, which is the run's timestamp
 (`2026-09-26T043000`), not from its mtime. Only a direct child of the root
 with exactly that shape, and naming a real date and time, is a candidate:
-another name, an impossible stamp such as `2020-99-99T999999`, a symlink, and
+another name (`kept-folders`, below), an impossible stamp such as `2020-99-99T999999`, a symlink, and
 the current run are never touched.
 
 **The backup root must be disjoint from every source and destination.** A
@@ -354,6 +354,18 @@ fails a second backup of it with `backup_file: ... No such file or directory`
 and `unexpected end of file`. A pair whose only errors are those lines runs
 once more into `<destination>.relinked` and logs `--- retrying after a
 replaced link`; the link stays in the first backup directory (sd:12450).
+
+An additive pass keeps what the source dropped, so rsync cannot replace a
+full destination folder once its source path became a symlink or a file: it
+prints `<path>: unlinkat: Directory not empty`, copies the rest and exits 23.
+With `MIRROR_SYNC_BACKUP_ROOT` set, `blocked_folders.py` renames each folder
+rsync named to `<root>/kept-folders/<destination basename>/<run>/<path>`, and
+the pair runs once more into `<destination>.unblocked` (sd:14149). The folder
+also holds what the source dropped before, perhaps its last copy, so the age
+prune never takes it; delete it by hand, as in the destination. It moves only a
+real folder inside the destination whose source path is no folder. A root on
+another disk than the destination, or no root, leaves the pair failed: the
+folder may hold the last copy of something, so nothing deletes it.
 
 ## Known limits
 
