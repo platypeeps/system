@@ -428,6 +428,107 @@ class CheckoutGuard(unittest.TestCase):
         self.assertEqual(self.bash(f"D={self.worktree}; /usr/bin/read D; cd \"$D\" && touch x",
                                    cwd=lane), "allow")
 
+    def test_a_leading_cd_to_a_folder_that_exists_works(self):
+        """sd:14035: the first command of the line, a `cd` to a folder that
+        exists and opens, joined by `&&`, cannot fail, so a relative write
+        after it lands there; any other `cd` may still fail."""
+        lane, work = self.system, self.worktree
+        for command in (f"cd {work} && echo a > f.txt",
+                        f"cd {work} && cat > f.py <<EOF\nprint(1)\nEOF",
+                        f"cd {work} && true; cat > f.py <<'EOF'\nx\nEOF",
+                        f"cd {work}/ && mkdir -p d && touch d/x",
+                        f"cd {work} && # a comment\ntouch x"):
+            with self.subTest(command=command):
+                self.assertEqual(self.bash(command, cwd=lane), "allow")
+        (work / "d").mkdir()
+        (lane / "link").symlink_to(work / "d")  # bash drops `link/..` by name
+        locked = work / "locked"
+        locked.mkdir(mode=0o600)
+        self.addCleanup(locked.chmod, 0o700)
+        for command in ("echo a > f.txt",
+                        f"cd {lane} && echo a > f.txt",
+                        f"cd {work}/missing; touch x",
+                        f"cd {locked}; touch x",
+                        f"true; cd {work}; touch x",
+                        f"D={work}; cd \"$D\"; touch x",
+                        f"rm -rf {work}/d; cd {work}/d; touch x",
+                        f"while :; do cd {work}/missing; break; done; touch x",
+                        # bash refuses each `cd` though its folder exists
+                        f"cd {work} extra; touch x",
+                        f"cd {{{work},{work}}}; touch x",
+                        f"cd {work} < {work}/missing; touch x",
+                        f"cd {work} > {work}/missing/a; touch x",
+                        f"cd -x {work}; touch x",
+                        f"pushd -x {work}; touch x",
+                        f"cd {work} <<EOF\n$(rm -rf {work})\nEOF\ntouch x",
+                        f"cd {work} <<<$(rm -rf {work}); touch x",
+                        # a redirection on the compound fails before its `cd` runs
+                        f"{{ cd {work}; }} < {work}/missing; touch x",
+                        f"{{ cd {work}; }} > {work}/missing/a; touch x",
+                        f"{{ cd {work}; }} <<EOF\n$(rm -rf {work})\nEOF\ntouch x",
+                        f"if cd {work}; then :; fi < {work}/missing; touch x",
+                        f"for i in 1; do cd {work}; done < {work}/missing; touch x",
+                        f"case a in a) cd {work};; esac < {work}/missing; touch x",
+                        f"while cd {work}; do break; done < {work}/missing; touch x",
+                        # bash lands in the lane: `..` after a link, by name
+                        "cd link/..; touch x",
+                        f"cd {lane}/link/..; touch x",
+                        f"cd {work}/d/../../../repos/system/link/..; touch x",
+                        f"cd -L {lane}/link/..; touch x",
+                        # sd:14035 ruling: bash keeps the link's name, so
+                        # `cd ..` after it climbs back into the lane
+                        f"cd {lane}/link && cd ..; echo new > README.md",
+                        f"cd {lane}/link && cd ..; touch x"):
+            with self.subTest(command=command):
+                self.assertDenied(self.bash(command, cwd=lane), lane)
+
+    def test_a_leading_cd_counts_only_before_and_and(self):
+        """sd:14035 ruling: a leading `cd` moves the write base only when
+        `&&` joins it to the rest; after `;`, a newline, `||`, `&`, `|`, in
+        a subshell or as `pushd`, a write may run in the hook's folder."""
+        lane, work = self.system, self.worktree
+        for command in (f"cd {work}; touch x",
+                        f"cd {work}\ntouch x",
+                        f"cd {work}; cat > f.py <<EOF\nprint(1)\nEOF",
+                        f"cd {work} # a comment\ntouch x",
+                        f"cd {work} || touch x",
+                        f"cd {work} & touch x",
+                        f"cd {work} | touch x",
+                        f"(cd {work}; touch x)",
+                        f"(cd {work}) && touch x",
+                        f"pushd {work}; touch x",
+                        f"pushd {work} && true; touch x",
+                        f"cd {work}/missing && true; touch x"):
+            with self.subTest(command=command):
+                self.assertDenied(self.bash(command, cwd=lane), lane)
+
+    def test_only_the_plain_leading_cd_counts(self):
+        """sd:14035 ruling: only `cd /absolute/path && ...`, with no option,
+        quote, tilde or variable, moves the write base; every other form
+        reads relative writes against the hook's folder, as before."""
+        lane, work = self.system, self.worktree
+        pathlib.Path(self.env["HOME"]).mkdir()  # `~` names a real folder
+        for command in (f"cd {work} -P && true; echo new > README.md",
+                        f"cd -- -L {work} && true; touch x",
+                        f"cd {work} -- && true; touch x",
+                        f"cd -- -- {work} && true; touch x",
+                        f"cd -P {work} && true; touch x",
+                        f"cd -L {work} && true; touch x",
+                        f"cd -- {work} && true; touch x",
+                        'cd ~"/" && true; echo new > README.md',
+                        'cd ""~/ && true; touch x',
+                        "cd ~ && true; touch x",
+                        "cd ~/ && true; touch x",
+                        f"cd '{work}' && true; touch x",
+                        f'cd "{work}" && true; touch x',
+                        f"cd {work}\\/ && true; touch x",
+                        f"D={work}; cd $D && true; touch x",
+                        "cd $HOME && true; touch x",
+                        f"cd {work}; touch x",
+                        f"cd {work} || touch x"):
+            with self.subTest(command=command):
+                self.assertDenied(self.bash(command, cwd=lane), lane)
+
     def test_every_state_change_may_fail(self):
         """sd:6083 round 3: an assignment, cd or eval may fail, so the world it started
         in stays possible: `readonly` makes `export` fail, `cd` may meet a mode."""
@@ -454,7 +555,7 @@ class CheckoutGuard(unittest.TestCase):
                         f'set -- /tmp {work} && shift && touch "$1/x"'):
             with self.subTest(command=command):
                 self.assertEqual(self.bash(command, cwd=work), "allow")
-        self.assertDenied(self.bash(f"cd {work}; touch x", cwd=lane), lane)
+        self.assertDenied(self.bash(f"true; cd {work}; touch x", cwd=lane), lane)
         # a failed `popd` stays in the lane; one past the known stack is unknown
         self.assertTrue(self.bash(f"pushd {lane}; popd; touch x", cwd=work).startswith("deny: "))
 
@@ -995,7 +1096,12 @@ class CheckoutGuard(unittest.TestCase):
                   # review of cd702481: quoted patterns, moved places, `$!`, IFS
                   'touch ${D%%"*"}/y', 'touch "${D%%"*"}/y"', 'k() { touch "$2/y"; }',
                   "k $F d1", "k {d1,y} d1", "E=", "k $E y", "touch $!y", "IFS=,",
-                  f"F=d1,{lane}"]
+                  f"F=d1,{lane}",
+                  # sd:14035: a leading `cd` that bash still refuses
+                  f"cd {work}", f"mkdir -p {work}/d1",
+                  f"{{ cd {work}; }} < nope", f"if cd {work}; then :; fi < nope", f"cd {work}/d1 d1",
+                  f"cd {work}/d1 < y", f"cd -x {work}/d1", f"pushd -x {work}/d1",
+                  f"cd {work}/d1 <<<$(rm -rf {work}/d1)"]
 
         def gen(depth):
             kind = min(rng.randrange(14 if depth < 3 else 1), 11)  # case weighs three

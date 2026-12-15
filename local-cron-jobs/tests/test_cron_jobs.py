@@ -2224,6 +2224,9 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
                "HOME": str(self.fx.home),
                "SYSTEM_TOOLS_CONFIG": str(self.fx.config),
                "CRON_TEST_CALLS": str(self.calls),
+               # As Fixture.exec_job: a run here files nothing with the
+               # real `sd` on PATH (review of sd:14080).
+               "SD_REPORT_BIN": "/usr/bin/true",
                "PROBE_LOCK": PROBE_LOCK, **(env or {})}
         return subprocess.run([shell, str(self.fx.folder / "cron-jobs.sh"), *args],
                               env=env, cwd=cwd, capture_output=True, text=True, timeout=60)
@@ -2446,6 +2449,82 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
         state = self.fx.home / ".local" / "state" / "cron-jobs"
         state.mkdir(parents=True, exist_ok=True)
         return state / f"{LABEL_PREFIX}.cron-reinstall.{job}.plist"
+
+    def test_the_logs_move_queues_a_reinstall_of_a_plist_naming_the_checkout(self):
+        """sd:14080: a plist installed before the move still names the
+        checkout's logs/, so launchd opened <job>.log there before each
+        run and the next move parked it (40 park folders in an hour).
+        The move now hands each such job to the reinstall helper, whose
+        plist logs to HOME; a plist logging to HOME is left alone, and a
+        queued helper is not queued again."""
+        self.fx.write_job("other", 'JOB_SCHEDULE="0 * * * *"\nJOB_COMMAND="true"\n')
+        self.plist().write_text(f"<string>{self.fx.folder}/logs/demo.log</string>\n")
+        self.plist("other").write_text(f"<string>{self.fx.logs}/other.log</string>\n")
+        stale = self.run_script("verify", "demo")
+        self.assertIn("STALE   demo", stale.stdout)
+        (self.fx.folder / "logs" / "demo.log").write_text("launchd opened this\n")
+        result = self.run_script("exec", "demo")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("deferred: demo", result.stderr + (self.fx.logs / "demo.log").read_text())
+        self.assertEqual(sorted(p.name for p in (self.fx.folder / "logs").iterdir()), [".gitkeep"])
+        helper = self.helper_plist().read_text()
+        self.assertIn(f"<string>{self.fx.logs}/demo.log</string>", helper)
+        self.assertFalse(self.helper_plist("other").exists())
+        (self.fx.folder / "logs" / "demo.log").write_text("launchd opened this again\n")
+        again = self.run_script("exec", "demo")
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertNotIn("deferred: demo", again.stderr)
+        self.assertEqual(self.calls.read_text().count("launchctl bootstrap"), 1)
+
+    def test_a_run_through_run_script_files_no_report_with_the_sd_on_path(self):
+        """Review of sd:14080: the tests above run `exec` through
+        run_script, which named no report sink, so each run filed a
+        synthetic job report with whatever `sd` PATH held: on the
+        operator's machine, the workflow database. run_script now names
+        a sink that records nothing, as Fixture.exec_job does."""
+        front = self.fx.tmp / "sd-bin"
+        front.mkdir()
+        seen = self.fx.tmp / "sd-calls"
+        (front / "sd").write_text(f'#!/bin/sh\necho "$*" >> "{seen}"\n')
+        (front / "sd").chmod(0o755)
+        self.stale_checkout_plist()
+        for name in ("launchd-bin", "probe-bin"):
+            path = self.fx.path(front, self.launchd(name))
+            result = self.run_script("exec", "demo", path=path)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(seen.exists(), seen.read_text() if seen.exists() else "")
+
+    def stale_checkout_plist(self):
+        self.plist().write_text(f"<string>{self.fx.folder}/logs/demo.log</string>\n")
+        (self.fx.folder / "logs" / "demo.log").write_text("launchd opened this\n")
+
+    def test_only_a_run_queues_the_reinstall_after_a_move(self):
+        """Review of sd:14080: the queue ran at the top of every command,
+        so a read-only one (list, verify, status, dirs, logs) or one
+        refused (a usage error, `install --all` under a profile)
+        reinstalled jobs. Only a run of a job queues it."""
+        for args, env in ((["list"], {}), (["verify", "demo"], {}), (["status"], {}), (["dirs"], {}),
+                          (["logs", "demo"], {}), (["help"], {}), (["install"], {}), (["watchdog"], {}),
+                          (["uninstall"], {}),
+                          (["install", "--all"], {"MACHINE_SETUP_PROFILE": "satellite"})):
+            with self.subTest(args=args):
+                self.stale_checkout_plist()
+                self.run_script(*args, env=env)
+                self.assertEqual(sorted(p.name for p in (self.fx.folder / "logs").iterdir()), [".gitkeep"])
+                self.assertFalse(self.helper_plist().exists())
+                self.assertNotIn("launchctl bootstrap", self.calls.read_text())
+
+    def test_the_run_that_moves_its_logs_holds_its_lock_before_the_helper_loads(self):
+        """Review of sd:14080: the queue ran before the triggering run
+        took its lock, so the helper found the lock free, installed, and
+        its bootout stopped that run. The run now queues under its lock,
+        and the helper waits for it."""
+        self.stale_checkout_plist()
+        seen = self.fx.tmp / "lock-at-bootstrap"
+        probe = f'python3 -c "$PROBE_LOCK" "{self.lock()}" >> "{seen}"; '
+        result = self.run_script("exec", "demo", path=self.fx.path(self.launchd("probe-bin", on_bootstrap=probe)))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(seen.read_text(), "held\n")
 
     def test_a_run_that_reinstalls_its_own_job_hands_it_to_a_helper(self):
         """sd:9826. machine-setup-update-nightly runs the cron stage, which
