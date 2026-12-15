@@ -165,7 +165,18 @@ class GraphitiPassword(Scratch):
                 done = self.verb("-x", script, "start")
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertNotIn(value, done.stdout + done.stderr)
-                self.assertIn("compose", done.stderr)  # the trace still runs
+                # sd:13891: after a load xtrace stays off and says so;
+                # need_env's restore turned it back on for compose.
+                self.assertIn("config.sh: xtrace off:", done.stderr)
+                self.assertNotIn("+ compose", done.stderr)
+
+    def test_a_trace_without_a_file_runs_to_compose(self):
+        self.docker_saw()
+        done = self.verb("-x", str(REPO_ROOT / "local-graphiti-mcp/graphiti-mcp.sh"), "start",
+                         env={"FALKORDB_PASSWORD": "exported-example"})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("+ compose", done.stderr)
+        self.assertNotIn("exported-example", done.stderr)
 
     def test_an_exported_password_needs_no_file(self):
         self.docker_saw()

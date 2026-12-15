@@ -129,6 +129,10 @@ Run in order. Pass one as the second argument to run it alone:
 `repos`, `tmpdisk`, `cron`, `sd`, `satellite`, `bulkmove`, `agents`,
 `services`, `macos`, `tooling`, `system`, `obsidian`, `iterm2`.
 
+The code of each stage sits in `stages/<stage>.sh`, each larger verb in
+`verbs/<verb>.sh`, and shared helpers in `helpers/`; `machine-setup.sh`
+holds the globals, sources them in its `MS_PARTS` order, and dispatches.
+
 Most stages delegate to tools that already existed. This folder is mostly an
 ordering and profile layer over them, not a reimplementation.
 

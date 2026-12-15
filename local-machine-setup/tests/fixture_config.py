@@ -13,6 +13,7 @@ at a stub with no item, and seal() fails a case that reaches a real `defaults`,
 
 import os
 import pathlib
+import re
 import shutil
 import stat
 
@@ -188,3 +189,19 @@ def real_git(stubs):
     path = pathlib.Path(stubs) / "git"
     path.write_text(f'#!/bin/sh\nexec "{shutil.which("git")}" "$@"\n')
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def source_text(folder=HERE.parent):
+    """machine-setup's whole shell source: the entrypoint, then each file
+    its MS_PARTS line sources, in that order (sd:13792). A test that reads
+    the code, not runs it, reads this."""
+    entry = (folder / "machine-setup.sh").read_text()
+    parts = re.search(r'^MS_PARTS="([^"]*)"', entry, re.M).group(1).split()
+    return "".join([entry, *((folder / f"{p}.sh").read_text() for p in parts)])
+
+
+def source_files(folder=HERE.parent):
+    """The entrypoint and its sourced files, in source order."""
+    entry = folder / "machine-setup.sh"
+    parts = re.search(r'^MS_PARTS="([^"]*)"', entry.read_text(), re.M).group(1).split()
+    return [entry, *(folder / f"{p}.sh" for p in parts)]

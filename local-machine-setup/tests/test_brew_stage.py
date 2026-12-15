@@ -247,7 +247,7 @@ class BrewStageTest(unittest.TestCase):
 
     def test_the_script_keeps_no_pin_list(self):
         """sd:6433: the pinned python is read from PATH python3, not a list."""
-        script = (FOLDER / "machine-setup.sh").read_text()
+        script = fixture_config.source_text()
 
         self.assertNotIn("BREW_PINNED", script)
 

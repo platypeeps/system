@@ -412,7 +412,7 @@ class NsmbIntPropertyTest(unittest.TestCase):
             n = n if rng.random() < 0.7 else rng.getrandbits(rng.randint(1, 90))
             body = rng.choice([str(n), format(n, "#x"), "0" + format(n, "o")])
             values.append(rng.choice(["", "-", "+", " ", "\t"]) + body + rng.choice(["", "z", " 9", "x"]))
-        program = SCRIPT.read_text().split("NSMB_AWK='", 1)[1].split("\n  }'\n", 1)[0] + "\n  }"
+        program = fixture_config.source_text().split("NSMB_AWK='", 1)[1].split("\n  }'\n", 1)[0] + "\n  }"
         with tempfile.TemporaryDirectory() as tmp:
             conf = pathlib.Path(tmp) / "nsmb.conf"
             for value in values:

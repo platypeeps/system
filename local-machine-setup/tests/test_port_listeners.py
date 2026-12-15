@@ -99,6 +99,9 @@ class PortListeners(unittest.TestCase):
         (machine.parent / "profiles").mkdir(parents=True)
         shutil.copyfile(SCRIPT, machine)
         machine.chmod(0o755)
+        # Its stages and verbs are sourced files beside it (sd:13792).
+        for name in ("helpers", "stages", "verbs"):
+            shutil.copytree(SCRIPT.parent / name, machine.parent / name)
         # The script reads ../lib/config.sh beside its folder, and sources
         # ../lib/bounded.sh at its first bounded brew, mas or git call (sd:3536).
         (self.root / "lib").mkdir()

@@ -760,6 +760,8 @@ class SharedPolicy(unittest.TestCase):
         self.assertNotIn("the lane reviews again", rule)
         self.assertIn("same head", rule)
         self.assertIn("fix commit", rule)
+        # sd:14192: that fresh pass reads only the fix when the pack can verify it alone.
+        self.assertIn("runs as a fix verification when the fix touches only the findings' files or tests (pack sd:14158)", rule)
 
     def test_the_rtk_rule_has_claude_code_write_the_prefix(self):
         # sd:12397: auto mode gave no verdict on a line the rtk hook rewrote; a line
