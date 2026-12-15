@@ -31,6 +31,9 @@ agents write, so a copy of this file run from one protects nothing there.
   `shift`, `cd`, `pushd`, `eval` and an assignment to a name the shell may
   hold readonly may fail. The reader carries every (folder, folder stack,
   variables, status) world and denies a write in any of them (sd:6083).
+  One `cd` cannot fail: the line opens `cd /path &&`, the path plain
+  text with no `..`, a folder that exists and opens now (PLAIN_CD,
+  sd:14035).
   A loop body runs zero, one or two times; what the second pass still
   changes is unknown after it.
 - A word expands as the shell expands it: braces, `~`, variables, the
@@ -123,6 +126,10 @@ ANSI = re.compile(r"\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-
                   re.DOTALL)
 ESCAPES = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r",
            "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+# sd:14035 ruling: the one `cd` that cannot fail opens the line, takes one
+# absolute path with no option, quote, `~`, `$`, glob or `..`, and `&&`
+# holds the rest; every other `cd` may fail
+PLAIN_CD = re.compile(r"cd +(/[A-Za-z0-9_.+@%,:=/-]*) *&&", re.ASCII)
 CONTROL = re.compile(r"&>>|&>|>>|>&|>\||<<<|<<-|<<|<&|<>|[<>]|;;&|;;|;&|&&|\|\||\|&|[;&|()]")
 KEYWORDS = {"if", "then", "elif", "else", "fi", "while", "until", "for", "select", "do", "done",
             "case", "esac", "{", "}", "!"}
@@ -912,6 +919,7 @@ class Reader:
 
     def __init__(self, command, protected, spend=None):
         self.protected, self.i, self.skip = protected, 0, 0
+        self.line = command  # None for text `eval` or a child reads
         self.spend, self.inherited, self.loops = spend or Budget(), environment(), []
         try:
             self.items = items(command)
@@ -1204,6 +1212,7 @@ class Reader:
             reader = Reader(command, self.protected, self.spend)
         except ValueError:
             return with_status(worlds, {True, False})
+        reader.line = None
         reader.inherited = self.inherited
         if not child:  # a child knows no loop of this shell
             reader.loops = self.loops
@@ -1211,6 +1220,11 @@ class Reader:
 
     def simple(self, worlds):
         _, words, targets = self.peek()
+        match = self.line and self.i == 0 and PLAIN_CD.match(self.line)
+        # a link on the way keeps its name in bash, so a later `cd ..` climbs
+        # back through it: only a path that is its own realpath counts
+        plain = bool(match) and ".." not in match.group(1).split("/") and (
+            os.path.realpath(match.group(1)) == os.path.normpath(match.group(1)))
         self.advance()
         while self.op("("):  # $( ), <( ) and >( ) run in a subshell inside this command
             if words and ASSIGNMENT.fullmatch(words[-1]):  # NAME=( ) is an array
@@ -1246,13 +1260,13 @@ class Reader:
                     found, child, more = unwrap(text.split() + command[1:])
                     out |= self.effect(world, found, forked or child, words, handed + more)
             else:
-                out |= self.effect(world, command, forked, words, handed)
+                out |= self.effect(world, command, forked, words, handed, plain)
         return out
 
-    def effect(self, world, command, forked, words, handed=()):
+    def effect(self, world, command, forked, words, handed=(), plain=False):
         """The worlds COMMAND leaves WORLD in; FORKED when it runs in a child.
         HANDED are the `NAME=value` words before it, which a child shell and
-        `eval` read set."""
+        `eval` read set; PLAIN when the line starts `cd /path &&` (PLAIN_CD)."""
         name = os.path.basename(command[0]) if command else ""
         args = [word for word in command[1:] if not word.startswith("-")]
         # a builtin's effect reaches this shell; a path names a program
@@ -1274,8 +1288,11 @@ class Reader:
             moves = self.moves(name, command[1:], world, variables)
             self.spend.near |= any(folder and inside(folder, self.protected)
                                    for folder, _ in moves)
-            return out | {world._replace(ok=False)} | {world.moved(folder, stack)
-                                                       for folder, stack in moves}
+            works = plain and len(moves) == 1 and all(
+                folder and os.path.isdir(folder) and os.access(folder, os.X_OK)
+                for folder, _ in moves)  # ponytail: a folder removed in between
+            failed = set() if works else {world._replace(ok=False)}
+            return out | failed | {world.moved(folder, stack) for folder, stack in moves}
         if name == "exit" and here:
             return out
         if name == "eval" and here:  # its words expand, then read again
