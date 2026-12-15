@@ -3046,8 +3046,32 @@ cron_job_file() { # job
 # check too: the copy's blob is one the example's history holds. Exits 0
 # for such a copy, 1 for one git does not know (a local edit), and 2 when
 # git cannot answer: no git, no repository, or an example with no history.
+# The line runner_step_base adds to a copy whose base calendar it put
+# back, naming the JOB_SCHEDULE it wrote. While the copy still holds
+# exactly that schedule, it is read as it was before: the line dropped
+# and JOB_SCHEDULE manual again, so an untouched one stays untouched and
+# holds no runner once its sibling's hold ends (sd:14017). A schedule
+# the operator changed since is an edit, read as the file is.
+RESTORED_MARK="# restored by machine-setup while its runner waits: "
+# Does this copy carry the mark and still hold exactly the schedule it
+# names? The stage's own restored copy, which runner_norun's steps keep.
+cron_copy_restored() { # job file
+  ccs_mark=$(grep -F -- "$RESTORED_MARK" "$1" 2>/dev/null | head -n 1) || ccs_mark=""
+  ccs_sched=${ccs_mark#"$RESTORED_MARK"}
+  [ -n "$ccs_mark" ] && [ "$ccs_sched" != "$ccs_mark" ] &&
+    [ -z "$(grep '^JOB_SCHEDULE=' "$1" | grep -vxF -- "$ccs_sched")" ]
+}
 cron_copy_from_example() { # job file, job
-  cce_blob=$(git -C "$ROOT" hash-object --no-filters -- "$1" </dev/null 2>/dev/null) || return 2
+  cce_mark=$(grep -F -- "$RESTORED_MARK" "$1" 2>/dev/null | head -n 1) || cce_mark=""
+  cce_sched=${cce_mark#"$RESTORED_MARK"}
+  if [ -n "$cce_mark" ] && [ "$cce_sched" != "$cce_mark" ] &&
+      [ -z "$(grep '^JOB_SCHEDULE=' "$1" | grep -vxF -- "$cce_sched")" ]; then
+    cce_blob=$(grep -vxF -- "$cce_mark" "$1" |
+      sed 's/^JOB_SCHEDULE=.*/JOB_SCHEDULE="manual"/' |
+      git -C "$ROOT" hash-object --no-filters --stdin 2>/dev/null) || return 2
+  else
+    cce_blob=$(git -C "$ROOT" hash-object --no-filters -- "$1" </dev/null 2>/dev/null) || return 2
+  fi
   cce_hist=$(git -C "$ROOT" log --no-abbrev --raw --format= \
     -- "local-cron-jobs/examples/$2.job" </dev/null 2>/dev/null) || return 2
   [ -n "$cce_hist" ] || return 2
@@ -3240,7 +3264,9 @@ stage_cron() {
   # A `!name` line drops one, as it drops a fleet job.
   jobs=$( { manifest cron; printf '%s\n' "$repo_jobs"; printf '%s\n' "$host_jobs"; role_cron_jobs; } | awk 'NF && !seen[$0]++')
   jobs=$( { printf '%s\n' "$jobs"; runner_cron_jobs "$jobs"; } | awk 'NF && !seen[$0]++')
-  # Before any job: which runners wait, and whose steps keep their copies.
+  # Before any job: the steps no runner runs, which runners wait, and
+  # whose steps keep their copies.
+  runner_norun "$jobs"
   runner_hold "$jobs"
   # No return here: the sweep below still reports what is installed
   # (sd:10427).
@@ -3319,6 +3345,11 @@ stage_cron() {
           "$seed_dir"/*)
             if printf '%s\n' $held_steps | grep -qxF -- "$j"; then
               cron_copy_refresh "$cf" "$j" keep
+            # A restored calendar stays while no runner runs the step:
+            # refreshed, it went manual and was restored again, on every
+            # run (sd:14017 review).
+            elif printf '%s\n' $norun_steps | grep -qxF -- "$j" && cron_copy_restored "$cf"; then
+              :
             else
               cron_copy_refresh "$cf" "$j"
             fi ;;
@@ -3599,7 +3630,7 @@ container_for() {
     local-graphiti-mcp)            echo local-graphiti-mcp-graphiti-falkordb-1 ;;
     # Its GENAI_TRACES_MODE picks them (sd:12651): off runs none. A mode
     # it refuses keeps both, so the stage's start shows the refusal.
-    local-telemetry|local-genai-traces)
+    local-telemetry)
       case "$(sh "$ROOT/local-telemetry/telemetry.sh" mode 2>/dev/null </dev/null)" in
         off) ;;
         external) echo local-genai-collector ;;
@@ -3626,7 +3657,7 @@ service_running() {
 # the running names, one per line. A tool that does not answer is no
 # drift: its own start or status reports that.
 service_drift() {
-  case "$1" in local-telemetry|local-genai-traces) ;; *) return 0 ;; esac
+  case "$1" in local-telemetry) ;; *) return 0 ;; esac
   sdr_tool="$ROOT/local-telemetry/telemetry.sh"
   sdr_want=$(sh "$sdr_tool" mode 2>/dev/null </dev/null) || return 0
   sdr_have=$(sh "$sdr_tool" mode --applied 2>/dev/null </dev/null) || return 0
@@ -3783,7 +3814,7 @@ node_link_one() { # target, link
 # global npm CLIs of the .npm files, which status reports through this stage.
 # Everything is idempotent — present things are skipped, not reinstalled.
 # The hub's OTLP endpoint and protocol, the one value both agents' exports
-# take (sd:6944): `genai-traces.sh endpoint` answers it, on the hub its
+# take (sd:6944): `telemetry.sh endpoint` answers it, on the hub its
 # loopback one, on a satellite (hub.json) the hub's tailnet route
 # (sd:6945). Sets TELEMETRY_ENDPOINT, TELEMETRY_PROTOCOL and
 # TELEMETRY_OTEL (the claude_settings.py arguments); all three are empty
@@ -4651,6 +4682,28 @@ RHEOF
     held_steps="$held_steps $rh_steps"
   done
 }
+# The wanted steps no runner runs here: those of a runner this machine
+# does not run (a `!runner-…` line) or of one kept manual in its own
+# copy. Sets norun_steps; their restored calendars stay as they are
+# (sd:14017 review), or each run refreshed them to manual and restored
+# them again.
+runner_norun() { # wanted jobs
+  norun_steps=''
+  for rn_file in "$ROOT/local-cron-jobs/examples"/runner-*.job; do
+    [ -f "$rn_file" ] || continue
+    rn_job=$(basename "$rn_file" .job)
+    ! { sd_hub_only "$LABEL_PREFIX.cron.$rn_job" && is_satellite && ! hub_holder; } || continue
+    rn_steps=
+    for rn_step in $(runner_steps "$rn_file"); do
+      ! printf '%s\n' "$1" | grep -qxF -- "$rn_step" || rn_steps="$rn_steps $rn_step"
+    done
+    [ -n "$rn_steps" ] || continue
+    if printf '%s\n' "$1" | grep -qxF -- "$rn_job"; then
+      runner_calendar "$rn_job" >/dev/null 2>&1 && [ "$rc_kind" = manual ] || continue
+    fi
+    norun_steps="$norun_steps $rn_steps"
+  done
+}
 # The cron stage's post-condition (sd:13704 lead ruling): each wanted
 # step of a runner is scheduled itself, or named by a runner installed
 # here whose own JOB_SCHEDULE is a calendar. A wanted runner not held is
@@ -4711,8 +4764,9 @@ runner_step_base() { # step, why
   fi
   echo "  DIFFERS $1 — $2; its base calendar ($rsb_base) is back in $rsb_file"
   run_ok backup_file "$rsb_file" &&
-    run_ok sh -c 'sed "s/^JOB_SCHEDULE=.*/JOB_SCHEDULE=\"$1\"/" "$2" > "$2.tmp" && mv -f "$2.tmp" "$2"' \
-      sh "$rsb_base" "$rsb_file" &&
+    run_ok sh -c '{ grep -vF -- "$3" "$2" || :; } | sed "s/^JOB_SCHEDULE=.*/JOB_SCHEDULE=\"$1\"/" > "$2.tmp" &&
+        printf "%sJOB_SCHEDULE=\"%s\"\n" "$3" "$1" >> "$2.tmp" && mv -f "$2.tmp" "$2"' \
+      sh "$rsb_base" "$rsb_file" "$RESTORED_MARK" &&
     cron_jobs install "$1"
 }
 # Ask the fence once, in the main shell, before any pipeline.
@@ -4844,7 +4898,7 @@ sd_serve_scan() { # [https port, target]
 sd_route_origin() { sd_serve_scan "$@" | sed -n 's/^route //p'; }
 sd_route_holder() { sd_serve_scan "$@" | sed -n 's/^held //p'; }
 # Satellites' agent telemetry reaches the hub's genai-traces through this
-# HTTPS port (sd:6945); `genai-traces.sh endpoint tailnet` names the same.
+# HTTPS port (sd:6945); `telemetry.sh endpoint tailnet` names the same.
 GENAI_TRACES_TAILNET_PORT="${GENAI_TRACES_TAILNET_PORT:-4339}"
 
 # The `database` an sd service config names, or nothing when the file or the
@@ -8170,7 +8224,7 @@ doctor_telemetry() {
     if [ -n "$dt_ep" ] && [ "$dt_code" != 000 ]; then
       echo "  ok      agent telemetry: the hub's collector answers over $dt_ep"
     else
-      echo "  WARN    agent telemetry is on but ${dt_ep:-no endpoint} does not answer — sessions drop their telemetry until it does; on the hub run: $(basename "$SELF") update sd --apply, and local-genai-traces/genai-traces.sh start"
+      echo "  WARN    agent telemetry is on but ${dt_ep:-no endpoint} does not answer — sessions drop their telemetry until it does; on the hub run: $(basename "$SELF") update sd --apply, and local-telemetry/telemetry.sh start"
     fi
     return 0
   fi
@@ -8582,13 +8636,20 @@ cmd_doctor() {
     fi
     hub_ask
     jobs=$( { manifest cron; repo_cron_jobs; printf '%s\n' "$dr_host"; role_cron_jobs; } | awk 'NF && !seen[$0]++')
-    jobs=$( { printf '%s\n' "$jobs"; runner_cron_jobs "$jobs"; } | awk 'NF && !seen[$0]++' \
-      | awk -v p="$LABEL_PREFIX.cron." '{ print p $0 }')
+    jobs=$( { printf '%s\n' "$jobs"; runner_cron_jobs "$jobs"; } | awk 'NF && !seen[$0]++')
+    # The cron stage installs no held runner (runner_hold): not loaded is
+    # the wanted state there, not a warning (sd:14017). Its DIFFERS lines
+    # are the cron stage's to print.
+    seed_dir=$(cron_jobs_dir 2>/dev/null) || seed_dir=""
+    runner_hold "$jobs" >/dev/null
+    jobs=$(printf '%s\n' "$jobs" | awk -v p="$LABEL_PREFIX.cron." 'NF { print p $0 }')
     for label in $labels $jobs; do
       # The cron and agents stages' guard: a satellite never loads these, so
       # not loaded is the wanted state, not a warning (sd:4797).
       if sd_hub_only "$label" && is_satellite && ! hub_holder; then
         echo "  SKIP    $label — hub only, and this machine is a satellite"
+      elif printf '%s\n' $held_runners | grep -qxF -- "${label#"$LABEL_PREFIX.cron."}"; then
+        echo "  SKIP    $label — held: a step keeps its own calendar (update cron names it)"
       # The cron stage leaves it off, and the runner skips its tick.
       elif [ "$label" = "$LABEL_PREFIX.cron.build-dispatch" ] && ! plain_hub && ! hub_holder &&
           ! dispatch_pack_held; then

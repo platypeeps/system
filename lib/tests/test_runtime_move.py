@@ -291,8 +291,10 @@ class AnOlderPinChecksOut(unittest.TestCase):
         (tele / "storage" / "raw" / "traces.jsonl").write_text("{}\n")
         env = {"PATH": "/usr/bin:/bin", "HOME": str(home),
                "SYSTEM_TOOLS_CONFIG": str(home / "config")}
-        for script in ("local-cron-jobs/cron-jobs.sh", "local-kev/kev.sh"):
-            done = subprocess.run(["sh", str(self.repo / script), "help"], env=env,
+        # cron-jobs.sh help moves no log (sd:14001); `dirs` reads only
+        # the job folders, with no launchd, and still moves them.
+        for script, verb in (("local-cron-jobs/cron-jobs.sh", "dirs"), ("local-kev/kev.sh", "help")):
+            done = subprocess.run(["sh", str(self.repo / script), verb], env=env,
                                   capture_output=True, text=True, timeout=60)
             self.assertEqual(done.returncode, 0, done.stderr)
         # telemetry.sh adopt's pairs; its compose down needs Docker.

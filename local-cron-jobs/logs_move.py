@@ -46,6 +46,11 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "lib"))
 import runtime_move  # noqa: E402
 
+# A report record by its whole name: `.<job>.reporting.<run id>`, the
+# run id as cron-jobs.sh is_run_id reads it. A loose `.*.reporting.*`
+# matched the lock of a job named `x.reporting.y`, which waited for ever
+# (sd:14001).
+WAITING = re.compile(r"\..+\.(unreported|reporting\.[0-9]{8}T[0-9]{6}Z-[0-9]+)")
 
 def waits(why, who):
     print(f"cron-jobs: {why}; the files of {who} and {who}.* stay in the checkout's logs/,"
@@ -108,7 +113,7 @@ def move(old, new, job=None):
         names = os.listdir(old)
         both = set(runtime_move.in_both(old, new))
         for name in sorted(names):
-            if not (fnmatch.fnmatch(name, ".*.unreported") or fnmatch.fnmatch(name, ".*.reporting.*")):
+            if not WAITING.fullmatch(name):
                 continue
             who = unit(name)
             mine = sorted(n for n in both if unit(n) == who)

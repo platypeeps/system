@@ -1305,6 +1305,41 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         self.assertIn("[private]", (old / "private.log").read_text())
         self.assertEqual(list((other / ".local" / "state").rglob("*.log")), [])
 
+    def test_a_job_named_like_a_report_does_not_hold_the_move(self):
+        # sd:14001: the glob `.*.reporting.*` read the lock of a job named
+        # `x.reporting.y` as a waiting report, and a file in both places
+        # then deferred the move for ever. A real record still waits.
+        old = self.fx.tmp / "home" / "old"
+        new = self.fx.tmp / "home" / "new"
+        # The move waits per job since sd:14065: job x's files wait when x has a
+        # real record and a file in both places; a lock named like one does not.
+        for record, waits in ((".x.reporting.y.flock", False),
+                              (".x.reporting.20260101T000000Z-7", True),
+                              (".x.unreported", True)):
+            with self.subTest(record):
+                shutil.rmtree(self.fx.tmp / "home", ignore_errors=True)
+                old.mkdir(parents=True)
+                new.mkdir()
+                (old / record).write_text("")
+                (old / "x.log").write_text("old\n")
+                (new / "x.log").write_text("new\n")
+                done = subprocess.run(
+                    [sys.executable, "-I", str(FOLDER / "logs_move.py"), str(old), str(new)],
+                    capture_output=True, text=True, timeout=60)
+                self.assertEqual("move waits" in done.stderr, waits, done.stderr)
+
+    def test_the_test_verb_moves_nothing(self):
+        # sd:14001: `cron-jobs.sh test` moved the live checkout logs
+        # under HOME before its harness started; it reads no log.
+        old = self.fx.folder / "logs"
+        (old / "failures.log").write_text("old failure\n")
+        for args in (["test"], ["help"]):
+            done = self.run_script(*args, env={
+                **self.extra_env(), "SD_ACCEPTANCE_PACK": str(self.fx.tmp),
+                "PYTHON": "true"})
+            self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((old / "failures.log").read_text(), "old failure\n")
+
     def test_the_checkout_logs_move_to_the_state_folder_once(self):
         # sd:13544: 82 MB of logs and run records sat in the checkout. The
         # first run moves them under ~/.local/state. logs/ stays a real
@@ -2467,7 +2502,8 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
         """Review of sd:14080: the queue ran at the top of every command,
         so a read-only one (list, verify, status, dirs, logs) or one
         refused (a usage error, `install --all` under a profile)
-        reinstalled jobs. Only a run of a job queues it."""
+        reinstalled jobs. Only a run of a job queues it. `help` moves no
+        log at all (sd:14001): the log stays where it is."""
         for args, env in ((["list"], {}), (["verify", "demo"], {}), (["status"], {}), (["dirs"], {}),
                           (["logs", "demo"], {}), (["help"], {}), (["install"], {}), (["watchdog"], {}),
                           (["uninstall"], {}),
@@ -2475,7 +2511,8 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
             with self.subTest(args=args):
                 self.stale_checkout_plist()
                 self.run_script(*args, env=env)
-                self.assertEqual(sorted(p.name for p in (self.fx.folder / "logs").iterdir()), [".gitkeep"])
+                left = [".gitkeep", "demo.log"] if args == ["help"] else [".gitkeep"]
+                self.assertEqual(sorted(p.name for p in (self.fx.folder / "logs").iterdir()), left)
                 self.assertFalse(self.helper_plist().exists())
                 self.assertNotIn("launchctl bootstrap", self.calls.read_text())
 

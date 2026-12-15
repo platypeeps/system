@@ -553,8 +553,11 @@ read_conf() { # file
       mount)   check_mount "$a1" ;;
       process) check_process "$a1" "$a2" ;;
       age)     check_age "$a1" "$a2" "$a3" "$(moved_home "$a1")" ;;
-      logs)    check_logs "$a1" "$a2"
-               moved=$(moved_home "$a1")
+      logs)    moved=$(moved_home "$a1")
+               # A moved file is no longer in the checkout: only its HOME
+               # copy is checked, or the rule reads missing (sd:14001).
+               [ -n "$moved" ] && [ ! -e "$a1" ] && [ -e "$moved" ] ||
+                 check_logs "$a1" "$a2"
                [ -z "$moved" ] || [ ! -e "$moved" ] || check_logs "$moved" "$a2" ;;
       *)       finding "conf: unknown directive in $conf_name line $lineno: $raw" ;;
     esac
@@ -599,22 +602,23 @@ else
   # checkout's: one made under HOME first would be a file in both, and the
   # move would park it. Once moved, logs/ stays a real folder holding only
   # its .gitkeep, and the lock is HOME's.
-  lock_dir="$DIR/../local-cron-jobs/logs"
-  held=""
-  for e in "$lock_dir"/* "$lock_dir"/.[!.]* "$lock_dir"/..?*; do
-    { [ -e "$e" ] || [ -L "$e" ]; } && [ "${e##*/}" != .gitkeep ] && held=1
-  done
-  if [ ! -d "$lock_dir" ] || [ -L "$lock_dir" ] || [ -z "$held" ]; then
-    lock_dir="$HOME/.local/state/system/cron-jobs/logs"
-    mkdir -p "$lock_dir"
-  fi
-  lock="$lock_dir/.maintenance-nightly.flock"
   # 3: the path no longer names the file locked. The move of cron-jobs'
-  # logs/ (sd:13544) parked it between the open and the lock, and a lock
-  # the nightly run does not look at excludes nothing: open and take again.
+  # logs/ (sd:13544) parked or moved it between the open and the lock,
+  # and a lock the nightly run does not look at excludes nothing: choose
+  # the folder again, then open and take (sd:14001).
   tries=0
   while [ "$tries" -lt 3 ]; do
     tries=$((tries + 1))
+    lock_dir="$DIR/../local-cron-jobs/logs"
+    held=""
+    for e in "$lock_dir"/* "$lock_dir"/.[!.]* "$lock_dir"/..?*; do
+      { [ -e "$e" ] || [ -L "$e" ]; } && [ "${e##*/}" != .gitkeep ] && held=1
+    done
+    if [ ! -d "$lock_dir" ] || [ -L "$lock_dir" ] || [ -z "$held" ]; then
+      lock_dir="$HOME/.local/state/system/cron-jobs/logs"
+      mkdir -p "$lock_dir"
+    fi
+    lock="$lock_dir/.maintenance-nightly.flock"
     exec 9>>"$lock" || { echo "maintenance.sh probe: cannot open the lock file $lock" >&2; exit 1; }
     taken=0
     # shellcheck disable=SC2016 # perl source
