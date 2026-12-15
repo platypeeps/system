@@ -25,7 +25,9 @@
 # The cost is a destination that keeps what the source dropped, including
 # excluded trees an earlier exact pass copied. The age prune above covers only
 # "Backup Local/replaced"; the destination itself is never pruned, so remove a
-# tree that no longer belongs there by hand.
+# tree that no longer belongs there by hand. The same goes for
+# "replaced/kept-folders/": a folder whose source became a link or a file
+# moves there, and may hold the last copy of what the source dropped.
 #
 # openrsync ("rsync version 2.6.9 compatible", the rsync this machine has)
 # cannot do delete-with-backup at all: it fails with "mk_backup_dir: File

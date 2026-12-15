@@ -118,8 +118,9 @@ counts as mirrored. A pair whose only errors are opens that failed with
 With a backup root, a pair whose rsync died backing up a destination link
 that became a file is tried once more, into a fresh backup directory.
 A destination folder whose source path became a link or a file moves to
-$MIRROR_SYNC_BACKUP_ROOT/<run>/<destination basename>.folders/ when rsync
-could not replace it, and the pair is tried once more.
+$MIRROR_SYNC_BACKUP_ROOT/kept-folders/<destination basename>/<run>/ when
+rsync could not replace it, and the pair is tried once more. It may hold the
+last copy of what the source dropped, so no prune ever deletes it.
 
 Safety rails before each pair runs:
   - source must exist and be non-empty (an empty directory would wipe the
@@ -929,10 +930,14 @@ pairs | while IFS='|' read -r src dst excl; do
   fi
   if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "$rc" -ne 125 ] \
      && [ "$MODE" = sync ] && [ -n "$KEEP" ] \
-     && python3 -I "$DIR/blocked_folders.py" "$src" "$dst" "$KEEP.folders" < "$ERRS"; then
+     && python3 -I "$DIR/blocked_folders.py" "$src" "$dst" \
+       "$MIRROR_SYNC_BACKUP_ROOT/kept-folders/$(basename "$dst")/$BACKUP_RUN" < "$ERRS"; then
     # rsync cannot replace a full folder with the link or file its source
     # path became; a runtime folder moved out of a checkout failed the repos
-    # pass that way (sd:14149). Its own backup directory, as above.
+    # pass that way (sd:14149). The folder also holds what the source dropped
+    # before, perhaps the last copy, so it goes outside the run folders:
+    # prune_replaced takes only a child of the root named like a run.
+    # The retry has its own backup directory, as above.
     set -- --backup --backup-dir "$KEEP.unblocked"
     echo "--- retrying after moving folders aside: $src"
     rc=0

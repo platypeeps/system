@@ -86,6 +86,7 @@ class Fixture(unittest.TestCase):
         *,
         backup_root: Path | None = None,
         additive: bool = False,
+        keep_days: str | None = None,
     ) -> subprocess.CompletedProcess:
         environment = {name: value for name, value in os.environ.items() if name not in SET_BY_CASE}
         environment["MIRROR_SYNC_CONF"] = str(conf)
@@ -93,6 +94,8 @@ class Fixture(unittest.TestCase):
             environment["MIRROR_SYNC_BACKUP_ROOT"] = str(backup_root)
         if additive:
             environment["MIRROR_SYNC_ADDITIVE"] = "1"
+        if keep_days is not None:
+            environment["MIRROR_SYNC_BACKUP_KEEP_DAYS"] = keep_days
         return subprocess.run(
             ["/bin/sh", str(MIRROR_SYNC), mode],
             capture_output=True,
@@ -1573,6 +1576,8 @@ class FolderBecameLink(Fixture):
 
     def setUp(self) -> None:
         super().setUp()
+        # The prune walks only a root that is its own physical path.
+        self.work = self.work.resolve()
         self.source = self.work / "source"
         self.mirror = self.work / "mirror"
         self.replaced = self.work / "replaced"
@@ -1584,7 +1589,7 @@ class FolderBecameLink(Fixture):
         return self.run_sync(self.conf, backup_root=self.replaced if root else None, additive=True)
 
     def kept(self, name: str) -> list[str]:
-        return [path.read_text() for path in self.replaced.glob(f"*/mirror.folders/{name}")]
+        return [path.read_text() for path in self.replaced.glob(f"kept-folders/mirror/*/{name}")]
 
     def test_the_folder_is_kept_and_the_link_copied(self) -> None:
         (self.source / "tool" / "kev").symlink_to("/nowhere/kev")
@@ -1599,6 +1604,22 @@ class FolderBecameLink(Fixture):
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertNotIn("moved aside", again.stdout)
 
+    def test_the_age_prune_never_takes_the_moved_folder(self) -> None:
+        # The folder holds what the source dropped long ago, so the backup
+        # may be its last copy: an overwrite expires, this must not.
+        self.write(self.source / "tool" / "readme", "newer\n")
+        self.write(self.mirror / "tool" / "readme", "the overwritten version\n")
+        (self.source / "tool" / "kev").symlink_to("/nowhere/kev")
+        self.assertEqual(self.sync().returncode, 0)
+        self.assertEqual(self.kept("tool/kev/sub/file"), ["last copy\n"])
+        time.sleep(1.1)  # the next run folder has its own name, to the second
+
+        result = self.run_sync(self.conf, backup_root=self.replaced, additive=True, keep_days="0")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("pruned replaced run: ", result.stdout)
+        self.assertEqual(self.kept("tool/kev/sub/file"), ["last copy\n"])
+
     def test_every_such_folder_moves_in_one_pass(self) -> None:
         (self.source / "tool" / "kev").symlink_to("/nowhere/kev")
         (self.source / "tool" / "br\u00fccke \u2014 [a]*").symlink_to("gone")
@@ -1612,7 +1633,7 @@ class FolderBecameLink(Fixture):
         self.assertEqual((self.mirror / "plain").read_text(), "now a file\n")
         self.assertTrue((self.mirror / "tool" / "br\u00fccke \u2014 [a]*").is_symlink())
         self.assertEqual(self.kept("plain/f"), ["was a folder\n"])
-        self.assertEqual(len(list(self.replaced.glob("*/mirror.folders/tool/*"))), 2)
+        self.assertEqual(len(list(self.replaced.glob("kept-folders/mirror/*/tool/*"))), 2)
 
     def test_an_excluded_folder_stays(self) -> None:
         (self.source / "skipped").symlink_to("gone")

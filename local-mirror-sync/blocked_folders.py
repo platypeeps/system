@@ -11,7 +11,9 @@ what the source holds now.
 Only a path rsync named moves, so the pair's excludes hold. It moves only
 when it is a real folder inside DESTINATION, reached through no link, and
 the source holds something there that is no folder. ASIDE must be on the
-destination's disk: a rename moves the folder whole or not at all.
+destination's disk: a rename moves the folder whole or not at all. The
+folder may hold the last copy of what the source dropped, so ASIDE must be
+a place nothing prunes.
 
 Exit 0 when a folder moved, so another pass is worth it; 1 when none did.
 """
