@@ -904,6 +904,10 @@ class AgentQuarantineTest(unittest.TestCase):
         self.assertNotIn(f"xattr -d com.apple.quarantine {self.cask}", self.calls_of("xattr"))
         self.assertRegex(self.log, rf"\[nightly\] \S+ claude quarantine {why}")
         self.assertRegex(self.log, r"\[nightly\] \S+ FAILED rc=1")
+        # sd:14085 lane review: the agent never started, so the run grades
+        # its data safe and tries no at-risk push.
+        self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: ", self.log)
+        self.assertNotIn("at-risk push", result.stdout + result.stderr + self.log)
         # Fails at once, not at the job's 2 h limit.
         self.assertLess(self.elapsed, 30)
 
@@ -5873,6 +5877,58 @@ class FailureNotificationTest(unittest.TestCase):
         self.assertEqual(self.fx.exec_job("demo").returncode, 3)
         self.assertEqual(len(self.pushes()), 2, self.pushes())
 
+    # sd:14085 lane review: a run refused before its workload starts
+    # touched no data, so it grades itself safe and pages no phone. Every
+    # exit between the EXIT trap and the workload's start, one per case.
+    PRESTART = {
+        "a Skill rule": PROMPT_JOB + 'JOB_ALLOWED_TOOLS="Read Skill(watch-list)"\n',
+        "an unreadable rule list": PROMPT_JOB + "JOB_ALLOWED_TOOLS='Read Bash(gh pr view:*'\n",
+        "a prompt and a command": PROMPT_JOB + 'JOB_COMMAND="true"\n',
+        "an allowlist and the opt-out": PROMPT_JOB + 'JOB_ALLOWED_TOOLS="Read"\nJOB_UNRESTRICTED=1\n',
+        "a bad JOB_UNRESTRICTED": PROMPT_JOB + "JOB_UNRESTRICTED=yes\n",
+        "a bad grace": 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\nCRON_JOBS_TIMEOUT_GRACE=abc\n',
+        "a bad timeout": 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\nJOB_TIMEOUT=2d\n',
+        "no schedule": 'JOB_COMMAND="true"\n',
+        "an unusable JOB_DIR": 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n'
+                               'JOB_DIR=/nonexistent.example.test\n',
+    }
+
+    def assert_graded_safe(self, result):
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.pushes(), [])
+        self.assertFalse(self.fx.claude_was_called())
+        log = (self.fx.logs / "demo.log").read_text()
+        self.assertRegex(log, r"(?m)^SD_REPORT_ATTENTION: data safe, one step failed: .*"
+                              r"before the job started$")
+        self.assertNotIn("at-risk push", result.stdout + result.stderr + log)
+        self.assertIn("demo FAILED rc=", (self.fx.logs / "failures.log").read_text())
+
+    def test_a_run_refused_before_its_workload_pages_nothing(self):
+        for case, text in self.PRESTART.items():
+            with self.subTest(case=case):
+                (self.fx.logs / ".demo.pushed").unlink(missing_ok=True)
+                self.notify_log.unlink(missing_ok=True)
+                self.fx.write_job("demo", text)
+                self.assert_graded_safe(self.fx.exec_job("demo"))
+
+    def test_a_run_with_no_agent_to_start_pages_nothing(self):
+        self.fx.write_job("demo", PROMPT_JOB)
+        empty = self.fx.tmp / "no-brew"
+        empty.mkdir()
+        self.assert_graded_safe(self.fx.exec_job(
+            "demo", {"CLAUDE_BIN": "", "PATH": f"{self.fx.quiet}:/usr/bin:/bin",
+                     "HOMEBREW_PREFIX": str(empty)}))
+
+    def test_a_failed_agent_run_still_pages(self):
+        # The grade covers only the steps before the workload: an agent
+        # that ran and failed may have written, so it still pages.
+        self.fx.write_job("demo", PROMPT_JOB + 'JOB_ALLOWED_TOOLS="Read"\n')
+        result = self.fx.exec_job("demo", {"FAKE_CLAUDE_EXIT": "4"})
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertTrue(self.fx.claude_was_called())
+        self.assertEqual(len(self.pushes()), 1, self.pushes())
+        self.assertNotIn("data safe", (self.fx.logs / "demo.log").read_text())
+
     def test_a_failure_graded_data_safe_pushes_nothing(self):
         self.job(f"echo {self.SAFE}; exit 3")
         self.assertEqual(self.fx.exec_job("demo").returncode, 3)
@@ -5907,13 +5963,17 @@ class FailureNotificationTest(unittest.TestCase):
         self.assertEqual(run.returncode, 3)
         self.assertIn("at-risk push did not go out", run.stderr)
 
-    def test_a_failure_the_trap_reports_pushes_too(self):
+    def test_a_failure_the_trap_reports_before_the_workload_pushes_nothing(self):
         # JOB_DIR that does not exist: the run ends before cmd_exec's end,
-        # and exec_exit writes its outcome and report.
+        # and exec_exit writes its outcome and report. It pushed until
+        # sd:14085: no workload ran, so the trap grades the data safe. A
+        # trap after the workload started still pushes:
+        # test_a_runner_ended_by_a_signal_names_it_and_stays_at_risk.
         self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n'
                                   f'JOB_DIR="{self.fx.tmp / "no-such-directory"}"\n')
         self.assertNotEqual(self.fx.exec_job("demo").returncode, 0)
-        self.assertEqual(len(self.pushes()), 1, self.pushes())
+        self.assertEqual(self.pushes(), [])
+        self.assertIn("demo FAILED rc=", (self.fx.logs / "failures.log").read_text())
 
     INTERRUPTED = "interrupted by a signal to the runner (shutdown, unload or ^C)"
 

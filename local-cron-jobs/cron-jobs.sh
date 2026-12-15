@@ -1118,6 +1118,18 @@ EXEC_STARTED=""
 EXEC_RUN=""
 EXEC_OFFSET=0
 EXEC_OWN_OFFSET=0
+# Set while a run owes an outcome but has not started its workload: what
+# fails then touched no data (sd:14085).
+EXEC_PRESTART=""
+
+# A step that failed before the workload started grades the run's data
+# safe, once, so push_at_risk pages no phone for a job file to fix
+# (sd:14085 lane review). Clears EXEC_PRESTART.
+prestart_safe() { # step
+  [ -n "$EXEC_PRESTART" ] || return 0
+  EXEC_PRESTART=""
+  echo "SD_REPORT_ATTENTION: data safe, one step failed: $1, before the job started"
+}
 
 # The job's lock is a kernel `flock` on `logs/.<job>.flock`, taken on fd 8
 # (sd:1251). The kernel releases it when the last process holding the file
@@ -1344,6 +1356,7 @@ exec_exit() {
       echo "SD_REPORT_ATTENTION: $INTERRUPTED"
       stop_workload "$EXEC_JOB"
     fi
+    prestart_safe "job setup"
     echo "[$EXEC_JOB] $(date '+%Y-%m-%dT%H:%M:%S%z') FAILED rc=$code"
     notify_failure "$EXEC_JOB" "$code" || true
     record_outcome "$EXEC_JOB" "$code"
@@ -1868,6 +1881,7 @@ cmd_exec() { # invoked by launchd (and by `run`)
   EXEC_STARTED="$report_started"
   EXEC_RUN="$report_run"
   EXEC_OFFSET="$report_offset"
+  EXEC_PRESTART=1
   # From here the run owes an outcome, and the trap above writes one for every
   # exit it can see. The marker is what a run that dies unseen leaves behind.
   record_attempt "$job"
@@ -1924,6 +1938,7 @@ if attrs:
   echo "[$job] $(date '+%Y-%m-%dT%H:%M:%S%z') starting (cwd: $PWD)"
   local rc=0 claude_bin debug_file="$LOG_DIR/$job.debug.$report_run.log"
   if [ -n "$JOB_COMMAND" ]; then
+    EXEC_PRESTART=""
     run_bounded "$job" "$JOB_TIMEOUT_SECONDS" bash -c "$JOB_COMMAND" || rc=$?
   # Resolved here and not at the top of the script: a missing agent is this
   # job's failure, and it reaches the log, failures.log and the report
@@ -1975,12 +1990,13 @@ if attrs:
     # hand-run's tee waited for ever on the copy of the FIFO that bash kept
     # while a redirect on run_bounded stood (sd:7105).
     # A refusal here comes before claude starts and touches no data, so it
-    # grades its data safe: no at-risk push for a job file to fix.
+    # grades its data safe: no at-risk push for a job file to fix. So does
+    # a quarantine that does not clear (prestart_safe at the end).
     if [ -n "$JOB_MCP_SERVERS" ]; then
       mcp_config="$STATE_DIR/$job.mcp.json"
       if ! { mkdir -p "$STATE_DIR" && python3 "$ROOT/mcp_servers.py" "$job" "$HOME/.claude.json" \
           "$mcp_config" "$JOB_MCP_SERVERS" "$JOB_ALLOWED_TOOLS"; }; then
-        echo "SD_REPORT_ATTENTION: data safe, one step failed: JOB_MCP_SERVERS check, before claude started"
+        prestart_safe "JOB_MCP_SERVERS check"
         rc=1
       fi
     fi
@@ -1990,6 +2006,7 @@ if attrs:
     elif ! agent_quarantine "$job" "$claude_bin"; then
       rc=1
     elif [ -n "$JOB_RESULT_OK" ]; then
+      EXEC_PRESTART=""
       run_bounded "$job" "$JOB_TIMEOUT_SECONDS" \
         sh -c 'reply="$1"; shift; exec "$@" > "$reply"' sh "$reply" \
         env SD_HANDOFF_RESTORE=0 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 \
@@ -2016,6 +2033,7 @@ if attrs:
       fi
       rm -f "$reply"
     else
+      EXEC_PRESTART=""
       run_bounded "$job" "$JOB_TIMEOUT_SECONDS" \
         env SD_HANDOFF_RESTORE=0 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 \
         "$claude_bin" -p "$JOB_PROMPT" \
@@ -2036,6 +2054,8 @@ if attrs:
   fi
 
   if [ "$rc" -ne 0 ]; then
+    # No agent, or one whose quarantine did not clear: none started.
+    prestart_safe "agent check"
     echo "[$job] $(date '+%Y-%m-%dT%H:%M:%S%z') FAILED rc=$rc"
     breaker_record "$job" "$rc"
   else
