@@ -1,15 +1,12 @@
-"""The rename from local-genai-traces (sd:12652): the old config folder,
-the alias, and the one move of the old folder's data and records."""
+"""The rename from local-genai-traces (sd:12652): the old config folder
+and the one move of the old folder's data and records."""
 
 import fcntl
 import gzip
-import shutil
 import threading
 import time
 
-from .test_status import COLLECTOR, FOLDER, PHOENIX, StatusCase, run_grouped
-
-ALIAS = FOLDER.parent / "local-genai-traces" / "genai-traces.sh"
+from .test_status import COLLECTOR, PHOENIX, StatusCase
 
 
 class Base(StatusCase):
@@ -17,7 +14,6 @@ class Base(StatusCase):
         super().setUp()
         self.old = self.root / "local-genai-traces"
         self.old.mkdir()
-        shutil.copy(ALIAS, self.old / ALIAS.name)
 
     def old_data(self):
         """What a hub's old folder holds after the checkout moved past the rename."""
@@ -57,24 +53,6 @@ class Rename(Base):
         self.assertEqual(self.run_verb("mode", expect=0).stdout, "off\n")
         (self.config / "telemetry").mkdir()
         self.assertEqual(self.run_verb("mode", expect=0).stdout, "local\n")
-
-    def test_the_alias_runs_the_new_tool(self):
-        self.assertEqual(self.run_alias("mode").stdout, "local\n")
-
-    def test_the_alias_declares_no_status_so_the_sweep_checks_one_tool(self):
-        # sd:12797: local-health-check asks each folder's `help` for the
-        # convention-6 phrase; a passed-through help made the sweep run the
-        # collector's status twice and report one fault twice.
-        for verb in ("help", "-h", "--help"):
-            with self.subTest(verb=verb):
-                done = self.run_alias(verb)
-                self.assertIn("local-telemetry/telemetry.sh", done.stdout)
-                self.assertNotIn("local-health-check", done.stdout + done.stderr)
-
-    def run_alias(self, *args):
-        done = run_grouped(["/bin/sh", str(self.old / ALIAS.name), *args], self.env, 60)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        return done
 
     def test_start_moves_the_old_data_with_the_containers_stopped(self):
         files = self.old_data()
@@ -283,7 +261,7 @@ class OutOfTheCheckout(Base):
         self.assertFalse((state / "push.lock").exists())
 
     def test_a_push_before_start_uses_the_state_of_the_folder_before_the_rename(self):
-        # Lane review of sd:13544: ../local-genai-traces/state held the
+        # Lane review of sd:13544: the old folder's state/ held the
         # cursor and push.lock, this folder's state/ nothing. push chose
         # HOME's state, made a second push.lock there, and start then
         # refused "push.lock is in both". push reads the folders adopt

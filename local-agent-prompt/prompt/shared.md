@@ -112,7 +112,7 @@ Before moving a Jira ticket, assign it to yourself if unassigned; never replace 
 # Gen-AI experiments
 
 Send Gen-AI experiment traces to `local-telemetry` (`telemetry.sh endpoint`), started unless `telemetry.sh status` exits 0; set `openinference.project.name` per source.
-Run Aura experiments only through `aura.sh experiment start|run|inspect`, on the local `aura-local:instrumented` image labelled with its source commit; rebuild it with `aura.sh image` after changing the checkout `AURA_REPO` names; `GENAI_TRACES_HOME` names the `local-genai-traces` folder whose `genai-traces.sh` runs `local-telemetry`.
+Run Aura experiments only through `aura.sh experiment start|run|inspect`, on the local `aura-local:instrumented` image labelled with its source commit; rebuild it with `aura.sh image` after changing the checkout `AURA_REPO` names; `GENAI_TRACES_HOME` names the `local-telemetry` folder.
 Never push the Aura checkout or open an upstream PR unasked.
 
 # Generated HTML and UI

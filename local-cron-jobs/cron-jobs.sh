@@ -188,7 +188,10 @@ esac
 case "$ROOT/" in
   "${HOME%/}"/?*) [ -z "${HOME%/}" ] || home_owns=1 ;;
 esac
-if [ -d "$ROOT/logs" ] && [ ! -L "$ROOT/logs" ]; then
+# test and help read no log: a hand run of the suite moved live logs
+# before its harness started (sd:14001).
+case "${1:-}" in test|-h|--help|help) no_move=1 ;; *) no_move="" ;; esac
+if [ -z "$no_move" ] && [ -d "$ROOT/logs" ] && [ ! -L "$ROOT/logs" ]; then
   if [ ! -f "$ROOT/../lib/runtime_move.py" ] || [ ! -f "$ROOT/logs_move.py" ]; then
     LOG_DIR="$ROOT/logs"
     FAIL_LOG="$LOG_DIR/failures.log"

@@ -218,6 +218,22 @@ class ConventionText(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertIn("GENAI_TRACES_HOME", (REPO_ROOT / path).read_text())
 
+    def test_no_tracked_file_runs_the_retired_genai_traces_alias(self):
+        # sd:13830: the alias folder is gone; a path to it, or a hint to
+        # run its script, sends the reader to a file that is not there.
+        # docs/ keeps history; telemetry.sh still adopts the old data.
+        # Tracked files only: a checkout that ran the alias keeps its
+        # git-ignored data folder there until telemetry.sh adopts it.
+        tracked = subprocess.run(
+            ["git", "ls-files", "--", "local-genai-traces"],
+            cwd=REPO_ROOT, capture_output=True, text=True, timeout=60, check=True)
+        self.assertEqual(tracked.stdout, "")
+        found = subprocess.run(
+            ["git", "grep", "-nE", r"local-genai-traces/|genai-traces\.sh",
+             "--", ".", ":!docs", ":!tests/test_conventions_small.py"],
+            cwd=REPO_ROOT, capture_output=True, text=True, timeout=60)
+        self.assertEqual(found.stdout, "")
+
 
 if __name__ == "__main__":
     unittest.main()

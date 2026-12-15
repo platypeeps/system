@@ -125,7 +125,8 @@ class OrderedRunners(unittest.TestCase):
                    env: dict[str, str] | None = None,
                    args: list[str] | None = None,
                    loaded: list[str] | None = None,
-                   launchctl: str | None = None) -> tuple[int, list[str], str]:
+                   launchctl: str | None = None,
+                   profile_name: str = "laptop") -> tuple[int, list[str], str]:
         """Run the runner's command. `wanted` is the cron stage's record of
         this machine's jobs, as text; None leaves no record. `defined` names
         the steps with a job file here (default: every step); `dirs_rc` is
@@ -183,10 +184,10 @@ class OrderedRunners(unittest.TestCase):
                 (state / "wanted").write_text(wanted)
             if profile is not None:
                 (root / "home/.config/machine-setup").mkdir(parents=True)
-                (root / "home/.config/machine-setup/profile").write_text("laptop\n")
+                (root / "home/.config/machine-setup/profile").write_text(f"{profile_name}\n")
                 profiles = root / "home/.config/system/machine-setup/profiles"
                 profiles.mkdir(parents=True)
-                (profiles / "laptop.cron").write_text(profile)
+                (profiles / f"{profile_name}.cron").write_text(profile)
             command = job_command(EXAMPLES / f"{name}.job").replace(str(FOLDER), str(folder))
             if args is not None:
                 command = " ".join(["python3", f"'{folder}/sd_steps.py'", *args])
@@ -255,6 +256,21 @@ class OrderedRunners(unittest.TestCase):
                 self.assertEqual(calls, ["run sd-db-backup", "run offsite-verify"], out)
                 self.assertEqual(rc, 0, out)
                 self.assertIn("skipped: mirror-sync-nas is dropped by `!mirror-sync-nas`", out)
+
+    def test_a_profile_name_with_capitals_or_underscores_still_drops(self) -> None:
+        """sd:14017: profile_drops read only job-shaped profile names, so
+        a `!` line in `Work_Mac.cron` was ignored and the step ran. A
+        name with a slash or a leading dot still reads no file."""
+        drops = "!mirror-sync-nas\n"
+        for name, dropped in (("Work_Mac", True), ("work.mac", True),
+                              (".hidden", False), ("../escape", False)):
+            with self.subTest(name=name):
+                rc, calls, out = self.run_runner("runner-backup-nightly", profile=drops,
+                                                 profile_name=name)
+                if dropped:
+                    self.assertEqual(calls, ["run sd-db-backup", "run offsite-verify"], out)
+                else:
+                    self.assertIn("run mirror-sync-nas", calls, out)
 
     def test_a_profile_with_no_drops_skips_nothing(self) -> None:
         """An unread or drop-free profile takes nothing from the record."""

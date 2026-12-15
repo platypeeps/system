@@ -636,11 +636,40 @@ class APinFollow(Machine):
 
     def count(self):
         path = self.tmp / "local-cswap/state/build-refusals"
-        return path.read_text().strip() if path.exists() else None
+        return path.read_text().split()[0] if path.exists() else None
 
-    def seed(self, text):
+    def seed(self, text, age=1800):
+        # A bare count gets a first refusal `age` seconds ago, past the
+        # window, so the count alone decides (sd:14001).
+        if text.strip().isdigit() and int(text) > 0:
+            text = f"{text.strip()} {int(time.time()) - age}\n"
         (self.tmp / "local-cswap/state").mkdir(exist_ok=True)
         (self.tmp / "local-cswap/state/build-refusals").write_text(text)
+
+    def test_a_faster_installed_copy_fails_only_after_the_window(self):
+        # sd:14001: an installed copy of the older two-minute job reached
+        # 6 refusals after about 12 minutes and failed; the window is
+        # time, so 6 quick refusals only skip.
+        self.publish(THREE)
+        self.seed("5", age=600)
+        result = self.sync("elsewhere", FAKE_SD_MISMATCH="1")
+        self.assertNotIn("SD_REPORT_ATTENTION", result.stdout)
+        self.assertEqual(self.count(), "6")
+        self.seed("6", age=1500)
+        result = self.sync("elsewhere", code=1, FAKE_SD_MISMATCH="1")
+        self.assertIn("7 runs in a row could not read the hub's account", result.stderr)
+
+    def test_a_count_without_its_first_epoch_starts_the_window(self):
+        # Older state holds the count alone; a clock that went back
+        # leaves a first epoch in the future. Both start the window now.
+        self.publish(THREE)
+        for text in ("5\n", f"5 {int(time.time()) + 3600}\n"):
+            with self.subTest(text):
+                (self.tmp / "local-cswap/state").mkdir(exist_ok=True)
+                (self.tmp / "local-cswap/state/build-refusals").write_text(text)
+                result = self.sync("elsewhere", FAKE_SD_MISMATCH="1")
+                self.assertNotIn("SD_REPORT_ATTENTION", result.stdout)
+                self.assertEqual(self.count(), "6")
 
     def test_a_read_the_hub_refuses_for_its_build_skips_and_switches_nothing(self):
         self.publish(THREE)
