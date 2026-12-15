@@ -290,7 +290,8 @@ directives, # comments allowed; a leading ~/ expands to $HOME:
 Beyond the conf: pending macOS updates (softwareupdate), pending App Store
 updates (mas outdated); `run` installs both through sudo -A and
 local-machine-setup's askpass, except a macOS update that needs a
-restart, which stays a finding. Also AI session logs past their retention (deleted via
+restart, which stays a finding, and Xcode or the Command Line Tools while a
+gate or a build runs, which the next run tries again. Also AI session logs past their retention (deleted via
 scan-for-secrets.sh prune, which owns the retention and the directory list;
 ~/.claude/projects is not on it -- Claude Code deletes its own transcripts),
 on Sundays `docker system prune -f` (images and containers only — volumes
@@ -648,6 +649,33 @@ exec 3>&2
 # shellcheck disable=SC2034 # read by st_step in lib/bounded.sh
 ST_STEP_FD3=1
 
+# An Xcode or Command Line Tools install swaps the compiler under what runs
+# it (sd:14307). Succeed, with WHY set, while a gate holds or waits for a
+# slot or a compiler runs, and when neither can be told. Asked right before
+# each install, as a gate can start during the one before. A machine with no
+# command pack has no gates. stdin is not the caller's list.
+toolchain_busy() {
+  sd="${SD_PACK_ROOT:-$HOME/repos/platypeeps/sd-workflow}/bin/sd"
+  if [ -x "$sd" ]; then
+    WHY="the gate status could not be read"
+    st_step 60 "$sd" gate status --json > "$TMPD/gates" 2>/dev/null < /dev/null || return 0
+    gates_rc=0
+    gates=$(python3 "$DIR/gate_busy.py" < "$TMPD/gates") || gates_rc=$?
+    case $gates_rc in
+      0) WHY="a gate runs or waits ($gates)"; return 0 ;;
+      3) ;;
+      *) return 0 ;;
+    esac
+  fi
+  build_rc=0
+  st_step 30 pgrep -x 'cargo|rustc|clang|swift-build|xcodebuild' > /dev/null < /dev/null || build_rc=$?
+  case $build_rc in
+    0) WHY="a build runs" ;;
+    1) return 1 ;;
+    *) WHY="the process list could not be read" ;;
+  esac
+}
+
 # A probe runs none of this: only the safe cleanup below (sd:10426).
 if [ "$PROBE" -eq 0 ]; then
   # `run` installs what is pending (sd:6927) as root through sudo -A, which
@@ -669,7 +697,11 @@ if [ "$PROBE" -eq 0 ]; then
          END { if (l != "") print r " " l }' "$SU" > "$TMPD/su.labels"
     : > "$TMPD/su.left"
     while read -r act label; do
-      if [ "$APPLY" -eq 1 ] && [ "$act" != restart ]; then
+      tools=0
+      case $label in "Command Line Tools"*|Xcode*) tools=1 ;; esac
+      if [ "$APPLY" -eq 1 ] && [ "$act" != restart ] && [ "$tools" -eq 1 ] && toolchain_busy; then
+        action "deferred macOS update $label: $WHY; the next run tries again"
+      elif [ "$APPLY" -eq 1 ] && [ "$act" != restart ]; then
         if st_step 1800 sudo -A softwareupdate -i "$label" > "$TMPD/su.out" 2>&1; then
           action "installed macOS update $label"
           continue
@@ -713,6 +745,11 @@ if [ "$PROBE" -eq 0 ]; then
         # No id would make `mas upgrade` take every app at once again.
         case $id in ''|*[!0-9]*) continue ;; esac
         name=$(echo "$app" | sed -e 's/^ *[0-9]* *//' -e 's/ *([^()]*)$//')
+        # 497799835 is Xcode.
+        if [ "$id" = 497799835 ] && toolchain_busy; then
+          action "deferred App Store upgrade $name: $WHY; the next run tries again"
+          continue
+        fi
         # A running app makes the installer ask, and no one answers under
         # launchd (sd:7330): one the operator listed quits first, and opens
         # again after.

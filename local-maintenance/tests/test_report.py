@@ -43,6 +43,7 @@ class Harness(unittest.TestCase):
         shutil.copy(FOLDER / "maintenance.sh", self.tmp / "local-maintenance")
         shutil.copy(FOLDER / "prune_move.py", self.tmp / "local-maintenance")
         shutil.copy(FOLDER / "in_use.py", self.tmp / "local-maintenance")
+        shutil.copy(FOLDER / "gate_busy.py", self.tmp / "local-maintenance")
         shutil.copytree(LIB, self.tmp / "lib", ignore=shutil.ignore_patterns("tests", "__pycache__"))
         self.sent = self.tmp / "notify-calls"
         _stub(self.tmp / "local-notify" / "notify.sh", f'printf "%s\\n" "$@" >> "{self.sent}"\n')
@@ -231,6 +232,67 @@ class InstallTest(Harness):
         _stub(self.bin / "sudo", f'echo "$SUDO_ASKPASS $*" >> "{self.sudo_calls}"\n'
               '[ -n "$SUDO_REFUSE" ] && { echo "sudo: no password was provided" >&2; exit 1; }\n'
               '[ "$1" = -A ] && shift\nexec "$@"\n')
+        # No build of this Mac defers an install here; BUILD_RC=0 is one.
+        _stub(self.bin / "pgrep", 'exit "${BUILD_RC:-1}"\n')
+
+    def gates(self, body):
+        """A command pack whose `sd gate status --json` runs BODY."""
+        _stub(self.tmp / "pack" / "bin" / "sd",
+              f'[ "$*" = "gate status --json" ] || exit 64\n{body}\n')
+        return {"SD_PACK_ROOT": str(self.tmp / "pack")}
+
+    def assert_deferred(self, run, why):
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertIn("- deferred macOS update Command Line Tools for Xcode 27.2-27.2:"
+                      f" {why}; the next run tries again", run.stdout)
+        self.assertIn(f"- deferred App Store upgrade Xcode: {why}; the next run tries again", run.stdout)
+        # Still pending, so a machine that is never idle shows it.
+        for pending in ("macOS updates pending: Command Line Tools for Xcode 27.2-27.2",
+                        "App Store updates pending: 497799835 Xcode (27.1 -> 27.2)"):
+            self.assertIn(f"SD_REPORT_ATTENTION: maintenance on fixturehost: {pending}", self.attention(run))
+
+    def test_a_gate_defers_xcode_and_the_command_line_tools(self):
+        """sd:14307: both were swapped while a gate and a Rust build ran."""
+        for key, other in (("holders", "waiters"), ("waiters", "holders")):
+            with self.subTest(key=key):
+                pack = self.gates(f"""echo '{{"{key}": [{{"label": "sd-check tree"}}], "{other}": []}}'""")
+                self.assert_deferred(self.maintenance("# nothing to check\n", **pack),
+                                     "a gate runs or waits (sd-check tree)")
+
+    def test_a_build_defers_them(self):
+        self.assert_deferred(self.maintenance("# nothing to check\n", BUILD_RC="0"), "a build runs")
+
+    def test_an_unread_process_list_defers_them(self):
+        self.assert_deferred(self.maintenance("# nothing to check\n", BUILD_RC="3"),
+                             "the process list could not be read")
+
+    def test_an_unread_gate_status_defers_them(self):
+        for body in ("exit 1", "echo not json", "echo '[]'", "echo '{}'",
+                     """echo '{"holders": null, "waiters": []}'""", "printf '\\377'"):
+            with self.subTest(body=body):
+                self.assert_deferred(self.maintenance("# nothing to check\n", **self.gates(body)),
+                                     "the gate status could not be read")
+
+    def test_an_idle_machine_installs_them(self):
+        pack = self.gates("""echo '{"holders": [], "waiters": []}'""")
+        run = self.maintenance("# nothing to check\n", **pack)
+        self.assertEqual(len(self.calls()), 2, run.stdout + run.stderr)
+        self.assertNotIn("deferred", run.stdout)
+
+    def test_a_gate_defers_no_other_app(self):
+        _stub(self.bin / "mas", 'case "$1" in outdated) echo "4977998351  Other  (1 -> 2)" ;; esac\n')
+        pack = self.gates("""echo '{"holders": [{"label": "x"}], "waiters": []}'""")
+        self.maintenance("# nothing to check\n", **pack)
+        self.assertEqual([call.split(" ", 1)[1] for call in self.calls()], ["-A mas upgrade 4977998351"])
+
+    def test_a_gate_that_starts_between_the_installs_defers_the_second(self):
+        pack = self.gates(f"""[ -e "{self.sudo_calls}" ] && held='{{"label": "late"}}'
+echo "{{\\"holders\\": [$held], \\"waiters\\": []}}"
+""")
+        run = self.maintenance("# nothing to check\n", **pack)
+        self.assertEqual(len(self.calls()), 1, run.stdout + run.stderr)
+        self.assertIn("- deferred App Store upgrade Xcode: a gate runs or waits (late)", run.stdout)
 
     def calls(self):
         return self.sudo_calls.read_text().splitlines() if self.sudo_calls.exists() else []
