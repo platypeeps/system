@@ -28,6 +28,9 @@ So do a read its 60 s bound ends and a hub whose `tailscale whois` fails: a busy
 It reads the row with the pack's `SD_FOLLOWED` marker set, so `sd` starts no follow of its own that the 60 s bound would cut part way.
 Each `cswap`, `sd` and `sd-db` call runs under `lib/bounded.sh`.
 
+Claude Code stops an open session after a switch to ask which account to use; machine-setup's `tooling` stage turns that off with `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` in `~/.claude/settings.json` (sd:14315).
+The session then goes on under the new account, which receives its earlier messages. The stage leaves a value already set there as it is.
+
 A switch drops each session's Remote Control link, and `/rc` in a dropped session reconnects it under the new account (sd:9427).
 So a sync that switches the account, on the hub or a satellite, writes `state/rc-pending` before any later step can fail. The mark names the account it was written for. Before a switch, and in a sync without one, a missing mark or one naming no account gains the active account and owes nothing. If a mark cannot be written, the sync sends no `/rc` and exits 1; the next sync finds a mark naming another account than the active one and owes `/rc` again. Only a state folder that stays unwritable from before that first mark through the switch loses the `/rc`; every such sync exits 1.
 Once `herdr agent list` answers with a list it can parse, each claude pane it names is owed in `state/rc-owed`, keyed by herdr session and pane.
