@@ -1290,7 +1290,7 @@ class GateScope(CheckFixture):
         self.assertTrue(in_scope("local-a", "sh", "local-a/a.sh", "test", "-v"))
         self.assertFalse(in_scope("local-ab", "sh", "local-a/a.sh", "test"))
         self.assertFalse(in_scope("", "$PYTHON", "lib/tests/test_config.py"))
-        self.assertTrue(in_scope("", "$PYTHON", "tests/test_design_docs.py", "-v"))
+        self.assertTrue(in_scope("", "$PYTHON", "tests/test_findings_contract.py", "-v"))
         self.assertTrue(in_scope("*", "sh", "local-a/a.sh"))
 
     def test_run_passes_the_scope_and_utc_to_every_job(self):

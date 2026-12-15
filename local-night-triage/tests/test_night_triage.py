@@ -969,11 +969,11 @@ class NightTriage(unittest.TestCase):
         self.assertEqual(verbs, {"reports list", "today", "task show", "task note",
                                  "reports acknowledge", "task edit"})
         pack = pinned_pack()
-        check = ("import importlib.machinery as m, importlib.util as u, json, sys\n"
-                 "sys.path[:0] = [sys.argv[1] + '/bin', sys.argv[1] + '/lib']\n"
-                 "loader = m.SourceFileLoader('sd_cli', sys.argv[1] + '/bin/sd')\n"
-                 "cli = u.module_from_spec(u.spec_from_loader('sd_cli', loader)); loader.exec_module(cli)\n"
-                 "for call in json.loads(sys.stdin.read()): cli.build_parser().parse_args(call)\n")
+        # bin/sd sets a path and runs lib/sd_pack/sd_main.py (pack sd:11310).
+        check = ("import json, sys\n"
+                 "sys.path[:0] = [sys.argv[1] + '/lib/sd_pack', sys.argv[1] + '/lib']\n"
+                 "import sd_main\n"
+                 "for call in json.loads(sys.stdin.read()): sd_main.build_parser().parse_args(call)\n")
         done = subprocess.run([sys.executable, "-c", check, str(pack)], input=json.dumps(calls),
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
