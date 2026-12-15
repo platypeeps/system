@@ -1161,6 +1161,86 @@ class NonblockingLogTest(unittest.TestCase):
         self.assertRegex(log, r"FAILED rc=[0-9]+")
 
 
+# A tee that has stopped: it reads nothing until the test makes its file.
+STUCK_TEE = f"""#!{sys.executable}
+import os, pathlib, sys, time
+while not (pathlib.Path(__file__).parent / "release").exists():
+    time.sleep(0.05)
+os.execv("/usr/bin/tee", ["tee", *sys.argv[1:]])
+"""
+
+
+class StuckLogTest(unittest.TestCase):
+    """REGRESSION (sd:14355 review), class: a log write that can block
+    stands before a step that ends the workload. Each case fills the log
+    pipe, with nothing reading it, and the job still has to end; its lines
+    reach the log once tee reads again."""
+
+    def setUp(self):
+        self.fx = Fixture()
+        self.addCleanup(self.fx.destroy)
+        self.bin = self.fx.tmp / "bin"
+        self.bin.mkdir()
+        tee = self.bin / "tee"
+        tee.write_text(STUCK_TEE)
+        tee.chmod(0o755)
+
+    def end_with_the_log_stuck(self, before="", timeout="", signal_runner=False):
+        """Start the job, see it end while tee reads nothing, then let tee
+        read. Returns the run's exit code and the log."""
+        pid_file, full = self.fx.tmp / "job.pid", self.fx.tmp / "full"
+        command = names_its_pid(pid_file, f'{before}{FILL_NONBLOCK}; : > "{full}"; sleep 61.8033')
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="$STUCK_JOB"\n' + timeout)
+        run = subprocess.Popen(
+            ["sh", str(self.fx.folder / "cron-jobs.sh"), "exec", "demo"],
+            env={"PATH": self.fx.path(self.bin), "HOME": str(self.fx.home),
+                 "SYSTEM_TOOLS_CONFIG": str(self.fx.config), "SD_REPORT_BIN": "/usr/bin/true",
+                 "CRON_JOBS_TIMEOUT_GRACE": "1", "STUCK_JOB": command},
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(run.wait)
+        self.addCleanup(kill_group, run.pid)
+        pid = job_pid(pid_file)
+        self.assertIsNotNone(pid, "the job never wrote its pid")
+        self.addCleanup(kill_group, pid)
+        deadline = time.monotonic() + 10
+        while not full.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(full.exists(), "the job never filled the log pipe")
+        if signal_runner:
+            run.terminate()
+        self.assertTrue(group_gone(pid, within=15), "the job outlived its end: the log write held it")
+        (self.bin / "release").touch()
+        code = run.wait(timeout=30)
+        return code, (self.fx.logs / "demo.log").read_text()
+
+    def test_a_timeout_ends_the_job(self):
+        code, log = self.end_with_the_log_stuck(timeout='JOB_TIMEOUT="3"\n')
+        self.assertEqual(code, 124, log[-500:])
+        self.assertIn("timed out after 3s (JOB_TIMEOUT)", log)
+        self.assertIn("sleep 61.8033", log)
+        self.assertNotIn("sending KILL", log)
+        self.assertIn("FAILED rc=124", log)
+
+    def test_a_timeout_kills_a_job_that_ignores_term(self):
+        code, log = self.end_with_the_log_stuck(before='trap "" TERM; ', timeout='JOB_TIMEOUT="3"\n')
+        self.assertEqual(code, 124, log[-500:])
+        self.assertIn("still running 1s after TERM; sending KILL", log)
+
+    def test_a_timeout_with_no_process_tree_ends_the_job(self):
+        ps = self.bin / "ps"
+        ps.write_text("#!/bin/sh\nexit 1\n")
+        ps.chmod(0o755)
+        code, log = self.end_with_the_log_stuck(timeout='JOB_TIMEOUT="3"\n')
+        self.assertEqual(code, 124, log[-500:])
+        self.assertRegex(log, r"process tree of group \d+ unknown")
+
+    def test_a_signal_to_the_runner_ends_the_job(self):
+        code, log = self.end_with_the_log_stuck(signal_runner=True)
+        self.assertEqual(code, -signal.SIGTERM, log[-500:])
+        self.assertIn("\nSD_REPORT_ATTENTION: interrupted by a signal to the runner", log)
+        self.assertRegex(log, r"FAILED rc=[0-9]+")
+
+
 class FixtureCleanupTest(unittest.TestCase):
     """What Fixture.destroy does with a process a test left running."""
 
