@@ -1242,10 +1242,26 @@ lock_is_live() { # lock file
 # A terminal on stdin is swapped for /dev/null: a background group that reads
 # it is stopped, and a hand-run would hang where a scheduled one, whose stdin
 # is /dev/null already, does not.
+#
+# The job shares the log's open file with the runner, and claude leaves it
+# O_NONBLOCK. With tee behind, the next write then got EAGAIN: `cat` cut a
+# long reply, and `set -e` failed a good run (sd:14355). So whoever writes
+# to the log after a job started clears the flag first: perl before its own
+# lines, unblock_log for the shell.
 # shellcheck disable=SC2016 # perl source, expanded by perl
-RUN_BOUNDED='use strict; use POSIX (); use Time::HiRes ();
+UNBLOCK_LOG='use Fcntl ();
+sub unblock_log {
+  for my $fh (*STDOUT, *STDERR) {
+    my $flags = fcntl($fh, Fcntl::F_GETFL(), 0) or next;
+    fcntl($fh, Fcntl::F_SETFL(), $flags & ~Fcntl::O_NONBLOCK()) if $flags & Fcntl::O_NONBLOCK();
+  }
+}'
+unblock_log() { perl -e "$UNBLOCK_LOG unblock_log();" || true; }
+# shellcheck disable=SC2016 # perl source, expanded by perl
+RUN_BOUNDED="$UNBLOCK_LOG"'
+use strict; use POSIX (); use Time::HiRes ();
 my ($job, $limit, $grace, @cmd) = @ARGV;
-sub say_log { printf STDERR "[%s] %s %s\n", $job, POSIX::strftime("%Y-%m-%dT%H:%M:%S%z", localtime), $_[0] }
+sub say_log { unblock_log(); printf STDERR "[%s] %s %s\n", $job, POSIX::strftime("%Y-%m-%dT%H:%M:%S%z", localtime), $_[0] }
 my $pid = fork;
 defined $pid or do { say_log("cannot start the job: $!"); exit 1 };
 if (!$pid) {
@@ -1324,6 +1340,7 @@ run_bounded() { # job, seconds, command...
   EXEC_IN_JOB=1
   perl -e "$RUN_BOUNDED" "$job" "$limit" "$JOB_GRACE" "$@" || rc=$?
   EXEC_IN_JOB=""
+  unblock_log
   return "$rc"
 }
 
@@ -1362,6 +1379,7 @@ exec_exit() {
     # log, the report and the push; the grade stays the job's own: at risk
     # unless it already logged its data-safe line (ruling on sd:6030).
     if [ -n "$EXEC_IN_JOB" ]; then
+      unblock_log
       echo "[$EXEC_JOB] $(date '+%Y-%m-%dT%H:%M:%S%z') $INTERRUPTED"
       echo "SD_REPORT_ATTENTION: $INTERRUPTED"
       stop_workload "$EXEC_JOB"
