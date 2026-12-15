@@ -246,7 +246,11 @@ for example `JOB_ALLOWED_TOOLS="Read Grep Bash(gh pr view:*)"`.
 `mcp__alpha__<tool>` rule; any other name, or a name in a job with no
 `JOB_ALLOWED_TOOLS`, refuses the run with one line naming the job and the
 server (sd:14045).
-`JOB_DISALLOWED_TOOLS` adds deny rules. A prompt job that sets neither still
+`JOB_DISALLOWED_TOOLS` adds deny rules. `--restricted` loads no skills, so a
+`Skill` rule is refused at load: have the prompt read the skill's file
+instead (sd:14085). So is a rule list that cannot be read (an unclosed
+parenthesis or quote). `watchdog` names such an installed job as `INVALID`
+in its report and goes on with the others. A prompt job that sets neither still
 runs with `--dangerously-skip-permissions` and logs
 `permissions: unrestricted`, and `watchdog` flags it each day (sd:13576).
 `JOB_UNRESTRICTED=1` is a legacy job's explicit opt-in to that skip; it
@@ -344,7 +348,11 @@ the first non-zero exit, then one `recovered` line at the next success
 One failure pushes to the phone: one that puts data at risk (sd:5997). A
 failed run that proved its data safe prints
 `SD_REPORT_ATTENTION: data safe, one step failed: <step>`, and any other
-failure is at risk (ruling on sd:6030). Only the run's own lines count. A
+failure is at risk (ruling on sd:6030). A run that fails before its
+workload starts (a job file refused at load, a `JOB_DIR` it cannot enter,
+no agent to start) touched no data, and the wrapper prints that line for it,
+after a `starting (refused: <step>)` line when the run had not printed its
+own: the report grades only lines after the run's start line (sd:14085). Only the run's own lines count. A
 signal that ends the runner while the job runs, such as launchd's TERM at
 shutdown, is named as the cause in the log, the report and the push
 (`interrupted by a signal to the runner`), and the grade stays the job's.

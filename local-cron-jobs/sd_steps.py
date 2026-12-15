@@ -224,11 +224,12 @@ def own_calendar(path: Path, run=subprocess.run):
     return value if done.returncode == 0 and value else UNKNOWN
 
 
-def installed_agent(step: str, environ) -> bool:
-    """Whether the step's own plist is installed, at the path cron-jobs.sh
-    install writes (plist_for): ~/Library/LaunchAgents/<prefix>.cron.<step>.plist,
-    the prefix as st_label_prefix reads it. False when it cannot be told:
-    the runner then runs the step rather than leave it to no agent."""
+def installed_agent(step: str, environ) -> str | None:
+    """The step's label when its own plist is installed, at the path
+    cron-jobs.sh install writes (plist_for):
+    ~/Library/LaunchAgents/<prefix>.cron.<step>.plist, the prefix as
+    st_label_prefix reads it. None when it cannot be told: the runner
+    then runs the step rather than leave it to no agent."""
     home = environ.get("HOME") or os.path.expanduser("~")
     try:
         # Here, not at the top: the other steps need no lib/ beside them.
@@ -236,9 +237,31 @@ def installed_agent(step: str, environ) -> bool:
             sys.path.insert(0, str(HERE.parent / "lib"))
         import system_tools_config
         prefix = system_tools_config.label_prefix(dict(environ))
-        return Path(home, "Library/LaunchAgents", f"{prefix}.cron.{step}.plist").is_file()
+        label = f"{prefix}.cron.{step}"
+        return label if Path(home, "Library/LaunchAgents", f"{label}.plist").is_file() else None
     except (ImportError, OSError, ValueError, UnicodeError):
-        return False
+        return None
+
+
+# launchctl print's exit for a label launchd does not hold ("could not
+# find service"), as local-repo-sync's svc_state reads it.
+NOT_LOADED = 113
+
+
+def loaded_agent(label: str, run=subprocess.run) -> bool | None:
+    """Whether launchd holds the label: a plist on disk that a failed
+    bootstrap or a bootout left unloaded runs no calendar (sd:13920).
+    False only on launchctl's own not-found exit; None when it gives no
+    answer (a timeout, a signal, another exit, no launchctl). Unknown is
+    no "not loaded": the step's calendar may still run it, and a second
+    run of sd-db-backup pushes an older snapshot out (sd:14085)."""
+    try:
+        code = run(["launchctl", "print", f"gui/{os.getuid()}/{label}"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   stdin=subprocess.DEVNULL, timeout=30).returncode
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return True if code == 0 else False if code == NOT_LOADED else None
 
 
 def job_names(steps: list[str]) -> list[str]:
@@ -287,11 +310,23 @@ def plan(environ, step: str, run=subprocess.run, say=print) -> tuple[bool, str |
         say(f"skipped: {step} is not one of this machine's jobs (~/{WANTED})")
         return False, None
     kept = kept_calendar(step, path, run, say)
-    if kept and not installed_agent(step, environ):
-        # A lost plist runs no calendar: left out, the step ran nowhere
-        # (lead review, sd:13704).
-        say(f"runs here: {step} has a calendar but no installed agent")
-        kept = None
+    if kept:
+        label = installed_agent(step, environ)
+        if label is None:
+            # A lost plist runs no calendar: left out, the step ran nowhere
+            # (lead review, sd:13704).
+            say(f"runs here: {step} has a calendar but no installed agent")
+            kept = None
+        else:
+            loaded = loaded_agent(label, run)
+            if loaded is False:
+                say(f"runs here: {step} has a calendar but launchd has not loaded its agent")
+                kept = None
+            elif loaded is None:
+                # The calendar guard holds: run beside a calendar that
+                # may still fire, the step ran twice (sd:14085).
+                kept = (kept.replace(" keeps ", " may keep ", 1)
+                        + f": launchctl could not say whether {label} is loaded")
     return True, kept
 
 

@@ -370,6 +370,34 @@ timeout_seconds() { # value
   esac
 }
 
+# The tool names in a JOB_ALLOWED_TOOLS list, one per line: `Bash(gh pr view:*)`
+# gives Bash, `mcp__srv__tool` and `Write(/tmp/a b)` give themselves and Write.
+# Rules split on space, comma and tab outside parentheses; inside them a
+# double-quoted span may hold a parenthesis. Exits 1 on a list it cannot read
+# (an unclosed parenthesis or quote, a stray close), never guesses (sd:14085).
+allowed_tool_names() { # rules
+  printf '%s\n' "$1" | awk '
+    function emit() { if (name != "") print name; name = "" }
+    { text = text $0 "\n" }
+    END {
+      depth = 0; quoted = 0; name = ""
+      for (i = 1; i <= length(text); i++) {
+        c = substr(text, i, 1)
+        if (depth > 0) {
+          if (c == "\\") i++
+          else if (c == "\"") quoted = !quoted
+          else if (!quoted && c == "(") depth++
+          else if (!quoted && c == ")") depth--
+        } else if (c == "(") { emit(); depth = 1 }
+        else if (c == ")") bad = 1
+        else if (c ~ /[ ,\t\n]/) emit()
+        else name = name c
+      }
+      emit()
+      exit (bad || depth > 0 || quoted) ? 1 : 0
+    }'
+}
+
 load_job() {
   local f; f="$(job_file "$1")"
   [ -f "$f" ] || { echo "ERROR: no such job '$1' (expected $f)" >&2; exit 1; }
@@ -387,6 +415,16 @@ load_job() {
   fi
   if [ -n "$JOB_ALLOWED_TOOLS" ] && [ -n "$JOB_UNRESTRICTED" ]; then
     echo "ERROR: $f sets both JOB_ALLOWED_TOOLS and JOB_UNRESTRICTED — pick one" >&2; exit 1
+  fi
+  # --restricted loads no skills, so a Skill rule can never match (sd:14085).
+  local rule_names
+  rule_names="$(allowed_tool_names "$JOB_ALLOWED_TOOLS")" || {
+    echo "ERROR: $f: JOB_ALLOWED_TOOLS cannot be read (an unclosed parenthesis or quote, or a stray ')'): $JOB_ALLOWED_TOOLS" >&2
+    exit 1
+  }
+  if printf '%s\n' "$rule_names" | grep -qx 'Skill'; then
+    echo "ERROR: $f: JOB_ALLOWED_TOOLS names Skill, but an allowlisted job runs --restricted, which loads no skills; drop the rule and have the prompt read the skill's file, or set JOB_UNRESTRICTED=1 instead" >&2
+    exit 1
   fi
   case "$JOB_UNRESTRICTED" in
     ""|1) ;;
@@ -418,7 +456,13 @@ cmd_verify() {
     return 1
   fi
   tmp="$(mktemp -d)"
-  ( AGENT_DIR="$tmp"; load_job "$job"; write_plist "$job" )
+  # A definition that will not load has no plist to compare: say so, rather
+  # than read as a differing plist, and leave no scratch folder (sd:14085).
+  if ! ( AGENT_DIR="$tmp"; load_job "$job"; write_plist "$job" ); then
+    echo "  INVALID $job — its definition does not load (cron-jobs.sh list $job)"
+    rm -rf "$tmp"
+    return 1
+  fi
   accepted="$(accepted_plist_for "$job")"
   if ! cmp -s "$tmp/$(label_for "$job").plist" "$installed"; then
     echo "  STALE   $job — installed plist differs from the generator"
@@ -745,7 +789,7 @@ push_at_risk() { # job, exit code, log offset of this run's own output, [cause; 
   if st_bounded 60 sh "$ROOT/../local-notify/notify.sh" \
       -t "$job failed on $(hostname -s): data at risk" -p high -c ntfy \
       "${cause}exit $rc, and the run did not grade its data safe. Today has the report; log: ~/.local/state/system/cron-jobs/logs/$job.log" \
-      >/dev/null 2>&1 8>&-; then
+      >/dev/null 2>&1 8>&- 9>&-; then
     date '+%Y-%m-%dT%H:%M:%S%z' > "$pushed" || true
   else
     echo "[$job] the at-risk push did not go out; the next failing run tries again" >&2
@@ -769,14 +813,15 @@ TEE_FIFO=""
 start_tee() { # log path
   # Is stdout already this file? Device+inode is the obvious test, but
   # /dev/fd/1 reports the devfs device rather than the file's, so compare
-  # inodes. Read through a duplicate on fd 9: inside $( ) fd 1 is the
+  # inodes. Read through a duplicate on fd 6: inside $( ) fd 1 is the
   # substitution's pipe, and stat'ing that compares the pipe to the log and
   # always disagrees — which duplicated every line of a launchd run.
   # Not isatty: `run` redirected into a file or piped to a pager is still a
   # hand-run and still has to reach the log.
-  exec 9>&1
-  tee_fd=$(stat -f '%i' /dev/fd/9 2>/dev/null || true)
-  exec 9>&-
+  # Not fd 9, which holds HOME's lock (home_lock).
+  exec 6>&1
+  tee_fd=$(stat -f '%i' /dev/fd/6 2>/dev/null || true)
+  exec 6>&-
   if [ -f "$1" ] && [ -n "$tee_fd" ] &&
      [ "$tee_fd" = "$(stat -f '%i' "$1" 2>/dev/null)" ]; then
     return 0
@@ -786,7 +831,7 @@ start_tee() { # log path
   if ! mkfifo "$TEE_FIFO" 2>/dev/null; then TEE_FIFO=""; return 0; fi
   # Without the job's lock (fd 8): tee is a helper, not the job, and one left
   # blocked after a killed runner would otherwise hold the lock for good.
-  tee -a "$1" < "$TEE_FIFO" 8>&- &
+  tee -a "$1" < "$TEE_FIFO" 8>&- 9>&- &
   TEE_PID=$!
   exec 3>&1 4>&2 > "$TEE_FIFO" 2>&1
 }
@@ -1076,6 +1121,25 @@ EXEC_STARTED=""
 EXEC_RUN=""
 EXEC_OFFSET=0
 EXEC_OWN_OFFSET=0
+# Set while a run owes an outcome but has not started its workload: what
+# fails then touched no data (sd:14085).
+EXEC_PRESTART=""
+# Set once this run printed its `starting` line.
+EXEC_START_LOGGED=""
+
+# A step that failed before the workload started grades the run's data
+# safe, once, so push_at_risk pages no phone for a job file to fix
+# (sd:14085 lane review). Clears EXEC_PRESTART. The pack's ingest reads
+# only the marks after the run's one `starting` line (reporting._grade)
+# and files a run with none at risk, so a run refused before that line
+# prints one first.
+prestart_safe() { # step
+  [ -n "$EXEC_PRESTART" ] || return 0
+  EXEC_PRESTART=""
+  [ -n "$EXEC_START_LOGGED" ] \
+    || echo "[$EXEC_JOB] $(date '+%Y-%m-%dT%H:%M:%S%z') starting (refused: $1)"
+  echo "SD_REPORT_ATTENTION: data safe, one step failed: $1, before the job started"
+}
 
 # The job's lock is a kernel `flock` on `logs/.<job>.flock`, taken on fd 8
 # (sd:1251). The kernel releases it when the last process holding the file
@@ -1085,8 +1149,11 @@ EXEC_OWN_OFFSET=0
 # with a pid in it needed a liveness guess and a remove-and-retake that two
 # runs could both win. Perl, because macOS ships no flock(1); `>&=` locks the
 # shell's own open file, so the lock outlives the perl that took it.
+# CRON_JOBS_LOCK_FD names fd 9 for home_lock alone; one from the
+# environment would move every fd 8 lock.
+unset CRON_JOBS_LOCK_FD
 # shellcheck disable=SC2016 # perl source, expanded by perl
-LOCK_TAKE='use Fcntl ":flock"; open(my $fh, ">&=", 8) or exit 2; flock($fh, LOCK_EX|LOCK_NB) or exit 1; if (@ARGV) { my @held = stat($fh); my @named = stat($ARGV[0]); exit 3 unless @held && @named && $held[0] == $named[0] && $held[1] == $named[1]; } exit 0'
+LOCK_TAKE='use Fcntl ":flock"; open(my $fh, ">&=", $ENV{CRON_JOBS_LOCK_FD} || 8) or exit 2; flock($fh, LOCK_EX|LOCK_NB) or exit 1; if (@ARGV) { my @held = stat($fh); my @named = stat($ARGV[0]); exit 3 unless @held && @named && $held[0] == $named[0] && $held[1] == $named[1]; } exit 0'
 # Takes the lock on file $1, already open on fd 8. LOCK_TAKE, given the
 # path, exits 3 when the path no longer names the file it locked: the
 # move of logs/ parked or moved it between the open and the lock
@@ -1115,6 +1182,25 @@ take_lock() { # lock file
     exec 8>>"$1" || { rc=2; break; }
   done
   [ -z "$gated" ] || exec 6>&-
+  [ "$rc" -eq 0 ] || return "$rc"
+  home_lock "$1"
+}
+# A lock in a moving checkout's logs/ (logs_move.py beside it, under
+# HOME) is not the only one: a run that started after the move holds
+# HOME's. So such a lock comes with HOME's, on fd 9, or a hand rerun
+# while the move waits, or an install through a legacy plist naming
+# logs/, missed a run in progress (sd:13917). Never moved: the move
+# parks logs/' copy of an entry in both, never HOME's.
+home_lock() { # lock file, held on fd 8
+  local dir="${1%/*}" rc=0
+  [ "$dir" != "$LOG_HOME" ] && [ ! -L "$dir" ] && [ -f "$dir/../logs_move.py" ] || return 0
+  case "$dir/" in
+    "${HOME%/}"/?*) [ -n "${HOME%/}" ] || return 0 ;;
+    *) return 0 ;;
+  esac
+  mkdir -p "$LOG_HOME" && exec 9>>"$LOG_HOME/${1##*/}" || return 2
+  CRON_JOBS_LOCK_FD=9 perl -e "$LOCK_TAKE" || rc=$?
+  [ "$rc" -eq 0 ] || exec 9>&-
   return "$rc"
 }
 GATE_TAKE='use Fcntl ":flock"; open(my $fh, ">&=", 6) or exit 2; $SIG{ALRM} = sub { exit 1 }; alarm 120; flock($fh, LOCK_EX) or exit 1; exit 0'
@@ -1280,6 +1366,7 @@ exec_exit() {
       echo "SD_REPORT_ATTENTION: $INTERRUPTED"
       stop_workload "$EXEC_JOB"
     fi
+    prestart_safe "job setup"
     echo "[$EXEC_JOB] $(date '+%Y-%m-%dT%H:%M:%S%z') FAILED rc=$code"
     notify_failure "$EXEC_JOB" "$code" || true
     record_outcome "$EXEC_JOB" "$code"
@@ -1804,6 +1891,7 @@ cmd_exec() { # invoked by launchd (and by `run`)
   EXEC_STARTED="$report_started"
   EXEC_RUN="$report_run"
   EXEC_OFFSET="$report_offset"
+  EXEC_PRESTART=1 EXEC_START_LOGGED=""
   # From here the run owes an outcome, and the trap above writes one for every
   # exit it can see. The marker is what a run that dies unseen leaves behind.
   record_attempt "$job"
@@ -1858,8 +1946,10 @@ if attrs:
   # the runner's reinstall too: the runner holds its lock.
   CRON_JOBS_RUN="${CRON_JOBS_RUN:+$CRON_JOBS_RUN }$job"; export CRON_JOBS_RUN
   echo "[$job] $(date '+%Y-%m-%dT%H:%M:%S%z') starting (cwd: $PWD)"
+  EXEC_START_LOGGED=1
   local rc=0 claude_bin debug_file="$LOG_DIR/$job.debug.$report_run.log"
   if [ -n "$JOB_COMMAND" ]; then
+    EXEC_PRESTART=""
     run_bounded "$job" "$JOB_TIMEOUT_SECONDS" bash -c "$JOB_COMMAND" || rc=$?
   # Resolved here and not at the top of the script: a missing agent is this
   # job's failure, and it reaches the log, failures.log and the report
@@ -1901,8 +1991,8 @@ if attrs:
     local skip_permissions="--dangerously-skip-permissions" job_tools="" mcp_config=""
     if [ -n "$JOB_ALLOWED_TOOLS" ]; then
       skip_permissions=""
-      job_tools="$(printf '%s\n' "$JOB_ALLOWED_TOOLS" | sed 's/([^)]*)//g' \
-        | tr ' ,\t' '\n\n\n' | grep -v -e '^$' -e '^mcp__' | sort -u | paste -sd, -)"
+      job_tools="$(allowed_tool_names "$JOB_ALLOWED_TOOLS" | grep -v '^mcp__' \
+        | sort -u | paste -sd, -)"
     else
       echo "[$job] $(date '+%Y-%m-%dT%H:%M:%S%z') permissions: unrestricted (no JOB_ALLOWED_TOOLS)"
     fi
@@ -1911,12 +2001,13 @@ if attrs:
     # hand-run's tee waited for ever on the copy of the FIFO that bash kept
     # while a redirect on run_bounded stood (sd:7105).
     # A refusal here comes before claude starts and touches no data, so it
-    # grades its data safe: no at-risk push for a job file to fix.
+    # grades its data safe: no at-risk push for a job file to fix. So does
+    # a quarantine that does not clear (prestart_safe at the end).
     if [ -n "$JOB_MCP_SERVERS" ]; then
       mcp_config="$STATE_DIR/$job.mcp.json"
       if ! { mkdir -p "$STATE_DIR" && python3 "$ROOT/mcp_servers.py" "$job" "$HOME/.claude.json" \
           "$mcp_config" "$JOB_MCP_SERVERS" "$JOB_ALLOWED_TOOLS"; }; then
-        echo "SD_REPORT_ATTENTION: data safe, one step failed: JOB_MCP_SERVERS check, before claude started"
+        prestart_safe "JOB_MCP_SERVERS check"
         rc=1
       fi
     fi
@@ -1926,6 +2017,7 @@ if attrs:
     elif ! agent_quarantine "$job" "$claude_bin"; then
       rc=1
     elif [ -n "$JOB_RESULT_OK" ]; then
+      EXEC_PRESTART=""
       run_bounded "$job" "$JOB_TIMEOUT_SECONDS" \
         sh -c 'reply="$1"; shift; exec "$@" > "$reply"' sh "$reply" \
         env SD_HANDOFF_RESTORE=0 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 \
@@ -1952,6 +2044,7 @@ if attrs:
       fi
       rm -f "$reply"
     else
+      EXEC_PRESTART=""
       run_bounded "$job" "$JOB_TIMEOUT_SECONDS" \
         env SD_HANDOFF_RESTORE=0 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 \
         "$claude_bin" -p "$JOB_PROMPT" \
@@ -1972,6 +2065,8 @@ if attrs:
   fi
 
   if [ "$rc" -ne 0 ]; then
+    # No agent, or one whose quarantine did not clear: none started.
+    prestart_safe "agent check"
     echo "[$job] $(date '+%Y-%m-%dT%H:%M:%S%z') FAILED rc=$rc"
     breaker_record "$job" "$rc"
   else
@@ -2088,7 +2183,7 @@ hold_job_lock() { # job
   }
   take_lock "$lock" || taken=$?
   [ "$taken" -ne 0 ] || return 0
-  exec 8>&-
+  exec 8>&- 9>&-
   if [ "$taken" -eq 1 ]; then
     echo "cron-jobs.sh: $1: a run is in progress; retry after it ends" >&2
   else
@@ -2320,7 +2415,7 @@ recover_interrupted() { # job
   # Copied, not moved: the record goes only once the reload below loads,
   # so a recovery killed after its bootout leaves the next one a trigger.
   if is_loaded "$job" && cmp -s "$pending" "$plist" && ! copy_whole "$pending" "$accepted"; then
-    exec 8>&-
+    exec 8>&- 9>&-
     echo "cron-jobs.sh: $job: could not save the loaded plist to $accepted; nothing changed" >&2
     return 1
   fi
@@ -2328,7 +2423,7 @@ recover_interrupted() { # job
     launchctl bootout "$DOMAIN/$(label_for "$job")" 2>/dev/null || true
     wait_unloaded "$job"
     if is_loaded "$job"; then
-      exec 8>&-
+      exec 8>&- 9>&-
       echo "cron-jobs.sh: $job: launchd still holds the label after bootout; an interrupted install is not recovered yet, retry" >&2
       return 1
     fi
@@ -2340,7 +2435,7 @@ recover_interrupted() { # job
     *"did not load"*) echo "failed: $job (interrupted install)$err" >&2 ;;
     *) echo "recovered: $job (an interrupted install)$err" ;;
   esac
-  exec 8>&-
+  exec 8>&- 9>&-
 }
 
 cmd_install() {
@@ -2362,7 +2457,7 @@ cmd_install() {
   hold_job_lock "$job" || { exec 7>&-; return 1; }
   # The helper's cancellation, read under the lock uninstall takes too.
   if [ -n "${REINSTALL_HELPER:-}" ] && [ ! -f "$(helper_plist_for "$job")" ]; then
-    exec 8>&- 7>&-
+    exec 8>&- 9>&- 7>&-
     echo "cancelled: $job: reinstall cancelled; uninstalled or installed since its run asked for it"
     return 0
   fi
@@ -2384,7 +2479,7 @@ cmd_install() {
   if [ ! -f "$accepted" ] && is_loaded "$job" && [ -f "$plist" ] &&
      ! { mkdir -p "$STATE_DIR" && copy_whole "$plist" "$accepted"; }; then
     echo "cron-jobs.sh: $job: could not save the loaded plist to $accepted; nothing changed" >&2
-    exec 8>&- 7>&-
+    exec 8>&- 9>&- 7>&-
     return 1
   fi
   if ! { mkdir -p "$AGENT_DIR" "$STATE_DIR" && write_plist "$job" "$new" &&
@@ -2394,7 +2489,7 @@ cmd_install() {
     # the next install's trigger, and this run wrote none.
     rm -f "$new"
     echo "cron-jobs.sh: $job: could not write $plist; nothing changed" >&2
-    exec 8>&- 7>&-
+    exec 8>&- 9>&- 7>&-
     return 1
   fi
   # The pending copy goes in before the old label goes out: a pending copy
@@ -2410,14 +2505,14 @@ cmd_install() {
   if is_loaded "$job"; then
     rm -f "$new"
     echo "cron-jobs.sh: $job: launchd still holds the old label after bootout; nothing changed" >&2
-    exec 8>&- 7>&-
+    exec 8>&- 9>&- 7>&-
     return 1
   fi
   if ! mv "$new" "$plist"; then
     rm -f "$new"
     err="failed: $job (could not replace $plist)$(restore_accepted "$job" "$plist" "$accepted")"
     echo "$err" >&2
-    exec 8>&- 7>&-
+    exec 8>&- 9>&- 7>&-
     return 1
   fi
   # One retry: a refused bootstrap is reported, never followed by `installed:`.
@@ -2428,7 +2523,7 @@ cmd_install() {
       err="failed: $job ($(printf '%s' "$err" | tr '\n' ' ' | sed 's/ *$//'))"
       err="$err$(restore_accepted "$job" "$plist" "$accepted")"
       echo "$err" >&2
-      exec 8>&- 7>&-
+      exec 8>&- 9>&- 7>&-
       return 1
     fi
   fi
@@ -2450,7 +2545,7 @@ cmd_install() {
     err="failed: $job (launchctl enable $(printf '%s' "$err" | tr '\n' ' ' | sed 's/ *$//'))"
     printf '%s\n' "$err" > "$(failed_record_for "$job")" || true
     echo "$err" >&2
-    exec 8>&- 7>&-
+    exec 8>&- 9>&- 7>&-
     return 1
   fi
   # Any install that loads the job repairs what a failed deferred reinstall
@@ -2458,7 +2553,7 @@ cmd_install() {
   # It supersedes a queued helper too, under the install lock: that one
   # would put its older request back once its run ends (review).
   rm -f "$(failed_record_for "$job")" "$(helper_plist_for "$job")"
-  exec 8>&- 7>&-
+  exec 8>&- 9>&- 7>&-
   if [ -n "$unrecorded" ]; then
     echo "failed: $job ($unrecorded)" >&2
     return 1
@@ -2493,7 +2588,7 @@ cmd_uninstall() {
       launchctl bootout "$DOMAIN/$(reinstall_label "$job")" 2>/dev/null || true
     fi
     ! is_loaded "$job" || launchctl bootout "$DOMAIN/$(label_for "$job")" 2>/dev/null || true
-    exec 8>&-
+    exec 8>&- 9>&-
   fi
   # Still under the install lock: an install waiting on it sees no state.
   rm -f "$(plist_for "$job")" "$(failed_record_for "$job")" "$(accepted_plist_for "$job")" \
@@ -2748,13 +2843,23 @@ cmd_logs() {
 # with the exceptions the README names (pack sd:4641). The host stays in each
 # line, as every host files under one job name.
 cmd_watchdog() {
-  local job dom dow max age ref now stale last at since=""
+  local job dom dow max age ref now stale last at reason since=""
   now=$(date +%s)
   stale="$LOG_DIR/.watchdog-stale"
   : > "$stale"
   for job in $(all_jobs); do
     [ -f "$(plist_for "$job")" ] || continue  # not installed on this machine
     [ "$job" = "watchdog-daily" ] && continue # its own log is this run
+    # One job that will not load (a refused rule list, a bad schedule) is
+    # named, not allowed to end the run before the others report (sd:14085).
+    if reason="$( (load_job "$job") 2>&1 >/dev/null)"; then :; else
+      reason="$(printf '%s\n' "$reason" | sed -n '1s|^ERROR: [^ ]*\.job: ||p;1q')"
+      echo "- $job: job definition does not load" >> "$stale"
+      since="$since$job: job definition does not load
+"
+      echo "INVALID $job (${reason:-see cron-jobs.sh list $job})"
+      continue
+    fi
     load_job "$job"
     # A prompt job that neither names its tools nor opts in runs with every
     # permission skipped: flag it until it migrates (sd:13576).

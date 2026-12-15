@@ -689,13 +689,22 @@ class CronRunnerWaitsForEditedStep(Case):
                    "#!/bin/sh\nGIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "
                    f"exec '{REAL_GIT}' \"$@\"\n")
         self.jobs.mkdir(parents=True)
+        # launchd holds a label once an install loaded it, but not a job
+        # named in FAIL_BOOTSTRAP: its bootstrap failed (sd:13920).
+        write_exec(self.root / "local-cron-jobs/cron-jobs.sh", CRON_JOBS_STUB.replace(
+            "exit 0\n",
+            '[ "$1" != install ] || [ "$2" = "${FAIL_BOOTSTRAP:-}" ] || : > "$CRON_LOG.loaded.$2"\n'
+            "exit 0\n"))
+        write_exec(self.stubs / "launchctl",
+                   '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$LAUNCHCTL_LOG"\n'
+                   '[ "$1" = print ] && [ -e "$CRON_LOG.loaded.${2##*.cron.}" ] || exit 1\n')
 
     def git(self, *args):
         subprocess.run([REAL_GIT, "-C", str(self.root), "-c", "user.name=t",
                         "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false",
                         *args], env=fixture_config.git_env(), check=True)
 
-    def stage(self, runner, edited=None):
+    def stage(self, runner, edited=None, **extra):
         """Every step of the runner as an untouched older copy, one edited
         (its calendar moved) when `edited` names it; the runner installed."""
         steps = RUNNER_STEPS[runner]
@@ -707,8 +716,9 @@ class CronRunnerWaitsForEditedStep(Case):
             (self.jobs / f"{step}.job").write_text(text)
             self.install_plist(step)
         self.install_plist(runner)
-        result = self.run_script("update", "cron", "--apply")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        result = self.run_script("update", "cron", "--apply", **extra)
+        if not extra:
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout
 
     def test_an_edited_step_holds_the_migration_and_the_runner(self):
@@ -923,6 +933,23 @@ class CronRunnerWaitsForEditedStep(Case):
                 self.assertIn(f"  UNKNOWN {steps[0]} — ", result.stdout)
                 for step in steps:
                     self.assertEqual((self.jobs / f"{step}.job").read_text(), self.olds[step][0])
+
+    def test_a_runner_launchd_did_not_load_leaves_its_steps_their_calendars(self):
+        # sd:13920: the steps went manual, then the runner's bootstrap
+        # failed, and no step ran that night. They wait for it to load.
+        for runner, steps in RUNNER_STEPS.items():
+            with self.subTest(runner=runner):
+                self.cron_log.write_text("")
+                out = self.stage(runner, FAIL_BOOTSTRAP=runner)
+                self.assertIn(f"  FAILED  {runner} — launchd has not loaded it", out)
+                for step in steps:
+                    copy = (self.jobs / f"{step}.job").read_text()
+                    self.assertEqual(copy, self.olds[step][1], step + "\n" + out)
+                # Loaded on the next update, the steps migrate.
+                out = self.stage(runner)
+                for step in steps:
+                    self.assertEqual((self.jobs / f"{step}.job").read_text(),
+                                     self.olds[step][0], step + "\n" + out)
 
     def test_untouched_steps_migrate_together_and_install_the_runner(self):
         for runner, steps in RUNNER_STEPS.items():

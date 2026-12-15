@@ -653,12 +653,12 @@ cmd_capture() {
     record_hash "$label" "$path" || return 1
     # The block is now shared.md's: a rule captured from below the Claude
     # part sits above it in shared.md, so the block's own order hashes
-    # differently and a second capture would refuse (sd:13682).
-    if [ -f "$STATE_DIR/$label.src" ]; then
-      managed source "$path" "$label" > "$STATE_DIR/$label.src.tmp" &&
-        mv "$STATE_DIR/$label.src.tmp" "$STATE_DIR/$label.src" ||
-        { rm -f "$STATE_DIR/$label.src.tmp"; return 1; }
-    fi
+    # differently and a second capture would refuse (sd:13682). Written
+    # even when record_hash dropped it: a CRLF block never matches the
+    # LF head `base` looks for, and the next capture needs it (sd:13876).
+    managed source "$path" "$label" > "$STATE_DIR/$label.src.tmp" &&
+      mv "$STATE_DIR/$label.src.tmp" "$STATE_DIR/$label.src" ||
+      { rm -f "$STATE_DIR/$label.src.tmp"; return 1; }
     echo "  captured $label -> prompt/shared.md"
   else
     echo "  [dry-run] would capture $label -> prompt/shared.md"

@@ -60,6 +60,22 @@ class Move(unittest.TestCase):
         self.assertEqual(run("--link", self.old, self.new).returncode, 0)
         self.assertFalse(self.new.exists())
 
+    def test_a_move_cut_before_its_link_gets_the_link_on_rerun(self):
+        # sd:13917 (4): killed between the rename and the symlink, OLD was
+        # gone, and a rerun saw nothing to move: the editable install that
+        # names OLD stayed broken.
+        (self.old / "a").write_text("1")
+        self.new.parent.mkdir(parents=True)
+        os.rename(self.old, self.new)
+        done = run("--link", self.old, self.new)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(self.old.is_symlink())
+        self.assertEqual((self.old / "a").read_text(), "1")
+        # Without --link a missing OLD stays missing.
+        self.old.unlink()
+        self.assertEqual(run(self.old, self.new).returncode, 0)
+        self.assertFalse(os.path.lexists(self.old))
+
     def test_an_existing_new_takes_each_entry_and_keeps_its_own(self):
         self.new.mkdir(parents=True)
         (self.new / "mine").write_text("new")

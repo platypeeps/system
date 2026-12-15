@@ -451,6 +451,49 @@ class PromptJobPermissionsTest(unittest.TestCase):
         self.assertIn("pick one", result.stderr + log)
         self.assertFalse(self.fx.claude_was_called())
 
+    def test_a_skill_rule_is_refused(self):
+        # sd:14085: --restricted loads no skills, so a Skill(...) rule can
+        # never match; cfp-watch ran 2 minutes and failed on the missing
+        # skill. Refuse it before claude starts, naming the rule.
+        for rules in ("Read Skill(watch-list) Grep", "Skill", "Read,Skill(x)"):
+            with self.subTest(rules=rules):
+                self.fx.write_job("nightly", PROMPT_JOB + f'JOB_ALLOWED_TOOLS="{rules}"\n')
+                result = self.fx.exec_job("nightly")
+                self.assertNotEqual(result.returncode, 0)
+                log = (self.fx.logs / "nightly.log").read_text()
+                self.assertIn("loads no skills", result.stderr + log)
+                self.assertFalse(self.fx.claude_was_called())
+
+    def test_every_rule_shape_gives_its_tool_name(self):
+        # sd:14085 review: the tool list reads Skill-free shapes alike: a
+        # quoted Bash prefix, an MCP tool name, Write/Edit paths, and a
+        # parenthesis inside a quoted prefix.
+        rules = ('Read mcp__srv__tool Bash(python3 "x y.py":*) Write(/tmp/a b) '
+                 'Edit(docs/*),Bash(grep -E "(a|b)":*)')
+        self.fx.write_job("nightly", PROMPT_JOB + f"JOB_ALLOWED_TOOLS='{rules}'\n")
+        result = self.fx.exec_job("nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = self.fx.claude_argv()
+        # sd:14045: --tools names built-in tools only; an mcp__ rule stays
+        # in --allowedTools alone.
+        self.assertEqual(self.flag(argv, "--tools"), "Bash,Edit,Read,Write")
+        self.assertEqual(self.flag(argv, "--allowedTools"), rules)
+
+    def test_an_unreadable_rule_list_is_refused_by_name(self):
+        for rules in ('Read Bash(gh pr view:*', 'Read Bash(echo "x:*)', 'Read )'):
+            with self.subTest(rules=rules):
+                self.fx.write_job("nightly", PROMPT_JOB + f"JOB_ALLOWED_TOOLS='{rules}'\n")
+                result = self.fx.exec_job("nightly")
+                self.assertNotEqual(result.returncode, 0)
+                log = (self.fx.logs / "nightly.log").read_text()
+                self.assertIn("JOB_ALLOWED_TOOLS cannot be read", result.stderr + log)
+                self.assertFalse(self.fx.claude_was_called())
+
+    def test_a_tool_named_like_skill_is_not_refused(self):
+        self.fx.write_job("nightly", PROMPT_JOB + 'JOB_ALLOWED_TOOLS="Read Bash(sd skill list:*)"\n')
+        result = self.fx.exec_job("nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     # sd:14045: an allowlisted job names the MCP servers it may load in
     # JOB_MCP_SERVERS; each needs an mcp__<server> rule in JOB_ALLOWED_TOOLS.
     SERVERS = {"alpha": {"command": "alpha-mcp", "args": ["--stdio"]},
@@ -861,6 +904,10 @@ class AgentQuarantineTest(unittest.TestCase):
         self.assertNotIn(f"xattr -d com.apple.quarantine {self.cask}", self.calls_of("xattr"))
         self.assertRegex(self.log, rf"\[nightly\] \S+ claude quarantine {why}")
         self.assertRegex(self.log, r"\[nightly\] \S+ FAILED rc=1")
+        # sd:14085 lane review: the agent never started, so the run grades
+        # its data safe and tries no at-risk push.
+        self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: ", self.log)
+        self.assertNotIn("at-risk push", result.stdout + result.stderr + self.log)
         # Fails at once, not at the job's 2 h limit.
         self.assertLess(self.elapsed, 30)
 
@@ -1564,6 +1611,54 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         self.assertTrue((old / ".other.unreported").exists())
         self.assertFalse((state / ".other.unreported").exists())
 
+    def test_a_deferred_run_also_takes_the_home_lock(self):
+        # sd:13917 (1): a run of `private` holds HOME's lock; `private`'s
+        # files stay in logs/, so a hand rerun of it writes there. It took
+        # logs/' lock alone, and two runs of one job ran at once. Since
+        # sd:14065 another job's held lock no longer keeps `private` in
+        # logs/; its waiting report beside a log in both places does.
+        state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
+        state.mkdir(parents=True, exist_ok=True)
+        (state / "private.log").write_text("other bytes\n")
+        old = self.fx.folder / "logs"
+        (old / "private.log").write_text("the run the record names\n")
+        (old / ".private.unreported").write_text("0 20260101T000000Z-1 1 2 1\n")
+        (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        with (state / ".private.flock").open("ab") as running:
+            fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = self.fx.exec_job("private", extra_env=self.extra_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("a report waits", result.stderr)
+        self.assertIn("skipped: previous run still active", result.stderr)
+        self.assertNotIn("[private]", (old / "private.log").read_text())
+        # With HOME's lock free the deferred run goes on, in logs/.
+        result = self.fx.exec_job("private", extra_env=self.extra_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("[private]", (old / "private.log").read_text())
+        self.assertEqual((state / "private.log").read_text(), "other bytes\n")
+
+    def test_a_home_lock_it_cannot_test_runs_nothing(self):
+        # sd:14085 lead review, class "a probe failure read as an answer":
+        # HOME's lock probe failing (perl exit 2) is no "free"; the run
+        # that writes in logs/ refuses rather than run beside one in HOME.
+        state = self.fx.home / ".local" / "state" / "system" / "cron-jobs" / "logs"
+        state.mkdir(parents=True, exist_ok=True)
+        (state / "private.log").write_text("other bytes\n")
+        old = self.fx.folder / "logs"
+        (old / "private.log").write_text("the run the record names\n")
+        (old / ".private.unreported").write_text("0 20260101T000000Z-1 1 2 1\n")
+        (self.extra2 / "private.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        stubs = self.fx.tmp / "home-lock-perl"
+        stubs.mkdir()
+        (stubs / "perl").write_text('#!/bin/sh\n[ "${CRON_JOBS_LOCK_FD:-}" != 9 ] || exit 2\n'
+                                    f"exec '{shutil.which('perl')}' \"$@\"\n")
+        (stubs / "perl").chmod(0o755)
+        result = self.fx.exec_job("private", extra_env={**self.extra_env(),
+                                                        "PATH": self.fx.path(stubs)})
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("could not take the lock", result.stderr)
+        self.assertNotIn("[private]", (old / "private.log").read_text())
+
     def test_the_move_holds_every_job_lock_while_it_moves(self):
         # Round 7, class check-then-act: the move probed each lock, let it
         # go, then moved; a run could take its lock in between and have it
@@ -2246,6 +2341,25 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
         self.assertNotIn("launchctl bootstrap", self.calls.read_text())
         # Unwritten, so `verify` still reads it STALE and the next install retries.
         self.assertEqual(self.plist().read_text(), "the plist launchd holds\n")
+
+    def test_a_legacy_plist_and_a_deferred_move_keep_a_home_run(self):
+        # sd:13917 (2): launchd still holds a plist naming the checkout's
+        # logs/, which holds files while the move waits, so install took
+        # logs/' lock and booted out a run that holds HOME's.
+        old = self.fx.folder / "logs"
+        (old / "demo.log").write_text("older code\n")
+        # Another job's run in logs/ makes the move wait.
+        other = open(old / ".other.flock", "a")
+        self.addCleanup(other.close)
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.hold()
+        for verb in ("install", "uninstall"):
+            with self.subTest(verb=verb):
+                self.plist().write_text("the plist launchd holds\n")
+                result = self.run_script(verb, "demo")
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("demo: a run is in progress; retry after it ends", result.stderr)
+                self.assertEqual(self.bootouts(), [])
 
     def test_uninstall_refuses_while_a_run_holds_the_lock(self):
         self.plist().write_text("the plist launchd holds\n")
@@ -4324,9 +4438,12 @@ class EveryRunLeavesAnOutcomeTest(unittest.TestCase):
         result = self.fx.exec_job("demo")
         self.assertNotEqual(result.returncode, 0)
         text = self.log_text()
-        # The `cd` precedes the "starting" line, so this run reaches neither
-        # that nor the end of the function. The trap is the only writer left.
-        self.assertNotIn("starting", text)
+        # The `cd` precedes the "starting (cwd: ...)" line, so this run
+        # reaches neither that nor the end of the function. The trap is the
+        # only writer left; since sd:14085 it prints the start line the
+        # pack's grade needs, naming the refusal.
+        self.assertNotIn("starting (cwd:", text)
+        self.assertRegex(text, r"(?m)^\[demo\] \S+ starting \(refused: job setup\)$")
         self.assertRegex(text, r"FAILED rc=[0-9]+")
 
     def test_the_failure_is_what_status_reads(self):
@@ -5822,6 +5939,109 @@ class FailureNotificationTest(unittest.TestCase):
         self.assertEqual(self.fx.exec_job("demo").returncode, 3)
         self.assertEqual(len(self.pushes()), 2, self.pushes())
 
+    # sd:14085 lane review: a run refused before its workload starts
+    # touched no data, so it grades itself safe and pages no phone. Every
+    # exit between the EXIT trap and the workload's start, one per case.
+    PRESTART = {
+        "a Skill rule": PROMPT_JOB + 'JOB_ALLOWED_TOOLS="Read Skill(watch-list)"\n',
+        "an unreadable rule list": PROMPT_JOB + "JOB_ALLOWED_TOOLS='Read Bash(gh pr view:*'\n",
+        "a prompt and a command": PROMPT_JOB + 'JOB_COMMAND="true"\n',
+        "an allowlist and the opt-out": PROMPT_JOB + 'JOB_ALLOWED_TOOLS="Read"\nJOB_UNRESTRICTED=1\n',
+        "a bad JOB_UNRESTRICTED": PROMPT_JOB + "JOB_UNRESTRICTED=yes\n",
+        "a bad grace": 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\nCRON_JOBS_TIMEOUT_GRACE=abc\n',
+        "a bad timeout": 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\nJOB_TIMEOUT=2d\n',
+        "no schedule": 'JOB_COMMAND="true"\n',
+        "an unusable JOB_DIR": 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n'
+                               'JOB_DIR=/nonexistent.example.test\n',
+    }
+
+    def assert_graded_safe(self, result):
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.pushes(), [])
+        self.assertFalse(self.fx.claude_was_called())
+        log = (self.fx.logs / "demo.log").read_text()
+        self.assertRegex(log, r"(?m)^SD_REPORT_ATTENTION: data safe, one step failed: .*"
+                              r"before the job started$")
+        self.assertNotIn("at-risk push", result.stdout + result.stderr + log)
+        self.assertIn("demo FAILED rc=", (self.fx.logs / "failures.log").read_text())
+
+    def test_a_run_refused_before_its_workload_pages_nothing(self):
+        for case, text in self.PRESTART.items():
+            with self.subTest(case=case):
+                (self.fx.logs / ".demo.pushed").unlink(missing_ok=True)
+                self.notify_log.unlink(missing_ok=True)
+                self.fx.write_job("demo", text)
+                self.assert_graded_safe(self.fx.exec_job("demo"))
+
+    def test_a_run_with_no_agent_to_start_pages_nothing(self):
+        self.fx.write_job("demo", PROMPT_JOB)
+        empty = self.fx.tmp / "no-brew"
+        empty.mkdir()
+        self.assert_graded_safe(self.fx.exec_job(
+            "demo", {"CLAUDE_BIN": "", "PATH": f"{self.fx.quiet}:/usr/bin:/bin",
+                     "HOMEBREW_PREFIX": str(empty)}))
+
+    def recording_sd(self):
+        """An sd that keeps the arguments of the run's `reports ingest`."""
+        calls = self.fx.tmp / "ingest-call.txt"
+        sd = self.fx.tmp / "recording-sd"
+        sd.write_text("#!/bin/sh\n[ \"$1 $2\" = 'reports ingest' ] || exit 0\n"
+                      f"printf '%s\\n' \"$@\" > '{calls}'\n")
+        sd.chmod(0o755)
+        return {"SD_REPORT_BIN": str(sd)}, calls
+
+    def pack_title(self, calls):
+        """The title the pinned pack's ingest gives the recorded run."""
+        from sd_db import reporting
+        from sd_db.database import connect
+        from sd_db.migrate import initialise
+        args = calls.read_text().splitlines()
+        flag = {args[i]: args[i + 1] for i in range(3, len(args) - 1) if args[i].startswith("--")}
+        path = self.fx.tmp / f"sd-{flag['--run-id']}.db"
+        initialise(path)
+        db = connect(path)
+        try:
+            reporting.ingest_log(
+                db, job=args[2], run_id=flag["--run-id"], started=flag["--started"],
+                ended=flag["--ended"], exit_code=int(flag["--exit-code"]),
+                log_path=flag["--log"], offset=int(flag["--offset"]))
+            return db.execute("SELECT title FROM item WHERE kind='report'").fetchone()["title"]
+        finally:
+            db.close()
+
+    def test_the_pack_files_a_refused_run_as_data_safe(self):
+        # sd:14085 lane review 2: the page was gone, but the pack's ingest
+        # grades only the marks after the run's one start line, and a run
+        # refused before it printed none, so it filed "data at risk".
+        env, calls = self.recording_sd()
+        empty = self.fx.tmp / "no-brew"
+        empty.mkdir()
+        cases = {**{case: (text, {}) for case, text in self.PRESTART.items()},
+                 "no agent": (PROMPT_JOB, {"CLAUDE_BIN": "", "HOMEBREW_PREFIX": str(empty),
+                                           "PATH": f"{self.fx.quiet}:/usr/bin:/bin"})}
+        for case, (text, extra) in cases.items():
+            with self.subTest(case=case):
+                calls.unlink(missing_ok=True)
+                self.fx.write_job("demo", text)
+                self.assertNotEqual(self.fx.exec_job("demo", {**env, **extra}).returncode, 0)
+                self.assertRegex(self.pack_title(calls),
+                                 r"^demo: data safe, one step failed: .*before the job started$")
+
+    def test_the_pack_files_a_failed_workload_at_risk(self):
+        env, calls = self.recording_sd()
+        self.assertEqual(self.fx.exec_job("demo", env).returncode, 3)
+        self.assertEqual(self.pack_title(calls), "demo: data at risk")
+
+    def test_a_failed_agent_run_still_pages(self):
+        # The grade covers only the steps before the workload: an agent
+        # that ran and failed may have written, so it still pages.
+        self.fx.write_job("demo", PROMPT_JOB + 'JOB_ALLOWED_TOOLS="Read"\n')
+        result = self.fx.exec_job("demo", {"FAKE_CLAUDE_EXIT": "4"})
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertTrue(self.fx.claude_was_called())
+        self.assertEqual(len(self.pushes()), 1, self.pushes())
+        self.assertNotIn("data safe", (self.fx.logs / "demo.log").read_text())
+
     def test_a_failure_graded_data_safe_pushes_nothing(self):
         self.job(f"echo {self.SAFE}; exit 3")
         self.assertEqual(self.fx.exec_job("demo").returncode, 3)
@@ -5856,13 +6076,17 @@ class FailureNotificationTest(unittest.TestCase):
         self.assertEqual(run.returncode, 3)
         self.assertIn("at-risk push did not go out", run.stderr)
 
-    def test_a_failure_the_trap_reports_pushes_too(self):
+    def test_a_failure_the_trap_reports_before_the_workload_pushes_nothing(self):
         # JOB_DIR that does not exist: the run ends before cmd_exec's end,
-        # and exec_exit writes its outcome and report.
+        # and exec_exit writes its outcome and report. It pushed until
+        # sd:14085: no workload ran, so the trap grades the data safe. A
+        # trap after the workload started still pushes:
+        # test_a_runner_ended_by_a_signal_names_it_and_stays_at_risk.
         self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n'
                                   f'JOB_DIR="{self.fx.tmp / "no-such-directory"}"\n')
         self.assertNotEqual(self.fx.exec_job("demo").returncode, 0)
-        self.assertEqual(len(self.pushes()), 1, self.pushes())
+        self.assertEqual(self.pushes(), [])
+        self.assertIn("demo FAILED rc=", (self.fx.logs / "failures.log").read_text())
 
     INTERRUPTED = "interrupted by a signal to the runner (shutdown, unload or ^C)"
 
@@ -6132,6 +6356,48 @@ class WatchdogTest(unittest.TestCase):
             run = self.watchdog()
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertNotIn("UNRESTRICTED", run.stdout)
+
+    def test_a_job_that_will_not_load_is_named_and_the_rest_still_report(self):
+        # sd:14085 review: one installed job with a Skill rule (or a rule
+        # list nobody can read) used to abort the run before any stale job
+        # was reported. Install and run keep refusing it; the watchdog names
+        # it and goes on.
+        bad = {"skilled": 'JOB_ALLOWED_TOOLS="Read Skill(watch-list)"',
+               "quoted": 'JOB_ALLOWED_TOOLS=\'Read Bash(python3 "x":*) Skill\'',
+               "broken": 'JOB_ALLOWED_TOOLS="Read Bash(gh pr view:*"'}
+        for name, line in bad.items():
+            self.install(name, 3600)
+            self.fx.write_job(name, PROMPT_JOB + line + "\n")
+        self.install("demo", 3 * 86400)
+        run = self.watchdog()
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        for name in bad:
+            self.assertRegex(run.stdout, rf"(?m)^INVALID {name} ")
+            self.assertRegex(run.stdout, rf"(?m)^SD_REPORT_ATTENTION: watchdog on \S+: {name}: "
+                                         r"job definition does not load$")
+        self.assertIn("STALE   demo", run.stdout)
+        self.assertNotIn("all installed jobs alive", run.stdout)
+
+    def test_verify_names_a_job_that_will_not_load_and_goes_on(self):
+        self.install("skilled", 3600)
+        self.fx.write_job("skilled", PROMPT_JOB + 'JOB_ALLOWED_TOOLS="Read Skill(x)"\n')
+        self.install("demo", 3600)
+        out = subprocess.run(
+            ["sh", str(self.fx.folder / "cron-jobs.sh"), "verify", "--all"],
+            env={"PATH": self.fx.path(), "HOME": str(self.fx.home),
+                 "SYSTEM_TOOLS_CONFIG": str(self.fx.config)},
+            capture_output=True, text=True, timeout=60)
+        self.assertRegex(out.stdout, r"(?m)^  INVALID skilled ")
+        self.assertRegex(out.stdout, r"(?m)^  STALE   demo ")
+        self.assertIn("verify failed for: demo skilled", out.stderr)
+
+    def test_every_rule_shape_is_a_job_that_loads(self):
+        self.install("demo", 3600)
+        self.fx.write_job("demo", PROMPT_JOB + 'JOB_ALLOWED_TOOLS=\'Read mcp__srv__tool '
+                          'Bash(python3 "x y.py":*) Write(/tmp/a b) Bash(grep -E "(a|b)":*)\'\n')
+        run = self.watchdog()
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("watchdog: all installed jobs alive", run.stdout)
 
     @staticmethod
     def stamp(ago):

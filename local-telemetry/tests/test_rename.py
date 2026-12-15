@@ -314,6 +314,34 @@ class OutOfTheCheckout(Base):
         [parked] = list(self.state.parent.glob("telemetry.from-checkout-*"))
         self.assertEqual((parked / "push-cursor.json").read_text(), '{"build": 1}')
 
+    def test_a_failed_rollback_push_keeps_the_home_cursor(self):
+        # sd:13917 (3): a rolled-back push failed and left only push.lock
+        # in the checkout's state/. Rolled forward, a push before start
+        # chose that folder, read no cursor and sent every event again.
+        import os
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "push-cursor.json").write_text('{"build": 9}')
+        rolled = self.folder / "state"
+        rolled.mkdir(exist_ok=True)
+        (rolled / "push.lock").write_text("")
+        stub = self.root / "bin" / "push-python"
+        stub.write_text('#!/bin/sh\nwhile [ "$1" != --state ]; do shift; done\n'
+                        'echo "$2" > "$STUB_DIR/push-state"\n', encoding="utf-8")
+        stub.chmod(0o755)
+        self.env["PYTHON"] = str(stub)
+        self.run_verb("push", expect=0)
+        chosen = (self.containers / "push-state").read_text().strip()
+        self.assertEqual(chosen, str(self.state))
+        # A rolled-back cursor older than HOME's loses too; a newer one wins.
+        (rolled / "push-cursor.json").write_text('{"build": 1}')
+        os.utime(rolled / "push-cursor.json", (1_000_000_000, 1_000_000_000))
+        self.run_verb("push", expect=0)
+        self.assertEqual((self.containers / "push-state").read_text().strip(), str(self.state))
+        os.utime(self.state / "push-cursor.json", (1_000_000_000, 1_000_000_000))
+        os.utime(rolled / "push-cursor.json", None)
+        self.run_verb("push", expect=0)
+        self.assertEqual((self.containers / "push-state").read_text().strip(), str(rolled))
+
     def test_of_two_cursors_the_newer_one_under_home_stays(self):
         import os
         self.state.mkdir(parents=True, exist_ok=True)
