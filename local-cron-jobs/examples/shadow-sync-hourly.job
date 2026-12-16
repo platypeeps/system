@@ -3,9 +3,10 @@
 # too, so the pr-attention read clears a merged PR's alert within the hour
 # (sd:8111). Its old name was shadow-sync-nightly (sd:13815): where no
 # copy has the new name, rename the installed copy and its profile line
-# in one config commit; where one has, remove the old copy and its line.
-# The next machine-setup update installs this one and removes the old
-# plist.
+# in one config commit; where one has, remove the old copy and change
+# its profile line to the new name: a profile with no line for this job
+# runs no sync. The next machine-setup update installs this one and
+# removes the old plist.
 # Collection errors retain the old watermark; cron's failure channel
 # reports a nonzero exit.
 # `sd shadow sync` waits about a minute for the database lock. A run still

@@ -726,9 +726,17 @@ class Promote(PromoteCase):
         step2 = (SCRIPT.parent / "REFERENCE.md").read_text().split("\n2. On the standby", 1)[1].split("\n3. ", 1)[0]
         lacks = step2.index("lacks `shadow-sync-hourly.job`")
         self.assertLess(step2.index("rename a `shadow-sync-nightly.job`", lacks), step2.index("copy `local-cron-jobs/examples/shadow-sync-hourly.job`", lacks))
-        self.assertIn("With both names there, remove the old one", step2)
-        example = (SCRIPT.parent.parent / "local-cron-jobs/examples/shadow-sync-hourly.job").read_text()
-        self.assertIn("where no copy has the new name", " ".join(example.replace("#", "").split()))
+        self.assertIn("With both names there, remove the old file", step2)
+        example = " ".join((SCRIPT.parent.parent / "local-cron-jobs/examples/shadow-sync-hourly.job")
+                           .read_text().replace("#", "").split())
+        self.assertIn("where no copy has the new name", example)
+        # Round 4: "remove ... its profile line" left a hub whose profile
+        # named only the old job with no shadow sync: no role list seeds
+        # shadow-sync-hourly on a plain hub. The line is changed, never dropped.
+        for text in (step2, example):
+            self.assertNotRegex(text, r"remove the old (one|copy) and its (profile )?line")
+            self.assertIn("change its profile line to", text)
+        self.assertIn("a hub with no `shadow-sync-hourly` profile line runs no sync", step2)
 
     def test_promotion_stops_the_old_name_left_loaded(self):
         """Review of sd:13815: a plist installed under the old name before
