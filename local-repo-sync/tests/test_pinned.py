@@ -610,6 +610,21 @@ class HeldLockSyncTest(unittest.TestCase):
         self.assertRegex(result.stdout, r"removed stale \S*/\.git/index\.lock, 60 min old")
         self.assertFalse(lock.exists(), "a git that had exited kept the stale lock")
 
+    def test_an_old_lock_is_kept_when_ps_gives_no_answer(self):
+        """sd:14323 class pass: ps exits 1 for a pid that is gone. Any other
+        failure is unknown, and a live git may hold the lock."""
+        f = self.fixture()
+        _, lock = self.held(f, 1)
+        self.hold(f, f.tmp)
+        for name, code in (("lsof", 1), ("ps", 2)):
+            (f.bin / name).write_text(f"#!/bin/sh\nexit {code}\n")
+            (f.bin / name).chmod(0o755)
+
+        result = f.run("sync", expect=0)
+
+        self.assertNotIn("removed stale", result.stdout)
+        self.assertTrue(lock.exists(), "a failed ps read as a git that is gone")
+
     def test_a_lock_younger_than_24_hours_is_skipped_with_its_age(self):
         """NEW. Operator ruling on sd:6308: under 24 h is a skip that
         lists the lock's age."""

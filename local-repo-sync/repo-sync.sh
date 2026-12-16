@@ -685,8 +685,11 @@ git_busy() {
     if ! lsof -nP -a -p "$g_pid" -Fn > "$TMPD/git_busy" 2>/dev/null; then
       # A git that exited since the listing is not at work, nor is a zombie,
       # one its parent has not reaped yet: it holds no file (sd:14323). One
-      # that runs and cannot be read is unknown.
-      g_stat=$(ps -o stat= -p "$g_pid" 2>/dev/null) || continue
+      # that runs and cannot be read is unknown, and so is a ps that fails
+      # with another code than 1, its "no such pid".
+      g_rc=0
+      g_stat=$(ps -o stat= -p "$g_pid" 2>/dev/null) || g_rc=$?
+      [ "$g_rc" -ne 1 ] || continue
       case $g_stat in Z*) continue ;; esac
       return 2
     fi
