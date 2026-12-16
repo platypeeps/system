@@ -857,5 +857,73 @@ class AliasesAndClients(Base):
         ])
 
 
+class PushHelpers(AliasesAndClients):
+    """sd:14151: `git send-pack`, git's other push programs and the dashed
+    `git-<name>` form reached no owner check."""
+
+    def test_send_pack_and_http_push_are_judged_by_their_url(self):
+        self.table([
+            ("git send-pack git@github.com:aaif/x.git main", "deny"),
+            ("git send-pack --force --receive-pack=rp git@github.com:aaif/x.git", "deny"),
+            ("git send-pack --remote mine git@github.com:aaif/x.git main", "deny"),
+            ("git send-pack --exec rp work:aaif/x.git main", "deny"),
+            ("git http-push --all https://github.com/aaif/x.git", "deny"),
+            ("git remote-https origin https://github.com/aaif/x.git", "deny"),
+            ("git send-pack $URL main", "deny"),
+            ("git -c alias.s=send-pack s git@github.com:aaif/x.git", "deny"),
+            ("echo main | xargs git-send-pack git@github.com:aaif/x.git", "deny"),
+            ("git send-pack git@github.com:operator/x.git HEAD:refs/heads/aaif/topic",
+             "allow"),
+            ("git http-push https://github.com/operator/x.git main", "allow"),
+        ], cwd=self.own)
+        self.table([
+            ("git send-pack git@github.com:operator/x.git main", "allow"),
+            ("git send-pack -h", "allow"),
+            ("git fetch-pack git@github.com:aaif/x.git main", "allow"),
+        ], cwd=self.theirs)
+
+    def test_a_helper_that_pushes_is_judged_by_its_remote(self):
+        self.table([
+            ("git subtree push --prefix lib upstream main", "deny"),
+            ("git subtree -P push push upstream main", "deny"),
+            ("git lfs push --all upstream", "deny"),
+            ("git pushall", "deny"),  # it may push to any remote
+            ("git pushall upstream", "deny"),
+            ("git other push", "deny"),
+            ("git pushall $R", "deny"),
+            ("git -c alias.subtree='push upstream' subtree", "deny"),
+            ("git subtree push --prefix lib origin main", "allow"),
+            ("git subtree pull --prefix lib upstream push", "allow"),
+            ("git subtree split -P lib -b push", "allow"),
+            ("git lfs push origin main", "allow"),
+            ("git lfs pull upstream", "allow"),
+            ("git pushall origin", "allow"),
+            ("git -c alias.pushf='push --force' pushf origin", "allow"),
+            ("git other upstream", "allow"),
+        ], cwd=self.fork)
+
+    def test_the_dashed_form_is_the_same_command(self):
+        self.table([
+            ("git-push", "deny"),
+            ("git-push origin main", "deny"),
+            ('"$(git --exec-path)/git-push" origin main', "deny"),
+            ("/usr/libexec/git-core/git-push origin main", "deny"),
+            ("git-lfs push origin", "deny"),
+            ("git-subtree push -P lib origin main", "deny"),
+            ("cd $X && git-push origin", "deny"),
+            ("git-push git@github.com:operator/x.git main", "allow"),
+            ("git-status", "allow"),
+            ("git-stash push", "allow"),
+            ("cat docs/git-push-notes.md", "allow"),
+            ("man git-push", "allow"),
+            ("cd $X && git-cliff --latest", "allow"),
+        ], cwd=self.theirs)
+        self.table([
+            ("git-push", "allow"),
+            ("git-push origin main", "allow"),
+            ("git-lfs push origin", "allow"),
+        ], cwd=self.own)
+
+
 if __name__ == "__main__":
     unittest.main()

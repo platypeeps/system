@@ -35,13 +35,13 @@ class ConfigClone(base.SyntheticHome):
         cmd = ["git"] + (["-C", str(cwd)] if cwd else []) + list(args)
         subprocess.run(cmd, check=True, env={**os.environ, **GIT_ENV}, capture_output=True)
 
-    def run_repos(self, *flags, remote=True):
+    def run_repos(self, *flags, remote=True, **extra):
         env = {"HOME": str(self.home), "PATH": f"{self.stubs}:/usr/bin:/bin:/usr/sbin:/sbin",
                "LANG": "en_US.UTF-8", "MACHINE_SETUP_STATE": str(self.state),
                **fixture_config.env(self.config_root), **GIT_ENV,
                "SYSTEM_TOOLS_LABEL_PREFIX": fixture_config.LABEL_PREFIX,
                "SD_PACK_ROOT": str(self.home / "no-pack"),
-               "MACHINE_SETUP_CONFIG_REMOTE": str(self.remote) if remote else ""}
+               "MACHINE_SETUP_CONFIG_REMOTE": str(self.remote) if remote else "", **extra}
         result = subprocess.run([str(self.folder / "machine-setup.sh"), "update", "repos", *flags],
                                 env=env, capture_output=True, text=True, cwd=self.cwd,
                                 stdin=subprocess.DEVNULL, timeout=120)
@@ -108,6 +108,77 @@ class ConfigClone(base.SyntheticHome):
         self.assertIn(f"PULLED  config root {self.config_root} to {self.head(other)[:7]}", out)
         self.assertEqual(self.head(self.config_root), self.head(other))
         self.assertEqual((self.config_root / "new.txt").read_text(), "other\n")
+
+    #: What ssh says with no key in the agent; the stub counts its calls.
+    NO_KEY = '#!/bin/sh\necho call >> "$SSH_CALLS"\necho "Permission denied (publickey)." >&2\nexit 255\n'
+
+    def no_key(self, https=None):
+        """Env for a GitHub ssh origin with an empty ssh agent; https, when
+        the retry takes it, is the local folder HTTPS (sd:14333)."""
+        # Named ssh: git asks any other name which ssh it is, one more call.
+        ssh = self.home.parent / "no-key/ssh"
+        ssh.parent.mkdir(exist_ok=True)
+        ssh.write_text(self.NO_KEY)
+        ssh.chmod(0o755)
+        self.ssh_calls = self.home.parent / "ssh-calls"
+        return {"GIT_SSH_COMMAND": str(ssh), "SSH_CALLS": str(self.ssh_calls),
+                "REPO_SYNC_GITHUB_HTTPS": https or f"file://{self.remote.parent}/"}
+
+    def failed(self, out):
+        return [line for line in out.splitlines() if "FAILED" in line]
+
+    def test_an_empty_ssh_agent_pulls_over_https(self):
+        """sd:14333: after a reboot the agent holds no key, and each full
+        update failed on this fetch alone. The origin stays ssh."""
+        self.committed_root()
+        for origin in ("git@github.com:system-config.git", "ssh://git@github.com/system-config.git"):
+            with self.subTest(origin=origin):
+                other = self.push_from_elsewhere(origin.partition(":")[0])
+                self.git(self.config_root, "remote", "set-url", "origin", origin)
+                out = self.run_repos("--apply", **self.no_key())
+                self.assertEqual(self.failed(out), [])
+                self.assertEqual(self.head(self.config_root), self.head(other))
+                self.assertIn(origin, (self.config_root / ".git/config").read_text())
+
+    def test_an_empty_ssh_agent_joins_over_https(self):
+        out = self.run_repos("--apply", **{
+            **self.no_key(), "MACHINE_SETUP_CONFIG_REMOTE": "git@github.com:system-config.git"})
+
+        self.assertIn(f"JOINED  config root {self.config_root}", out)
+        self.assertEqual(self.failed(out), [])
+
+    def test_an_empty_ssh_agent_names_a_copy_over_https(self):
+        """The remote's tip is read over https too, so a dry run names a
+        copy; a failed read called the same file DIFFERS."""
+        self.committed_root()
+        self.push_from_elsewhere("other")
+        (self.config_root / "new.txt").write_text("other\n")
+        self.git(self.config_root, "fetch", "-q", "origin")
+        self.git(self.config_root, "remote", "set-url", "origin", "git@github.com:system-config.git")
+
+        out = self.run_repos(**self.no_key())
+        self.assertIn(f"STALE   config root {self.config_root}/new.txt", out)
+        self.assertNotIn("DIFFERS config root", out)
+
+    def test_a_fetch_https_refuses_too_fails_once(self):
+        self.committed_root()
+        self.push_from_elsewhere("other")
+        before = self.head(self.config_root)
+        self.git(self.config_root, "remote", "set-url", "origin", "git@github.com:system-config.git")
+
+        out = self.run_repos("--apply", **self.no_key(https="nope://example.test/"))
+        failed = f"  FAILED  git -C {self.config_root} fetch -q origin (exit 128)"
+        self.assertEqual([line for line in self.failed(out) if line == failed], [failed])
+        self.assertEqual(self.head(self.config_root), before)
+
+    def test_only_a_github_ssh_origin_tries_https(self):
+        """Another host's origin has no https twin, so it is asked once."""
+        self.committed_root()
+        self.git(self.config_root, "remote", "set-url", "origin", "git@git.example.test:system-config.git")
+
+        out = self.run_repos("--apply", **self.no_key())
+        self.assertIn("FAILED  git -C", out)
+        self.assertEqual(self.ssh_calls.read_text().splitlines(), ["call"])
 
     def test_a_dry_run_does_not_pull(self):
         self.committed_root()

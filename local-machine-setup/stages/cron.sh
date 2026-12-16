@@ -504,6 +504,14 @@ stage_cron() {
       case "$owner" in
         0) if printf '%s\n' "$defined_jobs" | grep -qxF "$xj" &&
               ! { sd_hub_only "$LABEL_PREFIX.cron.$xj" && is_satellite && ! hub_holder; }; then
+             # A runner its `!` line drops is never uninstalled here: a step
+             # whose calendar did not come back would run nowhere (sd:13877).
+             if [ -f "$ROOT/local-cron-jobs/examples/$xj.job" ] &&
+                 case "$xj" in runner-*) true ;; *) false ;; esac &&
+                 [ -z "$(printf '%s\n' "$xj" | drop_negated "$(profile_drops "$PROFILE" cron)" exact)" ]; then
+               echo "  DIFFERS $xj — dropped by its ! line in $PROFILE.cron; left installed: it runs nothing while a step has its own calendar. Uninstall it with local-cron-jobs/cron-jobs.sh uninstall $xj only after an applied update with no line above that says FAILED, UNKNOWN or 'runs nowhere' for its steps; to keep it, remove the ! line"
+               continue
+             fi
              echo "  DIFFERS $xj — has a job file, but neither this profile nor this host's folder names it; left installed: add it to $PROFILE.cron, or run local-cron-jobs/cron-jobs.sh uninstall $xj"
            else
              echo "  EXTRA   $xj — installed but no longer in this profile"

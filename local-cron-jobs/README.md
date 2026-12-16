@@ -165,7 +165,9 @@ night. A runner runs the steps machine-setup's cron stage wants on its
 machine, from the stage's record `~/.local/state/cron-jobs/wanted`,
 and names each one it skips. The stage wants a runner when it wants
 any of its steps, so a profile that lists a step but not its runner
-still runs it; a `!runner-…` line drops the runner. A lost plist skips
+still runs it; a `!runner-…` line drops the runner. The stage leaves a
+dropped runner that has a job file installed, and its `DIFFERS <runner>`
+line says what to check before you uninstall it. A lost plist skips
 nothing. With no record, as on a
 machine set up by hand, every step with a job file runs and one with
 none is skipped and named. While a step it would run keeps a calendar

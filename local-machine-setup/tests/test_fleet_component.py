@@ -859,6 +859,45 @@ class CronRunnerWaitsForEditedStep(Case):
                 for step in steps:
                     self.assert_base_back(step, f"{runner} is not one of this machine's jobs", out)
 
+    def test_a_dropped_runner_with_a_job_file_stays_and_says_what_to_check(self):
+        """sd:13877 ruling: the stage never uninstalls a runner a
+        `!runner-…` line drops; its line says it runs nothing beside a
+        calendared step, and what to check before an uninstall by hand."""
+        for runner, steps in RUNNER_STEPS.items():
+            with self.subTest(runner=runner):
+                out = self.apply(runner, {s: self.olds[s][1] for s in steps},
+                                 profile=f"!{runner}\n",
+                                 runner_copy=(self.examples / f"{runner}.job").read_text())
+                self.assertIn(
+                    f"  DIFFERS {runner} — dropped by its ! line in personal.cron; left installed: "
+                    "it runs nothing while a step has its own calendar. Uninstall it with "
+                    f"local-cron-jobs/cron-jobs.sh uninstall {runner} only after an applied "
+                    "update with no line above that says FAILED, UNKNOWN or 'runs nowhere' for "
+                    "its steps; to keep it, remove the ! line\n", out)
+                self.assertNotIn(f"DIFFERS {runner} — has a job file", out)
+                self.assertNotIn("uninstall ", self.cron_calls(), out)
+
+    def test_a_runner_taken_back_runs_its_steps_again(self):
+        """sd:13877: with the `!runner-…` line gone, the next update wants
+        the runner and turns the calendars it had restored manual."""
+        for runner, steps in RUNNER_STEPS.items():
+            with self.subTest(runner=runner):
+                out = self.apply(runner, {s: self.olds[s][1] for s in steps},
+                                 profile=f"!{runner}\n",
+                                 runner_copy=(self.examples / f"{runner}.job").read_text())
+                for step in steps:
+                    self.assert_base_back(step, f"{runner} is not one of this machine's jobs", out)
+                (self.profiles / "personal.cron").write_text("".join(f"{s}\n" for s in steps))
+                result = self.run_script("update", "cron", "--apply")
+                out = result.stdout
+                self.assertEqual(result.returncode, 0, out + result.stderr)
+                self.assertNotIn(f"DIFFERS {runner}", out)
+                wanted = (self.home / ".local/state/cron-jobs/wanted").read_text().split()
+                self.assertIn(runner, wanted, out)
+                for step in steps:
+                    self.assertEqual((self.jobs / f"{step}.job").read_text(),
+                                     self.olds[step][0], step + "\n" + out)
+
     def test_a_restored_calendar_is_not_rewritten_on_the_next_run(self):
         """Class partial restore, over time: a restored copy read as an
         untouched older example, so each later run replaced it with the

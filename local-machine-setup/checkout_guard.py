@@ -18,8 +18,10 @@ agents write, so a copy of this file run from one protects nothing there.
   `git -C` or the working folder; and mkdir, touch, rm, rmdir, mv, tee,
   truncate on a path inside a root, the last argument of cp, ln, install
   and rsync, and a `>` or `>>` target, each judged like a file tool's path.
-  `cd` inside the command moves the working folder until its subshell ends,
-  and `NAME=value`, alone or after `export`, sets `$NAME` for later
+  `cd` inside the command moves the working folder until its subshell ends;
+  the shell takes a `..` there by name, through a symlink too, where the
+  kernel takes it from the folder the link names, so the reader keeps the
+  name and follows both (sd:14132). And `NAME=value`, alone or after `export`, sets `$NAME` for later
   commands; a name `readonly`, `declare`, `typeset`, `local` or
   `export -n` touches is unknown, and so is every name after a bare
   `readonly`. A quoted or escaped operator is plain text. Fetch,
@@ -130,9 +132,12 @@ ESCAPES = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n",
 # absolute path with no option, quote, `~`, `$`, glob or `..`, and `&&`
 # holds the rest; every other `cd` may fail
 PLAIN_CD = re.compile(r"cd +(/[A-Za-z0-9_.+@%,:=/-]*) *&&", re.ASCII)
+OPTION = re.compile(r"-[A-Za-z@]+", re.ASCII)
 CONTROL = re.compile(r"&>>|&>|>>|>&|>\||<<<|<<-|<<|<&|<>|[<>]|;;&|;;|;&|&&|\|\||\|&|[;&|()]")
 KEYWORDS = {"if", "then", "elif", "else", "fi", "while", "until", "for", "select", "do", "done",
             "case", "esac", "{", "}", "!"}
+CLOSERS = {"}", "fi", "done", "esac"}  # each ends a compound, which may carry a redirect
+OPENS = {"/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr"}  # a redirect to one works
 RESERVED = KEYWORDS | {"in", "function", "time", "[[", "]]"}  # quoted, each is a command
 COMPOUND = {"{", "if", "while", "until", "for", "select", "case"}  # `time` or `coproc` may lead
 BUDGET = 1024  # commands times worlds the reader may run; more reads as unsplittable
@@ -377,6 +382,30 @@ def resolve(path, cwd, variables, spend):
         text = text.translate(LITERAL)  # fields() read `~`; a `~` a value holds is text
         known = UNKNOWN not in text and (cwd is not None or os.path.isabs(text))
         out.append(os.path.realpath(os.path.join(cwd or "/", text)) if known else None)
+    return out
+
+
+def entered(path, cwd, variables, spend, physical=False):
+    """Every folder a `cd` to PATH may enter, as the shell names it; None for
+    one the reader cannot know.
+
+    A shell drops each `..` with the name before it, so `cd link/..` stays
+    where `link` is; `cd -P` and `set -P` (PHYSICAL: the first, which the
+    reader sees) take the parent of the folder the link names. Where the two
+    differ, both are folders it may enter (sd:14132).
+    """
+    out = []
+    for text in fields(path, variables, cwd, spend):
+        text = text.translate(LITERAL)
+        if UNKNOWN in text or cwd is None and not os.path.isabs(text):
+            out.append(None)
+            continue
+        full = os.path.join(cwd or "/", text)
+        real, name = os.path.realpath(full), os.path.normpath(full)
+        if physical or os.path.realpath(name) != real:
+            out.append(real)
+        if not physical:
+            out.append(name)
     return out
 
 
@@ -656,7 +685,8 @@ def is_operator(token):
 
 
 def items(command):
-    """The command as ("cmd", words, redirect targets) and ("op", operator) items.
+    """The command as ("cmd", words, write targets, may fail) and ("op", operator)
+    items; MAY FAIL when a redirection, read or write, may not open.
 
     A quoted operator stays a word; a run such as `&&;` (`&&` then a newline)
     splits into the shell's operators.
@@ -670,7 +700,7 @@ def items(command):
             tokens += CONTROL.findall(token) if is_operator(token) else [token]
     except ValueError as error:
         raise Unsplittable(error) from error
-    out, words, targets, i = [], [], [], 0
+    out, words, targets, fails, i = [], [], [], False, 0
     while i < len(tokens):
         token = tokens[i]
         if is_operator(token) and ("<" in token or ">" in token):
@@ -679,21 +709,26 @@ def items(command):
                 target = ""
             else:
                 i += 1
+            copies = token.endswith("&") and target in ("0", "1", "2", "-")
+            fails |= bool(target) and "<<" not in token and not copies and (
+                target.replace(MARK, "") not in OPENS)
+            # `3<` too, but after a command its digits may be an argument
+            if words and digits(words[-1]) and (
+                    ">" in token or CLOSERS.issuperset(words[:-1])):
+                words.pop()
             if ">" in token:
-                if words and digits(words[-1]):
-                    words.pop()
                 if target and not (token.endswith("&") and (digits(target) or target == "-")):
                     targets.append(word(target))
         elif is_operator(token):
-            if words or targets:
-                out.append(("cmd", words, targets))
+            if words or targets or fails:
+                out.append(("cmd", words, targets, fails))
             out.append(("op", token))
-            words, targets = [], []
+            words, targets, fails = [], [], False
         else:
             words.append(word(token))
         i += 1
-    if words or targets:
-        out.append(("cmd", words, targets))
+    if words or targets or fails:
+        out.append(("cmd", words, targets, fails))
     return out
 
 
@@ -871,9 +906,14 @@ def merged(worlds, inherited):
     return out
 
 
+def called(folder):
+    """What $PWD may hold in FOLDER: its name, or under `cd -P` its real path."""
+    return frozenset([UNKNOWN] if folder is None else [folder, os.path.realpath(folder)])
+
+
 class World(collections.namedtuple("World", "cwd changes ok stack", defaults=((),))):
-    """One state the shell may be in: folder (None: unknown), each variable's possible
-    values, last status, and the `pushd` stack below the folder, whose end is unknown."""
+    """One state the shell may be in: folder, by the name the shell gives it, links
+    and all (None: unknown), each variable's possible values, last status, and the `pushd` stack below the folder, whose end is unknown."""
 
     def variables(self, inherited):
         """Each name's values; after `source`, "*" holds those of every name not set since."""
@@ -886,8 +926,7 @@ class World(collections.namedtuple("World", "cwd changes ok stack", defaults=(()
 
     def moved(self, folder, stack):
         """This world after a `cd`, `pushd` or `popd` to FOLDER that worked."""
-        return self.set({"OLDPWD": frozenset([UNKNOWN if self.cwd is None else self.cwd]),
-                         "PWD": frozenset([UNKNOWN if folder is None else folder])})._replace(
+        return self.set({"OLDPWD": called(self.cwd), "PWD": called(folder)})._replace(
             cwd=folder, stack=stack, ok=True)
 
 
@@ -931,7 +970,7 @@ class Reader:
         if self.i >= len(self.items):
             return ("end",)
         item = self.items[self.i]
-        return ("cmd", item[1][self.skip:], item[2]) if item[0] == "cmd" else item
+        return ("cmd", item[1][self.skip:], *item[2:]) if item[0] == "cmd" else item
 
     def advance(self):
         self.i, self.skip = self.i + 1, 0
@@ -953,7 +992,7 @@ class Reader:
         if item[0] != "cmd" or not item[1] or item[1][0] not in names:
             return None
         self.skip += 1
-        if len(item[1]) == 1 and not item[2]:
+        if len(item[1]) == 1 and not item[2] and not item[3]:
             self.advance()
         return item[1][0]
 
@@ -1196,13 +1235,16 @@ class Reader:
         return with_status(out, {True, False})
 
     def trailing(self, out, worlds):
-        """A redirect after `)`, `}`, `fi`, `done` or `esac` opens before the body runs."""
+        """A redirect after `)`, `}`, `fi`, `done` or `esac` opens before the body
+        runs; one that fails leaves WORLDS as they were, with status 1 (sd:14138)."""
         item = self.peek()
         if item[0] == "cmd" and not item[1]:
             self.advance()
             for world in worlds:
                 for target in item[2]:
                     self.check(target, world)
+            if item[3]:
+                out = out | with_status(worlds, {False})
         return out
 
     def nested(self, command, worlds, child=False):
@@ -1219,7 +1261,7 @@ class Reader:
         return reader.run(worlds)
 
     def simple(self, worlds):
-        _, words, targets = self.peek()
+        _, words, targets, fails = self.peek()
         match = self.line and self.i == 0 and PLAIN_CD.match(self.line)
         # a link on the way keeps its name in bash, so a later `cd ..` climbs
         # back through it: only a path that is its own realpath counts
@@ -1243,7 +1285,7 @@ class Reader:
             item = self.peek()
             if item[0] == "cmd":
                 self.advance()
-                words, targets = words + item[1], targets + item[2]
+                words, targets, fails = words + item[1], targets + item[2], fails or item[3]
         out = set()
         for world in worlds:
             if "IFS" in dict(world.changes):  # fields split where the reader does not
@@ -1252,6 +1294,8 @@ class Reader:
             world = world.set(names) if names else world  # the words expand first
             for target in targets:
                 self.check(target, world)
+            if fails:  # the command, an `exit` too, never runs (sd:14138)
+                out.add(world._replace(ok=False))
             command, forked, handed = unwrap(words)
             head = command[0] if command else ""
             if VARIABLE.search(head) or UNKNOWN in head:
@@ -1286,7 +1330,7 @@ class Reader:
         seen = world.set(assigned(handed, variables, self.spend)) if handed else world
         if name in ("cd", "pushd", "popd") and here:
             moves = self.moves(name, command[1:], world, variables)
-            self.spend.near |= any(folder and inside(folder, self.protected)
+            self.spend.near |= any(folder and inside(os.path.realpath(folder), self.protected)
                                    for folder, _ in moves)
             works = plain and len(moves) == 1 and all(
                 folder and os.path.isdir(folder) and os.access(folder, os.X_OK)
@@ -1327,7 +1371,7 @@ class Reader:
                 if folder is None:
                     self.spend.note("git writes in a folder it cannot know")
                     continue
-                root = inside(folder, self.protected)
+                root = inside(os.path.realpath(folder), self.protected)
                 if root:
                     raise Denied(root)
         elif name in PATH_WRITERS or (name in LAST_ARG_WRITERS and args):
@@ -1370,13 +1414,19 @@ class Reader:
                 return [(world.cwd, ())]
             return [(stack[0], (world.cwd,) + stack[1:])] if stack else [(None, (world.cwd,))]
         target = {"-": "$OLDPWD"}.get(args[0], args[0]) if args else "$HOME"
-        folders = resolve(target, world.cwd, variables, self.spend)
+        # the last of -L and -P wins; a word in their place that is no plain
+        # option (`-$X`) may be either
+        flags = list(itertools.takewhile(lambda word: word[:1] == "-" and word not in ("-", "--"),
+                                         words))
+        physical = all(OPTION.fullmatch(word) for word in flags) and (
+            "".join(flags).rfind("P") > "".join(flags).rfind("L"))
+        folders = entered(target, world.cwd, variables, self.spend, physical)
         if not target.startswith(("/", ".")):  # a relative `cd` tries CDPATH first
             for value in variables.get("CDPATH", ()):
                 for entry in (value or "").split(":"):
                     if entry:
-                        folders += resolve(os.path.join(entry, target), world.cwd, variables,
-                                           self.spend)
+                        folders += entered(os.path.join(entry, target), world.cwd, variables,
+                                           self.spend, physical)
         if name == "cd":
             return [(folder, stack) for folder in folders]
         if stays:
@@ -1392,10 +1442,10 @@ def bash_root(command, cwd, protected):
     ruling on sd:6083).
     """
     spend = Budget()
-    spend.near = inside(cwd, protected) is not None
+    spend.near = inside(os.path.realpath(cwd), protected) is not None
     try:
         Reader(command, protected, spend).run(
-            {World(cwd, (("OLDPWD", frozenset([UNKNOWN])), ("PWD", frozenset([cwd]))), True)})
+            {World(cwd, (("OLDPWD", frozenset([UNKNOWN])), ("PWD", called(cwd))), True)})
     except Denied as denied:
         return denied.args[0]
     except Unsplittable:  # fails open, as malformed input does
@@ -1421,9 +1471,13 @@ def denied_root(payload):
     cwd = payload.get("cwd") or os.getcwd()
     if name in FILE_TOOLS:  # the path is literal: no shell expands it (sd:6292)
         path = os.path.expanduser(tool_input[FILE_TOOLS[name]])
-        full = os.path.realpath(os.path.join(cwd, path))
-        root = inside(full, protected)
-        return root if root is not None and not ignored(root, full) else None
+        full = os.path.join(cwd, path)
+        # a tool may take a `..` by name before it opens the file (sd:14132)
+        for real in {os.path.realpath(full), os.path.realpath(os.path.normpath(full))}:
+            root = inside(real, protected)
+            if root is not None and not ignored(root, real):
+                return root
+        return None
     if name == "Bash":
         return bash_root(tool_input["command"], cwd, protected)
     return None

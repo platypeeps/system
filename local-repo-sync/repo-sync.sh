@@ -19,6 +19,7 @@ DIR="$(cd "$(dirname "$SELF")" && pwd)"
 . "$DIR/../lib/config.sh"
 . "$DIR/../lib/bounded.sh"
 . "$DIR/../lib/brew_unlinked.sh"
+. "$DIR/../lib/github_https.sh"
 
 # fd 4 is this run's stderr, the job log under cron. bound_step is st_step with
 # its step line there, also when its caller captures the call's own output, as
@@ -485,27 +486,6 @@ ssh_to_github() {
   sh -c "${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes -o ConnectTimeout=10 -T git@github.com" < /dev/null 2>&1
 }
 
-# Points this run's GitHub ssh remotes at https through git's environment
-# config, so a public repo fetches with no key and a private one uses git's
-# credential helper, or `gh` when it is on PATH (sd:7676). An unattended job
-# finds no key in the agent after a reboot; no remote URL changes. Exported,
-# so every later git call in this run uses it; set once per run.
-# REPO_SYNC_GITHUB_HTTPS stands in for https://github.com/ in tests.
-github_https() {
-  [ "${REPO_SYNC_HTTPS:-}" != 1 ] || return 0
-  h_base=${REPO_SYNC_GITHUB_HTTPS:-https://github.com/}
-  h_n=${GIT_CONFIG_COUNT:-0}
-  set -- "url.$h_base.insteadOf=git@github.com:" "url.$h_base.insteadOf=ssh://git@github.com/"
-  if command -v gh > /dev/null 2>&1; then
-    set -- "$@" "credential.https://github.com.helper=!gh auth git-credential"
-  fi
-  for h_kv in "$@"; do
-    export "GIT_CONFIG_KEY_$h_n=${h_kv%%=*}" "GIT_CONFIG_VALUE_$h_n=${h_kv#*=}"
-    h_n=$((h_n + 1))
-  done
-  export GIT_CONFIG_COUNT="$h_n" GIT_TERMINAL_PROMPT=0 REPO_SYNC_HTTPS=1
-}
-
 # The cause a failed repo's line names when https asked it for a login it
 # did not have; ssh_preflight sets it (sd:7721).
 SSH_CAUSE=""
@@ -524,7 +504,7 @@ auth_cause() {
 
 # Prints one "ssh     :" line when it acted or failed; silent when a key
 # already answers. Returns 1 when no key authenticates, and then points the
-# run at https (github_https).
+# run at https (st_github_https).
 ssh_preflight() {
   case $(ssh_to_github) in *"successfully authenticated"*) return 0 ;; esac
   # Not every ssh-add knows --apple-load-keychain; one that does not fails
@@ -536,7 +516,7 @@ ssh_preflight() {
       return 0
       ;;
   esac
-  github_https
+  st_github_https
   # A repo that then fails for want of a login names this cause: over
   # https with prompts off, a private repo says only "terminal prompts
   # disabled" (sd:7721). A local failure does not (sd:7746).
@@ -2160,7 +2140,7 @@ follow_prompt() {
 }
 
 # Fetches refspec $2 from checkout $1's origin, git's errors in $TMPD/err.
-# A failed fetch tries once more over https (github_https): the cron job's
+# A failed fetch tries once more over https (st_github_https): the cron job's
 # agent may hold no key, and both repos are public (sd:7676). The retry
 # runs in a subshell, so its rewrite ends with it: the update follow runs
 # next must not send private repos over https. $TMPD/err keeps the first
@@ -2168,7 +2148,7 @@ follow_prompt() {
 follow_fetch() {
   bound_step 300 git -C "$1" $FG_GIT fetch -q origin "$2" < /dev/null 2> "$TMPD/err" && return 0
   [ "${REPO_SYNC_HTTPS:-}" != 1 ] || return 1
-  (github_https && bound_step 300 git -C "$1" $FG_GIT fetch -q origin "$2" < /dev/null 2> "$TMPD/err.https")
+  (st_github_https && bound_step 300 git -C "$1" $FG_GIT fetch -q origin "$2" < /dev/null 2> "$TMPD/err.https")
 }
 
 # On a satellite, moves system and pack to the shas of the hub-pin tag on the

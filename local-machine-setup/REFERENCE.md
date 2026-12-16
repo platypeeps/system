@@ -21,7 +21,8 @@ The detail behind [README.md](README.md): every verb, profile kind and stage.
   brew, mas, curl and remote git call of every verb is logged as it starts and
   stopped at its bound: 60-1800 s, 6 h for a step that may build from source,
   or `MACHINE_SETUP_STEP_TIMEOUT` seconds. From a terminal it is not bounded,
-  so a sudo prompt can still be answered.
+  so a sudo prompt can still be answered. Xcode waits for the next run while
+  a gate or a build runs (`lib/toolchain_busy.sh`, sd:14358).
 - `upgrade-report` runs the upgrade, the report summary and the TCC grants
   probe (cron: weekly); one push names each binary to re-grant.
 - `decommission` retires a machine: a dirty-repo scan, job and agent removal
