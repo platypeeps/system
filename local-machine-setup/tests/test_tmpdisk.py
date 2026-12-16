@@ -36,6 +36,7 @@ from tests import fixture_config
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPT = HERE.parent / "machine-setup.sh"
 EXAMPLE = HERE.parent / "examples/launchagents/local.system-tools.tmpdisk.plist"
+JOB = HERE.parents[1] / "local-cron-jobs/examples/tmpdisk-hourly.job"
 
 DRIFT_WORDS = re.compile(r"DIFFERS|MISSING|STALE|ABSENT|UNLOADED|EXTRA")
 MB = 64
@@ -586,7 +587,7 @@ exec /bin/mv "$@"
         count = self.fake / "sleeps"
         write_stub(self.stubs, "sleep", f'#!/bin/sh\necho "$1" >> "{count}"\n')
         lines = self.run_stage("--apply", extra={"MACHINE_SETUP_TMPDISK_DRAIN": "25"}, **self.BLOATED)
-        self.assertIn(self.held, lines)
+        self.assertIn(self.held.replace("DIFFERS", "SKIP   "), lines)
         self.assertEqual(self.mutations(), [])
         self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
         # The grace, then 10 s polls up to the drain: no wait past it.
@@ -609,7 +610,7 @@ exec /bin/mv "$@"
     def waited(self):
         """The nightly run's drain, its sleeps stubbed: a busy disk past it is a failed reclaim."""
         write_stub(self.stubs, "sleep", "#!/bin/sh\nexit 0\n")
-        return {"MACHINE_SETUP_TMPDISK_DRAIN": "30"}
+        return {"MACHINE_SETUP_TMPDISK_DRAIN": "601"}
 
     def test_a_consumer_that_takes_the_disk_after_the_drain_fails_the_run(self):
         self.bloated_disk()
@@ -648,6 +649,64 @@ exec /bin/mv "$@"
         self.assertIn(f"  SKIP    {self.mount} is busy: hdiutil detach {dev} exited 16; "
                       f"the next run makes it again; holders: lsof +f -- {self.mount}", lines)
         self.assertFalse([line for line in lines if DRIFT_WORDS.search(line)], lines)
+
+    # sd:13433: gates or open handles kept the disk at every nightly
+    # slot, so the hourly job tries with a short drain.
+
+    def job(self):
+        """The hourly job's (schedule, command), as cron-jobs.sh sources it."""
+        out = subprocess.run(
+            ["sh", "-c", 'ROOT=$2; . "$1"; printf "%s\\n%s" "$JOB_SCHEDULE" "$JOB_COMMAND"', "sh",
+             str(JOB), str(JOB.parents[1])], capture_output=True, text=True, check=True).stdout
+        return out.split("\n", 1)
+
+    def job_drain(self):
+        return {"MACHINE_SETUP_TMPDISK_DRAIN":
+                re.search(r"MACHINE_SETUP_TMPDISK_DRAIN=(\d+) ", self.job()[1]).group(1)}
+
+    def test_a_busy_hourly_slot_then_a_free_one_reclaims(self):
+        dev = self.bloated_disk()
+        write_stub(self.stubs, "sleep", "#!/bin/sh\nexit 0\n")
+        gate = self.mount / "sd-local-gate-1-example"
+        gate.mkdir()
+        lines = self.run_stage("--apply", extra=self.job_drain(), **self.BLOATED)
+        self.assertIn(self.held.replace("DIFFERS", "SKIP   "), lines)
+        # A busy slot is routine: no drift, no report row each hour.
+        self.assertFalse([line for line in lines if DRIFT_WORDS.search(line) or "ATTENTION" in line], lines)
+        self.assertEqual(self.mutations(), [])
+        self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
+        gate.rmdir()
+        # No folder now, but a process still holds a deleted file.
+        lines = self.run_stage("--apply", fail="detach", fail_rc="16", extra=self.job_drain(), **self.BLOATED)
+        self.assertFalse([line for line in lines if DRIFT_WORDS.search(line) or "ATTENTION" in line], lines)
+        self.assertEqual([image["dev"] for image in self.images()], [dev])
+        self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
+        self.run_stage("--apply", extra=self.job_drain(), **self.BLOATED)
+        self.assertEqual([image["dev"] for image in self.images()], ["/dev/disk11"])
+        self.assertFalse((self.fake / "lost.log").exists(), "the detach destroyed a consumer's folder")
+        self.assert_ready()
+
+    def test_the_hourly_job_waits_briefly_and_grades_its_failure_safe(self):
+        schedule, command = self.job()
+        self.assertRegex(schedule, r"^[0-5]?\d \* \* \* \*$")
+        roster = (HERE.parent / "examples/profiles/common.cron").read_text().splitlines()
+        self.assertIn(JOB.stem, roster)
+        # The command runs against a recording script in place of ours.
+        fake = self.fake / "local-machine-setup/machine-setup.sh"
+        fake.parent.mkdir()
+        fake.write_text('echo "$MACHINE_SETUP_TMPDISK_DRAIN $*"; exit "$FAKE_RC"\n')
+        command = command.replace(str(JOB.parents[1]), str(self.fake / "local-cron-jobs"))
+        (self.fake / "local-cron-jobs").mkdir()
+        for code in (0, 1, 143):
+            with self.subTest(code=code):
+                ran = subprocess.run(["bash", "-c", command], capture_output=True, text=True,
+                                     env={"PATH": "/usr/bin:/bin", "FAKE_RC": str(code)})
+                self.assertEqual(ran.returncode, code, ran.stderr)
+                lines = ran.stdout.splitlines()
+                self.assertEqual(lines[0], "600 update tmpdisk --apply")
+                # Only temp files are on the disk: no push at night.
+                self.assertEqual([line.startswith("SD_REPORT_ATTENTION: data safe, one step failed: ")
+                                  for line in lines[1:]], [True] if code else [])
 
     @property
     def held(self):
@@ -699,7 +758,7 @@ exec /bin/mv "$@"
         # The sleep stub plays a gate that read the mark before it went.
         self.bloated_disk()
         write_stub(self.stubs, "sleep", f'#!/bin/sh\nmkdir -p "{self.mount}/sd-tests-1-example"\n')
-        lines = self.run_stage("--apply", extra={"MACHINE_SETUP_TMPDISK_DRAIN": "30"}, **self.BLOATED)
+        lines = self.run_stage("--apply", extra={"MACHINE_SETUP_TMPDISK_DRAIN": "601"}, **self.BLOATED)
         self.assertIn(self.held, lines)
         self.assertEqual(self.mutations(), [])
         self.assertTrue((self.mount / ".tmpdisk-ready").is_file())

@@ -295,6 +295,8 @@ class UpgradeStepTest(unittest.TestCase):
         write_exec(self.stubs / "brew", BREW_STUB)
         write_exec(self.stubs / "mas", MAS_STUB)
         write_exec(self.stubs / "lsof", LSOF_STUB)
+        # No build of this Mac defers Xcode here; BUILD_RC=0 is one (sd:14358).
+        write_exec(self.stubs / "pgrep", '#!/bin/sh\nexit "${BUILD_RC:-1}"\n')
         fixture_config.seal(self, self.stubs)
         self.cask_move = {}
 
@@ -852,6 +854,47 @@ class UpgradeStepTest(unittest.TestCase):
         self.assertEqual(self.mas_log.read_text().splitlines().count("upgrade 497799835"), 1)
         self.assertEqual(self.findings(result),
                          ["needs sudo, run in a terminal: mas upgrade 497799835  # Example App (1.0 -> 1.1)"])
+
+    def xcode_run(self, gates=None, verb="upgrade", **extra):
+        """VERB with Xcode and another app outdated; GATES is what `sd gate
+        status --json` runs, None for a machine with no command pack."""
+        self.mas_log.unlink(missing_ok=True)
+        if gates is not None:
+            write_exec(self.tmp_path / "pack/bin/sd",
+                       f'#!/bin/sh\n[ "$*" = "gate status --json" ] || exit 64\n{gates}\n')
+            extra["SD_PACK_ROOT"] = str(self.tmp_path / "pack")
+        result = self.run_verb(verb, "--apply", **extra,
+                               MAS_OUTDATED="497799835  Xcode  (27.1 -> 27.2)\n4977998351  Other  (1 -> 2)")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = self.mas_log.read_text().splitlines()
+        return result, [call for call in calls if call.startswith("upgrade")]
+
+    def test_a_gate_or_a_build_defers_xcode_alone(self):
+        """sd:14358: `mas upgrade` swapped Xcode under a gate or a build. A
+        state that cannot be read defers it too."""
+        unread = "the gate status could not be read"
+        for gates, extra, why in (
+                ("""echo '{"holders": [{"label": "tree"}], "waiters": []}'""", {}, "a gate runs or waits (tree)"),
+                ("""echo '{"holders": [], "waiters": [{"label": "tree"}]}'""", {}, "a gate runs or waits (tree)"),
+                ("exit 1", {}, unread), ("echo '[]'", {}, unread), ("exit 0", {}, unread),
+                (None, {"BUILD_RC": "0"}, "a build runs"),
+                (None, {"BUILD_RC": "3"}, "the process list could not be read")):
+            with self.subTest(gates=gates, extra=extra):
+                result, upgrades = self.xcode_run(gates, **extra)
+                self.assertEqual(upgrades, ["upgrade 4977998351"])
+                self.assertIn(f"  SKIP    mas upgrade 497799835 (Xcode): {why}; the next run tries again\n",
+                              result.stdout)
+
+    def test_an_idle_machine_upgrades_xcode(self):
+        for gates in (None, """echo '{"holders": [], "waiters": []}'"""):
+            with self.subTest(gates=gates):
+                result, upgrades = self.xcode_run(gates)
+                self.assertEqual(upgrades, ["upgrade 497799835", "upgrade 4977998351"])
+                self.assertNotIn("SKIP    mas upgrade", result.stdout)
+
+    def test_a_deferred_xcode_stays_in_the_report(self):
+        result, _ = self.xcode_run(verb="upgrade-report", BUILD_RC="0")
+        self.assertIn("still outdated (mas): 497799835 Xcode (27.1 -> 27.2)", self.findings(result))
 
     def mas_askpass_run(self, keychain="example-password", **extra):
         """upgrade-report with one App Store app outdated, whose upgrade
