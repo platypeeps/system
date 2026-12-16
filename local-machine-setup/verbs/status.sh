@@ -121,7 +121,7 @@ cmd_status() {
     [ -n "$mc$xc" ] || echo "  ok      in sync"
     sp=$(stale_pins) || sp="unknown (brew could not list its pins)"
     status_line pinned "$sp"
-    bp=$(unallowed_python)
+    bp=$(unallowed_python) || bp="unknown (sd-serve's python3 did not answer)"
     status_line "not allowed" "$bp"
     # Its report half only: status --apply stays read-only. A probe that
     # fails is unknown, not clean (sd:14458).

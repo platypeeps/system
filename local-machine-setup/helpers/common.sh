@@ -496,15 +496,19 @@ valid_profile() {
 # sd-serve's own uv python (SERVE_PYTHON_DIR, sd:6492) is no formula.
 
 # Runs python3 -c CODE as sd-serve does: on the PATH its installed plist
-# sets, as launchd finds it, else on the caller's (sd:6463 review). Prints
-# nothing when it fails.
+# sets, as launchd finds it. Prints nothing and fails, 2 when the plist
+# names no PATH, 1 when python3 fails or prints nothing: the caller's PATH
+# is no stand-in for launchd's (sd:13879 ruling #137010).
 serve_python3() { # code
   _pp=$(plutil -extract EnvironmentVariables.PATH raw -o - \
-    "$HOME/Library/LaunchAgents/$LABEL_PREFIX.sd-serve.plist" 2>/dev/null) || _pp=$PATH
-  PATH=$_pp python3 -c "$1" 2>/dev/null || :
+    "$HOME/Library/LaunchAgents/$LABEL_PREFIX.sd-serve.plist" 2>/dev/null) && [ -n "$_pp" ] \
+    || return 2
+  _out=$(PATH=$_pp python3 -c "$1" 2>/dev/null) && [ -n "$_out" ] || return 1
+  printf '%s\n' "$_out"
 }
 
-# Where sd-serve's python3 is installed (sys.base_prefix); empty when it fails.
+# Where sd-serve's python3 is installed (sys.base_prefix); fails when the
+# probe does.
 python_prefix() {
   serve_python3 'import sys; print(sys.base_prefix)'
 }
@@ -524,62 +528,144 @@ stale_pins() {
 # after an upgrade is (sd:7059 review). A framework build, as brew's, runs
 # as its Python.app; any other, as the uv one (sd:6492), as its executable,
 # listed by its real path. Nothing where sd-serve is not installed.
+# Fails when sd-serve's python3 does not answer: unknown, not allowed
+# (sd:13879 ruling #136487).
 unallowed_python() {
   [ -f "$HOME/Library/LaunchAgents/$LABEL_PREFIX.sd-serve.plist" ] || return 0
   _fw=/usr/libexec/ApplicationFirewall/socketfilterfw
   if command -v socketfilterfw >/dev/null 2>&1; then _fw=$(command -v socketfilterfw); fi
   [ -x "$_fw" ] || return 0
-  _app=$(python_prefix)
-  case $_app in
-    "") return 0 ;;
-    */Python.framework/*) _app="$_app/Resources/Python.app" ;;
-    *) _app=$(serve_python3 'import os, sys; print(os.path.realpath(sys.executable))')
-       [ -n "$_app" ] || return 0 ;;
-  esac
+  _app=$(serve_python_app) || return 1
   firewall_allows "$_app" || echo "$_app"
+}
+
+# What sd-serve's python3 runs as, to the application firewall: a
+# framework build, as brew's, as its Python.app; any other, as the uv one
+# (sd:6492), as its executable's real path. Fails as the probe does.
+serve_python_app() {
+  _app=$(python_prefix) || return
+  case $_app in
+    */Python.framework/*) echo "$_app/Resources/Python.app" ;;
+    *) serve_python3 'import os, sys; print(os.path.realpath(sys.executable))' ;;
+  esac
 }
 
 # mosh-server, when the profile installs mosh, as the firewall must admit
 # it (sd:6538). Each upgrade is a new unsigned Cellar file, and the firewall
 # matches a rule only on a signature, so even an allowed listing drops it.
 # Repairs under --apply: an ad-hoc signature (the file is the user's), then
-# the rule again through the repair drop-in's sudo -n (sd:6312).
+# the rule again through the repair drop-in's sudo -n (sd:6312). Fails when
+# a repair does, or the firewall still does not allow the file after it, so
+# the upgrade sweep counts it (sd:14144).
 mosh_firewall() {
+  # The upgrade sweep calls this before it loads the profile.
+  [ -n "${PROFILE:-}" ] || { (load_profile) >/dev/null 2>&1 && load_profile; } || return 0
   manifest brew | grep -qx mosh || return 0
   _fw=/usr/libexec/ApplicationFirewall/socketfilterfw
   if command -v socketfilterfw >/dev/null 2>&1; then _fw=$(command -v socketfilterfw); fi
   [ -x "$_fw" ] || return 0
-  # A brew that does not answer is no clean firewall: status counts the
-  # UNKNOWN line (sd:14458).
-  _bp=$(bound_step 60 brew --prefix 2>/dev/null) || {
-    echo "  UNKNOWN mosh firewall: brew --prefix did not answer"; return 0; }
+  # A brew that does not answer is no clean firewall: the sweep fails,
+  # and status counts the non-zero exit as UNKNOWN (sd:14458).
+  _bp=$(bound_step 60 brew --prefix 2>/dev/null) || _bp=
+  [ -n "$_bp" ] || { echo "  FAILED  mosh-server check: brew --prefix gave no answer"; return 1; }
   [ -x "$_bp/opt/mosh/bin/mosh-server" ] || return 0
   _ms="$(cd -P "$_bp/opt/mosh/bin" && pwd)/mosh-server"
   if ! codesign -dv "$_ms" >/dev/null 2>&1; then
     echo "  DIFFERS firewall drops $_ms: unsigned"
-    run_ok chmod u+w "$_ms" && run_ok codesign -s - -f "$_ms" || return 0
+    run_ok chmod u+w "$_ms" && run_ok codesign -s - -f "$_ms" || return 1
   elif firewall_allows "$_ms"; then
     echo "  ok      firewall allows $_ms"
     return 0
+  elif [ "$?" -eq 2 ]; then
+    echo "  FAILED  the firewall did not list its apps; $_ms not checked"
+    return 1
   else
     echo "  DIFFERS firewall drops $_ms: not allowed"
   fi
   run_ok sudo -n "$_fw" --remove "$_ms" && run_ok sudo -n "$_fw" --add "$_ms" \
-    && run_ok sudo -n "$_fw" --unblockapp "$_ms" || :
+    && run_ok sudo -n "$_fw" --unblockapp "$_ms" || return 1
+  # Read the rule back, as python_firewall does: a firewall that took each
+  # write and allows nothing leaves mosh blocked (sd:13879, #138723).
+  [ "$APPLY" -eq 1 ] || return 0
+  firewall_allows "$_ms" || { echo "  FAILED  the firewall still does not allow $_ms"; return 1; }
 }
 
 # sd-serve's python when the firewall does not allow it, reported; a brew
 # Python.app is added and allowed under --apply through the repair drop-in's
 # sudo -n (sd:7059). A uv python's fix stays the operator's (sd:6492).
-# Fails when the allow does, so the upgrade sweep counts it.
+# Deny by default (sd:13879 ruling #137010): sets PY_FW_APP to sd-serve's
+# python only once this run read its plist, resolved that python, and read
+# the firewall list it in as allowed; python_services restarts sd-serve
+# only onto it. Any failed or empty lookup leaves it empty, says why, and
+# fails, so the upgrade sweep counts it; no plist is no sd-serve, and no
+# failure.
 python_firewall() {
-  _bp=$(unallowed_python)
-  [ -n "$_bp" ] || return 0
-  echo "  DIFFERS firewall does not allow $_bp; allow it: System Settings > Network > Firewall > Options"
-  case $_bp in */Python.framework/*/Resources/Python.app) ;; *) return 0 ;; esac
+  PY_FW_APP=
+  _pl="$HOME/Library/LaunchAgents/$LABEL_PREFIX.sd-serve.plist"
+  [ -f "$_pl" ] || { echo "  ok      no plist $_pl; sd-serve's python not checked"; return 0; }
+  _bp=$(serve_python_app) || {
+    if [ "$?" -eq 2 ]; then echo "  FAILED  sd-serve's python unknown: its plist names no PATH"
+    else echo "  FAILED  sd-serve's python3 did not answer; firewall not checked"; fi
+    return 1
+  }
   _fw=/usr/libexec/ApplicationFirewall/socketfilterfw
   if command -v socketfilterfw >/dev/null 2>&1; then _fw=$(command -v socketfilterfw); fi
-  run_ok sudo -n "$_fw" --add "$_bp" && run_ok sudo -n "$_fw" --unblockapp "$_bp"
+  firewall_allows "$_bp" && { PY_FW_APP=$_bp; return 0; }
+  [ "$?" -ne 2 ] || { echo "  FAILED  the firewall did not list its apps; $_bp not checked"; return 1; }
+  echo "  DIFFERS firewall does not allow $_bp; allow it: System Settings > Network > Firewall > Options"
+  case $_bp in */Python.framework/*/Resources/Python.app) ;; *) return 0 ;; esac
+  run_ok sudo -n "$_fw" --add "$_bp" && run_ok sudo -n "$_fw" --unblockapp "$_bp" || return 1
+  [ "$APPLY" -eq 1 ] || return 0
+  firewall_allows "$_bp" || { echo "  FAILED  the firewall still does not allow $_bp"; return 1; }
+  PY_FW_APP=$_bp
+}
+
+# lib/brew_python.sh, sourced on first use like lib/bounded.sh, which it calls.
+brew_python_lib() {
+  command -v st_step >/dev/null 2>&1 || . "$ROOT/lib/bounded.sh"
+  # shellcheck source=/dev/null
+  command -v st_old_python_users >/dev/null 2>&1 || . "$ROOT/lib/brew_python.sh"
+}
+
+# The launchd services that run the pack's python for weeks, restarted when
+# one still runs from a python keg an upgrade replaced: its next lazy stdlib
+# import fails once that keg is gone (sd:14143). A lane or a build is not
+# restarted: st_keep_running_python keeps its keg. launchd starts each job as
+# a process group leader, so the job's pid names the group of its python.
+# sd-serve restarts only once python_firewall proved its python allowed in
+# this run (PY_FW_APP): on a python the firewall drops it refuses every
+# satellite, so it stays on the old keg, reported (sd:13879, #137010). The dashboard restarts alone.
+# Fails when lsof or a restart does, or sd-serve stays, so the upgrade
+# sweep counts it.
+python_services() {
+  brew_python_lib
+  if ! py_old=$(st_old_python_users); then
+    echo "  FAILED  lsof did not say which python kegs run; no service checked"
+    return 1
+  fi
+  [ -n "$py_old" ] || return 0
+  py_rc=0
+  for py_name in sd-dashboard sd-serve; do
+    py_job="gui/$(id -u)/$LABEL_PREFIX.$py_name"
+    py_out=$(bound_step 30 launchctl print "$py_job" 2>/dev/null) || {
+      [ "$?" -ne 113 ] || continue  # not loaded here
+      echo "  FAILED  launchd gave no answer for $py_job"
+      py_rc=1
+      continue
+    }
+    py_pid=$(printf '%s\n' "$py_out" | sed -n 's/^	pid = //p')  # none: it does not run
+    [ -n "$py_pid" ] || continue
+    py_keg=$(printf '%s\n' "$py_old" | awk -v g="$py_pid" '$1 == g { print $2 " " $3; exit }')
+    [ -n "$py_keg" ] || continue
+    echo "  DIFFERS $LABEL_PREFIX.$py_name runs from the replaced $py_keg"
+    if [ "$py_name" = sd-serve ] && [ -z "$PY_FW_APP" ]; then
+      echo "  FAILED  $LABEL_PREFIX.sd-serve not restarted: no proof this run that the firewall allows its new python"
+      py_rc=1
+      continue
+    fi
+    run_ok bound_step 120 launchctl kickstart -k "$py_job" || py_rc=1
+  done
+  return "$py_rc"
 }
 
 # formula_installed NAME: brew's name for the installed formula that NAME
