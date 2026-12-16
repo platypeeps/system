@@ -50,7 +50,15 @@ if [ -z "${KEV_DIR+set}" ]; then
       for e in "$old"/* "$old"/.[!.]* "$old"/..?*; do
         { [ -e "$e" ] || [ -L "$e" ]; } && [ "${e##*/}" != .gitkeep ] && held=1
       done
-      [ -d "$old" ] && [ ! -L "$old" ] && [ -n "$held" ] || continue
+      # A move cut between its rename and its link: the helper makes the
+      # link again, for a venv whose scripts name the old path (sd:14220).
+      # A fresh install's, or another checkout's, name their own.
+      if [ "$name" = kev ] && [ ! -e "$old" ] && [ ! -L "$old" ] &&
+          grep -qsF -- "#!$old/.venv/" "$new"/.venv/bin/*; then
+        held=1
+      else
+        [ -d "$old" ] && [ ! -L "$old" ] && [ -n "$held" ] || continue
+      fi
       # An agent whose installed plist names logs/ keeps writing there:
       # a moved or parked file takes its open output, and its next start
       # fills logs/ again (sd:14001). Its logs move once agent-install

@@ -682,6 +682,8 @@ class APinFollow(Machine):
         self.assertEqual(self.called("cswap switch"), [])
         self.assertEqual(self.active(), 1)
         self.assertEqual(self.count(), "1")
+        # No count file yet is the normal first run, not an error (sd:14220).
+        self.assertNotIn("No such file", result.stderr)
 
     def test_the_read_starts_no_follow_its_bound_would_cut(self):
         # sd's own follow takes up to 600 s; the 60 s bound killed it each

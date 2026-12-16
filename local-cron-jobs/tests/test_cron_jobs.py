@@ -2520,6 +2520,24 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
                 self.assertIn("demo: a run is in progress; retry after it ends", result.stderr)
                 self.assertEqual(self.bootouts(), [])
 
+    def test_a_free_lock_in_logs_still_needs_homes_lock(self):
+        # sd:14220: the test above moves demo's files, so it reads HOME's
+        # lock alone. Here a report waits beside a log in both places: the
+        # unit stays in logs/, whose lock is free, while a run holds HOME's.
+        old = self.fx.folder / "logs"
+        (old / "demo.log").write_text("older code\n")
+        (old / ".demo.unreported").write_text("waiting\n")
+        (self.fx.logs / "demo.log").write_text("the running run\n")
+        self.hold()
+        for verb in ("install", "uninstall"):
+            with self.subTest(verb=verb):
+                self.plist().write_text("the plist launchd holds\n")
+                result = self.run_script(verb, "demo")
+                self.assertTrue((old / ".demo.flock").exists(), "logs/' own lock was not taken")
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("demo: a run is in progress; retry after it ends", result.stderr)
+                self.assertEqual(self.bootouts(), [])
+
     def test_uninstall_refuses_while_a_run_holds_the_lock(self):
         self.plist().write_text("the plist launchd holds\n")
         self.hold()
@@ -6549,6 +6567,41 @@ class WatchdogTest(unittest.TestCase):
         self.assertRegex(out.stdout, r"(?m)^  INVALID skilled ")
         self.assertRegex(out.stdout, r"(?m)^  STALE   demo ")
         self.assertIn("verify failed for: demo skilled", out.stderr)
+
+    def test_a_definition_that_fails_mid_load_is_invalid_in_every_shell(self):
+        # sd:14220: bash 5 keeps errexit off in a subshell a condition
+        # tests; macOS sh (bash 3.2) does not. There verify, list and the
+        # watchdog read on past the failing line and took the definition.
+        self.install("demo", 3600)
+        self.fx.write_job("demo", 'JOB_SCHEDULE="*/10 * * * *"\nJOB_COMMAND="true"\n'
+                                  'false\nJOB_COMMAND="true"\n')
+        env = {"PATH": self.fx.path(), "HOME": str(self.fx.home),
+               "SYSTEM_TOOLS_CONFIG": str(self.fx.config)}
+        for shell in ("sh", shutil.which("bash", path=os.environ.get("PATH")) or "/bin/bash"):
+            for args, code, wanted in ((("verify", "demo"), 1, r"(?m)^  INVALID demo "),
+                                       (("verify", "--all"), 1, r"(?m)^  INVALID demo "),
+                                       (("list",), 1, r"ERROR: job demo does not load"),
+                                       (("watchdog",), 0, r"(?m)^INVALID demo ")):
+                with self.subTest(shell=shell, args=args):
+                    run = subprocess.run([shell, str(self.fx.folder / "cron-jobs.sh"), *args],
+                                         env=env, capture_output=True, text=True, timeout=60)
+                    out = run.stdout + run.stderr
+                    self.assertRegex(out, wanted)
+                    self.assertEqual(run.returncode, code, out)
+
+    def test_one_jobs_grace_does_not_reach_the_next_jobs_load(self):
+        # The load check runs in a child (sd:14220): an exported grace that
+        # one job file changed must not become the next job's base.
+        self.install("aaa", 3600)
+        self.install("demo", 3600)
+        self.fx.write_job("aaa", PROMPT_JOB + "CRON_JOBS_TIMEOUT_GRACE=77\n")
+        self.fx.write_job("demo", PROMPT_JOB + '[ "$CRON_JOBS_TIMEOUT_GRACE" = 5 ]\n')
+        run = subprocess.run(
+            ["sh", str(self.fx.folder / "cron-jobs.sh"), "list"],
+            env={"PATH": self.fx.path(), "HOME": str(self.fx.home),
+                 "SYSTEM_TOOLS_CONFIG": str(self.fx.config), "CRON_JOBS_TIMEOUT_GRACE": "5"},
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
     def test_every_rule_shape_is_a_job_that_loads(self):
         self.install("demo", 3600)

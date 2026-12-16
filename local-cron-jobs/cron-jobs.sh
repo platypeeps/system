@@ -458,7 +458,7 @@ cmd_verify() {
   tmp="$(mktemp -d)"
   # A definition that will not load has no plist to compare: say so, rather
   # than read as a differing plist, and leave no scratch folder (sd:14085).
-  if ! ( AGENT_DIR="$tmp"; load_job "$job"; write_plist "$job" ); then
+  if ! job_loads "$job" || ! ( AGENT_DIR="$tmp"; load_job "$job"; write_plist "$job" ); then
     echo "  INVALID $job — its definition does not load (cron-jobs.sh list $job)"
     rm -rf "$tmp"
     return 1
@@ -2629,7 +2629,8 @@ cmd_uninstall() {
 # ended list there, with exit 0, and a JOB_SCHEDULE install refuses listed
 # fine, so promote readiness read ok for a job install trips on (sd:10772).
 # errexit stays on inside, as install has it: set +e around the capture.
-job_loads() { # job
+# Only for cmd_list_one, which no condition calls: see job_loads.
+load_and_render() { # job
   local tmp out rc
   tmp="$(mktemp -d)" || return 1
   set +e
@@ -2651,7 +2652,17 @@ job_loads() { # job
 # loads it; exits 1 when not. Read only.
 cmd_list_one() { # job
   echo "file: $(job_file "$1")"
-  job_loads "$1"
+  load_and_render "$1"
+}
+
+# load_and_render's answer for a caller that tests it. A child process, not
+# a call: in a condition bash 5 keeps errexit off, in a subshell too, so a
+# job file was read on past a line that fails (sd:14220). The grace is the
+# one no job file has set: an exported one holds the last job's.
+job_loads() { # job
+  # shellcheck disable=SC3028 # BASH unset falls back
+  CRON_JOBS_TIMEOUT_GRACE="$BASE_TIMEOUT_GRACE" \
+    "${BASH:-/bin/bash}" "$ROOT/cron-jobs.sh" list "$1" >/dev/null
 }
 
 # The job folders, one per line, in lookup order: machine-setup asks this
@@ -2879,7 +2890,7 @@ cmd_watchdog() {
     [ "$job" = "watchdog-daily" ] && continue # its own log is this run
     # One job that will not load (a refused rule list, a bad schedule) is
     # named, not allowed to end the run before the others report (sd:14085).
-    if reason="$( (load_job "$job") 2>&1 >/dev/null)"; then :; else
+    if reason="$(job_loads "$job" 2>&1)"; then :; else
       reason="$(printf '%s\n' "$reason" | sed -n '1s|^ERROR: [^ ]*\.job: ||p;1q')"
       echo "- $job: job definition does not load" >> "$stale"
       since="$since$job: job definition does not load

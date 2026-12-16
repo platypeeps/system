@@ -124,13 +124,13 @@ cron_copy_restored() { # job file
   [ -n "$ccs_mark" ] && [ "$ccs_sched" != "$ccs_mark" ] &&
     [ -z "$(grep '^JOB_SCHEDULE=' "$1" | grep -vxF -- "$ccs_sched")" ]
 }
+# A restored copy as it was before the restore.
+cron_copy_unrestored() { # job file
+  grep -vF -- "$RESTORED_MARK" "$1" | sed 's/^JOB_SCHEDULE=.*/JOB_SCHEDULE="manual"/'
+}
 cron_copy_from_example() { # job file, job
-  cce_mark=$(grep -F -- "$RESTORED_MARK" "$1" 2>/dev/null | head -n 1) || cce_mark=""
-  cce_sched=${cce_mark#"$RESTORED_MARK"}
-  if [ -n "$cce_mark" ] && [ "$cce_sched" != "$cce_mark" ] &&
-      [ -z "$(grep '^JOB_SCHEDULE=' "$1" | grep -vxF -- "$cce_sched")" ]; then
-    cce_blob=$(grep -vxF -- "$cce_mark" "$1" |
-      sed 's/^JOB_SCHEDULE=.*/JOB_SCHEDULE="manual"/' |
+  if cron_copy_restored "$1"; then
+    cce_blob=$(cron_copy_unrestored "$1" |
       git -C "$ROOT" hash-object --no-filters --stdin 2>/dev/null) || return 2
   else
     cce_blob=$(git -C "$ROOT" hash-object --no-filters -- "$1" </dev/null 2>/dev/null) || return 2
@@ -191,7 +191,7 @@ cron_copy_refresh() { # job file, job, [keep: no untouched copy is replaced]
     # A step of a waiting runner keeps its calendar (runner_hold).
     [ -z "${3:-}" ] || return 0
     echo "  STALE   $1 — an untouched copy of an older local-cron-jobs/examples/$2.job; the example replaces it (backup kept)"
-    run_ok backup_file "$1" && run install -m 644 "$ccr_ex" "$1"
+    run_ok backup_file "$1" && cron_copy_put "$2" "$1"
     return 0
   fi
   if [ "$ccr_rc" = 1 ]; then
@@ -208,6 +208,19 @@ cron_copy_refresh() { # job file, job, [keep: no untouched copy is replaced]
     ccr_why="git cannot tell an older copy from a local edit, and its body is not the example's"
   fi
   echo "  DIFFERS $1 — $ccr_why; to take local-cron-jobs/examples/$2.job: install -m 644 $ccr_ex $1"
+}
+
+# Write a job's example into its config copy. A step no runner runs here
+# takes its base calendar in the same write: written manual, installed,
+# then restored and installed again, a second bootstrap that failed left
+# launchd the manual plist, and the step ran nowhere (sd:14220).
+cron_copy_put() { # job, copy
+  if grep -qx 'JOB_SCHEDULE="manual"' "$ROOT/local-cron-jobs/examples/$1.job" &&
+      [ -n "$(rsb_base "$1")" ] && ccp_why=$(runner_step_why "$1" "$jobs"); then
+    runner_step_base "$1" "$ccp_why" "$2"
+  else
+    run_ok install -m 644 "$ROOT/local-cron-jobs/examples/$1.job" "$2"
+  fi
 }
 
 # Did local-cron-jobs write this plist? The <prefix>.cron.<name> label does not
@@ -400,7 +413,7 @@ stage_cron() {
       # Recorded nowhere and skipped on a failure: the file has to be in
       # place before cron-jobs.sh can render a plist from it.
       run_ok mkdir -p "$seed_dir" &&
-        run_ok install -m 644 "$ROOT/local-cron-jobs/examples/$j.job" "$seed_dir/$j.job" ||
+        cron_copy_put "$j" "$seed_dir/$j.job" ||
         continue
     elif [ -n "$seed_dir" ] && [ -f "$ROOT/local-cron-jobs/examples/$j.job" ]; then
       if ! cf=$(cron_job_file "$j"); then
@@ -412,8 +425,11 @@ stage_cron() {
               cron_copy_refresh "$cf" "$j" keep
             # A restored calendar stays while no runner runs the step:
             # refreshed, it went manual and was restored again, on every
-            # run (sd:14017 review).
-            elif printf '%s\n' $norun_steps | grep -qxF -- "$j" && cron_copy_restored "$cf"; then
+            # run (sd:14017 review). Only while the rest is the example's:
+            # a fix to the example is taken, and runner_unscheduled puts
+            # the calendar back below (sd:14220).
+            elif printf '%s\n' $norun_steps | grep -qxF -- "$j" && cron_copy_restored "$cf" &&
+                cron_copy_unrestored "$cf" | cmp -s - "$ROOT/local-cron-jobs/examples/$j.job"; then
               :
             else
               cron_copy_refresh "$cf" "$j"
