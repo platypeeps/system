@@ -321,7 +321,7 @@ leak_guards() {
     echo "  SKIP    leak guard hooks: $guard is missing from the main checkout"
     return 0
   fi
-  if ! rows=$("$SD_PACK_ROOT/bin/sd-db" repo list --managed 2>/dev/null </dev/null); then
+  if ! rows=$("$SD_PACK_ROOT/bin/sd" db repo list --managed 2>/dev/null </dev/null); then
     echo "  SKIP    leak guard hooks: sd-db repo list --managed failed"
     return 0
   fi

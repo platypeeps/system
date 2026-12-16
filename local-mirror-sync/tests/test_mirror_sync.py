@@ -3395,7 +3395,7 @@ class NasCopy(unittest.TestCase):
         # launchd runs missed jobs together at wake, and a copy could read a
         # snapshot directory that is not finished. `&&` in one job does.
         _schedule, command = self.job("sd-db-backup")
-        snapshot = command.index("bin/sd-db")
+        snapshot = command.index("bin/sd")
         preflight = command.index("--preflight-only")
         copy = command.index("mirror-sync.sh")
         self.assertLess(snapshot, preflight)
@@ -3556,14 +3556,14 @@ class BackupRootIdentity(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.work, True)
         self.point = self.verifier._mount_point(self.work)
         self.expected = "192.0.2.10/Offsite"
-        # The preflight asks the pack's `sd-db fence` (sd:4010); this stub
+        # The preflight asks the pack's `sd db fence` (sd:4010); this stub
         # answers FENCE_RC, the holder when unset, and logs each call.
         pack = self.work / "pack"
         (pack / "bin").mkdir(parents=True)
-        (pack / "bin" / "sd-db").write_text(
-            '#!/bin/sh\n[ "$1" = fence ] || exit 2\necho fence >> "$FENCE_LOG"\n'
+        (pack / "bin" / "sd").write_text(
+            '#!/bin/sh\n[ "$1 $2" = "db fence" ] || exit 2\necho fence >> "$FENCE_LOG"\n'
             'echo "${FENCE_LINE:-holder: this machine holds the hub role}"\nexit "${FENCE_RC:-0}"\n')
-        (pack / "bin" / "sd-db").chmod(0o755)
+        (pack / "bin" / "sd").chmod(0o755)
         self.fence_log = self.work / "fence.log"
         # promote's marker lives under XDG_STATE_HOME; never the real one.
         self.patch_env = unittest.mock.patch.dict(
@@ -3705,7 +3705,7 @@ class BackupRootIdentity(unittest.TestCase):
         self.assertEqual("fence\nfence\n", self.fence_log.read_text())
 
     def test_a_fence_that_cannot_run_refuses_the_preflight(self) -> None:
-        # No bin/sd-db is no answer, and no answer is not a pass.
+        # No bin/sd is no answer, and no answer is not a pass.
         local = self.work / "Backup"
         local.mkdir()
         result = subprocess.run(

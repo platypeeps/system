@@ -52,10 +52,10 @@ environment:
                             digest reads (default: this checkout's
                             local-machine-setup; the line is left out when
                             that file does not exist)
-  SD_PACK_ROOT              the command pack whose bin/sd-db reads the
+  SD_PACK_ROOT              the command pack whose bin/sd db reads the
                             judgment ledger (default:
                             ~/repos/platypeeps/sd-workflow; the Jev
-                            block is left out when it has no bin/sd-db)
+                            block is left out when it has no bin/sd)
 HELPEOF
     exit 0
     ;;
@@ -241,10 +241,10 @@ order_failures || note "failure order skipped: the ordering itself failed"
   # Per Jev stage, how often Jev's verdict differed from the caller's own
   # answer, read from the judgment ledger: a read only, it asks Jev nothing
   # (sd:3583). A read that failed is unknown, never a quiet week.
-  if [ -x "$PACK/bin/sd-db" ]; then
+  if [ -x "$PACK/bin/sd" ]; then
     echo
     # shellcheck disable=SC2034 # read by st_step in lib/bounded.sh
-    if ledger=$(ST_STEP_FD3=1; st_step 120 "$PACK/bin/sd-db" judgments compare \
+    if ledger=$(ST_STEP_FD3=1; st_step 120 "$PACK/bin/sd" db judgments compare \
           --since "$cutoff" --json 3>&2 2>/dev/null < /dev/null) \
         && divergence=$(printf '%s' "$ledger" | "${PYTHON:-python3}" -c "$DIVERGENCE"); then
       echo "jev against the fallback, last 7 days (per stage):"

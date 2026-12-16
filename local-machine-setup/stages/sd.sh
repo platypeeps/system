@@ -27,7 +27,7 @@ hub_holder() {
     if [ ! -e "$SD_HUB_CONFIG" ] && [ -f "$SD_DB" ]; then
       # A fence that cannot be read is no answer: HUB_FENCE=unread lets
       # the cron sweep keep the role's jobs (review).
-      if hr_fence=$(bound_step 120 "$SD_PACK_ROOT/bin/sd-db" fence 2>/dev/null); then
+      if hr_fence=$(bound_step 120 "$SD_PACK_ROOT/bin/sd" db fence 2>/dev/null); then
         case "$hr_fence" in *"fence: holder:"*) HUB_HOLDER=yes ;; esac
       else
         HUB_FENCE=unread
@@ -380,7 +380,7 @@ stage_sd() {
     # Named so --fail-on-drift sees it: an agent loaded against no database
     # restarts on its throttle interval forever and still reads `ok loaded`.
     echo "  MISSING database $SD_DB — no database yet"
-    run "$SD_PACK_ROOT/bin/sd-db" init
+    run "$SD_PACK_ROOT/bin/sd" db init
   fi
   sd_database_elsewhere | while IFS= read -r elsewhere; do
     echo "  DIFFERS database: $elsewhere, not $SD_DB — this stage builds and doctor checks only $SD_DB; remove the key or point it there"

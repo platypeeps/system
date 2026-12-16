@@ -79,7 +79,7 @@ case "$SD_DB_BACKUP_HOURLY_ROOT" in
       *) SD_DB_BACKUP_HOURLY_MOUNT=" --require-mount \"/Volumes/$SD_DB_BACKUP_HOURLY_DISK\"" ;;
     esac ;;
 esac
-SD_DB_BACKUP_HOURLY_SNAPSHOT="\"$HOME/repos/platypeeps/sd-workflow/bin/sd-db\" backup --destination \"$SD_DB_BACKUP_HOURLY_ROOT\"$SD_DB_BACKUP_HOURLY_MOUNT --keep 24 --no-row-prune"
+SD_DB_BACKUP_HOURLY_SNAPSHOT="\"$HOME/repos/platypeeps/sd-workflow/bin/sd\" db backup --destination \"$SD_DB_BACKUP_HOURLY_ROOT\"$SD_DB_BACKUP_HOURLY_MOUNT --keep 24 --no-row-prune"
 SD_DB_BACKUP_HOURLY_NAS_FOLDER="${SD_DB_BACKUP_HOURLY_NAS_FOLDER-/Volumes/change-me-nas-share/Backup/sd-backups-hourly}"
 # The copy publishes each snapshot whole or not at all (sd:11061), as
 # the nightly job does (sd:11057): offsite-verify restores the newest
@@ -123,7 +123,7 @@ SD_DB_BACKUP_HOURLY_NAS_FOLDER="${SD_DB_BACKUP_HOURLY_NAS_FOLDER-/Volumes/change
 # (sd:8549).
 # local-mirror-sync/sd-backup-publish.sh hourly runs these steps
 # (sd:13528): a tracked script, not inline shell in this file.
-SD_DB_BACKUP_HOURLY_NAS="\"\${SD_DB_PYTHON:-python3}\" \"$ROOT/../local-mirror-sync/offsite-verify.py\" --preflight-only --destination \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" && . \"$ROOT/../lib/bounded.sh\" && st_step 2700 sh \"$ROOT/../local-mirror-sync/sd-backup-publish.sh\" hourly \"$SD_DB_BACKUP_HOURLY_ROOT\" \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" && st_step 300 \"$HOME/repos/platypeeps/sd-workflow/bin/sd-db\" backup --prune-only --destination \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" --keep-days 7 --prune-unmanifested"
+SD_DB_BACKUP_HOURLY_NAS="\"\${SD_DB_PYTHON:-python3}\" \"$ROOT/../local-mirror-sync/offsite-verify.py\" --preflight-only --destination \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" && . \"$ROOT/../lib/bounded.sh\" && st_step 2700 sh \"$ROOT/../local-mirror-sync/sd-backup-publish.sh\" hourly \"$SD_DB_BACKUP_HOURLY_ROOT\" \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" && st_step 300 \"$HOME/repos/platypeeps/sd-workflow/bin/sd\" db backup --prune-only --destination \"$SD_DB_BACKUP_HOURLY_NAS_FOLDER\" --keep-days 7 --prune-unmanifested"
 # A failed NAS step after a verified snapshot grades the run: the data is safe
 # on the local disk, so the line keeps the phone push for a run at risk
 # (sd:5997, ruling on sd:6030). The run still fails, and Today shows it.

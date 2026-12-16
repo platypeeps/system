@@ -2,7 +2,7 @@
 
 The library lives in the command pack (`sd_db` under its `lib/`), so no path
 here may open the database or create a table: callers run the pack's
-`bin/sd-db`. What is asserted here is the half this repository can answer for.
+`bin/sd db`. What is asserted here is the half this repository can answer for.
 Stdlib only, so it runs in the `tests/ci-native.sh` preflight.
 """
 
@@ -71,20 +71,20 @@ class TheOnlyStore(unittest.TestCase):
             self.assertIn(path, opens, "%s opens no database; drop it from FOREIGN_STORES" % path)
 
 
-class ThePacksOldEntry(unittest.TestCase):
-    """Code calls the pack as `bin/sd-db`, never `bin/sd db`: a system-only
-    refresh or follow can leave the pack at a commit from before `sd db`
-    (pack sd:11278), and every pack has `bin/sd-db` (review of sd:13762).
-    Tests are left out: their stubs follow the code."""
+class ThePacksOneEntry(unittest.TestCase):
+    """Code calls the pack as `bin/sd db`, never `bin/sd-db`: the pack
+    drops that shim (pack sd:13764), and since system #866 a refresh moves
+    system and the pack together, so no pinned pair predates `sd db`
+    (sd:14327). Tests are left out: their stubs follow the code."""
 
-    #: `bin/sd db`, `bin/sd" db`, `"bin" / "sd"` (pathlib), and a plist's
-    #: `bin/sd</string>`.
-    NEW_ENTRY = r"""bin/sd["')\\]* +db([^a-z_-]|$)|"bin" / "sd"([^-]|$)|bin/sd</string>"""
+    #: `bin/sd-db` (shell, plist) and `"bin" / "sd-db"` (pathlib); not
+    #: the job names that start `sd-db-`.
+    OLD_ENTRY = r"""bin/sd-db([^-a-z_]|$)|"bin" / "sd-db"""
 
-    def test_no_code_calls_bin_sd_db(self):
-        hits = [line for line in grep(self.NEW_ENTRY)
+    def test_no_code_calls_bin_sd_dash_db(self):
+        hits = [line for line in grep(self.OLD_ENTRY)
                 if not re.match(r"([^:]*/)?tests/", line)]
-        self.assertEqual(hits, [], "call $SD_PACK_ROOT/bin/sd-db instead")
+        self.assertEqual(hits, [], "call $SD_PACK_ROOT/bin/sd db instead")
 
 
 if __name__ == "__main__":

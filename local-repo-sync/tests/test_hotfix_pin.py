@@ -31,7 +31,9 @@ case " $* " in *" --json "*) echo "sd-ship: unrecognized arguments: --json" >&2;
 # The pack's `sd task show N --json` (SD_PACK_ROOT): prints MARK_FILE,
 # or fails with MARK_RC; with neither set it fails, as an absent pack
 # `sd` would. Logs each call to LANE_LOG.
+# `sd db` goes to the Fixture's database stub, kept beside it as db-stub.
 SD_STUB = """#!/bin/sh
+[ "$1" != db ] || exec "$(dirname "$0")/db-stub" "$@"
 printf 'sd %s\\n' "$*" >> "$LANE_LOG"
 [ -z "${MARK_RC:-}" ] || { echo "sd: database locked" >&2; exit "$MARK_RC"; }
 [ -n "${MARK_FILE:-}" ] || exit 1
@@ -50,6 +52,7 @@ class PinFixture(FollowFixture):
         self.lane_log = self.tmp / "lane.log"
         self.lane_file = self.tmp / "lane.json"
         sd = self.sd_pack / "bin" / "sd"
+        sd.rename(sd.with_name("db-stub"))
         sd.write_text(SD_STUB)
         sd.chmod(0o755)
         self.mark_file = self.tmp / "mark.json"

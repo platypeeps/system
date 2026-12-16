@@ -1,6 +1,6 @@
 """The nightly review job's JSON steps (sd:3638); `nightly-review.sh` runs them.
 
-  rejected <sd> <sd-db>                   each subject the nightly queue rejected in
+  rejected <sd>                           each subject the nightly queue rejected in
                                           the last 90 days, one `- <subject>` line each
   batch <reply> <out> <date> <source>     the model's reply as a batch file at <out>,
                                           through <out>.part and a rename
@@ -9,7 +9,7 @@
                                           print its question count
 
 Stdlib only, and no database: the store is read and written through the
-pack's `sd` and `sd-db`. Exit 1 names its reason on stderr and writes nothing.
+pack's `sd` (and `sd db`). Exit 1 names its reason on stderr and writes nothing.
 """
 
 import json
@@ -67,7 +67,7 @@ def _moment(stamp):
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
-def rejected(sd, sd_db):
+def rejected(sd):
     """Each rejected subject; a failed read refuses rather than reading as none."""
     since = datetime.now(timezone.utc) - timedelta(days=SUPPRESS_DAYS)
     try:
@@ -81,7 +81,7 @@ def rejected(sd, sd_db):
     with tempfile.TemporaryDirectory() as scratch:
         out = Path(scratch) / "export.jsonl"
         for item in batches:
-            _run([sd_db, "review", "export", str(item), "--out", str(out)])
+            _run([sd, "db", "review", "export", str(item), "--out", str(out)])
             for line in out.read_text(encoding="utf-8").splitlines()[1:]:
                 question = json.loads(line)
                 if (question["label"] == "Reject" and _moment(question["ruled_at"]) >= since
@@ -211,7 +211,7 @@ def check(path, day):
 
 
 def main(argv):
-    steps = {"rejected": (rejected, 2), "batch": (batch, 4), "check": (check, 2)}
+    steps = {"rejected": (rejected, 1), "batch": (batch, 4), "check": (check, 2)}
     step = steps.get(argv[0]) if argv else None
     if step is None or len(argv) - 1 != step[1]:
         print(__doc__, file=sys.stderr)
