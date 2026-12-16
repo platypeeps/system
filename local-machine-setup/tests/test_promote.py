@@ -665,6 +665,71 @@ class Promote(PromoteCase):
                 self.assertEqual([], self.moved())
                 shutil.rmtree(folder)
 
+    JOB_BODY = 'JOB_SCHEDULE="20 * * * *"\nJOB_COMMAND="true"\n'
+
+    def test_an_old_shared_copy_beside_the_new_one_is_removed_not_renamed(self):
+        """Round 3 of sd:13815: with both names in the shared folder the
+        line said rename, which overwrites the hourly file there."""
+        shared = self.config / "cron-jobs/jobs"
+        (shared / "shadow-sync-nightly.job").write_text(self.JOB_BODY)
+        out = self.run_promote().stdout
+        self.assertIn(f"NOT-READY {shared}/shadow-sync-nightly.job is the job's old name; remove it: "
+                      f"{shared}/shadow-sync-hourly.job already holds the job (sd:13815)", out)
+        self.assertNotIn("rename it", out)
+
+    def test_a_host_copy_beside_an_old_shared_one_names_no_example_copy(self):
+        """Round 3: the override line said copy the example to the shared
+        folder while the old-name line said rename onto that same file."""
+        shared = self.config / "cron-jobs/jobs"
+        (shared / "shadow-sync-hourly.job").rename(shared / "shadow-sync-nightly.job")
+        host = shared / "standby-host"
+        host.mkdir()
+        (host / "shadow-sync-hourly.job").write_text(self.JOB_BODY)
+        out = self.run_promote(CRON_JOBS_HOST="standby-host").stdout
+        self.assertIn(f"NOT-READY {host}/shadow-sync-hourly.job overrides the shared hourly job; "
+                      f"remove the host copy\n", out)
+        self.assertIn(f"{shared}/shadow-sync-nightly.job is the job's old name; "
+                      f"rename it shadow-sync-hourly.job (sd:13815)", out)
+        self.assertNotIn("copy local-cron-jobs/examples/shadow-sync-hourly.job", out)
+
+    def test_an_old_host_copy_with_no_shared_file_names_the_example(self):
+        """Round 3: "the shared shadow-sync-hourly runs in its place" was
+        said with no shared file; removing the copy alone left no job."""
+        shared = self.config / "cron-jobs/jobs"
+        (shared / "shadow-sync-hourly.job").unlink()
+        host = shared / "standby-host"
+        host.mkdir()
+        (host / "shadow-sync-nightly.job").write_text(self.JOB_BODY)
+        out = self.run_promote(CRON_JOBS_HOST="standby-host").stdout
+        self.assertIn(f"NOT-READY {host}/shadow-sync-nightly.job is the job's old name; remove it, and copy "
+                      f"local-cron-jobs/examples/shadow-sync-hourly.job to {shared}/ (sd:13815)", out)
+        self.assertNotIn("runs in its place", out)
+
+    def test_an_old_host_copy_and_an_old_shared_one_each_get_their_line(self):
+        """Round 3: only the copy that wins the lookup was named, and its
+        line promised a shared hourly file that was not there."""
+        shared = self.config / "cron-jobs/jobs"
+        (shared / "shadow-sync-hourly.job").rename(shared / "shadow-sync-nightly.job")
+        host = shared / "standby-host"
+        host.mkdir()
+        (host / "shadow-sync-nightly.job").write_text(self.JOB_BODY)
+        out = self.run_promote(CRON_JOBS_HOST="standby-host").stdout
+        self.assertIn(f"NOT-READY {host}/shadow-sync-nightly.job is the job's old name; remove it (sd:13815)\n", out)
+        self.assertIn(f"NOT-READY {shared}/shadow-sync-nightly.job is the job's old name; "
+                      f"rename it shadow-sync-hourly.job (sd:13815)", out)
+        self.assertNotIn("copy local-cron-jobs/examples", out)
+
+    def test_the_written_rename_steps_check_the_new_name_first(self):
+        """Round 3: README step 2 said copy the example when the hourly
+        file is missing, before it named the rename; the example's own
+        comment said rename with no word on a copy already there."""
+        step2 = (SCRIPT.parent / "REFERENCE.md").read_text().split("\n2. On the standby", 1)[1].split("\n3. ", 1)[0]
+        lacks = step2.index("lacks `shadow-sync-hourly.job`")
+        self.assertLess(step2.index("rename a `shadow-sync-nightly.job`", lacks), step2.index("copy `local-cron-jobs/examples/shadow-sync-hourly.job`", lacks))
+        self.assertIn("With both names there, remove the old one", step2)
+        example = (SCRIPT.parent.parent / "local-cron-jobs/examples/shadow-sync-hourly.job").read_text()
+        self.assertIn("where no copy has the new name", " ".join(example.replace("#", "").split()))
+
     def test_promotion_stops_the_old_name_left_loaded(self):
         """Review of sd:13815: a plist installed under the old name before
         the rename kept running beside the role's shadow-sync-hourly."""

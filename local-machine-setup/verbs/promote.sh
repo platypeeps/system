@@ -446,6 +446,10 @@ print("no-ntfy" if unset("NTFY_TOPIC") else "ntfy", *(k for k in ("NOTIFY_EMAIL_
       echo "  ok      shadow-sync-hourly runs the shared job file"
     elif [ -n "$hr_ss" ] && [ -f "$hr_shared/shadow-sync-hourly.job" ]; then
       echo "  NOT-READY $hr_ss overrides the shared hourly job; remove the host copy"
+    elif [ -n "$hr_ss" ] && [ -f "$hr_shared/shadow-sync-nightly.job" ]; then
+      # The old-name line below gives the shared file, by a rename: a copy
+      # of the example here would be overwritten by it (sd:13815).
+      echo "  NOT-READY $hr_ss overrides the shared hourly job; remove the host copy"
     elif [ -n "$hr_ss" ]; then
       # Removing the copy alone leaves no job file: name the shared one too.
       echo "  NOT-READY $hr_ss overrides the shared hourly job; remove the host copy, and copy local-cron-jobs/examples/shadow-sync-hourly.job to $hr_shared/"
@@ -455,15 +459,30 @@ print("no-ntfy" if unset("NTFY_TOPIC") else "ntfy", *(k for k in ("NOTIFY_EMAIL_
   fi
   # sd:13815: a role job file under an old name. The cron stage installs
   # a host or extra copy, and a profile line a shared one, beside the new
-  # name, so both would run: a shared copy is renamed, any other removed.
+  # name, so both would run. Each remedy reads what the shared folder
+  # holds first: a rename never lands on a file already there, and a
+  # removal never leaves the role with no job file.
   for hr_pair in $SD_HUB_ROLE_OLD; do
     hr_old=${hr_pair%%:*} hr_new=${hr_pair#*:}
+    hr_so="$hr_shared/$hr_old.job" hr_sn="$hr_shared/$hr_new.job"
     if ! hr_of=$(cron_job_file "$hr_old"); then
       echo "  NOT-READY the $hr_old job file could not be looked up"
-    elif [ "$hr_of" = "$hr_shared/$hr_old.job" ]; then
-      echo "  NOT-READY $hr_of is the job's old name; rename it $hr_new.job (sd:13815)"
-    elif [ -n "$hr_of" ]; then
-      echo "  NOT-READY $hr_of is the job's old name; remove it: the shared $hr_new runs in its place (sd:13815)"
+      continue
+    fi
+    # A copy of its own wins the lookup, so the shared one is asked apart.
+    if [ -n "$hr_of" ] && [ "$hr_of" != "$hr_so" ]; then
+      if [ -f "$hr_sn" ]; then
+        echo "  NOT-READY $hr_of is the job's old name; remove it: the shared $hr_new runs in its place (sd:13815)"
+      elif [ -f "$hr_so" ] || [ ! -f "$ROOT/local-cron-jobs/examples/$hr_new.job" ]; then
+        echo "  NOT-READY $hr_of is the job's old name; remove it (sd:13815)"
+      else
+        echo "  NOT-READY $hr_of is the job's old name; remove it, and copy local-cron-jobs/examples/$hr_new.job to $hr_shared/ (sd:13815)"
+      fi
+    fi
+    if [ -f "$hr_so" ] && [ -f "$hr_sn" ]; then
+      echo "  NOT-READY $hr_so is the job's old name; remove it: $hr_sn already holds the job (sd:13815)"
+    elif [ -f "$hr_so" ]; then
+      echo "  NOT-READY $hr_so is the job's old name; rename it $hr_new.job (sd:13815)"
     fi
   done
   hr_dest=$(hourly_destination) || hr_dest=

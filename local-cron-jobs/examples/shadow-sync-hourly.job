@@ -1,9 +1,11 @@
 # Read-only GitHub collection into local shadow rows, every hour at :20
 # local time. Working hours keep the rows fresh (sd:6750); the night runs
 # too, so the pr-attention read clears a merged PR's alert within the hour
-# (sd:8111). Its old name was shadow-sync-nightly (sd:13815): rename an
-# installed copy and its profile line in one config commit, and the next
-# machine-setup update installs this one and removes the old plist.
+# (sd:8111). Its old name was shadow-sync-nightly (sd:13815): where no
+# copy has the new name, rename the installed copy and its profile line
+# in one config commit; where one has, remove the old copy and its line.
+# The next machine-setup update installs this one and removes the old
+# plist.
 # Collection errors retain the old watermark; cron's failure channel
 # reports a nonzero exit.
 # `sd shadow sync` waits about a minute for the database lock. A run still
