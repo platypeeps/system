@@ -1444,7 +1444,8 @@ class ShellCache(Fixture):
         # A sourced file that is gone is reported, and doctor fails.
         targets.unlink()
         doctor = self.run_verb("doctor")
-        self.assertIn(f"MISSING {targets}: env.sh sources it", doctor.stdout)
+        self.assertIn("MISSING ${SYSTEM_TOOLS_CONFIG:-$HOME/.config/system}/shell/mezmo-targets.sh:"
+                      " env.sh sources it", doctor.stdout)
         self.assertNotEqual(doctor.returncode, 0, doctor.stdout)
 
     def test_the_sourced_file_reader_takes_odd_input(self):
@@ -1468,7 +1469,21 @@ class ShellCache(Fixture):
             + "x" * 100000 + "\n")
         self.assertEqual(cache.read_here(env), {"__st_s_loop", "__st_s_umlaut"})
         _, missing = cache.env_sh_text(env)
-        self.assertEqual(missing, [f"MISSING {shell / 'a-dir'}: env.sh sources it and it does not read"])
+        self.assertEqual(missing, ["MISSING ${UNSET_NAME:-$SYSTEM_TOOLS_CONFIG}/shell/a-dir:"
+                                   " env.sh sources it and it does not read"])
+
+    def test_a_missing_sourced_file_never_prints_an_expanded_value(self):
+        # Lead review of sd:14449: a dot path built from a secret's
+        # variable expands to its value; doctor names the path as written.
+        env = {"HOME": str(self.tmp), "SYSTEM_TOOLS_CONFIG": str(self.config),
+               "GH_TOKEN": "dummy-secret-value"}
+        (self.config / "shell").mkdir(parents=True, exist_ok=True)
+        self.shell.parent.mkdir(parents=True, exist_ok=True)
+        self.shell.write_text('. "$SYSTEM_TOOLS_CONFIG/shell/$GH_TOKEN.sh"\n')
+        _, missing = self.module("secrets_cache").env_sh_text(env)
+        self.assertEqual(missing, ["MISSING $SYSTEM_TOOLS_CONFIG/shell/$GH_TOKEN.sh:"
+                                   " env.sh sources it and it does not read"])
+        self.assertNotIn("dummy-secret-value", "".join(missing))
 
     def test_doctor_never_advises_deleting_an_item(self):
         # Review of sd:13900: one machine cannot see what another reads;

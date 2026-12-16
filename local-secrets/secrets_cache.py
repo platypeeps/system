@@ -83,10 +83,11 @@ def _expand(word: str, env) -> str:
     return _PARAM.sub(one, word)
 
 
-def _sourced(text: str, env, root: Path) -> list[Path]:
+def _sourced(text: str, env, root: Path) -> list[tuple[Path, str]]:
     """The files a dot or `source` line of TEXT names inside the config
-    root. A path that runs a command, or that lands outside the root,
-    is not followed: only the config root holds shared env files."""
+    root, each with its path as written. A path that runs a command, or
+    that lands outside the root, is not followed: only the config root
+    holds shared env files."""
     found = []
     for line in text.splitlines():
         # punctuation_chars: `; && ||` split off a quoted path.
@@ -107,20 +108,22 @@ def _sourced(text: str, env, root: Path) -> list[Path]:
                 continue
             path = Path(os.path.normpath(_expand(raw, env)))
             if path.is_absolute() and (path == root or root in path.parents):
-                found.append(path)
+                found.append((path, raw))
     return found
 
 
 def env_sh_text(env) -> tuple[str, list[str]]:
     """env.sh's text and that of each file it sources from the config
     root, followed in turn (sd:14449); and a problem line for each such
-    file that does not read. A missing or unreadable env.sh reads none."""
+    file that does not read, naming the path as written: the expanded
+    path may hold a secret's value. A missing or unreadable env.sh
+    reads none."""
     home = Path(env.get("HOME") or os.path.expanduser("~"))
     root = Path(os.path.normpath(stc.root(env)))
     texts, problems_, seen = [], [], set()
-    todo = [home / ".config/shell/env.sh"]
+    todo = [(home / ".config/shell/env.sh", "")]
     while todo:
-        path = todo.pop(0)
+        path, raw = todo.pop(0)
         if path in seen:
             continue
         seen.add(path)
@@ -128,7 +131,7 @@ def env_sh_text(env) -> tuple[str, list[str]]:
             text = path.read_text(errors="replace")
         except OSError:
             if texts:
-                problems_.append(f"MISSING {path}: env.sh sources it and it does not read")
+                problems_.append(f"MISSING {raw}: env.sh sources it and it does not read")
             continue
         texts.append(text)
         todo.extend(_sourced(text, env, root))
