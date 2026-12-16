@@ -683,6 +683,32 @@ CSC_EOF
   printf '%s\n' "$csc_n"
 }
 
+# cc_origin VERB...: a git call to the config root's origin, bounded. After
+# a reboot the ssh agent holds no key, and that one fetch failed every full
+# update (sd:14333), so a failed call to GitHub over ssh runs once more over
+# https, as repo-sync's does. The rewrite ends with its subshell. Returns
+# the last call's code.
+cc_origin() {
+  cco_rc=0
+  bound_step 120 git -C "$cc_root" "$@" || cco_rc=$?
+  [ "$cco_rc" -ne 0 ] && [ "${REPO_SYNC_HTTPS:-}" != 1 ] || return "$cco_rc"
+  case $(git -C "$cc_root" config --get remote.origin.url) in
+    git@github.com:* | ssh://git@github.com/*) ;;
+    *) return "$cco_rc" ;;
+  esac
+  echo "  --      config root $cc_root: git $1 over ssh failed (exit $cco_rc); trying https" >&2
+  (. "$ROOT/lib/github_https.sh"; st_github_https; bound_step 120 git -C "$cc_root" "$@")
+}
+
+# cc_fetch: fetch origin; one that fails over https too is one failure. Only
+# an --apply run calls it.
+cc_fetch() {
+  ccf_rc=0
+  cc_origin fetch -q origin || ccf_rc=$?
+  [ "$ccf_rc" -eq 0 ] || note_failure "git -C $cc_root fetch -q origin" "$ccf_rc"
+  return "$ccf_rc"
+}
+
 config_clone() {
   cc_root=$SYSTEM_TOOLS_CONFIG
   cc_remote=${MACHINE_SETUP_CONFIG_REMOTE:-}
@@ -695,7 +721,7 @@ config_clone() {
     # After the mixed reset, ls-files -d lists the files the root lacks.
     if run_ok git -C "$cc_root" init -q -b main \
        && run_ok git -C "$cc_root" remote add origin "$cc_remote" \
-       && run_ok bound_step 120 git -C "$cc_root" fetch -q origin \
+       && cc_fetch \
        && run_ok git -C "$cc_root" reset -q origin/main \
        && run_ok git -C "$cc_root" branch -q -u origin/main \
        && run_ok sh -c 'git -C "$1" ls-files -d -z | xargs -0 git -C "$1" checkout-index -q --' sh "$cc_root"; then
@@ -718,8 +744,8 @@ config_clone() {
   # while the cached origin/main is the remote's tip; --apply fetches
   # first.
   if [ "$cc_n" -gt 0 ]; then
-    [ "$APPLY" -ne 1 ] || run_ok bound_step 120 git -C "$cc_root" fetch -q origin || :
-    cc_tip=$(bound_step 120 git -C "$cc_root" ls-remote origin refs/heads/main 2>/dev/null) || cc_tip=
+    [ "$APPLY" -ne 1 ] || cc_fetch || :
+    cc_tip=$(cc_origin ls-remote origin refs/heads/main 2>/dev/null) || cc_tip=
     cc_tip=$(printf '%s' "$cc_tip" | cut -f1)
     [ -n "$cc_tip" ] && [ "$cc_tip" = "$(git -C "$cc_root" rev-parse -q --verify origin/main 2>/dev/null)" ] && cc_tip_ok=1
     cc_scan || :
@@ -743,7 +769,7 @@ config_clone() {
     cc_was=$cc_copies
     if [ "$cc_branch" != main ]; then
       echo "  SKIP    config root $cc_root is on ${cc_branch:-a detached HEAD}, not main; no pull"
-    elif run_ok bound_step 120 git -C "$cc_root" fetch -q origin \
+    elif cc_fetch \
          && [ "$(git -C "$cc_root" rev-list --count HEAD..origin/main)" -gt 0 ] \
          && cc_tip_ok=1 && cc_scan && [ "$cc_copies" -eq "$cc_was" ] \
          && [ "$(cc_seed_count)" -eq "$cc_seeds" ] \
