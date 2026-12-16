@@ -133,6 +133,8 @@ PLAIN_CD = re.compile(r"cd +(/[A-Za-z0-9_.+@%,:=/-]*) *&&", re.ASCII)
 CONTROL = re.compile(r"&>>|&>|>>|>&|>\||<<<|<<-|<<|<&|<>|[<>]|;;&|;;|;&|&&|\|\||\|&|[;&|()]")
 KEYWORDS = {"if", "then", "elif", "else", "fi", "while", "until", "for", "select", "do", "done",
             "case", "esac", "{", "}", "!"}
+CLOSERS = {"}", "fi", "done", "esac"}  # each ends a compound, which may carry a redirect
+OPENS = {"/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr"}  # a redirect to one works
 RESERVED = KEYWORDS | {"in", "function", "time", "[[", "]]"}  # quoted, each is a command
 COMPOUND = {"{", "if", "while", "until", "for", "select", "case"}  # `time` or `coproc` may lead
 BUDGET = 1024  # commands times worlds the reader may run; more reads as unsplittable
@@ -656,7 +658,8 @@ def is_operator(token):
 
 
 def items(command):
-    """The command as ("cmd", words, redirect targets) and ("op", operator) items.
+    """The command as ("cmd", words, write targets, may fail) and ("op", operator)
+    items; MAY FAIL when a redirection, read or write, may not open.
 
     A quoted operator stays a word; a run such as `&&;` (`&&` then a newline)
     splits into the shell's operators.
@@ -670,7 +673,7 @@ def items(command):
             tokens += CONTROL.findall(token) if is_operator(token) else [token]
     except ValueError as error:
         raise Unsplittable(error) from error
-    out, words, targets, i = [], [], [], 0
+    out, words, targets, fails, i = [], [], [], False, 0
     while i < len(tokens):
         token = tokens[i]
         if is_operator(token) and ("<" in token or ">" in token):
@@ -679,21 +682,26 @@ def items(command):
                 target = ""
             else:
                 i += 1
+            copies = token.endswith("&") and target in ("0", "1", "2", "-")
+            fails |= bool(target) and "<<" not in token and not copies and (
+                target.replace(MARK, "") not in OPENS)
+            # `3<` too, but after a command its digits may be an argument
+            if words and digits(words[-1]) and (
+                    ">" in token or CLOSERS.issuperset(words[:-1])):
+                words.pop()
             if ">" in token:
-                if words and digits(words[-1]):
-                    words.pop()
                 if target and not (token.endswith("&") and (digits(target) or target == "-")):
                     targets.append(word(target))
         elif is_operator(token):
-            if words or targets:
-                out.append(("cmd", words, targets))
+            if words or targets or fails:
+                out.append(("cmd", words, targets, fails))
             out.append(("op", token))
-            words, targets = [], []
+            words, targets, fails = [], [], False
         else:
             words.append(word(token))
         i += 1
-    if words or targets:
-        out.append(("cmd", words, targets))
+    if words or targets or fails:
+        out.append(("cmd", words, targets, fails))
     return out
 
 
@@ -931,7 +939,7 @@ class Reader:
         if self.i >= len(self.items):
             return ("end",)
         item = self.items[self.i]
-        return ("cmd", item[1][self.skip:], item[2]) if item[0] == "cmd" else item
+        return ("cmd", item[1][self.skip:], *item[2:]) if item[0] == "cmd" else item
 
     def advance(self):
         self.i, self.skip = self.i + 1, 0
@@ -953,7 +961,7 @@ class Reader:
         if item[0] != "cmd" or not item[1] or item[1][0] not in names:
             return None
         self.skip += 1
-        if len(item[1]) == 1 and not item[2]:
+        if len(item[1]) == 1 and not item[2] and not item[3]:
             self.advance()
         return item[1][0]
 
@@ -1196,13 +1204,16 @@ class Reader:
         return with_status(out, {True, False})
 
     def trailing(self, out, worlds):
-        """A redirect after `)`, `}`, `fi`, `done` or `esac` opens before the body runs."""
+        """A redirect after `)`, `}`, `fi`, `done` or `esac` opens before the body
+        runs; one that fails leaves WORLDS as they were, with status 1 (sd:14138)."""
         item = self.peek()
         if item[0] == "cmd" and not item[1]:
             self.advance()
             for world in worlds:
                 for target in item[2]:
                     self.check(target, world)
+            if item[3]:
+                out = out | with_status(worlds, {False})
         return out
 
     def nested(self, command, worlds, child=False):
@@ -1219,7 +1230,7 @@ class Reader:
         return reader.run(worlds)
 
     def simple(self, worlds):
-        _, words, targets = self.peek()
+        _, words, targets, fails = self.peek()
         match = self.line and self.i == 0 and PLAIN_CD.match(self.line)
         # a link on the way keeps its name in bash, so a later `cd ..` climbs
         # back through it: only a path that is its own realpath counts
@@ -1243,7 +1254,7 @@ class Reader:
             item = self.peek()
             if item[0] == "cmd":
                 self.advance()
-                words, targets = words + item[1], targets + item[2]
+                words, targets, fails = words + item[1], targets + item[2], fails or item[3]
         out = set()
         for world in worlds:
             if "IFS" in dict(world.changes):  # fields split where the reader does not
@@ -1252,6 +1263,8 @@ class Reader:
             world = world.set(names) if names else world  # the words expand first
             for target in targets:
                 self.check(target, world)
+            if fails:  # the command, an `exit` too, never runs (sd:14138)
+                out.add(world._replace(ok=False))
             command, forked, handed = unwrap(words)
             head = command[0] if command else ""
             if VARIABLE.search(head) or UNKNOWN in head:

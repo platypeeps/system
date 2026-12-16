@@ -482,6 +482,41 @@ class CheckoutGuard(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertDenied(self.bash(command, cwd=lane), lane)
 
+    def test_a_failed_redirection_runs_nothing_and_fails(self):
+        """sd:14138: a redirection that fails keeps its command, simple or
+        compound, from running: the shell stays as it was, with status 1, so
+        `||` runs and an `exit` or a changed variable never happened."""
+        lane, work = self.system, self.worktree
+        missing = f"{work}/missing/a"
+        for command in (f"if cd {work}; then :; fi < {missing} || touch x",
+                        f"if cd {work}; then :; fi > {missing} || touch x",
+                        f"if cd {work}; then exit; fi < {missing} || touch x",
+                        f"{{ exit; }} < {missing} || touch x",
+                        f"{{ exit; }} < {missing}; touch x",
+                        f"(true) < {missing} || touch x",
+                        f"case a in a) exit;; esac < {missing} || touch x",
+                        f"for i in 1; do exit; done < {missing} || touch x",
+                        f"while :; do exit; done < {missing}; touch x",
+                        f"time {{ exit; }} < {missing} || touch x",
+                        f"{{ exit; }} 3< {missing} || touch x",
+                        f"(exit) 3< {missing} || touch x",
+                        f"{{ {{ exit; }} }} 3< {missing} || touch x",
+                        f"exit < {missing} || touch x",
+                        f"exit > {missing}; touch x",
+                        f"exit $(true) < {missing}; touch x",
+                        f"cd {work} && D={lane} && {{ D={work}; }} < {missing}; touch $D/x",
+                        f"cd {work} && D={lane} && export D={work} < {missing}; touch $D/x"):
+            with self.subTest(command=command):
+                self.assertDenied(self.bash(command, cwd=lane), lane)
+        # these open whatever happens, so the `exit` runs
+        for tail in (">&2", "2>&1", "2>&-", "> /dev/null", "2>/dev/null", "< /dev/null",
+                     "&>/dev/null"):
+            for command in (f"cd {work} && {{ echo no; exit 1; }} {tail}; touch {lane}/x",
+                            f"exit 1 {tail}; touch x"):
+                with self.subTest(command=command):
+                    # FIXED: 13554b17 knew no `exit`
+                    self.assertEqual(self.bash(command, cwd=lane, fixed=True), "allow")
+
     def test_a_leading_cd_counts_only_before_and_and(self):
         """sd:14035 ruling: a leading `cd` moves the write base only when
         `&&` joins it to the rest; after `;`, a newline, `||`, `&`, `|`, in
@@ -1101,7 +1136,10 @@ class CheckoutGuard(unittest.TestCase):
                   f"cd {work}", f"mkdir -p {work}/d1",
                   f"{{ cd {work}; }} < nope", f"if cd {work}; then :; fi < nope", f"cd {work}/d1 d1",
                   f"cd {work}/d1 < y", f"cd -x {work}/d1", f"pushd -x {work}/d1",
-                  f"cd {work}/d1 <<<$(rm -rf {work}/d1)"]
+                  f"cd {work}/d1 <<<$(rm -rf {work}/d1)",
+                  # sd:14138: a redirection that fails runs no `exit`
+                  "exit 0 < nope", "{ exit 0; } < nope", "(exit 0) 3< nope",
+                  "if true; then exit 0; fi > nope/y", f"export D={work} < nope"]
 
         def gen(depth):
             kind = min(rng.randrange(14 if depth < 3 else 1), 11)  # case weighs three
