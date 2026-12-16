@@ -139,7 +139,7 @@ class ReportTest(Harness):
         run = self.maintenance(f"disk|{root}|10\n", DF_USED="95")
         self.assertIn(f"- disk: only 5% free on {root} (threshold 10%);"
                       " largest: f6 384K, f5 320K, f4 256K, f3 192K, f2 128K", run.stdout)
-        self.assertNotIn("f1", run.stdout)
+        self.assertNotIn(" f1 ", run.stdout)  # the tmp dir name may hold "f1"
         (root / "f6" / "blob").unlink()
         self.assertEqual(self.attention(self.maintenance(f"disk|{root}|10\n", DF_USED="95")),
                          self.attention(run))
