@@ -301,7 +301,9 @@ SD_HUB_CONFIG="$HOME/.config/sd/hub.json"
 # runs its own tick for its own lanes (sd:7932); the role still moves it.
 # runner-backup-nightly runs sd-db-backup and offsite-verify, manual
 # since sd:13704: without it a promoted hub took no nightly backup.
-SD_HUB_ONLY_AGENTS="sd-dashboard sd-serve cron.sd-db-backup cron.sd-db-backup-hourly cron.offsite-verify cron.mirror-sync-nightly cron.mirror-sync-nas cron.shadow-sync-nightly cron.runner-backup-nightly cron.night-build cron.needs-sweep-nightly cron.skill-intake-weekly"
+# shadow-sync-nightly is shadow-sync-hourly's old name (sd:13815): still
+# hub only, so a satellite sweeps an old plist, but no role job.
+SD_HUB_ONLY_AGENTS="sd-dashboard sd-serve cron.sd-db-backup cron.sd-db-backup-hourly cron.offsite-verify cron.mirror-sync-nightly cron.mirror-sync-nas cron.shadow-sync-hourly cron.shadow-sync-nightly cron.runner-backup-nightly cron.night-build cron.needs-sweep-nightly cron.skill-intake-weekly"
 # Hub jobs whose bundled example runs as it is: a plain hub installs them
 # with no profile line, seeded from local-cron-jobs/examples. A role job
 # here also reads ready on a standby with no job file, since step 8's cron
@@ -317,7 +319,8 @@ SD_HUB_ROLE_SEEDED="needs-sweep-nightly mirror-sync-nas skill-intake-weekly runn
 # standby whose profile lacks it still builds the hub's lanes, and the
 # hand-back stops it before the snapshot, as its claims write the
 # database (sd:7932). `agent` prints labels, `cron` job names.
-SD_HUB_ROLE_EXCEPT="cron.mirror-sync-nightly cron.mirror-sync-nas"
+# And shadow-sync-nightly, the hourly job's old name (sd:13815).
+SD_HUB_ROLE_EXCEPT="cron.mirror-sync-nightly cron.mirror-sync-nas cron.shadow-sync-nightly"
 
 # The logins the hub role needs (sd:5986). No machine copies a login or a
 # secret, and readiness tests none (#31094): the operator logs in on the
@@ -612,8 +615,9 @@ DRILL_MARK=".sd-promote-drill"
 # reads as a standby. Read from disk, so no setting says it. Status skips
 # hub-ready there; promote and the drill still run it, so they refuse such a
 # machine as before. A folder or job file that cannot be read counts as a
-# standby, which checks everything.
-STANDBY_JOBS="sd-db-backup sd-db-backup-hourly offsite-verify shadow-sync-nightly"
+# standby, which checks everything. Both shadow-sync names count until
+# every config folder holds the new one (sd:13815).
+STANDBY_JOBS="sd-db-backup sd-db-backup-hourly offsite-verify shadow-sync-hourly shadow-sync-nightly"
 
 # The stages, verbs and helpers live in sourced files, read in this
 # order (sd:13792): functions only, but promote's, which runs its

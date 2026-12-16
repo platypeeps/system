@@ -1147,7 +1147,7 @@ class CronJobRefreshFromExample(Case):
 
     def multiline(self, body):
         """The example with a JOB_COMMAND whose body spans lines, as
-        shadow-sync-nightly's did when 91563e78 fixed one of them."""
+        shadow-sync-hourly's did when 91563e78 fixed one of them."""
         command = f"JOB_COMMAND='\n  sd shadow sync --strict\n  {body}\n'\n"
         return "".join(command if line.startswith("JOB_COMMAND=") else line
                        for line in self.current.splitlines(keepends=True))
