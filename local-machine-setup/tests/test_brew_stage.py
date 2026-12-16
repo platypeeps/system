@@ -894,6 +894,20 @@ class BrewStageTest(unittest.TestCase):
                 self.assertIn(f"  not allowed: {PYTHON_APP}", status.stdout)
         self.assertNotIn("not allowed", self.run_verb("status", **allowed).stdout)
 
+    def test_an_unreadable_plist_leaves_the_serving_python_unknown(self):
+        """REGRESSION (sd:14419). plutil could not read sd-serve's plist,
+        and serve_python3 ran the caller's python3: the firewall allowed
+        that one, so the stage passed and status counted no drift."""
+        allowed = {"FW_LIST": f"1 : {PYTHON_APP} \\n             (Allow incoming connections)\\n"}
+        self.serve_from_brew()
+        write_exec(self.stubs / "plutil", "#!/bin/sh\nexit 1\n")
+
+        stage = self.run_verb("update", "brew", "--apply", **allowed)
+        self.assertIn("FAILED  sd-serve's python unknown", stage.stdout)
+        self.assertNotEqual(stage.returncode, 0, stage.stdout + stage.stderr)
+        status = self.run_verb("status", **allowed)
+        self.assertIn("not allowed: unknown", status.stdout)
+
     def mosh_server(self):
         """mosh in the profile, installed under a brew prefix in the
         temporary root as brew links it: opt/mosh names its Cellar folder."""
