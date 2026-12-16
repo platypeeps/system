@@ -261,8 +261,15 @@ class MigrateFixture(FollowFixture):
         self.record.write_text(text)
 
     def window_writes(self, database=None):
-        """The rows WRITE made in `database`, the live one by default."""
-        return subprocess.run(["sqlite3", str(database or self.database),
+        """The rows WRITE made in `database`, the live one by default; a
+        backup the pack compressed (pack sd:13607) is read unpacked."""
+        database = pathlib.Path(database or self.database)
+        if not database.exists() and database.with_name(database.name + ".zst").exists():
+            from compression import zstd
+            unpacked = self.tmp / f"unpacked-{len(list(self.tmp.glob('unpacked-*')))}.db"
+            unpacked.write_bytes(zstd.decompress(database.with_name(database.name + ".zst").read_bytes()))
+            database = unpacked
+        return subprocess.run(["sqlite3", str(database),
                                "SELECT count(*) FROM state WHERE key = 'window-write'"],
                               check=True, capture_output=True, text=True).stdout.strip()
 
@@ -599,6 +606,29 @@ class RefreshMigrateTest(unittest.TestCase):
         backup = f.take_backup()
         result = self.refused_on_record(f.record_text(f.a_system, f.a_pack, f.n + 5, backup))
         self.assertIn(f"reads schema {f.n}, not the record's {f.n + 5}", result.stdout)
+
+    def compressed(self, backup, payload=None):
+        """Leave only sd.db.zst in `backup`, as the pack does to an older
+        snapshot (pack sd:13607): the raw file's bytes, or `payload`."""
+        from compression import zstd
+        raw = backup / "sd.db"
+        (backup / "sd.db.zst").write_bytes(zstd.compress(raw.read_bytes() if payload is None else payload))
+        raw.unlink()
+
+    def test_a_compressed_backup_is_read_at_its_version(self):
+        f = self.f
+        backup = f.take_backup()
+        self.compressed(backup)
+        result = self.refused_on_record(f.record_text(f.a_system, f.a_pack, f.n + 5, backup))
+        self.assertIn(f"reads schema {f.n}, not the record's {f.n + 5}", result.stdout)
+
+    def test_a_compressed_backup_that_is_no_database_refuses(self):
+        f = self.f
+        backup = f.take_backup()
+        # Not SQLite, with markup and non-ASCII bytes: no version to read.
+        self.compressed(backup, "\u00e9\n<x>".encode() * 40)
+        result = self.refused_on_record(f.record_text(f.a_system, f.a_pack, f.n, backup))
+        self.assertIn(f"its backup {backup}/sd.db is missing or unreadable", result.stdout)
 
     # --- a failed migrate ----------------------------------------------------
 
