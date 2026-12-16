@@ -18,7 +18,8 @@ as a failure when it cannot.
 
 The database snapshots are the only thing on the share it checks: the newest
 nightly one in `sd-backups/`, and the newest hourly one in `sd-backups-hourly/`,
-which must be at most 3 hours old (sd:4009). The repos
+which must be at most 3 hours old (sd:4009), or 3 hours past the end of a
+nas-full-copy run that held the share while it went stale (sd:14470). The repos
 mirror that used to be here, with its sampled byte comparison, was retired on
 2026-09-23: the repo fleet now goes to a USB disk attached to this Mac, which
 the `repos-mirror` job writes and nothing here reads.
@@ -109,6 +110,26 @@ HOURLY_FOLDER = "sd-backups-hourly"
 MAX_HOURLY_AGE_HOURS = 3.0
 
 
+def full_copy_window() -> tuple[datetime, datetime] | None:
+    """When the last finished nas-full-copy run held the share, as its
+    state folder says: it rewrites `target` as a run starts and `state` as
+    it ends. The hourly NAS copy skips while it runs (sd:12009), so that
+    window explains an hourly gap (sd:14470). None when there is no such
+    folder, or a run started after the last end: one still running, or one
+    that wrote no end."""
+    folder = os.environ.get("NAS_COPY_STATE") or str(
+        Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+        / "system/mirror-sync/nas-full-copy")
+    try:
+        start = Path(folder, "target").stat().st_mtime
+        end = Path(folder, "state").stat().st_mtime
+    except OSError:
+        return None
+    if end < start:
+        return None
+    return datetime.fromtimestamp(start, UTC), datetime.fromtimestamp(end, UTC)
+
+
 class Report:
     """Collects every check's outcome so one run names every problem."""
 
@@ -171,7 +192,8 @@ def _sha256(path: Path) -> str:
 
 
 def verify_database(root: Path, report: Report, *, max_age_hours: float, now: datetime,
-                    folder: str = "sd-backups") -> None:
+                    folder: str = "sd-backups",
+                    held: tuple[datetime, datetime] | None = None) -> None:
     """Restore the newest snapshot in `folder` off the share and compare it with its manifest."""
     try:
         share = root.resolve()
@@ -212,11 +234,26 @@ def verify_database(root: Path, report: Report, *, max_age_hours: float, now: da
         ):
             return
 
-    age = _age_hours(datetime.fromtimestamp(database.stat().st_mtime, UTC), now)
-    report.check(
-        age <= max_age_hours,
-        f"newest {folder} snapshot is {age:.1f}h old (limit {max_age_hours:.0f}h)",
-    )
+    taken = datetime.fromtimestamp(database.stat().st_mtime, UTC)
+    age = _age_hours(taken, now)
+    # A window that spans the moment this copy went stale held the copies
+    # that should have replaced it: count from its end. A window that ended
+    # before that deadline explains nothing, and one that ends in the
+    # future is a clock to distrust, not a reason.
+    if held and age > max_age_hours \
+            and _age_hours(taken, held[0]) <= max_age_hours < _age_hours(taken, held[1]) \
+            and held[1] <= now:
+        since = _age_hours(held[1], now)
+        report.check(
+            since <= max_age_hours,
+            f"newest {folder} snapshot is {age:.1f}h old; nas-full-copy held the share"
+            f" until {since:.1f}h ago (limit {max_age_hours:.0f}h)",
+        )
+    else:
+        report.check(
+            age <= max_age_hours,
+            f"newest {folder} snapshot is {age:.1f}h old (limit {max_age_hours:.0f}h)",
+        )
 
     try:
         manifest = json.loads(manifest_path.read_text())
@@ -822,7 +859,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     verify_database(root, report, max_age_hours=arguments.max_db_age_hours, now=now)
     verify_database(root, report, max_age_hours=MAX_HOURLY_AGE_HOURS, now=now,
-                    folder=HOURLY_FOLDER)
+                    folder=HOURLY_FOLDER, held=full_copy_window())
 
     for line in report.lines:
         print(line)

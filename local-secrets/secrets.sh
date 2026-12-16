@@ -154,6 +154,12 @@ doctor() {
         [ "$running" -lt 8 ] || { wait; running=0; }
     done 3<&0
     wait
+    # The cache names env.sh and the files it sources read (sd:14449);
+    # a sourced file that does not read is a problem, not a skip.
+    here=$("${PYTHON:-python3}" "$DIR/secrets_cache.py" here 2>"$reads/here.err") || {
+        cat "$reads/here.err"
+        bad=1
+    }
     seen=
     for line in $(registry_lines | awk '{ print $2 "|" $6 "|" $4 "|" $1 }'); do
         at=${line##*|}
@@ -194,7 +200,7 @@ doctor() {
         case "$name" in
             shell-*) cached=__st_s_$(printf '%s' "$name" | tr '.-' '__')
                 printf '%s\n' "$refs" | grep -Fxq -- "$name" ||
-                    grep -Eq "[$][{]$cached([^A-Za-z0-9_]|$)" "$HOME/.config/shell/env.sh" 2>/dev/null ||
+                    printf '%s\n' "$here" | grep -Fxq -- "$cached" ||
                     echo "LEGACY  $name: not read on this machine" ;;
         esac
         if [ -n "$problem" ]; then bad=1; else echo "ok      $name"; fi
