@@ -550,14 +550,14 @@ class TwoDrainsTest(unittest.TestCase):
         return f
 
     def start(self, f, name, wait):
-        """Run `refresh` in a thread. Its pack's `sd-db` stub writes its
+        """Run `refresh` in a thread. Its pack's `sd` stub writes its
         parent's pid, the drain's, to the returned file once, at the drain's
-        registry read (`repo list`, bare), then runs the fixture's stub."""
+        registry read (`db repo list`, bare), then runs the fixture's stub."""
         pidfile = f.tmp / f"{name}.pid"
-        stub = f.tmp / name / "bin" / "sd-db"
+        stub = f.tmp / name / "bin" / "sd"
         stub.parent.mkdir(parents=True)
-        stub.write_text(f'#!/bin/sh\n[ "$*" != "repo list" ] || [ -e "{pidfile}" ] || echo "$PPID" > "{pidfile}"\n'
-                        f'exec "{f.sd_pack / "bin" / "sd-db"}" "$@"\n')
+        stub.write_text(f'#!/bin/sh\n[ "$*" != "db repo list" ] || [ -e "{pidfile}" ] || echo "$PPID" > "{pidfile}"\n'
+                        f'exec "{f.sd_pack / "bin" / "sd"}" "$@"\n')
         stub.chmod(0o755)
         results = []
         env = {"SD_PACK_ROOT": str(stub.parent.parent), "REPO_SYNC_DRAIN_WAIT": wait}

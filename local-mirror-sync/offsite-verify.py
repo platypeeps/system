@@ -48,7 +48,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import system_tools_config  # noqa: E402
 
-#: The command pack checkout: its lib/ holds sd_db, its bin/sd-db the fence.
+#: The command pack checkout: its lib/ holds sd_db, its bin/sd db the fence.
 PACK_ROOT = Path(os.environ.get("SD_PACK_ROOT") or Path.home() / "repos/platypeeps/sd-workflow").expanduser()
 sys.path.insert(0, str(PACK_ROOT / "lib"))
 
@@ -696,12 +696,12 @@ def _hub_fence(report: Report) -> bool:
     holder or an unreadable answer. Any other exit, a pack without the verb
     or a hung call included, is not an answer, so it refuses too.
     """
-    sd_db = PACK_ROOT / "bin" / "sd-db"
+    sd_db = PACK_ROOT / "bin" / "sd"
     try:
-        result = subprocess.run([str(sd_db), "fence"], capture_output=True, text=True,
+        result = subprocess.run([str(sd_db), "db", "fence"], capture_output=True, text=True,
                                 stdin=subprocess.DEVNULL, timeout=120)
     except (OSError, subprocess.TimeoutExpired) as error:
-        report.fail(f"cannot ask {sd_db} fence whether this machine is the hub: {error}")
+        report.fail(f"cannot ask {sd_db} db fence whether this machine is the hub: {error}")
         return False
     said = (result.stdout.strip() or result.stderr.strip()).splitlines()
     line = said[-1] if said else "no answer"

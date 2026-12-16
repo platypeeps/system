@@ -153,7 +153,7 @@ fi
 # moved by REPO_SYNC_ROOT or a work root has every row refused.
 SD_PACK_ROOT="${SD_PACK_ROOT:-$HOME/repos/platypeeps/sd-workflow}"
 sd_db() {
-  st_bounded 120 env SD_REPO_ROOT="$ROOT" "$SD_PACK_ROOT/bin/sd-db" "$@" < /dev/null
+  st_bounded 120 env SD_REPO_ROOT="$ROOT" "$SD_PACK_ROOT/bin/sd" db "$@" < /dev/null
 }
 
 # The last list the database gave for this profile. Its name carries the
@@ -232,7 +232,7 @@ load_list() {
     return 0
   fi
   echo "repo-sync.sh: no repo list: the database did not answer ($LIST_WHY), there is no snapshot for $ROOT ($SNAPSHOT), and the config ${l_missing:-files} is missing or unreadable" >&2
-  echo "  list the profile in the database: SD_REPO_ROOT='$ROOT' sd-db repo seed --clones $PROFILE, or sd-db repo clones PATH +$PROFILE" >&2
+  echo "  list the profile in the database: SD_REPO_ROOT='$ROOT' sd db repo seed --clones $PROFILE, or sd db repo clones PATH +$PROFILE" >&2
   l_missing=${l_missing:-$PROFILE_CONF}
   echo "  or copy local-repo-sync/$(basename "$l_missing").example to $l_missing and list your repos" >&2
   exit 1
@@ -392,11 +392,11 @@ reconcile() {
     sed 's/^/  /' "$UNJOINED"
   fi
   if [ -s "$UNLISTED" ]; then
-    echo "present, not listed for $PROFILE: list it with sd-db repo clones PATH +$PROFILE, or delete the checkout:"
+    echo "present, not listed for $PROFILE: list it with sd db repo clones PATH +$PROFILE, or delete the checkout:"
     sed 's/^/  /' "$UNLISTED"
   fi
   if [ -s "$ABSENT" ]; then
-    echo "listed for $PROFILE, no checkout: sync clones it; to stop, sd-db repo clones PATH -$PROFILE:"
+    echo "listed for $PROFILE, no checkout: sync clones it; to stop, sd db repo clones PATH -$PROFILE:"
     sed 's/^/  /' "$ABSENT"
   fi
   if [ ! -s "$JOINED" ] && [ ! -s "$UNJOINED" ] && [ ! -s "$UNLISTED" ] && [ ! -s "$ABSENT" ]; then
@@ -1042,8 +1042,8 @@ pin_move() {
   elif [ -n "$m_s_new" ] && [ "$m_s_old" != "$m_s_new" ]; then
     echo "note: lib/sd_db SCHEMA_VERSION ${m_s_old:-none} -> $m_s_new; the database needs a migrate."
     echo "  Stop the dashboard, the runner and sd-serve, then run:"
-    echo "    $m_dir/bin/sd-db backup"
-    echo "    $m_dir/bin/sd-db migrate"
+    echo "    $m_dir/bin/sd db backup"
+    echo "    $m_dir/bin/sd db migrate"
     echo "  and start them again. $3 migrates nothing."
   fi
   [ "$m_rc" -ne 0 ] || m_rc=$m_lock
@@ -1176,7 +1176,7 @@ schema_remedy() {
   if [ "$sr_above" = yes ]; then
     echo "  no migrate goes down: move the default branch of $3's origin to a commit whose lib/ is at schema $1 or later, or restore a backup at schema $2 with the sd-db of a pack whose lib/ is at schema $2, then refresh again${4:+ $4}"
   else
-    echo "  after $3/bin/sd-db backup and $3/bin/sd-db migrate, refresh again${4:+ $4}"
+    echo "  after $3/bin/sd db backup and $3/bin/sd db migrate, refresh again${4:+ $4}"
   fi
 }
 
@@ -1327,8 +1327,8 @@ rollback_point() {
   fi
   [ "$p_db" -lt "$p_lib" ] || return 0
   p_root="$REFRESH_BACKUPS/$(date -u +%Y%m%dT%H%M%SZ)-$$"
-  echo "--- $p_pack/bin/sd-db backup: the database is at schema $p_db, the pack's lib/ at $p_rev at $p_lib"
-  if ! "$p_pack/bin/sd-db" backup --destination "$p_root" --no-row-prune < /dev/null; then
+  echo "--- $p_pack/bin/sd db backup: the database is at schema $p_db, the pack's lib/ at $p_rev at $p_lib"
+  if ! "$p_pack/bin/sd" db backup --destination "$p_root" --no-row-prune < /dev/null; then
     flag "!!! refused: the backup before the migrate failed; nothing moved, no record written"
     return 1
   fi
@@ -1381,11 +1381,11 @@ recover() {
   v_sys=$(hub_dir system)
   back_to "$v_pack" "$i_pack" || return 1
   if ! v_db=$(db_version "$REFRESH_DB"); then
-    flag "!!! failed: cannot read the schema version of $REFRESH_DB; by hand: $v_pack/bin/sd-db restore '$i_backup'"
+    flag "!!! failed: cannot read the schema version of $REFRESH_DB; by hand: $v_pack/bin/sd db restore '$i_backup'"
     return 1
   fi
   if [ "$v_db" -gt "$i_schema" ]; then
-    # sd_db's restore verb, from this lib/ alone: bin/sd-db would take a
+    # sd_db's restore verb, from this lib/ alone: bin/sd db would take a
     # provisioned copy that matches the partly migrated database, and that
     # copy migrates the restored one up to its own version.
     echo "--- sd_db restore $i_backup from $v_pack/lib: schema $v_db back to $i_schema"
@@ -1434,8 +1434,8 @@ fresh_point() {
     flag "!!! failed: cannot list $f_root"
     return 1
   fi
-  echo "--- $s_pack/bin/sd-db backup: again, with the moved pack, right before the migrate"
-  if ! "$s_pack/bin/sd-db" backup --destination "$f_root" --no-row-prune < /dev/null; then
+  echo "--- $s_pack/bin/sd db backup: again, with the moved pack, right before the migrate"
+  if ! "$s_pack/bin/sd" db backup --destination "$f_root" --no-row-prune < /dev/null; then
     flag "!!! failed: the second backup into $f_root"
     return 1
   fi
@@ -1480,15 +1480,15 @@ settle() {
       echo "refresh: no migrate"
       s_ran=1
     else
-      echo "--- $s_pack/bin/sd-db migrate: schema $s_db to $s_lib"
+      echo "--- $s_pack/bin/sd db migrate: schema $s_db to $s_lib"
       # A failed migrate recovers whatever the version reads: its exit is
       # the one proof the run ended where it meant to. The pack's migrate
       # wants a verified snapshot under its backup root (sd:3507); the
       # record's backup sits outside that root, so its folder is named here.
-      SD_DB_BACKUP_ROOT="${i_backup%/*}" "$s_pack/bin/sd-db" migrate < /dev/null || s_ran=$?
+      SD_DB_BACKUP_ROOT="${i_backup%/*}" "$s_pack/bin/sd" db migrate < /dev/null || s_ran=$?
       s_db=$(db_version "$REFRESH_DB" || :)
       if [ "$s_ran" -ne 0 ]; then
-        flag "!!! failed: $s_pack/bin/sd-db migrate exited $s_ran"
+        flag "!!! failed: $s_pack/bin/sd db migrate exited $s_ran"
       fi
     fi
   fi
@@ -2003,7 +2003,7 @@ push_pins() {
   # The fence (sd:4010): a returning old hub publishes no pins. `sd-db fence`
   # exits 0 on the hub role's holder, or with no sd.hub_name set; anything
   # else, a pack without the verb included, withholds the tag.
-  if ! p_fence=$(bound_step 120 "$p_pack/bin/sd-db" fence < /dev/null 2>&1); then
+  if ! p_fence=$(bound_step 120 "$p_pack/bin/sd" db fence < /dev/null 2>&1); then
     echo "!!! refused: hub-pin not published: this machine may not be the hub: $(printf '%s\n' "$p_fence" | grep -v '^\[step ' | tail -1); satellites keep the old pins (a pack before sd:4044 has no sd-db fence: move its pin)"
     return 1
   fi
@@ -3701,13 +3701,13 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              ~/.local/state/repo-sync/refresh-stopped for the next refresh,
              and refresh exits 1. When the database (REPO_SYNC_SD_DB) is
              below the SCHEMA_VERSION of the lib/sd_db the pack moves to,
-             it first runs the pack's `bin/sd-db backup` into
+             it first runs the pack's `bin/sd db backup` into
              ~/.local/state/repo-sync/refresh-backups/, where a finished
              refresh keeps the newest three folders, and writes
              ~/.local/state/repo-sync/refresh-intent: the
              system and pack shas, the version and the backup. A failed
              backup or record write moves nothing. After the moves it runs
-             `bin/sd-db migrate`. On a failure it moves the pack back to the
+             `bin/sd db migrate`. On a failure it moves the pack back to the
              record's sha, restores the backup there when the version moved,
              moves system back, runs `make setup`, starts the services and
              exits 1 with no hub-pin. A rerun reuses a record left, never
@@ -3820,7 +3820,7 @@ environment:
                       when no profile is recorded (default:
                       SYSTEM_TOOLS_WORK_ROOT, which local-ai-apps reads too)
   REPO_SYNC_CONF_DIR  where the confs live (default: <config>/repo-sync)
-  SD_PACK_ROOT        the command pack whose bin/sd-db reads the list
+  SD_PACK_ROOT        the command pack whose bin/sd db reads the list
                       (default: ~/repos/platypeeps/sd-workflow)
   XDG_STATE_HOME      where the snapshot lives (default: ~/.local/state)
   SYSTEM_TOOLS_CONFIG shared config root (default: ~/.config/system)

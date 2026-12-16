@@ -126,7 +126,7 @@ Refresh also migrates the database (D2, sd:3345). It reads the database's
 `user_version` (`REPO_SYNC_SD_DB`) and the `SCHEMA_VERSION` of the `lib/sd_db`
 the pack moves to at every refresh, never the checkout movement. When the
 database is below, and before anything moves, it runs the pack's
-`bin/sd-db backup --no-row-prune` into a fresh folder under
+`bin/sd db backup --no-row-prune` into a fresh folder under
 `~/.local/state/repo-sync/refresh-backups/`, where a finished refresh keeps
 the newest three folders and removes the rest (sd:4022). Then it writes the
 rollback point,
@@ -144,11 +144,11 @@ one refuses to write an older schema, so this backup holds those writes. Above
 the record's version, a migrate a kill cut short, the record keeps its own
 backup and the second one only serves the migrate. A failed second backup or
 record write runs no migrate and recovers as below.
-Then it runs `bin/sd-db migrate` with `SD_DB_BACKUP_ROOT` set to the backups'
+Then it runs `bin/sd db migrate` with `SD_DB_BACKUP_ROOT` set to the backups'
 folder, the root where the pack's migrate looks for a verified snapshot. Each migration commits on its own,
 so a failure can leave earlier ones applied. Then refresh moves the pack back
 to the record's sha. When the database reads above the record's version, it
-restores the backup with that pack's `bin/sd-db restore`: the target's library
+restores the backup with that pack's `bin/sd db restore`: the target's library
 would migrate the restored copy through the migration that just failed. Then it
 moves system back and runs `make setup`, deletes the record, starts the
 services and exits 1 with no `hub-pin`. A restore leaves its record
@@ -619,7 +619,7 @@ pack's schema, opened through `REPO_SYNC_SD_DB`; the hub is never reached.
 `tests/test_satellite_tiles.py` covers tile requests the same way, with the
 pinned pack's real `place_tiles` running the act lines.
 `tests/test_refresh_migrate.py` covers the backup, migrate and recovery
-against a real database and the pinned pack's real `bin/sd-db` and `lib/sd_db`
+against a real database and the pinned pack's real `bin/sd` and `lib/sd_db`
 (`SD_ACCEPTANCE_PACK`, else `.ci/pack`), with fixture migrations after its last.
 
 One case reads the conf files in this folder instead of building a tree:
