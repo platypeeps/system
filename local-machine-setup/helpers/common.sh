@@ -606,8 +606,13 @@ python_services() {
   py_rc=0
   for py_name in sd-dashboard sd-serve; do
     py_job="gui/$(id -u)/$LABEL_PREFIX.$py_name"
-    # No pid: the job is not loaded here, or does not run.
-    py_pid=$(bound_step 30 launchctl print "$py_job" 2>/dev/null | sed -n 's/^	pid = //p') || py_pid=
+    py_out=$(bound_step 30 launchctl print "$py_job" 2>/dev/null) || {
+      [ "$?" -ne 113 ] || continue  # not loaded here
+      echo "  FAILED  launchd gave no answer for $py_job"
+      py_rc=1
+      continue
+    }
+    py_pid=$(printf '%s\n' "$py_out" | sed -n 's/^	pid = //p')  # none: it does not run
     [ -n "$py_pid" ] || continue
     py_keg=$(printf '%s\n' "$py_old" | awk -v g="$py_pid" '$1 == g { print $2 " " $3; exit }')
     [ -n "$py_keg" ] || continue

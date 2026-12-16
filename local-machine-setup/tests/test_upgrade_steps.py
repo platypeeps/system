@@ -188,7 +188,8 @@ for label; do :; done
 label=${label##*/}
 [ -e "$LAUNCHD/$label.pid" ] || exit 113
 case "$1" in
-  print) printf '%s = {\n\tstate = running\n\tpid = %s\n}\n' "$label" "$(cat "$LAUNCHD/$label.pid")" ;;
+  print) [ -z "$LAUNCHCTL_PRINT_RC" ] || exit "$LAUNCHCTL_PRINT_RC"
+         printf '%s = {\n\tstate = running\n\tpid = %s\n}\n' "$label" "$(cat "$LAUNCHD/$label.pid")" ;;
   kickstart) echo "$*" >> "$LAUNCHD/log"
              [ -z "$LAUNCHCTL_FAIL" ] || exit 1
              awk -v g="g$(cat "$LAUNCHD/$label.pid")" '/^p/ { p = $0; next } /^g/ { on = ($0 != g); if (on) print p }
@@ -1383,6 +1384,15 @@ class UpgradeStepTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("failed steps: python services\n", result.stdout)
         self.assertEqual(self.logged("brew.log.keep")[-1], "cleanup tailscale,python@3.15")
+
+    def test_a_launchd_that_does_not_answer_is_a_failed_step_not_no_service(self):
+        for code, status in (("5", 1), ("113", 0)):  # 113: no such service
+            with self.subTest(code):
+                for name in ("brew", "launchd"):
+                    shutil.rmtree(self.tmp_path / name, ignore_errors=True)
+                result = self.run_verb("upgrade", "--apply", LAUNCHCTL_PRINT_RC=code, **self.python_upgrade())
+                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                self.assertEqual("failed steps: python services\n" in result.stdout, status == 1)
 
     def test_a_quiet_week_restarts_a_service_still_on_the_old_keg(self):
         """A restart that failed, or an upgrade by hand, leaves the service
