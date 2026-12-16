@@ -1,5 +1,6 @@
 # Claude Code
 
+`rtk proxy` runs one program, not a shell: wrap pipes as `rtk proxy sh -c '<cmd>'`; run `grep`, `ls` or `tree` with a leading `-h` through it: rtk reads that as `--help` (sd:1320).
 Load deferred GitHub MCP schemas first, in one call: `ToolSearch("select:mcp__github__pull_request_read,...")`.
 Ask the operator with AskUserQuestion, one question per call; two options when the third is "do nothing".
 Notify the operator (PushNotification) only for a critical question; other decisions wait on the dashboard.

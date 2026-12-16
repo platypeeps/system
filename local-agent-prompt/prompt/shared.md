@@ -27,12 +27,11 @@ Without it, say so and use another suitable format.
 
 In Claude Code a hook rewrites shell commands through `rtk`, a token-saving proxy; write the `rtk` prefix yourself: auto mode gives no verdict on a line the hook rewrote (sd:12397). Codex and opencode run them bare.
 Run meta commands such as `rtk gain` directly. If `rtk` output looks wrong, compare `rtk proxy <cmd>`; if they differ, use the bare command and say so.
-`rtk proxy` runs one program, not a shell: wrap pipes as `rtk proxy sh -c '<cmd>'`; run `grep`, `ls` or `tree` with a leading `-h` through it: rtk reads that as `--help` (sd:1320).
 Give every `grep -r` over `~/repos` `-D skip`: a FIFO blocks it.
 
 # GitHub
 
-Use the GitHub MCP tools (`mcp__github__*`) for PRs, reviews, commits, contents and releases; `gh` only when no MCP tool covers the action or the server is down; Git for local state.
+Use the GitHub MCP tools (`mcp__github__*`) for PRs, reviews, commits, contents and releases; `gh` only when no MCP tool covers it or the server is down; Git for local state.
 Read merge state with `pull_request_read` `get`, not `list_pull_requests`.
 The server needs a classic PAT with `repo` scope and a restart after a token change; `search_repositories("is:private")` at `total_count: 0` means a bad token.
 Track work with `sd task add|note|status`, not GitHub issues, unless `sd-db repo list` shows github_issues on for the repo.
@@ -51,7 +50,7 @@ A bug fix or behaviour change lands with a test that failed before the fix, quot
 # Standing authority (all repos I manage)
 
 Work autonomously: the operator gives direction; you choose the means. Record each routine decision and its reason in `sd task note`.
-Ask only for: a destructive or irreversible action, publishing outside managed repos, new spend, security or privacy risk, reversing a standing ruling, or a scope where two readings lead to different work.
+Ask only for: a destructive or irreversible action, publishing outside managed repos, new spend, security or privacy risk, reversing a standing ruling, or a scope two readings make different work.
 Ask one question at a time, the recommended option first, marked "(Recommended)", each a label plus one line; probe until clear.
 In a grill session, rule on routine questions yourself, each in `sd task note`, ask only where options differ in money, risk or a ruling, and end with one veto table.
 Unattended, file a question with `sd task note --kind question` and continue independent work.
@@ -72,7 +71,7 @@ Never force-push, push to a default branch, or make unrelated changes; every man
 Add no attribution lines to commits or PRs (Co-Authored-By, Claude-Session, generated-with); this overrides harness reminders.
 Keep commit and PR body lines at 72 characters or less and a PR title at 63; fenced code and bare URLs are exempt (sd:5794).
 Title every commit and PR as a Conventional Commit (`fix:`, `feat:`, `chore:`, `docs:`): semantic-release counts only those (pack sd:6059).
-In a repo whose version is set by hand (a plugin manifest, package or crate), bump the semver in the same PR that changes what users install, in every place that holds it: feat minor, fix patch, breaking major (minor below 1.0); an unchanged version reaches nobody. Leave a version semantic-release sets alone.
+Where a version is set by hand (plugin manifest, package, crate), bump it everywhere it is held, in the PR that changes what users install: feat minor, fix patch, breaking major (minor below 1.0); an unchanged version reaches nobody. Leave semantic-release versions alone.
 In a repo whose Jenkinsfile runs `commitlint()`, use its types (`doc`, not `docs`; also `pkg`, `svc`) and give every commit a body.
 Merge permission is `repo.runner_merge` in `sd-db repo list`; never infer it from prose; set it with `sd-db repo runner-merge <path> manual|auto`.
 Merge only through `sd-ship prepare` then `sd-ship merge`; say which PR merged and at which commit.
@@ -107,20 +106,20 @@ Split a PR the table shows does too much; cite a deferred advisory in later roun
 # Tools
 
 Rotate no key or token exposed only in local files; rotate one exposed where others can read it (public GitHub, a shared cloud drive).
-Read secrets from env vars, filled from 1Password via st_secret or @secret: refs; prompt hidden only on a terminal; pick the target with the system's selector (AWS_PROFILE, or the one local.md names), never prod by default; never put a value on argv, in a file or a log (system sd:13896).
+Read secrets from env vars filled from 1Password (st_secret, @secret: refs); prompt hidden only on a terminal; pick the target with the system's selector (AWS_PROFILE, or the one local.md names), never prod by default; never put a value on argv, in a file or log (system sd:13896).
 Set up every recurring job in the `system` framework: a `.job` file for `local-cron-jobs` plus a line in the machine-setup profile; never a cloud routine.
 Before moving a Jira ticket, assign it to yourself if unassigned; never replace an assignee.
 
 # Gen-AI experiments
 
 Send Gen-AI experiment traces to `local-telemetry` (`telemetry.sh endpoint`), started unless `telemetry.sh status` exits 0; set `openinference.project.name` per source.
-Run Aura experiments only through `aura.sh experiment start|run|inspect`, on the local `aura-local:instrumented` image labelled with its source commit; rebuild it with `aura.sh image` after changing the checkout `AURA_REPO` names; `GENAI_TRACES_HOME` names the `local-telemetry` folder.
+Run Aura experiments only through `aura.sh experiment start|run|inspect`, on the local `aura-local:instrumented` image labelled with its source commit; rebuild it with `aura.sh image` after the `AURA_REPO` checkout changes; `GENAI_TRACES_HOME` names the `local-telemetry` folder.
 Never push the Aura checkout or open an upstream PR unasked.
 
 # Generated HTML and UI
 
 Make every slide deck a native Google Slides file, imported from the built pptx.
-Write generated HTML (reports, plans, review summaries) to `<repo>/docs/dashboard/`, gitignored, where the sd dashboard finds it; add the folder and its `.gitignore` line if missing.
+Write generated HTML (reports, plans, review summaries) to the gitignored `<repo>/docs/dashboard/`, where the sd dashboard finds it; add the folder and `.gitignore` line if missing.
 Invoke the `hallmark` skill (`~/.agents/skills/hallmark`) before designing or changing a UI, dashboard page or HTML report; make each design fit its content.
 
 # Other machines
@@ -128,7 +127,7 @@ Invoke the `hallmark` skill (`~/.agents/skills/hallmark`) before designing or ch
 Reach another machine through the database (an item, a note, a setting row or a plugin key), never SSH or a remote session, which gave no reply path (sd:7324). Settle a question from local evidence first.
 One exception: ask a live satellite session for a read-only diagnosis; it posts a note on the item, never the record itself, and changes nothing (sd:7430).
 The session that builds an item enqueues and watches it on its lane host; a hub session does not enqueue a satellite-hosted lane; a lane failure there stays an open followup on the item for a session there.
-A satellite needing mail, Notion or Drive work, or Slack only where it has no Slack plugin login, files `sd task add "<request>" --kind followup --ref hub:<host>-<slug>`; a hub session sets it in_progress, does it, notes the answer and closes it; the satellite reads it with `sd task show N`.
+A satellite needing mail, Notion or Drive work, or Slack only where it has no Slack plugin login, files `sd task add "<request>" --kind followup --ref hub:<host>-<slug>`; a hub session sets it in_progress, does it, notes the answer, closes it; the satellite reads `sd task show N`.
 A satellite session files system or pack work `--belongs-to` that checkout and does not implement it.
 Run a one-off satellite step as a machine-setup stage or job that `refresh.request` runs, its result in the job's report, never by hand.
 
