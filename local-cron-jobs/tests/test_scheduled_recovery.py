@@ -132,11 +132,12 @@ class ScheduledRecovery(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
 
-    def test_local_retention_is_by_count(self):
-        # Operator ruling sd:3637: the hourly root keeps 24 snapshots, the nightly root 14.
+    def test_local_retention_is_by_count_hourly_and_age_nightly(self):
+        # Ruling sd:3637: the hourly root keeps 24 snapshots; pack sd:13607
+        # moved the nightly root to 90 days by age.
         self.assertIn(" --keep 24 --no-row-prune", self.hourly_command())
         self.assertNotIn("--keep-days", self.hourly_command().partition(" && ")[0])
-        self.assertTrue(self.job_command("sd-db-backup").endswith(' --require-mount "/Volumes/change-me-backup-disk" --keep 14'),
+        self.assertTrue(self.job_command("sd-db-backup").endswith(' --require-mount "/Volumes/change-me-backup-disk" --keep-days 90'),
                         self.job_command("sd-db-backup"))
 
     def test_the_hourly_command_requires_the_mounted_local_disk(self):

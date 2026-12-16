@@ -17,6 +17,9 @@ matched exactly: a checkout path that names the org is not a target. One
 lexer models the shell (quotes, continuations, comments, redirections); a
 part it cannot read adds the text rule and never drops an owner already
 found, and a git or gh write whose target the shell computes is refused.
+The command `git rebase -x`, `git bisect run` or `git submodule foreach`
+runs is read like any other; `git send-email` is judged by the mail
+domains of every recipient it reads (sd:14401).
 A shape it does not model fully (a here-document, a wrapper or timeout
 option, a command substitution) fails closed when the command names a
 protected owner or mail domain anywhere.
@@ -71,7 +74,7 @@ WORKSPACE_WRITE = re.compile(
 BASH_WRITE = re.compile(r"\b(git|gh|curl|wget|https?|xhs?)\b")
 
 # A write inside a word the parser does not read into (`"$(gh pr merge 1)"`).
-HIDDEN_WRITE = re.compile(r"\bgit\b[^;|&]*\b(push|send-pack)\b|\b(curl|wget|xhs?)\s|\bhttps?\s+[A-Z]+\s"
+HIDDEN_WRITE = re.compile(r"\bgit\b[^;|&]*\b(push|send-pack|send-email)\b|\b(curl|wget|xhs?)\s|\bhttps?\s+[A-Z]+\s"
                           r"|\bgh\s+(api|pr|issue|release|repo|label|secret|variable"
                           r"|workflow|run|ruleset|cache)\b")
 
@@ -101,6 +104,31 @@ GIT_PUSHERS = {
     "lfs": set(),
 }
 GIT_PUSH_VERBS = {"subtree", "lfs"}
+# git builtins that run a command they are given (sd:14401): each runs at
+# the top of the work tree but `submodule foreach`, which runs in each
+# submodule, a directory the guard does not resolve.
+GIT_RUNNERS = {"submodule": "foreach", "bisect": "run", "rebase": None}
+REBASE_VALUE = {"-x", "--exec", "-s", "--strategy", "-X", "--strategy-option", "--onto"}
+# `git send-email` and `git format-patch` options that take a value, so the
+# value is no patch file or revision.
+SEND_EMAIL_VALUE = {
+    "--from", "--to", "--cc", "--bcc", "--subject", "--reply-to", "--in-reply-to",
+    "--compose-encoding", "--8bit-encoding", "--transfer-encoding",
+    "--envelope-sender", "--sendmail-cmd", "--smtp-server", "--smtp-server-option",
+    "--smtp-server-port", "--smtp-user", "--smtp-pass", "--smtp-encryption",
+    "--smtp-ssl-cert-path", "--smtp-ssl-client-cert", "--smtp-ssl-client-key",
+    "--smtp-domain", "--smtp-auth", "--smtp-debug", "--imap-sent-folder",
+    "--batch-size", "--relogin-delay", "--identity", "--to-cmd", "--cc-cmd",
+    "--header-cmd", "--suppress-cc", "--confirm", "-o", "--output-directory",
+    "-v", "--reroll-count", "--subject-prefix", "--base", "--signature",
+    "--signature-file", "--suffix", "--start-number", "--add-header",
+    "--interdiff", "--range-diff", "--creation-factor", "--filename-max-length",
+    "--cover-from-description"}
+# A recipient a program computes, by flag or by config key.
+SEND_EMAIL_CMD = {"--to-cmd", "--cc-cmd", "--header-cmd"}
+SEND_EMAIL_CMD_KEY = re.compile(r"(?m)^sendemail\.(?:\S+\.)?(?:tocmd|cccmd|headercmd) ")
+# A patch file is read up to this size; a larger one is refused.
+PATCH_CAP = 1 << 24
 # Commands that run the program their arguments name: `xargs git-push`.
 RUNNERS = {"xargs", "find", "parallel", "watch", "caffeinate", "stdbuf"}
 # gh flags that take prose in every command that has them: their value is no target.
@@ -357,6 +385,18 @@ def domain_hit(text, domains):
     low = text.lower()
     return next((d for d in domains
                  if re.search(r"(?<![\w-])%s(?![\w-]|\.[\w-])" % re.escape(d), low)), None)
+
+
+def mail_headers(text):
+    """The header and trailer lines of a patch (`Cc:`, `Signed-off-by:`) and
+    their folded continuations: where `git send-email` finds recipients.
+    Diff lines start with `+`, `-` or a space, so they are left out."""
+    kept, inside = [], False
+    for line in text.splitlines():
+        inside = bool(re.match(r"[A-Za-z][\w-]*:", line)) or (inside and line[:1] in (" ", "\t"))
+        if inside:
+            kept.append(line)
+    return "\n".join(kept)
 
 
 class Git:
@@ -689,6 +729,7 @@ class Shell:
         self.unknown, self.refused, self.cwd_dynamic = False, None, False
         self.shapes = set()  # shapes this parser does not model fully
         self.fed = False  # the simple command reads a pipe or a redirection
+        self.mail = []  # what `git send-email` may address: its recipients' text
         self.aliases = ()  # git aliases being expanded, so a loop ends
 
     def run(self, command):
@@ -804,7 +845,8 @@ class Shell:
             return
         # Another command runs it (`timeout 60 git push`, `xargs gh ...`): read the
         # write it carries, and let the text rule look at the whole command too.
-        dashed = {f"git-{name}" for name in GIT_PUSHERS} if head in RUNNERS else ()
+        dashed = {f"git-{name}" for name in (*GIT_PUSHERS, "send-email")} \
+            if head in RUNNERS else ()
         at = next((k for k, w in enumerate(words)
                    if os.path.basename(w) in handlers or os.path.basename(w) in dashed), None)
         if at is not None:
@@ -874,6 +916,7 @@ class Shell:
         self.writes += inner.writes
         self.sent += inner.sent
         self.urls += inner.urls
+        self.mail += inner.mail
         self.unknown = self.unknown or inner.unknown
         self.refuse(inner.refused)
         self.shapes |= inner.shapes
@@ -889,12 +932,19 @@ class Shell:
                     raise Unknown
                 value, i = args[i], i + 1
             flags.append((name, value))
-        if i >= len(args) or args[i] in GIT_BUILTINS:
+        if i >= len(args):
+            return
+        if args[i] in GIT_BUILTINS:
+            if args[i] in GIT_RUNNERS:
+                self.git_runs(args[i], args[i + 1:], *self.git_repo(flags, env))
             return
         if is_dynamic(args[i]):
             raise Unknown  # the subcommand itself is computed
         repo, dynamic = self.git_repo(flags, env)
         name, rest = args[i], args[i + 1:]
+        if name == "send-email":
+            self.git_send_email(rest, repo, dynamic)
+            return  # git's own program, which no alias replaces
         if name in GIT_PUSHERS:
             self.git_push(name, rest, repo, dynamic)
             if name not in GIT_PUSH_VERBS:
@@ -905,8 +955,114 @@ class Shell:
     def git_dashed(self, head, rest, env):
         """`git-<name>`: the program itself, so no alias applies."""
         name = head.removeprefix("git-")
-        if name not in GIT_BUILTINS:
+        if name in GIT_RUNNERS:
+            self.git_runs(name, rest, *self.git_repo([], env))
+        elif name == "send-email":
+            self.git_send_email(rest, *self.git_repo([], env))
+        elif name not in GIT_BUILTINS:
             self.git_push(name, rest, *self.git_repo([], env))
+
+    def git_runs(self, name, rest, repo, dynamic):
+        """Read the command `git rebase -x`, `git bisect run` or `git submodule
+        foreach` runs, as git runs it (sd:14401)."""
+        verb = GIT_RUNNERS[name]
+        if verb is None:  # rebase: each -x or --exec value
+            commands = [v for f, v in options(rest, REBASE_VALUE)[0] if f in ("-x", "--exec")]
+        else:
+            at = next((k for k, w in enumerate(rest) if not w.startswith("-")), None)
+            if at is None or rest[at] != verb:
+                return
+            words = rest[at + 1:]
+            while words and words[0].startswith("-") and name == "submodule":
+                words = words[1:]  # --recursive, --quiet
+            if len(words) > 1:  # git quotes the words it is given
+                words = [word(" ".join(w if is_dynamic(w) else shlex.quote(w) for w in words),
+                              any(is_dynamic(w) for w in words))]
+            commands = words
+        for command in commands:
+            # A computed part may hold the write: read what is literal, and
+            # let the text rule look at the whole command too.
+            self.unknown = self.unknown or is_dynamic(command)
+            self.run_for_git(command, repo, dynamic or name == "submodule")
+
+    def run_for_git(self, command, repo, cwd_dynamic, aliases=None):
+        """Read COMMAND as git runs it: at the top of the work tree, with its
+        -c values handed on in the environment."""
+        params = " ".join("'%s'" % c.replace("'", "'\\''") for c in repo.configs)
+        inner = dict(repo.env)
+        if params:
+            inner["GIT_CONFIG_PARAMETERS"] = " ".join(
+                p for p in (inner.get("GIT_CONFIG_PARAMETERS"), params) if p)
+        saved = self.cwd, self.cwd_dynamic, self.aliases
+        self.cwd = repo.out("rev-parse", "--show-toplevel") or repo.cwd
+        self.cwd_dynamic = cwd_dynamic
+        self.aliases = self.aliases if aliases is None else aliases
+        try:
+            self.nested(command, inner)
+        finally:
+            self.cwd, self.cwd_dynamic, self.aliases = saved
+
+    def git_send_email(self, rest, repo, dynamic):
+        """Collect the text of every address `git send-email` may send to
+        (sd:14401): its arguments, its sendemail config and aliases file, and
+        the header and trailer lines of the patches it sends, from files or
+        from the revisions it formats. What the guard cannot read is refused."""
+        self.writes += 1
+        if dynamic or any(is_dynamic(w) for w in rest):
+            self.refuse("a git send-email whose recipients the shell computes")
+            return
+        flags, words = options(rest, SEND_EMAIL_VALUE)
+        config = repo.out("config", "--get-regexp", r"^(sendemail|mailmap)\.") or ""
+        if any(f in SEND_EMAIL_CMD for f, _ in flags) or SEND_EMAIL_CMD_KEY.search(config):
+            self.refuse("a git send-email whose recipients a command computes")
+            return
+        self.mail += [" ".join(rest), config]
+        files = [value for key, _, value in (line.partition(" ") for line in config.splitlines())
+                 if key.endswith(".aliasesfile") or key == "mailmap.file"]
+        files.append(Path(repo.out("rev-parse", "--show-toplevel") or repo.cwd, ".mailmap"))
+        for name in files:
+            self.mail.append(self.read_text(repo, name, headers=False) or "")
+        revs = []
+        for name in words:
+            path = Path(repo.cwd, os.path.expanduser(name))
+            try:
+                found = sorted(p for p in path.iterdir() if p.is_file()) if path.is_dir() \
+                    else [path] if path.is_file() else None
+            except OSError:
+                self.refuse("a git send-email patch folder the guard cannot read")
+                return
+            if found is None:
+                revs.append(name)
+            for patch in found or ():
+                text = self.read_text(repo, patch)
+                if text is None:
+                    self.refuse("a git send-email patch the guard cannot read")
+                    return
+                self.mail.append(text)
+        counts = [w for w in rest if re.fullmatch(r"-\d+", w)]
+        if revs or counts:
+            out = repo.out("format-patch", "--stdout", *counts, "--end-of-options", *revs)
+            if out is None:
+                self.refuse("a git send-email whose patches the guard cannot format")
+                return
+            self.mail.append(mail_headers(out))
+
+    @staticmethod
+    def read_text(repo, name, headers=True):
+        """The text of file NAME under REPO's directory, its header and trailer
+        lines alone when HEADERS; None when it is unreadable or too large."""
+        path = Path(repo.cwd, os.path.expanduser(str(name)))
+        try:
+            if not path.is_file():  # a FIFO would block the guard
+                return None
+            with open(path, "rb") as f:
+                data = f.read(PATCH_CAP + 1)
+        except OSError:
+            return None
+        if len(data) > PATCH_CAP:
+            return None
+        text = data.decode("utf-8", "replace")
+        return mail_headers(text) if headers else text
 
     def git_push(self, name, rest, repo, dynamic):
         """Judge `git NAME REST` by where it pushes, when it is a push (sd:14151).
@@ -999,18 +1155,7 @@ class Shell:
         # of the work tree, and hands its -c values on in the environment.
         command = value[1:] + "".join(
             " " + (w if is_dynamic(w) else shlex.quote(w)) for w in rest)
-        params = " ".join("'%s'" % c.replace("'", "'\\''") for c in repo.configs)
-        inner = dict(repo.env)
-        if params:
-            inner["GIT_CONFIG_PARAMETERS"] = " ".join(
-                p for p in (inner.get("GIT_CONFIG_PARAMETERS"), params) if p)
-        saved = self.cwd, self.cwd_dynamic, self.aliases
-        self.cwd = repo.out("rev-parse", "--show-toplevel") or repo.cwd
-        self.cwd_dynamic, self.aliases = False, (*seen, name)
-        try:
-            self.nested(command, inner)
-        finally:
-            self.cwd, self.cwd_dynamic, self.aliases = saved
+        self.run_for_git(command, repo, False, (*seen, name))
         return True
 
     def checkout_owners(self, env):
@@ -1274,6 +1419,10 @@ def main():
             deny("Blocked: %s. The guard cannot tell whether it goes to a protected "
                  "upstream namespace; name the remote, repository and directory "
                  "literally." % shell.refused)
+        mailed = domain_hit("\n".join(shell.mail), domains)
+        if mailed:
+            deny("Blocked: this git send-email would send mail involving `%s`. The "
+                 "AAIF setup reads the mailing lists and never posts to them." % mailed)
         # What a curl write names; the whole command where a part went unread.
         sent = cmd if shell.unknown else " ".join(shell.sent)
         urls = cmd if shell.unknown else " ".join(shell.urls)
