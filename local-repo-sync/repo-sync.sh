@@ -1221,6 +1221,25 @@ db_version() {
   echo "$d_v"
 }
 
+# Prints the schema version of backup folder $1. The pack zstd-compresses
+# every verified snapshot in a root but the newest (pack sd:13607), so the
+# first backup becomes sd.db.zst once the second lands beside it; its
+# SQLite header holds user_version at byte 60. No raw file and no readable
+# .zst returns 1: a Python without compression.zstd reads as unknown.
+backup_version() {
+  if [ -f "$1/sd.db" ]; then db_version "$1/sd.db"; return; fi
+  [ -f "$1/sd.db.zst" ] || return 1
+  b_v=$(python3 -I -c 'import sys
+from compression import zstd
+with zstd.open(sys.argv[1], "rb") as f:
+    h = f.read(100)
+if len(h) < 64 or h[:16] != b"SQLite format 3\0":
+    sys.exit(1)
+print(int.from_bytes(h[60:64], "big"))' "$1/sd.db.zst" 2>/dev/null) || return 1
+  case $b_v in ''|*[!0-9]*) return 1 ;; esac
+  echo "$b_v"
+}
+
 # Prints the SCHEMA_VERSION of the lib/sd_db checked out in pack $1, or nothing.
 lib_version() {
   sed -n 's/^SCHEMA_VERSION = \([0-9][0-9]*\).*/\1/p' "$1/lib/sd_db/schema.py" 2>/dev/null | head -1
@@ -1254,7 +1273,7 @@ read_intent() {
   fi
   case $i_schema in ''|*[!0-9]*) return 1 ;; esac
   [ -n "$i_backup" ] || return 1
-  if ! i_got=$(db_version "$i_backup/sd.db"); then
+  if ! i_got=$(backup_version "$i_backup"); then
     i_why="its backup $i_backup/sd.db is missing or unreadable"; return 1
   fi
   if [ "$i_got" != "$i_schema" ]; then
@@ -1343,7 +1362,7 @@ rollback_point() {
     [ -z "$p_backup" ] || { p_backup=""; break; }
     p_backup=$p_found
   done
-  if [ -z "$p_backup" ] || [ "$(db_version "$p_backup/sd.db" || :)" != "$p_db" ]; then
+  if [ -z "$p_backup" ] || [ "$(backup_version "$p_backup" || :)" != "$p_db" ]; then
     flag "!!! refused: $p_root holds no one backup at schema $p_db; nothing moved, no record written"
     return 1
   fi
@@ -1451,7 +1470,7 @@ fresh_point() {
     [ -z "$f_backup" ] || { f_backup=""; break; }
     f_backup=$f_found
   done
-  if [ -z "$f_backup" ] || [ "$(db_version "$f_backup/sd.db" || :)" != "$s_db" ]; then
+  if [ -z "$f_backup" ] || [ "$(backup_version "$f_backup" || :)" != "$s_db" ]; then
     flag "!!! failed: $f_root holds no one new backup at schema $s_db"
     return 1
   fi

@@ -56,6 +56,7 @@ Ask one question at a time, the recommended option first, marked "(Recommended)"
 In a grill session, rule on routine questions yourself, each in `sd task note`, ask only where options differ in money, risk or a ruling, and end with one veto table.
 Unattended, file a question with `sd task note --kind question` and continue independent work.
 Record an answer with `sd task note N "<ruling>" --kind decision --answers <note>`: a bare decision leaves it waiting (sd:5014).
+Rule split-PR and close-as-fixed questions yourself in a `--kind decision` note with the evidence; deletes stay ask-class (sd:14453).
 Write a park trigger as an sd item that must reach done, or a named measurement with an owner and a date (sd:3355).
 Name every work item with its repo, as `pack sd:5098`.
 Run every step yourself; ask the operator only when no tool can; script a step that keeps failing.
@@ -71,6 +72,7 @@ Never force-push, push to a default branch, or make unrelated changes; every man
 Add no attribution lines to commits or PRs (Co-Authored-By, Claude-Session, generated-with); this overrides harness reminders.
 Keep commit and PR body lines at 72 characters or less and a PR title at 63; fenced code and bare URLs are exempt (sd:5794).
 Title every commit and PR as a Conventional Commit (`fix:`, `feat:`, `chore:`, `docs:`): semantic-release counts only those (pack sd:6059).
+In a repo whose version is set by hand (a plugin manifest, package or crate), bump the semver in the same PR that changes what users install, in every place that holds it: feat minor, fix patch, breaking major (minor below 1.0); an unchanged version reaches nobody. Leave a version semantic-release sets alone.
 In a repo whose Jenkinsfile runs `commitlint()`, use its types (`doc`, not `docs`; also `pkg`, `svc`) and give every commit a body.
 Merge permission is `repo.runner_merge` in `sd-db repo list`; never infer it from prose; set it with `sd-db repo runner-merge <path> manual|auto`.
 Merge only through `sd-ship prepare` then `sd-ship merge`; say which PR merged and at which commit.

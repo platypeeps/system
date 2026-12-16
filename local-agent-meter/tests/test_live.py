@@ -2366,11 +2366,15 @@ class Live(unittest.TestCase):
                 self.assertEqual(rows[gone], {"status": "removed"})
                 self.assertNotEqual(rows[prefix + kept.split()[0]]["status"], "removed")
                 self.assertIn("1 removed", done.stdout)
-                self.assertEqual(self.run_live(command).returncode, 0)
+                third = self.run_live(command)
+                self.assertEqual(third.returncode, 0, third.stderr)
+                self.assertNotIn("removed", third.stdout, "removed twice")
+                # The pack keeps one row per heartbeat key, updated in
+                # place (pack sd:13655): the key's one row is the removal.
                 again = self.connection().execute(
-                    "SELECT COUNT(*) FROM state WHERE kind = 'heartbeat' AND key = ?",
-                    (gone,)).fetchone()[0]
-                self.assertEqual(again, 2, "a second removed row")
+                    "SELECT body FROM state WHERE kind = 'heartbeat' AND key = ?",
+                    (gone,)).fetchall()
+                self.assertEqual([json.loads(b) for (b,) in again], [{"status": "removed"}])
                 self.setting(list_key, None)
                 done = self.run_live(command)
                 self.assertEqual(done.returncode, 0, done.stderr)

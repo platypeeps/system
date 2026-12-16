@@ -34,7 +34,13 @@ TAP = "example-owner/tap"
 BREW_STUB = r"""#!/bin/sh
 case "$*" in
   tap) [ -n "$BREW_TAPS" ] && printf '%s\n' $BREW_TAPS ;;
-  --prefix) echo /usr/local ;;
+  --prefix)
+    # $BREW_PREFIX_FAILS names a file: the first call that finds it gone
+    # makes it and fails; every other call answers.
+    if [ -n "$BREW_PREFIX_FAILS" ] && [ ! -e "$BREW_PREFIX_FAILS" ]; then
+      : > "$BREW_PREFIX_FAILS"; exit 1
+    fi
+    echo /usr/local ;;
 esac
 exit 0
 """
@@ -99,7 +105,7 @@ class StatusDrift(unittest.TestCase):
             write_exec(self.stubs / name, EXIT_1)
         fixture_config.seal(self, self.stubs)
 
-    def status(self, *flags, firewall="off", taps="", sudoers=None):
+    def status(self, *flags, firewall="off", taps="", sudoers=None, prefix_fails=""):
         env = {
             "HOME": str(self.home),
             "MACHINE_SETUP_STATE": str(self.state),
@@ -109,6 +115,7 @@ class StatusDrift(unittest.TestCase):
             "MACHINE_SETUP_SPOTLIGHT_SUDOERS": str(sudoers or self.sudoers),
             "FIREWALL": firewall,
             "BREW_TAPS": taps,
+            "BREW_PREFIX_FAILS": prefix_fails,
         }
         return subprocess.run([str(self.folder / "machine-setup.sh"), "status", *flags], env=env,
                               capture_output=True, text=True, cwd=self.tmp.name,
@@ -202,6 +209,19 @@ class StatusDrift(unittest.TestCase):
         run = self.status("--fail-on-drift")
         self.assertIn("  FAILED  mas list did not answer", run.stdout)
         self.assertEqual(self.drift(run.stdout) - before, 1)
+        self.assertEqual(run.returncode, 1, run.stdout)
+
+    def test_a_failed_mosh_firewall_probe_is_unknown_drift(self):
+        # sd:14458. A brew --prefix that did not answer made mosh_firewall
+        # return 0 with no line, so status counted the firewall as clean.
+        # mosh_firewall makes status's first brew --prefix call; only it
+        # fails.
+        (self.profiles / "personal.brew").write_text("mosh\n")
+        before = self.drift(self.status().stdout)
+        marker = pathlib.Path(self.tmp.name) / "prefix-failed"
+        run = self.status("--fail-on-drift", prefix_fails=str(marker))
+        self.assertIn("  UNKNOWN mosh firewall", run.stdout)
+        self.assertEqual(self.drift(run.stdout) - before, 1, run.stdout)
         self.assertEqual(run.returncode, 1, run.stdout)
 
     def in_place_only(self):

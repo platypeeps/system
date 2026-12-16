@@ -563,6 +563,8 @@ mosh_firewall() {
   _fw=/usr/libexec/ApplicationFirewall/socketfilterfw
   if command -v socketfilterfw >/dev/null 2>&1; then _fw=$(command -v socketfilterfw); fi
   [ -x "$_fw" ] || return 0
+  # A brew that does not answer is no clean firewall: the sweep fails,
+  # and status counts the non-zero exit as UNKNOWN (sd:14458).
   _bp=$(bound_step 60 brew --prefix 2>/dev/null) || _bp=
   [ -n "$_bp" ] || { echo "  FAILED  mosh-server check: brew --prefix gave no answer"; return 1; }
   [ -x "$_bp/opt/mosh/bin/mosh-server" ] || return 0

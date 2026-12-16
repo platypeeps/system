@@ -383,6 +383,11 @@ legible rather than re-argued each Monday.
   page. The pattern is anchored at the start of the `$HOME`-relative path,
   so a committed `repos/<project>/.codex/shell_snapshots/` copy stays
   durable and still exits 2 — nothing regenerates or prunes that one.
+- **Antigravity step outputs are the same kind of cache (sd:14469).**
+  `~/.gemini/antigravity-cli/brain/<id>/.system_generated/steps/` holds
+  each session step's command output, rewritten per step. `critical`
+  reports a match there as TRANSIENT; anchored at `$HOME` like the codex
+  entry, so a copy under `repos/` still exits 2.
 - **Retention purging addresses accumulation, not this finding.** Measured
   before the ruling: at a 30-day cutoff, 27 of 10890 files under
   `~/.claude/projects` and 160 of 1603 under `~/.codex/sessions` are

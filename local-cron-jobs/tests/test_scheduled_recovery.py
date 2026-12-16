@@ -20,6 +20,13 @@ SYSTEM = Path(__file__).resolve().parents[2]
 PACK = Path(os.environ.get("SD_ACCEPTANCE_PACK") or SYSTEM / ".ci/pack")
 
 
+def snapshots(root):
+    """Snapshot folders under root: the pack zstd-compresses every verified
+    one but the newest, so its database is sd.db or sd.db.zst (pack
+    sd:13607)."""
+    return {path.parent for pattern in ("*/sd.db", "*/sd.db.zst") for path in root.glob(pattern)}
+
+
 class ScheduledRecovery(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -125,11 +132,12 @@ class ScheduledRecovery(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
 
-    def test_local_retention_is_by_count(self):
-        # Operator ruling sd:3637: the hourly root keeps 24 snapshots, the nightly root 14.
+    def test_local_retention_is_by_count_hourly_and_age_nightly(self):
+        # Ruling sd:3637: the hourly root keeps 24 snapshots; pack sd:13607
+        # moved the nightly root to 90 days by age.
         self.assertIn(" --keep 24 --no-row-prune", self.hourly_command())
         self.assertNotIn("--keep-days", self.hourly_command().partition(" && ")[0])
-        self.assertTrue(self.job_command("sd-db-backup").endswith(' --require-mount "/Volumes/change-me-backup-disk" --keep 14'),
+        self.assertTrue(self.job_command("sd-db-backup").endswith(' --require-mount "/Volumes/change-me-backup-disk" --keep-days 90'),
                         self.job_command("sd-db-backup"))
 
     def test_the_hourly_command_requires_the_mounted_local_disk(self):
@@ -149,7 +157,7 @@ class ScheduledRecovery(unittest.TestCase):
             result = self.run_job("run", "sd-db-backup-hourly")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("row prune skipped (--no-row-prune)", result.stdout)
-        self.assertEqual(len(list(self.fixture.backups.glob("*/sd.db"))), 2)
+        self.assertEqual(len(snapshots(self.fixture.backups)), 2)
         self.assertFalse((self.logs / ".sd-db-backup-hourly.lock").exists())
 
     def test_real_backup_runs_through_cron_and_can_restart(self):
@@ -157,7 +165,7 @@ class ScheduledRecovery(unittest.TestCase):
             result = self.run_job("run", "sd-db-backup")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("restored and compared", result.stdout)
-        self.assertEqual(len(list(self.fixture.backups.glob("*/sd.db"))), 2)
+        self.assertEqual(len(snapshots(self.fixture.backups)), 2)
         self.assertFalse((self.logs / ".sd-db-backup.lock").exists())
 
     def test_command_failure_is_logged_and_does_not_leak_overlap_lock(self):

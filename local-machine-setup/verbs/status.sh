@@ -123,8 +123,11 @@ cmd_status() {
     status_line pinned "$sp"
     bp=$(unallowed_python) || bp="unknown (sd-serve's python3 did not answer)"
     status_line "not allowed" "$bp"
-    # Its report half only: status --apply stays read-only.
-    mf=$(APPLY=0; mosh_firewall | grep DIFFERS || :)
+    # Its report half only: status --apply stays read-only. A probe that
+    # fails is unknown, not clean (sd:14458).
+    mo=$(APPLY=0; mosh_firewall) || mo="$mo
+  UNKNOWN mosh firewall probe exited $?"
+    mf=$(printf '%s\n' "$mo" | grep -E 'DIFFERS|UNKNOWN' || :)
     [ -z "$mf" ] || printf '%s\n' "$mf"
     # A stale or silent tailscaled is drift too (sd:9282).
     td=$(APPLY=0; tailscale_daemon_match | grep -E 'DIFFERS|FAILED' || :)

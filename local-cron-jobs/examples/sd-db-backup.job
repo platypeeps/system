@@ -13,9 +13,9 @@
 # satellite's local folder or a one-off run to a local path, is not on a
 # detachable disk and is not checked.
 #
-# Retention is by count (sd:3637): `--keep 14` keeps the newest 14 verified
-# owned snapshots, two weeks of nights. Only directories the backup wrote and
-# still verifies are deleted.
+# Retention is by age (pack sd:13607): `--keep-days 90` keeps the verified
+# owned snapshots of the last 90 days, a night each. Only directories the
+# backup wrote and still verifies are deleted.
 #
 # An off-machine copy is optional. Set SD_DB_BACKUP_NAS_FOLDER to the share's
 # backup folder and the job copies the snapshot root there after the
@@ -77,7 +77,7 @@ case "$SD_DB_BACKUP_ROOT" in
       *) SD_DB_BACKUP_MOUNT=" --require-mount \"/Volumes/$SD_DB_BACKUP_DISK\"" ;;
     esac ;;
 esac
-SD_DB_BACKUP_SNAPSHOT="\"$HOME/repos/platypeeps/sd-workflow/bin/sd\" db backup --destination \"$SD_DB_BACKUP_ROOT\"$SD_DB_BACKUP_MOUNT --keep 14"
+SD_DB_BACKUP_SNAPSHOT="\"$HOME/repos/platypeeps/sd-workflow/bin/sd\" db backup --destination \"$SD_DB_BACKUP_ROOT\"$SD_DB_BACKUP_MOUNT --keep-days 90"
 SD_DB_BACKUP_NAS_FOLDER="${SD_DB_BACKUP_NAS_FOLDER-}"
 # The copy publishes tonight's snapshot whole or not at all (sd:11057
 # review): offsite-verify restores the newest dated folder on the share,
