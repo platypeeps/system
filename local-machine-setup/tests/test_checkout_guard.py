@@ -117,6 +117,86 @@ class CheckoutGuard(unittest.TestCase):
         link.symlink_to(self.system)
         self.assertDenied(self.decide("Write", file_path=str(link / "x.md")), self.system)
 
+    def linked(self):
+        """`link` in the system checkout names outside/sub, and `into` in the
+        worktree names a folder of that checkout (sd:14132)."""
+        outside = self.worktree.parent / "outside"
+        (outside / "sub").mkdir(parents=True)
+        (self.system / "link").symlink_to(outside / "sub")
+        (self.worktree / "into").symlink_to(self.system / "local-machine-setup")
+        return outside
+
+    def test_a_cd_takes_dot_dot_by_name_through_a_link(self):
+        """sd:14132: bash drops `link/..` by name, so it stays in the
+        checkout; the reader followed the link first and allowed the write."""
+        self.linked()
+        for command in ("cd link/.. && touch x", "cd link && cd .. && touch x", "cd ./link/../ ; touch x",
+                        "pushd link/.. && touch x", "cd link; pushd ..; touch x", "cd -L link/.. && touch x",
+                        "cd -P -L link/.. && touch x", "cd -$OPT link/.. && touch x",
+                        "cd link && touch ${PWD%/*}/x", "cd link && cd \"$PWD/..\" && touch x",
+                        "cd link && cd / && cd $OLDPWD/.. && touch x", "cd link/.. && git add .",
+                        "(cd link/..; echo a > x)", "bash -c 'cd link/.. && touch x'",
+                        f"cd / && cd {self.system}/link/.. && touch x", "cd link && cd ../link/.. && touch x"):
+            with self.subTest(command=command):
+                self.assertDenied(self.bash(command, cwd=self.system), self.system)
+
+    def test_a_physical_cd_follows_the_link(self):
+        """`cd -P link/..` and a write to `../x` land beside the link's
+        folder: outside passes, and into the checkout is denied."""
+        self.linked()
+        for command in ("cd -P link/.. && touch x", "cd -LP link/.. && touch x", "cd link && touch ../x",
+                        "cd link && touch x", "cd link && git add ."):
+            with self.subTest(command=command):
+                # after a `cd` that fails, `&&` runs no write
+                self.assertEqual(self.bash(command, cwd=self.system), "allow")
+        for command in ("cd -P into/.. && touch x", "cd into && touch ../x", "cd into && touch x",
+                        "cd -P into && touch ${PWD%/*}/x", "cd into && git add .", "set -P; cd into/.. && touch x"):
+            with self.subTest(command=command):
+                self.assertDenied(self.bash(command), self.system)
+
+    def test_a_session_folder_named_through_a_link_is_near_the_checkout(self):
+        self.linked()
+        into = self.worktree / "into"
+        self.assertDenied(self.bash("cd .. && cd system-x/into && touch x", cwd=into), self.system)
+        self.assertIn("cannot read this command", self.bash("touch $(cat list)", cwd=into))
+
+    def test_a_file_tool_path_is_read_by_name_and_by_link(self):
+        self.linked()
+        self.assertDenied(self.decide("Write", file_path=str(self.system / "link/../x.md")), self.system)
+        self.assertDenied(self.decide("Write", file_path=str(self.worktree / "into/../x.md")), self.system)
+        self.assertEqual(self.decide("Write", file_path=str(self.worktree / "a/../x.md")), "allow")
+
+    def test_no_walk_bash_takes_into_the_checkout_is_allowed(self):
+        """sd:14132, a property over random walks through links: where the
+        real bash writes in the checkout, the guard refuses the line, nested
+        and cut short too. No line makes the reader fail."""
+        outside = self.linked()
+        (outside / "sub/back").symlink_to(self.system)
+        (self.system / "docs").mkdir()
+        rng, wrote = random.Random(14132), 0
+        steps = ("cd link", "cd ..", "cd link/..", "cd -P link/..", "cd -P ..", "cd docs/../link", "cd back",
+                 "cd back/link/..", "cd -", "cd \"$PWD/..\"", "cd ${PWD%/*}", "pushd link/..", "pushd ..", "popd",
+                 "cd ../..", "cd into/..", "cd into", "set -P", "set +P", "cd missing/..", "cd .//link/./..")
+        writes = ("touch mark", "touch ../mark", "echo a > ${PWD%/*}/mark", "touch $OLDPWD/mark")
+        wraps = ("{}", "({})", "{{ {}; }}", "if true; then {}; fi", "bash -c '{}'", "eval '{}'")
+        base = self.worktree.parent.parent
+        for _ in range(400):
+            walk = rng.choice((" && ", "; ")).join(rng.choices(steps, k=rng.randint(1, 4)) + [rng.choice(writes)])
+            command = rng.choice(wraps).format(walk)
+            cwd = rng.choice((self.system, self.worktree, self.worktree / "into"))
+            subprocess.run(["/bin/bash", "-c", command], cwd=cwd, env={**self.env, "PWD": str(cwd)},
+                           capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+            marks = [pathlib.Path(folder) / "mark" for folder, _, files in os.walk(base) if "mark" in files]
+            for mark in marks:
+                mark.unlink()
+            refused = denies(BRANCH, command, cwd, self.env, [self.system])
+            if any(self.system in mark.parents for mark in marks):
+                wrote += 1
+                self.assertTrue(refused, f"bash wrote {marks} from {cwd}: {command!r}")
+            # cut anywhere, it is refused, allowed or unsplittable, and never a fault
+            denies(BRANCH, command[:rng.randrange(len(command))], cwd, self.env, [self.system])
+        self.assertGreater(wrote, 30, "the walks reach the checkout too seldom to show anything")
+
     def test_writes_outside_and_ignored_paths_pass(self):
         self.assertEqual(self.decide("Write", file_path=str(self.worktree / "x.md")), "allow")
         self.assertEqual(self.decide("Write", file_path=str(self.system / "docs/dashboard/r.html")),
