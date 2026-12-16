@@ -236,11 +236,13 @@ def verify_database(root: Path, report: Report, *, max_age_hours: float, now: da
 
     taken = datetime.fromtimestamp(database.stat().st_mtime, UTC)
     age = _age_hours(taken, now)
-    # A window that began while this copy was still fresh and ended after
-    # it was taken held the copies after it: count from its end. A window
-    # that ends in the future is a clock to distrust, not a reason.
-    if held and age > max_age_hours and _age_hours(taken, held[0]) <= max_age_hours \
-            and taken <= held[1] <= now:
+    # A window that spans the moment this copy went stale held the copies
+    # that should have replaced it: count from its end. A window that ended
+    # before that deadline explains nothing, and one that ends in the
+    # future is a clock to distrust, not a reason.
+    if held and age > max_age_hours \
+            and _age_hours(taken, held[0]) <= max_age_hours < _age_hours(taken, held[1]) \
+            and held[1] <= now:
         since = _age_hours(held[1], now)
         report.check(
             since <= max_age_hours,

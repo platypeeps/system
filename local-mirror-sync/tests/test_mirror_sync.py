@@ -2629,6 +2629,20 @@ class OffsiteVerify(Fixture):
                 self.assertIn("newest sd-backups-hourly snapshot is 6.4h old (limit 3h)",
                               result.stderr)
 
+    def test_a_short_full_copy_before_the_deadline_still_fails(self) -> None:
+        # sd:14470 lane finding: copy at 22:50, full copy 23:00-23:15,
+        # verify at 02:00. The copy went stale at 01:50, long after the
+        # window ended, so the window explains nothing.
+        root = self.build_share()
+        self.age(root / "sd-backups-hourly" / "2026-09-21.5" / "sd.db", 3.17)
+        self.full_copy_ran(started_hours=3.0, ended_hours=2.75)
+
+        result = self.run_verify(root)
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("newest sd-backups-hourly snapshot is 3.2h old (limit 3h)",
+                      result.stderr)
+
     def test_the_nightly_copy_keeps_its_own_limit(self) -> None:
         # A nightly snapshot 30 hours old is one missed night, not a stall.
         root = self.build_share()
