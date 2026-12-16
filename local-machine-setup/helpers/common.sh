@@ -573,6 +573,9 @@ mosh_firewall() {
   elif firewall_allows "$_ms"; then
     echo "  ok      firewall allows $_ms"
     return 0
+  elif [ "$?" -eq 2 ]; then
+    echo "  FAILED  the firewall did not list its apps; $_ms not checked"
+    return 1
   else
     echo "  DIFFERS firewall drops $_ms: not allowed"
   fi
