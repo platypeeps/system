@@ -43,7 +43,9 @@ with the provider they identify.
                only durable findings exit 2). ~/.codex/shell_snapshots is
                TRANSIENT for the same reason: codex rewrites it on every
                session start, so it is a cache of the exported shell env
-               and not a record. Reported, never paged on. ~/.bash_profile itself is
+               and not a record; so are Antigravity's step outputs
+               (~/.gemini/antigravity-cli/brain/*/.system_generated/steps).
+               Reported, never paged on. ~/.bash_profile itself is
                excluded in this mode (it is the key source, it would
                match itself), as are third-party checkouts, test
                fixtures and Claude and Codex transcripts (see
@@ -1422,7 +1424,10 @@ TRANSIENT_FOUND=0
 # repos/<project>/.codex/shell_snapshots/ under ~/repos, and a credential
 # checked into a repository has no regeneration and no retention behind it —
 # it is exactly the durable finding this scan exists to page on.
-TRANSIENT_PATH_RE='/claude-[^/]*/[^/]*/[^/]*/scratchpad/|^\.codex/shell_snapshots/'
+# Antigravity's per-step command output is the third (sd:14469): it writes
+# brain/<id>/.system_generated/steps/<n>/ for each session step, a cache of
+# what a command printed, not a record; anchored at $HOME like the codex one.
+TRANSIENT_PATH_RE='/claude-[^/]*/[^/]*/[^/]*/scratchpad/|^\.codex/shell_snapshots/|^\.gemini/antigravity-cli/brain/[^/]+/\.system_generated/steps/'
 
 # --- pass 1: known credential formats -------------------------------------
 # Each hit is three fields split by US, the ASCII unit separator: path, line,
@@ -1604,7 +1609,7 @@ else
   echo "  clean"
 fi
 if [ -n "$TRANSIENT_OUT" ]; then
-  echo "== transient (agent scratchpad / codex shell-snapshot cache — regenerated, not a record; not fatal)"
+  echo "== transient (agent scratchpad / codex shell-snapshot / Antigravity step cache — regenerated, not a record; not fatal)"
   printf '%s\n' "$TRANSIENT_OUT" | mask_tag | redact_values
   TRANSIENT_FOUND=$((TRANSIENT_FOUND + $(printf '%s\n' "$TRANSIENT_OUT" | wc -l)))
 fi

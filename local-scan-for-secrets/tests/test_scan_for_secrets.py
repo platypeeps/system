@@ -731,6 +731,50 @@ class CriticalSkipsTranscripts(unittest.TestCase):
                     self.assertNotIn(name, out)
 
 
+class CriticalAntigravityStepsAreTransient(unittest.TestCase):
+    """sd:14469: Antigravity writes each step's command output under
+    .gemini/antigravity-cli/brain/<id>/.system_generated/steps/; a credential
+    there is reported as transient and exits 0, like the codex shell
+    snapshots, while the same match in a repository file still exits 2."""
+
+    FAKE = "hf_" + "FixtureKeyForTheScanSuite012345678"
+    STEP = ".gemini/antigravity-cli/brain/b1/.system_generated/steps/1/output.txt"
+    #: Same names elsewhere stay durable: not anchored at HOME, or a sibling.
+    DURABLE = ["repos/owner/project/.gemini/antigravity-cli/brain/b1/.system_generated/steps/1/o.txt",
+               ".gemini/antigravity-cli/brain/b1/notes.txt"]
+
+    def scan(self, names: list[str], path: str) -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary).resolve()
+            (home / "scratch").mkdir()
+            for name in names:
+                (home / name).parent.mkdir(parents=True, exist_ok=True)
+                (home / name).write_text(f"token = {self.FAKE}\n")
+            env = dict(os.environ, HOME=str(home), SYSTEM_TOOLS_CONFIG=str(home / "config"), PATH=path,
+                       S4S_SCRATCH_ROOTS=str(home / "scratch"))
+            env.pop("S4S_CONF", None)
+            return subprocess.run(["sh", str(SCRIPT), "critical"], cwd=home, env=env,
+                                  capture_output=True, text=True, timeout=300)
+
+    def test_a_step_output_is_transient(self) -> None:
+        for searcher, path in UrlCredentials.SEARCHERS.items():
+            with self.subTest(searcher=searcher):
+                result = self.scan([self.STEP], path)
+                out = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 0, out)
+                transient = out.split("== transient", 1)
+                self.assertEqual(len(transient), 2, out)
+                self.assertIn(self.STEP, transient[1])
+
+    def test_the_same_match_elsewhere_exits_2(self) -> None:
+        for name in self.DURABLE:
+            with self.subTest(name=name):
+                result = self.scan([self.STEP, name], "/usr/bin:/bin")
+                out = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 2, out)
+                self.assertIn(name, out.split("== transient", 1)[0])
+
+
 def load_mask_files():
     spec = importlib.util.spec_from_file_location("mask_files", FOLDER / "mask_files.py")
     module = importlib.util.module_from_spec(spec)
