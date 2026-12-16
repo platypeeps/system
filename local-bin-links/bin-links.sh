@@ -38,6 +38,7 @@ agent-prompt  local-agent-prompt/agent-prompt.sh
 adversarial-gate  local-adversarial-gate/adversarial-gate.sh
 ha-mcp     local-ha-mcp/ha-mcp.sh
 llama-cpp  local-llama-cpp/llama-cpp.sh
+secrets    local-secrets/secrets.sh
 jev        local-jev/jev.sh  optional
 "
 
@@ -290,10 +291,11 @@ usage: bin-links.sh install|status|remove|test
   test      run the unittest suite in tests/
 
 Linked tools: repo-sync, gito, prism, mac-utils, notify, agent-prompt,
-adversarial-gate, ha-mcp, llama-cpp; jev only when BIN_LINKS_OPTIONAL
-names it (opt-in: it calls a hosted service). The sd-workflow's commands
-(sd, sd-status, ...) are not linked: its installer links them into
-~/.local/bin. An older link into the pack checkout is swept once that
+adversarial-gate, ha-mcp, llama-cpp, secrets; jev only when
+BIN_LINKS_OPTIONAL names it (opt-in: it calls a hosted service). The
+sd-workflow's commands (sd, sd-status, ...) are not linked: its
+installer links them into ~/.local/bin.
+An older link into the pack checkout is swept once that
 installed copy runs without it and ~/.local/bin is on PATH; until then it is
 kept.
 
