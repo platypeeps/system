@@ -10,7 +10,8 @@ GitHub tools are deny-by-default for writes: a tool touching a protected owner
 is blocked unless it is on the read-only allowlist, so a new write tool is
 blocked rather than permitted. Reads are never blocked.
 
-A Bash push (a git alias followed to its command), `gh` write or
+A Bash push (a git alias followed to its command, `git send-pack`, a
+`git-<name>` program that names a push), `gh` write or
 `curl`, `wget` or httpie write is judged by the owner it goes to,
 matched exactly: a checkout path that names the org is not a target. One
 lexer models the shell (quotes, continuations, comments, redirections); a
@@ -70,7 +71,7 @@ WORKSPACE_WRITE = re.compile(
 BASH_WRITE = re.compile(r"\b(git|gh|curl|wget|https?|xhs?)\b")
 
 # A write inside a word the parser does not read into (`"$(gh pr merge 1)"`).
-HIDDEN_WRITE = re.compile(r"\bgit\b[^;|&]*\bpush\b|\b(curl|wget|xhs?)\s|\bhttps?\s+[A-Z]+\s"
+HIDDEN_WRITE = re.compile(r"\bgit\b[^;|&]*\b(push|send-pack)\b|\b(curl|wget|xhs?)\s|\bhttps?\s+[A-Z]+\s"
                           r"|\bgh\s+(api|pr|issue|release|repo|label|secret|variable"
                           r"|workflow|run|ruleset|cache)\b")
 
@@ -88,6 +89,20 @@ GH_READS = {"view", "list", "status", "diff", "checks", "clone", "download", "wa
 GIT_GLOBAL_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace",
                     "--config-env", "--super-prefix", "--attr-source"}
 GIT_PUSH_VALUE = {"-o", "--push-option", "--receive-pack", "--exec", "--repo"}
+# The git programs known to push, with their value flags. `subtree` and `lfs`
+# push only as `git <name> push`; the others always do (sd:14151).
+GIT_PUSHERS = {
+    "push": GIT_PUSH_VALUE,
+    "send-pack": {"--receive-pack", "--exec", "--remote", "--push-option"},
+    "http-push": set(),
+    "remote-http": set(),
+    "remote-https": set(),
+    "subtree": {"-P", "--prefix", "-m", "--message", "-b", "--branch", "--annotate", "--onto"},
+    "lfs": set(),
+}
+GIT_PUSH_VERBS = {"subtree", "lfs"}
+# Commands that run the program their arguments name: `xargs git-push`.
+RUNNERS = {"xargs", "find", "parallel", "watch", "caffeinate", "stdbuf"}
 # gh flags that take prose in every command that has them: their value is no target.
 GH_VALUE = {"-R", "--repo", "-b", "--body", "-t", "--title", "-F", "--body-file",
             "-n", "--notes", "--notes-file", "--subject", "--description"}
@@ -784,14 +799,22 @@ class Shell:
         if head in handlers:
             handlers[head](words[1:], env)
             return
+        if head.startswith("git-"):
+            self.git_dashed(head, words[1:], env)
+            return
         # Another command runs it (`timeout 60 git push`, `xargs gh ...`): read the
         # write it carries, and let the text rule look at the whole command too.
-        at = next((k for k, w in enumerate(words) if os.path.basename(w) in handlers), None)
+        dashed = {f"git-{name}" for name in GIT_PUSHERS} if head in RUNNERS else ()
+        at = next((k for k, w in enumerate(words)
+                   if os.path.basename(w) in handlers or os.path.basename(w) in dashed), None)
         if at is not None:
-            before = self.writes
-            extra = [word("$stdin", True)] if head == "xargs" else []
+            before, name = self.writes, os.path.basename(words[at])
+            rest = words[at + 1:] + ([word("$stdin", True)] if head == "xargs" else [])
             try:
-                handlers[os.path.basename(words[at])](words[at + 1:] + extra, env)
+                if name in handlers:
+                    handlers[name](rest, env)
+                else:
+                    self.git_dashed(name, rest, env)
             finally:
                 self.unknown = self.unknown or self.writes > before
         elif HIDDEN_WRITE.search(bare):
@@ -871,21 +894,64 @@ class Shell:
         if is_dynamic(args[i]):
             raise Unknown  # the subcommand itself is computed
         repo, dynamic = self.git_repo(flags, env)
-        if args[i] != "push":
-            self.git_alias(args, i, repo, dynamic, env, seen)
+        name, rest = args[i], args[i + 1:]
+        if name in GIT_PUSHERS:
+            self.git_push(name, rest, repo, dynamic)
+            if name not in GIT_PUSH_VERBS:
+                return  # git's own program, which no alias replaces
+        if not self.git_alias(args, i, repo, dynamic, env, seen) and name not in GIT_PUSHERS:
+            self.git_push(name, rest, repo, dynamic)
+
+    def git_dashed(self, head, rest, env):
+        """`git-<name>`: the program itself, so no alias applies."""
+        name = head.removeprefix("git-")
+        if name not in GIT_BUILTINS:
+            self.git_push(name, rest, *self.git_repo([], env))
+
+    def git_push(self, name, rest, repo, dynamic):
+        """Judge `git NAME REST` by where it pushes, when it is a push (sd:14151).
+
+        A program this guard does not know counts as one when its name holds
+        `push` or its first word is `push`: the remotes and URLs it names are
+        judged, or every remote when it names none.
+        """
+        flags, words = options(rest, GIT_PUSHERS.get(name, ()))
+        if name in GIT_PUSH_VERBS or (name not in GIT_PUSHERS and "push" not in name):
+            if name in GIT_PUSH_VERBS and words and is_dynamic(words[0]):
+                raise Unknown  # the verb is computed
+            if words[:1] != ["push"]:
+                return
+            words = words[1:]
+        if name in ("remote-http", "remote-https"):
+            words = words[1:] or words  # the remote's name, then its URL
+        if name not in GIT_PUSHERS:
+            self.writes += 1
+            if any(is_dynamic(w) for w in words):
+                self.refuse("a push whose remote the shell computes")
+                return
+            remotes = [] if dynamic else (repo.out("remote") or "").split()
+            named = [w for w in words if w in remotes or GITHUB_URL.fullmatch(w)]
+            for target in named or [None]:
+                self.push_target(target, repo, dynamic)
             return
+        if not words and name not in GIT_PUSH_VERBS | {"push"}:
+            return  # a usage error: these need a destination
         self.writes += 1
-        pushed, words = options(args[i + 1:], GIT_PUSH_VALUE)
-        named = [value for name, value in pushed if name == "--repo"]
+        named = [value for flag, value in flags if flag == "--repo"]
         target = named[-1] if named else (words[0] if words else None)
         if target is not None and is_dynamic(target):
             self.refuse("a push whose remote the shell computes")
-        elif target and token_owner(target):
+            return
+        self.push_target(target or (None if dynamic else repo.push_remote()), repo, dynamic)
+
+    def push_target(self, target, repo, dynamic):
+        """Add the owners of a literal push TARGET, or of every remote for None."""
+        if target and token_owner(target):
             self.owners.add(token_owner(target))
         elif dynamic:
             self.refuse("a push from a directory the shell computes")
         else:
-            self.owners |= repo.owners(target or repo.push_remote())
+            self.owners |= repo.owners(target)
 
     def git_repo(self, flags, env):
         """(Git, dynamic): where git runs, with its -c values and env; DYNAMIC
@@ -910,16 +976,17 @@ class Shell:
         return Git(cwd, env, configs), dynamic
 
     def git_alias(self, args, i, repo, dynamic, env, seen):
-        """Follow `git <alias>` to the command git runs for it (sd:13975)."""
+        """Follow `git <alias>` to the command git runs for it (sd:13975);
+        False when there is no such alias."""
         name, seen = args[i], self.aliases if seen is None else seen
         if name in seen:
-            return  # git refuses a recursive alias
+            return True  # git refuses a recursive alias
         if dynamic:
             self.refuse("a git command whose alias the shell computes")
-            return
+            return True
         value = repo.out("config", "--get", f"alias.{name}")
         if not value:
-            return  # no alias: a git-<name> program, which this guard does not read
+            return False  # a git-<name> program
         rest = args[i + 1:]
         if not value.startswith("!"):
             try:
@@ -927,7 +994,7 @@ class Shell:
             except ValueError:
                 raise Unknown from None
             self.git(args[:i] + expansion + rest, env, (*seen, name))
-            return
+            return True
         # A shell alias: git runs it with the arguments after it, at the top
         # of the work tree, and hands its -c values on in the environment.
         command = value[1:] + "".join(
@@ -944,6 +1011,7 @@ class Shell:
             self.nested(command, inner)
         finally:
             self.cwd, self.cwd_dynamic, self.aliases = saved
+        return True
 
     def checkout_owners(self, env):
         """Owners gh falls back to: GH_REPO, else the checkout's default repo."""
