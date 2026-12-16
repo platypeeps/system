@@ -12,7 +12,6 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 . "$DIR/../lib/bounded.sh"
 . "$DIR/../lib/mas_app.sh"
 . "$DIR/../lib/brew_python.sh"
-. "$DIR/../lib/toolchain_busy.sh"
 
 CONF_DIR="$(st_config_dir maintenance)"
 CONF="$CONF_DIR/maintenance.conf"
@@ -674,8 +673,10 @@ if [ "$PROBE" -eq 0 ]; then
     while read -r act label; do
       tools=0
       case $label in "Command Line Tools"*|Xcode*) tools=1 ;; esac
-      if [ "$APPLY" -eq 1 ] && [ "$act" != restart ] && [ "$tools" -eq 1 ] && st_toolchain_busy "$DIR/../lib"; then
-        action "deferred macOS update $label: $ST_BUSY_WHY; the next run tries again"
+      # lib/reclaim.py: any exit but 0 is busy, a crash too (sd:14456).
+      if [ "$APPLY" -eq 1 ] && [ "$act" != restart ] && [ "$tools" -eq 1 ] &&
+        ! busy=$(python3 "$DIR/../lib/reclaim.py" idle < /dev/null); then
+        action "deferred macOS update $label: ${busy:-the busy check failed}; the next run tries again"
       elif [ "$APPLY" -eq 1 ] && [ "$act" != restart ]; then
         if st_step 1800 sudo -A softwareupdate -i "$label" > "$TMPD/su.out" 2>&1; then
           action "installed macOS update $label"
@@ -720,8 +721,8 @@ if [ "$PROBE" -eq 0 ]; then
         # No id would make `mas upgrade` take every app at once again.
         case $id in ''|*[!0-9]*) continue ;; esac
         name=$(echo "$app" | sed -e 's/^ *[0-9]* *//' -e 's/ *([^()]*)$//')
-        if [ "$id" = "$ST_XCODE_ID" ] && st_toolchain_busy "$DIR/../lib"; then
-          action "deferred App Store upgrade $name: $ST_BUSY_WHY; the next run tries again"
+        if ! busy=$(python3 "$DIR/../lib/reclaim.py" idle --mas-id "$id" < /dev/null); then
+          action "deferred App Store upgrade $name: ${busy:-the busy check failed}; the next run tries again"
           continue
         fi
         # A running app makes the installer ask, and no one answers under
