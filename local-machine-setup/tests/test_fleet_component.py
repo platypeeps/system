@@ -881,6 +881,30 @@ class CronRunnerWaitsForEditedStep(Case):
                         self.assertNotIn(f"STALE   {self.jobs / step}.job", out)
                         self.assertEqual((self.jobs / f"{step}.job").read_text(), before[step])
 
+    def test_a_restored_copy_still_takes_a_fix_to_its_example(self):
+        """sd:14220: a restored copy was never compared again while no
+        runner ran its step, so a fix to the example reached it never."""
+        for runner, steps in RUNNER_STEPS.items():
+            with self.subTest(runner=runner):
+                kw = {"profile": f"!{runner}\n"}
+                self.apply(runner, {s: self.olds[s][1] for s in steps}, **kw)
+                step = steps[0]
+                copy = self.jobs / f"{step}.job"
+                example = self.examples / f"{step}.job"
+                example.write_text(example.read_text() + "JOB_TIMEOUT=9h\n")
+                self.git("commit", "-qam", f"fix {step}")
+                self.cron_log.write_text("")
+                result = self.run_script("update", "cron", "--apply")
+                out = result.stdout
+                self.assertEqual(result.returncode, 0, out + result.stderr)
+                self.assertIn("JOB_TIMEOUT=9h\n", copy.read_text(), out)
+                self.assert_base_back(step, f"{runner} is not one of this machine's jobs", out)
+                # Once: the next run finds nothing to change.
+                before = copy.read_text()
+                out = self.run_script("update", "cron", "--apply").stdout
+                self.assertEqual(copy.read_text(), before)
+                self.assertNotIn("base calendar (", out)
+
     def test_doctor_reads_a_held_runner_as_held_not_unloaded(self):
         """sd:14017: the cron stage leaves a held runner uninstalled on
         purpose; doctor read it as WARN not loaded."""

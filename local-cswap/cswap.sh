@@ -1052,7 +1052,8 @@ refused_build() {
     skip="skipped: the hub refuses this sd_db build until repo-sync.sh follow catches up"
   fi
   local first epoch
-  read -r runs first <"$REFUSALS" 2>/dev/null || :
+  # stderr first: with no count file yet, the open itself reports.
+  read -r runs first 2>/dev/null <"$REFUSALS" || :
   epoch=$(date +%s)
   [[ "${runs:-}" =~ ^[0-9]+$ ]] || runs=0
   # A count with no first epoch (older state), a garbled one or one

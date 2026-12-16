@@ -124,13 +124,13 @@ cron_copy_restored() { # job file
   [ -n "$ccs_mark" ] && [ "$ccs_sched" != "$ccs_mark" ] &&
     [ -z "$(grep '^JOB_SCHEDULE=' "$1" | grep -vxF -- "$ccs_sched")" ]
 }
+# A restored copy as it was before the restore.
+cron_copy_unrestored() { # job file
+  grep -vF -- "$RESTORED_MARK" "$1" | sed 's/^JOB_SCHEDULE=.*/JOB_SCHEDULE="manual"/'
+}
 cron_copy_from_example() { # job file, job
-  cce_mark=$(grep -F -- "$RESTORED_MARK" "$1" 2>/dev/null | head -n 1) || cce_mark=""
-  cce_sched=${cce_mark#"$RESTORED_MARK"}
-  if [ -n "$cce_mark" ] && [ "$cce_sched" != "$cce_mark" ] &&
-      [ -z "$(grep '^JOB_SCHEDULE=' "$1" | grep -vxF -- "$cce_sched")" ]; then
-    cce_blob=$(grep -vxF -- "$cce_mark" "$1" |
-      sed 's/^JOB_SCHEDULE=.*/JOB_SCHEDULE="manual"/' |
+  if cron_copy_restored "$1"; then
+    cce_blob=$(cron_copy_unrestored "$1" |
       git -C "$ROOT" hash-object --no-filters --stdin 2>/dev/null) || return 2
   else
     cce_blob=$(git -C "$ROOT" hash-object --no-filters -- "$1" </dev/null 2>/dev/null) || return 2
@@ -412,8 +412,11 @@ stage_cron() {
               cron_copy_refresh "$cf" "$j" keep
             # A restored calendar stays while no runner runs the step:
             # refreshed, it went manual and was restored again, on every
-            # run (sd:14017 review).
-            elif printf '%s\n' $norun_steps | grep -qxF -- "$j" && cron_copy_restored "$cf"; then
+            # run (sd:14017 review). Only while the rest is the example's:
+            # a fix to the example is taken, and runner_unscheduled puts
+            # the calendar back below (sd:14220).
+            elif printf '%s\n' $norun_steps | grep -qxF -- "$j" && cron_copy_restored "$cf" &&
+                cron_copy_unrestored "$cf" | cmp -s - "$ROOT/local-cron-jobs/examples/$j.job"; then
               :
             else
               cron_copy_refresh "$cf" "$j"

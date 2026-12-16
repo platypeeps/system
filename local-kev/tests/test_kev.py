@@ -175,6 +175,27 @@ class TheDefaultCheckout(KevCase):
         self.assertFalse((self.folder / "logs").is_symlink())
         self.assertEqual(sorted(p.name for p in (self.folder / "logs").iterdir()), [".gitkeep"])
 
+    def test_a_move_cut_before_its_link_gets_the_link_on_the_next_run(self):
+        # sd:14220: runtime_move --link makes a missing link again, but the
+        # guard here asked for files beside the script and never called it.
+        data = self.home / ".local" / "share" / "system" / "kev"
+        beside = self.folder / "kev"
+        self.installed(data)
+        (data / ".venv" / "bin" / "uvicorn").write_text(f"#!{beside}/.venv/bin/python\n")
+        result = self.run_script("serve", env={"KEV_DIR": None})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(beside.is_symlink())
+        self.assertEqual(os.readlink(beside), str(data))
+
+    def test_a_venv_that_does_not_name_the_old_path_gets_no_link(self):
+        # A fresh install under HOME, or a second checkout such as a worktree.
+        data = self.home / ".local" / "share" / "system" / "kev"
+        self.installed(data)
+        (data / ".venv" / "bin" / "uvicorn").write_text(f"#!{data}/.venv/bin/python\n")
+        result = self.run_script("serve", env={"KEV_DIR": None})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(os.path.lexists(self.folder / "kev"))
+
     def test_a_home_that_does_not_hold_the_checkout_moves_nothing(self):
         # Lane review of sd:13544: `make test SUITE=kev` and every help
         # sweep run this checkout's kev.sh under a temporary HOME, which
