@@ -77,7 +77,7 @@ case "$SD_DB_BACKUP_ROOT" in
       *) SD_DB_BACKUP_MOUNT=" --require-mount \"/Volumes/$SD_DB_BACKUP_DISK\"" ;;
     esac ;;
 esac
-SD_DB_BACKUP_SNAPSHOT="\"$HOME/repos/platypeeps/sd-workflow/bin/sd-db\" backup --destination \"$SD_DB_BACKUP_ROOT\"$SD_DB_BACKUP_MOUNT --keep 14"
+SD_DB_BACKUP_SNAPSHOT="\"$HOME/repos/platypeeps/sd-workflow/bin/sd\" db backup --destination \"$SD_DB_BACKUP_ROOT\"$SD_DB_BACKUP_MOUNT --keep 14"
 SD_DB_BACKUP_NAS_FOLDER="${SD_DB_BACKUP_NAS_FOLDER-}"
 # The copy publishes tonight's snapshot whole or not at all (sd:11057
 # review): offsite-verify restores the newest dated folder on the share,

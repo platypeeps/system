@@ -95,7 +95,7 @@ doctor_sd() {
     if [ "$integrity" = ok ]; then
       echo "  ok      database $SD_DB passes integrity_check"
     else
-      doctor_fail "database $SD_DB integrity_check: $integrity — restore a dated backup: sd-db restore <backup root>/<date> (SD_DB_BACKUP_ROOT, or the pack's default)"
+      doctor_fail "database $SD_DB integrity_check: $integrity — restore a dated backup: sd db restore <backup root>/<date> (SD_DB_BACKUP_ROOT, or the pack's default)"
     fi
   fi
   # A here-document and not a pipe, so doctor_fail counts in this shell.
@@ -172,7 +172,7 @@ doctor_sd_versions() {
   fi
   echo "  --      sd_db in the pack's lib/ $lib: built for schema $lib_schema; database at schema ${db_schema:-none}"
   if [ -n "$db_schema" ] && [ "$db_schema" != "$lib_schema" ]; then
-    doctor_fail "database schema $db_schema DIFFERS from the pack's lib/ $lib_schema — after a backup, with sd-dashboard and sd-serve stopped: $SD_PACK_ROOT/bin/sd-db migrate"
+    doctor_fail "database schema $db_schema DIFFERS from the pack's lib/ $lib_schema — after a backup, with sd-dashboard and sd-serve stopped: $SD_PACK_ROOT/bin/sd db migrate"
   fi
   # The pack's own interpreter may be absent; one the operator named must exist.
   seen=" "

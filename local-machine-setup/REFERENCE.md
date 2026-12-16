@@ -243,7 +243,7 @@ Delegates to: `local-agent-prompt`.
 
 Clone a missing checkout or fix an origin `repo-sync check` reports (`repo-sync-nightly` pulls the fleet); write the shared `CLAUDE.local.md` keys (`SHARED_LOCAL_KEYS` in `claude_settings.py`) into each auto repo's `SD-AI-COMMAND-PACK:LOCAL` block, keeping the repo's own keys (a file git does not ignore is reported, not written); install `local-leak-guard`'s pre-push and commit-msg hooks in each public managed repo checked out here (a hook another tool wrote is reported, not replaced); register the main checkout as the `sys` sd plugin (another root under `sys` is reported, not replaced); join the config folder to `MACHINE_SETUP_CONFIG_REMOTE` and report uncommitted or unpushed config (see "The config folder as a clone").
 
-Delegates to: `local-repo-sync`, the pack's `bin/sd-db` and `bin/sd`, `local-leak-guard`.
+Delegates to: `local-repo-sync`, the pack's `bin/sd`, `local-leak-guard`.
 
 ### `tmpdisk`
 
@@ -259,9 +259,9 @@ Delegates to: `local-cron-jobs`.
 
 ### `sd`
 
-The workflow database (`bin/sd-db init`) and the dashboard's private `tailscale serve` route on 8443 to 127.0.0.1:8767, on a profile whose `.agent` lists `<prefix>.sd-dashboard`. Runs before `agents`, because the dashboard opens the database at startup. A :8443 that already serves something else is `DIFFERS` and left alone, and so is a `~/.config/sd/dashboard.json` naming a `database` other than `~/.local/share/sd/sd.db`. On the hub, a profile without `<prefix>.sd-serve` or a config folder without its template is `MISSING`, and a `~/.config/sd/hub.json` is `EXTRA` and stays. Where sd-serve runs, sd-serve's own python is `MISSING` until `--apply` installs it with `uv python install 3.15` into `~/.local/share/sd-serve/python`, its links in `uv-bin`, where sd-serve does not look (sd:6492). `--apply` links its binary as `bin/python3`, first on sd-serve's PATH, only once the application firewall lists that binary as allowed, even while it is off, since the `system` stage turns it on; until then it reads `DIFFERS sd-serve python <path> is not allowed in the firewall` and sd-serve stays on brew's python3, as an allow needs sudo. It is never upgraded here.
+The workflow database (`bin/sd db init`) and the dashboard's private `tailscale serve` route on 8443 to 127.0.0.1:8767, on a profile whose `.agent` lists `<prefix>.sd-dashboard`. Runs before `agents`, because the dashboard opens the database at startup. A :8443 that already serves something else is `DIFFERS` and left alone, and so is a `~/.config/sd/dashboard.json` naming a `database` other than `~/.local/share/sd/sd.db`. On the hub, a profile without `<prefix>.sd-serve` or a config folder without its template is `MISSING`, and a `~/.config/sd/hub.json` is `EXTRA` and stays. Where sd-serve runs, sd-serve's own python is `MISSING` until `--apply` installs it with `uv python install 3.15` into `~/.local/share/sd-serve/python`, its links in `uv-bin`, where sd-serve does not look (sd:6492). `--apply` links its binary as `bin/python3`, first on sd-serve's PATH, only once the application firewall lists that binary as allowed, even while it is off, since the `system` stage turns it on; until then it reads `DIFFERS sd-serve python <path> is not allowed in the firewall` and sd-serve stays on brew's python3, as an allow needs sudo. It is never upgraded here.
 
-Delegates to: the pack's `bin/sd-db`, `tailscale`.
+Delegates to: the pack's `bin/sd db`, `tailscale`.
 
 ### `satellite`
 
@@ -486,15 +486,15 @@ One machine runs each profile.
 A profile with a `.satellite` file is a satellite of that hub.
 The pack's `lib/sd_db` holds the server, its refusals and `hub.json` (`serve.py`, `hub.py`).
 
-On the hub, `local.system-tools.sd-serve` runs the pack's `bin/sd-db serve`, the tailnet listener on port 8769.
-It starts as `/bin/bash -c '"$0" serve; exit $?' <pack>/bin/sd-db`, so macOS charges its file access to Apple's bash, not to Homebrew python, whose grant each upgrade drops (sd:6427).
+On the hub, `local.system-tools.sd-serve` runs the pack's `bin/sd db serve`, the tailnet listener on port 8769.
+It starts as `/bin/bash -c '"$0" db serve; exit $?' <pack>/bin/sd`, so macOS charges its file access to Apple's bash, not to Homebrew python, whose grant each upgrade drops (sd:6427).
 It admits only the untagged nodes of the node's owner, by `tailscale whois`, and carries no token.
 
 1. Copy `examples/launchagents/local.system-tools.sd-serve.plist` to the config folder's `launchagents/`.
 2. List `local.system-tools.sd-serve` in `personal.agent`.
 3. Run `machine-setup.sh update agents --apply`. The agent loads in the operator's `gui/<uid>` domain.
 
-- The plist names `@HOME@/repos/platypeeps/sd-workflow/bin/sd-db`; move the pack checkout, and edit and reload the plist.
+- The plist names `@HOME@/repos/platypeeps/sd-workflow/bin/sd`; move the pack checkout, and edit and reload the plist.
 - The plist sets `PATH`, because launchd's own `PATH` does not find `tailscale`.
   It starts with `~/.local/share/sd-serve/python/bin`, sd-serve's own python, which no brew upgrade moves (sd:6492); the sd stage puts it there only once the firewall allows it.
   A new one needs a firewall allow for its binary: the brew stage reports one it does not allow as `DIFFERS firewall does not allow <path>`.

@@ -1,4 +1,4 @@
-"""The night triage job against a fake `sd`, `sd-db`, `claude` and `hostname` (sd:8143).
+"""The night triage job against a fake `sd` (`sd db fence` too), `claude` and `hostname` (sd:8143).
 
 The fake `sd` keeps its items in a JSON file and logs every call; nothing
 reaches the real model, launchd or the workflow database. The machine is
@@ -34,6 +34,8 @@ def stamp():
 
 state = json.load(open(path))
 args = sys.argv[1:]
+if args == ["db", "fence"]:
+    print("fence: holder: node1"); sys.exit(0)
 state["log"].append(args)
 items = state["items"]
 # FAKE_SD_DOWN names a verb ("task note") that fails as an outage does.
@@ -184,7 +186,6 @@ class NightTriage(unittest.TestCase):
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
         self.tool(self.pack / "sd", FAKE_SD.replace("PYTHON", sys.executable))
-        self.tool(self.pack / "sd-db", "#!/bin/sh\necho 'fence: holder: node1'\n")
         self.tool(self.bin / "claude", FAKE_CLAUDE)
         self.tool(self.bin / "hostname", "#!/bin/sh\necho Node1\n")
         self.state = self.tmp / "sd.json"

@@ -271,7 +271,7 @@ class SetupAndStatusTest(unittest.TestCase):
     def test_setup_lists_the_database_init_and_the_route_as_actions(self):
         out = self.stage_lines("setup", "sd")
         self.assertIn("MISSING database", out)
-        self.assertRegex(out, r"\[dry-run\] \S+/bin/sd-db init")
+        self.assertRegex(out, r"\[dry-run\] \S+/bin/sd db init")
         self.assertIn("MISSING tailscale serve https:8443 -> 127.0.0.1:8767", out)
         self.assertIn("[dry-run] tailscale serve --bg --https=8443 --set-path=/ http://127.0.0.1:8767", out)
         self.assertFalse(self.fixture.db.exists(), "a dry run created the database")
@@ -410,7 +410,7 @@ class DoctorTest(unittest.TestCase):
         code, out = self.doctor()
         self.assertEqual(code, 1, out)
         self.assertRegex(out, r"FAIL    database \S+/sd\.db integrity_check: ")
-        self.assertIn("sd-db restore", out)
+        self.assertIn("sd db restore", out)
 
     def test_a_missing_database_is_named(self):
         code, out = self.doctor()
@@ -492,7 +492,7 @@ class DoctorTest(unittest.TestCase):
         code, out = self.doctor()
         self.assertEqual(code, 1, out)
         self.assertIn(f"FAIL    database schema {schema - 1} DIFFERS from the pack's lib/ {schema}", out)
-        self.assertIn(f"{self.fixture.pack}/bin/sd-db migrate", out)
+        self.assertIn(f"{self.fixture.pack}/bin/sd db migrate", out)
         self.assertIn("sd-serve", out)  # sd:2974: the hub's listener stops too
 
     def test_an_interpreter_resolving_another_copy_is_named(self):

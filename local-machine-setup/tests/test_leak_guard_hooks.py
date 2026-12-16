@@ -7,7 +7,7 @@ hook another tool wrote is reported, never replaced. Whether a repository is
 public comes from an unauthenticated request for its git refs on GitHub; a
 request that gets no answer skips the repository and never fails the run.
 
-`sd-db repo list --managed` is a stub, the pack's `bin/sd-db`; `curl` is a stub
+`sd db repo list --managed` is a stub, the pack's `bin/sd`; `curl` is a stub
 that answers per repository; the repositories are fixtures.
 """
 
@@ -61,8 +61,8 @@ class LeakGuardHooks(base.SyntheticHome):
         subprocess.run(["git", "init", "-q", str(path)], check=True, env=self.git_env(),
                        capture_output=True, stdin=subprocess.DEVNULL)
         self.rows.append(f"sd-db: ~/repos/{name}  {url}  yes  local  hub  auto")
-        base.write_exec(self.pack / "bin/sd-db",
-                        "#!/bin/sh\n[ \"$*\" = 'repo list --managed' ] || exit 9\ncat <<'EOF'\n"
+        base.write_exec(self.pack / "bin/sd",
+                        "#!/bin/sh\n[ \"$*\" = 'db repo list --managed' ] || exit 9\ncat <<'EOF'\n"
                         + "\n".join(self.rows) + "\nEOF\n")
         if "github.com" in url:
             slug = url.split("github.com")[1][1:].removesuffix(".git")
@@ -549,7 +549,7 @@ esac
         self.assertFalse(self.hook(self.public).exists())
 
     def test_a_failed_repo_list_is_a_skip(self):
-        base.write_exec(self.pack / "bin/sd-db", "#!/bin/sh\nexit 1\n")
+        base.write_exec(self.pack / "bin/sd", "#!/bin/sh\nexit 1\n")
 
         out = self.run_repos("--apply")
 

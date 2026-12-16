@@ -97,7 +97,7 @@ cd "$LOCAL_GITHUB_ROOT" && exec sh -c "$last"
 """
 
 SD_DB_STUB = """#!/bin/sh
-# Test stub for the pack's bin/sd-db (SD_PACK_ROOT): a workflow database in
+# Test stub for the pack's bin/sd db (SD_PACK_ROOT): a workflow database in
 # files under $SD_DB_STUB, so no case reads the machine's own. It logs each
 # call to $SD_DB_STUB/calls.
 #   clones  the `repo list --clones` answer. Without it the stub answers with
@@ -105,7 +105,9 @@ SD_DB_STUB = """#!/bin/sh
 #   rows    one registered path per line, for `repo list`; REPO_LIST names a
 #           file to print instead, and REPO_LIST_RC fails the verb.
 # CLONES_RC fails `repo list --clones`; ADD_RC and CLONES_SET_RC fail
-# `repo add` and `repo clones`.
+# `repo add` and `repo clones`. Any call but `sd db` is refused.
+[ "$1" = db ] || { echo "sd stub: not sd db: $*" >&2; exit 2; }
+shift
 printf '%s\\n' "$*" >> "$SD_DB_STUB/calls"
 answer() {
   if [ -e "$SD_DB_STUB/clones" ]; then cat "$SD_DB_STUB/clones"; return; fi
@@ -214,11 +216,11 @@ class Fixture:
         self.own_gits = self.tmp / "own-gits"
         self.own_gits.write_text("")
         self.git_log = self.tmp / "git.log"
-        # The pack's sd-db is a stub holding its rows in files (SD_DB_STUB).
+        # The pack's sd db is a stub holding its rows in files (SD_DB_STUB).
         self.sd_pack = self.tmp / "sd-pack-stub"
         (self.sd_pack / "bin").mkdir(parents=True)
-        (self.sd_pack / "bin" / "sd-db").write_text(SD_DB_STUB)
-        (self.sd_pack / "bin" / "sd-db").chmod(0o755)
+        (self.sd_pack / "bin" / "sd").write_text(SD_DB_STUB)
+        (self.sd_pack / "bin" / "sd").chmod(0o755)
         self.db = self.tmp / "db"
         self.db.mkdir()
         self.state_home = self.tmp / "state"
@@ -372,7 +374,7 @@ class Fixture:
                 rows.write(f"{(self.root / rel).resolve()}\n")
 
     def db_calls(self, verb=""):
-        """Every sd-db call the script made that starts with `verb`."""
+        """Every sd db call the script made that starts with `verb`."""
         calls = self.db / "calls"
         lines = calls.read_text().splitlines() if calls.exists() else []
         return [line for line in lines if line.startswith(verb)]
@@ -932,22 +934,6 @@ class DatabaseListTest(unittest.TestCase):
         self.assertEqual(f.db_calls(), ["repo list --clones terra"])
         self.assertEqual("", result.stderr)
 
-    def test_a_pack_whose_sd_has_no_db_group_answers(self):
-        """REGRESSION (review of sd:13762). A pack from before pack
-        sd:11278 has bin/sd-db and an `sd` with no `db` group; the list
-        reads it all the same, as refresh may sit on such a pack."""
-        f = self.fixture()
-        old_sd = f.sd_pack / "bin" / "sd"
-        old_sd.write_text('#!/bin/sh\n[ "$1" = db ] && { echo "sd: invalid choice: \'db\'" >&2; exit 2; }\nexit 0\n')
-        old_sd.chmod(0o755)
-        f.clones("a owner/from-db\n")
-
-        result = f.run("list")
-
-        self.assertIn("source  : database", result.stdout)
-        self.assertEqual(f.db_calls(), ["repo list --clones terra"])
-        self.assertNotIn("invalid choice", result.stderr)
-
     def test_a_conf_the_database_overrides_is_reported_as_ignored(self):
         """REGRESSION. sd:14041: with the database answering, a
         repos.<profile>.conf on
@@ -1090,7 +1076,7 @@ class DatabaseListTest(unittest.TestCase):
 
         result = f.run("list", expect=1, extra_env={"CLONES_RC": "1"})
 
-        self.assertIn("sd-db repo seed --clones terra", result.stderr)
+        self.assertIn("sd db repo seed --clones terra", result.stderr)
         self.assertIn("copy local-repo-sync/repos.terra.conf.example to", result.stderr)
         self.assertIn("the hub refused this build", result.stderr)
 
@@ -1254,27 +1240,26 @@ class DatabaseListTest(unittest.TestCase):
 
 
 class RealPackRootTest(unittest.TestCase):
-    """The pinned pack's real sd-db, on a root that is not ~/repos. The pack
+    """The pinned pack's real sd db, on a root that is not ~/repos. The pack
     computes `repo list --clones` lines against SD_REPO_ROOT, so the script
     must hand it the root it resolved, or the list refuses every row."""
 
     def fixture(self):
         pack = pathlib.Path(os.environ.get("SD_ACCEPTANCE_PACK") or FOLDER.parent / ".ci" / "pack")
-        if not (pack / "bin" / "sd-db").is_file():
-            raise AssertionError(f"no pack with bin/sd-db at {pack}: run `make check`, "
+        if not (pack / "bin" / "sd").is_file():
+            raise AssertionError(f"no pack with bin/sd at {pack}: run `make check`, "
                                  "which fetches the pack at the pin into .ci/pack, or set SD_ACCEPTANCE_PACK")
         f = Fixture()
         self.addCleanup(f.destroy)
         shutil.rmtree(f.sd_pack)
         (f.sd_pack / "bin").mkdir(parents=True)
-        # The whole bin/: sd-db needs sd_lib, in bin/ before pack sd:11310,
-        # and execs bin/sd after (pack sd:11278).
+        # The whole bin/: bin/sd runs lib/sd_pack (pack sd:11310).
         shutil.copytree(pack / "bin", f.sd_pack / "bin", dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns("__pycache__"))
         (f.sd_pack / "bin" / "sd_install.py").write_text("")
         shutil.copytree(pack / "lib", f.sd_pack / "lib",
                         ignore=shutil.ignore_patterns("__pycache__", "*.egg-info", "build"))
-        # bin/sd-db runs `env python3`; this run's interpreter is new enough.
+        # bin/sd runs `env python3`; this run's interpreter is new enough.
         (f.bin / "python3").symlink_to(sys.executable)
         self.f = f
         self.sd_db("init")
@@ -1285,10 +1270,10 @@ class RealPackRootTest(unittest.TestCase):
                "PATH": f"{self.f.bin}{os.pathsep}{os.environ['PATH']}",
                "GIT_LOG": str(self.f.git_log), "REAL_GIT": shutil.which("git")}
         env.pop("SD_REPO_ROOT", None)
-        result = subprocess.run([str(self.f.sd_pack / "bin" / "sd-db"), *args], env=env,
+        result = subprocess.run([str(self.f.sd_pack / "bin" / "sd"), "db", *args], env=env,
                                 capture_output=True, text=True, check=False)
         if result.returncode != 0:
-            raise AssertionError(f"sd-db {' '.join(args)} exited {result.returncode}: {result.stderr}")
+            raise AssertionError(f"sd db {' '.join(args)} exited {result.returncode}: {result.stderr}")
         return result.stdout
 
     def run_sync(self, *args):

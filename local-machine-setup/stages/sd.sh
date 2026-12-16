@@ -27,7 +27,7 @@ hub_holder() {
     if [ ! -e "$SD_HUB_CONFIG" ] && [ -f "$SD_DB" ]; then
       # A fence that cannot be read is no answer: HUB_FENCE=unread lets
       # the cron sweep keep the role's jobs (review).
-      if hr_fence=$(bound_step 120 "$SD_PACK_ROOT/bin/sd-db" fence 2>/dev/null); then
+      if hr_fence=$(bound_step 120 "$SD_PACK_ROOT/bin/sd" db fence 2>/dev/null); then
         case "$hr_fence" in *"fence: holder:"*) HUB_HOLDER=yes ;; esac
       else
         HUB_FENCE=unread
@@ -176,11 +176,35 @@ runner_calendar() { # job, [step it decides]
     *) echo "  UNKNOWN ${2:-$1} — ${rc_out#"$1 is unknown: "}; left as it is"; return 1 ;;
   esac
 }
+# Why no runner runs this wanted step here, as runner_unscheduled names
+# it; fails when one does. Call after runner_hold and runner_norun.
+runner_step_why() { # step, wanted jobs
+  for rsw_file in "$ROOT/local-cron-jobs/examples"/runner-*.job; do
+    case " $(runner_steps "$rsw_file") " in *" $1 "*) ;; *) continue ;; esac
+    rsw_job=$(basename "$rsw_file" .job)
+    if printf '%s\n' $held_runners | grep -qxF -- "$rsw_job"; then
+      echo "$rsw_job waits for a step's own calendar"
+    elif ! printf '%s\n' $norun_steps | grep -qxF -- "$1"; then
+      return 1
+    elif ! printf '%s\n' "$2" | grep -qxF -- "$rsw_job"; then
+      echo "$rsw_job is not one of this machine's jobs"
+    else
+      echo "$rsw_job is manual in $(cron_job_file "$rsw_job")"
+    fi
+    return 0
+  done
+  return 1
+}
+rsb_base() { # step: its example's BASE_SCHEDULE
+  sed -n 's/^# BASE_SCHEDULE="\([^"]*\)"$/\1/p' "$ROOT/local-cron-jobs/examples/$1.job" 2>/dev/null | head -n 1
+}
 # Put a step's BASE_SCHEDULE back in its config copy (backup kept) and
 # reinstall it; a copy in another folder is never written: DIFFERS alone.
-runner_step_base() { # step, why
-  rsb_base=$(sed -n 's/^# BASE_SCHEDULE="\([^"]*\)"$/\1/p' "$ROOT/local-cron-jobs/examples/$1.job" 2>/dev/null | head -n 1)
-  rsb_file=$(cron_job_file "$1") || rsb_file=""
+# With a copy named, write the example there with the calendar and
+# install nothing: the caller's one install loads it (sd:14220).
+runner_step_base() { # step, why, [config copy to write from the example]
+  rsb_base=$(rsb_base "$1")
+  rsb_file=${3:-$(cron_job_file "$1")} || rsb_file=""
   if [ -z "$rsb_base" ]; then
     echo "  DIFFERS $1 — $2, so it runs nowhere; its example names no BASE_SCHEDULE"
     return 0
@@ -190,11 +214,14 @@ runner_step_base() { # step, why
     return 0
   fi
   echo "  DIFFERS $1 — $2; its base calendar ($rsb_base) is back in $rsb_file"
-  run_ok backup_file "$rsb_file" &&
-    run_ok sh -c '{ grep -vF -- "$3" "$2" || :; } | sed "s/^JOB_SCHEDULE=.*/JOB_SCHEDULE=\"$1\"/" > "$2.tmp" &&
-        printf "%sJOB_SCHEDULE=\"%s\"\n" "$3" "$1" >> "$2.tmp" && mv -f "$2.tmp" "$2"' \
-      sh "$rsb_base" "$rsb_file" "$RESTORED_MARK" &&
-    cron_jobs install "$1"
+  rsb_src=$rsb_file
+  [ -z "${3:-}" ] || rsb_src="$ROOT/local-cron-jobs/examples/$1.job"
+  # The caller of a named copy kept its backup.
+  { [ -n "${3:-}" ] || run_ok backup_file "$rsb_file"; } &&
+    run_ok sh -c '{ grep -vF -- "$3" "$4" || :; } | sed "s/^JOB_SCHEDULE=.*/JOB_SCHEDULE=\"$1\"/" > "$2.tmp" &&
+        printf "%sJOB_SCHEDULE=\"%s\"\n" "$3" "$1" >> "$2.tmp" && chmod 644 "$2.tmp" && mv -f "$2.tmp" "$2"' \
+      sh "$rsb_base" "$rsb_file" "$RESTORED_MARK" "$rsb_src" &&
+    { [ -n "${3:-}" ] || cron_jobs install "$1"; }
 }
 # Ask the fence once, in the main shell, before any pipeline.
 hub_ask() { plain_hub || hub_holder || :; }
@@ -380,7 +407,7 @@ stage_sd() {
     # Named so --fail-on-drift sees it: an agent loaded against no database
     # restarts on its throttle interval forever and still reads `ok loaded`.
     echo "  MISSING database $SD_DB — no database yet"
-    run "$SD_PACK_ROOT/bin/sd-db" init
+    run "$SD_PACK_ROOT/bin/sd" db init
   fi
   sd_database_elsewhere | while IFS= read -r elsewhere; do
     echo "  DIFFERS database: $elsewhere, not $SD_DB — this stage builds and doctor checks only $SD_DB; remove the key or point it there"

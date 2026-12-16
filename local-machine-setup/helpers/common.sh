@@ -403,7 +403,7 @@ node_versions() {
 # fnm's to resolve, and a pin is passed to fnm install. Fails when the
 # repository list does not answer.
 node_pins() {
-  np_rows=$(bound_step 60 "$SD_PACK_ROOT/bin/sd-db" repo list --managed 2>/dev/null </dev/null) || return 1
+  np_rows=$(bound_step 60 "$SD_PACK_ROOT/bin/sd" db repo list --managed 2>/dev/null </dev/null) || return 1
   # `sd-db: <path>  <remote>  ...`: two spaces between fields.
   printf '%s\n' "$np_rows" | sed -n 's/^sd-db: //p' | while IFS= read -r np_row; do
     np_repo=${np_row%%  *}

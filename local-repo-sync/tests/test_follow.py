@@ -6,7 +6,7 @@ to the system origin: it names the pinned system sha, and its message carries
 that tag with `follow`, fetches the pack sha from the pack origin, drains its
 own lanes, and moves both checkouts to exactly that pair, never to origin's
 default branch. Each origin is a local bare repository; the lane root, `sd`
-and the pack's `bin/sd-db` are the fixtures of `test_refresh_drain.py`.
+and the pack's `bin/sd` are the fixtures of `test_refresh_drain.py`.
 
 Each case names its kind, as in `test_repo_sync.py`. A NEW case was written
 before `follow` and the push existed and seen to fail against the script
@@ -73,9 +73,9 @@ PROMPT_DIFFERS = ("echo '  DIFFERS claude /home/.claude/CLAUDE.md — block edit
                   "echo \"          'capture claude --apply', or discard it with 'refresh --force'\"")
 
 
-# The pack's `bin/sd-db fence` (sd:4010): logs each call to FENCE_LOG,
+# The pack's `bin/sd db fence` (sd:4010): logs each call to FENCE_LOG,
 # prints FENCE_LINE, and exits FENCE_RC (0, the holder, when unset).
-FENCE_STUB = ('#!/bin/sh\n[ "$1" = fence ] || exit 2\n'
+FENCE_STUB = ('#!/bin/sh\n[ "$*" = "db fence" ] || exit 2\n'
               '[ -z "${FENCE_LOG:-}" ] || echo fence >> "$FENCE_LOG"\n'
               'echo "${FENCE_LINE:-holder: this machine holds the hub role}"\n'
               'exit "${FENCE_RC:-0}"\n')
@@ -119,11 +119,11 @@ class FollowFixture(DrainFixture):
         pack = self.repo(rel)
         (pack / "bin").mkdir()
         self.commit(pack, "bin/sd_install.py", "", "installer")
-        # `sd-db fence` (sd:4010): FENCE_RC, 0 when unset, with its line.
-        self.commit(pack, "bin/sd-db", FENCE_STUB, "sd-db fence")
-        (pack / "bin" / "sd-db").chmod(0o755)
-        self.git(pack, "add", "bin/sd-db")
-        self.git(pack, "commit", "-q", "-m", "sd-db mode")
+        # `sd db fence` (sd:4010): FENCE_RC, 0 when unset, with its line.
+        self.commit(pack, "bin/sd", FENCE_STUB, "sd db fence")
+        (pack / "bin" / "sd").chmod(0o755)
+        self.git(pack, "add", "bin/sd")
+        self.git(pack, "commit", "-q", "-m", "sd mode")
         self.git(pack, "push", "-q", "origin", "main")
         return pack
 

@@ -26,7 +26,7 @@ from tests.test_backbone import DRIFT_WORDS, FOLDER, PACK, ROOT, ROUTE_PRESENT, 
 from sd_db.migrate import initialise
 
 LABEL = f"{fixture_config.LABEL_PREFIX}.sd-serve"
-SD_DB = PACK / "bin/sd-db"
+SD_DB = PACK / "bin/sd"
 REGISTRY = """\
 bills:
   fixture: { cost: subscription }
@@ -65,8 +65,8 @@ class TheServeAgent(unittest.TestCase):
                 # stays, so macOS charges its checks to bash, not to Homebrew
                 # python (sd:6427).
                 self.assertEqual(plist["ProgramArguments"],
-                                 ["/bin/bash", "-c", '"$0" serve; exit $?',
-                                  "/home/someone/repos/platypeeps/sd-workflow/bin/sd-db"])
+                                 ["/bin/bash", "-c", '"$0" db serve; exit $?',
+                                  "/home/someone/repos/platypeeps/sd-workflow/bin/sd"])
                 # launchd's own PATH holds no `tailscale`, which the listener runs.
                 self.assertIn("/opt/homebrew/bin", plist["EnvironmentVariables"]["PATH"].split(":"))
                 self.assertTrue(plist["KeepAlive"])
@@ -160,14 +160,14 @@ class Hub:
         (self.root / "providers.yaml").write_text(REGISTRY)
         self.token_file = self.root / "sd.db.serve.token"
         self.log = self.root / "serve.log"
-        command = [sys.executable, str(SD_DB), "serve"]
+        command = [sys.executable, str(SD_DB), "db", "serve"]
         if version is not None:
             # Another tag of the same build: the package says `version`.
             command = [sys.executable, "-c",
                        f"import sys, sd_db; sd_db.__version__ = {version!r}; "
                        "from sd_db import serve; sys.exit(serve.main(sys.argv[1:]))"]
         # The pack's lib/ on both sides, whatever this interpreter has
-        # installed: the pack's bin/sd-db reads lib/,
+        # installed: the pack's bin/sd reads lib/,
         # and the satellite's stub python runs that lib/ too (sd:3279).
         env = {"PATH": "/usr/bin:/bin", "HOME": str(self.root), "PYTHON": sys.executable,
                "PYTHONPATH": str(PACK / "lib"), "SD_PACK_ROOT": str(PACK)}

@@ -3,7 +3,7 @@
 <config>/machine-setup/work.gitconfig holds the work [user] block; each
 folder in MACHINE_SETUP_WORK_GITDIRS gets a global includeIf naming it, and
 a checkout's own user.email that shadows it is dropped on --apply. The
-identity is synthetic; `sd-db` fails, so the stage's other steps skip.
+identity is synthetic; `sd db` fails, so the stage's other steps skip.
 """
 
 import shutil
@@ -19,7 +19,7 @@ class WorkIdentity(base.SyntheticHome):
     def setUp(self):
         super().setUp()
         fixture_config.real_git(self.stubs)
-        base.write_exec(self.home / "pack/bin/sd-db", "#!/bin/sh\nexit 1\n")
+        base.write_exec(self.home / "pack/bin/sd", "#!/bin/sh\nexit 1\n")
         self.conf = self.config_root / "machine-setup/work.gitconfig"
         self.conf.write_text(WORK)
         (self.home / ".gitconfig").write_text("[user]\n\temail = operator@personal.example.test\n")

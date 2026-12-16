@@ -31,6 +31,7 @@ MOVED_HEAD = "3" * 40
 
 # `sd gate run`: logs the call, then runs the gated command, or exits with
 # STUB_GATE_system / STUB_GATE_pack; `kill` kills machine-setup.sh, the caller.
+DB_TO_STUB = '\n[ "$1" != db ] || exec "$(dirname "$0")/db-stub" "$@"\n'
 SD_GATE = r'''
 if [ "$1 $2" = "gate run" ]; then
   echo "sd $*" >> "$STUB_LOG"
@@ -85,8 +86,10 @@ class GateCase(PromoteCase):
     def setUp(self):
         super().setUp()
         f = self.fixture
-        # The pack's bin/sd, as a launchd job finds it without PATH.
-        write_stub(f.pack / "bin", "sd", SD_GATE + SD_STUB)
+        # The pack's bin/sd, as a launchd job finds it without PATH; its
+        # `sd db` calls go to PromoteCase's stub, kept beside it.
+        (f.pack / "bin" / "sd").rename(f.pack / "bin" / "db-stub")
+        write_stub(f.pack / "bin", "sd", DB_TO_STUB + SD_GATE + SD_STUB)
         write_stub(f.stubs, "git", GIT_HEADS + GIT_STUB)
         write_stub(f.stubs, "make", MAKE_STUB)
         self.heads = self.tmp / "heads"

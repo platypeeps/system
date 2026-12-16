@@ -412,7 +412,7 @@ class CronJobFromRepoExample(Case):
         (self.profiles / "personal.agent").write_text("# a standby: no sd agent\n")
         (self.profiles / "personal.cron").write_text("build-dispatch\n")
         pack = self.base / "pack"
-        write_exec(pack / "bin/sd-db", "#!/bin/sh\necho 'fence: holder: standby'\n")
+        write_exec(pack / "bin/sd", "#!/bin/sh\necho 'fence: holder: standby'\n")
         db = self.home / ".local/share/sd/sd.db"
         db.parent.mkdir(parents=True)
         db.touch()
@@ -452,7 +452,7 @@ class CronJobFromRepoExample(Case):
             "".join(f"!{j}\n" for j in (FLEET_JOB, "machine-health-hourly", "tmpdisk-hourly", "secrets-cache-daily",
                                         "needs-sweep-nightly")))
         pack = self.base / "pack"
-        write_exec(pack / "bin/sd-db", "#!/bin/sh\nexit 1\n")
+        write_exec(pack / "bin/sd", "#!/bin/sh\nexit 1\n")
         db = self.home / ".local/share/sd/sd.db"
         db.parent.mkdir(parents=True)
         db.touch()
@@ -546,7 +546,7 @@ class CronJobFromRepoExample(Case):
         (self.profiles / "personal.agent").write_text("# a standby: no sd agent\n")
         (self.profiles / "personal.satellite").write_text("hub.example.test\n")
         pack = self.base / "pack"
-        write_exec(pack / "bin/sd-db", "#!/bin/sh\nexit 1\n")
+        write_exec(pack / "bin/sd", "#!/bin/sh\nexit 1\n")
         db = self.home / ".local/share/sd/sd.db"
         db.parent.mkdir(parents=True)
         db.touch()
@@ -564,7 +564,7 @@ class CronJobFromRepoExample(Case):
         (self.profiles / "personal.satellite").write_text("hub.example.test\n")
         (self.profiles / "personal.cron").write_text("build-dispatch\nown-job\n")
         pack = self.base / "pack"
-        write_exec(pack / "bin/sd-db", "#!/bin/sh\nexit 1\n")
+        write_exec(pack / "bin/sd", "#!/bin/sh\nexit 1\n")
         db = self.home / ".local/share/sd/sd.db"
         db.parent.mkdir(parents=True)
         db.touch()
@@ -919,6 +919,108 @@ class CronRunnerWaitsForEditedStep(Case):
                     for step in steps:
                         self.assertNotIn(f"STALE   {self.jobs / step}.job", out)
                         self.assertEqual((self.jobs / f"{step}.job").read_text(), before[step])
+
+    def test_a_restored_copy_still_takes_a_fix_to_its_example(self):
+        """sd:14220: a restored copy was never compared again while no
+        runner ran its step, so a fix to the example reached it never."""
+        for runner, steps in RUNNER_STEPS.items():
+            with self.subTest(runner=runner):
+                kw = {"profile": f"!{runner}\n"}
+                self.apply(runner, {s: self.olds[s][1] for s in steps}, **kw)
+                step = steps[0]
+                copy = self.jobs / f"{step}.job"
+                example = self.examples / f"{step}.job"
+                example.write_text(example.read_text() + "JOB_TIMEOUT=9h\n")
+                self.git("commit", "-qam", f"fix {step}")
+                self.cron_log.write_text("")
+                result = self.run_script("update", "cron", "--apply")
+                out = result.stdout
+                self.assertEqual(result.returncode, 0, out + result.stderr)
+                self.assertIn("JOB_TIMEOUT=9h\n", copy.read_text(), out)
+                # The install is the plist check's, once: the stub's
+                # verify passes, so none here (sd:14220 lane review).
+                self.assertIn(f'JOB_SCHEDULE="{self.base_cal(step)}"\n', copy.read_text(), out)
+                self.assertIn(f"  DIFFERS {step} — {runner} is not one of this machine's "
+                              f"jobs; its base calendar ({self.base_cal(step)}) is back", out)
+                # Once: the next run finds nothing to change.
+                before = copy.read_text()
+                out = self.run_script("update", "cron", "--apply").stdout
+                self.assertEqual(copy.read_text(), before)
+                self.assertNotIn("base calendar (", out)
+
+    def test_a_failed_calendar_bootstrap_keeps_the_last_calendar(self):
+        """sd:14220 lane review: each path that wrote the manual example
+        into a copy no runner runs installed it, then put the base
+        calendar back and installed again. A bootstrap that failed twice
+        on that second install kept the accepted manual plist: the step
+        ran nowhere, with no alert. One install now carries the
+        calendar, so a failed one keeps the last working plist."""
+        # install renders the copy's JOB_SCHEDULE; a calendared one fails
+        # its bootstrap, and launchd keeps the plist it accepted last.
+        write_exec(self.root / "local-cron-jobs/cron-jobs.sh", CRON_JOBS_STUB.replace(
+            "exit 0\n",
+            'case "$1" in install|verify) ;; *) exit 0 ;; esac\n'
+            's=$(grep "^JOB_SCHEDULE=" "$JOBS_DIR/$2.job" | tail -n 1)\n'
+            'if [ "$1" = verify ]; then\n'
+            '  [ "$s" = "$(cat "$CRON_LOG.accepted.$2" 2>/dev/null)" ]; exit\n'
+            'fi\n'
+            'printf "%s\\n" "$s" >> "$CRON_LOG.installs.$2"\n'
+            'case "$s" in *manual*) ;; *) exit 1 ;; esac\n'
+            'printf "%s\\n" "$s" > "$CRON_LOG.accepted.$2"\n'
+            ': > "$CRON_LOG.loaded.$2"\n'))
+        runner, steps = "runner-backup-nightly", RUNNER_STEPS["runner-backup-nightly"]
+        step = steps[0]
+        copy = self.jobs / f"{step}.job"
+        example = self.examples / f"{step}.job"
+        restored = self.olds[step][0].replace(
+            'JOB_SCHEDULE="manual"\n', f'JOB_SCHEDULE="{self.base_cal(step)}"\n')
+        restored += f'# restored by machine-setup while its runner waits: ' \
+                    f'JOB_SCHEDULE="{self.base_cal(step)}"\n'
+        held = {steps[1]: self.olds[steps[1]][1].replace(" 4 * * *", " 5 * * *")}
+        cases = {
+            # A restored copy whose example took a fix.
+            "restored": (f"!{runner}\n", {step: restored}, True),
+            # An untouched copy of the calendared example, refreshed.
+            "older": (f"!{runner}\n", {step: self.olds[step][1]}, False),
+            # No copy: seeded from the manual example.
+            "seeded": (f"!{runner}\n", {}, False),
+            # No copy, and the runner waits for an edited sibling.
+            "held": ("", held, False),
+        }
+        for name, (profile, copies, fix) in cases.items():
+            with self.subTest(path=name):
+                example.write_text(self.olds[step][0])
+                if fix:
+                    example.write_text(self.olds[step][0] + "JOB_TIMEOUT=9h\n")
+                self.git("commit", "-qam", f"{name}: {step}", "--allow-empty")
+                for f in self.cron_log.parent.glob(f"{self.cron_log.name}.*"):
+                    f.unlink()
+                (self.profiles / "personal.cron").write_text(
+                    "".join(f"{s}\n" for s in steps) + profile)
+                for s in steps:
+                    (self.jobs / f"{s}.job").unlink(missing_ok=True)
+                    if s in copies:
+                        (self.jobs / f"{s}.job").write_text(copies[s])
+                    self.install_plist(s)
+                self.install_plist(runner)
+                self.cron_log.write_text("")
+                # The working plist launchd holds: a calendar.
+                last = pathlib.Path(f"{self.cron_log}.accepted.{step}")
+                last.write_text('JOB_SCHEDULE="1 2 * * *"\n')
+                pathlib.Path(f"{self.cron_log}.loaded.{step}").touch()
+                result = self.run_script("update", "cron", "--apply",
+                                         JOBS_DIR=str(self.jobs))
+                out = result.stdout + result.stderr
+                self.assertIn(f'JOB_SCHEDULE="{self.base_cal(step)}"\n',
+                              copy.read_text(), out)
+                installs = pathlib.Path(
+                    f"{self.cron_log}.installs.{step}").read_text().splitlines()
+                self.assertEqual(installs, [f'JOB_SCHEDULE="{self.base_cal(step)}"'], out)
+                self.assertNotIn("manual", last.read_text(), out)
+                self.assertIn(f"  DIFFERS {step} — ", out)
+                self.assertIn(f"its base calendar ({self.base_cal(step)}) is back in {copy}", out)
+                if fix:
+                    self.assertIn("JOB_TIMEOUT=9h\n", copy.read_text(), out)
 
     def test_doctor_reads_a_held_runner_as_held_not_unloaded(self):
         """sd:14017: the cron stage leaves a held runner uninstalled on
