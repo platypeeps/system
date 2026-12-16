@@ -572,15 +572,19 @@ mosh_firewall() {
 # sd-serve's python when the firewall does not allow it, reported; a brew
 # Python.app is added and allowed under --apply through the repair drop-in's
 # sudo -n (sd:7059). A uv python's fix stays the operator's (sd:6492).
-# Fails when the allow does, so the upgrade sweep counts it.
+# Fails when the allow does, so the upgrade sweep counts it. Sets
+# PY_FW_OK=1 only when the firewall allows that python, or this run allowed
+# it: python_services restarts sd-serve onto it only then (sd:13879).
 python_firewall() {
+  PY_FW_OK=0
   _bp=$(unallowed_python)
-  [ -n "$_bp" ] || return 0
+  [ -n "$_bp" ] || { PY_FW_OK=1; return 0; }
   echo "  DIFFERS firewall does not allow $_bp; allow it: System Settings > Network > Firewall > Options"
   case $_bp in */Python.framework/*/Resources/Python.app) ;; *) return 0 ;; esac
   _fw=/usr/libexec/ApplicationFirewall/socketfilterfw
   if command -v socketfilterfw >/dev/null 2>&1; then _fw=$(command -v socketfilterfw); fi
-  run_ok sudo -n "$_fw" --add "$_bp" && run_ok sudo -n "$_fw" --unblockapp "$_bp"
+  run_ok sudo -n "$_fw" --add "$_bp" && run_ok sudo -n "$_fw" --unblockapp "$_bp" || return 1
+  PY_FW_OK=1
 }
 
 # lib/brew_python.sh, sourced on first use like lib/bounded.sh, which it calls.
@@ -595,7 +599,11 @@ brew_python_lib() {
 # import fails once that keg is gone (sd:14143). A lane or a build is not
 # restarted: st_keep_running_python keeps its keg. launchd starts each job as
 # a process group leader, so the job's pid names the group of its python.
-# Fails when lsof or a restart does, so the upgrade sweep counts it.
+# sd-serve restarts only after python_firewall allowed its python in this
+# run: on a python the firewall drops it refuses every satellite, so it
+# stays on the old keg, reported (sd:13879). The dashboard restarts alone.
+# Fails when lsof or a restart does, or sd-serve stays, so the upgrade
+# sweep counts it.
 python_services() {
   brew_python_lib
   if ! py_old=$(st_old_python_users); then
@@ -617,6 +625,11 @@ python_services() {
     py_keg=$(printf '%s\n' "$py_old" | awk -v g="$py_pid" '$1 == g { print $2 " " $3; exit }')
     [ -n "$py_keg" ] || continue
     echo "  DIFFERS $LABEL_PREFIX.$py_name runs from the replaced $py_keg"
+    if [ "$py_name" = sd-serve ] && [ "${PY_FW_OK:-0}" != 1 ]; then
+      echo "  FAILED  $LABEL_PREFIX.sd-serve not restarted: the firewall does not allow its new python"
+      py_rc=1
+      continue
+    fi
     run_ok bound_step 120 launchctl kickstart -k "$py_job" || py_rc=1
   done
   return "$py_rc"

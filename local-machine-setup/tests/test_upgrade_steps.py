@@ -24,7 +24,8 @@ import unittest
 
 from tests import fixture_config
 from tests.fixture_config import STALL, STALL_BOUND
-from tests.test_brew_stage import CODESIGN_STUB, SUDO_N_STUB
+from tests import plist_tools
+from tests.test_brew_stage import CODESIGN_STUB, SERVED_STUB, SUDO_N_STUB
 
 HERE = pathlib.Path(__file__).resolve().parent
 FOLDER = HERE.parent
@@ -1398,9 +1399,9 @@ class UpgradeStepTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertRegex(result.stdout, r"failed steps: .*mosh firewall")
 
-    def python_upgrade(self, *others):
+    def python_upgrade(self, *others, serve="3.15.3"):
         """python@3.15 moved from 3.15.2 to 3.15.3 while the dashboard's
-        python (a child in its group, 500) and sd-serve's (600, on 3.15.3)
+        python (a child in its group, 500) and sd-serve's (600, on SERVE)
         run; OTHERS are more process groups on the old keg."""
         prefix = (self.tmp_path / "brew").resolve()
         (prefix / "opt").mkdir(parents=True)
@@ -1408,7 +1409,7 @@ class UpgradeStepTest(unittest.TestCase):
         files = self.tmp_path / "lsof.out"
         files.write_text("".join(
             f"p{group + 1}\ng{group}\nftxt\nn{prefix}/Cellar/python@3.15/{version}/Python\n"
-            for group, version in [(500, "3.15.2"), (600, "3.15.3"), *((g, "3.15.2") for g in others)]))
+            for group, version in [(500, "3.15.2"), (600, serve), *((g, "3.15.2") for g in others)]))
         launchd = self.tmp_path / "launchd"
         launchd.mkdir()
         for name, pid in (("sd-dashboard", 500), ("sd-serve", 600)):
@@ -1416,6 +1417,78 @@ class UpgradeStepTest(unittest.TestCase):
         write_exec(self.stubs / "launchctl", LAUNCHCTL_STUB)
         self.kickstart = f"kickstart -k gui/{os.getuid()}/{fixture_config.LABEL_PREFIX}.sd-dashboard"
         return {"LSOF_FILE": str(files), "LAUNCHD": str(launchd)}
+
+    def serve_on_old_keg(self, framework=True):
+        """sd-serve on the replaced keg too, its plist's PATH at a python3
+        the firewall does not list: brew's Python.app, which the sweep
+        allows through sudo -n, or a uv python, whose allow stays the
+        operator's (sd:6492). Returns the case's environment."""
+        env = self.python_upgrade(700, serve="3.15.2")  # 700: lsof is never empty
+        self.serve_kick = self.kickstart.replace("sd-dashboard", "sd-serve")
+        served = self.tmp_path / "served"
+        write_exec(served / "python3", SERVED_STUB)
+        agents = self.home / "Library/LaunchAgents"
+        agents.mkdir(parents=True)
+        (agents / f"{fixture_config.LABEL_PREFIX}.sd-serve.plist").write_bytes(plistlib.dumps(
+            {"Label": "x", "EnvironmentVariables": {"PATH": f"{served}:/usr/bin:/bin"}}))
+        env.update(plist_tools.install(self.stubs))
+        write_exec(self.stubs / "sudo", SUDO_N_STUB)
+        write_exec(self.stubs / "socketfilterfw", "#!/bin/sh\n"
+                   'if [ "$1" = --listapps ]; then exit 0; fi\n'
+                   'echo "$*" >> "$FW_LOG"\n'
+                   '[ "$1" != "$FW_FAIL" ]\n')
+        if framework:
+            prefix = f"{self.tmp_path.resolve()}/brew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15"
+            self.serve_app = prefix + "/Resources/Python.app"
+            env.update(SERVED_PREFIX=prefix, SERVED_EXE=prefix + "/bin/python3.15")
+        else:
+            env.update(SERVED_PREFIX="/uv/cpython-3.15.3", SERVED_EXE="/uv/cpython-3.15.3/bin/python3.15")
+        return {**env, "FW_LOG": str(self.tmp_path / "fw.log")}
+
+    def test_an_upgrade_restarts_sd_serve_once_the_firewall_allows_its_python(self):
+        result = self.run_verb("upgrade", "--apply", **self.serve_on_old_keg())
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.logged("fw.log"), [f"--add {self.serve_app}", f"--unblockapp {self.serve_app}"])
+        self.assertEqual(self.logged("launchd/log"), [self.kickstart, self.serve_kick])
+
+    def test_a_refused_firewall_repair_leaves_sd_serve_running(self):
+        """REGRESSION (sd:13879 review, note #136384). The sweep restarted
+        sd-serve onto a python the firewall had refused to allow, so it
+        refused every satellite. It stays on the old keg, reported, and
+        the dashboard restarts on its own."""
+        result = self.run_verb("upgrade", "--apply", FW_FAIL="--add", **self.serve_on_old_keg())
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.logged("fw.log"), [f"--add {self.serve_app}"])
+        self.assertEqual(self.logged("launchd/log"), [self.kickstart])
+        self.assertIn(f"{fixture_config.LABEL_PREFIX}.sd-serve not restarted", result.stdout)
+        self.assertRegex(result.stdout, r"failed steps: python firewall, .*python services")
+
+    def test_a_skipped_firewall_repair_leaves_sd_serve_running(self):
+        """sd:13879 class pass: a uv python's allow is the operator's, so the
+        sweep repairs nothing and must restart nothing onto it."""
+        result = self.run_verb("upgrade", "--apply", **self.serve_on_old_keg(framework=False))
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.logged("fw.log"), [])
+        self.assertEqual(self.logged("launchd/log"), [self.kickstart])
+        self.assertIn("failed steps: python services\n", result.stdout)
+
+    def test_a_quiet_week_allows_the_python_before_it_restarts_sd_serve(self):
+        """sd:13879 class pass: the quiet week ran no firewall repair at all."""
+        result = self.run_verb("upgrade-report", BREW_QUIET="1", **self.serve_on_old_keg())
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.logged("fw.log"), [f"--add {self.serve_app}", f"--unblockapp {self.serve_app}"])
+        self.assertEqual(self.logged("launchd/log"), [self.kickstart, self.serve_kick])
+
+    def test_a_quiet_week_with_a_refused_repair_leaves_sd_serve_running(self):
+        result = self.run_verb("upgrade-report", BREW_QUIET="1", FW_FAIL="--add", **self.serve_on_old_keg())
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.logged("fw.log"), [f"--add {self.serve_app}"])
+        self.assertEqual(self.logged("launchd/log"), [self.kickstart])
 
     def test_an_upgrade_keeps_the_python_keg_in_use_and_restarts_its_service(self):
         """REGRESSION (sd:14143). brew removed the keg the dashboard, the lane

@@ -237,8 +237,8 @@ cmd_upgrade() {
     [ -z "$fw" ] || sweep_step "brew install" "$SOURCE_BUILD_BOUND" brew install $fw
     python_firewall || failed="$failed, python firewall"
     mosh_firewall || failed="$failed, mosh firewall"
-    # After the firewall allows the new python, so a restarted sd-serve
-    # admits its satellites; before the cleanup, which asks again.
+    # After python_firewall, which says whether sd-serve may restart onto
+    # the new python; before the cleanup, which asks again.
     python_services || failed="$failed, python services"
     # --greedy takes casks with `auto_updates true` too, whose own updaters
     # stage_macos turns off where the app holds a TCC grant (sd:3062). It
@@ -522,6 +522,9 @@ cmd_upgrade_report() {
     {
       rustup_sweep
       tailscale_daemon_match || failed="$failed, tailscaled"
+      # The firewall first, as in cmd_upgrade: sd-serve restarts only
+      # onto a python it allows (sd:13879).
+      python_firewall || failed="$failed, python firewall"
       python_services || failed="$failed, python services"
     } > "$tmp/out" 2>&1
     cat "$tmp/out"
