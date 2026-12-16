@@ -553,7 +553,7 @@ mosh_firewall() {
   if command -v socketfilterfw >/dev/null 2>&1; then _fw=$(command -v socketfilterfw); fi
   [ -x "$_fw" ] || return 0
   _bp=$(bound_step 60 brew --prefix 2>/dev/null) || _bp=
-  [ -n "$_bp" ] || { echo "  SKIP    mosh-server check: brew --prefix gave no answer"; return 0; }
+  [ -n "$_bp" ] || { echo "  FAILED  mosh-server check: brew --prefix gave no answer"; return 1; }
   [ -x "$_bp/opt/mosh/bin/mosh-server" ] || return 0
   _ms="$(cd -P "$_bp/opt/mosh/bin" && pwd)/mosh-server"
   if ! codesign -dv "$_ms" >/dev/null 2>&1; then

@@ -1333,6 +1333,28 @@ class UpgradeStepTest(unittest.TestCase):
         self.assertIn("failed steps: mosh firewall\n", result.stdout)
         self.assertEqual(self.logged("fw.log"), [f"--remove {new}", f"--add {new}"])
 
+    def test_a_mosh_server_the_sweep_cannot_sign_is_a_failed_step(self):
+        """sd:14144 class pass: no rule is written for an unsigned file,
+        which the firewall would drop all the same."""
+        _, new, env = self.mosh_upgrade()
+        write_exec(self.stubs / "codesign", "#!/bin/sh\nexit 1\n")
+
+        result = self.run_verb("upgrade", "--apply", BREW_NEW_MOSH=str(new.parent.parent), **env)
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("failed steps: mosh firewall\n", result.stdout)
+        self.assertEqual(self.logged("fw.log"), [])
+
+    def test_a_silent_brew_prefix_is_a_failed_step_not_an_allowed_mosh(self):
+        """sd:14144 class pass: the sweep skipped the check and passed."""
+        _, new, env = self.mosh_upgrade()
+
+        result = self.run_verb("upgrade", "--apply", BREW_NEW_MOSH=str(new.parent.parent),
+                               BREW_FAIL="--prefix", **env)
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"failed steps: .*mosh firewall")
+
     def python_upgrade(self, *others):
         """python@3.15 moved from 3.15.2 to 3.15.3 while the dashboard's
         python (a child in its group, 500) and sd-serve's (600, on 3.15.3)
