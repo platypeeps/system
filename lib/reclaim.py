@@ -5,6 +5,9 @@
                                     the reason on stdout
     reclaim.py holders MOUNT        lsof -F pcn +f -- MOUNT on stdin: one
                                     line naming who holds the disk
+    reclaim.py unheld MOUNT         the same input: the disk's entries no
+                                    process holds, one line; empty when each
+                                    is held
 
 `idle` is asked by the tmpdisk stage before it takes the disk's ready
 mark, and before an Xcode or Command Line Tools install, which swaps the
@@ -17,6 +20,11 @@ crash holds the step. A machine with no command pack has no gates.
 count and the top-level folders it holds, so a report names the gate (its
 folder carries its pid) without a second run (sd:13712). It prints an
 empty line when lsof named no file under the mount.
+
+`unheld` decides whether an entry on the disk is a live consumer's: only
+a holder of a file under that entry counts. A holder of the root or of the
+stage's markers (fseventsd, mds, a shell's cwd) proves no entry in use
+(review of build 4239).
 """
 
 import io
@@ -30,6 +38,8 @@ XCODE_ID = "497799835"  # Xcode's App Store id
 COMPILERS = "cargo|rustc|clang|swift-build|xcodebuild"
 #: Folders named per holder; the rest are counted.
 SHOWN = 5
+#: The tmpdisk stage's own entries: never a consumer's.
+MARKERS = frozenset((".fseventsd", ".metadata_never_index", ".tmpdisk-ready"))
 
 
 def bounded(argv, secs):
@@ -105,6 +115,25 @@ def holders(lines, mount):
     return held
 
 
+def unheld(lines, mount):
+    """The top-level entries of MOUNT, markers aside, that no process in
+    the lsof LINES holds; one stand-in entry when the root cannot be
+    listed, as an unreadable disk counts as in use, not as empty."""
+    held = set()
+    for folders in holders(lines, mount).values():
+        held.update(folders)
+    try:
+        names = os.listdir(mount)
+    except OSError:
+        return ["(the root could not be listed)"]
+    return sorted(name for name in names if name not in MARKERS and name not in held)
+
+
+def oneline(text):
+    """TEXT with each control character as `?`: the report is one line."""
+    return "".join(ch if ch.isprintable() else "?" for ch in text)
+
+
 def summary(held):
     """One line, the busiest holder first; empty for no holder."""
     parts = []
@@ -114,7 +143,7 @@ def summary(held):
         more = f" and {len(names) - SHOWN} more" if len(names) > SHOWN else ""
         # A name can carry a control character; the report is one line.
         text = f"{command} (pid {pid}, {sum(folders.values())} handles) in {shown}{more}"
-        parts.append("".join(ch if ch.isprintable() else "?" for ch in text))
+        parts.append(oneline(text))
     return "; ".join(parts)
 
 
@@ -127,10 +156,13 @@ def main(argv):
             print(why)
             return 1
         return 0
-    if argv[1:2] == ["holders"] and len(argv) == 3 and argv[2].startswith("/"):
+    if argv[1:2] in (["holders"], ["unheld"]) and len(argv) == 3 and argv[2].startswith("/"):
         # A file name need not be UTF-8: one bad byte must not lose the line.
         lines = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="replace")
-        print(summary(holders(lines, argv[2])))
+        if argv[1] == "holders":
+            print(summary(holders(lines, argv[2])))
+        else:
+            print(oneline(", ".join(unheld(lines, argv[2]))))
         return 0
     print(__doc__.split("\n\n")[1], file=sys.stderr)
     return 2

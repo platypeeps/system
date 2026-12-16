@@ -38,9 +38,10 @@ Callers:
 
 - tmpdisk stage: before it takes the ready mark, it asks `idle`; busy is
   `SKIP` (no drift, no report). Idle, it takes the mark, waits the 5 s
-  grace and looks once. An entry a process holds (lsof) is a consumer
-  that is not a gate, such as a test run: `SKIP`. An entry no process
-  holds, or a detach that exits 16, is a failed reclaim: `DIFFERS` and
+  grace and looks once. When a process holds a file under each entry
+  (lsof), they are consumers that are not gates, such as test runs:
+  `SKIP`. A holder of the root or the markers counts for no entry. An
+  entry no process holds, or a detach that exits 16, is a failed reclaim: `DIFFERS` and
   the attention line, as before. No drain loop.
 - maintenance and `machine-setup upgrade`: the Xcode and Command Line
   Tools hold calls `idle`; the reasons keep their wording.
@@ -64,8 +65,12 @@ module (ruling #138196 chose the behaviour change).
 | busy check | none | gate or build runs | `SKIP`, mark kept; next run tries | `test_a_running_gate_skips_before_the_mark`, `test_a_running_build_skips` |
 | busy check | none | `sd` or `pgrep` hangs or fails | counted busy, `SKIP`; killed at 60/30 s with its group | `test_reclaim.Idle.test_a_hung_status_is_busy`, `test_unreadable_*` |
 | take mark | `.tmpdisk-ready` removed | TERM, INT or HUP in the grace | trap gives the mark back, frees the lock | `test_a_stop_in_the_grace_gives_the_mark_back` |
-| look | none | entry held by a process | mark back, `SKIP` naming holders | `test_an_entry_a_process_holds_is_a_skip` |
+| look | none | each entry held by a process under it | mark back, `SKIP` naming holders | `test_an_entry_a_process_holds_is_a_skip` |
 | look | none | entry no process holds | mark back, `DIFFERS` + attention | `test_a_hidden_entry_keeps_the_disk` |
+| look | none | only the root or a marker is held (fseventsd, mds, a cwd) | `DIFFERS`: that holder proves no entry in use | `test_a_marker_or_root_holder_does_not_hide_an_abandoned_entry`, `Unheld.test_only_the_entry_s_own_holder_counts` |
+| look | none | one entry held, another not | `DIFFERS` naming the unheld one | `test_a_held_entry_does_not_hide_an_abandoned_one` |
+| last look | root closed | late entry, unrelated holder | mark back, `DIFFERS` | `test_an_unrelated_holder_does_not_hide_a_late_entry` |
+| look | none | lsof fails or times out | nothing held: `DIFFERS` | `Unheld.test_only_the_entry_s_own_holder_counts` (empty input) |
 | close root | root loses write bits | stop here | next run's remount opens and marks it | `test_stopped_after_the_root_closed_the_next_run_opens_and_marks_it` |
 | detach | disk gone | exit 16 | mark back, `DIFFERS` + holders line | `test_a_busy_detach_keeps_the_disk_and_its_key` |
 | detach | disk gone | stop before create | next run makes the disk | `test_stopped_after_the_detach_the_next_run_makes_the_disk` |

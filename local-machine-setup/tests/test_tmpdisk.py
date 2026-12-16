@@ -619,6 +619,46 @@ exec /bin/mv "$@"
             "FAKE_LSOF": f"p77\ncpython3\nf1\nn{self.mount}/sd-tests-7-example/x\n"}, **self.BLOATED)
         self.assert_skipped(lines, "in use by python3 (pid 77, 1 handles) in sd-tests-7-example")
 
+    # Review of build 4239: a handle anywhere on the disk made every entry
+    # "in use". Only a holder of that entry counts; the markers' and the
+    # root's holders (fseventsd, mds, a shell's cwd) prove nothing.
+
+    def assert_unheld(self, lines, what=None):
+        self.assertIn(what or self.held, lines)
+        self.assertTrue([line for line in lines if line.startswith("SD_REPORT_ATTENTION: ")], lines)
+        self.assertFalse([line for line in lines if line.startswith("  SKIP    ")], lines)
+        self.assertEqual(self.mutations(), [])
+        self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
+
+    def test_a_marker_or_root_holder_does_not_hide_an_abandoned_entry(self):
+        for holder in (f"n{self.mount}/.fseventsd/0000\n", f"n{self.mount}\n",
+                       f"n{self.mount}/.metadata_never_index\n"):
+            with self.subTest(holder=holder):
+                self.bloated_disk() if not self.images() else None
+                (self.mount / "sd-tests-9-abandoned").mkdir(exist_ok=True)
+                (self.fake / "calls.log").unlink(missing_ok=True)
+                lines = self.run_stage("--apply", extra={"FAKE_LSOF": f"p88\ncmds\nf1\n{holder}"},
+                                       **self.BLOATED)
+                self.assert_unheld(lines)
+
+    def test_a_held_entry_does_not_hide_an_abandoned_one(self):
+        self.bloated_disk()
+        (self.mount / "sd-tests-7-example").mkdir()
+        (self.mount / "sd-tests-9-abandoned").mkdir()
+        lines = self.run_stage("--apply", extra={
+            "FAKE_LSOF": f"p77\ncpython3\nf1\nn{self.mount}/sd-tests-7-example/x\n"}, **self.BLOATED)
+        self.assert_unheld(lines)
+        self.assertIn("  --      not held by any process: sd-tests-9-abandoned", lines)
+
+    def test_an_unrelated_holder_does_not_hide_a_late_entry(self):
+        # The last look, after the root closed: the same rule.
+        self.bloated_disk()
+        write_stub(self.stubs, "chmod", "#!/bin/sh\nexit 0\n")
+        lines = self.run_stage("--apply", late="sd-local-gate-2-example", extra={
+            "FAKE_LSOF": f"p88\ncmds\nf1\nn{self.mount}/.fseventsd/0000\n"}, **self.BLOATED)
+        self.assert_unheld(lines, f"  DIFFERS a consumer took {self.mount} during the wait; "
+                                  "the next run makes it again")
+
     def test_the_dry_run_names_the_busy_check(self):
         self.bloated_disk()
         lines = self.run_stage(**self.BLOATED)

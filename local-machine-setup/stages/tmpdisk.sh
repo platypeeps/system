@@ -180,16 +180,24 @@ tmpdisk_unreclaimed() { # what
   echo "SD_REPORT_ATTENTION: sd-tmp reclaim on $(hostname -s): did not run: $1"
 }
 
-# An entry on the disk after the mark went: one a process holds is a
-# consumer, such as a test run, and a SKIP; one no process holds is left
-# behind, and drift. Either way the disk gets its mark back.
+# Entries on the disk after the mark went: when a process holds a file
+# under each one, they are consumers, such as a test run, and a SKIP; an
+# entry no process holds is left behind, and drift, whatever else is
+# open on the disk: a holder of the root or the markers proves nothing
+# (review of build 4239). A failed lsof holds nothing, so it reports.
+# Either way the disk gets its mark back.
 tmpdisk_entry() { # mount, what
   tmpdisk_reopen "$1" || return 1
-  td_who=$(tmpdisk_who "$1")
-  if [ -n "$td_who" ]; then
-    echo "  SKIP    $1: in use by $td_who; the next run reclaims it"
+  td_lsof=$(bound_step 30 lsof -F pcn +f -- "$1" 2>/dev/null) || :
+  td_unheld=$(printf '%s\n' "$td_lsof" | python3 "$ROOT/lib/reclaim.py" unheld "$1" 2>/dev/null) ||
+    td_unheld="(lib/reclaim.py unheld did not answer)"
+  if [ -z "$td_unheld" ]; then
+    td_who=$(printf '%s\n' "$td_lsof" | python3 "$ROOT/lib/reclaim.py" holders "$1" 2>/dev/null) || :
+    echo "  SKIP    $1: in use by ${td_who:-its holders}; the next run reclaims it"
     return 0
   fi
+  # Its own line: the attention text stays the same from night to night.
+  echo "  --      not held by any process: $td_unheld"
   tmpdisk_unreclaimed "$2"
 }
 

@@ -78,6 +78,56 @@ class Holders(unittest.TestCase):
         self.assertEqual(done.returncode, 2)
 
 
+
+class Unheld(unittest.TestCase):
+    """The disk's entries no process holds; markers and the root aside."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.mount = pathlib.Path(tmp.name) / "sd-tmp"
+        self.mount.mkdir()
+        for name in (".fseventsd", ".metadata_never_index", ".tmpdisk-ready"):
+            (self.mount / name).touch()
+
+    def unheld(self, *records, mount=None):
+        lines = lsof(*records)
+        return reclaim.unheld(lines, str(mount or self.mount))
+
+    def test_only_the_entry_s_own_holder_counts(self):
+        (self.mount / "a").mkdir()
+        (self.mount / "b").touch()
+        m = str(self.mount)
+        self.assertEqual(self.unheld(), ["a", "b"])
+        self.assertEqual(self.unheld(("1", "mds", [m, f"{m}/.fseventsd/x", f"{m}/.tmpdisk-ready"])), ["a", "b"])
+        self.assertEqual(self.unheld(("1", "py", [f"{m}/a/deep/file"])), ["b"])
+        self.assertEqual(self.unheld(("1", "py", [f"{m}/a"]), ("2", "sh", [f"{m}/b"])), [])
+        self.assertEqual(self.unheld(("1", "py", [f"{m}-other/b", f"{m}/ab"])), ["a", "b"])
+        self.assertEqual(self.unheld(mount=m + "/"), ["a", "b"])
+
+    def test_dot_names_newlines_and_links_are_entries(self):
+        for name in (".hidden", "x\ny", "link"):
+            if name == "link":
+                (self.mount / name).symlink_to("/nonexistent")
+            else:
+                (self.mount / name).mkdir()
+        self.assertEqual(self.unheld(), [".hidden", "link", "x\ny"])
+
+    def test_an_unlistable_root_is_one_unheld_entry(self):
+        self.mount.chmod(0o300)
+        self.addCleanup(self.mount.chmod, 0o755)
+        self.assertEqual(self.unheld(), ["(the root could not be listed)"])
+
+    def test_the_command_prints_one_sanitized_line(self):
+        (self.mount / "a\tb").mkdir()
+        (self.mount / "c").mkdir()
+        done = subprocess.run([sys.executable, str(SCRIPT), "unheld", str(self.mount)],
+                              input=f"p1\ncvm\nn{self.mount}/c/f\n".encode(), capture_output=True)
+        self.assertEqual((done.returncode, done.stdout.decode()), (0, "a?b\n"), done.stderr)
+        done = subprocess.run([sys.executable, str(SCRIPT), "unheld", "rel"], input=b"", capture_output=True)
+        self.assertEqual(done.returncode, 2)
+
+
 def stub(folder, name, body):
     path = folder / name
     path.write_text("#!/bin/sh\n" + body)
