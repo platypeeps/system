@@ -266,6 +266,23 @@ SUDO_TEXT = ("sudo: a terminal is required to read the password; either use the 
 STEP = r"\[step \d\d:\d\d:\d\d\] {} \(bound {}s\)"
 
 
+# The application firewall: --listapps prints each app an --unblockapp
+# allowed, kept in $FW_LOG.apps; every other call is logged in $FW_LOG.
+# FW_FAIL refuses that call; FW_READ_FAIL refuses --listapps; with
+# FW_NO_EFFECT an --unblockapp succeeds and allows nothing.
+FW_STUB = r"""#!/bin/sh
+if [ "$1" = --listapps ]; then
+  [ -z "$FW_READ_FAIL" ] || exit 1
+  [ ! -f "$FW_LOG.apps" ] || cat "$FW_LOG.apps"
+  exit 0
+fi
+echo "$*" >> "$FW_LOG"
+[ "$1" != "$FW_FAIL" ] || exit 1
+[ "$1" != --unblockapp ] || [ -n "$FW_NO_EFFECT" ] \
+  || printf '1 : %s \n             (Allow incoming connections)\n' "$2" >> "$FW_LOG.apps"
+"""
+
+
 def write_exec(path, body):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(body)
@@ -1433,10 +1450,7 @@ class UpgradeStepTest(unittest.TestCase):
             {"Label": "x", "EnvironmentVariables": {"PATH": f"{served}:/usr/bin:/bin"}}))
         env.update(plist_tools.install(self.stubs))
         write_exec(self.stubs / "sudo", SUDO_N_STUB)
-        write_exec(self.stubs / "socketfilterfw", "#!/bin/sh\n"
-                   'if [ "$1" = --listapps ]; then exit 0; fi\n'
-                   'echo "$*" >> "$FW_LOG"\n'
-                   '[ "$1" != "$FW_FAIL" ]\n')
+        write_exec(self.stubs / "socketfilterfw", FW_STUB)
         if framework:
             prefix = f"{self.tmp_path.resolve()}/brew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15"
             self.serve_app = prefix + "/Resources/Python.app"
@@ -1509,6 +1523,78 @@ class UpgradeStepTest(unittest.TestCase):
         self.assertEqual(self.logged("fw.log"), [])
         self.assertEqual(self.logged("launchd/log"), [self.kickstart])
         self.assertIn(f"{fixture_config.LABEL_PREFIX}.sd-serve not restarted", result.stdout)
+
+    # The two sweeps that restart sd-serve: upgrade.sh's cmd_upgrade and
+    # its quiet week (sd:13879 ruling #137010).
+    SWEEPS = ((("upgrade", "--apply"), {}), (("upgrade-report",), {"BREW_QUIET": "1"}))
+
+    def assert_sd_serve_stays(self, case, why):
+        """Each sweep leaves sd-serve on the old keg, says WHY, and fails;
+        the dashboard still restarts. CASE gives each sweep's environment."""
+        for verb, extra in self.SWEEPS:
+            with self.subTest(verb=verb[0]):
+                for left in ("brew", "launchd", "served"):
+                    shutil.rmtree(self.tmp_path / left, ignore_errors=True)
+                shutil.rmtree(self.home / "Library/LaunchAgents", ignore_errors=True)
+                for log in ("fw.log", "fw.log.apps"):
+                    (self.tmp_path / log).unlink(missing_ok=True)
+                env = case()
+                result = self.run_verb(*verb, **extra, **env)
+                out = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 1, out)
+                self.assertEqual(self.logged("launchd/log"), [self.kickstart], out)
+                self.assertIn(f"{fixture_config.LABEL_PREFIX}.sd-serve not restarted", out)
+                self.assertIn(why, out)
+
+    def test_a_plist_with_no_path_restarts_no_sd_serve(self):
+        """REGRESSION (sd:13879 ruling #137010). plutil found no PATH in
+        sd-serve's plist, the probe ran the caller's python3, which the
+        firewall allowed, and the sweep restarted sd-serve onto a python
+        launchd does not run."""
+        def case():
+            env = self.serve_on_old_keg()
+            write_exec(self.stubs / "python3", SERVED_STUB)  # the caller's
+            (self.tmp_path / "fw.log.apps").write_text(
+                f"1 : {self.serve_app} \n             (Allow incoming connections)\n")
+            plist = self.home / f"Library/LaunchAgents/{fixture_config.LABEL_PREFIX}.sd-serve.plist"
+            plist.write_bytes(plistlib.dumps({"Label": "x"}))
+            return env
+        self.assert_sd_serve_stays(case, "its plist names no PATH")
+
+    def test_a_plist_with_an_empty_path_restarts_no_sd_serve(self):
+        def case():
+            env = self.serve_on_old_keg()
+            write_exec(self.stubs / "python3", SERVED_STUB)
+            (self.tmp_path / "fw.log.apps").write_text(
+                f"1 : {self.serve_app} \n             (Allow incoming connections)\n")
+            plist = self.home / f"Library/LaunchAgents/{fixture_config.LABEL_PREFIX}.sd-serve.plist"
+            plist.write_bytes(plistlib.dumps({"Label": "x", "EnvironmentVariables": {"PATH": ""}}))
+            return env
+        self.assert_sd_serve_stays(case, "its plist names no PATH")
+
+    def test_a_missing_plist_restarts_no_loaded_sd_serve(self):
+        """REGRESSION (sd:13879 ruling #137010): with no plist the firewall
+        check returned at once and counted as an allowed python."""
+        def case():
+            env = self.serve_on_old_keg()
+            (self.home / f"Library/LaunchAgents/{fixture_config.LABEL_PREFIX}.sd-serve.plist").unlink()
+            return env
+        self.assert_sd_serve_stays(case, "no plist")
+
+    def test_an_unreadable_firewall_restarts_no_sd_serve(self):
+        """REGRESSION (sd:13879 ruling #137010): a firewall that could not
+        list its apps, or is not there, counted as one to allow into, and
+        the allow as proof."""
+        def case():
+            return {**self.serve_on_old_keg(), "FW_READ_FAIL": "1"}
+        self.assert_sd_serve_stays(case, "firewall did not list its apps")
+
+    def test_an_allow_the_firewall_does_not_show_restarts_no_sd_serve(self):
+        """REGRESSION (sd:13879 ruling #137010): sudo -n exited 0, yet the
+        firewall did not list the python as allowed."""
+        def case():
+            return {**self.serve_on_old_keg(), "FW_NO_EFFECT": "1"}
+        self.assert_sd_serve_stays(case, "still does not allow")
 
     def test_an_upgrade_keeps_the_python_keg_in_use_and_restarts_its_service(self):
         """REGRESSION (sd:14143). brew removed the keg the dashboard, the lane

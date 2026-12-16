@@ -145,6 +145,9 @@ LAUNCHDAEMONS_DIR="${MACHINE_SETUP_LAUNCHDAEMONS_DIR:-/Library/LaunchDaemons}"
 # so `setup` on an unfamiliar machine is safe to run first and read.
 APPLY=0
 FAIL_ON_DRIFT=0
+# sd-serve's python, once python_firewall proved the firewall allows it in
+# this run; empty, never inherited, until then (sd:13879 ruling #137010).
+PY_FW_APP=
 # Additive capture. Writes a manifest entry that appeared; refuses to write
 # one away. The asymmetry is the point -- see write_manifest.
 ADDITIVE=0
