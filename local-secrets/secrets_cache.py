@@ -66,14 +66,80 @@ def shell_names(env) -> list[tuple[str, str]]:
     return found
 
 
+_PARAM = re.compile(r"\$\{(?P<braced>[A-Za-z_][A-Za-z0-9_]*)(?:(?P<op>:?-)(?P<default>[^}]*))?\}"
+                    r"|\$(?P<bare>[A-Za-z_][A-Za-z0-9_]*)")
+
+
+def _expand(word: str, env) -> str:
+    """$NAME, ${NAME}, ${NAME:-default} and ${NAME-default}, as sh does
+    for a dot line's path; a leading ~/ is HOME."""
+    def one(m: re.Match) -> str:
+        value = env.get(m["braced"] or m["bare"])
+        if m["op"] and (value is None or (m["op"] == ":-" and not value)):
+            return _expand(m["default"], env)
+        return value or ""
+    if word.startswith("~/"):
+        word = "$HOME" + word[1:]
+    return _PARAM.sub(one, word)
+
+
+def _sourced(text: str, env, root: Path) -> list[Path]:
+    """The files a dot or `source` line of TEXT names inside the config
+    root. A path that runs a command, or that lands outside the root,
+    is not followed: only the config root holds shared env files."""
+    found = []
+    for line in text.splitlines():
+        # punctuation_chars: `; && ||` split off a quoted path.
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        try:
+            words = list(lexer)
+        except ValueError:
+            continue
+        for i, word in enumerate(words[:-1]):
+            # A command word only: first on the line, or after a
+            # separator or a keyword that starts a command.
+            before = words[i - 1] if i else ";"
+            if word not in (".", "source") or before not in (";", "then", "do", "else", "&&", "||", "!"):
+                continue
+            raw = words[i + 1]
+            if "$(" in raw or "`" in raw:
+                continue
+            path = Path(os.path.normpath(_expand(raw, env)))
+            if path.is_absolute() and (path == root or root in path.parents):
+                found.append(path)
+    return found
+
+
+def env_sh_text(env) -> tuple[str, list[str]]:
+    """env.sh's text and that of each file it sources from the config
+    root, followed in turn (sd:14449); and a problem line for each such
+    file that does not read. A missing or unreadable env.sh reads none."""
+    home = Path(env.get("HOME") or os.path.expanduser("~"))
+    root = Path(os.path.normpath(stc.root(env)))
+    texts, problems_, seen = [], [], set()
+    todo = [home / ".config/shell/env.sh"]
+    while todo:
+        path = todo.pop(0)
+        if path in seen:
+            continue
+        seen.add(path)
+        try:
+            text = path.read_text(errors="replace")
+        except OSError:
+            if texts:
+                problems_.append(f"MISSING {path}: env.sh sources it and it does not read")
+            continue
+        texts.append(text)
+        todo.extend(_sourced(text, env, root))
+    return "\n".join(texts), problems_
+
+
 def read_here(env) -> set[str]:
-    """The cache variables this machine's env.sh reads. The registry is
-    shared, so another machine's shell name is not this cache's to hold
-    (sd:11834); a missing or unreadable env.sh reads none."""
-    try:
-        text = (Path(env.get("HOME") or os.path.expanduser("~")) / ".config/shell/env.sh").read_text(errors="replace")
-    except OSError:
-        return set()
+    """The cache variables this machine's env.sh, and the files it sources
+    from the config root, read. The registry is shared, so another
+    machine's shell name is not this cache's to hold (sd:11834)."""
+    text, _ = env_sh_text(env)
     return set(re.findall(r"\$\{(__st_s_[A-Za-z0-9_]+)(?![A-Za-z0-9_])", text))
 
 
@@ -319,12 +385,21 @@ def main(argv, env=None) -> int:
     env = dict(os.environ if env is None else env)
     if argv == ["fill"]:
         return fill(env, sys.stdout)
+    if argv == ["here"]:
+        # doctor's list: each cache variable read here, and a line on
+        # stderr for each sourced file that did not read.
+        _, missing = env_sh_text(env)
+        for name in sorted(read_here(env)):
+            print(name)
+        for line in missing:
+            print(line, file=sys.stderr)
+        return 1 if missing else 0
     if argv == ["check"]:
         found = problems(env)
         for line in found:
             print(line)
         return 1 if found else 0
-    print("usage: secrets_cache.py fill|check", file=sys.stderr)
+    print("usage: secrets_cache.py fill|check|here", file=sys.stderr)
     return 2
 
 
