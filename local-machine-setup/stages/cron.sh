@@ -191,7 +191,7 @@ cron_copy_refresh() { # job file, job, [keep: no untouched copy is replaced]
     # A step of a waiting runner keeps its calendar (runner_hold).
     [ -z "${3:-}" ] || return 0
     echo "  STALE   $1 — an untouched copy of an older local-cron-jobs/examples/$2.job; the example replaces it (backup kept)"
-    run_ok backup_file "$1" && run install -m 644 "$ccr_ex" "$1"
+    run_ok backup_file "$1" && cron_copy_put "$2" "$1"
     return 0
   fi
   if [ "$ccr_rc" = 1 ]; then
@@ -208,6 +208,19 @@ cron_copy_refresh() { # job file, job, [keep: no untouched copy is replaced]
     ccr_why="git cannot tell an older copy from a local edit, and its body is not the example's"
   fi
   echo "  DIFFERS $1 — $ccr_why; to take local-cron-jobs/examples/$2.job: install -m 644 $ccr_ex $1"
+}
+
+# Write a job's example into its config copy. A step no runner runs here
+# takes its base calendar in the same write: written manual, installed,
+# then restored and installed again, a second bootstrap that failed left
+# launchd the manual plist, and the step ran nowhere (sd:14220).
+cron_copy_put() { # job, copy
+  if grep -qx 'JOB_SCHEDULE="manual"' "$ROOT/local-cron-jobs/examples/$1.job" &&
+      [ -n "$(rsb_base "$1")" ] && ccp_why=$(runner_step_why "$1" "$jobs"); then
+    runner_step_base "$1" "$ccp_why" "$2"
+  else
+    run_ok install -m 644 "$ROOT/local-cron-jobs/examples/$1.job" "$2"
+  fi
 }
 
 # Did local-cron-jobs write this plist? The <prefix>.cron.<name> label does not
@@ -400,7 +413,7 @@ stage_cron() {
       # Recorded nowhere and skipped on a failure: the file has to be in
       # place before cron-jobs.sh can render a plist from it.
       run_ok mkdir -p "$seed_dir" &&
-        run_ok install -m 644 "$ROOT/local-cron-jobs/examples/$j.job" "$seed_dir/$j.job" ||
+        cron_copy_put "$j" "$seed_dir/$j.job" ||
         continue
     elif [ -n "$seed_dir" ] && [ -f "$ROOT/local-cron-jobs/examples/$j.job" ]; then
       if ! cf=$(cron_job_file "$j"); then
