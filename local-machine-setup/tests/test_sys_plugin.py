@@ -7,7 +7,7 @@ own config, so a fresh hub or satellite failed every sync until someone ran
 the main checkout when `sd plugin list` lacks it.
 
 The pack's `bin/sd` is a stub that answers `plugin list` from a rows file and
-appends to it on `plugin add`; `bin/sd-db` fails, so the stage's other steps
+appends to it on `plugin add`; `bin/sd db` fails, so the stage's other steps
 skip.
 """
 
@@ -27,6 +27,7 @@ MANIFEST = base.FOLDER.parent / "sd-plugin.json"
 # `plugin list` prints $SD_ROWS, or exits $SD_LIST_RC when it is set;
 # `plugin add <path>` appends `sys  <path>`. Every call is logged.
 SD = r"""#!/bin/sh
+[ "$1" != db ] || exit 1
 printf '%s\n' "$*" >> "$SD_LOG"
 case "$1 $2" in
   "plugin list")
@@ -48,7 +49,6 @@ class SysPlugin(base.SyntheticHome):
         (self.repo / "sd-plugin.json").write_text(MANIFEST.read_text())
         self.pack = self.home / "pack"
         base.write_exec(self.pack / "bin/sd", SD)
-        base.write_exec(self.pack / "bin/sd-db", "#!/bin/sh\nexit 1\n")
         self.rows = self.home / "sd-rows"
         self.rows.write_text("hoa  /srv/example.test/hoa  config: google_account\n")
         self.log = self.home / "sd.log"

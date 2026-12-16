@@ -2,7 +2,7 @@
 
 docs/work/archive/2026-10/2026-10-10-hub-failover/design.md, "The verb and its steps" and its
 failure table. Every case runs the script against a fixture home with stubs:
-`sd-db` (fence and restore --newest), `sd`, `tailscale`, `launchctl` and the
+`sd db` (fence and restore --newest), `sd`, `tailscale`, `launchctl` and the
 step-9 session never reach this Mac, its Tailscale node or a hub. Each step's
 case stops the run there and checks the next run finishes it or undoes it.
 """
@@ -62,11 +62,13 @@ def role_plists(folder):
         return []
     return sorted(p.stem for p in folder.glob("*.plist") if p.stem not in FLEET_LABELS)
 
-# The pack's bin/sd-db: `fence` prints the state in $STUB_FENCE (a file, so
+# The pack's bin/sd, `sd db` only: `fence` prints the state in $STUB_FENCE (a file, so
 # `tailscale set` can move it), `restore --newest` installs a database named
 # after the first root's newest folder, or fails with STUB_RESTORE_RC, or
 # never answers with STUB_RESTORE_HANG.
 SD_DB_STUB = fixture_config.STALL + r'''
+[ "$1" = db ] || exit 2
+shift
 echo "$*" >> "$STUB_LOG"
 case "$1" in
   fence)
@@ -267,7 +269,7 @@ class PromoteCase(unittest.TestCase):
         fixture_config.seal(self, f.stubs)
         (f.pack / "bin").mkdir()
         link_sd_lib(f.pack)
-        write_stub(f.pack / "bin", "sd-db", SD_DB_STUB)
+        write_stub(f.pack / "bin", "sd", SD_DB_STUB)
         # The NAS: two roots, each with dated snapshot folders.
         self.nas = self.tmp / "nas"
         for folder, names in (("sd-backups-hourly", ("2026-10-14.4", "2026-10-14.5")),
@@ -1645,7 +1647,7 @@ class HubRole(unittest.TestCase):
         fixture_config.seal(self, f.stubs)
         (f.pack / "bin").mkdir()
         link_sd_lib(f.pack)
-        write_stub(f.pack / "bin", "sd-db", SD_DB_STUB)
+        write_stub(f.pack / "bin", "sd", SD_DB_STUB)
         f.db.parent.mkdir(parents=True)
         f.db.write_text("")
         (f.home / "Library/LaunchAgents").mkdir(parents=True)

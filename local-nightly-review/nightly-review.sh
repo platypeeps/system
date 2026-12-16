@@ -81,9 +81,9 @@ run() {
   mkdir -p "$(dirname "$batch")"
   take_lock "$(dirname "$batch")/.nightly-review.lock" || return 1
 
-  st_step 120 "$PACK/bin/sd-db" review apply "$QUEUE"
+  st_step 120 "$PACK/bin/sd" db review apply "$QUEUE"
   # The pack's priority sweep (pack sd:6726): rulings, stale closes, questions.
-  st_step 120 "$PACK/bin/sd-db" review priorities
+  st_step 120 "$PACK/bin/sd" db review priorities
 
   # Once a day: a batch file in place means the model ran, so a rerun only
   # files it. A `.part` is a reply never renamed, and is asked for again.
@@ -92,7 +92,7 @@ run() {
   else
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/nightly-review.XXXXXX")
     trap 'rm -rf "$tmp"' EXIT
-    st_step 120 python3 "$DIR/nightly_review.py" rejected "$PACK/bin/sd" "$PACK/bin/sd-db" > "$tmp/rejected"
+    st_step 120 python3 "$DIR/nightly_review.py" rejected "$PACK/bin/sd" > "$tmp/rejected"
     {
       cat "$DIR/prompt.md"
       printf '\nDate: %s\nSystem checkout: %s\nBulk storage root: %s\n' "$today" "$ROOT" "$bulk"
@@ -129,7 +129,7 @@ run() {
     echo "nightly-review: no suggestions today; nothing filed"
     return 0
   fi
-  st_step 120 "$PACK/bin/sd-db" review file "$batch"
+  st_step 120 "$PACK/bin/sd" db review file "$batch"
 }
 
 case "${1:-}" in

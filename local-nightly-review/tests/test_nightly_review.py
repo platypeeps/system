@@ -1,7 +1,7 @@
 """The nightly review job against a scratch database and a stub `claude` (sd:3638).
 
 Each test builds a HOME of its own, initialises the workflow database there
-with the pack's `bin/sd-db` (SD_PACK_ROOT, the pinned pack in the gate), sets
+with the pack's `bin/sd db` (SD_PACK_ROOT, the pinned pack in the gate), sets
 `sd.bulk_storage_root` to a scratch folder, and puts a recording `claude`
 first on PATH. Nothing reaches the real model, launchd or the live database.
 """
@@ -69,7 +69,7 @@ class NightlyReview(unittest.TestCase):
         self.env.update(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}", SD_PACK_ROOT=str(PACK),
                         CLAUDE_REPLY=str(self.reply), CLAUDE_CALLS=str(self.calls), CLAUDE_ARGS=str(self.args),
                         CLAUDE_STDIN=str(self.stdin))
-        self.pack(PACK, "sd-db", "init")
+        self.pack(PACK, "sd", "db", "init")
         self.pack(PACK, "sd", "config", "set", "sd.bulk_storage_root", str(self.bulk))
         self.today = date.today().isoformat()
         self.batch = self.bulk / "system" / "nightly-review" / f"{self.today}.json"
@@ -111,7 +111,7 @@ class NightlyReview(unittest.TestCase):
         path = self.tmp / f"{name}.json"
         subprocess.run([sys.executable, str(FOLDER / "nightly_review.py"), "batch", str(reply), str(path),
                         name, "system@0000000"], check=True)
-        self.pack(PACK, "sd-db", "review", "file", str(path))
+        self.pack(PACK, "sd", "db", "review", "file", str(path))
         return next(found for found in self.batches() if found["header"]["batch"] == name)
 
     def rule(self, found, subject, option):
@@ -388,12 +388,12 @@ class NightlyReview(unittest.TestCase):
         self.assertEqual(self.model_runs(), 0)
 
     def test_a_pack_without_review_fails_before_the_model(self):
-        """Older state: a pack rolled back before `sd-db review` exits 1 at apply."""
+        """Older state: a pack rolled back before `sd db review` exits 1 at apply."""
         old = self.tmp / "old-pack" / "bin"
         old.mkdir(parents=True)
-        (old / "sd").symlink_to(PACK / "bin" / "sd")
-        (old / "sd-db").write_text('#!/bin/sh\necho "sd-db: unknown verb $1" >&2\nexit 2\n')
-        (old / "sd-db").chmod(0o755)
+        (old / "sd").write_text('#!/bin/sh\n[ "$1" = db ] && { echo "sd: unknown verb $2" >&2; exit 2; }\n'
+                                f'exec "{PACK}/bin/sd" "$@"\n')
+        (old / "sd").chmod(0o755)
         self.env["SD_PACK_ROOT"] = str(old.parent)
         result = self.run_job()
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -403,7 +403,6 @@ class NightlyReview(unittest.TestCase):
     def test_a_failed_read_of_earlier_rejections_fails_before_the_model(self):
         broken = self.tmp / "broken-pack" / "bin"
         broken.mkdir(parents=True)
-        (broken / "sd-db").symlink_to(PACK / "bin" / "sd-db")
         (broken / "sd").write_text(f'#!/bin/sh\n[ "$1" = store ] && exit 1\nexec "{PACK}/bin/sd" "$@"\n')
         (broken / "sd").chmod(0o755)
         self.env["SD_PACK_ROOT"] = str(broken.parent)

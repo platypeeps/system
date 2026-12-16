@@ -123,7 +123,7 @@ fail() { # step, message
 # leader.
 leads() {
   local out
-  out=$(st_bounded 60 "$PACK/bin/sd-db" fence 2>/dev/null) || return 1
+  out=$(st_bounded 60 "$PACK/bin/sd" db fence 2>/dev/null) || return 1
   case "$out" in *"fence: holder:"*) return 0 ;; esac
   return 1
 }

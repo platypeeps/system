@@ -48,7 +48,7 @@ class ScheduledRecovery(unittest.TestCase):
         for job in ("sd-db-backup", "sd-db-backup-hourly", "shadow-sync-nightly",
                     "runner-backup-nightly"):
             shutil.copy2(SYSTEM / f"local-cron-jobs/examples/{job}.job", self.jobs / f"{job}.job")
-        # The jobs run the pack's bin/sd-db. An installed job names no
+        # The jobs run the pack's bin/sd db. An installed job names no
         # SD_PACK_ROOT, so the pack stands where the default looks.
         default_pack = self.fixture.path / "repos/platypeeps/sd-workflow"
         default_pack.parent.mkdir(parents=True)

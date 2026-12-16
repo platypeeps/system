@@ -81,7 +81,7 @@ count too, on a line that ends the stage name with `(kev)`. Other arms stay
 in that report.
 
 It is a read: the digest asks Jev nothing. A read that fails or times out
-(120 s) prints `unknown`, never a quiet week. Without the pack's `bin/sd-db`
+(120 s) prints `unknown`, never a quiet week. Without the pack's `bin/sd`
 the block is left out, like the drift line.
 
 ## Tests

@@ -3,7 +3,7 @@
 # entrypoint; its helpers there or in a file sourced with it (sd:13792).
 
 local_blocks() {
-  if ! rows=$("$SD_PACK_ROOT/bin/sd-db" repo list 2>/dev/null </dev/null); then
+  if ! rows=$("$SD_PACK_ROOT/bin/sd" db repo list 2>/dev/null </dev/null); then
     echo "  SKIP    CLAUDE.local.md shared keys: sd-db repo list failed"
     return 0
   fi

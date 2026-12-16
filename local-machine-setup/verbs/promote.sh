@@ -288,7 +288,7 @@ hub_ready() {
   # The lanes this machine runs as hub: every managed repository with no lane
   # host and every one it hosts, pushed with the one active gh login (design,
   # "One GitHub login for both sets").
-  if hr_repos=$(bound_step 60 "$SD_PACK_ROOT/bin/sd-db" repo list --managed 2>/dev/null); then
+  if hr_repos=$(bound_step 60 "$SD_PACK_ROOT/bin/sd" db repo list --managed 2>/dev/null); then
     hr_host=$(hostname -s | tr '[:upper:]' '[:lower:]')
     # sd-db repo list: path, remote, managed, ci, [further fields,] lane host, merge; two spaces apart.
     # The remote is always field 2; the lane host and merge stay the last two.
@@ -748,7 +748,7 @@ cmd_promote() {
     # Bounded: it reads the snapshot off the NAS, and a stalled share would
     # hold the run (sd:4816). A copy gets 30 min where a listing gets 10 s;
     # a timeout is a failed restore, handled as one.
-    out=$(bound_step 1800 "$SD_PACK_ROOT/bin/sd-db" restore --newest "$@" 2>&1) || rc=$?
+    out=$(bound_step 1800 "$SD_PACK_ROOT/bin/sd" db restore --newest "$@" 2>&1) || rc=$?
     printf '%s\n' "$out"
     if [ "$rc" -ne 0 ]; then
       if [ ! -e "$SD_DB" ]; then
@@ -818,7 +818,7 @@ cmd_promote() {
   fi
   if [ "$step" = 7 ]; then
     # The words count only with exit 0: a probe that fails is no answer.
-    fence=$(bound_step 120 "$SD_PACK_ROOT/bin/sd-db" fence 2>&1) || fence="exit $?: $fence"
+    fence=$(bound_step 120 "$SD_PACK_ROOT/bin/sd" db fence 2>&1) || fence="exit $?: $fence"
     holder=0
     case "$fence" in
       "exit "*) ;;
@@ -850,7 +850,7 @@ for peer in (status.get("Peer") or {}).values():
         exit 1
       fi
       bound_step 60 tailscale set "--hostname=$short" || promote_refuse "tailscale set --hostname=$short failed; rerun"
-      fence=$(bound_step 120 "$SD_PACK_ROOT/bin/sd-db" fence 2>&1) || fence="exit $?: $fence"
+      fence=$(bound_step 120 "$SD_PACK_ROOT/bin/sd" db fence 2>&1) || fence="exit $?: $fence"
       case "$fence" in
         "exit "*) promote_refuse "the fence does not read holder after the rename: $fence; rerun" ;;
         *"fence: holder:"*) ;;
@@ -1266,7 +1266,7 @@ promote_undo() { # marker step
       esac
     done
     nas=$(marker_get nas)
-    out=$(bound_step 900 "$SD_PACK_ROOT/bin/sd-db" backup --destination "$nas" --no-row-prune 2>&1) ||
+    out=$(bound_step 900 "$SD_PACK_ROOT/bin/sd" db backup --destination "$nas" --no-row-prune 2>&1) ||
       undo_restart "the hand-back snapshot failed: $out"
     printf '%s\n' "$out"
     snapshot=$(printf '%s\n' "$out" | sed -n 's/^sd-db backup: \(.*\) — .*/\1/p' | tail -1)
@@ -1458,7 +1458,7 @@ promote_drill() {
   # The live state and config folders stay out: the throwaway home is the
   # only place the restore writes. Bounded as promote's step 5 (sd:4816).
   out=$(bound_step 1800 env -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u XDG_DATA_HOME HOME="$DRILL_HOME/home" \
-    "$SD_PACK_ROOT/bin/sd-db" restore --newest "$@" 2>&1) || promote_refuse "drill: restore --newest failed (exit $?): $out"
+    "$SD_PACK_ROOT/bin/sd" db restore --newest "$@" 2>&1) || promote_refuse "drill: restore --newest failed (exit $?): $out"
   printf '%s\n' "$out"
   snapshot=$(printf '%s\n' "$out" | sed -n 's/^sd-db: restored \(.*\) (checkpoint .*) to .*/\1/p' | tail -1)
   [ -n "$snapshot" ] || promote_refuse "drill: restore --newest named no snapshot"
@@ -1470,7 +1470,7 @@ with socket.socket() as s:
     s.bind(("127.0.0.1", 0))
     print(s.getsockname()[1])') || promote_refuse "drill: no free loopback port"
   env -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u XDG_DATA_HOME HOME="$DRILL_HOME/home" \
-    "$SD_PACK_ROOT/bin/sd-db" serve --loopback --port "$port" --database "$db" </dev/null >"$DRILL_HOME/serve.log" 2>&1 &
+    "$SD_PACK_ROOT/bin/sd" db serve --loopback --port "$port" --database "$db" </dev/null >"$DRILL_HOME/serve.log" 2>&1 &
   DRILL_SERVE=$!
   # One session reads the restore row the drill wrote, so it reached this copy.
   "$SD_DB_PYTHON" -I -c 'import sys, time
