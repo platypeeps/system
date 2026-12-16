@@ -484,6 +484,10 @@ case $TMPDISK_GRACE in ''|*[!0-9]*) TMPDISK_GRACE=5 ;; esac
 # Up to 45 min: a lane gate ran about 40 (sd:12191); the job's limit is 2 h.
 TMPDISK_DRAIN="${MACHINE_SETUP_TMPDISK_DRAIN:-2700}"
 case $TMPDISK_DRAIN in ''|*[!0-9]*) TMPDISK_DRAIN=2700 ;; esac
+# A run that waits no longer than this is a short try (tmpdisk-hourly's 600,
+# the satellite refresh's 0): its busy disk is a SKIP, and the run with the
+# full drain reports it (sd:13433).
+TMPDISK_SHORT_DRAIN=600
 # A symlink whose target is the holder's pid: `ln -s` makes it with its
 # pid in one step, so no contender ever reads a lock with no pid.
 TMPDISK_LOCK="$STATE_DIR/tmpdisk.lock"
@@ -843,7 +847,8 @@ environment:
   MACHINE_SETUP_TMPDISK_GRACE  tests only: seconds the stage waits after it
                           unmarks the RAM disk to make it again (default 5)
   MACHINE_SETUP_TMPDISK_DRAIN  tmpdisk: the most seconds it then waits for a
-                          busy RAM disk to empty (default 2700)
+                          busy RAM disk to empty (default 2700); at 600 or
+                          less a disk still busy is a SKIP, not a report
   MACHINE_SETUP_BULK_NAS  bulkmove: the NAS share's mount point; a satellite
                           moves its local bulk storage to repo-storage there
                           (sd:8242); unset turns the stage off
