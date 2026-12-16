@@ -279,7 +279,6 @@ cmd_upgrade() {
       # run quits nothing.
       command -v st_bounded >/dev/null 2>&1 || . "$ROOT/lib/bounded.sh"
       command -v st_mas_quit >/dev/null 2>&1 || . "$ROOT/lib/mas_app.sh"
-      . "$ROOT/lib/toolchain_busy.sh"
       mas_bad=$(st_mas_bad_ids)
       if [ -n "$mas_bad" ]; then
         printf '%s\n' "$mas_bad" | sed 's/^/  FAILED  MAS_QUIT_APP_IDS in shared.env: not an App Store id: /'
@@ -290,8 +289,9 @@ cmd_upgrade() {
           sed -e 's/^ *[0-9]* *//' -e 's/ *([^()]*)$//')
         # An Xcode install swaps the compiler under a gate or a build
         # (sd:14358). Skipped, not failed: it stays outdated for the next run.
-        if [ "$APPLY" -eq 1 ] && [ "$mas_id" = "$ST_XCODE_ID" ] && st_toolchain_busy "$ROOT/lib"; then
-          echo "  SKIP    mas upgrade $mas_id ($mas_name): $ST_BUSY_WHY; the next run tries again"
+        # lib/reclaim.py: any exit but 0 is busy, a crash too (sd:14456).
+        if [ "$APPLY" -eq 1 ] && ! mas_busy=$(python3 "$ROOT/lib/reclaim.py" idle --mas-id "$mas_id" < /dev/null); then
+          echo "  SKIP    mas upgrade $mas_id ($mas_name): ${mas_busy:-the busy check failed}; the next run tries again"
           continue
         fi
         quit_rc=0

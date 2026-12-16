@@ -36,7 +36,6 @@ from tests import fixture_config
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPT = HERE.parent / "machine-setup.sh"
 EXAMPLE = HERE.parent / "examples/launchagents/local.system-tools.tmpdisk.plist"
-JOB = HERE.parents[1] / "local-cron-jobs/examples/tmpdisk-hourly.job"
 
 DRIFT_WORDS = re.compile(r"DIFFERS|MISSING|STALE|ABSENT|UNLOADED|EXTRA")
 MB = 64
@@ -192,6 +191,9 @@ case "$1 $2 $3" in
     echo "sd: sd.tmp_disk is not set" >&2; exit 1 ;;
   "config set sd.tmp_disk") printf '%s' "$4" > "$FAKE_SD_VALUE" ;;
   "config unset sd.tmp_disk") rm -f "$FAKE_SD_VALUE" ;;
+  "gate status --json")
+    [ -n "$FAKE_SD_GATES" ] || FAKE_SD_GATES='{"holders": [], "waiters": []}'
+    printf '%s\n' "$FAKE_SD_GATES" ;;
   *) echo "fake sd: unexpected $*" >&2; exit 2 ;;
 esac
 '''
@@ -235,6 +237,8 @@ class TmpdiskTest(unittest.TestCase):
         # FAKE_LSOF; unset, lsof names none and exits 1 as it does then.
         write_stub(self.stubs, "lsof", '#!/bin/sh\n[ -n "$FAKE_LSOF" ] || exit 1\n'
                    '[ "$1 $2 $3" = "-F pcn +f" ] || exit 2\nprintf "%s" "$FAKE_LSOF"\n')
+        # No compiler runs unless FAKE_BUILD says pgrep found one.
+        write_stub(self.stubs, "pgrep", '#!/bin/sh\nexit "${FAKE_BUILD:-1}"\n')
         self.lock = self.state / "tmpdisk.lock"
         self.record = self.state / "tmpdisk.device"
         fixture_config.seal(self, self.stubs)
@@ -259,7 +263,6 @@ class TmpdiskTest(unittest.TestCase):
             "FAKE_USED": used,
             "FAKE_LATE": late,
             "MACHINE_SETUP_TMPDISK_GRACE": "0",
-            "MACHINE_SETUP_TMPDISK_DRAIN": "0",
             **(extra or {}),
         }
         if mb is not None:
@@ -561,152 +564,73 @@ exec /bin/mv "$@"
     def test_a_disk_with_a_consumer_folder_keeps_its_mark(self):
         self.bloated_disk()
         (self.mount / "sd-local-gate-1-example").mkdir()
-        lines = self.run_stage("--apply", extra=self.waited(), **self.BLOATED)
+        lines = self.run_stage("--apply", **self.BLOATED)
         self.assertIn(self.held, lines)
         self.assertEqual(self.mutations(), [])
         self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
 
-    def test_a_busy_disk_drains_then_is_made_again(self):
-        # Gates hold the disk every night at 03:15 (sd:12191): the stage
-        # takes the mark away and waits for them to leave. The sleep stub
-        # plays a gate that ends during the second wait.
-        dev = self.bloated_disk()
-        (self.mount / "sd-local-gate-1-example").mkdir()
-        count = self.fake / "sleeps"
-        write_stub(self.stubs, "sleep", f'#!/bin/sh\necho x >> "{count}"\n'
-                   f'[ "$(wc -l < "{count}")" -lt 2 ] || rm -rf "{self.mount}/sd-local-gate-1-example"\n')
-        lines = self.run_stage("--apply", extra={"MACHINE_SETUP_TMPDISK_DRAIN": "60"}, **self.BLOATED)
-        self.assertNotIn(self.held, lines)
-        self.assertEqual(self.mutations()[0], f"hdiutil detach {dev}")
-        self.assertEqual([image["dev"] for image in self.images()], ["/dev/disk11"])
-        self.assert_ready()
-
-    def test_a_disk_still_busy_after_the_drain_gets_its_mark_back(self):
-        self.bloated_disk()
-        (self.mount / "sd-local-gate-1-example").mkdir()
-        count = self.fake / "sleeps"
-        write_stub(self.stubs, "sleep", f'#!/bin/sh\necho "$1" >> "{count}"\n')
-        lines = self.run_stage("--apply", extra={"MACHINE_SETUP_TMPDISK_DRAIN": "25"}, **self.BLOATED)
-        self.assertIn(self.held.replace("DIFFERS", "SKIP   "), lines)
-        self.assertEqual(self.mutations(), [])
-        self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
-        # The grace, then 10 s polls up to the drain: no wait past it.
-        self.assertEqual(count.read_text().split(), ["0", "10", "10", "5"])
-
-    def test_a_stop_in_the_drain_gives_the_mark_back(self):
+    def test_a_stop_in_the_grace_gives_the_mark_back(self):
         # A caller's bound (the satellite refresh, a cron limit) sends TERM
-        # mid-drain: the disk keeps serving consumers (sd:12191).
+        # while the mark is away: the disk keeps serving consumers.
         self.bloated_disk()
-        (self.mount / "sd-local-gate-1-example").mkdir()
-        count = self.fake / "sleeps"
-        write_stub(self.stubs, "sleep", f'#!/bin/sh\necho x >> "{count}"\n'
-                   f'[ "$(wc -l < "{count}")" -lt 2 ] || kill -TERM $PPID\n')
-        self.run_stage("--apply", extra={"MACHINE_SETUP_TMPDISK_DRAIN": "60"}, code=143, **self.BLOATED)
+        write_stub(self.stubs, "sleep", "#!/bin/sh\nkill -TERM $PPID\n")
+        self.run_stage("--apply", code=143, **self.BLOATED)
         self.assertTrue((self.mount / ".tmpdisk-ready").is_file(), "the stop left the disk unmarked")
         self.assertTrue(os.access(self.mount, os.W_OK))
         self.assertFalse(os.path.lexists(self.lock), "the lock outlived the run")
         self.assertEqual(self.mutations(), [])
 
-    def waited(self):
-        """The nightly run's drain, its sleeps stubbed: a busy disk past it is a failed reclaim."""
-        write_stub(self.stubs, "sleep", "#!/bin/sh\nexit 0\n")
-        return {"MACHINE_SETUP_TMPDISK_DRAIN": "601"}
+    # sd:14456: the reclaim runs only while no gate or build runs; else
+    # it is a SKIP, with no wait and no report: the next run tries again.
 
-    def test_a_consumer_that_takes_the_disk_after_the_drain_fails_the_run(self):
-        self.bloated_disk()
-        write_stub(self.stubs, "chmod", "#!/bin/sh\nexit 0\n")
-        lines = self.run_stage("--apply", late="sd-local-gate-2-example", extra=self.waited(),
-                               **self.BLOATED)
-        self.assertIn(f"  DIFFERS a consumer took {self.mount} during the wait; "
-                      "the next run makes it again", lines)
-
-    # The satellite refresh runs with MACHINE_SETUP_TMPDISK_DRAIN=0: it
-    # asks for no wait, so a busy disk is a skip it chose, not a failed
-    # reclaim; the nightly run drains it (review of build 3515).
-
-    def test_no_wait_run_skips_a_held_disk(self):
-        self.bloated_disk()
-        (self.mount / "sd-local-gate-1-example").mkdir()
-        lines = self.run_stage("--apply", **self.BLOATED)
-        self.assertIn(self.held.replace("DIFFERS", "SKIP   "), lines)
-        self.assertFalse([line for line in lines if line.startswith("SD_REPORT_ATTENTION")], lines)
-        self.assertFalse([line for line in lines if DRIFT_WORDS.search(line)], lines)
-        self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
-
-    def test_no_wait_run_skips_a_consumer_that_arrives(self):
-        # A chmod that does not close the root lets a late consumer in
-        # after the wait: the stage finds it on its last look.
-        self.bloated_disk()
-        write_stub(self.stubs, "chmod", "#!/bin/sh\nexit 0\n")
-        lines = self.run_stage("--apply", late="sd-local-gate-2-example", **self.BLOATED)
-        self.assertIn(f"  SKIP    a consumer took {self.mount} during the wait; "
-                      "the next run makes it again", lines)
-        self.assertFalse([line for line in lines if DRIFT_WORDS.search(line)], lines)
-
-    def test_no_wait_run_skips_a_busy_detach(self):
-        dev = self.bloated_disk()
-        lines = self.run_stage("--apply", fail="detach", fail_rc="16", **self.BLOATED)
-        self.assertIn(f"  SKIP    {self.mount} is busy: hdiutil detach {dev} exited 16; "
-                      f"the next run makes it again; holders: lsof +f -- {self.mount}", lines)
-        self.assertFalse([line for line in lines if DRIFT_WORDS.search(line)], lines)
-
-    # sd:13433: gates or open handles kept the disk at every nightly
-    # slot, so the hourly job tries with a short drain.
-
-    def job(self):
-        """The hourly job's (schedule, command), as cron-jobs.sh sources it."""
-        out = subprocess.run(
-            ["sh", "-c", 'ROOT=$2; . "$1"; printf "%s\\n%s" "$JOB_SCHEDULE" "$JOB_COMMAND"', "sh",
-             str(JOB), str(JOB.parents[1])], capture_output=True, text=True, check=True).stdout
-        return out.split("\n", 1)
-
-    def job_drain(self):
-        return {"MACHINE_SETUP_TMPDISK_DRAIN":
-                re.search(r"MACHINE_SETUP_TMPDISK_DRAIN=(\d+) ", self.job()[1]).group(1)}
-
-    def test_a_busy_hourly_slot_then_a_free_one_reclaims(self):
-        dev = self.bloated_disk()
-        write_stub(self.stubs, "sleep", "#!/bin/sh\nexit 0\n")
-        gate = self.mount / "sd-local-gate-1-example"
-        gate.mkdir()
-        lines = self.run_stage("--apply", extra=self.job_drain(), **self.BLOATED)
-        self.assertIn(self.held.replace("DIFFERS", "SKIP   "), lines)
-        # A busy slot is routine: no drift, no report row each hour.
+    def assert_skipped(self, lines, why):
+        self.assertIn(f"  SKIP    {self.mount}: {why}; the next run reclaims it", lines)
         self.assertFalse([line for line in lines if DRIFT_WORDS.search(line) or "ATTENTION" in line], lines)
         self.assertEqual(self.mutations(), [])
         self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
-        gate.rmdir()
-        # No folder now, but a process still holds a deleted file.
-        lines = self.run_stage("--apply", fail="detach", fail_rc="16", extra=self.job_drain(), **self.BLOATED)
-        self.assertFalse([line for line in lines if DRIFT_WORDS.search(line) or "ATTENTION" in line], lines)
-        self.assertEqual([image["dev"] for image in self.images()], [dev])
-        self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
-        self.run_stage("--apply", extra=self.job_drain(), **self.BLOATED)
-        self.assertEqual([image["dev"] for image in self.images()], ["/dev/disk11"])
-        self.assertFalse((self.fake / "lost.log").exists(), "the detach destroyed a consumer's folder")
-        self.assert_ready()
 
-    def test_the_hourly_job_waits_briefly_and_grades_its_failure_safe(self):
-        schedule, command = self.job()
-        self.assertRegex(schedule, r"^[0-5]?\d \* \* \* \*$")
-        roster = (HERE.parent / "examples/profiles/common.cron").read_text().splitlines()
-        self.assertIn(JOB.stem, roster)
-        # The command runs against a recording script in place of ours.
-        fake = self.fake / "local-machine-setup/machine-setup.sh"
-        fake.parent.mkdir()
-        fake.write_text('echo "$MACHINE_SETUP_TMPDISK_DRAIN $*"; exit "$FAKE_RC"\n')
-        command = command.replace(str(JOB.parents[1]), str(self.fake / "local-cron-jobs"))
-        (self.fake / "local-cron-jobs").mkdir()
-        for code in (0, 1, 143):
-            with self.subTest(code=code):
-                ran = subprocess.run(["bash", "-c", command], capture_output=True, text=True,
-                                     env={"PATH": "/usr/bin:/bin", "FAKE_RC": str(code)})
-                self.assertEqual(ran.returncode, code, ran.stderr)
-                lines = ran.stdout.splitlines()
-                self.assertEqual(lines[0], "600 update tmpdisk --apply")
-                # Only temp files are on the disk: no push at night.
-                self.assertEqual([line.startswith("SD_REPORT_ATTENTION: data safe, one step failed: ")
-                                  for line in lines[1:]], [True] if code else [])
+    def test_a_running_gate_skips_before_the_mark(self):
+        self.bloated_disk()
+        _, _, extra = self.sd_pack(have=str(self.mount))
+        sleeps = self.fake / "sleeps"
+        write_stub(self.stubs, "sleep", f'#!/bin/sh\necho x >> "{sleeps}"\n')
+        for key in ("holders", "waiters"):
+            with self.subTest(key=key):
+                gates = json.dumps({"holders": [], "waiters": [], key: [{"label": "sd-local-gate  x"}]})
+                lines = self.run_stage("--apply", extra={**extra, "FAKE_SD_GATES": gates}, **self.BLOATED)
+                self.assert_skipped(lines, "a gate runs or waits (sd-local-gate x)")
+        self.assertFalse(sleeps.exists(), "a busy run waited")
+
+    def test_a_running_build_skips(self):
+        self.bloated_disk()
+        self.assert_skipped(self.run_stage("--apply", extra={"FAKE_BUILD": "0"}, **self.BLOATED), "a build runs")
+
+    def test_an_unreadable_gate_status_skips(self):
+        self.bloated_disk()
+        _, _, extra = self.sd_pack(have=str(self.mount))
+        lines = self.run_stage("--apply", extra={**extra, "FAKE_SD_GATES": "not json"}, **self.BLOATED)
+        self.assert_skipped(lines, "the gate status could not be read")
+
+    def test_an_entry_a_process_holds_is_a_skip(self):
+        # No gate runs, but a test run keeps its folder open: a consumer.
+        self.bloated_disk()
+        (self.mount / "sd-tests-7-example").mkdir()
+        lines = self.run_stage("--apply", extra={
+            "FAKE_LSOF": f"p77\ncpython3\nf1\nn{self.mount}/sd-tests-7-example/x\n"}, **self.BLOATED)
+        self.assert_skipped(lines, "in use by python3 (pid 77, 1 handles) in sd-tests-7-example")
+
+    def test_the_dry_run_names_the_busy_check(self):
+        self.bloated_disk()
+        lines = self.run_stage(**self.BLOATED)
+        self.assertIn(f"  [dry-run] unless a gate or build runs: remove {self.mount}/.tmpdisk-ready; "
+                      "look once for a consumer entry; hdiutil detach /dev/disk10; make it again", lines)
+
+    def test_a_consumer_that_takes_the_disk_after_the_grace_fails_the_run(self):
+        self.bloated_disk()
+        write_stub(self.stubs, "chmod", "#!/bin/sh\nexit 0\n")
+        lines = self.run_stage("--apply", late="sd-local-gate-2-example", **self.BLOATED)
+        self.assertIn(f"  DIFFERS a consumer took {self.mount} during the wait; "
+                      "the next run makes it again", lines)
 
     @property
     def held(self):
@@ -716,7 +640,7 @@ exec /bin/mv "$@"
         # plain ls hides a dot name; the recycle would destroy it.
         self.bloated_disk()
         (self.mount / ".sd-cache").write_text("x")
-        lines = self.run_stage("--apply", extra=self.waited(), **self.BLOATED)
+        lines = self.run_stage("--apply", **self.BLOATED)
         self.assertIn(self.held, lines)
         self.assertEqual(self.mutations(), [])
         self.assertTrue((self.mount / ".sd-cache").is_file())
@@ -724,7 +648,7 @@ exec /bin/mv "$@"
     def test_a_name_with_a_newline_is_not_taken_for_markers(self):
         self.bloated_disk()
         (self.mount / ".fseventsd\n.tmpdisk-ready").mkdir()
-        lines = self.run_stage("--apply", extra=self.waited(), **self.BLOATED)
+        lines = self.run_stage("--apply", **self.BLOATED)
         self.assertIn(self.held, lines)
         self.assertEqual(self.mutations(), [])
 
@@ -732,7 +656,7 @@ exec /bin/mv "$@"
         self.bloated_disk()
         self.mount.chmod(0o300)
         self.addCleanup(self.mount.chmod, 0o755)
-        lines = self.run_stage("--apply", extra=self.waited(), **self.BLOATED)
+        lines = self.run_stage("--apply", **self.BLOATED)
         self.assertIn(self.held, lines)
         self.assertEqual(self.mutations(), [])
 
@@ -758,7 +682,7 @@ exec /bin/mv "$@"
         # The sleep stub plays a gate that read the mark before it went.
         self.bloated_disk()
         write_stub(self.stubs, "sleep", f'#!/bin/sh\nmkdir -p "{self.mount}/sd-tests-1-example"\n')
-        lines = self.run_stage("--apply", extra={"MACHINE_SETUP_TMPDISK_DRAIN": "601"}, **self.BLOATED)
+        lines = self.run_stage("--apply", **self.BLOATED)
         self.assertIn(self.held, lines)
         self.assertEqual(self.mutations(), [])
         self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
@@ -776,7 +700,7 @@ exec /bin/mv "$@"
         # 16, "Resource busy", and the nightly failed and unset the key.
         dev = self.bloated_disk()
         value, _, extra = self.sd_pack(have=str(self.mount))
-        lines = self.run_stage("--apply", fail="detach", fail_rc="16", extra={**extra, **self.waited()}, **self.BLOATED)
+        lines = self.run_stage("--apply", fail="detach", fail_rc="16", extra=extra, **self.BLOATED)
         self.assertIn(f"  DIFFERS {self.mount} is busy: hdiutil detach {dev} exited 16; "
                       f"the next run makes it again; holders: lsof +f -- {self.mount}", lines)
         # The exit stays 0 (a nonzero one pages as data at risk), so the
@@ -794,7 +718,7 @@ exec /bin/mv "$@"
     def busy_with(self, listing, dev=None):
         dev = dev or self.bloated_disk()
         return dev, self.run_stage("--apply", fail="detach", fail_rc="16",
-                                   extra={**self.waited(), "FAKE_LSOF": listing}, **self.BLOATED)
+                                   extra={"FAKE_LSOF": listing}, **self.BLOATED)
 
     def test_a_busy_detach_names_its_holders(self):
         # sd:13712: the 12-12 report said only "run lsof"; by the time
