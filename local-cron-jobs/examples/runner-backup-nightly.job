@@ -15,8 +15,8 @@
 # Nightly at 05:05, sd-db-backup's old slot, after nas-full-copy leaves
 # the share at 05:00 (sd:11551). The step jobs are manual since
 # sd:13704: scheduled beside this, sd-db-backup would take two
-# snapshots a night and halve --keep 14's two weeks. While a step's own
-# job file keeps a calendar, as an edited config copy may, the runner
+# snapshots a night, each kept 90 days. While a step's own job file
+# keeps a calendar, as an edited config copy may, the runner
 # runs no step and names that file in one attention line; the steps'
 # own calendars run (see the README on runner jobs). The hub's profile
 # .cron names this job (operator ruling, sd:13527).
