@@ -178,11 +178,11 @@ tmpdisk_reopen() { # mount
 # disk stays good and keeps its key, and a nonzero exit pages the operator
 # as data at risk. The attention line opens the job's report on Today
 # instead, as the later status pass sees only a disk to reclaim (lane and
-# lead reviews of build 3515). A run with no drain (the satellite refresh
-# sets it to 0) chose not to wait: its busy disk is a skip, and the
-# nightly run drains it.
+# lead reviews of build 3515). A short try (tmpdisk-hourly's 600 s, the
+# satellite refresh's 0) is one of many: its busy disk is a skip, and the
+# nightly run, with the full drain, reports it (sd:13433).
 tmpdisk_unreclaimed() { # what
-  if [ "$TMPDISK_DRAIN" -eq 0 ]; then
+  if [ "$TMPDISK_DRAIN" -le "$TMPDISK_SHORT_DRAIN" ]; then
     echo "  SKIP    $1"
     return 0
   fi
