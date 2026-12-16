@@ -24,6 +24,7 @@ import fnmatch
 import os
 import platform
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -827,6 +828,34 @@ class LegWithSuiteOnly(unittest.TestCase):
             self.assertEqual(1, sum(fnmatch.fnmatch(module, pattern) for pattern in patterns), module)
         self.assertTrue(all(any(fnmatch.fnmatch(module, pattern) for module in modules) for pattern in patterns),
                         "a pattern that matches no module runs no test")
+
+    def test_the_machine_setup_suites_split_its_test_modules_by_stage(self):
+        """sd:13794: each machine-setup suite names the modules of its stages
+        with -k. Every module must match exactly one suite, or it runs twice
+        or never; a new one that matches none is added to its stage's line."""
+        text = (ROOT / "tests/ci-native.sh").read_text().replace("\\\n", " ")
+        lines = re.findall(r"(?m)^\s*run_suite (machine-setup-[1-9]) sh local-machine-setup/machine-setup\.sh test -v (.*)$",
+                           text)
+        self.assertEqual(text.count("run_suite machine-setup-"), len(lines), lines)
+        suites = {}
+        for name, options in lines:
+            words = shlex.split(options)
+            self.assertEqual({"-k"}, set(words[::2]), f"{name} selects by something other than its stages")
+            suites[name] = words[1::2]
+        self.assertEqual(len(lines), len(suites), "a suite name is used twice")
+        modules = sorted(path.stem for path in (ROOT / "local-machine-setup/tests").glob("test_*.py"))
+        self.assertTrue(modules)
+        for module in modules:
+            test = f"tests.{module}.AnyCase.test_any"
+            found = [name for name, patterns in suites.items()
+                     if any(fnmatch.fnmatchcase(test, pattern) for pattern in patterns)]
+            self.assertEqual(1, len(found), f"{module}: {found}")
+        for name, patterns in suites.items():
+            for pattern in patterns:
+                # unittest reads a pattern with no `*` as a substring
+                self.assertRegex(pattern, r"^tests\.test_\w+(\.|_)\*$", name)
+                self.assertTrue(any(fnmatch.fnmatchcase(f"tests.{module}.AnyCase.test_any", pattern)
+                                    for module in modules), f"{name}: {pattern} matches no module")
 
     def test_a_scoped_leg_runs_only_the_suites_of_its_folders(self):
         """sd:11314: SUITE_FOLDERS names the folders whose suites run; a
