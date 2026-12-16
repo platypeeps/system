@@ -497,14 +497,16 @@ valid_profile() {
 
 # Runs python3 -c CODE as sd-serve does: on the PATH its installed plist
 # sets, as launchd finds it, else on the caller's (sd:6463 review). Prints
-# nothing when it fails.
+# nothing and fails when python3 fails or prints nothing.
 serve_python3() { # code
   _pp=$(plutil -extract EnvironmentVariables.PATH raw -o - \
     "$HOME/Library/LaunchAgents/$LABEL_PREFIX.sd-serve.plist" 2>/dev/null) || _pp=$PATH
-  PATH=$_pp python3 -c "$1" 2>/dev/null || :
+  _out=$(PATH=$_pp python3 -c "$1" 2>/dev/null) && [ -n "$_out" ] || return 1
+  printf '%s\n' "$_out"
 }
 
-# Where sd-serve's python3 is installed (sys.base_prefix); empty when it fails.
+# Where sd-serve's python3 is installed (sys.base_prefix); fails when the
+# probe does.
 python_prefix() {
   serve_python3 'import sys; print(sys.base_prefix)'
 }
@@ -524,17 +526,18 @@ stale_pins() {
 # after an upgrade is (sd:7059 review). A framework build, as brew's, runs
 # as its Python.app; any other, as the uv one (sd:6492), as its executable,
 # listed by its real path. Nothing where sd-serve is not installed.
+# Fails when sd-serve's python3 does not answer: unknown, not allowed
+# (sd:13879 ruling #136487).
 unallowed_python() {
   [ -f "$HOME/Library/LaunchAgents/$LABEL_PREFIX.sd-serve.plist" ] || return 0
   _fw=/usr/libexec/ApplicationFirewall/socketfilterfw
   if command -v socketfilterfw >/dev/null 2>&1; then _fw=$(command -v socketfilterfw); fi
   [ -x "$_fw" ] || return 0
-  _app=$(python_prefix)
+  _app=$(python_prefix) || return 1
   case $_app in
-    "") return 0 ;;
     */Python.framework/*) _app="$_app/Resources/Python.app" ;;
-    *) _app=$(serve_python3 'import os, sys; print(os.path.realpath(sys.executable))')
-       [ -n "$_app" ] || return 0 ;;
+    *) _app=$(serve_python3 'import os, sys; print(os.path.realpath(sys.executable))') \
+         || return 1 ;;
   esac
   firewall_allows "$_app" || echo "$_app"
 }
@@ -572,12 +575,16 @@ mosh_firewall() {
 # sd-serve's python when the firewall does not allow it, reported; a brew
 # Python.app is added and allowed under --apply through the repair drop-in's
 # sudo -n (sd:7059). A uv python's fix stays the operator's (sd:6492).
-# Fails when the allow does, so the upgrade sweep counts it. Sets
-# PY_FW_OK=1 only when the firewall allows that python, or this run allowed
-# it: python_services restarts sd-serve onto it only then (sd:13879).
+# Fails when the allow or the probe of that python does, so the upgrade
+# sweep counts it. Sets PY_FW_OK=1 only when the firewall allows that
+# python, or this run allowed it: python_services restarts sd-serve onto
+# it only then (sd:13879); a failed probe allows nothing (#136487).
 python_firewall() {
   PY_FW_OK=0
-  _bp=$(unallowed_python)
+  if ! _bp=$(unallowed_python); then
+    echo "  FAILED  sd-serve's python3 did not answer; firewall not checked"
+    return 1
+  fi
   [ -n "$_bp" ] || { PY_FW_OK=1; return 0; }
   echo "  DIFFERS firewall does not allow $_bp; allow it: System Settings > Network > Firewall > Options"
   case $_bp in */Python.framework/*/Resources/Python.app) ;; *) return 0 ;; esac

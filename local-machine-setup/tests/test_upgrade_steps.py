@@ -1418,7 +1418,7 @@ class UpgradeStepTest(unittest.TestCase):
         self.kickstart = f"kickstart -k gui/{os.getuid()}/{fixture_config.LABEL_PREFIX}.sd-dashboard"
         return {"LSOF_FILE": str(files), "LAUNCHD": str(launchd)}
 
-    def serve_on_old_keg(self, framework=True):
+    def serve_on_old_keg(self, framework=True, broken=False):
         """sd-serve on the replaced keg too, its plist's PATH at a python3
         the firewall does not list: brew's Python.app, which the sweep
         allows through sudo -n, or a uv python, whose allow stays the
@@ -1426,7 +1426,7 @@ class UpgradeStepTest(unittest.TestCase):
         env = self.python_upgrade(700, serve="3.15.2")  # 700: lsof is never empty
         self.serve_kick = self.kickstart.replace("sd-dashboard", "sd-serve")
         served = self.tmp_path / "served"
-        write_exec(served / "python3", SERVED_STUB)
+        write_exec(served / "python3", "#!/bin/sh\nexit 1\n" if broken else SERVED_STUB)
         agents = self.home / "Library/LaunchAgents"
         agents.mkdir(parents=True)
         (agents / f"{fixture_config.LABEL_PREFIX}.sd-serve.plist").write_bytes(plistlib.dumps(
@@ -1489,6 +1489,26 @@ class UpgradeStepTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual(self.logged("fw.log"), [f"--add {self.serve_app}"])
         self.assertEqual(self.logged("launchd/log"), [self.kickstart])
+
+    def test_a_failed_python_probe_leaves_sd_serve_running(self):
+        """REGRESSION (sd:13879 ruling #136487). sd-serve's new python3
+        did not start, the probe printed nothing, and the sweep took that
+        as an allowed python and restarted sd-serve onto it."""
+        result = self.run_verb("upgrade", "--apply", **self.serve_on_old_keg(broken=True))
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.logged("fw.log"), [])
+        self.assertEqual(self.logged("launchd/log"), [self.kickstart])
+        self.assertIn(f"{fixture_config.LABEL_PREFIX}.sd-serve not restarted", result.stdout)
+        self.assertRegex(result.stdout, r"failed steps: python firewall, .*python services")
+
+    def test_a_quiet_week_with_a_failed_python_probe_leaves_sd_serve_running(self):
+        result = self.run_verb("upgrade-report", BREW_QUIET="1", **self.serve_on_old_keg(broken=True))
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.logged("fw.log"), [])
+        self.assertEqual(self.logged("launchd/log"), [self.kickstart])
+        self.assertIn(f"{fixture_config.LABEL_PREFIX}.sd-serve not restarted", result.stdout)
 
     def test_an_upgrade_keeps_the_python_keg_in_use_and_restarts_its_service(self):
         """REGRESSION (sd:14143). brew removed the keg the dashboard, the lane
