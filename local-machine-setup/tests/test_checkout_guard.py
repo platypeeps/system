@@ -166,10 +166,51 @@ class CheckoutGuard(unittest.TestCase):
         self.assertDenied(self.decide("Write", file_path=str(self.worktree / "into/../x.md")), self.system)
         self.assertEqual(self.decide("Write", file_path=str(self.worktree / "a/../x.md")), "allow")
 
+    #: How a walk ends: the write the guard reads, and the path it writes.
+    WALK_WRITES = (("touch mark", "mark"), ("touch ../mark", "../mark"),
+                   ("echo a > ${PWD%/*}/mark", "${PWD%/*}/mark"), ("touch $OLDPWD/mark", "$OLDPWD/mark"))
+
+    def bash_targets(self, wrap, walk, write, cwd):
+        """Where the real bash, taking WALK from CWD inside WRAP, would put
+        WRITE's file. `note` stands in for the write: it logs the path in the
+        fixture and opens nothing else, as a walk may leave the fixture."""
+        base = self.worktree.parent.parent
+        log, note = base / "noted", base / "bin/note"
+        if not note.exists():
+            note.parent.mkdir()
+            note.write_text('#!/bin/sh\ncase $1 in /*) p=$1 ;; *) p=$(pwd -P)/$1 ;; esac\n'
+                            'printf "%s\\n" "$p" >> "$NOTED"\n')
+            note.chmod(0o755)
+        log.write_text("")
+        subprocess.run(["/bin/bash", "-c", wrap.format(f"{walk}note {write[1]}")], cwd=cwd,
+                       env={**self.env, "PWD": str(cwd), "PATH": f"{note.parent}:/usr/bin:/bin", "NOTED": str(log)},
+                       capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+        return [pathlib.Path(os.path.realpath(line)) for line in log.read_text().splitlines()]
+
+    def test_a_walk_in_the_real_bash_writes_no_file(self):
+        """Review of sd:14132: a walk may climb out of the fixture, where a
+        write landed in the machine's temporary folder or truncated a file
+        there. So bash names the path and writes nothing, wherever it is."""
+        base = self.worktree.parent.parent
+        kept = [folder / "mark" for folder in (self.worktree, self.worktree.parent, base)]
+        for mark in kept:
+            mark.write_text("the operator's\n")
+        stamps = [mark.stat().st_mtime_ns for mark in kept]
+        before = sorted(base.rglob("mark"))
+        # One `cd ..`, so this test itself stays in the fixture if it fails.
+        for write, target in zip(self.WALK_WRITES, (self.worktree.parent, base, base, self.worktree)):
+            for wrap in ("{}", "bash -c '{}'"):
+                with self.subTest(write=write, wrap=wrap):
+                    found = self.bash_targets(wrap, "cd .. && ", write, self.worktree)
+                    self.assertEqual([mark.read_text() for mark in kept], ["the operator's\n"] * 3)
+                    self.assertEqual([mark.stat().st_mtime_ns for mark in kept], stamps)
+                    self.assertEqual(sorted(base.rglob("mark")), before)
+                    self.assertEqual(found, [target / "mark"])
+
     def test_no_walk_bash_takes_into_the_checkout_is_allowed(self):
         """sd:14132, a property over random walks through links: where the
-        real bash writes in the checkout, the guard refuses the line, nested
-        and cut short too. No line makes the reader fail."""
+        real bash would write in the checkout, the guard refuses the line,
+        nested and cut short too. No line makes the reader fail."""
         outside = self.linked()
         (outside / "sub/back").symlink_to(self.system)
         (self.system / "docs").mkdir()
@@ -177,22 +218,17 @@ class CheckoutGuard(unittest.TestCase):
         steps = ("cd link", "cd ..", "cd link/..", "cd -P link/..", "cd -P ..", "cd docs/../link", "cd back",
                  "cd back/link/..", "cd -", "cd \"$PWD/..\"", "cd ${PWD%/*}", "pushd link/..", "pushd ..", "popd",
                  "cd ../..", "cd into/..", "cd into", "set -P", "set +P", "cd missing/..", "cd .//link/./..")
-        writes = ("touch mark", "touch ../mark", "echo a > ${PWD%/*}/mark", "touch $OLDPWD/mark")
         wraps = ("{}", "({})", "{{ {}; }}", "if true; then {}; fi", "bash -c '{}'", "eval '{}'")
-        base = self.worktree.parent.parent
         for _ in range(400):
-            walk = rng.choice((" && ", "; ")).join(rng.choices(steps, k=rng.randint(1, 4)) + [rng.choice(writes)])
-            command = rng.choice(wraps).format(walk)
+            walk = rng.choice((" && ", "; ")).join(rng.choices(steps, k=rng.randint(1, 4)) + [""])
+            wrap, write = rng.choice(wraps), rng.choice(self.WALK_WRITES)
+            command = wrap.format(walk + write[0])
             cwd = rng.choice((self.system, self.worktree, self.worktree / "into"))
-            subprocess.run(["/bin/bash", "-c", command], cwd=cwd, env={**self.env, "PWD": str(cwd)},
-                           capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
-            marks = [pathlib.Path(folder) / "mark" for folder, _, files in os.walk(base) if "mark" in files]
-            for mark in marks:
-                mark.unlink()
+            marks = self.bash_targets(wrap, walk, write, cwd)
             refused = denies(BRANCH, command, cwd, self.env, [self.system])
             if any(self.system in mark.parents for mark in marks):
                 wrote += 1
-                self.assertTrue(refused, f"bash wrote {marks} from {cwd}: {command!r}")
+                self.assertTrue(refused, f"bash writes {marks} from {cwd}: {command!r}")
             # cut anywhere, it is refused, allowed or unsplittable, and never a fault
             denies(BRANCH, command[:rng.randrange(len(command))], cwd, self.env, [self.system])
         self.assertGreater(wrote, 30, "the walks reach the checkout too seldom to show anything")
