@@ -591,6 +591,25 @@ class HeldLockSyncTest(unittest.TestCase):
         self.assertIn("skipped: 1 checkout(s), a git lock is held", result.stdout)
         self.assertTrue(lock.exists())
 
+    def test_a_git_that_exited_but_is_not_reaped_keeps_no_lock(self):
+        """REGRESSION (sd:14323). A git that exits between the pgrep and the
+        lsof is a zombie until its parent reaps it: lsof reads nothing, ps
+        still lists it, and sync took it for a live git it could not read.
+        A zombie has no open file and no cwd, so it holds no lock."""
+        f = self.fixture()
+        _, lock = self.held(f, 1)
+        gone = subprocess.Popen(["true"])
+        self.addCleanup(gone.wait)
+        # WNOWAIT: wait for the exit, and leave the zombie unreaped.
+        os.waitid(os.P_PID, gone.pid, os.WEXITED | os.WNOWAIT)
+        # macOS's pgrep leaves a zombie out; the race is one listed alive.
+        (f.bin / "pgrep").write_text(f"#!/bin/sh\necho {gone.pid}\n")
+
+        result = f.run("sync", expect=0)
+
+        self.assertRegex(result.stdout, r"removed stale \S*/\.git/index\.lock, 60 min old")
+        self.assertFalse(lock.exists(), "a git that had exited kept the stale lock")
+
     def test_a_lock_younger_than_24_hours_is_skipped_with_its_age(self):
         """NEW. Operator ruling on sd:6308: under 24 h is a skip that
         lists the lock's age."""
