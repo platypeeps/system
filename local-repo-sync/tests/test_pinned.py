@@ -388,10 +388,11 @@ class HeldLockSyncTest(unittest.TestCase):
         os.utime(lock, (then, then))
         return repo, lock
 
-    def hold(self, f, cwd):
+    def hold(self, f, cwd, own=True):
         """A process named git, as pgrep sees it, running in CWD until the
         case ends. A symlink keeps sleep's signature, which a
-        copy loses on macOS."""
+        copy loses on macOS. With own=False it stands for another session's
+        git, which the fixture's pgrep does not list."""
         holder = f.tmp / "holder"
         holder.mkdir(exist_ok=True)
         git = holder / "git"
@@ -400,7 +401,26 @@ class HeldLockSyncTest(unittest.TestCase):
         proc = subprocess.Popen([str(git), "300"], cwd=cwd)
         self.addCleanup(proc.wait)
         self.addCleanup(proc.kill)
+        if own:
+            with f.own_gits.open("a") as pids:
+                pids.write(f"{proc.pid}\n")
         return proc
+
+    def test_another_sessions_unreadable_git_keeps_no_fixture_lock(self):
+        """REGRESSION (sd:13879). git_busy asks about every git of the user,
+        and one lsof cannot read is an unknown answer, so another gate's git
+        kept the fixture's stale lock and failed the suite now and then. The
+        fixture's pgrep lists only the gits a case started for it."""
+        f = self.fixture()
+        _, lock = self.held(f, 1)
+        self.hold(f, f.tmp, own=False)
+        (f.bin / "lsof").write_text("#!/bin/sh\nexit 1\n")
+        (f.bin / "lsof").chmod(0o755)
+
+        result = f.run("sync", expect=0)
+
+        self.assertRegex(result.stdout, r"removed stale \S*/\.git/index\.lock, 60 min old")
+        self.assertFalse(lock.exists(), "another session's git kept the stale lock")
 
     def test_a_stale_lock_no_git_process_holds_is_removed_and_pulled(self):
         """NEW. sd:6480: a lock LOCK_CLEAR_MINUTES old in a checkout no
