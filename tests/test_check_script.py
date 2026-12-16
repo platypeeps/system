@@ -847,10 +847,12 @@ class LegWithSuiteOnly(unittest.TestCase):
     def test_the_lib_suites_run_when_lib_is_in_scope(self):
         """sd:11314 class pass: lib's suites read every tool folder, so
         the scope names lib for any tool change and its lines then run."""
-        for name in ("test_config.py", "test_bounded.py", "test_runtime_move.py"):
+        for name in ("test_config.py", "test_bounded.py", "test_runtime_move.py",
+                     "test_brew_python.py"):
             (self.root / "lib/tests").mkdir(parents=True, exist_ok=True)
             (self.root / "lib/tests" / name).write_text("print('Ran 1 test in 0.001s')\n")
-        for folders, ran in (("local-none", []), ("local-none lib", ["lib", "lib-bounded", "lib-runtime-move"])):
+        for folders, ran in (("local-none", []),
+                             ("local-none lib", ["lib", "lib-bounded", "lib-brew-python", "lib-runtime-move"])):
             with self.subTest(folders=folders):
                 done = subprocess.run(["bash", str(self.root / "tests/ci-native.sh"), "leg", "tools"],
                                       cwd=self.root, capture_output=True, text=True, stdin=subprocess.DEVNULL,
