@@ -321,6 +321,10 @@ SD_HUB_ROLE_SEEDED="needs-sweep-nightly mirror-sync-nas skill-intake-weekly runn
 # database (sd:7932). `agent` prints labels, `cron` job names.
 # And shadow-sync-nightly, the hourly job's old name (sd:13815).
 SD_HUB_ROLE_EXCEPT="cron.mirror-sync-nightly cron.mirror-sync-nas cron.shadow-sync-nightly"
+# Role cron jobs under an old name, as old:new (sd:13815). Promote
+# refuses a job file under the old name and stops its plist at step 8;
+# the hand-back stops it with the role's before the snapshot.
+SD_HUB_ROLE_OLD="shadow-sync-nightly:shadow-sync-hourly"
 
 # The logins the hub role needs (sd:5986). No machine copies a login or a
 # secret, and readiness tests none (#31094): the operator logs in on the

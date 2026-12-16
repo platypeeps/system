@@ -440,10 +440,8 @@ print("no-ntfy" if unset("NTFY_TOPIC") else "ntfy", *(k for k in ("NOTIFY_EMAIL_
   # sd:10433: a promoted hub runs the shared hourly shadow-sync job with its
   # lock retries; a standby's own copy wins cron-jobs.sh's lookup (job_file)
   # and ran daily, leaving alerts a day stale. A missing one reads above.
-  # sd:13815: the job was shadow-sync-nightly. A shared copy under that
-  # name is renamed, not joined by a new copy: both would run each hour.
+  hr_shared="$(st_config_dir cron-jobs)/jobs"
   if hr_ss=$(cron_job_file shadow-sync-hourly); then
-    hr_shared="$(st_config_dir cron-jobs)/jobs"
     if [ "$hr_ss" = "$hr_shared/shadow-sync-hourly.job" ]; then
       echo "  ok      shadow-sync-hourly runs the shared job file"
     elif [ -n "$hr_ss" ] && [ -f "$hr_shared/shadow-sync-hourly.job" ]; then
@@ -451,12 +449,23 @@ print("no-ntfy" if unset("NTFY_TOPIC") else "ntfy", *(k for k in ("NOTIFY_EMAIL_
     elif [ -n "$hr_ss" ]; then
       # Removing the copy alone leaves no job file: name the shared one too.
       echo "  NOT-READY $hr_ss overrides the shared hourly job; remove the host copy, and copy local-cron-jobs/examples/shadow-sync-hourly.job to $hr_shared/"
-    elif [ -f "$hr_shared/shadow-sync-nightly.job" ]; then
-      echo "  NOT-READY $hr_shared/shadow-sync-nightly.job is the job's old name; rename it shadow-sync-hourly.job (sd:13815)"
     fi
   else
     echo "  NOT-READY the shadow-sync-hourly job file could not be looked up"
   fi
+  # sd:13815: a role job file under an old name. The cron stage installs
+  # a host or extra copy, and a profile line a shared one, beside the new
+  # name, so both would run: a shared copy is renamed, any other removed.
+  for hr_pair in $SD_HUB_ROLE_OLD; do
+    hr_old=${hr_pair%%:*} hr_new=${hr_pair#*:}
+    if ! hr_of=$(cron_job_file "$hr_old"); then
+      echo "  NOT-READY the $hr_old job file could not be looked up"
+    elif [ "$hr_of" = "$hr_shared/$hr_old.job" ]; then
+      echo "  NOT-READY $hr_of is the job's old name; rename it $hr_new.job (sd:13815)"
+    elif [ -n "$hr_of" ]; then
+      echo "  NOT-READY $hr_of is the job's old name; remove it: the shared $hr_new runs in its place (sd:13815)"
+    fi
+  done
   hr_dest=$(hourly_destination) || hr_dest=
   hr_rc=0
   [ -z "$hr_dest" ] || bound_step 10 test -d "$(dirname "$hr_dest")" 2>/dev/null || hr_rc=$?
@@ -870,6 +879,12 @@ for peer in (status.get("Peer") or {}).values():
     for st in sd cron agents; do
       sh "$SELF" update "$st" --apply || promote_refuse "the $st stage did not finish; rerun"
     done
+    # A role job under its old name, installed before its rename, would
+    # run beside the new one the stages just installed (sd:13815).
+    for ho in $(hub_role_old); do
+      "$ROOT/local-cron-jobs/cron-jobs.sh" uninstall "$ho" </dev/null >/dev/null ||
+        promote_refuse "the $ho job, the old name of a role job, did not stop; rerun once its run ends"
+    done
     # A stage that cannot read the fence skips the role and still exits 0;
     # so a fresh probe here, and launchd for each label below.
     HUB_HOLDER=""
@@ -890,6 +905,18 @@ for peer in (status.get("Peer") or {}).values():
   # role labels too, run on their own calendars (sd:13704).
   seed_dir=$(cron_jobs_dir 2>/dev/null) || seed_dir=""
   runner_hold "$(hub_role_labels cron)" >/dev/null
+  # An old name launchd still runs sends the marker back to step 8, which
+  # stops it (sd:13815).
+  for ho in $(hub_role_old); do
+    lr=0
+    launchctl print "gui/$(id -u)/$LABEL_PREFIX.cron.$ho" >/dev/null 2>&1 || lr=$?
+    case "$lr" in
+      113) ;;
+      0) marker_set step 8
+         promote_refuse "launchd still runs $LABEL_PREFIX.cron.$ho, the old name of a role job; rerun once it stops" ;;
+      *) promote_refuse "could not ask launchd whether $LABEL_PREFIX.cron.$ho stopped (launchctl print exited $lr); rerun" ;;
+    esac
+  done
   for hr_label in $(hub_role_labels agent) $(hub_role_labels cron | sed "s/^/$LABEL_PREFIX.cron./"); do
     ! printf '%s\n' $held_runners | sed "s/^/$LABEL_PREFIX.cron./" | grep -qxF -- "$hr_label" || continue
     if [ -f "$HOME/Library/LaunchAgents/$hr_label.plist" ]; then
@@ -1245,7 +1272,8 @@ promote_undo() { # marker step
     # Step 1: no hub-role job or agent runs after the hand-back snapshot. A
     # job that is running holds its lock, and its uninstall refuses. A label
     # launchd still runs is stopped whether or not its plist is there.
-    for uj in $(hub_role_labels cron); do
+    # A role job's old name too: one installed before its rename (sd:13815).
+    for uj in $(hub_role_labels cron) $(hub_role_old); do
       "$ROOT/local-cron-jobs/cron-jobs.sh" uninstall "$uj" </dev/null ||
         undo_restart "the $uj job did not stop; rerun once its run ends"
     done
@@ -1260,7 +1288,7 @@ promote_undo() { # marker step
     # cron-jobs.sh uninstall removes the plist even when its bootout fails, so
     # launchd, not the plist, says each label stopped (round 4). Only print's
     # 113 is "not loaded"; any other answer is none.
-    for ul in $(hub_role_labels cron | sed "s/^/$LABEL_PREFIX.cron./") $(hub_role_labels agent); do
+    for ul in $( { hub_role_labels cron; hub_role_old; } | sed "s/^/$LABEL_PREFIX.cron./") $(hub_role_labels agent); do
       lr=0
       launchctl print "gui/$(id -u)/$ul" >/dev/null 2>&1 || lr=$?
       case "$lr" in

@@ -646,6 +646,39 @@ class Promote(PromoteCase):
                       f"rename it shadow-sync-hourly.job (sd:13815)", out)
         self.assertNotIn("copy local-cron-jobs/examples/shadow-sync-hourly.job", out)
 
+    def test_a_copy_of_its_own_under_the_old_name_is_not_ready(self):
+        """Review of sd:13815: a host or extra copy named shadow-sync-nightly
+        read ok beside the shared hourly file, and the cron stage then ran
+        both names each hour. Each folder of its own is NOT-READY."""
+        host = self.config / "cron-jobs/jobs" / "standby-host"
+        extra = self.tmp / "extra-jobs"
+        for folder, env in ((host, {"CRON_JOBS_HOST": "standby-host"}),
+                            (extra, {"CRON_JOBS_EXTRA_DIRS": str(extra)})):
+            with self.subTest(folder=folder.name):
+                folder.mkdir()
+                own = folder / "shadow-sync-nightly.job"
+                own.write_text('JOB_SCHEDULE="20 * * * *"\nJOB_COMMAND="true"\n')
+                out = self.run_promote(**env).stdout
+                self.assertIn(f"NOT-READY {own} is the job's old name; remove it: "
+                              f"the shared shadow-sync-hourly runs in its place (sd:13815)", out)
+                self.run_promote("--apply", expect=1, **env)
+                self.assertEqual([], self.moved())
+                shutil.rmtree(folder)
+
+    def test_promotion_stops_the_old_name_left_loaded(self):
+        """Review of sd:13815: a plist installed under the old name before
+        the rename kept running beside the role's shadow-sync-hourly."""
+        old = f"{PREFIX}.cron.shadow-sync-nightly"
+        agents = self.fixture.home / "Library/LaunchAgents"
+        agents.mkdir(parents=True, exist_ok=True)
+        (agents / f"{old}.plist").write_text("<plist/>\n")
+        (self.tmp / "stub.log.loaded").write_text(f"{old}\n")
+        self.run_promote("--apply")
+        self.assertIsNone(self.marker_step())
+        self.assertNotIn(old, self.installed())
+        self.assertNotIn(old, (self.tmp / "stub.log.loaded").read_text().split())
+        self.assertIn(f"{PREFIX}.cron.shadow-sync-hourly", self.installed())
+
     def test_the_old_name_stays_hub_only_but_is_no_role_job(self):
         """sd:13815: a satellite still sweeps an old cron.shadow-sync-nightly
         plist as hub only, while the role installs only the new name."""

@@ -629,6 +629,31 @@ class Undo(PromoteCase):
         stopped = [i for i, line in enumerate(self.log.read_text().splitlines()) if "bootout gui/" in line and line.endswith(label)]
         self.assertTrue(stopped and stopped[0] < backup, "the listed role label was not stopped before the snapshot")
 
+    def test_the_old_shadow_sync_name_stops_before_the_snapshot(self):
+        """Review of sd:13815: a role job under its old name, installed
+        before the rename, wrote after the hand-back snapshot."""
+        old = f"{PREFIX}.cron.shadow-sync-nightly"
+        (self.fixture.home / f"Library/LaunchAgents/{old}.plist").write_text("<plist/>\n")
+        with open(self.loaded, "a") as f:
+            f.write(f"{old}\n")
+        self.run_undo("--apply", expect=1)
+        self.assertEqual("3", self.marker_step())
+        self.assertNotIn(old, self.still_loaded())
+        self.assertNotIn(old, self.installed())
+        lines = self.log.read_text().splitlines()
+        backup = next(i for i, line in enumerate(lines) if "backup --destination" in line)
+        stopped = [i for i, line in enumerate(lines) if "bootout gui/" in line and line.endswith(old)]
+        self.assertTrue(stopped and stopped[0] < backup, "the old name was not stopped before the snapshot")
+
+    def test_the_old_shadow_sync_name_launchd_still_runs_takes_no_snapshot(self):
+        old = f"{PREFIX}.cron.shadow-sync-nightly"
+        (self.fixture.home / f"Library/LaunchAgents/{old}.plist").write_text("<plist/>\n")
+        with open(self.loaded, "a") as f:
+            f.write(f"{old}\n")
+        result = self.run_undo("--apply", expect=1, STUB_BOOTOUT_FAIL=old)
+        self.assertIn(f"launchd still runs {old}; rerun once it stops", result.stderr)
+        self.assertEqual([], self.calls("backup --destination"))
+
     def test_a_role_that_does_not_start_again_is_named(self):
         """The restart's stages log a failed bootstrap and exit 0; launchd says it."""
         label = f"{PREFIX}.cron.sd-db-backup-hourly"
