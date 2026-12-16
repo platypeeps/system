@@ -11,6 +11,7 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 . "$DIR/../lib/config.sh"
 . "$DIR/../lib/bounded.sh"
 . "$DIR/../lib/mas_app.sh"
+. "$DIR/../lib/toolchain_busy.sh"
 
 CONF_DIR="$(st_config_dir maintenance)"
 CONF="$CONF_DIR/maintenance.conf"
@@ -649,33 +650,6 @@ exec 3>&2
 # shellcheck disable=SC2034 # read by st_step in lib/bounded.sh
 ST_STEP_FD3=1
 
-# An Xcode or Command Line Tools install swaps the compiler under what runs
-# it (sd:14307). Succeed, with WHY set, while a gate holds or waits for a
-# slot or a compiler runs, and when neither can be told. Asked right before
-# each install, as a gate can start during the one before. A machine with no
-# command pack has no gates. stdin is not the caller's list.
-toolchain_busy() {
-  sd="${SD_PACK_ROOT:-$HOME/repos/platypeeps/sd-workflow}/bin/sd"
-  if [ -x "$sd" ]; then
-    WHY="the gate status could not be read"
-    st_step 60 "$sd" gate status --json > "$TMPD/gates" 2>/dev/null < /dev/null || return 0
-    gates_rc=0
-    gates=$(python3 "$DIR/gate_busy.py" < "$TMPD/gates") || gates_rc=$?
-    case $gates_rc in
-      0) WHY="a gate runs or waits ($gates)"; return 0 ;;
-      3) ;;
-      *) return 0 ;;
-    esac
-  fi
-  build_rc=0
-  st_step 30 pgrep -x 'cargo|rustc|clang|swift-build|xcodebuild' > /dev/null < /dev/null || build_rc=$?
-  case $build_rc in
-    0) WHY="a build runs" ;;
-    1) return 1 ;;
-    *) WHY="the process list could not be read" ;;
-  esac
-}
-
 # A probe runs none of this: only the safe cleanup below (sd:10426).
 if [ "$PROBE" -eq 0 ]; then
   # `run` installs what is pending (sd:6927) as root through sudo -A, which
@@ -699,8 +673,8 @@ if [ "$PROBE" -eq 0 ]; then
     while read -r act label; do
       tools=0
       case $label in "Command Line Tools"*|Xcode*) tools=1 ;; esac
-      if [ "$APPLY" -eq 1 ] && [ "$act" != restart ] && [ "$tools" -eq 1 ] && toolchain_busy; then
-        action "deferred macOS update $label: $WHY; the next run tries again"
+      if [ "$APPLY" -eq 1 ] && [ "$act" != restart ] && [ "$tools" -eq 1 ] && st_toolchain_busy "$DIR/../lib"; then
+        action "deferred macOS update $label: $ST_BUSY_WHY; the next run tries again"
       elif [ "$APPLY" -eq 1 ] && [ "$act" != restart ]; then
         if st_step 1800 sudo -A softwareupdate -i "$label" > "$TMPD/su.out" 2>&1; then
           action "installed macOS update $label"
@@ -745,9 +719,8 @@ if [ "$PROBE" -eq 0 ]; then
         # No id would make `mas upgrade` take every app at once again.
         case $id in ''|*[!0-9]*) continue ;; esac
         name=$(echo "$app" | sed -e 's/^ *[0-9]* *//' -e 's/ *([^()]*)$//')
-        # 497799835 is Xcode.
-        if [ "$id" = 497799835 ] && toolchain_busy; then
-          action "deferred App Store upgrade $name: $WHY; the next run tries again"
+        if [ "$id" = "$ST_XCODE_ID" ] && st_toolchain_busy "$DIR/../lib"; then
+          action "deferred App Store upgrade $name: $ST_BUSY_WHY; the next run tries again"
           continue
         fi
         # A running app makes the installer ask, and no one answers under

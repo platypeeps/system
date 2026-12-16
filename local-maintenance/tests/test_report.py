@@ -43,7 +43,6 @@ class Harness(unittest.TestCase):
         shutil.copy(FOLDER / "maintenance.sh", self.tmp / "local-maintenance")
         shutil.copy(FOLDER / "prune_move.py", self.tmp / "local-maintenance")
         shutil.copy(FOLDER / "in_use.py", self.tmp / "local-maintenance")
-        shutil.copy(FOLDER / "gate_busy.py", self.tmp / "local-maintenance")
         shutil.copytree(LIB, self.tmp / "lib", ignore=shutil.ignore_patterns("tests", "__pycache__"))
         self.sent = self.tmp / "notify-calls"
         _stub(self.tmp / "local-notify" / "notify.sh", f'printf "%s\\n" "$@" >> "{self.sent}"\n')
