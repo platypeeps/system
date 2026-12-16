@@ -211,7 +211,9 @@ throwaway home, not a service control.
 
 It does this twice: for the newest nightly snapshot in `sd-backups/`, which
 may be 36 hours old, and for the newest hourly copy in `sd-backups-hourly/`,
-which may be 3 hours old. A missing hourly folder fails the run, as a missing
+which may be 3 hours old, counted from the end of a nas-full-copy run that
+held the share while it went stale (sd:14470): the hourly copy skips while
+that run writes. A missing hourly folder fails the run, as a missing
 nightly one does. Schedule the run away from :50, when the hourly copy is
 writing its newest directory.
 

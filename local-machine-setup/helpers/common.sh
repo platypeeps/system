@@ -549,7 +549,10 @@ mosh_firewall() {
   _fw=/usr/libexec/ApplicationFirewall/socketfilterfw
   if command -v socketfilterfw >/dev/null 2>&1; then _fw=$(command -v socketfilterfw); fi
   [ -x "$_fw" ] || return 0
-  _bp=$(bound_step 60 brew --prefix 2>/dev/null) || return 0
+  # A brew that does not answer is no clean firewall: status counts the
+  # UNKNOWN line (sd:14458).
+  _bp=$(bound_step 60 brew --prefix 2>/dev/null) || {
+    echo "  UNKNOWN mosh firewall: brew --prefix did not answer"; return 0; }
   [ -x "$_bp/opt/mosh/bin/mosh-server" ] || return 0
   _ms="$(cd -P "$_bp/opt/mosh/bin" && pwd)/mosh-server"
   if ! codesign -dv "$_ms" >/dev/null 2>&1; then

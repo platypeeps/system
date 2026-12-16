@@ -56,6 +56,7 @@ Ask one question at a time, the recommended option first, marked "(Recommended)"
 In a grill session, rule on routine questions yourself, each in `sd task note`, ask only where options differ in money, risk or a ruling, and end with one veto table.
 Unattended, file a question with `sd task note --kind question` and continue independent work.
 Record an answer with `sd task note N "<ruling>" --kind decision --answers <note>`: a bare decision leaves it waiting (sd:5014).
+Rule split-PR and close-as-fixed questions yourself in a `--kind decision` note with the evidence; deletes stay ask-class (sd:14453).
 Write a park trigger as an sd item that must reach done, or a named measurement with an owner and a date (sd:3355).
 Name every work item with its repo, as `pack sd:5098`.
 Run every step yourself; ask the operator only when no tool can; script a step that keeps failing.
