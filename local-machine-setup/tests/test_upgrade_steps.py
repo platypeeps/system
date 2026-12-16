@@ -1572,6 +1572,19 @@ class UpgradeStepTest(unittest.TestCase):
             return env
         self.assert_sd_serve_stays(case, "its plist names no PATH")
 
+    def test_an_unreadable_plist_restarts_no_sd_serve(self):
+        """REGRESSION (sd:14420). plutil could not read sd-serve's plist,
+        though it names a PATH; the probe ran the caller's python3, which
+        the firewall allowed, and the sweep restarted sd-serve onto it."""
+        def case():
+            env = self.serve_on_old_keg()
+            write_exec(self.stubs / "python3", SERVED_STUB)  # the caller's
+            write_exec(self.stubs / "plutil", "#!/bin/sh\nexit 1\n")
+            (self.tmp_path / "fw.log.apps").write_text(
+                f"1 : {self.serve_app} \n             (Allow incoming connections)\n")
+            return env
+        self.assert_sd_serve_stays(case, "its plist names no PATH")
+
     def test_a_missing_plist_restarts_no_loaded_sd_serve(self):
         """REGRESSION (sd:13879 ruling #137010): with no plist the firewall
         check returned at once and counted as an allowed python."""
