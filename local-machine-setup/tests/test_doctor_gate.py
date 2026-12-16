@@ -491,14 +491,20 @@ class BackupAge(PromoteCase):
         hub = self.answering_hub()
         older = self.snapshot(datetime.timedelta(hours=30))
 
+        def database(folder):
+            # The pack zstd-compresses every snapshot in a root but the
+            # newest (pack sd:13607): damage whichever file it holds.
+            raw = folder / "sd.db"
+            return raw if raw.exists() else folder / "sd.db.zst"
+
         def flip_a_byte(folder):
-            data = bytearray((folder / "sd.db").read_bytes())
+            data = bytearray(database(folder).read_bytes())
             data[-1] ^= 0xFF
-            (folder / "sd.db").write_bytes(bytes(data))
+            database(folder).write_bytes(bytes(data))
 
         def cut_short(folder):
-            data = (folder / "sd.db").read_bytes()
-            (folder / "sd.db").write_bytes(data[:len(data) // 2])
+            data = database(folder).read_bytes()
+            database(folder).write_bytes(data[:len(data) // 2])
 
         def add_a_file(folder):
             (folder / "stray.txt").write_text("written after the manifest\n")
