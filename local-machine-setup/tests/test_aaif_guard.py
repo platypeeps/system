@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 GUARD = pathlib.Path(__file__).resolve().parent.parent / "aaif_guard.py"
 DRIVE_ID = "1ExampleDriveId_example-test"
@@ -930,6 +931,13 @@ class CommandRunners(Base):
     run` run a command that may push, and `git send-email` sends mail."""
 
     def setUp(self):
+        # The fixture's git and the guard's git read no operator config: a
+        # hook, a signing key or a global sendemail.cc would fail or flip a
+        # case (review of sd:14401).
+        patcher = mock.patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull,
+                                  GIT_CONFIG_NOSYSTEM="1")
+        patcher.start()
+        self.addCleanup(patcher.stop)
         super().setUp()
         self.theirs = self.checkout("work/theirs", origin="git@github.com:aaif/x.git")
         self.fork = self.checkout("work/fork", origin="https://github.com/operator/spec.git",
@@ -1015,6 +1023,31 @@ class CommandRunners(Base):
         ], cwd=self.own)
         git("config", "sendemail.to", "wg@lists.aaif.io", cwd=self.own)
         self.assertEqual(self.bash("git send-email clean.patch", cwd=self.own), "deny")
+
+
+class OperatorGitConfig(CommandRunners):
+    """Review of sd:14401: the fixture commits and the guard's own git calls
+    read the operator's global config. A signing key, a hook or a global
+    `sendemail.cc` there failed or flipped these cases; each case runs again
+    under such a config and must not see it."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        hooks = pathlib.Path(tmp.name, "hooks")
+        hooks.mkdir()
+        for name in ("pre-commit", "commit-msg"):
+            (hooks / name).write_text("#!/bin/sh\nexit 1\n")
+            (hooks / name).chmod(0o755)
+        hostile = pathlib.Path(tmp.name, "gitconfig")
+        hostile.write_text("[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n"
+                           f"[core]\n\thooksPath = {hooks}\n"
+                           "[sendemail]\n\tcc = wg@lists.aaif.io\n"
+                           "[format]\n\tcc = wg@lists.aaif.io\n")
+        patcher = mock.patch.dict(os.environ, GIT_CONFIG_GLOBAL=str(hostile))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        super().setUp()
 
 
 if __name__ == "__main__":
