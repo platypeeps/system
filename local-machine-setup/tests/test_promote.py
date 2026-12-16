@@ -643,7 +643,7 @@ class Promote(PromoteCase):
         (shared / "shadow-sync-hourly.job").rename(shared / "shadow-sync-nightly.job")
         out = self.run_promote().stdout
         self.assertIn(f"NOT-READY {shared}/shadow-sync-nightly.job is the job's old name; "
-                      f"rename it shadow-sync-hourly.job (sd:13815)", out)
+                      f"rename it shadow-sync-hourly.job, and {self.PROFILE_LINE} (sd:13815)", out)
         self.assertNotIn("copy local-cron-jobs/examples/shadow-sync-hourly.job", out)
 
     def test_a_copy_of_its_own_under_the_old_name_is_not_ready(self):
@@ -666,6 +666,24 @@ class Promote(PromoteCase):
                 shutil.rmtree(folder)
 
     JOB_BODY = 'JOB_SCHEDULE="20 * * * *"\nJOB_COMMAND="true"\n'
+    # Lane review of sd:13815: both shared-copy remedies moved the job
+    # file alone. The hub's profile still asked for shadow-sync-nightly,
+    # which then had no job file and no example, so the standby read
+    # ready while the hub ran no sync. Each names the profile line too.
+    PROFILE_LINE = "change the hub profile's .cron line shadow-sync-nightly to shadow-sync-hourly"
+
+    def test_both_shared_copy_remedies_name_the_profile_line(self):
+        shared = self.config / "cron-jobs/jobs"
+        (shared / "shadow-sync-nightly.job").write_text(self.JOB_BODY)
+        both = self.run_promote().stdout
+        (shared / "shadow-sync-hourly.job").unlink()
+        old_only = self.run_promote().stdout
+        for case, out in (("both names", both), ("the old name alone", old_only)):
+            with self.subTest(case=case):
+                line = [text for text in out.splitlines()
+                        if f"{shared}/shadow-sync-nightly.job is the job's old name" in text]
+                self.assertEqual(len(line), 1, out)
+                self.assertIn(self.PROFILE_LINE, line[0])
 
     def test_an_old_shared_copy_beside_the_new_one_is_removed_not_renamed(self):
         """Round 3 of sd:13815: with both names in the shared folder the
@@ -673,8 +691,9 @@ class Promote(PromoteCase):
         shared = self.config / "cron-jobs/jobs"
         (shared / "shadow-sync-nightly.job").write_text(self.JOB_BODY)
         out = self.run_promote().stdout
-        self.assertIn(f"NOT-READY {shared}/shadow-sync-nightly.job is the job's old name; remove it: "
-                      f"{shared}/shadow-sync-hourly.job already holds the job (sd:13815)", out)
+        self.assertIn(f"NOT-READY {shared}/shadow-sync-nightly.job is the job's old name; remove it, "
+                      f"and {self.PROFILE_LINE}: {shared}/shadow-sync-hourly.job already holds the job "
+                      f"(sd:13815)", out)
         self.assertNotIn("rename it", out)
 
     def test_a_host_copy_beside_an_old_shared_one_names_no_example_copy(self):
@@ -689,7 +708,7 @@ class Promote(PromoteCase):
         self.assertIn(f"NOT-READY {host}/shadow-sync-hourly.job overrides the shared hourly job; "
                       f"remove the host copy\n", out)
         self.assertIn(f"{shared}/shadow-sync-nightly.job is the job's old name; "
-                      f"rename it shadow-sync-hourly.job (sd:13815)", out)
+                      f"rename it shadow-sync-hourly.job, and {self.PROFILE_LINE} (sd:13815)", out)
         self.assertNotIn("copy local-cron-jobs/examples/shadow-sync-hourly.job", out)
 
     def test_an_old_host_copy_with_no_shared_file_names_the_example(self):
@@ -716,7 +735,7 @@ class Promote(PromoteCase):
         out = self.run_promote(CRON_JOBS_HOST="standby-host").stdout
         self.assertIn(f"NOT-READY {host}/shadow-sync-nightly.job is the job's old name; remove it (sd:13815)\n", out)
         self.assertIn(f"NOT-READY {shared}/shadow-sync-nightly.job is the job's old name; "
-                      f"rename it shadow-sync-hourly.job (sd:13815)", out)
+                      f"rename it shadow-sync-hourly.job, and {self.PROFILE_LINE} (sd:13815)", out)
         self.assertNotIn("copy local-cron-jobs/examples", out)
 
     def test_the_written_rename_steps_check_the_new_name_first(self):

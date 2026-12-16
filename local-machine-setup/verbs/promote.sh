@@ -479,10 +479,14 @@ print("no-ntfy" if unset("NTFY_TOPIC") else "ntfy", *(k for k in ("NOTIFY_EMAIL_
         echo "  NOT-READY $hr_of is the job's old name; remove it, and copy local-cron-jobs/examples/$hr_new.job to $hr_shared/ (sd:13815)"
       fi
     fi
+    # Both name the profile line too: with the file alone moved, the hub's
+    # profile still asks the cron stage for the old name, which then has
+    # no job file and no example, and the hub runs no sync (lane review).
+    hr_line="change the hub profile's .cron line $hr_old to $hr_new"
     if [ -f "$hr_so" ] && [ -f "$hr_sn" ]; then
-      echo "  NOT-READY $hr_so is the job's old name; remove it: $hr_sn already holds the job (sd:13815)"
+      echo "  NOT-READY $hr_so is the job's old name; remove it, and $hr_line: $hr_sn already holds the job (sd:13815)"
     elif [ -f "$hr_so" ]; then
-      echo "  NOT-READY $hr_so is the job's old name; rename it $hr_new.job (sd:13815)"
+      echo "  NOT-READY $hr_so is the job's old name; rename it $hr_new.job, and $hr_line (sd:13815)"
     fi
   done
   hr_dest=$(hourly_destination) || hr_dest=
