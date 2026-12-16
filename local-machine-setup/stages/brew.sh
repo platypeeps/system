@@ -17,7 +17,7 @@ stage_brew() {
     note_failure "brew stage: brew could not list what is installed; nothing changed" 1
     return 0
   fi
-  brew_keeps_tailscale
+  brew_cleanup_env
 
   manifest tap | while read -r t; do
     if printf '%s\n' "$taps" | grep -qx "$t"; then

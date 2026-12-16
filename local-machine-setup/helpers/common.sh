@@ -583,6 +583,40 @@ python_firewall() {
   run_ok sudo -n "$_fw" --add "$_bp" && run_ok sudo -n "$_fw" --unblockapp "$_bp"
 }
 
+# lib/brew_python.sh, sourced on first use like lib/bounded.sh, which it calls.
+brew_python_lib() {
+  command -v st_step >/dev/null 2>&1 || . "$ROOT/lib/bounded.sh"
+  # shellcheck source=/dev/null
+  command -v st_old_python_users >/dev/null 2>&1 || . "$ROOT/lib/brew_python.sh"
+}
+
+# The launchd services that run the pack's python for weeks, restarted when
+# one still runs from a python keg an upgrade replaced: its next lazy stdlib
+# import fails once that keg is gone (sd:14143). A lane or a build is not
+# restarted: st_keep_running_python keeps its keg. launchd starts each job as
+# a process group leader, so the job's pid names the group of its python.
+# Fails when lsof or a restart does, so the upgrade sweep counts it.
+python_services() {
+  brew_python_lib
+  if ! py_old=$(st_old_python_users); then
+    echo "  FAILED  lsof did not say which python kegs run; no service checked"
+    return 1
+  fi
+  [ -n "$py_old" ] || return 0
+  py_rc=0
+  for py_name in sd-dashboard sd-serve; do
+    py_job="gui/$(id -u)/$LABEL_PREFIX.$py_name"
+    # No pid: the job is not loaded here, or does not run.
+    py_pid=$(bound_step 30 launchctl print "$py_job" 2>/dev/null | sed -n 's/^	pid = //p') || py_pid=
+    [ -n "$py_pid" ] || continue
+    py_keg=$(printf '%s\n' "$py_old" | awk -v g="$py_pid" '$1 == g { print $2 " " $3; exit }')
+    [ -n "$py_keg" ] || continue
+    echo "  DIFFERS $LABEL_PREFIX.$py_name runs from the replaced $py_keg"
+    run_ok bound_step 120 launchctl kickstart -k "$py_job" || py_rc=1
+  done
+  return "$py_rc"
+}
+
 # formula_installed NAME: brew's name for the installed formula that NAME
 # names, printed, and 0; 1 when none is; 2 when brew info gave no answer, or
 # one that is not a formula record: a failed probe is no "no" (sd:3536).

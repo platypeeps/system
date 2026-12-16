@@ -53,7 +53,9 @@ case "$1" in
     ssh-add --apple-use-keychain "$SSH_KEY"
     ;;
   brew-update)
-    brew update && brew upgrade && brew cleanup
+    # No cleanup here: a process may still run from an old python keg. The
+    # nightly maintenance asks first, then cleans (sd:14143).
+    brew update && HOMEBREW_NO_INSTALL_CLEANUP=1 brew upgrade
     ;;
   -h|--help|help)
     cat <<'HELPEOF'
@@ -65,7 +67,8 @@ usage: mac-utils.sh flushdns|resetvideo|unquarantine|net|addkey|brew-update
   net                   list the processes currently holding network sockets
   addkey                ssh-add this machine's identity key, keeping its
                         passphrase in the keychain across reboots
-  brew-update           brew update && brew upgrade && brew cleanup
+  brew-update           brew update && brew upgrade; the nightly
+                        maintenance removes the old versions
 
 environment:
   MAC_UTILS_SSH_KEY     key used by addkey; without it, the first of

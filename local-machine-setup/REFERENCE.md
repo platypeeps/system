@@ -69,6 +69,15 @@ with a `Broken dependencies` or `Missing libraries` entry, a library dyld
 cannot find, and the `brew reinstall` that fixes it (sd:10895). Its other
 labels, such as undeclared dependencies, load and pass; an `Error:` or a
 run with no keg heading is no answer and fails.
+No brew install or upgrade here removes an old keg (`HOMEBREW_NO_INSTALL_CLEANUP`):
+a process that runs from a removed `python@X.Y` keg fails its next lazy stdlib
+import (sd:14143). After the upgrade, and in a quiet week too, the sweep restarts
+the `sd-dashboard` and `sd-serve` jobs that still run from a replaced python keg.
+`brew cleanup` then skips each python formula with an old keg in use
+(`KEEP python@X.Y`), and a later cleanup removes that keg once nothing runs from
+it. When `lsof` gives no answer, no cleanup runs and the sweep fails. The nightly
+`local-maintenance` and `local-brew-doctor` cleanups ask the same guard,
+`lib/brew_python.sh`.
 When `rustup` is on PATH, the sweep runs `rustup update stable --no-self-update`
 under a 600 s bound: brew upgrades rustup itself, and nothing else moved the
 stable toolchain (sd:7230). No outdated list tracks it, so a quiet week runs

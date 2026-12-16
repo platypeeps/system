@@ -98,6 +98,7 @@ case "$*" in
   "cleanup --prune=all") echo "cleanup $HOMEBREW_NO_CLEANUP_FORMULAE" >> "$BREW_LOG.keep"
                          [ -z "$BREW_CLEANUP_FAIL" ] || exit 1 ;;
   "upgrade --formula") echo "upgrade $HOMEBREW_NO_CLEANUP_FORMULAE" >> "$BREW_LOG.keep"
+           echo "$HOMEBREW_NO_INSTALL_CLEANUP" >> "$BREW_LOG.install-cleanup"
            [ -z "$BREW_STARTED" ] || : > "$BREW_STARTED"
            [ -z "$BREW_UPGRADES_ALL" ] || : > "$BREW_LOG.upgraded"
            [ -z "$BREW_NEW_PYTHON" ] || mkdir -p "$BREW_NEW_PYTHON"
@@ -170,6 +171,30 @@ case "$*" in
             elif [ -n "$MAS_OUTDATED" ]; then echo "$MAS_OUTDATED"; fi ;;
 esac
 exit 0
+"""
+
+# The mapped files of every process, as `lsof -d txt -Fpgn` gives them: none
+# of this Mac's. LSOF_FILE holds another list; LSOF_FAIL gives no answer.
+LSOF_STUB = r"""#!/bin/sh
+[ -z "$LSOF_FAIL" ] || exit 1
+if [ -n "$LSOF_FILE" ]; then cat "$LSOF_FILE"; else printf 'p1\ng1\nftxt\nn/sbin/launchd\n'; fi
+"""
+
+# launchd with the two sd services, each `<label>.pid` in $LAUNCHD. A
+# kickstart is logged there and the service's old processes leave LSOF_FILE,
+# as a service restarted onto the new keg does; LAUNCHCTL_FAIL refuses it.
+LAUNCHCTL_STUB = r"""#!/bin/sh
+for label; do :; done
+label=${label##*/}
+[ -e "$LAUNCHD/$label.pid" ] || exit 113
+case "$1" in
+  print) printf '%s = {\n\tstate = running\n\tpid = %s\n}\n' "$label" "$(cat "$LAUNCHD/$label.pid")" ;;
+  kickstart) echo "$*" >> "$LAUNCHD/log"
+             [ -z "$LAUNCHCTL_FAIL" ] || exit 1
+             awk -v g="g$(cat "$LAUNCHD/$label.pid")" '/^p/ { p = $0; next } /^g/ { on = ($0 != g); if (on) print p }
+               on { print }' "$LSOF_FILE" > "$LSOF_FILE.new"
+             mv "$LSOF_FILE.new" "$LSOF_FILE" ;;
+esac
 """
 
 # rustup logs each call to RUSTUP_LOG and exits RUSTUP_RC (sd:7230).
@@ -268,6 +293,7 @@ class UpgradeStepTest(unittest.TestCase):
         self.stubs = base / "stubs"
         write_exec(self.stubs / "brew", BREW_STUB)
         write_exec(self.stubs / "mas", MAS_STUB)
+        write_exec(self.stubs / "lsof", LSOF_STUB)
         fixture_config.seal(self, self.stubs)
         self.cask_move = {}
 
@@ -1173,7 +1199,8 @@ class UpgradeStepTest(unittest.TestCase):
         self.assertEqual(self.brew_calls(), ["list --pinned", "outdated --cask --greedy --quiet"])
         self.assertEqual(self.mas_log.read_text().splitlines(), ["outdated"])
         self.assertEqual(re.findall(r"\[step [^]]+\] (.+?) \(bound", result.stdout + result.stderr),
-                         ["brew list --pinned", "brew outdated --cask --greedy --quiet", "mas outdated"])
+                         ["brew list --pinned", "lsof -nP -d txt -Fpgn", "brew outdated --cask --greedy --quiet",
+                          "mas outdated"])
 
 
     def rustup_calls(self):
@@ -1304,6 +1331,81 @@ class UpgradeStepTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("failed steps: mosh firewall\n", result.stdout)
         self.assertEqual(self.logged("fw.log"), [f"--remove {new}", f"--add {new}"])
+
+    def python_upgrade(self, *others):
+        """python@3.15 moved from 3.15.2 to 3.15.3 while the dashboard's
+        python (a child in its group, 500) and sd-serve's (600, on 3.15.3)
+        run; OTHERS are more process groups on the old keg."""
+        prefix = (self.tmp_path / "brew").resolve()
+        (prefix / "opt").mkdir(parents=True)
+        (prefix / "opt/python@3.15").symlink_to("../Cellar/python@3.15/3.15.3")
+        files = self.tmp_path / "lsof.out"
+        files.write_text("".join(
+            f"p{group + 1}\ng{group}\nftxt\nn{prefix}/Cellar/python@3.15/{version}/Python\n"
+            for group, version in [(500, "3.15.2"), (600, "3.15.3"), *((g, "3.15.2") for g in others)]))
+        launchd = self.tmp_path / "launchd"
+        launchd.mkdir()
+        for name, pid in (("sd-dashboard", 500), ("sd-serve", 600)):
+            (launchd / f"{fixture_config.LABEL_PREFIX}.{name}.pid").write_text(str(pid))
+        write_exec(self.stubs / "launchctl", LAUNCHCTL_STUB)
+        self.kickstart = f"kickstart -k gui/{os.getuid()}/{fixture_config.LABEL_PREFIX}.sd-dashboard"
+        return {"LSOF_FILE": str(files), "LAUNCHD": str(launchd)}
+
+    def test_an_upgrade_keeps_the_python_keg_in_use_and_restarts_its_service(self):
+        """REGRESSION (sd:14143). brew removed the keg the dashboard, the lane
+        runner and a review ran from, and their next lazy stdlib import
+        failed. The upgrade removes no keg, the service on the old one
+        restarts, and the cleanup keeps it for the process that is left."""
+        env = self.python_upgrade(700)
+
+        result = self.run_verb("upgrade", "--apply", **env)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.logged("launchd/log"), [self.kickstart])
+        self.assertIn("KEEP    python@3.15: processes still run from its old keg", result.stdout)
+        self.assertEqual(self.logged("brew.log.keep"), ["upgrade tailscale", "cleanup tailscale,python@3.15"])
+        self.assertEqual(self.logged("brew.log.install-cleanup"), ["1"])
+
+        # A later run, with that process gone, lets brew remove the keg.
+        (self.tmp_path / "brew.log.keep").unlink()
+        lines = pathlib.Path(env["LSOF_FILE"]).read_text()
+        pathlib.Path(env["LSOF_FILE"]).write_text(lines.split("p701\n")[0])
+        later = self.run_verb("upgrade", "--apply", **env)
+        self.assertEqual(later.returncode, 0, later.stdout + later.stderr)
+        self.assertEqual(self.logged("launchd/log"), [self.kickstart])
+        self.assertEqual(self.logged("brew.log.keep"), ["upgrade tailscale", "cleanup tailscale"])
+
+    def test_a_service_restart_that_fails_is_a_failed_step_and_keeps_the_keg(self):
+        env = self.python_upgrade()
+
+        result = self.run_verb("upgrade", "--apply", LAUNCHCTL_FAIL="1", **env)
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("failed steps: python services\n", result.stdout)
+        self.assertEqual(self.logged("brew.log.keep")[-1], "cleanup tailscale,python@3.15")
+
+    def test_a_quiet_week_restarts_a_service_still_on_the_old_keg(self):
+        """A restart that failed, or an upgrade by hand, leaves the service
+        on the old keg with nothing outdated."""
+        result = self.run_verb("upgrade-report", BREW_QUIET="1", **self.python_upgrade())
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("nothing outdated", result.stdout)
+        self.assertEqual(self.logged("launchd/log"), [self.kickstart])
+
+    def test_unknown_python_users_skip_the_cleanup_and_fail_the_sweep(self):
+        result = self.run_verb("upgrade", "--apply", LSOF_FAIL="1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn("cleanup --prune=all", self.brew_calls())
+        self.assertIn("failed steps: python services, brew cleanup\n", result.stdout)
+
+    def test_a_dry_run_names_the_restart_and_makes_none(self):
+        result = self.run_verb("upgrade", **self.python_upgrade())
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"[dry-run] launchctl {self.kickstart}", result.stdout)
+        self.assertEqual(self.logged("launchd/log"), [])
 
 
 if __name__ == "__main__":

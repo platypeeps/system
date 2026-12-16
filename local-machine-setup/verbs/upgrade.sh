@@ -189,7 +189,11 @@ rustup_sweep() {
 # and the brew stage restarts tailscaled (sd:9282). Keeps the operator's
 # own list, and adds tailscale once.
 # ponytail: old tailscale kegs stay; remove them by hand with sudo.
-brew_keeps_tailscale() {
+# An install or upgrade removes no old keg either: a process may run from
+# one. The cleanups that ask first (st_keep_running_python) do (sd:14143).
+brew_cleanup_env() {
+  HOMEBREW_NO_INSTALL_CLEANUP=1
+  export HOMEBREW_NO_INSTALL_CLEANUP
   case ",${HOMEBREW_NO_CLEANUP_FORMULAE:-}," in
     *,tailscale,*) ;;
     *) HOMEBREW_NO_CLEANUP_FORMULAE="${HOMEBREW_NO_CLEANUP_FORMULAE:+$HOMEBREW_NO_CLEANUP_FORMULAE,}tailscale"
@@ -209,7 +213,7 @@ cmd_upgrade() {
   failed=""
   ASKPASS_READY=""
   if command -v brew >/dev/null 2>&1; then
-    brew_keeps_tailscale
+    brew_cleanup_env
     run_step 600 brew update || failed="$failed, brew update"
     # The brew stage's unpin (sd:6433) first: the weekly sweep can run
     # before the nightly update --apply, and a stale python pin fails
@@ -233,6 +237,9 @@ cmd_upgrade() {
     [ -z "$fw" ] || sweep_step "brew install" "$SOURCE_BUILD_BOUND" brew install $fw
     python_firewall || failed="$failed, python firewall"
     mosh_firewall || failed="$failed, mosh firewall"
+    # After the firewall allows the new python, so a restarted sd-serve
+    # admits its satellites; before the cleanup, which asks again.
+    python_services || failed="$failed, python services"
     # --greedy takes casks with `auto_updates true` too, whose own updaters
     # stage_macos turns off where the app holds a TCC grant (sd:3062). It
     # moves Claude Code too, the claude-code@latest cask, whose own updater
@@ -249,11 +256,14 @@ cmd_upgrade() {
     fi
     claude_quarantine || failed="$failed, claude quarantine"
     codex_quarantine || failed="$failed, codex quarantine"
-    if mark_profile_formulae; then
-      run_step 600 brew cleanup --prune=all || failed="$failed, brew cleanup"
-    else
+    brew_python_lib
+    if ! mark_profile_formulae; then
       failed="$failed, brew tab"
       echo "  SKIP    brew cleanup: a profile formula is not marked installed on request"
+    elif [ "$APPLY" -eq 1 ] && ! st_keep_running_python; then
+      failed="$failed, brew cleanup"
+    else
+      run_step 600 brew cleanup --prune=all || failed="$failed, brew cleanup"
     fi
   else
     echo "  brew MISSING — https://brew.sh"
@@ -500,11 +510,12 @@ cmd_upgrade_report() {
     echo "nothing outdated — no upgrade"
     # The rustup toolchain is in no inventory, so a quiet week still moves
     # it. Nor is a daemon older than its binary: a restart that failed
-    # after an earlier upgrade stays stale (sd:9282).
+    # after an earlier upgrade stays stale (sd:9282, sd:14143).
     failed=""
     {
       rustup_sweep
       tailscale_daemon_match || failed="$failed, tailscaled"
+      python_services || failed="$failed, python services"
     } > "$tmp/out" 2>&1
     cat "$tmp/out"
     inventory_capture || rc=1

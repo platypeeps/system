@@ -57,6 +57,7 @@ LIB = FOLDER.parent / "lib"
 # check switches, and an
 # install sleeps INSTALL_SLEEP seconds, then logs `done`.
 BREW_STUB = "#!/bin/sh\n" + STALL + r"""[ -z "$CALLS" ] || echo "$* auto=${HOMEBREW_NO_AUTO_UPDATE:-on} deps=${HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK:-on}" >> "$CALLS"
+[ -z "$CLEANUP_LOG" ] || echo "$1 $HOMEBREW_NO_INSTALL_CLEANUP" >> "$CLEANUP_LOG"
 case "$*" in
   "list --formula") [ -z "$LIST_HANG" ] || stall
                     [ -z "$LIST_RC" ] || exit "$LIST_RC"
@@ -1188,6 +1189,16 @@ class BrewStageTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("  MISSING example-formula\n", result.stdout)
         self.assertEqual(self.installs(), ["install example-formula"])
+
+    def test_an_install_removes_no_old_keg(self):
+        """sd:14143: an install can upgrade python as a dependency, and brew
+        then removed the keg running services use."""
+        log = self.stubs.parent / "cleanup.log"
+        (self.config_root / "machine-setup/profiles/personal.brew").write_text("example-formula\n")
+        self.run_verb("update", "brew", "--apply", CLEANUP_LOG=str(log))
+        installs = [line for line in log.read_text().splitlines() if line.startswith("install")]
+        self.assertTrue(installs)
+        self.assertEqual(set(installs), {"install 1"})
 
     def test_a_dependent_an_install_left_unloadable_fails_the_stage(self):
         """sd:10895: an install upgraded simdjson with the dependents check

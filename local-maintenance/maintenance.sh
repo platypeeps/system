@@ -11,6 +11,7 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 . "$DIR/../lib/config.sh"
 . "$DIR/../lib/bounded.sh"
 . "$DIR/../lib/mas_app.sh"
+. "$DIR/../lib/brew_python.sh"
 
 CONF_DIR="$(st_config_dir maintenance)"
 CONF="$CONF_DIR/maintenance.conf"
@@ -840,7 +841,10 @@ if command -v brew >/dev/null 2>&1; then
   esac
   if [ "$APPLY" -eq 0 ]; then
     action "[dry-run] would run brew cleanup -s"
-  elif st_step 600 brew cleanup -s > "$TMPD/brew" 2>&1; then
+  elif ! st_keep_running_python > "$TMPD/python"; then
+    finding "brew cleanup -s skipped: lsof did not say which python kegs run"
+  elif sed -n 's/^  KEEP    /- brew cleanup keeps /p' "$TMPD/python" >> "$ACTIONS"
+       st_step 600 brew cleanup -s > "$TMPD/brew" 2>&1; then
     freed=$(grep -o 'freed approximately [^ ]*' "$TMPD/brew" | tail -1)
     if [ -n "$freed" ]; then
       action "brew cleanup -s: $freed"
