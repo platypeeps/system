@@ -1297,6 +1297,56 @@ class CronJobRefreshFromExample(Case):
         self.assertNotIn("STALE", out)
         self.assertEqual((extra / f"{OTHER_JOB}.job").read_text(), self.old)
 
+    RENAMED, RENAMED_FROM = "shadow-sync-hourly", "shadow-sync-nightly"
+    OLD_SCHEDULE = 'JOB_SCHEDULE="20 2,8-19 * * *"'
+
+    def renamed_example(self):
+        """sd:13815 renamed an example, so its older versions are in
+        git under the old name. Commits one there, then the rename with
+        the current text; returns the old text and the config copy's
+        path, which the rename steps gave the new name by hand."""
+        (self.profiles / "personal.cron").write_text(f"{self.RENAMED}\n")
+        new = f"local-cron-jobs/examples/{self.RENAMED}.job"
+        was = f"local-cron-jobs/examples/{self.RENAMED_FROM}.job"
+        self.renamed_current = (self.root / new).read_text()
+        old = "".join('JOB_COMMAND="sd shadow sync --strict"\n' if line.startswith("JOB_COMMAND=")
+                      else line for line in self.renamed_current.splitlines(keepends=True))
+        old = old.replace('JOB_SCHEDULE="20 * * * *"', self.OLD_SCHEDULE)
+        self.assertIn(self.OLD_SCHEDULE, old)
+        self.git("mv", new, was)
+        (self.root / was).write_text(old)
+        self.git("commit", "-qam", "the example under its old name")
+        self.git("mv", was, new)
+        (self.root / new).write_text(self.renamed_current)
+        self.git("commit", "-qam", "the rename")
+        self.install_plist(self.RENAMED)
+        return old, self.jobs / f"{self.RENAMED}.job"
+
+    def test_an_untouched_copy_of_a_renamed_example_is_refreshed(self):
+        """Lane review of sd:13815: git was asked for the example's
+        history under its new name alone, so an untouched copy of the
+        old shadow-sync-nightly.job, renamed as the steps say, read as a
+        local edit and kept its old schedule and command."""
+        old, copy = self.renamed_example()
+        copy.write_text(old)
+        result = self.run_script("update", "cron", "--apply")
+        out = result.stdout
+        self.assertIn(f"  STALE   {copy} — an untouched copy", out, out + result.stderr)
+        self.assertEqual(result.returncode, 0, out + result.stderr)
+        self.assertEqual(copy.read_text(), self.renamed_current)
+
+    def test_an_edited_copy_of_a_renamed_example_is_differs(self):
+        """The same lookup's second half: the lines the example dropped
+        were read under the new name alone, so an edited copy that still
+        held the old command read ok."""
+        old, copy = self.renamed_example()
+        edited = old.replace(self.OLD_SCHEDULE, 'JOB_SCHEDULE="50 * * * *"')
+        copy.write_text(edited)
+        result = self.run_script("update", "cron", "--apply")
+        out = result.stdout
+        self.assertIn(f"  DIFFERS {copy} — edited here", out, out + result.stderr)
+        self.assertEqual(copy.read_text(), edited)
+
 
 class RepoCommonCron(Case):
     """The repository's examples/profiles/common.cron is a roster, not only

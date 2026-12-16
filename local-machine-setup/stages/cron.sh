@@ -128,6 +128,17 @@ cron_copy_restored() { # job file
 cron_copy_unrestored() { # job file
   grep -vF -- "$RESTORED_MARK" "$1" | sed 's/^JOB_SCHEDULE=.*/JOB_SCHEDULE="manual"/'
 }
+# The paths git holds a job's example under: its own, and each old name
+# the job had (SD_HUB_ROLE_OLD). Asked under the new name alone, the
+# versions before a rename are unknown, so an untouched old copy, renamed
+# by hand as the rename steps say, read as a local edit and kept its old
+# schedule and command (sd:13815 lane review). One path per line.
+cron_example_paths() { # job
+  echo "local-cron-jobs/examples/$1.job"
+  for cep in $SD_HUB_ROLE_OLD; do
+    [ "${cep#*:}" != "$1" ] || echo "local-cron-jobs/examples/${cep%%:*}.job"
+  done
+}
 cron_copy_from_example() { # job file, job
   if cron_copy_restored "$1"; then
     cce_blob=$(cron_copy_unrestored "$1" |
@@ -135,8 +146,10 @@ cron_copy_from_example() { # job file, job
   else
     cce_blob=$(git -C "$ROOT" hash-object --no-filters -- "$1" </dev/null 2>/dev/null) || return 2
   fi
+  cce_paths=$(cron_example_paths "$2")
+  # Split on purpose: one path a word, and a job name holds no space.
   cce_hist=$(git -C "$ROOT" log --no-abbrev --raw --format= \
-    -- "local-cron-jobs/examples/$2.job" </dev/null 2>/dev/null) || return 2
+    -- $cce_paths </dev/null 2>/dev/null) || return 2
   [ -n "$cce_hist" ] || return 2
   printf '%s\n' "$cce_hist" | awk '{print $4}' | grep -qxF "$cce_blob"
 }
@@ -157,8 +170,9 @@ job_body_lines() { # [job file]; stdin without one
 # A line of its own (a local JOB_TIMEOUT) is skipped, not an answer, so it
 # hides no old line beside it (sd:11978 review).
 cron_copy_old_command() { # job file, job
+  cco_paths=$(cron_example_paths "$2")
   cco_log=$(git -C "$ROOT" log -p --no-color --no-ext-diff --format= \
-    -- "local-cron-jobs/examples/$2.job" </dev/null 2>/dev/null) || return 2
+    -- $cco_paths </dev/null 2>/dev/null) || return 2
   cco_hist=$(printf '%s\n' "$cco_log" | sed -n -e '/^+++/d' -e 's/^+//p' |
     job_body_lines)
   [ -n "$cco_hist" ] || return 2
