@@ -925,5 +925,97 @@ class PushHelpers(AliasesAndClients):
         ], cwd=self.own)
 
 
+class CommandRunners(Base):
+    """sd:14401: `git submodule foreach`, `git rebase -x` and `git bisect
+    run` run a command that may push, and `git send-email` sends mail."""
+
+    def setUp(self):
+        super().setUp()
+        self.theirs = self.checkout("work/theirs", origin="git@github.com:aaif/x.git")
+        self.fork = self.checkout("work/fork", origin="https://github.com/operator/spec.git",
+                                  upstream="https://github.com/modelcontextprotocol/spec.git")
+
+    def test_a_push_inside_a_command_git_runs_is_judged(self):
+        self.table([
+            ("git submodule foreach 'git push upstream main'", "deny"),
+            ("git submodule foreach --recursive git push", "deny"),
+            ("git submodule foreach -q 'cd sub && git push'", "deny"),
+            ("git rebase -x 'git push upstream HEAD' main", "deny"),
+            ("git rebase --exec='git push upstream' main", "deny"),
+            ("git rebase -ix 'git push upstream' main", "deny"),
+            ("git rebase --onto x -x 'sh -c \"git push upstream\"' main", "deny"),
+            ("git bisect run git push upstream", "deny"),
+            ("git bisect run sh -c 'git push upstream main'", "deny"),
+            ("git submodule foreach git status", "allow"),
+            ("git submodule foreach 'echo $name'", "allow"),
+            ("git submodule update --init", "allow"),
+            ("git rebase -x 'git push origin HEAD' main", "allow"),
+            ("git rebase -Xours -x 'make test' main", "allow"),
+            ("git rebase --exec 'make test' main", "allow"),
+            ("git rebase -i main", "allow"),
+            ("git bisect run git push origin", "allow"),
+            ("git bisect run make test", "allow"),
+            ("git bisect start HEAD HEAD~3", "allow"),
+        ], cwd=self.fork)
+        self.table([
+            ("git rebase -x 'git push' main", "deny"),
+            ("git bisect run git push", "deny"),
+            (f"git -C {self.own} rebase -x 'git push' main", "allow"),
+        ], cwd=self.theirs)
+
+    def write(self, name, text):
+        path = self.own / name
+        path.write_text(text)
+        return path
+
+    def test_send_email_is_judged_by_every_recipient_it_reads(self):
+        # A protected address in a diff line is content, not a recipient.
+        clean = "From: a <a@example.test>\nSubject: [PATCH] x\n\n--- a/x\n+wg@lists.aaif.io\n"
+        self.write("clean.patch", clean)
+        self.write("cc.patch", clean.replace("\n\n", "\nCc: wg@lists.aaif.io\n\n", 1))
+        (self.own / "series").mkdir()
+        self.write("series/0001.patch", clean.replace("\n\n", "\nCc: x@lfx.dev\n\n", 1))
+        commit = ["-c", "user.name=operator", "-c", "user.email=operator@example.test"]
+        git(*commit, "commit", "-q", "--allow-empty", "-m", "base", cwd=self.own)
+        git(*commit, "commit", "-q", "--allow-empty", "-m",
+            "x\n\nSigned-off-by: wg <wg@lists.aaif.io>", cwd=self.own)
+        self.write("aliases", "alias wg wg@lists.aaif.io\n")
+        self.table([
+            ("git send-email --to=wg@lists.aaif.io clean.patch", "deny"),
+            ("git send-email --to a@example.test --cc wg@lists.aaif.io clean.patch", "deny"),
+            ("git send-email --to a@example.test cc.patch", "deny"),
+            ("git send-email --to a@example.test series", "deny"),
+            ("git send-email --to a@example.test -1", "deny"),
+            ("git send-email --to a@example.test HEAD~1", "deny"),
+            ("git -c sendemail.cc=wg@lists.aaif.io send-email clean.patch", "deny"),
+            ("git -c sendemail.aliasesfile=aliases send-email --to wg clean.patch", "deny"),
+            ("git send-email --to-cmd ./who clean.patch", "deny"),
+            ("git -c sendemail.cccmd=./who send-email --to a@example.test clean.patch",
+             "deny"),
+            ("git send-email --to $TO clean.patch", "deny"),
+            ("git send-email --to a@example.test missing.patch", "deny"),
+            ("git-send-email --to wg@lists.aaif.io clean.patch", "deny"),
+            ("git -c alias.se=send-email se --to wg@lists.aaif.io clean.patch", "deny"),
+            ("echo clean.patch | xargs git send-email --to wg@lists.aaif.io", "deny"),
+            ("git send-email --to a@example.test clean.patch", "allow"),
+            ("git send-email --to a@example.test --subject 'a b' clean.patch", "allow"),
+            ("git send-email --to a@example.test -1 HEAD~1", "allow"),
+        ], cwd=self.own)
+        # A FIFO is never opened (it would block), a binary or non-ASCII patch
+        # is read, and a folded Cc line is a recipient.
+        os.mkfifo(self.own / "fifo")
+        self.write("utf.patch", "From: é <a@example.test>\nCc: a@example.test,\n"
+                                " wg@lists.aaif.io\n\n+é\n")
+        (self.own / "bin.patch").write_bytes(b"\xff\xfe\nCc: x@lfx.dev\n")
+        self.table([
+            ("git -c sendemail.aliasesfile=fifo send-email --to a@example.test clean.patch",
+             "allow"),
+            ("git send-email --to a@example.test utf.patch", "deny"),
+            ("git send-email --to a@example.test bin.patch", "deny"),
+        ], cwd=self.own)
+        git("config", "sendemail.to", "wg@lists.aaif.io", cwd=self.own)
+        self.assertEqual(self.bash("git send-email clean.patch", cwd=self.own), "deny")
+
+
 if __name__ == "__main__":
     unittest.main()
