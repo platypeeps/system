@@ -555,7 +555,8 @@ serve_python_app() {
 # matches a rule only on a signature, so even an allowed listing drops it.
 # Repairs under --apply: an ad-hoc signature (the file is the user's), then
 # the rule again through the repair drop-in's sudo -n (sd:6312). Fails when
-# a repair does, so the upgrade sweep counts it (sd:14144).
+# a repair does, or the firewall still does not allow the file after it, so
+# the upgrade sweep counts it (sd:14144).
 mosh_firewall() {
   # The upgrade sweep calls this before it loads the profile.
   [ -n "${PROFILE:-}" ] || { (load_profile) >/dev/null 2>&1 && load_profile; } || return 0
@@ -582,7 +583,11 @@ mosh_firewall() {
     echo "  DIFFERS firewall drops $_ms: not allowed"
   fi
   run_ok sudo -n "$_fw" --remove "$_ms" && run_ok sudo -n "$_fw" --add "$_ms" \
-    && run_ok sudo -n "$_fw" --unblockapp "$_ms"
+    && run_ok sudo -n "$_fw" --unblockapp "$_ms" || return 1
+  # Read the rule back, as python_firewall does: a firewall that took each
+  # write and allows nothing leaves mosh blocked (sd:13879, #138723).
+  [ "$APPLY" -eq 1 ] || return 0
+  firewall_allows "$_ms" || { echo "  FAILED  the firewall still does not allow $_ms"; return 1; }
 }
 
 # sd-serve's python when the firewall does not allow it, reported; a brew

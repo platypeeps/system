@@ -1331,7 +1331,8 @@ class UpgradeStepTest(unittest.TestCase):
     def mosh_upgrade(self, formulae="mosh"):
         """A profile with FORMULAE and a signed, allowed mosh-server 1.4.0_43;
         BREW_NEW_MOSH makes `brew upgrade` move the opt link to the unsigned
-        1.4.0_44. Returns both servers and the case's environment."""
+        1.4.0_44. The firewall lists what it allowed (FW_STUB). Returns both
+        servers and the case's environment."""
         config = fixture_config.copy_config(self.tmp_path / "mosh-config")
         (config / "machine-setup/profiles/personal.brew").write_text(formulae + "\n")
         prefix = (self.tmp_path / "brew").resolve()
@@ -1343,15 +1344,12 @@ class UpgradeStepTest(unittest.TestCase):
         (prefix / "opt/mosh").symlink_to(old.parent.parent)
         write_exec(self.stubs / "codesign", CODESIGN_STUB)
         write_exec(self.stubs / "sudo", SUDO_N_STUB)
-        write_exec(self.stubs / "socketfilterfw", "#!/bin/sh\n"
-                   'if [ "$1" = --listapps ]; then printf "%b" "$FW_LIST"; exit 0; fi\n'
-                   'echo "$*" >> "$FW_LOG"\n'
-                   '[ "$1" != "$FW_FAIL" ]\n')
+        write_exec(self.stubs / "socketfilterfw", FW_STUB)
+        (self.tmp_path / "fw.log.apps").write_text(f"1 : {old} \n             (Allow incoming connections)\n")
         return old, new, {
             "SYSTEM_TOOLS_CONFIG": str(config), "MACHINE_SETUP_PROFILE": "personal",
             "BREW_PREFIX": str(prefix), "BREW_FORMULAE": formulae,
-            "SIGN_LOG": str(self.tmp_path / "sign.log"), "FW_LOG": str(self.tmp_path / "fw.log"),
-            "FW_LIST": f"1 : {old} \\n             (Allow incoming connections)\\n"}
+            "SIGN_LOG": str(self.tmp_path / "sign.log"), "FW_LOG": str(self.tmp_path / "fw.log")}
 
     def logged(self, name):
         log = self.tmp_path / name
@@ -1393,6 +1391,21 @@ class UpgradeStepTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("failed steps: mosh firewall\n", result.stdout)
         self.assertEqual(self.logged("fw.log"), [f"--remove {new}", f"--add {new}"])
+
+    def test_a_mosh_rule_the_firewall_did_not_apply_is_a_failed_step(self):
+        """REGRESSION (sd:13879 ruling #138723). The firewall took each
+        write and still listed only the old server; the sweep read no rule
+        back and reported the new mosh-server repaired."""
+        _, new, env = self.mosh_upgrade()
+
+        result = self.run_verb("upgrade", "--apply", BREW_NEW_MOSH=str(new.parent.parent),
+                               FW_NO_EFFECT="1", **env)
+
+        self.assertEqual(self.logged("fw.log"),
+                         [f"--remove {new}", f"--add {new}", f"--unblockapp {new}"])
+        self.assertIn(f"  FAILED  the firewall still does not allow {new}\n", result.stdout)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("failed steps: mosh firewall\n", result.stdout)
 
     def test_a_mosh_server_the_sweep_cannot_sign_is_a_failed_step(self):
         """sd:14144 class pass: no rule is written for an unsigned file,
