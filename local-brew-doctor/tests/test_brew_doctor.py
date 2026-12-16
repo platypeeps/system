@@ -30,6 +30,7 @@ case "$1" in
         'Leaving kegs unlinked can lead to build-trouble and cause formulae that depend on' \
         'those kegs to fail to run properly once built.' \
         "${BREW_UNLINKED:-example-keg}" >&2
+      [ -z "$BREW_STALE" ] || printf 'Warning: Broken symlinks were found.\n' >&2
       exit "${BREW_FIRST_RC:-1}"
     fi
     printf '%b' "$BREW_RECHECK" >&2
@@ -38,6 +39,7 @@ case "$1" in
         [ "$BREW_INFO_RC" != term ] || kill -TERM $$
         exit "${BREW_INFO_RC:-0}" ;;
   link) echo "link $2" >> "$LINKS" ;;
+  cleanup) echo "$* [$HOMEBREW_NO_CLEANUP_FORMULAE]" >> "$LINKS" ;;
   list) echo "list $*" >> "$LINKS"; exit "${BREW_LIST_RC:-1}" ;;
 esac
 exit 0
@@ -60,6 +62,10 @@ class BrewDoctorTest(unittest.TestCase):
         brew = self.bin / "brew"
         brew.write_text(BREW_STUB)
         brew.chmod(0o755)
+        lsof = self.bin / "lsof"
+        lsof.write_text('#!/bin/sh\n[ -z "$LSOF_FAIL" ] || exit 1\n'
+                        'printf "p1\\ng1\\nn%s\\n" "${PYTHON_LSOF:-/sbin/launchd}"\n')
+        lsof.chmod(0o755)
         self.links = self.tmp / "links"
         self.env = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.tmp),
                     "COUNT": str(self.tmp / "count"), "LINKS": str(self.links)}
@@ -77,6 +83,20 @@ class BrewDoctorTest(unittest.TestCase):
         self.assertRegex(run.stderr, r"\[step [\d:]+\] brew doctor \(bound 600s\)")
         self.assertRegex(run.stderr, r"\[step [\d:]+\] brew link example-keg \(bound 300s\)")
         self.assertNotIn("[step ", run.stdout)
+
+    def test_the_cleanup_keeps_a_python_keg_a_process_runs_from(self):
+        """sd:14143: this cleanup too would remove a keg the upgrade kept."""
+        old = f"{self.tmp}/brew/Cellar/python@3.15/3.15.2/Python"
+        run = self.run_doctor(BREW_STALE="1", PYTHON_LSOF=old)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("cleanup --prune=all [python@3.15]", self.links.read_text().splitlines())
+
+    def test_an_unknown_python_user_skips_the_cleanup(self):
+        run = self.run_doctor(BREW_STALE="1", LSOF_FAIL="1")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertNotIn("cleanup", self.links.read_text())
+        self.assertNotIn("autofix: brew cleanup", run.stdout)
+        self.assertIn("SKIP    brew cleanup: lsof did not say", run.stdout)
 
     def test_a_recheck_that_fails_without_a_warning_is_not_clean(self):
         """A timed-out re-check printed 'clean after auto-fixes'."""

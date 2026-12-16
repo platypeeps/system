@@ -11,7 +11,7 @@ loose scripts that used to sit in `~/bin/common` and `~/bin/darwin`.
 ./mac-utils.sh unquarantine <path>.. # strip com.apple.quarantine
 ./mac-utils.sh net                   # processes holding network sockets
 ./mac-utils.sh addkey                # ssh-add the identity key; passphrase kept in the keychain
-./mac-utils.sh brew-update           # brew update && upgrade && cleanup
+./mac-utils.sh brew-update           # brew update && upgrade
 mac-utils flushdns                   # symlink in ~/bin/common
 ```
 
@@ -27,7 +27,9 @@ mac-utils flushdns                   # symlink in ~/bin/common
 | `common/brew_update.sh` + `darwin/refreshbrew.sh` | `brew-update` |
 
 The two brew scripts were near-duplicates — `refreshbrew.sh` was just
-`brew_update.sh` without the `cleanup`. The merged subcommand keeps `cleanup`.
+`brew_update.sh` without the `cleanup`. The merged subcommand runs none:
+`local-maintenance` removes old versions nightly, and keeps a python keg that
+a process still runs from (sd:14143).
 
 ## Gotchas
 

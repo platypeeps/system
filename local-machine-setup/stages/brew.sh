@@ -17,7 +17,7 @@ stage_brew() {
     note_failure "brew stage: brew could not list what is installed; nothing changed" 1
     return 0
   fi
-  brew_keeps_tailscale
+  brew_cleanup_env
 
   manifest tap | while read -r t; do
     if printf '%s\n' "$taps" | grep -qx "$t"; then
@@ -120,8 +120,10 @@ stage_brew() {
       fi
     fi
   fi
-  python_firewall || :
-  mosh_firewall
+  # Each fails on a failed probe or repair; note it, so the stage fails
+  # and its report names it (sd:13879 ruling #137148).
+  python_firewall || note_failure "brew stage: sd-serve's python firewall check" 1
+  mosh_firewall || note_failure "brew stage: mosh-server firewall check" 1
   tailscale_cli_link
   tailscale_daemon_match || :
 }

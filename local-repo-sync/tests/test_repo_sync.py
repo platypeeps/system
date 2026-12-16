@@ -157,6 +157,14 @@ printf '%s\\n' "$*" >> "$GIT_LOG"
 exec "$REAL_GIT" "$@"
 """
 
+# The real pgrep's answer, less every pid the case did not list in own-gits.
+# sync asks for all of the user's gits, and another gate's or session's git,
+# which lsof may fail to read, kept a fixture's stale lock (sd:13879).
+PGREP_OWN = """#!/bin/sh
+pids=$("$REAL_PGREP" "$@") || exit $?
+printf '%s\\n' "$pids" | grep -xF -f "${0%/*}/../own-gits"
+"""
+
 
 class Fixture:
     """A disposable copy of repo-sync.sh with its own conf, root and notify.
@@ -203,6 +211,10 @@ class Fixture:
         (self.bin / "git").chmod(0o755)
         (self.bin / "sd").write_text(SD_STUB)
         (self.bin / "sd").chmod(0o755)
+        (self.bin / "pgrep").write_text(PGREP_OWN)
+        (self.bin / "pgrep").chmod(0o755)
+        self.own_gits = self.tmp / "own-gits"
+        self.own_gits.write_text("")
         self.git_log = self.tmp / "git.log"
         # The pack's sd db is a stub holding its rows in files (SD_DB_STUB).
         self.sd_pack = self.tmp / "sd-pack-stub"
@@ -299,6 +311,7 @@ class Fixture:
             MACHINE_SETUP_PROFILE_DIR=str(self.profiles),
             GIT_LOG=str(self.git_log),
             REAL_GIT=shutil.which("git"),
+            REAL_PGREP=shutil.which("pgrep") or "pgrep",
             PATH=f"{self.bin}{os.pathsep}{env['PATH']}",
             REPO_SYNC_ROOT=str(self.root),
             # The confs sit in the copy's folder, so a case can write them

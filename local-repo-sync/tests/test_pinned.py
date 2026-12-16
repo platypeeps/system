@@ -388,10 +388,11 @@ class HeldLockSyncTest(unittest.TestCase):
         os.utime(lock, (then, then))
         return repo, lock
 
-    def hold(self, f, cwd):
+    def hold(self, f, cwd, own=True):
         """A process named git, as pgrep sees it, running in CWD until the
         case ends. A symlink keeps sleep's signature, which a
-        copy loses on macOS."""
+        copy loses on macOS. With own=False it stands for another session's
+        git, which the fixture's pgrep does not list."""
         holder = f.tmp / "holder"
         holder.mkdir(exist_ok=True)
         git = holder / "git"
@@ -400,7 +401,26 @@ class HeldLockSyncTest(unittest.TestCase):
         proc = subprocess.Popen([str(git), "300"], cwd=cwd)
         self.addCleanup(proc.wait)
         self.addCleanup(proc.kill)
+        if own:
+            with f.own_gits.open("a") as pids:
+                pids.write(f"{proc.pid}\n")
         return proc
+
+    def test_another_sessions_unreadable_git_keeps_no_fixture_lock(self):
+        """REGRESSION (sd:13879). git_busy asks about every git of the user,
+        and one lsof cannot read is an unknown answer, so another gate's git
+        kept the fixture's stale lock and failed the suite now and then. The
+        fixture's pgrep lists only the gits a case started for it."""
+        f = self.fixture()
+        _, lock = self.held(f, 1)
+        self.hold(f, f.tmp, own=False)
+        (f.bin / "lsof").write_text("#!/bin/sh\nexit 1\n")
+        (f.bin / "lsof").chmod(0o755)
+
+        result = f.run("sync", expect=0)
+
+        self.assertRegex(result.stdout, r"removed stale \S*/\.git/index\.lock, 60 min old")
+        self.assertFalse(lock.exists(), "another session's git kept the stale lock")
 
     def test_a_stale_lock_no_git_process_holds_is_removed_and_pulled(self):
         """NEW. sd:6480: a lock LOCK_CLEAR_MINUTES old in a checkout no
@@ -570,6 +590,40 @@ class HeldLockSyncTest(unittest.TestCase):
         self.assertNotIn("removed", result.stdout)
         self.assertIn("skipped: 1 checkout(s), a git lock is held", result.stdout)
         self.assertTrue(lock.exists())
+
+    def test_a_git_that_exited_but_is_not_reaped_keeps_no_lock(self):
+        """REGRESSION (sd:14323). A git that exits between the pgrep and the
+        lsof is a zombie until its parent reaps it: lsof reads nothing, ps
+        still lists it, and sync took it for a live git it could not read.
+        A zombie has no open file and no cwd, so it holds no lock."""
+        f = self.fixture()
+        _, lock = self.held(f, 1)
+        gone = subprocess.Popen(["true"])
+        self.addCleanup(gone.wait)
+        # WNOWAIT: wait for the exit, and leave the zombie unreaped.
+        os.waitid(os.P_PID, gone.pid, os.WEXITED | os.WNOWAIT)
+        # macOS's pgrep leaves a zombie out; the race is one listed alive.
+        (f.bin / "pgrep").write_text(f"#!/bin/sh\necho {gone.pid}\n")
+
+        result = f.run("sync", expect=0)
+
+        self.assertRegex(result.stdout, r"removed stale \S*/\.git/index\.lock, 60 min old")
+        self.assertFalse(lock.exists(), "a git that had exited kept the stale lock")
+
+    def test_an_old_lock_is_kept_when_ps_gives_no_answer(self):
+        """sd:14323 class pass: ps exits 1 for a pid that is gone. Any other
+        failure is unknown, and a live git may hold the lock."""
+        f = self.fixture()
+        _, lock = self.held(f, 1)
+        self.hold(f, f.tmp)
+        for name, code in (("lsof", 1), ("ps", 2)):
+            (f.bin / name).write_text(f"#!/bin/sh\nexit {code}\n")
+            (f.bin / name).chmod(0o755)
+
+        result = f.run("sync", expect=0)
+
+        self.assertNotIn("removed stale", result.stdout)
+        self.assertTrue(lock.exists(), "a failed ps read as a git that is gone")
 
     def test_a_lock_younger_than_24_hours_is_skipped_with_its_age(self):
         """NEW. Operator ruling on sd:6308: under 24 h is a skip that
