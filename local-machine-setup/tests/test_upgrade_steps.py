@@ -24,6 +24,7 @@ import unittest
 
 from tests import fixture_config
 from tests.fixture_config import STALL, STALL_BOUND
+from tests.test_brew_stage import CODESIGN_STUB, SUDO_N_STUB
 
 HERE = pathlib.Path(__file__).resolve().parent
 FOLDER = HERE.parent
@@ -100,6 +101,7 @@ case "$*" in
            [ -z "$BREW_STARTED" ] || : > "$BREW_STARTED"
            [ -z "$BREW_UPGRADES_ALL" ] || : > "$BREW_LOG.upgraded"
            [ -z "$BREW_NEW_PYTHON" ] || mkdir -p "$BREW_NEW_PYTHON"
+           [ -z "$BREW_NEW_MOSH" ] || ln -sfn "$BREW_NEW_MOSH" "$BREW_PREFIX/opt/mosh"
            [ -z "$BREW_WAIT" ] || exec sleep 60
            [ -z "$BREW_HANG" ] || stall ;;
 esac
@@ -1236,6 +1238,72 @@ class UpgradeStepTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("  [dry-run] rustup update stable --no-self-update", result.stdout)
         self.assertEqual(self.rustup_calls(), [])
+
+    def mosh_upgrade(self, formulae="mosh"):
+        """A profile with FORMULAE and a signed, allowed mosh-server 1.4.0_43;
+        BREW_NEW_MOSH makes `brew upgrade` move the opt link to the unsigned
+        1.4.0_44. Returns both servers and the case's environment."""
+        config = fixture_config.copy_config(self.tmp_path / "mosh-config")
+        (config / "machine-setup/profiles/personal.brew").write_text(formulae + "\n")
+        prefix = (self.tmp_path / "brew").resolve()
+        old, new = (prefix / f"Cellar/mosh/{v}/bin/mosh-server" for v in ("1.4.0_43", "1.4.0_44"))
+        for exe in (old, new):
+            write_exec(exe, "#!/bin/sh\n")
+        (old.parent / "mosh-server.signed").touch()
+        (prefix / "opt").mkdir()
+        (prefix / "opt/mosh").symlink_to(old.parent.parent)
+        write_exec(self.stubs / "codesign", CODESIGN_STUB)
+        write_exec(self.stubs / "sudo", SUDO_N_STUB)
+        write_exec(self.stubs / "socketfilterfw", "#!/bin/sh\n"
+                   'if [ "$1" = --listapps ]; then printf "%b" "$FW_LIST"; exit 0; fi\n'
+                   'echo "$*" >> "$FW_LOG"\n'
+                   '[ "$1" != "$FW_FAIL" ]\n')
+        return old, new, {
+            "SYSTEM_TOOLS_CONFIG": str(config), "MACHINE_SETUP_PROFILE": "personal",
+            "BREW_PREFIX": str(prefix), "BREW_FORMULAE": formulae,
+            "SIGN_LOG": str(self.tmp_path / "sign.log"), "FW_LOG": str(self.tmp_path / "fw.log"),
+            "FW_LIST": f"1 : {old} \\n             (Allow incoming connections)\\n"}
+
+    def logged(self, name):
+        log = self.tmp_path / name
+        return log.read_text().splitlines() if log.exists() else []
+
+    def test_an_upgrade_that_moves_mosh_signs_and_allows_the_new_server(self):
+        """REGRESSION (sd:14144). The weekly sweep moved mosh, and the new
+        unsigned mosh-server stayed blocked until the next nightly stage."""
+        _, new, env = self.mosh_upgrade()
+
+        result = self.run_verb("upgrade", "--apply", BREW_NEW_MOSH=str(new.parent.parent), **env)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.logged("sign.log"), [f"-s - -f {new}"])
+        self.assertEqual(self.logged("fw.log"),
+                         [f"--remove {new}", f"--add {new}", f"--unblockapp {new}"])
+
+    def test_an_upgrade_without_mosh_signs_and_allows_nothing(self):
+        for name, formulae in (("mosh did not move", "mosh"), ("no mosh in the profile", "jq")):
+            with self.subTest(name):
+                shutil.rmtree(self.tmp_path / "brew", ignore_errors=True)
+                shutil.rmtree(self.tmp_path / "mosh-config", ignore_errors=True)
+                (self.tmp_path / "mosh-config").mkdir()
+                _, new, env = self.mosh_upgrade(formulae)
+                moved = {} if formulae == "mosh" else {"BREW_NEW_MOSH": str(new.parent.parent)}
+                result = self.run_verb("upgrade", "--apply", **moved, **env)
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.logged("sign.log") + self.logged("fw.log"), [])
+
+    def test_a_mosh_server_the_sweep_cannot_allow_is_a_failed_step(self):
+        """sd:14144: a refused rule leaves mosh blocked, so the sweep must
+        not report a clean upgrade."""
+        _, new, env = self.mosh_upgrade()
+
+        result = self.run_verb("upgrade", "--apply", BREW_NEW_MOSH=str(new.parent.parent),
+                               FW_FAIL="--add", **env)
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("failed steps: mosh firewall\n", result.stdout)
+        self.assertEqual(self.logged("fw.log"), [f"--remove {new}", f"--add {new}"])
 
 
 if __name__ == "__main__":

@@ -232,6 +232,7 @@ cmd_upgrade() {
     # shellcheck disable=SC2086 # one word per formula name
     [ -z "$fw" ] || sweep_step "brew install" "$SOURCE_BUILD_BOUND" brew install $fw
     python_firewall || failed="$failed, python firewall"
+    mosh_firewall || failed="$failed, mosh firewall"
     # --greedy takes casks with `auto_updates true` too, whose own updaters
     # stage_macos turns off where the app holds a TCC grant (sd:3062). It
     # moves Claude Code too, the claude-code@latest cask, whose own updater

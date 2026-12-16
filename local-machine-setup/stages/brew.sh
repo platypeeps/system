@@ -121,7 +121,7 @@ stage_brew() {
     fi
   fi
   python_firewall || :
-  mosh_firewall
+  mosh_firewall || :
   tailscale_cli_link
   tailscale_daemon_match || :
 }

@@ -543,18 +543,22 @@ unallowed_python() {
 # it (sd:6538). Each upgrade is a new unsigned Cellar file, and the firewall
 # matches a rule only on a signature, so even an allowed listing drops it.
 # Repairs under --apply: an ad-hoc signature (the file is the user's), then
-# the rule again through the repair drop-in's sudo -n (sd:6312).
+# the rule again through the repair drop-in's sudo -n (sd:6312). Fails when
+# a repair does, so the upgrade sweep counts it (sd:14144).
 mosh_firewall() {
+  # The upgrade sweep calls this before it loads the profile.
+  [ -n "${PROFILE:-}" ] || { (load_profile) >/dev/null 2>&1 && load_profile; } || return 0
   manifest brew | grep -qx mosh || return 0
   _fw=/usr/libexec/ApplicationFirewall/socketfilterfw
   if command -v socketfilterfw >/dev/null 2>&1; then _fw=$(command -v socketfilterfw); fi
   [ -x "$_fw" ] || return 0
-  _bp=$(bound_step 60 brew --prefix 2>/dev/null) || return 0
+  _bp=$(bound_step 60 brew --prefix 2>/dev/null) || _bp=
+  [ -n "$_bp" ] || { echo "  SKIP    mosh-server check: brew --prefix gave no answer"; return 0; }
   [ -x "$_bp/opt/mosh/bin/mosh-server" ] || return 0
   _ms="$(cd -P "$_bp/opt/mosh/bin" && pwd)/mosh-server"
   if ! codesign -dv "$_ms" >/dev/null 2>&1; then
     echo "  DIFFERS firewall drops $_ms: unsigned"
-    run_ok chmod u+w "$_ms" && run_ok codesign -s - -f "$_ms" || return 0
+    run_ok chmod u+w "$_ms" && run_ok codesign -s - -f "$_ms" || return 1
   elif firewall_allows "$_ms"; then
     echo "  ok      firewall allows $_ms"
     return 0
@@ -562,7 +566,7 @@ mosh_firewall() {
     echo "  DIFFERS firewall drops $_ms: not allowed"
   fi
   run_ok sudo -n "$_fw" --remove "$_ms" && run_ok sudo -n "$_fw" --add "$_ms" \
-    && run_ok sudo -n "$_fw" --unblockapp "$_ms" || :
+    && run_ok sudo -n "$_fw" --unblockapp "$_ms"
 }
 
 # sd-serve's python when the firewall does not allow it, reported; a brew
