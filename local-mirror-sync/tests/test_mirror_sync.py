@@ -2586,6 +2586,49 @@ class OffsiteVerify(Fixture):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("newest sd-backups-hourly snapshot is 4.0h old (limit 3h)", result.stderr)
 
+    def full_copy_ran(self, started_hours: float, ended_hours: float) -> None:
+        """nas-full-copy's state as its run leaves it: `target` written as
+        the run starts, `state` as it ends, each so many hours ago."""
+        state = self.work / "home/.local/state/system/mirror-sync/nas-full-copy"
+        state.mkdir(parents=True)
+        (state / "target").write_text("src\ndst\n")
+        (state / "state").write_text("incomplete\n")
+        self.age(state / "target", started_hours)
+        self.age(state / "state", ended_hours)
+
+    def test_an_hourly_gap_the_full_copy_held_counts_from_its_end(self) -> None:
+        # sd:14470: the hourly NAS copy skips while nas-full-copy writes
+        # (23:00-05:00), so at 05:12 the copy is about 6 h old every night.
+        root = self.build_share()
+        self.age(root / "sd-backups-hourly" / "2026-09-21.5" / "sd.db", 6.4)
+        self.full_copy_ran(started_hours=6.2, ended_hours=0.2)
+
+        result = self.run_verify(root)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("newest sd-backups-hourly snapshot is 6.4h old; nas-full-copy held"
+                      " the share until 0.2h ago (limit 3h)", result.stdout)
+
+    def test_an_hourly_gap_no_full_copy_explains_still_fails(self) -> None:
+        # sd:14470: the same age with no window, with a window that began
+        # after the copy was already stale, with one still running (no end
+        # after its start), and with an end in the future each fail.
+        cases = {"no window": None, "began late": (2.0, 0.2),
+                 "still running": (1.0, 30.0), "future end": (6.2, -1.0)}
+        for name, window in cases.items():
+            with self.subTest(name):
+                shutil.rmtree(self.work / "home/.local", ignore_errors=True)
+                shutil.rmtree(self.work / "share", ignore_errors=True)
+                shutil.rmtree(self.work / "home", ignore_errors=True)
+                root = self.build_share()
+                self.age(root / "sd-backups-hourly" / "2026-09-21.5" / "sd.db", 6.4)
+                if window:
+                    self.full_copy_ran(*window)
+                result = self.run_verify(root)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("newest sd-backups-hourly snapshot is 6.4h old (limit 3h)",
+                              result.stderr)
+
     def test_the_nightly_copy_keeps_its_own_limit(self) -> None:
         # A nightly snapshot 30 hours old is one missed night, not a stall.
         root = self.build_share()
