@@ -874,7 +874,7 @@ class CronRunnerWaitsForEditedStep(Case):
                     f"local-cron-jobs/cron-jobs.sh uninstall {runner} only after an applied "
                     "update with no line above that says FAILED, UNKNOWN or 'runs nowhere' for "
                     "its steps; to keep it, remove the ! line\n", out)
-                self.assertNotIn("has a job file, but neither", out)
+                self.assertNotIn(f"DIFFERS {runner} — has a job file", out)
                 self.assertNotIn("uninstall ", self.cron_calls(), out)
 
     def test_a_runner_taken_back_runs_its_steps_again(self):
