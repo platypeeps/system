@@ -1414,6 +1414,17 @@ class CronJobOldName(Case):
         self.assertFalse((self.jobs / f"{self.NEW}.job").exists(), "no job file is seeded for it")
         self.assertNotIn(f"DIFFERS {self.OLD}", out)
 
+    def test_a_job_file_list_that_cannot_be_read_keeps_the_old_name(self):
+        """sd:14604: with the listing failed no job file is seeded, so
+        the old name, uninstalled first, left no sync running at all."""
+        self.break_job_listing()
+        result = self.update("--apply")
+        out = result.stdout
+        self.assertIn("  MISSING job file list", out, out + result.stderr)
+        self.assertIn(f"  EXTRA   {self.OLD} — the old name of {self.NEW}; left installed",
+                      out)
+        self.assertEqual(self.calls(), [], out)
+
     def test_a_line_for_the_old_name_beside_the_new_one_installs_the_new_alone(self):
         """A profile line, or a host copy, still asks for the old name:
         installed again each run, it ran beside the role's new one."""
