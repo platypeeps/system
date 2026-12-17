@@ -1,7 +1,8 @@
 """The system's protection gap ids are the pack's, read from the pinned pack (sd:1372).
 
 The pack owns the gap vocabulary: `sd-status` emits the ids, and the
-pack's `sd_lib` module accepts them as `ACKNOWLEDGEABLE_GAPS`. `GAP_IDS` in the
+pack's `sd_workflow_files` module (`sd_lib` before pack 9e9fb21a4)
+accepts them as `ACKNOWLEDGEABLE_GAPS`. `GAP_IDS` in the
 pack's `lib/sd_db/protection.py`, which the nightly collector writes, restates
 them. Nothing held them together, so an id added on one side only failed
 nothing. The dashboard's `GAPS` columns, checked here too until pack sd:5987
@@ -62,12 +63,24 @@ def pinned_pack() -> pathlib.Path:
     return pack
 
 
+#: Where the pack assigns ACKNOWLEDGEABLE_GAPS, newest layout first:
+#: sd_workflow_files since pack 9e9fb21a4 (sd:14556), sd_lib in
+#: lib/sd_pack since pack sd:11310, sd_lib in bin/ before.
+GAP_MODULES = ("lib/sd_pack/sd_workflow_files.py", "lib/sd_pack/sd_lib.py", "bin/sd_lib.py")
+
+
 def sd_lib(pack: pathlib.Path) -> pathlib.Path:
-    """The pack's sd_lib module: lib/sd_pack since pack sd:11310, bin/ before."""
-    for where in ("lib/sd_pack", "bin"):
-        if (pack / where / "sd_lib.py").is_file():
-            return pack / where / "sd_lib.py"
-    raise AssertionError(f"{pack} holds no sd_lib.py in lib/sd_pack or bin")
+    """The pack module that assigns ACKNOWLEDGEABLE_GAPS at its top level."""
+    found = [pack / where for where in GAP_MODULES if (pack / where).is_file()]
+    if not found:
+        raise AssertionError(f"{pack} holds no sd_lib.py in lib/sd_pack or bin")
+    for path in found:
+        try:
+            assigned(path, "ACKNOWLEDGEABLE_GAPS")
+        except AssertionError:
+            continue
+        return path
+    raise AssertionError(f"{pack} assigns no ACKNOWLEDGEABLE_GAPS in {', '.join(GAP_MODULES)}")
 
 
 class GapVocabulary(unittest.TestCase):
@@ -90,6 +103,22 @@ class SdLibPath(unittest.TestCase):
                                        ("lib/sd_db/protection.py", "GAP_IDS", ("example",))):
                 (pack / where).parent.mkdir(parents=True, exist_ok=True)
                 (pack / where).write_text(f"{name} = {value!r}\n", encoding="utf-8")
+            result = unittest.TestResult()
+            with mock.patch(f"{__name__}.pinned_pack", return_value=pack):
+                GapVocabulary("test_the_collector_s_gap_ids_are_the_pack_s").run(result)
+            self.assertEqual(([], []), (result.errors, result.failures))
+
+    def test_a_pack_whose_gaps_moved_to_sd_workflow_files_is_read_there(self) -> None:
+        """sd:14556: pack 9e9fb21a4 moves ACKNOWLEDGEABLE_GAPS out of sd_lib;
+        sd_lib only imports it from sd_workflow_files."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pack = pathlib.Path(tmp)
+            for where, text in (("lib/sd_pack/sd_lib.py", "from sd_workflow_files import ACKNOWLEDGEABLE_GAPS\n"),
+                                ("lib/sd_pack/sd_workflow_files.py",
+                                 f"ACKNOWLEDGEABLE_GAPS = {('example', STATUS_GAP)!r}\n"),
+                                ("lib/sd_db/protection.py", "GAP_IDS = ('example',)\n")):
+                (pack / where).parent.mkdir(parents=True, exist_ok=True)
+                (pack / where).write_text(text, encoding="utf-8")
             result = unittest.TestResult()
             with mock.patch(f"{__name__}.pinned_pack", return_value=pack):
                 GapVocabulary("test_the_collector_s_gap_ids_are_the_pack_s").run(result)

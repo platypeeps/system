@@ -39,6 +39,8 @@ ITEM2 = "claude-code-oauth-token-user2@example.test#" + TWO
 
 # The accounts as `cswap list --json` names them. `auto --once` switches to
 # FAKE_AUTO_TO when it is set and exits FAKE_AUTO_RC (default 2, no action).
+# FAKE_MODEL_RC: a tick bound by a model (--model with a value) exits it
+# and switches nothing, as when every account's model allowance is spent.
 # FAKE_SWITCH_LOCKS names a folder a switch leaves read-only: the write
 # after it fails. FAKE_LIST_FAIL_AFTER_SWITCH fails each list after one.
 CSWAP = r"""#!/usr/bin/env python3
@@ -76,6 +78,14 @@ if args[:2] == ["list", "--json"]:
     print(json.dumps({"schemaVersion": 1, "activeAccountNumber": data["active"],
                       "accounts": accounts}))
 elif args[:1] == ["auto"]:
+    model = ""
+    for i, a in enumerate(args):
+        if a == "--model" and i + 1 < len(args):
+            model = args[i + 1]
+        elif a.startswith("--model="):
+            model = a[len("--model="):]
+    if model and os.environ.get("FAKE_MODEL_RC"):
+        sys.exit(int(os.environ["FAKE_MODEL_RC"]))
     to = os.environ.get("FAKE_AUTO_TO")
     if to:
         switched(to)
@@ -472,13 +482,13 @@ class Machine(unittest.TestCase):
     def published(self):
         return self.row.read_text().strip() if self.row.exists() else None
 
-    def run_verb(self, *args, **extra):
+    def run_verb(self, *args, bash=None, **extra):
         self.calls.write_text("")
-        return subprocess.run([BASH, str(self.script), *args], env={**self.env, **extra},
+        return subprocess.run([bash or BASH, str(self.script), *args], env={**self.env, **extra},
                               capture_output=True, text=True, timeout=60)
 
-    def sync(self, fence, code=0, **extra):
-        result = self.run_verb("sync", FAKE_FENCE=fence, **extra)
+    def sync(self, fence, code=0, bash=None, **extra):
+        result = self.run_verb("sync", bash=bash, FAKE_FENCE=fence, **extra)
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return result
 
@@ -502,6 +512,49 @@ class TheHubLeads(Machine):
         self.sync("holder", CSWAP_AUTO_ARGS="--threshold 85")
         self.assertEqual(self.called("cswap auto"),
                          ["cswap auto --once --threshold 85 --strategy consume-first"])
+
+    def test_a_spent_model_allowance_rotates_on_the_general_limits(self):
+        # sd:14589: every account's Fable allowance is used up, so the
+        # model-bound tick is blocked (3); a second tick, the model
+        # cleared, rotates on the 5h/7d limits alone.
+        self.publish(ONE)
+        self.sync("holder", CSWAP_AUTO_ARGS="--threshold=95 --model=Fable",
+                  FAKE_MODEL_RC="3", FAKE_AUTO_TO="3", FAKE_AUTO_RC="0")
+        self.assertEqual(self.called("cswap auto"), [
+            "cswap auto --once --threshold=95 --model=Fable --strategy consume-first",
+            "cswap auto --once --threshold=95 --strategy consume-first --model=",
+        ])
+        self.assertEqual(self.published(), THREE)
+
+    def test_the_split_model_flag_is_cleared_too(self):
+        self.sync("holder", CSWAP_AUTO_ARGS="--model Fable,Opus --threshold 90",
+                  FAKE_MODEL_RC="3")
+        self.assertEqual(self.called("cswap auto")[1:], [
+            "cswap auto --once --threshold 90 --strategy consume-first --model=",
+        ])
+
+    def test_every_model_flag_shape_falls_back_on_each_bash(self):
+        # sd:14589 review: macOS /bin/bash 3.2 reads an empty array as
+        # unbound under set -u, so a model as the only flag skipped the
+        # general tick there. Each shape runs on both bashes.
+        shells = [BASH] + [b for b in ("/bin/bash",) if os.access(b, os.X_OK) and b != BASH]
+        for bash in shells:
+            for args, rest in (("--model=Fable", ""), ("--model Fable", ""),
+                               ("--threshold 90 --model=Fable", "--threshold 90 ")):
+                with self.subTest(bash=bash, args=args):
+                    self.sync("holder", bash=bash, CSWAP_AUTO_ARGS=args, FAKE_MODEL_RC="3")
+                    self.assertEqual(self.called("cswap auto")[1:], [
+                        f"cswap auto --once {rest}--strategy consume-first --model="])
+
+    def test_a_blocked_tick_without_a_model_runs_once(self):
+        self.sync("holder", CSWAP_AUTO_ARGS="--threshold 90", FAKE_AUTO_RC="3")
+        self.assertEqual(len(self.called("cswap auto")), 1)
+
+    def test_a_model_tick_that_switched_runs_once(self):
+        # Exit 0 switched: a second tick would switch again.
+        self.sync("holder", CSWAP_AUTO_ARGS="--model=Fable",
+                  FAKE_AUTO_TO="3", FAKE_AUTO_RC="0")
+        self.assertEqual(len(self.called("cswap auto")), 1)
 
     def test_an_unchanged_account_writes_no_row(self):
         # One `setting` row per write: a minute job must not add 1440 a day.
