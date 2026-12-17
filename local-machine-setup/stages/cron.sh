@@ -481,24 +481,24 @@ stage_cron() {
       run_ok mkdir -p "$seed_dir" &&
         cron_copy_put "$cj_ex" "$seed_dir/$j.job" ||
         continue
-    elif [ -n "$seed_dir" ] && [ -f "$ROOT/local-cron-jobs/examples/$j.job" ]; then
+    elif [ -n "$seed_dir" ] && [ -n "$cj_ex" ]; then
       if ! cf=$(cron_job_file "$j"); then
-        echo "  DIFFERS $j — cron-jobs.sh cannot say which file defines it; not compared with local-cron-jobs/examples/$j.job"
+        echo "  DIFFERS $j — cron-jobs.sh cannot say which file defines it; not compared with local-cron-jobs/examples/$cj_ex.job"
       else
         case "$cf" in
           "$seed_dir"/*)
             if printf '%s\n' $held_steps $unloaded_steps | grep -qxF -- "$j"; then
-              cron_copy_refresh "$cf" "$j" keep
+              cron_copy_refresh "$cf" "$cj_ex" keep
             # A restored calendar stays while no runner runs the step:
             # refreshed, it went manual and was restored again, on every
             # run (sd:14017 review). Only while the rest is the example's:
             # a fix to the example is taken, and runner_unscheduled puts
             # the calendar back below (sd:14220).
             elif printf '%s\n' $norun_steps | grep -qxF -- "$j" && cron_copy_restored "$cf" &&
-                cron_copy_unrestored "$cf" | cmp -s - "$ROOT/local-cron-jobs/examples/$j.job"; then
+                cron_copy_unrestored "$cf" | cmp -s - "$ROOT/local-cron-jobs/examples/$cj_ex.job"; then
               :
             else
-              cron_copy_refresh "$cf" "$j"
+              cron_copy_refresh "$cf" "$cj_ex"
             fi ;;
         esac
       fi

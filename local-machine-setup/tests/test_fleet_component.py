@@ -1343,6 +1343,27 @@ class CronJobRefreshFromExample(Case):
         self.assertIn(f"install {self.RENAMED_FROM}", self.cron_calls())
         self.assertNotIn(f"install {self.RENAMED}", self.cron_calls())
 
+    def test_an_untouched_copy_under_the_old_name_is_refreshed(self):
+        """sd:14592: the old name has no example, so its copy was never
+        compared and kept the old schedule and command."""
+        old, copy = self.old_name_profile()
+        copy.write_text(old)
+        result = self.run_script("update", "cron", "--apply")
+        out = result.stdout
+        self.assertEqual(result.returncode, 0, out + result.stderr)
+        self.assertIn(f"  STALE   {copy} — an untouched copy of an older "
+                      f"local-cron-jobs/examples/{self.RENAMED}.job", out)
+        self.assertEqual(copy.read_text(), self.renamed_current)
+
+    def test_an_edited_copy_under_the_old_name_is_differs(self):
+        old, copy = self.old_name_profile()
+        edited = old.replace(self.OLD_SCHEDULE, 'JOB_SCHEDULE="35 * * * *"')
+        copy.write_text(edited)
+        result = self.run_script("update", "cron", "--apply")
+        out = result.stdout
+        self.assertIn(f"  DIFFERS {copy} — edited here", out, out + result.stderr)
+        self.assertEqual(copy.read_text(), edited)
+
     def test_an_untouched_copy_of_a_renamed_example_is_refreshed(self):
         """Lane review of sd:13815: git was asked for the example's
         history under its new name alone, so an untouched copy of the
