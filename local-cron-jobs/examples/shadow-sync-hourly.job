@@ -1,11 +1,14 @@
 # Read-only GitHub collection into local shadow rows, every hour at :20
 # local time. Working hours keep the rows fresh (sd:6750); the night runs
 # too, so the pr-attention read clears a merged PR's alert within the hour
-# (sd:8111). The name keeps "nightly": the hub-only agent list, the
-# promote role jobs, installed machines and the pack dashboard's sync
-# button know the job by it; the rename waits on that (sd:13815). Collection
-# errors retain the old watermark; cron's failure channel reports a
-# nonzero exit.
+# (sd:8111). Its old name was shadow-sync-nightly (sd:13815): where no
+# copy has the new name, rename the installed copy and its profile line
+# in one config commit; where one has, remove the old copy and change
+# its profile line to the new name: a profile with no line for this job
+# runs no sync. The next machine-setup update installs this one and
+# removes the old plist.
+# Collection errors retain the old watermark; cron's failure channel
+# reports a nonzero exit.
 # `sd shadow sync` waits about a minute for the database lock. A run still
 # locked out after that retries up to SHADOW_SYNC_RETRIES times (default
 # 4), SHADOW_SYNC_RETRY_WAIT seconds apart (default 120): about 10 minutes

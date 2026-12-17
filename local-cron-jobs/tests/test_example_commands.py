@@ -1972,7 +1972,7 @@ class ShadowSyncLockRetryTest(unittest.TestCase):
     failure fails at once, as before.
     """
 
-    JOB = EXAMPLES / "shadow-sync-nightly.job"
+    JOB = EXAMPLES / "shadow-sync-hourly.job"
 
     def run_job(self, fails, message):
         fx = Fixture()

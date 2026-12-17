@@ -40,7 +40,7 @@ class ScheduledRecovery(unittest.TestCase):
         shutil.copy2(SYSTEM / "local-cron-jobs/cron-jobs.sh", self.cron / "cron-jobs.sh")
         # `install` builds the job launcher from its source (sd:6456).
         shutil.copy2(SYSTEM / "local-cron-jobs/job-launch.c", self.cron / "job-launch.c")
-        # shadow-sync-nightly runs its retry loop from here (sd:13704).
+        # shadow-sync-hourly runs its retry loop from here (sd:13704).
         shutil.copy2(SYSTEM / "local-cron-jobs/sd_steps.py", self.cron / "sd_steps.py")
         # cron-jobs.sh sources the shared config and bounded-step helpers
         # from its checkout.
@@ -52,7 +52,7 @@ class ScheduledRecovery(unittest.TestCase):
         self.config = self.root / "config"
         self.jobs = self.config / "cron-jobs/jobs"
         self.jobs.mkdir(parents=True)
-        for job in ("sd-db-backup", "sd-db-backup-hourly", "shadow-sync-nightly",
+        for job in ("sd-db-backup", "sd-db-backup-hourly", "shadow-sync-hourly",
                     "runner-backup-nightly"):
             shutil.copy2(SYSTEM / f"local-cron-jobs/examples/{job}.job", self.jobs / f"{job}.job")
         # The jobs run the pack's bin/sd db. An installed job names no
@@ -112,12 +112,12 @@ class ScheduledRecovery(unittest.TestCase):
         # sd:6750: a nightly pass left GitHub rows a day stale in working
         # hours; sd:8111: merged PRs then left alerts open overnight, so the
         # pr-attention read runs every hour, the night included.
-        result = self.run_job("install", "shadow-sync-nightly")
+        result = self.run_job("install", "shadow-sync-hourly")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        path = self.fixture.path / f"Library/LaunchAgents/{PREFIX}shadow-sync-nightly.plist"
+        path = self.fixture.path / f"Library/LaunchAgents/{PREFIX}shadow-sync-hourly.plist"
         calendar = plistlib.loads(path.read_bytes())["StartCalendarInterval"]
         self.assertEqual(calendar, [{"Minute": 20}])
-        self.assertEqual(self.run_job("verify", "shadow-sync-nightly").returncode, 0)
+        self.assertEqual(self.run_job("verify", "shadow-sync-hourly").returncode, 0)
 
     def hourly_command(self, **environment):
         return self.job_command("sd-db-backup-hourly", **environment)
@@ -175,12 +175,12 @@ class ScheduledRecovery(unittest.TestCase):
         command.write_text('#!/bin/sh\n[ "$1 $2" = "shadow sync" ] || exit 9\nexit 7\n')
         command.chmod(0o755)
         self.env["SD_PACK_ROOT"] = str(pack.parent)
-        result = self.run_job("run", "shadow-sync-nightly")
+        result = self.run_job("run", "shadow-sync-hourly")
         self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
-        self.assertIn("shadow-sync-nightly", (self.logs / "failures.log").read_text())
-        self.assertFalse((self.logs / ".shadow-sync-nightly.lock").exists())
+        self.assertIn("shadow-sync-hourly", (self.logs / "failures.log").read_text())
+        self.assertFalse((self.logs / ".shadow-sync-hourly.lock").exists())
         command.write_text('#!/bin/sh\n[ "$1 $2" = "shadow sync" ] || exit 9\nexit 0\n')
-        result = self.run_job("run", "shadow-sync-nightly")
+        result = self.run_job("run", "shadow-sync-hourly")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("done", result.stdout)
 
@@ -224,7 +224,7 @@ with (Path(os.environ["SD_FIXTURE_STUBS"]) / "shadow-notifications.jsonl").open(
         with closing(connect(home=self.fixture.path)) as connection:
             write_watermark(connection, TRACKER, before, "2025-12-31T23:00:00Z")
 
-        result = self.run_job("run", "shadow-sync-nightly")
+        result = self.run_job("run", "shadow-sync-hourly")
 
         self.assertIn("cursor held: assigned: fixture collector unavailable", result.stdout)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
@@ -235,14 +235,14 @@ with (Path(os.environ["SD_FIXTURE_STUBS"]) / "shadow-notifications.jsonl").open(
         with closing(connect(home=self.fixture.path)) as connection:
             self.assertEqual(read_watermark(connection), before)
         failures = (self.logs / "failures.log").read_text()
-        self.assertIn("shadow-sync-nightly FAILED rc=1", failures)
+        self.assertIn("shadow-sync-hourly FAILED rc=1", failures)
         # The failure reaches the run's report and failures.log; no banner (sd:3454).
         notifications = self.fixture.stubs.data / "shadow-notifications.jsonl"
         self.assertFalse(notifications.exists())
-        self.assertFalse((self.logs / ".shadow-sync-nightly.lock").exists())
+        self.assertFalse((self.logs / ".shadow-sync-hourly.lock").exists())
 
         (self.fixture.stubs.data / "shadow-healthy").touch()
-        result = self.run_job("run", "shadow-sync-nightly")
+        result = self.run_job("run", "shadow-sync-hourly")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("cursor moved", result.stdout)
@@ -253,6 +253,6 @@ with (Path(os.environ["SD_FIXTURE_STUBS"]) / "shadow-notifications.jsonl").open(
         after = (self.logs / "failures.log").read_text()
         self.assertTrue(after.startswith(failures), after)
         self.assertRegex(after[len(failures):],
-                         r"^\S+ shadow-sync-nightly recovered rc=0 \(log: \S+\)\n$")
+                         r"^\S+ shadow-sync-hourly recovered rc=0 \(log: \S+\)\n$")
         self.assertFalse(notifications.exists())
-        self.assertFalse((self.logs / ".shadow-sync-nightly.lock").exists())
+        self.assertFalse((self.logs / ".shadow-sync-hourly.lock").exists())

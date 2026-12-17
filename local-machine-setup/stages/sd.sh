@@ -276,6 +276,10 @@ hub_role_labels() { # agent|cron
     esac
   done
 }
+# The old names of role cron jobs (SD_HUB_ROLE_OLD), one per line.
+hub_role_old() {
+  for ho in $SD_HUB_ROLE_OLD; do echo "${ho%%:*}"; done
+}
 role_accounts() { # login|drill|signout
   case "$1" in
     login) echo "  accounts    : log in to each here by hand; no login or secret is copied from the hub"; ra_field=2 ;;
