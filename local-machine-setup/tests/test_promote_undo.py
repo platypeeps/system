@@ -608,11 +608,12 @@ class Undo(PromoteCase):
         self.assertIsNone(self.marker_step())
 
     def test_a_job_launchd_still_runs_takes_no_snapshot_and_the_role_starts_again(self):
-        """Round 4: cron-jobs.sh uninstall removes the plist even when its bootout
-        fails; launchd, not the plist, says the job stopped."""
+        """Round 4: a bootout launchd refuses leaves the job running. Since
+        sd:14591 cron-jobs.sh uninstall fails then, and keeps the plist."""
         label = f"{PREFIX}.cron.sd-db-backup-hourly"
         result = self.run_undo("--apply", expect=1, STUB_BOOTOUT_FAIL=label)
-        self.assertIn(f"launchd still runs {label}; rerun once it stops", result.stderr)
+        self.assertIn("the sd-db-backup-hourly job did not stop (a run holds it, or launchd "
+                      "kept it); rerun once it stops", result.stderr)
         self.assertEqual([], self.calls("backup --destination"))
         for role in (f"{PREFIX}.sd-serve", f"{PREFIX}.cron.sd-db-backup"):
             self.assertIn(role, self.still_loaded(), "the role did not start again")
@@ -651,7 +652,8 @@ class Undo(PromoteCase):
         with open(self.loaded, "a") as f:
             f.write(f"{old}\n")
         result = self.run_undo("--apply", expect=1, STUB_BOOTOUT_FAIL=old)
-        self.assertIn(f"launchd still runs {old}; rerun once it stops", result.stderr)
+        self.assertIn("the shadow-sync-nightly job did not stop (a run holds it, or launchd "
+                      "kept it); rerun once it stops", result.stderr)
         self.assertEqual([], self.calls("backup --destination"))
 
     def test_a_role_that_does_not_start_again_is_named(self):
