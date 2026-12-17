@@ -263,6 +263,19 @@ class BinLinksTest(unittest.TestCase):
         self.assertIn("repo-sync", out)
         self.assertTrue((self.bin / "repo-sync").is_symlink())
 
+    def test_secrets_is_linked_and_runs_through_the_link(self):
+        """sd:14538: `secrets doctor` was not on PATH on any machine."""
+        self.run_script("install")
+        link = self.bin / "secrets"
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(os.path.realpath(link),
+                         os.path.realpath(FOLDER.parent / "local-secrets/secrets.sh"))
+        # Through the link the script must still find ../lib/config.sh.
+        env = dict(os.environ, HOME=str(self.home), SYSTEM_TOOLS_CONFIG=str(self.home / "config"))
+        done = subprocess.run([str(link), "help"], env=env, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("doctor", done.stdout)
+
 
 class OptionalLinksTest(unittest.TestCase):
     """sd:11296: jev is opt-in; only a machine that names it gets the link."""
