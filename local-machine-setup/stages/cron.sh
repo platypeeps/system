@@ -143,6 +143,18 @@ cron_old_names() { # job
     [ "${con#*:}" != "$1" ] || echo "${con%%:*}"
   done
 }
+# The example a job's copy comes from: its own, else, for an old name
+# (SD_HUB_ROLE_OLD) a profile still asks for, its new name's. No example
+# holds the old name, so its copy was neither seeded nor refreshed
+# (sd:14606, sd:14592). Prints nothing when neither exists.
+cron_example_of() { # job
+  if [ -f "$ROOT/local-cron-jobs/examples/$1.job" ]; then echo "$1"; return 0; fi
+  for ceo in $SD_HUB_ROLE_OLD; do
+    [ "${ceo%%:*}" = "$1" ] && [ -f "$ROOT/local-cron-jobs/examples/${ceo#*:}.job" ] || continue
+    echo "${ceo#*:}"
+    return 0
+  done
+}
 # Is this name the old one of a job in the wanted list?
 cron_old_of_wanted() { # name, wanted jobs
   for cow in $SD_HUB_ROLE_OLD; do
@@ -460,13 +472,14 @@ stage_cron() {
     # config folder that git knows as an older example is refreshed; an
     # edited one stays (sd:11520, cron_copy_refresh). A copy in a
     # CRON_JOBS_EXTRA_DIRS folder belongs to another checkout: never written.
-    if [ -n "$seed_dir" ] && [ -f "$ROOT/local-cron-jobs/examples/$j.job" ] &&
+    cj_ex=$(cron_example_of "$j")
+    if [ -n "$seed_dir" ] && [ -n "$cj_ex" ] &&
         ! printf '%s\n' "$defined_jobs" | grep -qxF "$j"; then
-      echo "  MISSING $seed_dir/$j.job — no cron-jobs folder holds it; from local-cron-jobs/examples/$j.job"
+      echo "  MISSING $seed_dir/$j.job — no cron-jobs folder holds it; from local-cron-jobs/examples/$cj_ex.job"
       # Recorded nowhere and skipped on a failure: the file has to be in
       # place before cron-jobs.sh can render a plist from it.
       run_ok mkdir -p "$seed_dir" &&
-        cron_copy_put "$j" "$seed_dir/$j.job" ||
+        cron_copy_put "$cj_ex" "$seed_dir/$j.job" ||
         continue
     elif [ -n "$seed_dir" ] && [ -f "$ROOT/local-cron-jobs/examples/$j.job" ]; then
       if ! cf=$(cron_job_file "$j"); then

@@ -1322,6 +1322,27 @@ class CronJobRefreshFromExample(Case):
         self.install_plist(self.RENAMED)
         return old, self.jobs / f"{self.RENAMED}.job"
 
+    def old_name_profile(self):
+        """A hub profile that still names the old name, as the rename
+        steps leave it until its line changes."""
+        old, _ = self.renamed_example()
+        (self.profiles / "personal.cron").write_text(f"{self.RENAMED_FROM}\n")
+        self.install_plist(self.RENAMED_FROM)
+        return old, self.jobs / f"{self.RENAMED_FROM}.job"
+
+    def test_an_old_name_with_no_copy_is_seeded_from_the_new_example(self):
+        """sd:14606: no example holds the old name any more, so a hub
+        whose copy went could not rebuild it from its profile line."""
+        _, copy = self.old_name_profile()
+        result = self.run_script("update", "cron", "--apply")
+        out = result.stdout
+        self.assertEqual(result.returncode, 0, out + result.stderr)
+        self.assertIn(f"  MISSING {copy} — no cron-jobs folder holds it; "
+                      f"from local-cron-jobs/examples/{self.RENAMED}.job", out)
+        self.assertEqual(copy.read_text(), self.renamed_current)
+        self.assertIn(f"install {self.RENAMED_FROM}", self.cron_calls())
+        self.assertNotIn(f"install {self.RENAMED}", self.cron_calls())
+
     def test_an_untouched_copy_of_a_renamed_example_is_refreshed(self):
         """Lane review of sd:13815: git was asked for the example's
         history under its new name alone, so an untouched copy of the
