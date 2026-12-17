@@ -382,6 +382,23 @@ class JobClaudeArgsTest(unittest.TestCase):
         self.assertEqual(argv[-4:], ["--add-dir", str(folder),
                                      "--add-dir", str(self.fx.tmp)])
 
+    def test_odd_folder_names_stay_one_argument(self):
+        for name in ("Café  Notes", "tab\there", "x " * 100, "-dash"):
+            with self.subTest(name=name):
+                folder = self.fx.tmp / name
+                folder.mkdir(exist_ok=True)
+                self.fx.write_job("nightly", self.args_job(f'--add-dir "{folder}"'))
+                result = self.fx.exec_job("nightly")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.fx.claude_argv()[-2:], ["--add-dir", str(folder)])
+
+    def test_an_empty_value_adds_no_argument(self):
+        self.fx.write_job("nightly", PROMPT_JOB + 'JOB_CLAUDE_ARGS=""\n')
+        result = self.fx.exec_job("nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = self.fx.claude_argv()
+        self.assertEqual(argv[-2], "--debug-file", argv)
+
     def test_a_glob_for_a_space_still_matches(self):
         # PIN. Jobs written before the fix stand in for a space with `?`.
         folder = self.fx.tmp / "My Vault"
