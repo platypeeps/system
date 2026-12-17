@@ -985,16 +985,18 @@ reconnect_pass() {
 # The auto flags, $@, without a --model flag and its value, on stdout;
 # exit 1 when none names a model. Matched by the whole word, not a prefix.
 without_model() {
-  local out=() found=1
+  # A string, not an array: bash 3.2 reads an empty array as unbound
+  # under set -u, and the model alone left none (sd:14589 review).
+  local out="" found=1
   while (($#)); do
     case "$1" in
       --model) found=0; shift ;;
       --model=*) found=0 ;;
-      *) out+=("$1") ;;
+      *) out="$out$1 " ;;
     esac
     (($#)) && shift
   done
-  echo "${out[*]}"
+  echo "$out"
   return "$found"
 }
 

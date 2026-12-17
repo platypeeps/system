@@ -482,13 +482,13 @@ class Machine(unittest.TestCase):
     def published(self):
         return self.row.read_text().strip() if self.row.exists() else None
 
-    def run_verb(self, *args, **extra):
+    def run_verb(self, *args, bash=None, **extra):
         self.calls.write_text("")
-        return subprocess.run([BASH, str(self.script), *args], env={**self.env, **extra},
+        return subprocess.run([bash or BASH, str(self.script), *args], env={**self.env, **extra},
                               capture_output=True, text=True, timeout=60)
 
-    def sync(self, fence, code=0, **extra):
-        result = self.run_verb("sync", FAKE_FENCE=fence, **extra)
+    def sync(self, fence, code=0, bash=None, **extra):
+        result = self.run_verb("sync", bash=bash, FAKE_FENCE=fence, **extra)
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return result
 
@@ -532,6 +532,19 @@ class TheHubLeads(Machine):
         self.assertEqual(self.called("cswap auto")[1:], [
             "cswap auto --once --threshold 90 --strategy consume-first --model=",
         ])
+
+    def test_every_model_flag_shape_falls_back_on_each_bash(self):
+        # sd:14589 review: macOS /bin/bash 3.2 reads an empty array as
+        # unbound under set -u, so a model as the only flag skipped the
+        # general tick there. Each shape runs on both bashes.
+        shells = [BASH] + [b for b in ("/bin/bash",) if os.access(b, os.X_OK) and b != BASH]
+        for bash in shells:
+            for args, rest in (("--model=Fable", ""), ("--model Fable", ""),
+                               ("--threshold 90 --model=Fable", "--threshold 90 ")):
+                with self.subTest(bash=bash, args=args):
+                    self.sync("holder", bash=bash, CSWAP_AUTO_ARGS=args, FAKE_MODEL_RC="3")
+                    self.assertEqual(self.called("cswap auto")[1:], [
+                        f"cswap auto --once {rest}--strategy consume-first --model="])
 
     def test_a_blocked_tick_without_a_model_runs_once(self):
         self.sync("holder", CSWAP_AUTO_ARGS="--threshold 90", FAKE_AUTO_RC="3")
