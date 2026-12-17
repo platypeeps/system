@@ -530,8 +530,9 @@ Get the standby ready, once:
 
 1. On the hub, run `sd config set sd.hub_name <hub MagicDNS name>`: the name in every satellite's `hub.json`.
 2. On the standby, write its own hub-role job files: `sd-db-backup`, `sd-db-backup-hourly` and `offsite-verify`.
-   Write no `shadow-sync-nightly` of its own: the shared hourly job, with its lock retries, runs once the role is held; `hub-ready` reads `NOT-READY` for a host copy.
-   Promotion needs that shared file: if the config folder's `cron-jobs/jobs/` lacks `shadow-sync-nightly.job`, copy `local-cron-jobs/examples/shadow-sync-nightly.job` there.
+   Write no `shadow-sync-hourly` of its own: the shared hourly job, with its lock retries, runs once the role is held; `hub-ready` reads `NOT-READY` for a host copy.
+   Promotion needs that shared file. If the config folder's `cron-jobs/jobs/` lacks `shadow-sync-hourly.job`, first rename a `shadow-sync-nightly.job` there, which predates sd:13815, with the hub profile's line in one config commit; only with neither name there, copy `local-cron-jobs/examples/shadow-sync-hourly.job` in.
+   With both names there, remove the old file and change its profile line to `shadow-sync-hourly`, unless the profile names that already: a rename would overwrite the new file, both would run the sync twice each hour, and a hub with no `shadow-sync-hourly` profile line runs no sync, as no role list seeds it there. `hub-ready` reads `NOT-READY` for the old name in any folder and names the step. Until that commit, an update that installs `shadow-sync-hourly` uninstalls a plist under the old name first (an `EXTRA` line), and installs nothing while that plist does not stop: the two never run together.
    The hourly job sets `SD_DB_BACKUP_HOURLY_DESTINATION` to a folder on this machine; the nightly job sets `SD_DB_BACKUP_DESTINATION` the same way.
    Both keep their NAS copy, one folder to one folder, run additive (`MIRROR_SYNC_ADDITIVE=1`), as the hub's are: the hourly job copies its own folder to the NAS's `sd-backups-hourly` with no pair list, and `mirrors-nas.conf` pairs the nightly `sd-backups` folder with the NAS's `sd-backups`; without the nightly copy, offsite-verify fails the promoted hub's nightly check after 36 h.
    Never pair a parent folder with the NAS share: a pass with `--delete` trims the share to the source and deletes its other folders. `hub-ready` reads `NOT-READY` for a NAS pair whose destination holds a folder its source lacks.
@@ -547,7 +548,7 @@ Get the standby ready, once:
    A slot timeout or a killed run writes nothing there.
 5. Run `machine-setup.sh promote` (a dry run) or `status`, and read the `hub-ready` block.
    Each line reads `ok`, `--` (cannot be read now) or `NOT-READY`; it is not counted as drift.
-   On a satellite with none of `sd-db-backup`, `sd-db-backup-hourly`, `offsite-verify` and `shadow-sync-nightly` outside the shared `cron-jobs/jobs/` (its host folder and any `CRON_JOBS_EXTRA_DIRS`), and no `SD_DB_BACKUP_HOURLY_DESTINATION`, `status` prints one `not a standby` line and checks nothing; `promote` still checks it all.
+   On a satellite with none of `sd-db-backup`, `sd-db-backup-hourly`, `offsite-verify` and `shadow-sync-hourly` (or its old name) outside the shared `cron-jobs/jobs/` (its host folder and any `CRON_JOBS_EXTRA_DIRS`), and no `SD_DB_BACKUP_HOURLY_DESTINATION`, `status` prints one `not a standby` line and checks nothing; `promote` still checks it all.
    - The gate line reads `ok` only for a pass under 8 days old; a failure, an older pass or no record is `NOT-READY`.
      A later try with no verdict adds "last try timed out" or "last try did not finish".
    - The backup age line dates the snapshot `restore --newest` would restore: the newest that passes its checks, hashes included.
