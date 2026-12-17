@@ -766,6 +766,16 @@ breaker_record() { # job, exit code; logs the failure unless the breaker is open
   fi
 }
 
+# A failed run's last error line, as a finding in its report: the alert
+# said `job exited 1` and no more (sd:14613). Appended after stop_tee, so
+# the run's output is all in the log; last_error.py prints nothing on a
+# failure of its own, and the run's exit code stays its own.
+error_mark() { # job, log offset of this run's own output
+  [ -f "$ROOT/last_error.py" ] || return 0
+  python3 -I "$ROOT/last_error.py" "$1" "$LOG_DIR/$1.log" "$2" \
+    >> "$LOG_DIR/$1.log" 2>/dev/null 8>&- 9>&- || true
+}
+
 # The one push a run makes: to the phone, when a failure puts data at risk
 # (sd:5997). The report still carries every failure to Today (sd:3454). A run
 # that proved its data safe prints `SD_REPORT_ATTENTION: data safe, one step
@@ -1400,6 +1410,7 @@ exec_exit() {
     EXEC_JOB=""
   fi
   stop_tee
+  [ -z "$owed" ] || error_mark "$owed" "$EXEC_OWN_OFFSET"
   # The report, once: the normal end clears EXEC_JOB before it files its own.
   local ended
   ended="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
@@ -2106,6 +2117,7 @@ if attrs:
   record_outcome "$job" "$rc"
   EXEC_JOB=""
   stop_tee
+  [ "$rc" -eq 0 ] || error_mark "$job" "$own_offset"
   local report_ended
   report_ended="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   # A bare offset this run carried goes only once its report is filed or
