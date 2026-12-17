@@ -770,9 +770,9 @@ breaker_record() { # job, exit code; logs the failure unless the breaker is open
 # said `job exited 1` and no more (sd:14613). Appended after stop_tee, so
 # the run's output is all in the log; last_error.py prints nothing on a
 # failure of its own, and the run's exit code stays its own.
-error_mark() { # job, log offset of this run's own output
+error_mark() { # job, log offset of this run's own output, exit code
   [ -f "$ROOT/last_error.py" ] || return 0
-  python3 -I "$ROOT/last_error.py" "$1" "$LOG_DIR/$1.log" "$2" \
+  python3 -I "$ROOT/last_error.py" "$1" "$LOG_DIR/$1.log" "$2" "$3" \
     >> "$LOG_DIR/$1.log" 2>/dev/null 8>&- 9>&- || true
 }
 
@@ -1410,7 +1410,7 @@ exec_exit() {
     EXEC_JOB=""
   fi
   stop_tee
-  [ -z "$owed" ] || error_mark "$owed" "$EXEC_OWN_OFFSET"
+  [ -z "$owed" ] || error_mark "$owed" "$EXEC_OWN_OFFSET" "$code"
   # The report, once: the normal end clears EXEC_JOB before it files its own.
   local ended
   ended="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
@@ -2117,7 +2117,7 @@ if attrs:
   record_outcome "$job" "$rc"
   EXEC_JOB=""
   stop_tee
-  [ "$rc" -eq 0 ] || error_mark "$job" "$own_offset"
+  [ "$rc" -eq 0 ] || error_mark "$job" "$own_offset" "$rc"
   local report_ended
   report_ended="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   # A bare offset this run carried goes only once its report is filed or
