@@ -324,7 +324,8 @@ SD_HUB_ROLE_EXCEPT="cron.mirror-sync-nightly cron.mirror-sync-nas cron.shadow-sy
 # Role cron jobs under an old name, as old:new (sd:13815). Promote
 # refuses a job file under the old name and stops its plist at step 8;
 # the hand-back stops it with the role's before the snapshot. The cron
-# stage reads an example's history under the old name too.
+# stage reads an example's history under the old name too, and on any
+# update stops an old name's plist before it installs the new name.
 SD_HUB_ROLE_OLD="shadow-sync-nightly:shadow-sync-hourly"
 
 # The logins the hub role needs (sd:5986). No machine copies a login or a

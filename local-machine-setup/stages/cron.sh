@@ -135,8 +135,36 @@ cron_copy_unrestored() { # job file
 # schedule and command (sd:13815 lane review). One path per line.
 cron_example_paths() { # job
   echo "local-cron-jobs/examples/$1.job"
-  for cep in $SD_HUB_ROLE_OLD; do
-    [ "${cep#*:}" != "$1" ] || echo "local-cron-jobs/examples/${cep%%:*}.job"
+  cron_old_names "$1" | sed 's|.*|local-cron-jobs/examples/&.job|'
+}
+# The old names a job had (SD_HUB_ROLE_OLD, old:new), one per line.
+cron_old_names() { # job
+  for con in $SD_HUB_ROLE_OLD; do
+    [ "${con#*:}" != "$1" ] || echo "${con%%:*}"
+  done
+}
+# Is this name the old one of a job in the wanted list?
+cron_old_of_wanted() { # name, wanted jobs
+  for cow in $SD_HUB_ROLE_OLD; do
+    [ "${cow%%:*}" != "$1" ] || ! printf '%s\n' "$2" | grep -qxF -- "${cow#*:}" || return 0
+  done
+  return 1
+}
+# A wanted job's old name stops before the stage installs the job. Left
+# to the sweep, a plist under the old name stayed as a DIFFERS line
+# while its job file was there: a promoted standby's next update
+# installed the new name beside it, and both ran the sync at :20
+# (sd:13815 review). Exits 1 when one did not stop, as cron-jobs.sh
+# refuses while a run holds the job's lock: the caller then leaves the
+# new name as it is, so one of the two runs, and the next update retries.
+cron_old_stop() { # job
+  for cos in $(cron_old_names "$1"); do
+    cos_plist="$HOME/Library/LaunchAgents/$LABEL_PREFIX.cron.$cos.plist"
+    { [ -f "$cos_plist" ] && cron_plist_ours "$cos_plist" "$cos" 2>/dev/null; } || continue
+    echo "  EXTRA   $cos — the old name of $1; uninstalled first, so the two never run together"
+    try_run "$ROOT/local-cron-jobs/cron-jobs.sh" uninstall "$cos" && continue
+    echo "  FAILED  $cos — cron-jobs.sh uninstall $cos did not finish; $1 is not installed this run, and the next update retries both"
+    return 1
   done
 }
 cron_copy_from_example() { # job file, job
@@ -353,6 +381,12 @@ stage_cron() {
   # no profile line named them, so the hub ran no needs sweep (sd:10411).
   # A `!name` line drops one, as it drops a fleet job.
   jobs=$( { manifest cron; printf '%s\n' "$repo_jobs"; printf '%s\n' "$host_jobs"; role_cron_jobs; } | awk 'NF && !seen[$0]++')
+  # An old name asked for beside its new one, by a profile line or a host
+  # copy from before the rename, is not wanted: installed again on each
+  # run, it ran beside the new one (sd:13815 review).
+  jobs=$(printf '%s\n' "$jobs" | while IFS= read -r oj; do
+    cron_old_of_wanted "$oj" "$jobs" || printf '%s\n' "$oj"
+  done)
   # Runners first: a step's copy goes manual only once its runner loaded
   # (sd:13920), so the loop has to know before it reaches the step.
   jobs=$( { runner_cron_jobs "$jobs"; printf '%s\n' "$jobs"; } | awk 'NF && !seen[$0]++')
@@ -392,6 +426,10 @@ stage_cron() {
   fi
   printf '%s' "${jobs:+$jobs
 }" | while read -r j; do
+    # Its old name stops first, on any machine (cron_old_stop). While
+    # that one still runs, this job is recorded below and not installed.
+    old_stopped=1
+    cron_old_stop "$j" || old_stopped=0
     # The agents stage's guard: skipped, and left to the satellite stage's
     # EXTRA when one is here, so the sweep below keeps it too.
     if sd_hub_only "$LABEL_PREFIX.cron.$j" && is_satellite && ! hub_holder; then
@@ -400,6 +438,7 @@ stage_cron() {
     fi
     if [ "$j" = build-dispatch ] && ! dispatch_pack_ok; then continue; fi
     [ -z "$cw_tmp" ] || printf '%s\n' "$j" >> "$cw_tmp"
+    [ "$old_stopped" = 1 ] || continue
     # A waiting runner (runner_hold) is not installed; one installed before
     # is removed, or it would hold its steps' chain while they keep their
     # own calendars. One whose steps could not be read is left as it is.
@@ -529,7 +568,9 @@ stage_cron() {
       owner=0
       cron_plist_ours "$xp" "$xj" || owner=$?
       case "$owner" in
-        0) if printf '%s\n' "$defined_jobs" | grep -qxF "$xj" &&
+        0) # The old name of a wanted job: cron_old_stop said so above.
+           ! cron_old_of_wanted "$xj" "$jobs" || continue
+           if printf '%s\n' "$defined_jobs" | grep -qxF "$xj" &&
               ! { sd_hub_only "$LABEL_PREFIX.cron.$xj" && is_satellite && ! hub_holder; }; then
              # A runner its `!` line drops is never uninstalled here: a step
              # whose calendar did not come back would run nowhere (sd:13877).

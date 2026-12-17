@@ -1348,6 +1348,96 @@ class CronJobRefreshFromExample(Case):
         self.assertEqual(copy.read_text(), edited)
 
 
+# As CRON_JOBS_STUB, but one job's uninstall is refused, as cron-jobs.sh
+# refuses it while a run holds the job's lock.
+CRON_JOBS_REFUSES = CRON_JOBS_STUB.replace(
+    "exit 0\n", '[ "$*" != "uninstall $REFUSED" ] || exit 1\nexit 0\n')
+
+
+class CronJobOldName(Case):
+    """Review of sd:13815: a promoted standby held the role's sync under
+    its old name, shadow-sync-nightly. An ordinary update then seeded
+    and installed shadow-sync-hourly and kept the old one as a DIFFERS
+    line, so both ran at :20. Only promote's step 8 stopped the old
+    name. The cron stage stops it first, whoever asks for the update."""
+
+    OLD, NEW = "shadow-sync-nightly", "shadow-sync-hourly"
+
+    def setUp(self):
+        super().setUp()
+        self.hub_agents = (self.profiles / "personal.agent").read_text()
+        # A promoted standby: no sd agent in its profile, the database
+        # here and a fence that reads holder, so the role adds NEW. The
+        # shared folder and launchd hold OLD, from before the rename.
+        (self.profiles / "personal.agent").write_text("# a standby: no sd agent\n")
+        self.pack = self.base / "pack"
+        write_exec(self.pack / "bin/sd", "#!/bin/sh\necho 'fence: holder: standby'\n")
+        db = self.home / ".local/share/sd/sd.db"
+        db.parent.mkdir(parents=True)
+        db.touch()
+        self.jobs.mkdir(parents=True)
+        (self.jobs / f"{self.OLD}.job").write_text((self.examples / f"{self.NEW}.job").read_text())
+        self.install_plist(self.OLD)
+
+    def update(self, *args, **extra):
+        return self.run_script("update", "cron", *args, SD_PACK_ROOT=str(self.pack), **extra)
+
+    def calls(self):
+        """The installs and uninstalls of either name, in order."""
+        return [c for c in self.cron_calls()
+                if c in {f"{verb} {job}" for verb in ("install", "uninstall")
+                         for job in (self.OLD, self.NEW)}]
+
+    def test_the_old_name_stops_before_the_new_one_is_installed(self):
+        dry = self.update()
+        self.assertIn(f"  EXTRA   {self.OLD} — the old name of {self.NEW}", dry.stdout,
+                      dry.stdout + dry.stderr)
+        self.assertEqual(self.calls(), [], "a dry run stops and installs nothing")
+        result = self.update("--apply")
+        out = result.stdout
+        self.assertEqual(result.returncode, 0, out + result.stderr)
+        self.assertIn(f"  EXTRA   {self.OLD} — the old name of {self.NEW}", out, out + result.stderr)
+        self.assertEqual(self.calls(), [f"uninstall {self.OLD}", f"install {self.NEW}"], out)
+        # The stub leaves the plist, so the sweep meets it again: its
+        # line would tell the reader to add the old name to the profile.
+        self.assertNotIn(f"DIFFERS {self.OLD}", out)
+
+    def test_an_old_name_that_does_not_stop_leaves_the_new_one_out(self):
+        """A run holds the old job's lock, so its uninstall is refused:
+        installed then, the new name would run beside it."""
+        write_exec(self.root / "local-cron-jobs/cron-jobs.sh", CRON_JOBS_REFUSES)
+        result = self.update("--apply", REFUSED=self.OLD)
+        out = result.stdout
+        self.assertIn(f"  FAILED  {self.OLD} — cron-jobs.sh uninstall {self.OLD} did not finish; "
+                      f"{self.NEW} is not installed this run", out, out + result.stderr)
+        self.assertEqual(self.calls(), [f"uninstall {self.OLD}"], out)
+        self.assertFalse((self.jobs / f"{self.NEW}.job").exists(), "no job file is seeded for it")
+        self.assertNotIn(f"DIFFERS {self.OLD}", out)
+
+    def test_a_line_for_the_old_name_beside_the_new_one_installs_the_new_alone(self):
+        """A profile line, or a host copy, still asks for the old name:
+        installed again each run, it ran beside the role's new one."""
+        (self.profiles / "personal.cron").write_text(f"{self.OLD}\n")
+        result = self.update("--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.calls(), [f"uninstall {self.OLD}", f"install {self.NEW}"],
+                         result.stdout)
+        wanted = (self.home / ".local/state/cron-jobs/wanted").read_text().splitlines()
+        self.assertIn(self.NEW, wanted)
+        self.assertNotIn(self.OLD, wanted)
+
+    def test_a_hub_whose_profile_names_the_old_name_alone_keeps_it(self):
+        """Until its profile line changes, a plain hub wants no new name:
+        the old one is its only sync and stays."""
+        (self.profiles / "personal.agent").write_text(self.hub_agents)
+        (self.profiles / "personal.cron").write_text(f"{self.OLD}\n")
+        result = self.update("--apply")
+        out = result.stdout
+        self.assertEqual(result.returncode, 0, out + result.stderr)
+        self.assertNotIn(f"EXTRA   {self.OLD}", out)
+        self.assertEqual([c for c in self.calls() if c != f"install {self.OLD}"], [], out)
+
+
 class RepoCommonCron(Case):
     """The repository's examples/profiles/common.cron is a roster, not only
     a sample: the cron stage reads it beside this machine's own."""
