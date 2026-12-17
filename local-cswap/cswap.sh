@@ -982,6 +982,22 @@ reconnect_pass() {
 # The hub: one `cswap auto` tick, then publish the active account. The row
 # is written only when it differs (one database row per write), and is
 # compared on every run, so a failed write is retried by the next one.
+# The auto flags, $@, without a --model flag and its value, on stdout;
+# exit 1 when none names a model. Matched by the whole word, not a prefix.
+without_model() {
+  local out=() found=1
+  while (($#)); do
+    case "$1" in
+      --model) found=0; shift ;;
+      --model=*) found=0 ;;
+      *) out+=("$1") ;;
+    esac
+    (($#)) && shift
+  done
+  echo "${out[*]}"
+  return "$found"
+}
+
 lead() {
   local rc=0 json active row number uuid lock=0
   # Every mark write goes under the reconnect lock, with the account
@@ -999,6 +1015,18 @@ lead() {
     fi
     # shellcheck disable=SC2086 # deliberate word splitting of the configured flags
     st_bounded 120 "$CSWAP_BIN" auto --once $CSWAP_AUTO_ARGS --strategy consume-first 9>&- || rc=$?
+    # Blocked (3) under a model limit, as when every account's Fable
+    # allowance is spent: one more tick with the model cleared rotates
+    # on the 5h/7d limits alone (sd:14589). Exit 3 switched nothing, so
+    # the second tick cannot switch twice.
+    local general
+    # shellcheck disable=SC2086 # the configured flags, split as above
+    if [[ "$rc" == 3 ]] && general=$(without_model $CSWAP_AUTO_ARGS); then
+      echo "leads: no account has model allowance left; rotating on the general limits"
+      rc=0
+      # shellcheck disable=SC2086 # the flags, split as above
+      st_bounded 120 "$CSWAP_BIN" auto --once $general --strategy consume-first --model= 9>&- || rc=$?
+    fi
   elif ((lock == 1)); then
     echo "leads: auto waits: another sync is reconnecting; the next run tries again"
     rc=2
