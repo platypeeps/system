@@ -348,8 +348,10 @@ the first non-zero exit, then one `recovered` line at the next success
 (sd:13133). `logs/.<job>.failing` marks the open streak.
 A failed run also gets `SD_REPORT_ATTENTION: last error line: <line>`:
 its last output line that reads as an error, else its last line, so the
-alert names the cause (`last_error.py`, sd:14613). A changed line opens
-a new report rather than folding into the open one.
+alert names the cause (`last_error.py`, sd:14613). A timeout names its
+limit alone, never the process tree after it, and no runner line is
+quoted. A changed line opens a new report rather than folding into the
+open one.
 
 One failure pushes to the phone: one that puts data at risk (sd:5997). A
 failed run that proved its data safe prints

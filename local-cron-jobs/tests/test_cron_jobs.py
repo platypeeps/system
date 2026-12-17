@@ -4738,6 +4738,19 @@ class RunReportTest(unittest.TestCase):
         self.assertIn("\nSD_REPORT_ATTENTION: last error line: ",
                       (self.fx.logs / "demo.log").read_text())
 
+    def test_a_timeout_names_its_limit_and_no_process_argument(self):
+        # Review of sd:14613: the timeout's process tree, with pids and full
+        # command lines, became the finding.
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_TIMEOUT=1\n'
+                                  'CRON_JOBS_TIMEOUT_GRACE=1\n'
+                                  "JOB_COMMAND='sleep 9 && echo token=s3cr3t'\n")
+        self.assertEqual(self.exec_job().returncode, 124)
+        log = (self.fx.logs / "demo.log").read_text()
+        self.assertIn("PID PPID PGID ELAPSED COMMAND", log)
+        self.assertEqual(re.findall(r"(?m)^SD_REPORT_ATTENTION: .*$", log),
+                         ["SD_REPORT_ATTENTION: last error line: timed out after 1s (JOB_TIMEOUT)"],
+                         log)
+
     def test_a_clean_run_names_no_error_line(self):
         self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\n'
                                   "JOB_COMMAND=\"echo 'error: retried'; exit 0\"\n")

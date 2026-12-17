@@ -61,6 +61,33 @@ class LastErrorLine(unittest.TestCase):
         self.assertEqual(self.finding("[axb] 2026-12-17T05:15:09-0700 x\n", job="a.b"),
                          MARK + "[axb] 2026-12-17T05:15:09-0700 x")
 
+    # Review of sd:14613, class: runner text, not the job's output,
+    # reached the finding. Volatile text kept a repeat failure from
+    # folding, and a process tree quoted full command lines.
+    TIMEOUT = ("[demo] 2026-12-17T05:15:00-0700 starting (cwd: /)\n"
+               "error: still fetching\n"
+               "[demo] 2026-12-17T07:15:00-0700 timed out after 7200s (JOB_TIMEOUT);"
+               " sending TERM to process group {pid}\n"
+               "  PID PPID PGID ELAPSED COMMAND\n"
+               "  {pid} 1 {pid} 02:00:00 fetch --token=s3cr3t-{pid}\n"
+               "[demo] 2026-12-17T07:15:01-0700 FAILED rc=124\n")
+
+    def test_a_timeout_names_its_limit_not_the_process_tree(self):
+        self.assertEqual(self.finding(self.TIMEOUT.format(pid=4242)),
+                         MARK + "timed out after 7200s (JOB_TIMEOUT)")
+
+    def test_two_timeouts_with_other_processes_give_one_finding(self):
+        self.assertEqual(self.finding(self.TIMEOUT.format(pid=4242)),
+                         self.finding(self.TIMEOUT.format(pid=5151)))
+
+    def test_runner_lines_without_a_time_are_not_the_jobs_output(self):
+        for line in ("[demo] dropped a malformed retry record: 5 20261217T051500Z-77 x y 1",
+                     "[.demo.unreported] dropped a torn retry record: 7 20261217T0515",
+                     "[.demo.reporting.20261217T051500Z-77] dropped a torn retry record: 7",
+                     "[demo] JOB_DIR is not a usable directory: /nowhere"):
+            with self.subTest(line=line):
+                self.assertEqual(self.finding(line + "\n"), "")
+
 
 class Main(unittest.TestCase):
     def setUp(self):
