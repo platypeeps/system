@@ -16,7 +16,7 @@
 #                  `bash -c` — for jobs that don't need Claude at all
 #   JOB_DIR        optional working directory for the run (default: $HOME)
 #   JOB_MODEL      optional model override (JOB_PROMPT jobs only)
-#   JOB_CLAUDE_ARGS optional extra flags for the claude CLI
+#   JOB_CLAUDE_ARGS optional extra flags for the claude CLI, as shell words
 #   JOB_ALLOWED_TOOLS permission rules (JOB_PROMPT jobs): claude runs with
 #                  --permission-mode dontAsk, --restricted and
 #                  --strict-mcp-config, gets only the tools these rules name,
@@ -439,6 +439,19 @@ load_job() {
   local limit="${JOB_TIMEOUT:-${CRON_JOBS_JOB_TIMEOUT:-$DEFAULT_JOB_TIMEOUT}}"
   JOB_TIMEOUT_SECONDS="$(timeout_seconds "$limit")" || {
     echo "ERROR: $f: JOB_TIMEOUT (or CRON_JOBS_JOB_TIMEOUT) '$limit' is not N, Ns, Nm or Nh, N at most nine digits" >&2
+    exit 1
+  }
+  # cmd_exec evals JOB_CLAUDE_ARGS as shell words, so a quoted path keeps
+  # its spaces (sd:14587); a value that could run, redirect or comment
+  # anything is refused, and a newline separates words as it did before.
+  case "$JOB_CLAUDE_ARGS" in
+    *[\;\&\|\<\>\`\$\(\)\#]*)
+      echo "ERROR: $f: JOB_CLAUDE_ARGS holds one of ; & | < > \` \$ ( ) #; give it words and quotes only: $JOB_CLAUDE_ARGS" >&2
+      exit 1 ;;
+  esac
+  JOB_CLAUDE_ARGS="$(printf '%s' "$JOB_CLAUDE_ARGS" | tr '\n' ' ')"
+  sh -n -c "set -- $JOB_CLAUDE_ARGS" 2>/dev/null || {
+    echo "ERROR: $f: JOB_CLAUDE_ARGS has an unclosed quote: $JOB_CLAUDE_ARGS" >&2
     exit 1
   }
 }
@@ -2038,7 +2051,10 @@ if attrs:
         rc=1
       fi
     fi
-    # shellcheck disable=SC2086,SC2016 # extra args split on purpose; sh -c source
+    # load_job refused any value that could run or redirect, so this eval
+    # only splits words, honours quotes and expands globs (sd:14587).
+    eval "set -- $JOB_CLAUDE_ARGS"
+    # shellcheck disable=SC2016 # sh -c source
     if [ "$rc" -ne 0 ]; then
       :
     elif ! agent_quarantine "$job" "$claude_bin"; then
@@ -2056,7 +2072,7 @@ if attrs:
         --debug-file "$debug_file" \
         ${JOB_MODEL:+--model "$JOB_MODEL"} \
         ${otel_settings:+--settings "$otel_settings"} \
-        $JOB_CLAUDE_ARGS || rc=$?
+        "$@" || rc=$?
       cat "$reply"
       if [ "$rc" -eq 0 ]; then
         local result
@@ -2082,7 +2098,7 @@ if attrs:
         --debug-file "$debug_file" \
         ${JOB_MODEL:+--model "$JOB_MODEL"} \
         ${otel_settings:+--settings "$otel_settings"} \
-        $JOB_CLAUDE_ARGS || rc=$?
+        "$@" || rc=$?
     fi
     # Every run keeps its trace, pruned to five per job; the job log never
     # quotes it.
