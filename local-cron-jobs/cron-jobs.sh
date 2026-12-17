@@ -2630,8 +2630,19 @@ cmd_uninstall() {
       rm -f "$helper"
       launchctl bootout "$DOMAIN/$(reinstall_label "$job")" 2>/dev/null || true
     fi
-    ! is_loaded "$job" || launchctl bootout "$DOMAIN/$(label_for "$job")" 2>/dev/null || true
+    if is_loaded "$job"; then
+      launchctl bootout "$DOMAIN/$(label_for "$job")" 2>/dev/null || true
+      wait_unloaded "$job"
+    fi
     exec 8>&- 9>&-
+    # A refused bootout leaves the job scheduled: the plist stays, so the
+    # next uninstall retries, and the exit says so; a caller that read
+    # success installed a renamed job beside its old name (sd:14591).
+    if is_loaded "$job"; then
+      exec 7>&-
+      echo "cron-jobs.sh: $job: launchd still holds the label after bootout; its plist stays, retry the uninstall" >&2
+      return 1
+    fi
   fi
   # Still under the install lock: an install waiting on it sees no state.
   rm -f "$(plist_for "$job")" "$(failed_record_for "$job")" "$(accepted_plist_for "$job")" \

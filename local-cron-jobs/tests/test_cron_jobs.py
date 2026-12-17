@@ -2613,6 +2613,20 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
         self.assertEqual(self.bootouts(), [])
         self.assertTrue(self.plist().exists())
 
+    def test_uninstall_fails_while_launchd_still_holds_the_label(self):
+        # REGRESSION sd:14591. A bootout launchd refused was swallowed:
+        # the plist went and uninstall said `uninstalled:`, so the cron
+        # stage installed a renamed job's new name beside the old one.
+        self.plist().write_text("the plist launchd holds\n")
+        path = self.fx.path(self.launchd("refuses", on_bootout="exit 5; "))
+        result = self.run_script("uninstall", "demo", path=path)
+        out = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, out)
+        self.assertIn("demo: launchd still holds the label after bootout", result.stderr)
+        self.assertNotIn("uninstalled:", out)
+        self.assertTrue(self.plist().exists(), "kept, so the next uninstall retries")
+        self.assertTrue(self.lock_is_free())
+
     def test_uninstall_all_skips_only_the_busy_job(self):
         self.fx.write_job("other", 'JOB_SCHEDULE="0 * * * *"\nJOB_COMMAND="true"\n')
         self.plist().write_text("demo\n")
