@@ -346,6 +346,13 @@ A job with findings prints that line and exits 0; nothing is mailed or pushed
 (sd:3454). The wrapper also appends to `logs/failures.log`, once per streak:
 the first non-zero exit, then one `recovered` line at the next success
 (sd:13133). `logs/.<job>.failing` marks the open streak.
+A failed run also gets `SD_REPORT_ATTENTION: last error line: <line>`:
+its last output line that reads as an error, else its last line, so the
+alert names the cause (`last_error.py`, sd:14613). A run that ended
+with the timeout code 124 names its limit alone. No runner text is
+quoted, wherever it stands in a line: a `[<job>] ` line, a mark, or a
+row of the timeout's process tree, which holds full command lines. A
+changed line opens a new report rather than folding into the open one.
 
 One failure pushes to the phone: one that puts data at risk (sd:5997). A
 failed run that proved its data safe prints

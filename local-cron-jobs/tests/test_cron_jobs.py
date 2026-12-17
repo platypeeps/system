@@ -90,6 +90,7 @@ class Fixture:
         # The steps two example jobs call (sd:13704).
         shutil.copy(FOLDER / "sd_steps.py", self.folder / "sd_steps.py")
         shutil.copy(FOLDER / "mcp_servers.py", self.folder / "mcp_servers.py")
+        shutil.copy(FOLDER / "last_error.py", self.folder / "last_error.py")
         (self.tmp / "lib").mkdir()
         shutil.copy(LIB_CONFIG, self.tmp / "lib" / "config.sh")
         shutil.copy(LIB_BOUNDED, self.tmp / "lib" / "bounded.sh")
@@ -4715,6 +4716,63 @@ class RunReportTest(unittest.TestCase):
         words = [line.split()[1:4] for line in log.read_text().splitlines()]
         self.assertEqual(words, [["demo", "FAILED", "rc=7"], ["demo", "recovered", "rc=0"],
                                  ["demo", "FAILED", "rc=7"]])
+
+    def test_a_failed_run_names_its_last_error_line_in_its_report(self):
+        # sd:14613: a job exited 1 and its alert said `data at risk` and no
+        # more; the reader had to open the log to learn why.
+        log = self.fx.logs / "demo.log"
+        log.write_text("error: an earlier run\n")
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\n'
+                                  "JOB_COMMAND=\"echo 'error: feed returned 503'; echo done.; exit 1\"\n")
+        self.assertEqual(self.exec_job().returncode, 1)
+        offset = int(re.search(r"--offset (\d+)", self.reports()[0])[1])
+        run = log.read_bytes()[offset:].decode()
+        self.assertEqual(re.findall(r"(?m)^SD_REPORT_ATTENTION: .*$", run),
+                         ["SD_REPORT_ATTENTION: last error line: error: feed returned 503"], run)
+
+    def test_a_run_the_trap_ends_names_its_last_error_line(self):
+        missing = self.fx.tmp / "no-such-directory"
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n'
+                                  f'JOB_DIR="{missing}"\n')
+        self.assertEqual(self.exec_job().returncode, 1)
+        self.assertIn("\nSD_REPORT_ATTENTION: last error line: ",
+                      (self.fx.logs / "demo.log").read_text())
+
+    def test_a_timeout_names_its_limit_and_no_process_argument(self):
+        # Review of sd:14613: the timeout's process tree, with pids and full
+        # command lines, became the finding.
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_TIMEOUT=1\n'
+                                  'CRON_JOBS_TIMEOUT_GRACE=1\n'
+                                  "JOB_COMMAND='sleep 9 && echo token=s3cr3t'\n")
+        self.assertEqual(self.exec_job().returncode, 124)
+        log = (self.fx.logs / "demo.log").read_text()
+        self.assertIn("PID PPID PGID ELAPSED COMMAND", log)
+        self.assertEqual(re.findall(r"(?m)^SD_REPORT_ATTENTION: .*$", log),
+                         ["SD_REPORT_ATTENTION: last error line: timed out after 1s (JOB_TIMEOUT)"],
+                         log)
+
+    def test_a_timeout_glued_to_output_names_its_limit_alone(self):
+        # Review round 3: output with no newline put bytes before the
+        # timeout line, and a process tree row became the finding.
+        for before in ("error: partial", r"\033[31m"):
+            with self.subTest(before=before):
+                (self.fx.logs / "demo.log").unlink(missing_ok=True)
+                self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_TIMEOUT=1\n'
+                                          'CRON_JOBS_TIMEOUT_GRACE=1\n'
+                                          f"JOB_COMMAND='printf \"{before}\"; sleep 9 && echo failed=s3cr3t'\n")
+                self.assertEqual(self.exec_job().returncode, 124)
+                log = (self.fx.logs / "demo.log").read_text()
+                self.assertIn("PID PPID PGID ELAPSED COMMAND", log)
+                self.assertNotIn("\n[demo]", log.split("timed out after")[0].splitlines()[-1])
+                self.assertEqual(
+                    re.findall(r"(?m)^SD_REPORT_ATTENTION: .*$", log),
+                    ["SD_REPORT_ATTENTION: last error line: timed out after 1s (JOB_TIMEOUT)"], log)
+
+    def test_a_clean_run_names_no_error_line(self):
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\n'
+                                  "JOB_COMMAND=\"echo 'error: retried'; exit 0\"\n")
+        self.assertEqual(self.exec_job().returncode, 0)
+        self.assertNotIn("SD_REPORT_ATTENTION", (self.fx.logs / "demo.log").read_text())
 
     def test_a_run_the_trap_ends_files_its_report(self):
         # REGRESSION. An unusable JOB_DIR ends the run through the EXIT trap,

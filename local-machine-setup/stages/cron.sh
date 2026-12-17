@@ -161,6 +161,12 @@ cron_old_stop() { # job
   for cos in $(cron_old_names "$1"); do
     cos_plist="$HOME/Library/LaunchAgents/$LABEL_PREFIX.cron.$cos.plist"
     { [ -f "$cos_plist" ] && cron_plist_ours "$cos_plist" "$cos" 2>/dev/null; } || continue
+    # A list stage_cron could not read (sweep=0) seeds no job file, so the
+    # new name may not install: the old one stays the only sync (sd:14604).
+    if [ "${sweep:-1}" != 1 ]; then
+      echo "  EXTRA   $cos — the old name of $1; left installed, as a job list could not be read; $1 is not installed this run"
+      return 1
+    fi
     echo "  EXTRA   $cos — the old name of $1; uninstalled first, so the two never run together"
     try_run "$ROOT/local-cron-jobs/cron-jobs.sh" uninstall "$cos" && continue
     echo "  FAILED  $cos — cron-jobs.sh uninstall $cos did not finish; $1 is not installed this run, and the next update retries both"

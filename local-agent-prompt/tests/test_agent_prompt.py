@@ -916,6 +916,15 @@ class SharedPolicy(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, source)
 
+    def test_no_command_prints_a_process_environment(self):
+        # sd:14554: a session's pgrep -fl printed a process environment,
+        # five credentials, into its transcript. Every tool reads it.
+        shared = (FOLDER / "prompt/shared.md").read_text()
+        line = next((line for line in shared.splitlines() if "`pgrep -fl`" in line), "")
+        for word in ("Never", "`pgrep -a`", "`ps e`", "`ps -E`", "`pgrep -x NAME`", "`pgrep -q`"):
+            with self.subTest(word=word):
+                self.assertIn(word, line)
+
     def test_other_machines_are_reached_through_the_database(self):
         # sd:7324: a remote session gave no reply path and refused persistence edits; every
         # cross-machine hop is a database row a job or session on the receiver reads.
