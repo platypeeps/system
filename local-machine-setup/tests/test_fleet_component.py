@@ -1409,6 +1409,29 @@ class CronJobRefreshFromExample(Case):
                 self.assertFalse(copy.exists(), "no job file is seeded for it")
                 self.assertNotIn(f"DIFFERS {self.RENAMED} —", out)
 
+    def test_an_old_copy_is_refreshed_once_the_new_name_stopped(self):
+        old, copy = self.old_name_profile()
+        for how in ("plist", "both"):
+            with self.subTest(held=how):
+                self.hold_new_name(how)
+                copy.write_text(old)
+                result = self.run_script("update", "cron", "--apply")
+                out = result.stdout
+                self.assertEqual(result.returncode, 0, out + result.stderr)
+                self.assertEqual(self.pair_calls()[:1], [f"uninstall {self.RENAMED}"], out)
+                self.assertIn(f"  STALE   {copy} — an untouched copy of an older "
+                              f"local-cron-jobs/examples/{self.RENAMED}.job", out)
+                self.assertEqual(copy.read_text(), self.renamed_current)
+
+    def test_an_old_copy_stays_while_the_new_name_does_not_stop(self):
+        old, copy = self.old_name_profile()
+        write_exec(self.root / "local-cron-jobs/cron-jobs.sh", CRON_JOBS_REFUSES)
+        self.hold_new_name("both")
+        copy.write_text(old)
+        result = self.run_script("update", "cron", "--apply", REFUSED=self.RENAMED)
+        self.assertEqual(self.pair_calls(), [f"uninstall {self.RENAMED}"], result.stdout)
+        self.assertEqual(copy.read_text(), old)
+
     def test_a_dry_run_stops_and_seeds_nothing(self):
         _, copy = self.old_name_profile()
         self.hold_new_name("both")
