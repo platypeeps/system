@@ -1328,7 +1328,46 @@ class CronJobRefreshFromExample(Case):
         old, _ = self.renamed_example()
         (self.profiles / "personal.cron").write_text(f"{self.RENAMED_FROM}\n")
         self.install_plist(self.RENAMED_FROM)
+        # The new name is not here: renamed_example installed its plist.
+        self.new_plist().unlink()
         return old, self.jobs / f"{self.RENAMED_FROM}.job"
+
+    def new_plist(self):
+        return self.agents / f"{fixture_config.LABEL_PREFIX}.cron.{self.RENAMED}.plist"
+
+    def held_new_name(self):
+        """Each way this machine holds the new name already: its job
+        file, its plist, or both."""
+        new_copy = self.jobs / f"{self.RENAMED}.job"
+        return {"job file": lambda: new_copy.write_text(self.renamed_current),
+                "plist": lambda: self.install_plist(self.RENAMED),
+                "both": lambda: (new_copy.write_text(self.renamed_current),
+                                 self.install_plist(self.RENAMED))}
+
+    def reset_new_name(self):
+        (self.jobs / f"{self.RENAMED}.job").unlink(missing_ok=True)
+        self.new_plist().unlink(missing_ok=True)
+
+    def assert_held_line(self, out):
+        self.assertIn(f"  DIFFERS {self.RENAMED_FROM} — the old name of {self.RENAMED}, "
+                      "which this machine holds already; not taken from its example: "
+                      f"change the profile's .cron line to {self.RENAMED} (sd:13815)", out)
+
+    def test_an_old_name_is_not_seeded_beside_a_new_name_held_here(self):
+        """Review of sd:14606: seeded and installed, the old name ran a
+        second hourly sync beside the new one."""
+        _, copy = self.old_name_profile()
+        for how, hold in self.held_new_name().items():
+            with self.subTest(held=how):
+                self.reset_new_name()
+                copy.unlink(missing_ok=True)
+                hold()
+                self.cron_log.unlink(missing_ok=True)
+                result = self.run_script("update", "cron", "--apply")
+                out = result.stdout
+                self.assert_held_line(out)
+                self.assertFalse(copy.exists(), out)
+                self.assertNotIn(f"install {self.RENAMED_FROM}", self.cron_calls())
 
     def test_an_old_name_with_no_copy_is_seeded_from_the_new_example(self):
         """sd:14606: no example holds the old name any more, so a hub

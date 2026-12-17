@@ -155,6 +155,12 @@ cron_example_of() { # job
     return 0
   done
 }
+# Does this machine hold this job already: a job file defines it, or a
+# plist under its name is installed? $defined_jobs is the stage's list.
+cron_name_held() { # job
+  printf '%s\n' "$defined_jobs" | grep -qxF -- "$1" ||
+    [ -f "$HOME/Library/LaunchAgents/$LABEL_PREFIX.cron.$1.plist" ]
+}
 # Is this name the old one of a job in the wanted list?
 cron_old_of_wanted() { # name, wanted jobs
   for cow in $SD_HUB_ROLE_OLD; do
@@ -473,6 +479,14 @@ stage_cron() {
     # edited one stays (sd:11520, cron_copy_refresh). A copy in a
     # CRON_JOBS_EXTRA_DIRS folder belongs to another checkout: never written.
     cj_ex=$(cron_example_of "$j")
+    # An old name beside its new one held here takes nothing from the
+    # new example: seeded or refreshed, it ran a second sync beside the
+    # new name (sd:14606 review). A copy of its own stays as it is.
+    if [ -n "$cj_ex" ] && [ "$cj_ex" != "$j" ] && cron_name_held "$cj_ex"; then
+      echo "  DIFFERS $j — the old name of $cj_ex, which this machine holds already; not taken from its example: change the profile's .cron line to $cj_ex (sd:13815)"
+      printf '%s\n' "$defined_jobs" | grep -qxF -- "$j" || continue
+      cj_ex=""
+    fi
     if [ -n "$seed_dir" ] && [ -n "$cj_ex" ] &&
         ! printf '%s\n' "$defined_jobs" | grep -qxF "$j"; then
       echo "  MISSING $seed_dir/$j.job — no cron-jobs folder holds it; from local-cron-jobs/examples/$cj_ex.job"
