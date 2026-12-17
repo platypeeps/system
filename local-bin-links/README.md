@@ -24,6 +24,7 @@ Linked tools:
 | `adversarial-gate` | `local-adversarial-gate/adversarial-gate.sh` |
 | `ha-mcp` | `local-ha-mcp/ha-mcp.sh` |
 | `llama-cpp` | `local-llama-cpp/llama-cpp.sh` |
+| `secrets` | `local-secrets/secrets.sh` |
 
 **The `platypeeps/sd-workflow` commands are not linked here.** The pack's
 installer (`python3 bin/sd_install.py --user`) links `sd`, `sd-status` and the

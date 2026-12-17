@@ -349,11 +349,13 @@ sd_database_elsewhere() {
 
 # Whether the application firewall lists EXE as allowed incoming
 # connections. A firewall that is off counts for nothing: the system stage
-# turns it on (sd:6492 review). A probe that fails is no.
+# turns it on (sd:6492 review). A probe that fails is no: 2 when the
+# firewall did not list its apps, or is not there; 1 when it does not
+# allow EXE.
 firewall_allows() { # exe
   _fw=/usr/libexec/ApplicationFirewall/socketfilterfw
   if command -v socketfilterfw >/dev/null 2>&1; then _fw=$(command -v socketfilterfw); fi
-  _ls=$("$_fw" --listapps 2>/dev/null) || return 1
+  _ls=$("$_fw" --listapps 2>/dev/null) || return 2
   printf '%s\n' "$_ls" | awk -v want="$1" '
     hit { ok = /Allow incoming/; done = 1; exit }
     { l = $0; sub(/^[0-9]+ : /, "", l); sub(/[ \t]+$/, "", l); hit = (l == want) }

@@ -15,7 +15,8 @@ into `<config>/cron-jobs/jobs/` and run `cron-jobs.sh install brew-doctor-nightl
 ## What it fixes vs reports
 
 - **Auto-fixed**: broken symlinks and stale files (`brew cleanup
-  --prune=all`), unlinked kegs that still have a formula (`brew link`,
+  --prune=all`, which keeps a python keg a process still runs from,
+  sd:14143), unlinked kegs that still have a formula (`brew link`,
   never `--overwrite` — an orphaned keg once clobbered a cask binary here).
 - **Report-only**: disabled formulae and casks, and deprecated ones whose
   disable date (`brew info --json=v2`) is within 30 days or unknown,

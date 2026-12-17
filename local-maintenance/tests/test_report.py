@@ -18,8 +18,20 @@ FOLDER = pathlib.Path(__file__).resolve().parent.parent
 LIB = FOLDER.parent / "lib"
 
 
+# The brew cleanup's question, which processes run a brew python (sd:14143):
+# every lsof stub answers it first, with PYTHON_LSOF, never with this Mac's.
+PYTHON_LSOF = r"""if [ "$*" = "-nP -d txt -Fpgn" ]; then
+  [ -z "$PYTHON_LSOF_RC" ] || exit "$PYTHON_LSOF_RC"
+  printf 'p1\ng1\nn%s\n' "${PYTHON_LSOF:-/sbin/launchd}"
+  exit 0
+fi
+"""
+
+
 def _stub(path, body):
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.name == "lsof":
+        body = PYTHON_LSOF + body
     path.write_text("#!/bin/sh\n" + body)
     path.chmod(0o755)
     return path
@@ -57,6 +69,7 @@ class Harness(unittest.TestCase):
         # cache, so no case cleans this machine's caches (sd:8746).
         _stub(self.bin / "brew", "exit 0\n")
         _stub(self.bin / "npm", "exit 0\n")
+        _stub(self.bin / "lsof", 'PATH=/usr/bin:/usr/sbin exec lsof "$@"\n')
         _stub(self.bin / "uv", "exit 1\n")
         _stub(self.bin / "hostname", 'echo "fixturehost"\n')
         # FAKE_DAY stands for the run's date, which the reason must not carry.

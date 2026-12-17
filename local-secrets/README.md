@@ -75,6 +75,9 @@ Scope that service account to the one vault the registry names.
 ./secrets.sh test -v      # this folder's suite
 ```
 
+`local-bin-links` links the script onto `PATH` as `secrets`, with no
+`.sh`: run `secrets doctor` from any folder (sd:14538).
+
 `doctor` reads each name through `st_secret`: one `op read` per name, about
 a second each with the app or a service account.
 

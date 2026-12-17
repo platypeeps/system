@@ -57,6 +57,7 @@ LIB = FOLDER.parent / "lib"
 # check switches, and an
 # install sleeps INSTALL_SLEEP seconds, then logs `done`.
 BREW_STUB = "#!/bin/sh\n" + STALL + r"""[ -z "$CALLS" ] || echo "$* auto=${HOMEBREW_NO_AUTO_UPDATE:-on} deps=${HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK:-on}" >> "$CALLS"
+[ -z "$CLEANUP_LOG" ] || echo "$1 $HOMEBREW_NO_INSTALL_CLEANUP" >> "$CLEANUP_LOG"
 case "$*" in
   "list --formula") [ -z "$LIST_HANG" ] || stall
                     [ -z "$LIST_RC" ] || exit "$LIST_RC"
@@ -119,7 +120,8 @@ case "$*" in
   "unpin "*) echo "$*" >> "$PINS.unpin"
              grep -vx "pin ${2}" "$PINS" > "$PINS.new" || :
              mv "$PINS.new" "$PINS" ;;
-  --prefix) echo "${BREW_PREFIX:-/usr/local}" ;;
+  --prefix) [ -z "$PREFIX_RC" ] || exit "$PREFIX_RC"
+            echo "${BREW_PREFIX:-/usr/local}" ;;
 esac
 exit 0
 """
@@ -892,6 +894,20 @@ class BrewStageTest(unittest.TestCase):
                 self.assertIn(f"  not allowed: {PYTHON_APP}", status.stdout)
         self.assertNotIn("not allowed", self.run_verb("status", **allowed).stdout)
 
+    def test_an_unreadable_plist_leaves_the_serving_python_unknown(self):
+        """REGRESSION (sd:14419). plutil could not read sd-serve's plist,
+        and serve_python3 ran the caller's python3: the firewall allowed
+        that one, so the stage passed and status counted no drift."""
+        allowed = {"FW_LIST": f"1 : {PYTHON_APP} \\n             (Allow incoming connections)\\n"}
+        self.serve_from_brew()
+        write_exec(self.stubs / "plutil", "#!/bin/sh\nexit 1\n")
+
+        stage = self.run_verb("update", "brew", "--apply", **allowed)
+        self.assertIn("FAILED  sd-serve's python unknown", stage.stdout)
+        self.assertNotEqual(stage.returncode, 0, stage.stdout + stage.stderr)
+        status = self.run_verb("status", **allowed)
+        self.assertIn("not allowed: unknown", status.stdout)
+
     def mosh_server(self):
         """mosh in the profile, installed under a brew prefix in the
         temporary root as brew links it: opt/mosh names its Cellar folder."""
@@ -946,6 +962,43 @@ class BrewStageTest(unittest.TestCase):
         for listing in ({"FW_LIST": ""}, blocked):
             stage = self.run_verb("update", "brew", **env, **listing)
             self.assertIn(f"DIFFERS firewall drops {exe}: not allowed", stage.stdout)
+
+    def test_each_failed_firewall_check_fails_the_brew_stage(self):
+        """sd:13879 ruling #137148: python_firewall and mosh_firewall
+        printed FAILED and returned 1, but the stage ran them `|| :`
+        without note_failure, so `update brew --apply` exited 0. One case
+        per exit path that returns 1 without a run_ok to note it."""
+        blocked = f"1 : {PYTHON_APP} \\n             (Block incoming connections)\\n"
+        cases = {
+            "the plist names no PATH": ("no-path", {}, "its plist names no PATH"),
+            "python3 gives no answer": ("dead-python", {}, "python3 did not answer"),
+            "the firewall lists no apps": ("brew", {"FW_RC": "1"}, "did not list its apps"),
+            "the allow does not take": ("brew", {"FW_LIST": blocked}, "still does not allow"),
+            "brew --prefix gives no answer": ("mosh", {"PREFIX_RC": "1"}, "brew --prefix gave no answer"),
+            "the firewall lists no apps for mosh": ("mosh", {"FW_RC": "1"}, "did not list its apps"),
+        }
+        for name, (setup, env, said) in cases.items():
+            with self.subTest(name):
+                self.setUp()
+                write_exec(self.stubs / "sudo", SUDO_N_STUB)
+                extra = {}
+                if setup == "mosh":
+                    exe, extra = self.mosh_server()
+                    (exe.parent / "mosh-server.signed").touch()
+                elif setup in ("no-path", "dead-python"):
+                    dead = self.stubs.parent / "dead"
+                    write_exec(dead / "python3", EXIT_1_STUB)
+                    agents = self.home / "Library/LaunchAgents"
+                    agents.mkdir(parents=True)
+                    env_path = {"EnvironmentVariables": {"PATH": f"{dead}:/usr/bin:/bin"}}
+                    (agents / f"{fixture_config.LABEL_PREFIX}.sd-serve.plist").write_bytes(
+                        plistlib.dumps({"Label": "x", **(env_path if setup == "dead-python" else {})}))
+                else:
+                    self.serve_from_brew()
+                result = self.run_verb("update", "brew", "--apply", **{**extra, **env})
+                self.assertIn(said, result.stdout)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("firewall", result.stdout.split("failed —")[-1])
 
     def test_no_mosh_in_the_profile_checks_nothing(self):
         """sd:6538: a machine without mosh probes no mosh-server."""
@@ -1188,6 +1241,16 @@ class BrewStageTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("  MISSING example-formula\n", result.stdout)
         self.assertEqual(self.installs(), ["install example-formula"])
+
+    def test_an_install_removes_no_old_keg(self):
+        """sd:14143: an install can upgrade python as a dependency, and brew
+        then removed the keg running services use."""
+        log = self.stubs.parent / "cleanup.log"
+        (self.config_root / "machine-setup/profiles/personal.brew").write_text("example-formula\n")
+        self.run_verb("update", "brew", "--apply", CLEANUP_LOG=str(log))
+        installs = [line for line in log.read_text().splitlines() if line.startswith("install")]
+        self.assertTrue(installs)
+        self.assertEqual(set(installs), {"install 1"})
 
     def test_a_dependent_an_install_left_unloadable_fails_the_stage(self):
         """sd:10895: an install upgraded simdjson with the dependents check

@@ -9,6 +9,7 @@ set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 . "$DIR/../lib/bounded.sh"
 . "$DIR/../lib/brew_unlinked.sh"
+. "$DIR/../lib/brew_python.sh"
 
 case "${1:-}" in
   run)
@@ -90,7 +91,7 @@ fixed=""
 
 # --- auto-fixes (no security decisions, no installs, no removals) ---------
 
-if grep -q 'Broken symlinks were found\|stale' "$tmp/doctor1"; then
+if grep -q 'Broken symlinks were found\|stale' "$tmp/doctor1" && st_keep_running_python; then
   echo "autofix: brew cleanup --prune=all"
   st_step 1800 brew cleanup --prune=all < /dev/null >/dev/null 2>&1 || true
   fixed="$fixed- brew cleanup --prune=all (broken symlinks / stale files)

@@ -66,6 +66,21 @@ class CacheCleanupTest(Harness):
         self.assertNotIn("brew cleanup -s failed", run.stdout)
         self.assertIn("brew cleanup -s [example,tailscale]", self.logged())
 
+    def test_run_keeps_the_python_keg_a_process_runs_from(self):
+        """sd:14143: the nightly cleanup would remove the old keg that the
+        upgrade sweep kept for a running service."""
+        _stub(self.bin / "brew", 'echo "brew $* [$HOMEBREW_NO_CLEANUP_FORMULAE]" >> "$CALLS"\n')
+        old = f"{self.tmp}/brew/Cellar/python@3.15/3.15.2/Python"
+        run = self.maintenance("# nothing to check\n", PYTHON_LSOF=old)
+        self.assertIn("brew cleanup -s [tailscale,python@3.15]", self.logged())
+        self.assertIn("- brew cleanup keeps python@3.15: processes still run from its old keg", run.stdout)
+
+    def test_an_unknown_python_user_skips_the_brew_cleanup(self):
+        _stub(self.bin / "brew", 'echo "brew $*" >> "$CALLS"\n')
+        run = self.maintenance("# nothing to check\n", PYTHON_LSOF_RC="1")
+        self.assertNotIn("brew cleanup -s", self.logged())
+        self.assertIn("- brew cleanup -s skipped: lsof did not say which python kegs run", run.stdout)
+
     def npm(self):
         cache = self.tmp / "npm-cache"
         _stub(self.bin / "npm", 'echo "npm $*" >> "$CALLS"\n'

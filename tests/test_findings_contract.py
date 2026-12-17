@@ -103,9 +103,10 @@ class EndToEndTest(unittest.TestCase):
         (self.tmp / "local-brew-doctor").mkdir()
         shutil.copy(ROOT / "local-brew-doctor/brew-doctor.sh", self.tmp / "local-brew-doctor")
         # brew-doctor sources ../lib/bounded.sh for its bounded brew calls (sd:3536)
-        # and ../lib/brew_unlinked.sh for the unlinked kegs (sd:4864).
+        # ../lib/brew_unlinked.sh for the unlinked kegs (sd:4864) and
+        # ../lib/brew_python.sh for the kegs a cleanup keeps (sd:14143).
         (self.tmp / "lib").mkdir()
-        for lib in ("bounded.sh", "brew_unlinked.sh"):
+        for lib in ("bounded.sh", "brew_unlinked.sh", "brew_python.sh"):
             shutil.copy(ROOT / "lib" / lib, self.tmp / "lib")
         self.sent = self.tmp / "notify-calls"
         _stub(self.tmp / "local-notify/notify.sh", f'printf "%s\\n" "$@" >> "{self.sent}"\n')

@@ -49,6 +49,13 @@ NSMB_CONF = HERE / "fixtures" / "nsmb.conf"
 # `launchctl` answers for the login user's launchd, and `security` reads the
 # login Keychain.
 MACHINE_READERS = ("defaults", "sudo", "launchctl", "security")
+# `lsof` as the upgrade sweep asks it which processes run a brew python
+# (sd:14143): launchd alone, so no case reads this Mac's processes or
+# restarts a service for them. Any other lsof call is the real one.
+LSOF = """#!/bin/sh
+[ "$*" = "-nP -d txt -Fpgn" ] || PATH=/usr/bin:/usr/sbin exec lsof "$@"
+printf 'p1\\ng1\\nftxt\\nn/sbin/launchd\\n'
+"""
 # A stub's stall, as the shell function `stall`. No clock tells a stall from
 # a loaded machine (sd:6157, sd:6253), so a case waits on the stall itself:
 # under the bound (lib/bounded.sh's perl) the stub sends the bound its alarm,
@@ -108,8 +115,13 @@ def seal(case, stubs):
     Each MACHINE_READERS name the case has not stubbed in `stubs` gets a stub
     that records the call and exits 1. A cleanup fails the case with every
     recorded call. A stub the case writes, before or after, wins.
+    LSOF is written the same way.
     """
     stubs = pathlib.Path(stubs)
+    lsof = stubs / "lsof"
+    if not lsof.exists():
+        lsof.write_text(LSOF)
+        lsof.chmod(0o755)
     log = stubs / "unstubbed.log"
     for name in MACHINE_READERS:
         path = stubs / name
