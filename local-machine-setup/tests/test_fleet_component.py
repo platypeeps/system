@@ -1369,6 +1369,19 @@ class CronJobRefreshFromExample(Case):
                 self.assertFalse(copy.exists(), out)
                 self.assertNotIn(f"install {self.RENAMED_FROM}", self.cron_calls())
 
+    def test_an_old_copy_is_not_refreshed_beside_a_new_name_held_here(self):
+        old, copy = self.old_name_profile()
+        for how, hold in self.held_new_name().items():
+            with self.subTest(held=how):
+                self.reset_new_name()
+                hold()
+                copy.write_text(old)
+                result = self.run_script("update", "cron", "--apply")
+                out = result.stdout
+                self.assert_held_line(out)
+                self.assertNotIn(f"STALE   {copy}", out)
+                self.assertEqual(copy.read_text(), old)
+
     def test_an_old_name_with_no_copy_is_seeded_from_the_new_example(self):
         """sd:14606: no example holds the old name any more, so a hub
         whose copy went could not rebuild it from its profile line."""
