@@ -932,6 +932,13 @@ class SharedPolicy(unittest.TestCase):
         line = next(line for line in shared.splitlines() if line.startswith("Ask one question at a time"))
         self.assertIn('"(Recommended)" and naming the design it leads to', line)
 
+    def test_a_routine_ruling_states_what_it_costs_if_wrong(self):
+        # sd:14635: the operator vetoes a routine ruling only when they
+        # see what a wrong one would cost.
+        shared = (FOLDER / "prompt/shared.md").read_text()
+        line = next(line for line in shared.splitlines() if "Record each routine decision" in line)
+        self.assertIn("what it costs if wrong", line)
+
     def test_no_command_prints_a_process_environment(self):
         # sd:14554: a session's pgrep -fl printed a process environment,
         # five credentials, into its transcript. Every tool reads it.
