@@ -259,6 +259,24 @@ class CheckoutGuard(unittest.TestCase):
         self.env["HOME"] = str(lane.parent)
         self.assertDenied(self.decide("Write", file_path="~/system/x.md"), lane)
 
+    def test_a_quoted_space_beside_a_variable_splits_no_word(self):
+        """sd:14778: a git commit in `"$HOME/Op Notes"` from a session in a
+        root was refused: the reader split the word at its quoted space,
+        and `Notes` resolved against the session folder. Only a value an
+        expansion makes splits; a split value still names a root."""
+        lane = self.system
+        notes = pathlib.Path(self.env["HOME"]) / "Op Notes"
+        notes.mkdir(parents=True)
+        for command in ('git -C "$HOME/Op Notes" add a.md && git -C "$HOME/Op Notes" commit -m x',
+                        'git -C "${HOME}/Op Notes" commit -m "a b"',
+                        'git -C "$HOME"/Op\\ Notes commit -m x',
+                        'git -C "$HOME/Op\tNotes" commit -m x',
+                        'cd "$HOME/Op Notes" && git commit -m x'):
+            with self.subTest(command=command):
+                self.assertEqual(self.bash(command, cwd=lane), "allow")
+        self.assertDenied(self.bash(f'D="/tmp/a {lane}"; git -C $D commit -m x'), lane)
+        self.assertDenied(self.bash(f'git -C "$HOME/Op Notes" -C {lane} commit -m x'), lane)
+
     def test_git_verbs_that_move_the_work_tree_are_denied(self):
         for command in (f"git -C {self.system} checkout -b topic",
                         f"rtk git -C {self.pack} commit -m x",
