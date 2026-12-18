@@ -131,7 +131,7 @@ def extra_line(kind, name, drops):
     return f"  EXTRA   {kind} {shown(name)}: no roster line names it", False
 
 
-def plugins(entries, home, opted, extra, drops=()):
+def plugins(entries, home, opted, extra, drops):
     plugins_dir = home / ".claude/plugins"
     held = held_plugins(plugins_dir)
     if held is None:
@@ -171,7 +171,7 @@ def aws_held(skills_dir):
         return set()
 
 
-def skills(entries, home, opted, extra, drops=()):
+def skills(entries, home, opted, extra, drops):
     lock_path = home / ".agents/.skill-lock.json"
     try:
         lock = json.loads(lock_path.read_text(encoding="utf-8"))
@@ -198,8 +198,7 @@ def skills(entries, home, opted, extra, drops=()):
         if here:
             rows.append(f"  ok      skill {skill}")
             continue
-        why = f"; the lock names {shown(str(locked))}" if locked not in (None, source) \
-            and not source.startswith("aws:") else ""
+        why = f"; the lock names {shown(str(locked))}" if locked not in (None, source) else ""
         rows.append(f"  MISSING skill {skill} from {source}{why}")
         rows.append(f"skill\t{skill}\t{source}")
     if extra:
