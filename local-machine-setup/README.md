@@ -143,6 +143,8 @@ what each line holds.
 | `.release` | tools from GitHub release archives |
 | `.unity` | Unity editor modules |
 | `.npm` | global npm CLIs |
+| `.plugin` | Claude Code plugins, as `<plugin>@<marketplace> <source>` |
+| `.skill` | global agent skills, as `<skill> <source>` |
 | `.sdconfig` | per-machine pack settings |
 | `.mailto` | the app that answers mailto: links |
 

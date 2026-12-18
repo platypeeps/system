@@ -1,0 +1,5 @@
+# Claude Code plugins every machine carries: <plugin>@<marketplace> <source>.
+# claude-hud needs no line. A <profile>.plugin line "!<plugin>@<marketplace>"
+# drops one on that profile. capture does not write this file.
+# README's bootstrap copies this file, so the sample stays a comment:
+# example-plugin@example-market example-owner/example-market
