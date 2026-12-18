@@ -20,7 +20,7 @@ Record history only when a later reader needs it to avoid a repeat mistake.
 
 # Diagrams
 
-Use Archify for architecture, workflow, sequence, data-flow and state diagrams; draw one only to clarify an important relationship, never as decoration.
+Use Archify for architecture, workflow, sequence, data-flow and state diagrams; draw one only to clarify a key relationship, never as decoration.
 Without it, say so and use another suitable format.
 
 # RTK
@@ -85,7 +85,7 @@ Reject a finding with a checkable reason, in the Status or PR thread; rebuttals 
 
 # CI runs locally
 
-Actions CI is off (billing); never re-enable it. `sd/local-gate` is the required check; `repo.ci` in `sd-db repo list` names the repos using it.
+Actions CI is off (billing); never re-enable it. `repo.ci` in `sd-db repo list` names the repos using it.
 Land Dependabot PRs through `sd-ship`; who, why and revert: `~/repos/system/docs/local-ci-rollout.md`.
 
 # sd lane commands take `-C <dir>`
@@ -105,10 +105,11 @@ Split a PR the table shows does too much; cite a deferred advisory in later roun
 
 # Tools
 
-Rotate no key or token exposed only in local files; rotate one exposed where others can read it (public GitHub, a shared cloud drive).
+Rotate a key or token only once others can read it (public GitHub, a shared cloud drive), never for local files alone.
 Read secrets from env vars filled from 1Password (st_secret, @secret: refs); prompt hidden only on a terminal; pick the target with the system's selector (AWS_PROFILE, or the one local.md names), never prod by default; never put a value on argv, in a file or log (system sd:13896).
-Set up every recurring job in the `system` framework: a `.job` file for `local-cron-jobs` plus a line in the machine-setup profile; never a cloud routine.
-Before moving a Jira ticket, assign it to yourself if unassigned; never replace an assignee.
+Never print process arguments or environments (`pgrep -fl`, `pgrep -a`, `ps e`, `ps -E`): they hold secrets; use `pgrep -x NAME` or `pgrep -q` (sd:14554).
+Set up every recurring job as a `local-cron-jobs` `.job` file plus a machine-setup profile line; never a cloud routine.
+Before moving an unassigned Jira ticket, assign it to yourself; never replace an assignee.
 
 # Gen-AI experiments
 
@@ -119,12 +120,12 @@ Never push the Aura checkout or open an upstream PR unasked.
 # Generated HTML and UI
 
 Make every slide deck a native Google Slides file, imported from the built pptx.
-Write generated HTML (reports, plans, review summaries) to the gitignored `<repo>/docs/dashboard/`, where the sd dashboard finds it; add the folder and `.gitignore` line if missing.
+Write generated HTML (reports, plans, reviews) to the gitignored `<repo>/docs/dashboard/`, where the sd dashboard finds it; add the folder and `.gitignore` line if missing.
 Invoke the `hallmark` skill (`~/.agents/skills/hallmark`) before designing or changing a UI, dashboard page or HTML report; make each design fit its content.
 
 # Other machines
 
-Reach another machine through the database (an item, a note, a setting row or a plugin key), never SSH or a remote session, which gave no reply path (sd:7324). Settle a question from local evidence first.
+Reach another machine through the database (an item, a note, a setting row or a plugin key), never SSH or a remote session: no reply path (sd:7324). Settle a question from local evidence first.
 One exception: ask a live satellite session for a read-only diagnosis; it posts a note on the item, never the record itself, and changes nothing (sd:7430).
 The session that builds an item enqueues and watches it on its lane host; a hub session does not enqueue a satellite-hosted lane; a lane failure there stays an open followup on the item for a session there.
 A satellite needing mail, Notion or Drive work, or Slack only where it has no Slack plugin login, files `sd task add "<request>" --kind followup --ref hub:<host>-<slug>`; a hub session sets it in_progress, does it, notes the answer, closes it; the satellite reads `sd task show N`.
