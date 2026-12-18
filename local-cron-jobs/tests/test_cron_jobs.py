@@ -2636,10 +2636,12 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
         # the plist went and uninstall said `uninstalled:`, so the cron
         # stage installed a renamed job's new name beside the old one.
         self.plist().write_text("the plist launchd holds\n")
-        path = self.fx.path(self.launchd("refuses", on_bootout="exit 5; "))
-        result = self.run_script("uninstall", "demo", path=path)
+        # The bounded wait runs out in polls, not seconds (sd:14665).
+        stub = instant_sleep(self.launchd("refuses", on_bootout="exit 5; "))
+        result = self.run_script("uninstall", "demo", path=self.fx.path(stub))
         out = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0, out)
+        self.assertEqual(slept(stub), ["0.5"] * 20, "the wait polls to its bound")
         self.assertIn("demo: launchd still holds the label after bootout", result.stderr)
         self.assertNotIn("uninstalled:", out)
         self.assertTrue(self.plist().exists(), "kept, so the next uninstall retries")
@@ -4409,11 +4411,18 @@ class HostJobsTest(unittest.TestCase):
 def instant_sleep(folder):
     """A `sleep` in `folder` that returns at once: the clock of the
     install's polls (`wait_unloaded`) for a run whose PATH starts there,
-    so a bounded wait runs out in its count of polls, not in seconds."""
+    so a bounded wait runs out in its count of polls, not in seconds.
+    Each call appends its argument to `folder/sleeps` (see `slept`)."""
     sleep = folder / "sleep"
-    sleep.write_text("#!/bin/sh\nexit 0\n")
+    sleep.write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$(dirname "$0")/sleeps"\n')
     sleep.chmod(0o755)
     return folder
+
+
+def slept(folder):
+    """The arguments of each `sleep` instant_sleep's stub in `folder` took."""
+    log = folder / "sleeps"
+    return log.read_text().splitlines() if log.exists() else []
 
 
 def waits_on_the_install_lock(process, within=20):

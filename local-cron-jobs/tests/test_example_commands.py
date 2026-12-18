@@ -1154,8 +1154,17 @@ class MailIntakeDailyTest(unittest.TestCase):
         for fetch_rc, job_rc in ((0, 0), (3, 0), (1, 1)):
             with self.subTest(fetch=fetch_rc):
                 result, calls = self.run_job(fetch_rc)
-                self.assertEqual(calls, ["fetch"], result.stdout + result.stderr)
+                self.assertEqual(calls[0], "fetch", result.stdout + result.stderr)
                 self.assertEqual(result.returncode, job_rc, result.stdout + result.stderr)
+
+    def test_after_a_fetch_it_stamps_what_todays_window_aged_out(self):
+        # hoa sd:14647: nothing stamped after the digest dropped mail, so 428 rows stayed undelivered.
+        # A failed fetch stamps nothing; a quiet stamp (3) still passes.
+        for fetch_rc, expected in ((0, ["fetch", "stamp --through 48h"]), (3, ["fetch", "stamp --through 48h"]),
+                                   (1, ["fetch"])):
+            with self.subTest(fetch=fetch_rc):
+                result, calls = self.run_job(fetch_rc)
+                self.assertEqual(calls, expected, result.stdout + result.stderr)
 
 
 class GenaiTracesArchiveTest(unittest.TestCase):
