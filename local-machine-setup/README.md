@@ -105,6 +105,9 @@ command judged; an interpreter (`python -c`, `node -e`, `source`) that
 names a guarded program is refused. A machine without the file is not
 guarded. Not covered: MCP tools, codex and opencode (no hook), and
 scripts or Makefiles the command runs.
+It catches an agent's mistakes; it is not a security boundary: a
+command built to hide its target (a heredoc, process substitution, an
+encoded API path) can pass (sd:14690).
 
 The config folder can be a git clone of a private repository: see
 REFERENCE.md, "The config folder as a clone".
