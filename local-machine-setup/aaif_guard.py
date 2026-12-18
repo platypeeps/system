@@ -928,6 +928,7 @@ class Shell:
         self.unknown = self.unknown or inner.unknown
         self.refuse(inner.refused)
         self.shapes |= inner.shapes
+        return inner  # a subclass merges its own state
 
     def git(self, args, env, seen=None):
         flags, i = [], 0

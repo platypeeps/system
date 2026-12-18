@@ -198,6 +198,101 @@ class Http(Base):
         self.assertEqual(self.bash("psql", env={"PGPORT": str(PORT)}), "deny")
 
 
+class StaleKubeconfig(Base):
+    """Review class 1: a part of the command changes the kubeconfig the guard read."""
+    current = OTHER
+
+    def test_a_context_change_before_a_run_is_refused(self):
+        kc = self.kubeconfig
+        self.table([(f"kubectl config use-context {RO} && kubectl delete pod x", "deny"),
+                    (f"kubectl config use-context {RO}; helm uninstall y", "deny"),
+                    (f"kubectl config use-context {RO} && sh -c 'kubectl delete pod x'", "deny"),
+                    (f"kubectl config set-context {OTHER} --cluster c && kubectl get pods", "deny"),
+                    (f"kubectl config rename-context {RO} x", "deny"),
+                    (f"kubectx {RO} && kubectl delete pod x", "deny"),
+                    ("aws eks update-kubeconfig --name c && kubectl delete pod x", "deny"),
+                    ("gcloud container clusters get-credentials c && kubectl get pods", "deny"),
+                    ("az aks get-credentials -n c && helm list", "deny"),
+                    ("minikube start && kubectl delete pod x", "deny"),
+                    (f"cp ro.yaml {kc} && kubectl delete pod x", "deny"),
+                    (f"cat ro.yaml > {kc}; kubectl delete pod x", "deny"),
+                    (f"kubectl config use-context {RO}", "allow"),
+                    ("kubectl delete pod x", "allow"),
+                    ("aws s3 ls && kubectl delete pod x", "allow"),
+                    ("kubectl config view > out.txt && kubectl delete pod x", "allow")])
+
+    def test_a_kubeconfig_set_in_the_command_is_read(self):
+        ro = self.base / "ro.yaml"
+        ro.write_text(f"current-context: {RO}\n")
+        self.table([(f"export KUBECONFIG={ro}; kubectl delete pod x", "deny"),
+                    (f"cd {self.base} && kubectl --kubeconfig ro.yaml delete pod x", "deny"),
+                    (f"HELM_KUBECONTEXT={RO} helm uninstall y", "deny")])
+
+
+class Credentials(Base):
+    """Review class 2: an allowed read that prints credentials."""
+
+    def test_raw_kubeconfig_and_rendered_secrets_are_refused(self):
+        self.table([("kubectl config view --raw", "deny"),
+                    ("kubectl config view --minify --raw -o yaml", "deny"),
+                    ("kubectl config view --flatten", "deny"),
+                    (f"kubectl --context {OTHER} config view --raw=true", "deny"),
+                    ("helm get manifest y", "deny"),
+                    ("helm get all y", "deny"),
+                    ("helm get hooks y", "deny"),
+                    ("kubectl config view", "allow"),
+                    ("helm get values y", "allow"),
+                    ("helm get notes y", "allow")])
+
+
+class DatabaseTargets(Base):
+    """Review class 3: a database target the parser did not read."""
+
+    def test_every_connection_form_is_read(self):
+        self.table([("psql \"host='db.ro.example.test' port=5432\"", "deny"),
+                    (f"psql \"host = 127.0.0.1 port = '{PORT}'\"", "deny"),
+                    (f"psql \"hostaddr=127.0.0.1 port={PORT}\"", "deny"),
+                    ("psql 'host=db.example.test,db.ro.example.test'", "deny"),
+                    (f"psql 'host=a.example.test,127.0.0.1 port=5432,{PORT}'", "deny"),
+                    ("psql 'postgresql:///x?host=db.ro.example.test'", "deny"),
+                    (f"psql 'postgresql://u@/x?host=127.0.0.1&port={PORT}'", "deny"),
+                    ("psql 'service=prod'", "deny"),
+                    ("PGSERVICE=prod psql", "deny"),
+                    ("PGHOST=db.example.test,db.ro.example.test psql", "deny"),
+                    (f"PGHOSTADDR=127.0.0.1 PGPORT={PORT} psql -h db.example.test", "deny"),
+                    ("mysql --defaults-file=x.cnf", "deny"),
+                    ("mysql --login-path=x", "deny"),
+                    (f"mongosh --host rs0/a.example.test:1,127.0.0.1:{PORT}", "deny"),
+                    ("psql \"host='db.example.test' port=5432\"", "allow"),
+                    ("psql 'postgresql://a:1,b:2/x?host=db.example.test'", "deny"),
+                    ("mysql -h db.example.test -P 3306", "allow")])
+
+
+class HttpRoutes(Base):
+    """Review class 4: a write routed to a read-only target by an override."""
+
+    def test_route_overrides_and_unread_config_are_refused(self):
+        self.table([(f"curl -X POST --connect-to example.test:80:127.0.0.1:{PORT} "
+                     "http://example.test/", "deny"),
+                    ("curl -d a --connect-to ::api.ro.example.test: http://example.test/", "deny"),
+                    (f"curl -X POST --resolve example.test:{PORT}:127.0.0.1 "
+                     f"http://example.test:{PORT}/", "deny"),
+                    (f"curl -X POST -x http://127.0.0.1:{PORT} http://example.test/", "deny"),
+                    (f"curl -X POST --proxy=127.0.0.1:{PORT} http://example.test/", "deny"),
+                    (f"curl -X POST --preproxy socks5://127.0.0.1:{PORT} http://example.test/",
+                     "deny"),
+                    (f"https_proxy=http://127.0.0.1:{PORT} curl -X POST https://example.test/",
+                     "deny"),
+                    ("curl -K cfg", "deny"),
+                    ("wget -e robots=off --post-data=a http://example.test/", "deny"),
+                    ("wget --config=x.rc http://example.test/", "deny"),
+                    (f"http --proxy=http:http://127.0.0.1:{PORT} POST example.test a=1", "deny"),
+                    ("curl -X POST --connect-to example.test:80:192.0.2.1:80 "
+                     "http://example.test/", "allow"),
+                    (f"curl -x http://127.0.0.1:{PORT} http://example.test/", "allow"),
+                    ("curl -X POST --proxy '' http://example.test/", "allow")])
+
+
 class NoOverlay(Base):
     targets = None
 

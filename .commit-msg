@@ -1,0 +1,21 @@
+fix(machine-setup): close readonly_guard target bypasses
+
+Review round 1, four classes, each instance fixed fail-first:
+
+- stale kubeconfig: a kubectl config write, another context setter
+  (kubectx, aws eks update-kubeconfig, gcloud or az get-credentials,
+  doctl, kind, minikube, k3d, eksctl) or a file write to the
+  kubeconfig read, beside a kubectl or helm run, is refused; a config
+  write naming a listed context too.
+- credentials: kubectl config view --raw or --flatten, and helm get
+  all, manifest or hooks, are refused.
+- database targets: quoted conninfo, hostaddr, comma lists, URI query
+  parameters, service files, PGHOSTADDR, mysql option files and
+  replica-set host lists are read.
+- HTTP routes: --connect-to, --resolve, proxy flags and variables,
+  httpie --proxy, and curl -K or wget -e/--config are judged.
+
+aaif_guard's nested() returns its inner walker so a subclass merges
+its own state.
+
+Closes: sd:14690
