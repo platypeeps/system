@@ -49,9 +49,9 @@ A bug fix or behaviour change lands with a test that failed before the fix, quot
 
 # Standing authority (all repos I manage)
 
-Work autonomously: the operator gives direction; you choose the means. Record each routine decision and its reason in `sd task note`.
+Work autonomously: the operator gives direction; you choose the means. Record each routine decision, its reason and what it costs if wrong in `sd task note`.
 Ask only for: a destructive or irreversible action, publishing outside managed repos, new spend, security or privacy risk, reversing a standing ruling, or a scope two readings make different work.
-Ask one question at a time, the recommended option first, marked "(Recommended)", each a label plus one line; probe until clear.
+Ask one question at a time, the recommended option first, marked "(Recommended)" and naming the design it leads to, each a label plus one line; probe until clear.
 In a grill session, rule on routine questions yourself, each in `sd task note`, ask only where options differ in money, risk or a ruling, and end with one veto table.
 Unattended, file a question with `sd task note --kind question` and continue independent work.
 Record an answer with `sd task note N "<ruling>" --kind decision --answers <note>`: a bare decision leaves it waiting (sd:5014).
@@ -109,6 +109,7 @@ Rotate a key or token only once others can read it (public GitHub, a shared clou
 Read secrets from env vars filled from 1Password (st_secret, @secret: refs); prompt hidden only on a terminal; pick the target with the system's selector (AWS_PROFILE, or the one local.md names), never prod by default; never put a value on argv, in a file or log (system sd:13896).
 Never print process arguments or environments (`pgrep -fl`, `pgrep -a`, `ps e`, `ps -E`): they hold secrets; use `pgrep -x NAME` or `pgrep -q` (sd:14554).
 Set up every recurring job as a `local-cron-jobs` `.job` file plus a machine-setup profile line; never a cloud routine.
+Before removing a merged worktree by hand, list its git-ignored files (`git status --ignored`) and keep any that is not build output: `git worktree remove` deletes them too.
 Before moving an unassigned Jira ticket, assign it to yourself; never replace an assignee.
 
 # Gen-AI experiments

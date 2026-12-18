@@ -190,6 +190,9 @@ class Fixture:
         # refresh and follow lock a moved checkout through it (sd:13541).
         if (FOLDER / "pin_lock.py").exists():
             shutil.copy(FOLDER / "pin_lock.py", self.folder / "pin_lock.py")
+        # hygiene proves a rebase merge through it (sd:14702).
+        if (FOLDER / "rebase_landed.py").exists():
+            shutil.copy(FOLDER / "rebase_landed.py", self.folder / "rebase_landed.py")
         (self.tmp / "lib").mkdir()
         shutil.copy(LIB / "config.sh", self.tmp / "lib" / "config.sh")
         shutil.copy(LIB / "bounded.sh", self.tmp / "lib" / "bounded.sh")

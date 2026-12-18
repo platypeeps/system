@@ -2593,14 +2593,16 @@ hyg_default() {
 }
 
 # Prints how <branch> landed on <compare-ref> and returns 0, or returns 1.
-# Three ways: the tip is an ancestor; the branch tree equals its merge base
-# (nothing left to land); or every path the branch changed since the merge
+# Four ways: the tip is an ancestor; the branch tree equals its merge base
+# (nothing left to land); every path the branch changed since the merge
 # base holds the same mode and object on the default branch, so the branch
-# adds nothing. The third covers a squash merge and a builder branch landed
-# inside a wider bundle squash (sd:9241); a branch landed and later
-# reverted fails it and stays. It reads trees only: no merge runs, so no
-# configured merge driver can hide an unlanded edit (sd:9241 review), and
-# report mode writes no object.
+# adds nothing; or a run of default-branch commits replays its patches.
+# The third covers a squash merge and a builder branch landed inside a
+# wider bundle squash (sd:9241); the fourth a rebase merge whose paths
+# changed again on the default branch since (sd:14702). A branch landed
+# and later reverted fails both and stays. It reads trees and patches
+# only: no merge runs, so no configured merge driver can hide an unlanded
+# edit (sd:9241 review), and report mode writes no object.
 hyg_merged() {
   if git -C "$1" merge-base --is-ancestor "$2" "$3" 2>/dev/null; then
     echo "ancestor"; return 0
@@ -2613,8 +2615,20 @@ hyg_merged() {
   fi
   # --ignore-submodules=none: a submodule's `ignore` setting must not hide
   # a changed gitlink the branch holds (sd:9241 review).
+  if hyg_paths_hold "$1" "$2" "$3" "$h_mt" "$h_bt"; then
+    echo "its paths hold on the default branch"; return 0
+  fi
+  if hyg_patches_landed "$1" "$2" "$3" "$h_mb"; then
+    echo "each commit's patch on the default branch"; return 0
+  fi
+  return 1
+}
+
+# Returns 0 when every path branch $2 changed between trees $4 and $5
+# holds the same mode and object on $3.
+hyg_paths_hold() {
   git -C "$1" -c core.quotePath=false diff-tree -r --no-renames --name-only \
-    --ignore-submodules=none "$h_mt" "$h_bt" 2>/dev/null > "$HYG_TMP/branch.paths" || return 1
+    --ignore-submodules=none "$4" "$5" 2>/dev/null > "$HYG_TMP/branch.paths" || return 1
   while IFS= read -r h_path; do
     # git still quotes a name holding a quote, tab or newline; such a name
     # cannot be looked up as printed, so the branch stays.
@@ -2627,7 +2641,14 @@ hyg_merged() {
     h_b=$(git -C "$1" --literal-pathspecs ls-tree "$3" -- "$h_path" 2>/dev/null) || return 1
     [ "$h_a" = "$h_b" ] || return 1
   done < "$HYG_TMP/branch.paths"
-  echo "its paths hold on the default branch"
+}
+
+# Returns 0 when rebase_landed.py proves branch $2 landed on $3 as a run
+# of replayed commits since merge base $4 that nothing touched since: a
+# rebase merge (sd:14702). Its docstring holds the rules. The helper
+# failing, or a git it runs, returns non-zero: never a match.
+hyg_patches_landed() {
+  python3 "$DIR/rebase_landed.py" "$1" "$2" "$3" "$4" 2>/dev/null
 }
 
 # Returns 0 when the pack's lane proves branch $2 of repo $1 landed at tip

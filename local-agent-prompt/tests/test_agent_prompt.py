@@ -916,6 +916,29 @@ class SharedPolicy(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, source)
 
+    def test_a_worktree_removed_by_hand_keeps_its_ignored_files(self):
+        # sd:14633: `git worktree remove` deletes ignored files with the
+        # tree; an .env or a local database there is not rebuildable.
+        shared = (FOLDER / "prompt/shared.md").read_text()
+        line = next((line for line in shared.splitlines() if "removing a merged worktree by hand" in line), "")
+        for word in ("`git status --ignored`", "not build output"):
+            with self.subTest(word=word):
+                self.assertIn(word, line)
+
+    def test_the_recommended_option_names_the_design_it_leads_to(self):
+        # sd:14634: a bare "(Recommended)" label leaves the operator to
+        # guess what the choice builds; the option says it.
+        shared = (FOLDER / "prompt/shared.md").read_text()
+        line = next(line for line in shared.splitlines() if line.startswith("Ask one question at a time"))
+        self.assertIn('"(Recommended)" and naming the design it leads to', line)
+
+    def test_a_routine_ruling_states_what_it_costs_if_wrong(self):
+        # sd:14635: the operator vetoes a routine ruling only when they
+        # see what a wrong one would cost.
+        shared = (FOLDER / "prompt/shared.md").read_text()
+        line = next(line for line in shared.splitlines() if "Record each routine decision" in line)
+        self.assertIn("what it costs if wrong", line)
+
     def test_no_command_prints_a_process_environment(self):
         # sd:14554: a session's pgrep -fl printed a process environment,
         # five credentials, into its transcript. Every tool reads it.
