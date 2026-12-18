@@ -543,6 +543,36 @@ class AsksTheOperator(Base):
                     (f"kubectl --context {OTHER} delete pod x", "allow"),
                     ("curl -X POST https://dev.example.test/x", "allow")])
 
+    def test_one_ask_names_every_write_on_the_line(self):
+        """One approval must not cover a write the reason does not show."""
+        cases = (
+            # Two refusals on one line: each is shown.
+            (f"kubectl --context {RO} delete pod x && curl -X POST http://127.0.0.1:{PORT}/",
+             ("delete", f"local port {PORT}")),
+            # Two refusals inside one nested shell.
+            (f"sh -c 'kubectl --context {RO} delete pod x; "
+             "kubectl --context a-prod.example.test scale deploy/x'", ("delete", "scale")),
+            # Two listed targets the text rule names.
+            (f"psql postgres://u@db.ro.example.test/x; psql -p {PORT}",
+             ("*.ro.example.test", f"local port {PORT}")),
+            # Two database clients.
+            ("psql -h db.ro.example.test; redis-cli -h db.ro.example.test get x",
+             ("psql", "redis-cli")),
+            # Unread text with both a kube run and a named HTTP target.
+            (f"curl -X POST http://127.0.0.1:{PORT}/ && kubectl get pods 'unclosed",
+             ("kubectl or helm", f"local port {PORT}")))
+        for command, wants in cases:
+            with self.subTest(command=command):
+                self.assertEqual(self.bash(command), "ask", self.reason)
+                for want in wants:
+                    self.assertIn(want, self.reason)
+
+    def test_a_default_port_ask_names_every_client(self):
+        self.write_targets({"ports": [5432, 6379]})
+        self.assertEqual(self.bash("psql; redis-cli get x"), "ask")
+        self.assertIn("5432", self.reason)
+        self.assertIn("6379", self.reason)
+
     def test_an_unreadable_command_asks(self):
         self.assertEqual(self.bash("kubectl get pods 'unclosed"), "ask", self.reason)
         self.assertIn("cannot read", self.reason)

@@ -252,9 +252,17 @@ class Walk(walker.Shell):
         self.http_runs = 0  # curl, wget and httpie runs
         self.inner = False  # a runner or interpreter runs a guarded program
         self.added = False  # ... and may add words the line does not show
+        self.refusals = []  # every refusal: one ask must show each write (sd:14740)
+
+    def refuse(self, what):
+        if what and what not in self.refusals:
+            self.refusals.append(what)
+        super().refuse(what)
 
     def nested(self, command, env):
         inner = super().nested(command, env)
+        for what in inner.refusals:
+            self.refuse(what)
         self.kube_runs += inner.kube_runs
         self.switch = self.switch or inner.switch
         self.kubeconfigs |= inner.kubeconfigs
@@ -642,24 +650,23 @@ class Walk(walker.Shell):
         return None
 
 def names_target(text, targets):
-    """The overlay entry a host or port named anywhere in TEXT matches, or None.
+    """Every overlay entry a host or port named anywhere in TEXT matches, or None.
 
     TEXT is read as written and decoded (percent, width, backslashes); a port
-    is any run of digits, a host any name, past a flag's leading `-x`.
+    is any run of digits, a host any name, past a flag's leading `-x`. The
+    entries come joined by ", ", so an ask shows each one.
     """
     plain = unicodedata.normalize("NFKC", unquote(text)).replace("。", ".").replace("\\", "")
+    hits = []
     for variant in (text.lower(), plain.lower()):
         for digits in re.findall(r"(?<!\d)0*(\d{1,5})(?!\d)", variant):
             if int(digits) in targets["ports"]:
-                return f"local port {int(digits)}"
+                hits.append(f"local port {int(digits)}")
         for token in re.findall(r"[\w.-]+", variant):
             for name in {token, token.lstrip("-"), token[2:] if token[:1] == "-" else ""}:
                 name = name.rstrip(".")
-                hit = next((p for p in targets["hosts"]
-                            if name and fnmatch.fnmatchcase(name, p)), None)
-                if hit:
-                    return hit
-    return None
+                hits += [p for p in targets["hosts"] if name and fnmatch.fnmatchcase(name, p)]
+    return ", ".join(dict.fromkeys(hits)) or None
 
 
 def unquoted_expansion(text):
@@ -698,9 +705,9 @@ def database_reason(command, runs, targets):
     named = names_target(text, targets)
     if named:
         return f"names the read-only target {named}"
-    port = next((DATABASES[r] for r in sorted(runs) if DATABASES[r] in targets["ports"]), None)
-    if port:
-        return f"reaches the read-only local port {port} by default"
+    ports = sorted({DATABASES[r] for r in runs if DATABASES[r] in targets["ports"]})
+    if ports:
+        return f"reach the read-only local ports {', '.join(map(str, ports))} by default"
     if DB_INDIRECT.search(text):
         return "reads its target from a service or option file, which the guard cannot read"
     if re.search(r"[$`]", command):
@@ -747,7 +754,7 @@ def main():
         runs = shell.db_runs | (set(DATABASE.findall(command)) if shell.unknown else set())
         why = runs and database_reason(command, runs, targets)
         if why:
-            shell.refuse(f"`{sorted(runs)[0]}` {why}")
+            shell.refuse(f"`{'`, `'.join(sorted(runs))}` {why}")
         if shell.http_runs or (shell.unknown and HTTP.search(command)):
             named = names_target(command, targets)
             sign = named and (write_sign(command) or (shell.added and "a runner"))
@@ -760,18 +767,20 @@ def main():
     if shell.unknown and shell.inner and GUARDED.search(command):
         shell.refuse("a runner or interpreter runs a guarded program from text the guard "
                      "cannot read")
-    if shell.refused:
-        ask(f"Read-only target: {shell.refused}. Targets in {where} are read-only "
-            f"for agents. {OK}")
+    # One ask lists every reason: the operator approves only what it shows.
+    reasons = list(shell.refusals)
     if shell.unknown:
         if targets["kube_contexts"] and KUBE.search(command):
-            ask("Read-only target: the guard cannot read this command fully, and it runs "
-                f"kubectl or helm while {where} lists the read-only contexts "
-                f"{', '.join(targets['kube_contexts'])}. {OK}")
+            reasons.append("the guard cannot read this command fully, and it runs kubectl "
+                           "or helm while the read-only contexts "
+                           f"{', '.join(targets['kube_contexts'])} are listed")
         named = names_target(command, targets) if CLIENT.search(command) else None
         if named:
-            ask("Read-only target: the guard cannot read this command fully, and it names "
-                f"the read-only target {named} beside an HTTP or database client. {OK}")
+            reasons.append("the guard cannot read this command fully, and it names the "
+                           f"read-only target {named} beside an HTTP or database client")
+    if reasons:
+        ask(f"Read-only target: {'; '.join(reasons)}. Targets in {where} are read-only "
+            f"for agents. {OK}")
     sys.exit(0)
 
 
