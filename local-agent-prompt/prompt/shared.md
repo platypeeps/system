@@ -51,7 +51,7 @@ A bug fix or behaviour change lands with a test that failed before the fix, quot
 
 Work autonomously: the operator gives direction; you choose the means. Record each routine decision and its reason in `sd task note`.
 Ask only for: a destructive or irreversible action, publishing outside managed repos, new spend, security or privacy risk, reversing a standing ruling, or a scope two readings make different work.
-Ask one question at a time, the recommended option first, marked "(Recommended)", each a label plus one line; probe until clear.
+Ask one question at a time, the recommended option first, marked "(Recommended)" and naming the design it leads to, each a label plus one line; probe until clear.
 In a grill session, rule on routine questions yourself, each in `sd task note`, ask only where options differ in money, risk or a ruling, and end with one veto table.
 Unattended, file a question with `sd task note --kind question` and continue independent work.
 Record an answer with `sd task note N "<ruling>" --kind decision --answers <note>`: a bare decision leaves it waiting (sd:5014).

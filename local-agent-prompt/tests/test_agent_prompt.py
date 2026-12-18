@@ -925,6 +925,13 @@ class SharedPolicy(unittest.TestCase):
             with self.subTest(word=word):
                 self.assertIn(word, line)
 
+    def test_the_recommended_option_names_the_design_it_leads_to(self):
+        # sd:14634: a bare "(Recommended)" label leaves the operator to
+        # guess what the choice builds; the option says it.
+        shared = (FOLDER / "prompt/shared.md").read_text()
+        line = next(line for line in shared.splitlines() if line.startswith("Ask one question at a time"))
+        self.assertIn('"(Recommended)" and naming the design it leads to', line)
+
     def test_no_command_prints_a_process_environment(self):
         # sd:14554: a session's pgrep -fl printed a process environment,
         # five credentials, into its transcript. Every tool reads it.
