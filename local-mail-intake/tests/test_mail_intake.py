@@ -14,7 +14,7 @@ import threading
 import time
 import unittest
 from unittest import mock
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -197,6 +197,30 @@ class TestLog(unittest.TestCase):
         self.assertEqual(stamped, 1)
         pending = [r["message_id"] for r in mi.read_arrivals(self.log)]
         self.assertEqual(pending, ["b"])
+
+    def test_stamp_through_hours_ago_stamps_only_rows_past_todays_window(self):
+        # hoa sd:14647: nothing stamped the log after the digest dropped mail (sd:4878), so
+        # "undelivered" only grew. The daily job stamps what Today's 48-hour window has aged out.
+        now = datetime.now(tz=timezone.utc).astimezone()
+        old, recent = (now - timedelta(hours=72)).isoformat(timespec="seconds"), now.isoformat(timespec="seconds")
+        mi.append_arrivals(self.log, [self.row("old", old), self.row("recent", recent)])
+        state = self.log.parent
+        (state / "threads.csv").write_text("thread_id\n", encoding="utf-8")
+        out = io.StringIO()
+        self.assertEqual(mi.main(["stamp", "--through", "48h"], {"MAIL_INTAKE_STATE": str(state)}, out), mi.EXIT_FOUND,
+                         out.getvalue())
+        self.assertEqual([r["message_id"] for r in mi.read_arrivals(self.log)], ["recent"])
+
+    def test_stamp_compares_instants_not_text_across_a_daylight_saving_change(self):
+        # Lead review: 09:30-06:00 is 08:30-07:00, after a 08:00-07:00 cutoff, yet sorts before it as text.
+        mi.append_arrivals(self.log, [self.row("dst", "2026-11-01T09:30:00-06:00")])
+        self.assertEqual(mi.stamp_arrivals(self.log, "2026-11-01T08:00:00-07:00", "now"), 0)
+        self.assertEqual(mi.stamp_arrivals(self.log, "2026-11-01T09:00:00-07:00", "now"), 1)
+
+    def test_stamp_through_refuses_a_value_that_is_neither_a_time_nor_hours(self):
+        out = io.StringIO()
+        self.assertEqual(mi.main(["stamp", "--through", "48x"], {"MAIL_INTAKE_STATE": str(self.log.parent)}, out), mi.EXIT_ERROR)
+        self.assertIn("--through", out.getvalue())
 
     def test_stamped_rows_stay_in_the_history(self):
         mi.append_arrivals(self.log, [self.row("a", "2026-09-01T00:00:00+00:00")])

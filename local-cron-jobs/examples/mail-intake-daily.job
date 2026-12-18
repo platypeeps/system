@@ -9,4 +9,8 @@
 JOB_SCHEDULE="30 6 * * *"
 # A run takes about 10 s; Gmail retries back off for under a minute.
 JOB_TIMEOUT="5m"
-JOB_COMMAND="sh \"$ROOT/../local-mail-intake/mail-intake.sh\" fetch || [ \$? -eq 3 ]"
+#
+# After a good fetch it stamps every row older than Today's 48-hour window
+# (hoa sd:14647): nothing else stamps since the digest dropped mail (sd:4878),
+# so the undelivered count only grew. `stamp` exits 3 when nothing aged out.
+JOB_COMMAND="{ sh \"$ROOT/../local-mail-intake/mail-intake.sh\" fetch || [ \$? -eq 3 ]; } && { sh \"$ROOT/../local-mail-intake/mail-intake.sh\" stamp --through 48h || [ \$? -eq 3 ]; }"
