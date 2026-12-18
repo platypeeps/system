@@ -379,6 +379,47 @@ class TargetText(Base):
                                    'https://api.example.test/', env), "allow")
 
 
+class DatabaseWords(Base):
+    """Lane rulings 1 and 3: a mongosh option's value before the URI hid the URI."""
+
+    def test_every_mongosh_word_is_judged(self):
+        uri = "mongodb://db.ro.example.test/app"
+        self.table([(f"mongosh --eval 'db.stats()' {uri}", "deny"),
+                    (f"mongo --eval 'db.stats()' {uri}", "deny"),
+                    (f"mongosh --authenticationDatabase admin mongodb://127.0.0.1:{PORT}/app",
+                     "deny"),
+                    (f"mongosh -u admin -p secret {uri}", "deny"),
+                    (f"mongosh --password secret {uri}", "deny"),
+                    (f"mongosh --unmodeled value {uri}", "deny"),
+                    (f'mongosh --eval "db.x.drop()" mongodb://127.0.0.1:{PORT}/app', "deny"),
+                    (f"mongosh mongodb://db.example.test/app {uri}", "deny"),
+                    ('mongosh --eval "$JS" mongodb://db.example.test/app', "allow"),
+                    ("mongosh mongodb://db.example.test/app script.js", "allow"),
+                    ("mongosh --eval 'db.stats()' mongodb://db.example.test/app", "allow")])
+
+
+class DefaultPorts(Base):
+    """Lane ruling 2: a host with no port of its own takes the client's default."""
+    targets = {"ports": [5432, 27017]}
+
+    def test_a_listed_host_without_a_port_takes_the_default(self):
+        self.table([("psql postgresql://db.example.test:5433,localhost/x", "deny"),
+                    ("mongosh mongodb://db.example.test:27018,127.0.0.1/x", "deny"),
+                    ("psql 'host=db.example.test,localhost port=5433,5432'", "deny"),
+                    ("psql", "deny"),
+                    ("psql mydb", "deny"),
+                    ("mongosh --eval 'db.stats()'", "deny"),
+                    ("mongosh --unmodeled a.b", "deny"),
+                    ("mongosh script.js", "deny"),
+                    ("PGPORT=5432 psql postgresql://db.example.test:5433,localhost/x", "deny"),
+                    ("psql postgresql://db.example.test:5433,localhost:5433/x", "allow"),
+                    ("psql -h db.example.test", "allow"),
+                    ("psql -p 5433", "allow"),
+                    ("mongosh mongodb://db.example.test/x", "allow"),
+                    ("mongosh db.example.test:27017/x", "allow"),
+                    ("mongosh 127.0.0.1:27018/x", "allow")])
+
+
 class ContextsOnly(Base):
     targets = {"kube_contexts": [RO]}
 

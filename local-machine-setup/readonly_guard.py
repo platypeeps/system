@@ -125,6 +125,8 @@ DB_FILES = {"--defaults-file", "--defaults-extra-file", "--login-path"}  # mysql
 DB_VALUE = {"-U", "--username", "-d", "--dbname", "-c", "--command", "-f", "--file",
             "-u", "--user", "-e", "--execute", "-a", "--uri", "-D", "--database",
             "-n"} | DB_FILES
+# mongosh and mongo options that take a value, so the value is no target.
+MONGO_VALUE = {"--eval", "--authenticationDatabase", "--authenticationMechanism", "--password"}
 DB_HOST_KEYS = {"host", "hostaddr"}
 # Why a client is refused; fixed text, as a message never quotes the command.
 UNREADABLE = "a URL the guard cannot read"
@@ -577,19 +579,24 @@ class Walk(walker.Shell):
             return
         host_flags, port_flags, (host_env, port_env), default, conn_flags, positional = \
             DATABASES[tool]
-        flags, words = options(args, host_flags | port_flags | conn_flags | DB_VALUE)
-        found = {"hosts": [], "ports": [], "why": None}
+        mongo = tool.startswith("mongo")
+        flags, words = options(args, host_flags | port_flags | conn_flags | DB_VALUE
+                               | (MONGO_VALUE if mongo else set()))
+        # `hosts` and `weak` hold (host, its own port or None); `ports` the shared ones.
+        found = {"hosts": [], "weak": [], "ports": [], "why": None}
         for name, value in flags:
             if name in host_flags:
-                self.db_hosts(value, found, replica=tool.startswith("mongo"))
+                self.db_hosts(value, found, replica=mongo)
             elif name in port_flags:
                 self.db_ports(value, found)
             elif name in conn_flags:
                 self.db_conn(tool, value, found)
             elif name in DB_FILES:
                 found["why"] = found["why"] or DB_FILE
-        if tool.startswith("mongo"):  # the first word, unless it is a script
-            words = [w for w in words[:1] if not w.endswith((".js", ".mongodb"))]
+        # Every word is judged, as the value of an option this table lacks is a
+        # word too and would hide the URI after it; a script file is no target.
+        if mongo:
+            words = [w for w in words if is_dynamic(w) or not w.endswith((".js", ".mongodb"))]
         for token in words if positional else ():
             self.db_conn(tool, token, found)
         if tool == "psql":
@@ -604,17 +611,23 @@ class Walk(walker.Shell):
         if found["why"]:
             self.refuse(f"`{tool}` {found['why']}")
             return
-        numbers = [int(p) for p in found["ports"] if p.isdigit()] or [default]
-        hit = next((t for h in (found["hosts"] or [""]) for p in numbers
-                    if (t := self.host_target(h, p))), None)
+        # A host with no port of its own takes the shared ports, else the client's
+        # default; with no certain host, the client reaches this machine.
+        shared = [int(p) for p in found["ports"] if p.isdigit()] or [default]
+        pairs = found["hosts"] + found["weak"] + ([] if found["hosts"] else [("", None)])
+        hit = next((t for host, port in pairs for p in ([int(port)] if port else shared)
+                    if (t := self.host_target(host, p))), None)
         if hit:
             self.refuse(f"`{tool}` would connect to a read-only target ({hit})")
 
     # Each reader below tests the marker on the whole word before it splits or
     # parses it: a piece of a computed word carries no marker.
     @staticmethod
-    def db_hosts(value, found, replica=False):
-        """Hosts of a list: `a,b`, `a:1,[::1]:2`, or a replica set `rs0/a:1,b:2`."""
+    def db_hosts(value, found, replica=False, key="hosts"):
+        """Hosts of a list: `a,b`, `a:1,[::1]:2`, or a replica set `rs0/a:1,b:2`.
+
+        Each lands in FOUND[KEY] with its own port, or None for none.
+        """
         if is_dynamic(value):
             found["why"] = found["why"] or DB_COMPUTED
             return
@@ -629,8 +642,7 @@ class Walk(walker.Shell):
             else:
                 host, port = match.groups()
             if host or port:
-                found["hosts"].append(host)
-                found["ports"] += [port] if port else []
+                found[key].append((host, port or None))
 
     @staticmethod
     def db_ports(value, found):
@@ -665,8 +677,12 @@ class Walk(walker.Shell):
                 self.db_pair(tool, key, value, found, nested)
         else:
             host = token.partition("/")[0]
-            if "/" in token or ":" in host or "." in host:  # else a database name
+            if re.fullmatch(r"[^:]+:\d+", host):
                 self.db_hosts(host, found)
+            elif "/" in token or ":" in host or "." in host:  # else a database name
+                # It may be the value of an option this table lacks: judged as a
+                # host, but it does not stand for the local default target.
+                self.db_hosts(host, found, key="weak")
 
     def db_pair(self, tool, key, value, found, nested):
         key = key.lower()
