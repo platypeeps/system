@@ -295,11 +295,14 @@ class Sandbox:
         self.fds = getattr(self, "fds", []) + [leader, follower]
         return follower
 
-    def run(self, *args, tty=True, **environment):
+    def run(self, *args, tty=True, answer="", **environment):
+        """answer is typed on the terminal before the script reads it."""
         self.state_path.write_text(json.dumps(self.state))
         self.scenario_path.write_text(json.dumps(self.scenario))
         leader, follower = pty.openpty() if tty else (None, None)
         try:
+            if answer:
+                os.write(leader, answer.encode())
             done = subprocess.run(
                 ["/bin/sh", str(SCRIPT), *args],
                 capture_output=True, text=True,
@@ -681,7 +684,7 @@ class CommandCase(unittest.TestCase):
     def test_revoke_old_revokes_every_key_but_the_one_this_machine_reads(self):
         box = self.ready()
         self.rotated_once(box)
-        done = box.run("revoke-old", "x")
+        done = box.run("revoke-old", "x", answer="y\n")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(box.state["deleted"], [NEW_KEY])
         self.assertIsNone(box.vault_item("aws-x-agent-key-akianewkey"))
@@ -692,6 +695,21 @@ class CommandCase(unittest.TestCase):
         self.assertIn("every machine must have run 'keys x' or 'rotate x' after pulling "
                       "the registry", done.stdout)
         self.assertLess(done.stdout.index("every machine must"), done.stdout.index("revoked"))
+
+    def test_revoke_old_asks_and_a_no_deletes_nothing(self):
+        # sd:14747: another machine may still read the old key; revoke-old
+        # names each key with its create date and deletes only on a yes.
+        for answer in ("n\n", "\n", "yes please\n", "<y>\n"):
+            with self.subTest(answer=answer):
+                box = self.ready()
+                self.rotated_once(box)
+                done = box.run("revoke-old", "x", answer=answer)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn("%s (created 2026-01-01" % NEW_KEY, done.stdout)
+                self.assertIn("[y/N]", done.stdout)
+                self.assertIn("nothing was revoked", done.stdout)
+                self.assertEqual(box.state["deleted"], [])
+                self.assertIn(NEW_KEY, box.vault_item("aws-x-agent-key-akianewkey"))
 
     def test_revoke_old_never_revokes_the_key_this_machine_reads(self):
         box = self.ready()
@@ -730,15 +748,21 @@ class CommandCase(unittest.TestCase):
         self.assertEqual(box.run("revoke-old", "x", DRY_RUN="1").returncode, 1)
         self.assertEqual(box.state["deleted"], [])
 
-    def test_rotate_again_before_revoke_old_names_it(self):
+    def test_rotate_at_the_key_limit_names_the_live_keys(self):
+        # sd:14747: the error lists the keys with their dates and warns
+        # what revoke-old deletes; it no longer sends the reader there.
         box = self.ready()
         self.rotated_once(box)
         box.scenario["new_key"] = ["AKIATHIRD", "third-secret"]
         done = box.run("rotate", "x")
         self.assertEqual(done.returncode, 1)
-        self.assertIn("revoke-old x", done.stderr)
+        self.assertIn("%s (created 2026-01-01" % NEW_KEY, done.stderr)
+        self.assertIn("AKIASECOND (created 2026-01-02", done.stderr)
+        self.assertIn("revoke-old deletes every key but the one this machine reads",
+                      done.stderr)
+        self.assertNotIn("frees one", done.stderr)
         self.assertEqual(box.state["deleted"], [])
-        self.assertEqual(box.run("revoke-old", "x").returncode, 0)
+        self.assertEqual(box.run("revoke-old", "x", answer="y\n").returncode, 0)
         box.identity("AKIATHIRD", AGENT_ARN)
         again = box.run("rotate", "x")
         self.assertEqual(again.returncode, 0, again.stderr)
