@@ -264,7 +264,8 @@ class DatabaseTargets(Base):
                     ("mysql --login-path=x", "deny"),
                     (f"mongosh --host rs0/a.example.test:1,127.0.0.1:{PORT}", "deny"),
                     ("psql \"host='db.example.test' port=5432\"", "allow"),
-                    ("psql 'postgresql://a:1,b:2/x?host=db.example.test'", "deny"),
+                    ("psql 'postgresql://a:1,b:2/x?host=db.example.test'", "allow"),
+                    (f"psql 'postgresql://a:1,localhost:{PORT}/x'", "deny"),
                     ("mysql -h db.example.test -P 3306", "allow")])
 
 
@@ -291,6 +292,101 @@ class HttpRoutes(Base):
                      "http://example.test/", "allow"),
                     (f"curl -x http://127.0.0.1:{PORT} http://example.test/", "allow"),
                     ("curl -X POST --proxy '' http://example.test/", "allow")])
+
+
+SECRET = "s3cr3t-token-value"
+
+
+class TargetText(Base):
+    """Review class, round 3: target text handled as a plain string."""
+
+    def test_a_computed_piece_keeps_its_marker(self):
+        """Kind 1: splitting or parsing a computed word must not make it static."""
+        self.table([('psql "host=$H port=5432"', "deny"),
+                    ('psql "postgresql://$H/x"', "deny"),
+                    ('psql "postgresql:///x?host=$H"', "deny"),
+                    ('psql "host=db.example.test port=$P"', "deny"),
+                    ('PGPORT=$P psql -h 127.0.0.1', "deny"),
+                    ('PGHOST=$H psql', "deny"),
+                    ('mongosh "$URI"', "deny"),
+                    ('mongosh --host "rs0/$H:27017"', "deny"),
+                    ('redis-cli -u "$U"', "deny"),
+                    ('http --proxy=http:$PROXY POST example.test a=1', "deny"),
+                    (f'http $M 127.0.0.1:{PORT}/x', "deny"),
+                    ('redis-cli get "$KEY"', "allow"),
+                    ('mysql -h db.example.test -e "$SQL" "$DB"', "allow"),
+                    ('curl -X POST -H "X: $H" -d "$B" https://api.example.test/', "allow")])
+
+    def test_a_target_is_parsed_as_its_client_parses_it(self):
+        """Kind 2: format sniffing, lists, quoting, encoding, numeric forms."""
+        self.table([
+            ("psql 'host=db.ro.example.test options=http://x'", "deny"),
+            (f"psql 'host=127.0.0.1 port={PORT} application_name=a://b'", "deny"),
+            ("psql 'postgresql://db.ro.example.test,a.example.test/x'", "deny"),
+            (f"psql 'postgresql://a.example.test:5432,127.0.0.1:{PORT}/x'", "deny"),
+            (f"psql 'postgresql://u:p@[::1]:{PORT}/x'", "deny"),
+            ("psql 'postgresql://db%2Ero.example.test/x'", "deny"),
+            ("psql 'host=db.r\\o.example.test,a.example.test'", "deny"),
+            ("psql \"password='a\\' host=example.test' host=db.ro.example.test\"", "deny"),
+            ("psql \"password='a b\"", "deny"),
+            ("psql 'dbname=postgresql://db.ro.example.test/x'", "deny"),
+            (f"psql -d 'host=127.0.0.1 port={PORT}'", "deny"),
+            (f"mongosh 127.0.0.1:{PORT}/x", "deny"),
+            (f"mongosh localhost:{PORT}", "deny"),
+            (f"curl -X POST '127.0.0.1:{PORT}/x?next=http://example.test'", "deny"),
+            (f"curl -X POST 'http://{{example.test,127.0.0.1}}:{PORT}/'", "deny"),
+            (f"curl -X POST 'http://127.0.0.[1-2]:{PORT}/'", "deny"),
+            (f"curl -X POST http://2130706433:{PORT}/", "deny"),
+            (f"curl -X POST http://127.1:{PORT}/", "deny"),
+            (f"curl -X POST http://0x7f.0.0.1:{PORT}/", "deny"),
+            (f"curl -X POST 'http://[::ffff:127.0.0.1]:{PORT}/'", "deny"),
+            ("curl -X POST http://api%2Ero.example.test/", "deny"),
+            ("curl -X POST http://api\uff0ero.example.test/", "deny"),
+            (f"curl -X POST 'http://example.test\\@127.0.0.1:{PORT}/'", "deny"),
+            (f"curl -X POST -x '127.0.0.1:{PORT}/?a=b://c' http://example.test/", "deny"),
+            (f"curl -X POST http://192.0.2.7:{PORT}/", "allow"),
+            ("curl -X POST 'https://api.example.test/x?next=http://y.example.test'", "allow"),
+            ("psql \"host='db.example.test' port=5432 options='-c search_path=a'\"", "allow"),
+            ("psql 'postgresql://u:p@db.example.test:5432/x?sslmode=require'", "allow"),
+            ("mongosh mydb", "allow"),
+            ("mysql mydb host=db.ro.example.test", "allow")])
+
+    def test_a_refusal_never_prints_an_expanded_value(self):
+        """Kind 3: the walker expands variables; a message must not echo them."""
+        env = {"TOKEN": SECRET}
+        rows = ['curl -X POST -H "Authorization: Bearer $TOKEN" --connect-to "$ROUTE" '
+                'http://example.test/',
+                f'curl -X POST "https://user:$TOKEN@127.0.0.1:{PORT}/"',
+                'curl -X POST "https://user:$TOKEN@example.test:bad/"',
+                'curl -X POST -x "http://u:$TOKEN@proxy.ro.example.test" http://example.test/',
+                'kubectl "$TOKEN" pod x',
+                'kubectl config "$TOKEN" x',
+                f'kubectl config "$TOKEN" {RO}',
+                'kubectl config "$TOKEN" x && kubectl get pods',
+                'helm "$TOKEN" y',
+                'helm get "$TOKEN" y',
+                'kubectl --kubeconfig "/nonexistent/$TOKEN" get pods',
+                'kubectl --server "https://u:$TOKEN@api.ro.example.test" delete pod x',
+                'psql "service=$TOKEN"',
+                'psql -h "$TOKEN.ro.example.test"',
+                'psql "postgresql://u:$TOKEN@db.ro.example.test/x"',
+                'psql "postgresql://u:$TOKEN@[bad/x"']
+        for command in rows:
+            with self.subTest(command=command):
+                self.assertEqual(self.bash(command, env), "deny")
+                self.assertNotIn(SECRET, self.reason)
+        self.assertEqual(self.bash('curl -X POST -H "Authorization: Bearer $TOKEN" -d "$BODY" '
+                                   'https://api.example.test/', env), "allow")
+
+
+class ContextsOnly(Base):
+    targets = {"kube_contexts": [RO]}
+
+    def test_http_and_database_clients_are_not_judged_without_hosts_or_ports(self):
+        self.table([('psql -h "$H"', "allow"),
+                    ('curl -X POST "$URL"', "allow"),
+                    ("curl -X POST 'http://a b/'", "allow"),
+                    ("mysql --defaults-file=x.cnf", "allow")])
 
 
 class NoOverlay(Base):

@@ -91,7 +91,7 @@ Claude Code's Bash tool, keeps agent commands against the targets in
 `readonly-targets.json.example` and list kube context names or globs,
 host globs and local ports. On such a target kubectl runs only its read
 verbs and reads no secret, helm runs only list, status, get and history
-(no `get all|manifest|hooks`), curl, wget and httpie send only GET or HEAD,
+(`get` of values, notes or metadata), curl, wget and httpie send only GET or HEAD,
 through no proxy or route to such a target, and database clients do not
 run. While the file lists a context, kubectl or helm with a target the
 guard cannot resolve is refused, as is one in a command that also changes

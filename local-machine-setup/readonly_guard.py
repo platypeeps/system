@@ -25,12 +25,15 @@ Exit 0 with no output = allow.
 """
 
 import fnmatch
+import ipaddress
 import json
 import os
 import re
+import socket
 import sys
+import unicodedata
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -67,8 +70,8 @@ SECRET = {"secret", "secrets"}
 # Flags that print a kubeconfig's credentials unredacted.
 KUBE_RAW = {"--raw", "--flatten"}
 HELM_READS = {"list", "ls", "status", "get", "history", "hist"}
-# `helm get` parts that render Secret manifests.
-HELM_RENDERS = {"all", "manifest", "hooks"}
+# `helm get` parts that render no Secret manifest; all, manifest and hooks do.
+HELM_GET_READS = {"values", "notes", "metadata"}
 # Other programs that change the kubeconfig, and a word that marks the change
 # (None: any argument does).
 KUBE_SETTERS = {"kubectx": None, "aws": "update-kubeconfig", "gcloud": "get-credentials",
@@ -101,22 +104,35 @@ PROXY_ENV = ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROX
 CONNECT_TO = re.compile(r"(\[[^\]]*\]|[^:]*):(\d*):(\[[^\]]*\]|[^:]*):(\d*)")
 RESOLVE = re.compile(r"\+?(\[[^\]]*\]|[^:]*):(\d+|\*):(.*)", re.DOTALL)
 DEFAULT_PORTS = {"http": 80, "https": 443}
-# Database clients: host flags, port flags, host and port variables, default port.
+# A URL starts with a scheme; `://` later in the text is part of a path or query.
+SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
+# URL text a client reads another way than urlsplit: a backslash, a space, a
+# control character, or a curl glob (`{a,b}`, `[1-3]`).
+URL_ODD = re.compile(r"[\\\s\x00-\x1f{}]|\[[^\]]*-")
+# Database clients: host flags, port flags, host and port variables, default
+# port, the flags whose value is a connection string, and whether a positional
+# word is one (`psql CONNINFO`, `mongosh URI`; never `mysql DB`, `redis-cli CMD`).
 DATABASES = {
-    "psql": ({"-h", "--host"}, {"-p", "--port"}, ("PGHOST", "PGPORT"), 5432),
-    "mysql": ({"-h", "--host"}, {"-P", "--port"}, ("MYSQL_HOST", "MYSQL_TCP_PORT"), 3306),
-    "mongosh": ({"--host"}, {"--port"}, (None, None), 27017),
-    "mongo": ({"--host"}, {"--port"}, (None, None), 27017),
-    "redis-cli": ({"-h"}, {"-p"}, (None, None), 6379),
+    "psql": ({"-h", "--host"}, {"-p", "--port"}, ("PGHOST", "PGPORT"), 5432,
+             {"-d", "--dbname"}, True),
+    "mysql": ({"-h", "--host"}, {"-P", "--port"}, ("MYSQL_HOST", "MYSQL_TCP_PORT"), 3306,
+              set(), False),
+    "mongosh": ({"--host"}, {"--port"}, (None, None), 27017, set(), True),
+    "mongo": ({"--host"}, {"--port"}, (None, None), 27017, set(), True),
+    "redis-cli": ({"-h"}, {"-p"}, (None, None), 6379, {"-u"}, False),
 }
 DB_FILES = {"--defaults-file", "--defaults-extra-file", "--login-path"}  # mysql
 DB_VALUE = {"-U", "--username", "-d", "--dbname", "-c", "--command", "-f", "--file",
             "-u", "--user", "-e", "--execute", "-a", "--uri", "-D", "--database",
             "-n"} | DB_FILES
-# libpq keyword=value pairs; a value may be single-quoted with backslash escapes.
-CONNINFO = re.compile(r"(\w+)\s*=\s*('(?:\\.|[^'\\])*'?|[^\s']*)")
 DB_HOST_KEYS = {"host", "hostaddr"}
-HOST_PORT = re.compile(r"([\w.-]+):(\d+)(?:/.*)?", re.DOTALL)
+# Why a client is refused; fixed text, as a message never quotes the command.
+UNREADABLE = "a URL the guard cannot read"
+DB_COMPUTED = "reaches a host or port the shell computes"
+DB_UNREAD = "names a connection string the guard cannot read"
+DB_FILE = "reads its target from an option or service file, which the guard cannot read"
+# One host of a list: `[v6]`, `[v6]:port`, `host:port` or `host`.
+HOST_PORT = re.compile(r"(\[[^\]]*\]|[^:\[\]]*)(?::(\d*))?")
 KUBECONFIG_CAP = 1 << 22
 CURRENT = re.compile(r"^current-context:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
 
@@ -180,8 +196,56 @@ def context_in(text):
 
 
 def loopback(host):
-    return host in ("", "localhost", "::1", "0.0.0.0") or host.startswith("127.") \
-        or host.endswith(".localhost")
+    """HOST is this machine: a name, or any form of address a client accepts."""
+    if host in ("", "localhost") or host.endswith(".localhost"):
+        return True
+    try:  # 127.1, 2130706433, 0x7f.0.0.1 and 0177.0.0.1 are all 127.0.0.1
+        return socket.inet_aton(host)[0] in (0, 127)
+    except (OSError, ValueError):
+        pass
+    try:
+        address = ipaddress.ip_address(host.partition("%")[0])
+    except ValueError:
+        return False
+    mapped = getattr(address, "ipv4_mapped", None) or address
+    return address.is_loopback or address.is_unspecified or mapped.is_loopback \
+        or mapped.is_unspecified
+
+
+def conninfo(text):
+    """The (keyword, value) pairs of a libpq connection string, as libpq reads it.
+
+    A value ends at white space, or is single-quoted; a backslash escapes the
+    next character in both. ValueError for a string libpq refuses.
+    """
+    pairs, i, n = [], 0, len(text)
+    while True:
+        while i < n and text[i].isspace():
+            i += 1
+        if i >= n:
+            return pairs
+        start = i
+        while i < n and text[i] != "=" and not text[i].isspace():
+            i += 1
+        key = text[start:i]
+        while i < n and text[i].isspace():
+            i += 1
+        if i >= n or text[i] != "=" or not key:
+            raise ValueError("a keyword with no value")
+        i += 1
+        while i < n and text[i].isspace():
+            i += 1
+        quoted, value = i < n and text[i] == "'", []
+        i += quoted
+        while i < n and (text[i] != "'" if quoted else not text[i].isspace()):
+            if text[i] == "\\" and i + 1 < n:
+                i += 1
+            value.append(text[i])
+            i += 1
+        if quoted and i >= n:
+            raise ValueError("an open quote")
+        i += quoted
+        pairs.append((key.lower(), "".join(value)))
 
 
 class Walk(walker.Shell):
@@ -213,6 +277,15 @@ class Walk(walker.Shell):
             found[name] = lambda args, env, name=name: self.kube_setter(name, args)
         return found
 
+    def shown(self, value):
+        """VALUE when the command holds it literally, else a placeholder.
+
+        The walker expands variables from the environment; a message must not
+        print what they hold.
+        """
+        text = str(value)
+        return text if text and text in self.protected["command"] else "<computed>"
+
     def kube_setter(self, name, args):
         mark = KUBE_SETTERS[name]
         if args and (mark is None or any(is_dynamic(a) or a == mark for a in args)):
@@ -240,10 +313,11 @@ class Walk(walker.Shell):
                             "credentials of read-only targets")
                 return
         elif verb == "config":
-            self.switch = self.switch or f"kubectl config {sub}"
+            self.switch = self.switch or f"kubectl config {self.shown(sub)}"
             # A rename or redefinition would let another name reach a listed cluster.
             if sub != "use-context" and any(is_dynamic(w) or self.listed(w) for w in words[2:]):
-                self.refuse(f"`kubectl config {sub}` would change a read-only context")
+                self.refuse(f"`kubectl config {self.shown(sub)}` would change a read-only "
+                            "context")
                 return
         else:
             self.kube_runs += 1
@@ -253,10 +327,11 @@ class Walk(walker.Shell):
             return
         if is_dynamic(verb) or is_dynamic(sub) or not (
                 verb in KUBE_READS or sub in KUBE_SUB_READS.get(verb, ())):
-            self.refuse(f"`kubectl {verb}` would change the read-only target `{target}`")
+            self.refuse(f"`kubectl {self.shown(verb)}` would change a read-only target "
+                        f"({target})")
         elif verb in ("get", "describe") and self.secret(flags, words[1:]):
-            self.refuse(f"`kubectl {verb}` may read a secret on the read-only target "
-                        f"`{target}`")
+            self.refuse(f"`kubectl {verb}` may read a secret on a read-only target "
+                        f"({target})")
 
     def helm(self, args, env):
         flags, words = options(args, HELM_VALUE)
@@ -268,17 +343,20 @@ class Walk(walker.Shell):
         if target is None:
             return
         if is_dynamic(words[0]) or words[0] not in HELM_READS:
-            self.refuse(f"`helm {words[0]}` would change the read-only target `{target}`")
+            self.refuse(f"`helm {self.shown(words[0])}` would change a read-only target "
+                        f"({target})")
         elif words[0] == "get" and (len(words) < 2 or is_dynamic(words[1])
-                                    or words[1] in HELM_RENDERS):
-            self.refuse(f"`helm get {words[1] if len(words) > 1 else ''}` may print a "
-                        f"secret of the read-only target `{target}`")
+                                    or words[1] not in HELM_GET_READS):
+            self.refuse("`helm get` of other than values, notes or metadata may print a "
+                        f"secret of a read-only target ({target})")
 
     def kube_target(self, tool, flags, env, context_flags, server_flags, context_env,
                     cluster_flags):
-        """The read-only target a kubectl or helm run reaches, None for another.
+        """The label of the read-only target a kubectl or helm run reaches.
 
-        A target it cannot resolve is refused while the overlay lists a context.
+        None for another target. The label is the overlay's pattern or port,
+        never text of the command. A target the guard cannot resolve is
+        refused while the overlay lists a context.
         """
         def last(names):
             value = next((v for n, v in reversed(flags) if n in names), None)
@@ -288,8 +366,9 @@ class Walk(walker.Shell):
         if server is not None:
             if is_dynamic(server):
                 return self.unresolved(tool, "its API server is computed")
-            if self.url_target(server):
-                return server
+            label = self.url_target(server)
+            if label:
+                return label
         elif last(cluster_flags) is not None:
             return self.unresolved(tool, "--cluster names no context")
         context = last(context_flags)
@@ -300,10 +379,12 @@ class Walk(walker.Shell):
             context, why = self.current_context(last({"--kubeconfig"}), env)
         if context is None or is_dynamic(context):
             return self.unresolved(tool, why or "its context is computed")
-        return context if self.listed(context) else None
+        return self.listed(context)
 
     def listed(self, context):
-        return any(fnmatch.fnmatchcase(context, p) for p in self.protected["kube_contexts"])
+        """The overlay pattern CONTEXT matches, None for no match."""
+        return next((p for p in self.protected["kube_contexts"]
+                     if fnmatch.fnmatchcase(context, p)), None)
 
     def unresolved(self, tool, why):
         if self.protected["kube_contexts"]:
@@ -319,24 +400,26 @@ class Walk(walker.Shell):
             paths = [p for p in env["KUBECONFIG"].split(os.pathsep) if p]
         else:
             paths = ["~/.kube/config"]
+        # The split pieces carry no marker: the whole value is checked.
         if any(is_dynamic(p) for p in paths) or is_dynamic(env.get("KUBECONFIG")):
             return None, "its kubeconfig is computed"
         home = env.get("HOME") or os.path.expanduser("~")
         for path in paths:
+            name = path if path == "~/.kube/config" else self.shown(path)
             if path == "~" or path.startswith("~/"):
                 path = os.path.join(home, path[2:])
             if not os.path.isabs(path):
                 if self.cwd_dynamic:
-                    return None, f"{path} is relative to an unknown directory"
+                    return None, f"{name} is relative to an unknown directory"
                 path = os.path.join(self.cwd, path)
             self.kubeconfigs.add(path)
             try:
                 with open(path, "rb") as handle:
                     raw = handle.read(KUBECONFIG_CAP + 1)
             except OSError as error:
-                return None, f"cannot read {path}: {error.strerror or error}"
+                return None, f"cannot read {name}: {error.strerror or 'error'}"
             if len(raw) > KUBECONFIG_CAP:
-                return None, f"{path} is over {KUBECONFIG_CAP} bytes"
+                return None, f"{name} is over {KUBECONFIG_CAP} bytes"
             name = context_in(raw.decode("utf-8", "replace"))
             if name:
                 return name, None
@@ -366,7 +449,8 @@ class Walk(walker.Shell):
                 is_dynamic(m) or m.upper() not in READ_METHODS for m in methods):
             routes = [v for n, v in flags if n in CURL_PROXY] + self.proxies(env)
             for name, value in flags:
-                routes += self.curl_route(name, value)
+                if name in ("--connect-to", "--resolve"):  # no other value is a route
+                    routes += self.curl_route(name, value)
             self.http_write("curl", words + [v for n, v in flags if n == "--url"], routes,
                             names & CURL_CONFIG)
 
@@ -385,15 +469,19 @@ class Walk(walker.Shell):
         if not words:
             return
         named = None
+        # A computed first word may be the method: judge it and the next as URLs.
+        computed = len(words) > 1 and is_dynamic(words[0])
         if len(words) > 1 and re.fullmatch(r"[A-Za-z]+", words[0]):
             named, words = words[0].upper(), words[1:]
         body = self.fed or any(name == "--raw" for name, _ in flags) or any(
             is_dynamic(item) or not (m := walker.HTTPIE_ITEM.match(item))
             or m.group(1) not in ("==", ":") for item in words[1:])
-        if body or (named or "GET") not in READ_METHODS:
-            proxies = [v.partition(":")[2] if re.match(r"[A-Za-z]+:[^/]", v) else v
-                       for n, v in flags if n == "--proxy"]
-            self.http_write("http", words[:1], proxies + self.proxies(env))
+        if computed or body or (named or "GET") not in READ_METHODS:
+            # `--proxy http:URL`; a computed value stays whole, with its marker.
+            proxies = [v if is_dynamic(v) or not re.match(r"[A-Za-z]+:[^/]", v)
+                       else v.partition(":")[2] for n, v in flags if n == "--proxy"]
+            self.http_write("http", words[:2] if computed else words[:1],
+                            proxies + self.proxies(env))
 
     @staticmethod
     def proxies(env):
@@ -406,136 +494,190 @@ class Walk(walker.Shell):
             return [value]
         if name == "--connect-to":
             match = CONNECT_TO.fullmatch(value)
-            return [f"{match.group(3)}:{match.group(4)}" if match else value]
-        if name == "--resolve":
-            match = RESOLVE.fullmatch(value)
-            if not match:
-                return [value]
-            port = match.group(2).replace("*", "")
-            return [f"{addr.strip()}:{port}" for addr in match.group(3).split(",")]
-        return []
+            return [f"{match.group(3)}:{match.group(4)}" if match else UNREADABLE]
+        match = RESOLVE.fullmatch(value)
+        if not match:
+            return [UNREADABLE]
+        port = match.group(2).replace("*", "")
+        return [f"[{addr.strip().strip('[]')}]:{port}" for addr in match.group(3).split(",")]
 
     def http_write(self, tool, urls, routes=(), unread=()):
-        if unread and (self.protected["hosts"] or self.protected["ports"]):
+        if not (self.protected["hosts"] or self.protected["ports"]):
+            return
+        if unread:
             self.refuse(f"`{tool}` reads its target from {sorted(unread)[0]}, which the "
                         "guard cannot read")
         for route in routes:
             target = self.route_target(route)
             if target:
-                self.refuse(f"`{tool}` would route a write to the read-only target "
-                            f"`{target}`")
+                self.refuse(f"`{tool}` would route a write to a read-only target "
+                            f"({target})")
         for url in urls:
             if is_dynamic(url):
-                if self.protected["hosts"] or self.protected["ports"]:
-                    self.refuse(f"`{tool}` writes to a URL the shell computes")
+                self.refuse(f"`{tool}` writes to a URL the shell computes")
                 continue
             target = self.url_target(url)
             if target:
-                self.refuse(f"`{tool}` would write to the read-only target `{target}`; "
+                self.refuse(f"`{tool}` would write to a read-only target ({target}); "
                             "send only GET or HEAD, with no body")
 
     def url_target(self, text):
-        """The read-only target URL TEXT names, None for another."""
+        """The label of the read-only target URL TEXT names, None for another."""
         try:
-            parts = urlsplit(text if "://" in text else "http://" + text)
-            port = parts.port
+            if URL_ODD.search(text):
+                raise ValueError("a client reads it another way")
+            parts = urlsplit(text if SCHEME.match(text) else "http://" + text)
+            host, port = parts.hostname, parts.port
+            if not host:
+                raise ValueError("no host")
         except ValueError:
-            return text  # unreadable: fail closed
+            return UNREADABLE  # fail closed
         if port is None:
             port = DEFAULT_PORTS.get(parts.scheme.lower())
-        return self.host_target(parts.hostname or "", port)
+        return self.host_target(host, port)
 
     def route_target(self, text):
-        """The read-only target a proxy or route TEXT names; empty TEXT is none."""
+        """The label of the read-only target a proxy or route TEXT names.
+
+        None for another target, and for an empty TEXT (no proxy).
+        """
         if is_dynamic(text):
-            return text if self.protected["hosts"] or self.protected["ports"] else None
+            return "a route the shell computes"
         if not text:
             return None
-        if "://" in text:
+        if SCHEME.match(text):
             return self.url_target(text)
-        host, _, port = text.rpartition(":") if re.search(r":\d*$", text) else (text, "", "")
-        host = host.strip("[]")
-        if not port:
-            return self.host_target(host, None) or (
-                host if loopback(host) and self.protected["ports"] else None)
-        return self.host_target(host, int(port))
+        match = HOST_PORT.fullmatch(text.partition("/")[0])
+        if URL_ODD.search(text) or not match:
+            return UNREADABLE
+        return self.host_target(match.group(1), int(match.group(2)) if match.group(2) else None)
 
     def host_target(self, host, port):
-        host = str(host).lower().rstrip(".")
-        if host and any(fnmatch.fnmatchcase(host, p) for p in self.protected["hosts"]):
-            return host
-        if port in self.protected["ports"] and loopback(host):
-            return f"{host or 'localhost'}:{port}"
+        """The label of the read-only target HOST and PORT name, None for another.
+
+        The label is the overlay's pattern or port, never text of the command.
+        HOST is read as a client reads it: percent-decoded, width-folded,
+        lower-cased, without brackets or a root dot.
+        """
+        host = unicodedata.normalize("NFKC", unquote(str(host))).replace("。", ".")
+        host = host.lower().strip("[]").rstrip(".")
+        for pattern in self.protected["hosts"]:
+            if host and fnmatch.fnmatchcase(host, pattern):
+                return pattern
+        if loopback(host) and self.protected["ports"]:
+            if port in self.protected["ports"]:
+                return f"local port {port}"
+            if port is None:
+                return "a local port"
         return None
 
     # --- database clients -------------------------------------------------------
     def database(self, tool, args, env):
-        host_flags, port_flags, (host_env, port_env), default = DATABASES[tool]
-        flags, words = options(args, host_flags | port_flags | DB_VALUE)
-        hosts, ports = [], [v for n, v in flags if n in port_flags]
-        for value in (v for n, v in flags if n in host_flags):
-            self.db_hosts(value, hosts, ports)
-        unread = sorted({n for n, _ in flags} & DB_FILES)
-        for token in words + [v for n, v in flags if n in ("-d", "--dbname", "-u", "--uri")]:
-            if "://" in token:
-                try:
-                    parts = urlsplit(token)
-                    hosts.append(parts.hostname or "")
-                    ports.append(str(parts.port or ""))
-                except ValueError:
-                    self.refuse(f"`{tool}` names a URI the guard cannot read")
-                    continue
-                for key, values in parse_qs(parts.query).items():
-                    self.db_pair(key, ",".join(values), hosts, ports, unread)
-            elif HOST_PORT.fullmatch(token):
-                self.db_hosts(token, hosts, ports)
-            elif "=" in token:
-                for key, value in CONNINFO.findall(token):
-                    if value.startswith("'"):
-                        value = re.sub(r"\\(.)", r"\1", value[1:].removesuffix("'"))
-                    self.db_pair(key, value, hosts, ports, unread)
+        if not (self.protected["hosts"] or self.protected["ports"]):
+            return
+        host_flags, port_flags, (host_env, port_env), default, conn_flags, positional = \
+            DATABASES[tool]
+        flags, words = options(args, host_flags | port_flags | conn_flags | DB_VALUE)
+        found = {"hosts": [], "ports": [], "why": None}
+        for name, value in flags:
+            if name in host_flags:
+                self.db_hosts(value, found, replica=tool.startswith("mongo"))
+            elif name in port_flags:
+                self.db_ports(value, found)
+            elif name in conn_flags:
+                self.db_conn(tool, value, found)
+            elif name in DB_FILES:
+                found["why"] = found["why"] or DB_FILE
+        if tool.startswith("mongo"):  # the first word, unless it is a script
+            words = [w for w in words[:1] if not w.endswith((".js", ".mongodb"))]
+        for token in words if positional else ():
+            self.db_conn(tool, token, found)
         if tool == "psql":
             if env.get("PGSERVICE") or env.get("PGSERVICEFILE"):
-                unread.append("PGSERVICE")
+                found["why"] = found["why"] or DB_FILE
             if env.get("PGHOSTADDR"):
-                self.db_hosts(env["PGHOSTADDR"], hosts, ports)
-        if not hosts and host_env and env.get(host_env):
-            self.db_hosts(env[host_env], hosts, ports)
-        if not ports and port_env and env.get(port_env):
-            ports += str(env[port_env]).split(",")
-        if unread:
-            self.refuse(f"`{tool}` reads its target from {unread[0]}, which the guard "
-                        "cannot read")
+                self.db_hosts(env["PGHOSTADDR"], found)
+        if not found["hosts"] and host_env and env.get(host_env):
+            self.db_hosts(env[host_env], found)
+        if not found["ports"] and port_env and env.get(port_env):
+            self.db_ports(env[port_env], found)
+        if found["why"]:
+            self.refuse(f"`{tool}` {found['why']}")
             return
-        if any(is_dynamic(v) for v in hosts + ports):
-            self.refuse(f"`{tool}` reaches a host or port the shell computes")
-            return
-        numbers = [int(p) for p in ports if p.isdigit()] or [default]
-        hit = next((t for h in (hosts or [""]) for p in numbers
+        numbers = [int(p) for p in found["ports"] if p.isdigit()] or [default]
+        hit = next((t for h in (found["hosts"] or [""]) for p in numbers
                     if (t := self.host_target(h, p))), None)
         if hit:
-            self.refuse(f"`{tool}` would connect to the read-only target `{hit}`")
+            self.refuse(f"`{tool}` would connect to a read-only target ({hit})")
+
+    # Each reader below tests the marker on the whole word before it splits or
+    # parses it: a piece of a computed word carries no marker.
+    @staticmethod
+    def db_hosts(value, found, replica=False):
+        """Hosts of a list: `a,b`, `a:1,[::1]:2`, or a replica set `rs0/a:1,b:2`."""
+        if is_dynamic(value):
+            found["why"] = found["why"] or DB_COMPUTED
+            return
+        text = str(value).rpartition("/")[2] if replica else str(value)
+        for item in (part.strip() for part in text.split(",")):
+            match = HOST_PORT.fullmatch(item)
+            if item.count(":") > 1 and not item.startswith("["):
+                host, port = item, None  # a bare IPv6 address
+            elif not match:
+                found["why"] = found["why"] or DB_UNREAD
+                continue
+            else:
+                host, port = match.groups()
+            if host or port:
+                found["hosts"].append(host)
+                found["ports"] += [port] if port else []
 
     @staticmethod
-    def db_hosts(value, hosts, ports):
-        """Hosts of a list: `a,b`, `a:1,b:2`, or a replica set `rs0/a:1,b:2`."""
+    def db_ports(value, found):
         if is_dynamic(value):
-            hosts.append(value)
-            return
-        for item in str(value).split("/", 1)[-1].split(","):
-            match = HOST_PORT.fullmatch(item.strip())
-            hosts.append(match.group(1) if match else item.strip())
-            if match:
-                ports.append(match.group(2))
+            found["why"] = found["why"] or DB_COMPUTED
+        else:
+            found["ports"] += [part.strip() for part in str(value).split(",")]
 
-    def db_pair(self, key, value, hosts, ports, unread):
+    def db_conn(self, tool, token, found, nested=False):
+        """A connection string: a URI, a libpq conninfo, or mongosh's HOST[:PORT][/DB]."""
+        if is_dynamic(token):
+            found["why"] = found["why"] or DB_COMPUTED
+        elif SCHEME.match(token):
+            try:
+                parts = urlsplit(token)
+            except ValueError:
+                found["why"] = found["why"] or DB_UNREAD
+                return
+            self.db_hosts(unquote(parts.netloc.rpartition("@")[2]), found)
+            for key, values in parse_qs(parts.query, keep_blank_values=True).items():
+                for value in values:
+                    self.db_pair(tool, key, value, found, True)
+        elif tool == "psql":
+            if "=" not in token:
+                return  # a database name
+            try:
+                pairs = conninfo(token)
+            except ValueError:
+                found["why"] = found["why"] or DB_UNREAD
+                return
+            for key, value in pairs:
+                self.db_pair(tool, key, value, found, nested)
+        else:
+            host = token.partition("/")[0]
+            if "/" in token or ":" in host or "." in host:  # else a database name
+                self.db_hosts(host, found)
+
+    def db_pair(self, tool, key, value, found, nested):
         key = key.lower()
         if key in DB_HOST_KEYS:
-            self.db_hosts(value, hosts, ports)
+            self.db_hosts(value, found)
         elif key == "port":
-            ports += value.split(",")
+            self.db_ports(value, found)
         elif key in ("service", "servicefile"):
-            unread.append(f"{key}={value}")
+            found["why"] = found["why"] or DB_FILE
+        elif key == "dbname" and not nested and (SCHEME.match(value) or "=" in value):
+            self.db_conn(tool, value, found, True)  # libpq expands it once
 
 
 def names_target(text, targets):
@@ -550,7 +692,8 @@ def names_target(text, targets):
 
 
 def walk(command, cwd, targets):
-    shell = Walk(cwd, os.environ, targets)
+    # The command rides along for `shown`; nested walkers share the dict.
+    shell = Walk(cwd, os.environ, dict(targets, command=command))
     try:
         return shell.run(command)
     except (RecursionError, walker.Unknown):
@@ -576,11 +719,11 @@ def main():
     shell = walk(command, str(payload.get("cwd") or os.getcwd()), targets)
     where = f"<config>/machine-setup/{OVERLAY}"
     if targets["kube_contexts"] and shell.kube_runs:
-        changed = shell.switch or next((path for path in sorted(shell.kubeconfigs) if re.search(
+        changed = shell.switch or next(("a file write" for path in shell.kubeconfigs if re.search(
             FILE_WRITE + r"(?<![\w.-])" + re.escape(os.path.basename(path)) + r"(?![\w.-])",
             command)), None)
         if changed:
-            shell.refuse(f"`{changed}` changes the kubeconfig before kubectl or helm reads "
+            shell.refuse(f"{changed} changes the kubeconfig before kubectl or helm reads "
                          "it, so the guard cannot tell the cluster; run them apart")
     if shell.refused:
         deny(f"Blocked: {shell.refused}. Targets in {where} are read-only for agents; "
