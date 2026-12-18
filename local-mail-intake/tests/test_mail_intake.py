@@ -212,7 +212,7 @@ class TestLog(unittest.TestCase):
         self.assertEqual([r["message_id"] for r in mi.read_arrivals(self.log)], ["recent"])
 
     def test_stamp_compares_instants_not_text_across_a_daylight_saving_change(self):
-        # Lead review: 09:30-06:00 (MDT) is 08:30-07:00, after an 08:00-07:00 cutoff, yet sorts before it as text.
+        # Lead review: 09:30-06:00 is 08:30-07:00, after a 08:00-07:00 cutoff, yet sorts before it as text.
         mi.append_arrivals(self.log, [self.row("dst", "2026-11-01T09:30:00-06:00")])
         self.assertEqual(mi.stamp_arrivals(self.log, "2026-11-01T08:00:00-07:00", "now"), 0)
         self.assertEqual(mi.stamp_arrivals(self.log, "2026-11-01T09:00:00-07:00", "now"), 1)
