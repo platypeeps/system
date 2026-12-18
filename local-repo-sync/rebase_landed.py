@@ -12,10 +12,11 @@ Every step is exact; no step searches for a like match:
    headers, modes, line numbers, context and whitespace. Only `index` lines
    are left out: their blob ids name the whole file, which main may have
    changed elsewhere.
-3. Nothing after the run touched what it wrote. Each later first-parent
-   commit is read in turn: one that changes a line the run wrote, inserts
-   where the run deleted, or changes the mode of a file the run changed
-   ends the proof. A commit elsewhere in the file only moves the lines.
+3. Nothing after the run touched what it wrote or the three lines each
+   side of it, the context `git apply` wants. Each later first-parent
+   commit is read in turn: one that changes or inserts a line there, or
+   changes the mode of a file the run changed, ends the proof. A commit
+   elsewhere in the file only moves the lines.
 
 A revert, whole, combined or partial, fails step 3 at the commit that made
 it, whatever main did in another section. `git patch-id`, `git cherry` and
@@ -25,6 +26,9 @@ it, whatever main did in another section. `git patch-id`, `git cherry` and
 shortcut: a run replayed after main changed the file above the edit has
 other line numbers and proves nothing, so the branch stays listed; match
 by tracked position once such branches pile up.
+shortcut: three lines is the context any patch carries; a later change
+farther away that alters what the lines mean (a section header moved ten
+lines up) passes, as it does for `git apply`. Widen CONTEXT if one bites.
 
 Usage: rebase_landed.py REPO BRANCH DEFAULT MERGE_BASE. Exit 0 when the
 branch is proved landed, 1 when it is not, or when git fails or prints a
@@ -49,9 +53,8 @@ MODE = (b"old mode ", b"new mode ", b"deleted file mode ", b"new file mode ")
 Commit = collections.namedtuple("Commit", "sha parents lines")
 # hunks: (old start, old count, new start, new count), as `git diff -U0` prints.
 Section = collections.namedtuple("Section", "mode hunks")
-# spans: (first, last) lines the run wrote. gaps: g for a place between
-# lines g and g + 1 where the run deleted lines.
-Marks = collections.namedtuple("Marks", "spans gaps")
+# The lines of context each side of what a run wrote that must stand too.
+CONTEXT = 3
 
 
 def git(repo, *args):
@@ -101,44 +104,37 @@ def sections(lines):
 
 
 def marks(section):
-    """What a run's section wrote, or None when it has no hunk to track: a
-    binary file, a mode alone, an empty file."""
+    """The (first, last) lines a later commit must leave alone: each hunk
+    the run wrote with CONTEXT lines each side, reaching past either end
+    of the file where it must. None when the section has no hunk to
+    track: a binary file, a mode alone, an empty file."""
     if not section.hunks:
         return None
-    spans, gaps = [], []
-    for _, removed, start, count in section.hunks:
-        if count == 0:
-            gaps.append(start)
-        else:
-            spans.append((start, start + count - 1))
-            if removed:
-                gaps += [start - 1, start + count - 1]
-    return Marks(spans, gaps)
+    found = []
+    for _, _, start, count in section.hunks:
+        # A deletion wrote no line: its context starts beside the place.
+        first, last = (start, start + count - 1) if count else (start + 1, start)
+        found.append((first - CONTEXT, last + CONTEXT))
+    return found
 
 
 def step(held, later):
     """The marks after a later commit's section, or None when it touched
-    them: a changed mode, no hunk to read, a changed line the run wrote or
-    one beside a gap, or lines inserted inside a span or into a gap."""
+    one: a changed mode, no hunk to read, a changed line in a mark, or
+    lines inserted between two lines of one."""
     if later.mode or not later.hunks:
         return None
     for start, count, _, _ in later.hunks:
-        if count == 0:
-            if start in held.gaps or any(first <= start < last for first, last in held.spans):
-                return None
-        else:
-            last_changed = start + count - 1
-            if any(first <= last_changed and last >= start for first, last in held.spans):
-                return None
-            if any(start <= gap + 1 and last_changed >= gap for gap in held.gaps):
+        last_changed = start + count - 1
+        for first, last in held:
+            if (first <= start < last) if count == 0 else (first <= last_changed and last >= start):
                 return None
 
     def moved(line):
         return line + sum(added - count for start, count, _, added in later.hunks
                           if (start + count - 1 if count else start) < line)
 
-    return Marks([(moved(first), moved(last)) for first, last in held.spans],
-                 [moved(gap) for gap in held.gaps])
+    return [(moved(first), moved(last)) for first, last in held]
 
 
 def run_base(on_main, tip, keys):

@@ -1590,20 +1590,27 @@ class HygieneTest(unittest.TestCase):
 
         self.assertEqual(two, f.branch_sha(repo, "apart"))
 
-    def test_a_later_append_to_a_file_the_branch_added_still_lands(self):
-        """NEW (sd:14702 review round 2). main appends to g.txt, which the
-        branch added: the landed line is untouched, so the branch goes.
-        Before, `git apply -R` wanted the whole file as the branch left it."""
+    def test_a_section_header_moved_past_landed_lines_is_not_deleted(self):
+        """NEW (sd:14702 review round 3). The branch's two settings landed
+        under [alpha]; main then moved the [beta] header above them. The
+        lines stand unchanged, under another section. A later change within
+        three lines of what the run wrote, git's own context, ends the
+        proof, so the branch stays."""
         f = self.fixture()
         repo = f.repo()
-        sha = self.rebase_merged(f, repo, "appended")
-        f.commit(repo, "g.txt", "two\nmore\n", "main appends to g.txt")
+        f.commit(repo, "c.ini", "[alpha]\n[beta]\nlevel=info\n", "seed c.ini")
+        f.git(repo, "push", "-q", "origin", "main")
+        f.git(repo, "switch", "-q", "-c", "settings")
+        sha = f.commit(repo, "c.ini", "[alpha]\ntimeout=30\nretries=3\n[beta]\nlevel=info\n", "settings")
+        f.git(repo, "switch", "-q", "main")
+        f.commit(repo, "other.txt", "other\n", "main moves on")
+        f.git(repo, "cherry-pick", sha)
+        f.commit(repo, "c.ini", "[alpha]\n[beta]\ntimeout=30\nretries=3\nlevel=info\n", "move them to beta")
         f.git(repo, "push", "-q", "origin", "main")
 
-        result = f.run("hygiene", "--apply", expect=0)
+        f.run("hygiene", "--apply", expect=0)
 
-        self.assertEqual("", f.branch_sha(repo, "appended"), result.stdout)
-        self.assertIn(f"deleted branch appended {sha}", result.stdout)
+        self.assertEqual(sha, f.branch_sha(repo, "settings"))
 
     def test_a_rebase_merge_differing_only_in_whitespace_is_not_deleted(self):
         """NEW (sd:14702). `git cherry` ignores whitespace; the patch ids

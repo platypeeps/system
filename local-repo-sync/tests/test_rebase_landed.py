@@ -13,7 +13,7 @@ import unittest
 FOLDER = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(FOLDER))
 import rebase_landed  # noqa: E402
-from rebase_landed import Marks, Section  # noqa: E402
+from rebase_landed import Section  # noqa: E402
 
 A, B = b"a" * 40, b"b" * 40
 
@@ -68,66 +68,65 @@ class Parse(unittest.TestCase):
 
 
 class Lines(unittest.TestCase):
-    def test_marks_name_what_a_run_wrote(self):
+    def test_marks_guard_what_a_run_wrote_and_its_context(self):
         self.assertIsNone(rebase_landed.marks(Section(True, [])))
-        # A pure addition marks its lines; a replacement its lines and the
-        # places beside them; a pure deletion the place it left.
-        self.assertEqual(Marks([(5, 6)], []), rebase_landed.marks(Section(False, [(4, 0, 5, 2)])))
-        self.assertEqual(Marks([(5, 5)], [4, 5]), rebase_landed.marks(Section(False, [(5, 3, 5, 1)])))
-        self.assertEqual(Marks([], [4]), rebase_landed.marks(Section(False, [(5, 2, 4, 0)])))
+        # Lines 5-6 added, line 5 replaced: each with three lines a side.
+        self.assertEqual([(2, 9)], rebase_landed.marks(Section(False, [(4, 0, 5, 2)])))
+        self.assertEqual([(2, 8)], rebase_landed.marks(Section(False, [(5, 3, 5, 1)])))
+        # Lines deleted after line 4: the three lines each side of the place.
+        self.assertEqual([(2, 7)], rebase_landed.marks(Section(False, [(5, 2, 4, 0)])))
+        # The mark reaches past the start of the file.
+        self.assertEqual([(-2, 5)], rebase_landed.marks(Section(False, [(0, 0, 1, 2)])))
 
-    def test_a_later_change_that_touches_a_mark_ends_the_proof(self):
-        span = Marks([(10, 12)], [])
-        gap = Marks([], [10])
-        both = Marks([(10, 10)], [9, 10])
-        for held, hunk in (
-                (span, (10, 1, 10, 1)), (span, (12, 1, 12, 0)), (span, (8, 3, 8, 1)), (span, (12, 4, 12, 4)),
-                (span, (1, 10 ** 9, 1, 0)),        # the whole file deleted
-                (span, (10, 0, 11, 1)), (span, (11, 0, 12, 5)),   # lines inserted inside
-                (gap, (10, 0, 11, 2)),             # the deleted lines put back
-                (gap, (10, 1, 10, 1)), (gap, (11, 1, 11, 1)), (gap, (9, 2, 9, 0)),
-                (both, (9, 0, 10, 1)), (both, (10, 0, 11, 1)), (both, (9, 1, 9, 1)), (both, (11, 1, 11, 1))):
-            with self.subTest(held=held, hunk=hunk):
+    def test_a_later_change_in_a_mark_ends_the_proof(self):
+        held = [(7, 15)]    # lines 10-12 written, three lines a side
+        for hunk in (
+                (10, 1, 10, 1), (12, 1, 12, 0), (5, 3, 5, 1), (15, 4, 15, 4),
+                (7, 1, 7, 1),                      # the first context line
+                (1, 10 ** 9, 1, 0),                # the whole file deleted
+                (10, 0, 11, 1), (11, 0, 12, 5),    # lines inserted inside
+                (9, 0, 10, 1), (12, 0, 13, 1),     # a header put just above, just below
+                (7, 0, 8, 1), (14, 0, 15, 1)):     # inserted between two context lines
+            with self.subTest(hunk=hunk):
                 self.assertIsNone(rebase_landed.step(held, Section(False, [hunk])))
 
     def test_a_changed_mode_or_a_section_without_hunks_ends_the_proof(self):
-        held = Marks([(10, 12)], [])
+        held = [(7, 15)]
         self.assertIsNone(rebase_landed.step(held, Section(True, [(1, 1, 1, 1)])))
         self.assertIsNone(rebase_landed.step(held, Section(False, [])))
 
-    def test_a_later_change_elsewhere_only_moves_the_marks(self):
-        held = Marks([(10, 12)], [20])
+    def test_a_later_change_past_the_context_only_moves_the_marks(self):
+        held = [(7, 15), (20, 25)]
         for hunks, want in (
-                ([(9, 1, 9, 1)], Marks([(10, 12)], [20])),      # the line above, replaced
-                ([(9, 0, 10, 3)], Marks([(13, 15)], [23])),     # inserted just above
-                ([(12, 0, 13, 2)], Marks([(10, 12)], [22])),    # inserted just below the span
-                ([(13, 1, 13, 1)], Marks([(10, 12)], [20])),    # the line below, replaced
-                ([(1, 4, 1, 0)], Marks([(6, 8)], [16])),        # lines deleted far above
-                ([(15, 2, 15, 5), (30, 1, 33, 1)], Marks([(10, 12)], [23])),
-                ([(22, 0, 23, 9)], Marks([(10, 12)], [20]))):   # below everything
+                ([(6, 1, 6, 1)], [(7, 15), (20, 25)]),          # the line above, replaced
+                ([(6, 0, 7, 3)], [(10, 18), (23, 28)]),         # inserted just above
+                ([(15, 0, 16, 2)], [(7, 15), (22, 27)]),        # inserted just below the first
+                ([(16, 1, 16, 1)], [(7, 15), (20, 25)]),        # the line below, replaced
+                ([(1, 4, 1, 0)], [(3, 11), (16, 21)]),          # lines deleted far above
+                ([(17, 2, 17, 5), (30, 1, 33, 1)], [(7, 15), (23, 28)]),
+                ([(25, 0, 26, 9)], [(7, 15), (20, 25)])):       # below everything
             with self.subTest(hunks=hunks):
                 self.assertEqual(want, rebase_landed.step(held, Section(False, hunks)))
 
-    def test_every_single_line_edit_touches_or_moves_never_both(self):
-        # Property: over every one-hunk edit of a 12-line file, a hunk that
-        # overlaps the span ends the proof; any other leaves the span's
-        # lines where a line-by-line replay puts them.
-        span = (5, 7)
-        for start in range(0, 13):
+    def test_every_one_hunk_edit_touches_or_moves_never_both(self):
+        # Property: over every one-hunk edit of a 16-line file, a hunk that
+        # changes a marked line or parts two of them ends the proof; any
+        # other leaves the mark where a line-by-line replay puts it.
+        first, last = 5, 11
+        for start in range(0, 17):
             for count in range(0, 4):
                 for added in range(0, 4):
-                    if count == 0 and added == 0 or start + count > 13 or (count and start == 0):
+                    if count == 0 and added == 0 or start + count > 17 or (count and start == 0):
                         continue
-                    hunk = (start, count, start, added)
-                    old = list(range(1, 13))
+                    old = list(range(1, 17))
                     cut = start if count == 0 else start - 1
                     new = old[:cut] + [None] * added + old[cut + count:]
-                    kept = all(line in new for line in range(span[0], span[1] + 1))
-                    whole = kept and new.index(span[1]) - new.index(span[0]) == span[1] - span[0]
-                    got = rebase_landed.step(Marks([span], []), Section(False, [hunk]))
-                    with self.subTest(hunk=hunk):
+                    whole = (all(line in new for line in range(first, last + 1))
+                             and new.index(last) - new.index(first) == last - first)
+                    got = rebase_landed.step([(first, last)], Section(False, [(start, count, start, added)]))
+                    with self.subTest(hunk=(start, count, added)):
                         if whole:
-                            self.assertEqual(Marks([(new.index(span[0]) + 1, new.index(span[1]) + 1)], []), got)
+                            self.assertEqual([(new.index(first) + 1, new.index(last) + 1)], got)
                         else:
                             self.assertIsNone(got)
 
