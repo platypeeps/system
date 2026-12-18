@@ -59,6 +59,7 @@ $SYSTEM_TOOLS_CONFIG/machine-setup/     # default ~/.config/system/machine-setup
   machine-setup.env    optional, sourced first
   shell-env.example    optional, doctor's list of shell variable names
   decommission.txt   optional, appended to that verb
+  readonly-targets.json   optional, targets agents may only read
 ```
 
 `SYSTEM_TOOLS_CONFIG` defaults to `${XDG_CONFIG_HOME:-~/.config}/system`.
@@ -81,6 +82,20 @@ cp -R local-machine-setup/examples/. ~/.config/system/machine-setup/
 file, an empty one too, as for every tool's `.env`. The obsidian stage reads
 `OBSIDIAN_VAULT`, and every tool `SYSTEM_TOOLS_LABEL_PREFIX`, from
 `<config>/shared.env`.
+
+### Read-only targets
+
+`readonly_guard.py`, a PreToolUse hook the `tooling` stage wires for
+Claude Code's Bash tool, keeps agent commands against the targets in
+`readonly-targets.json` to reads; copy
+`readonly-targets.json.example` and list kube context names or globs,
+host globs and local ports. On such a target kubectl runs only its read
+verbs and reads no secret, helm runs only list, status, get and history,
+curl, wget and httpie send only GET or HEAD, and database clients do not
+run. While the file lists a context, kubectl or helm with a target the
+guard cannot resolve is refused. A machine without the file is not
+guarded. Not covered: MCP tools, codex and opencode (no hook), and
+scripts or Makefiles the command runs.
 
 The config folder can be a git clone of a private repository: see
 REFERENCE.md, "The config folder as a clone".

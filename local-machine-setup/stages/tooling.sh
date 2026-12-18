@@ -665,7 +665,7 @@ stage_tooling() {
     # The settings baseline in claude_settings.py, the same on every machine:
     # deny rules (secret reads, GitHub issues, claude-mem work state), no
     # attribution lines, the `sd today` hook, the checkout_guard.py hook
-    # (sd:6001), the rtk hook guarded off in builders (sd:9714),
+    # (sd:6001), the readonly_guard.py hook (sd:14690), the rtk hook guarded off in builders (sd:9714),
     # UV_CACHE_DIR, the sessions' own uv cache (sd:9848),
     # and DISABLE_AUTOUPDATER (the
     # weekly `brew upgrade --cask --greedy` moves the claude-code@latest

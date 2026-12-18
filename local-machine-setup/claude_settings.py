@@ -95,6 +95,10 @@ AAIF = f"test ! -f {AAIF_PATH} || python3 {AAIF_PATH}"
 AAIF_MATCHER = ("mcp__github__.*|mcp__workspace-mcp__.*|mcp__claude_ai_Google_Drive__.*|"
                 "mcp__claude_ai_Gmail__.*|mcp__gmail__.*|Bash")
 AAIF_OLD = re.compile(r"\s*\S*/\.claude/hooks/aaif-readonly-guard\.py\s*")
+#: Agent commands against the read-only targets of <config>/machine-setup/
+#: readonly-targets.json only read (fleet sd:14666, sd:14690).
+READONLY_PATH = shlex.quote(os.path.join(os.path.dirname(os.path.abspath(__file__)), "readonly_guard.py"))
+READONLY = f"test ! -f {READONLY_PATH} || python3 {READONLY_PATH}"
 #: rtk rewrites a Bash line after auto mode reviewed it; the classifier then gives no
 #: verdict and the denial ends a headless build (sd:9714). The pack sets SD_BUILD_RUN in
 #: every builder (pack sd:9715), so builders run without rtk. `rtk init -g` writes the bare
@@ -188,7 +192,7 @@ def missing(settings, otel=None, off=False):
         gaps += [f"STALE env.{key} (telemetry off)" for key in OTEL_KEYS if key in settings.get("env", {})]
     if SESSION_START not in hook_commands(settings, "SessionStart"):
         gaps.append(f"hooks.SessionStart {SESSION_START}")
-    for command in (GUARD, AAIF):
+    for command in (GUARD, AAIF, READONLY):
         if command not in hook_commands(settings, "PreToolUse"):
             gaps.append(f"hooks.PreToolUse {command}")
     gaps += [f"STALE hooks.PreToolUse {command.strip()} (moved to {AAIF_PATH})"
@@ -218,7 +222,7 @@ def merge(settings, otel=None, off=False):
     if SESSION_START not in hook_commands(settings, "SessionStart"):
         hook = {"hooks": [{"type": "command", "command": SESSION_START}]}
         settings.setdefault("hooks", {}).setdefault("SessionStart", []).append(hook)
-    for command, matcher in ((GUARD, GUARD_MATCHER), (AAIF, AAIF_MATCHER)):
+    for command, matcher in ((GUARD, GUARD_MATCHER), (AAIF, AAIF_MATCHER), (READONLY, "Bash")):
         if command not in hook_commands(settings, "PreToolUse"):
             hook = {"matcher": matcher, "hooks": [{"type": "command", "command": command}]}
             settings.setdefault("hooks", {}).setdefault("PreToolUse", []).append(hook)

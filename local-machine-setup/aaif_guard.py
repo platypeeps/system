@@ -834,19 +834,17 @@ class Shell:
                 raise Unknown
             self.nested(" ".join(words[1:]), env)
             return
-        handlers = {"git": self.git, "gh": self.gh, "curl": self.curl, "wget": self.wget,
-                    "http": self.httpie, "https": self.httpie, "xh": self.httpie,
-                    "xhs": self.httpie}
+        handlers = self.handlers()
         if head in handlers:
             handlers[head](words[1:], env)
             return
-        if head.startswith("git-"):
+        if head.startswith("git-") and "git" in handlers:
             self.git_dashed(head, words[1:], env)
             return
         # Another command runs it (`timeout 60 git push`, `xargs gh ...`): read the
         # write it carries, and let the text rule look at the whole command too.
         dashed = {f"git-{name}" for name in (*GIT_PUSHERS, "send-email")} \
-            if head in RUNNERS else ()
+            if head in RUNNERS and "git" in handlers else ()
         at = next((k for k, w in enumerate(words)
                    if os.path.basename(w) in handlers or os.path.basename(w) in dashed), None)
         if at is not None:
@@ -859,8 +857,18 @@ class Shell:
                     self.git_dashed(name, rest, env)
             finally:
                 self.unknown = self.unknown or self.writes > before
-        elif HIDDEN_WRITE.search(bare):
+        elif self.hidden(head, bare):
             raise Unknown  # a write inside a string this parser does not read
+
+    def handlers(self):
+        """The programs this walker reads, by name; a subclass names its own."""
+        return {"git": self.git, "gh": self.gh, "curl": self.curl, "wget": self.wget,
+                "http": self.httpie, "https": self.httpie, "xh": self.httpie,
+                "xhs": self.httpie}
+
+    def hidden(self, head, bare):
+        """A write inside a string of HEAD's words that this walker does not read."""
+        return bool(HIDDEN_WRITE.search(bare))
 
     def wrapped(self, head, words, env):
         """The command a wrapper (`env`, `sudo`, `timeout 60`) runs, past its options."""
@@ -909,7 +917,7 @@ class Shell:
             self.env, self.cwd, self.cwd_dynamic = saved
 
     def nested(self, command, env):
-        inner = Shell(self.cwd, env, self.protected)
+        inner = type(self)(self.cwd, env, self.protected)
         inner.cwd_dynamic, inner.aliases = self.cwd_dynamic, self.aliases
         inner.run(command)
         self.owners |= inner.owners

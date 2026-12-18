@@ -153,6 +153,20 @@ class ClaudeSettingsBaseline(SyntheticHome):
         self.assertIn("mcp__github__.*", aaif["matcher"].split("|"))
         self.assertIn("Bash", aaif["matcher"].split("|"))
 
+    def test_a_fresh_baseline_runs_the_readonly_guard(self):
+        """sd:14690: agent commands against read-only targets stay reads."""
+        guard = self.folder / "readonly_guard.py"
+        command = f"test ! -f {guard} || python3 {guard}"
+        self.settings.write_text("{}\n")
+
+        self.assertIn(f"MISSING settings.json hooks.PreToolUse {command}", self.run_tooling())
+        self.run_tooling("--apply")
+
+        [group] = [group for group in json.loads(self.settings.read_text())["hooks"]["PreToolUse"]
+                   if group["hooks"][0]["command"] == command]
+        self.assertEqual(group["matcher"], "Bash")
+        self.assertIn("ok      settings.json baseline", self.run_tooling("--apply"))
+
     def test_the_old_home_aaif_guard_entry_is_stale_and_removed(self):
         """sd:13952: the guard left ~/.claude/hooks; its old entry would run a second copy."""
         old = {"type": "command", "command": "~/.claude/hooks/aaif-readonly-guard.py"}

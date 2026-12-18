@@ -469,7 +469,8 @@ case "$SUITE_LEG" in
     # 5: the capture and status verbs, every stage's run rules, and the guards.
     run_suite machine-setup-5 sh local-machine-setup/machine-setup.sh test -v -k 'tests.test_aaif_guard.*' \
       -k 'tests.test_capture_*' -k 'tests.test_checkout_guard.*' -k 'tests.test_config_dir.*' \
-      -k 'tests.test_git_isolation.*' -k 'tests.test_profile_*' -k 'tests.test_remediation_failure.*' \
+      -k 'tests.test_git_isolation.*' -k 'tests.test_profile_*' -k 'tests.test_readonly_guard.*' \
+      -k 'tests.test_remediation_failure.*' \
       -k 'tests.test_run_hygiene.*' -k 'tests.test_small_defects.*' -k 'tests.test_status_drift.*'
     run_suite mock-mcp sh local-mock-mcp/mock-mcp.sh test -v
     run_suite fluentbit sh local-fluentbit/fluentbit.sh test -v
