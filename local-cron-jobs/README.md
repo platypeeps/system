@@ -351,8 +351,9 @@ A job with findings prints that line and exits 0; nothing is mailed or pushed
 the first non-zero exit, then one `recovered` line at the next success
 (sd:13133). `logs/.<job>.failing` marks the open streak.
 A failed run also gets `SD_REPORT_ATTENTION: last error line: <line>`:
-its last output line that reads as an error, else its last line, so the
-alert names the cause (`last_error.py`, sd:14613). A run that ended
+its last output line that reads as an error, else its first line that
+says `held` or `incomplete`, else its last line, so the alert names the
+cause (`last_error.py`, sd:14613, sd:14730). A run that ended
 with the timeout code 124 names its limit alone. No runner text is
 quoted, wherever it stands in a line: a `[<job>] ` line, a mark, or a
 row of the timeout's process tree, which holds full command lines. A
