@@ -63,6 +63,13 @@ printf '%s\n' "$*" >> "$LAUNCHCTL_LOG"
 exit 1
 """
 
+# launchd holds a label while "$CRON_LOG.loaded.<job>" exists; every
+# call is logged.
+LAUNCHCTL_MARKED = r"""#!/bin/sh
+printf '%s\n' "$*" >> "$LAUNCHCTL_LOG"
+[ "$1" = print ] && [ -e "$CRON_LOG.loaded.${2##*.cron.}" ] || exit 1
+"""
+
 
 def write_exec(path, body):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -695,9 +702,7 @@ class CronRunnerWaitsForEditedStep(Case):
             "exit 0\n",
             '[ "$1" != install ] || [ "$2" = "${FAIL_BOOTSTRAP:-}" ] || : > "$CRON_LOG.loaded.$2"\n'
             "exit 0\n"))
-        write_exec(self.stubs / "launchctl",
-                   '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$LAUNCHCTL_LOG"\n'
-                   '[ "$1" = print ] && [ -e "$CRON_LOG.loaded.${2##*.cron.}" ] || exit 1\n')
+        write_exec(self.stubs / "launchctl", LAUNCHCTL_MARKED)
 
     def git(self, *args):
         subprocess.run([REAL_GIT, "-C", str(self.root), "-c", "user.name=t",
@@ -1328,6 +1333,8 @@ class CronJobRefreshFromExample(Case):
         old, _ = self.renamed_example()
         (self.profiles / "personal.cron").write_text(f"{self.RENAMED_FROM}\n")
         self.install_plist(self.RENAMED_FROM)
+        # launchd holds a label once its marker is here (self.loaded).
+        write_exec(self.stubs / "launchctl", LAUNCHCTL_MARKED)
         # The new name is not here: renamed_example installed its plist.
         self.new_plist().unlink()
         return old, self.jobs / f"{self.RENAMED_FROM}.job"
@@ -1335,18 +1342,29 @@ class CronJobRefreshFromExample(Case):
     def new_plist(self):
         return self.agents / f"{fixture_config.LABEL_PREFIX}.cron.{self.RENAMED}.plist"
 
+    def loaded(self, job):
+        """The marker the launchctl stub reads: launchd holds the label."""
+        return pathlib.Path(f"{self.cron_log}.loaded.{job}")
+
     def held_new_name(self):
         """Each way this machine holds the new name already: its job
-        file, its plist, or both."""
+        file, its plist, both and loaded, both but not loaded (a failed
+        bootstrap), or its job file and launchd's label with the plist
+        gone (an uninstall whose bootout launchd refused)."""
         new_copy = self.jobs / f"{self.RENAMED}.job"
-        return {"job file": lambda: new_copy.write_text(self.renamed_current),
-                "plist": lambda: self.install_plist(self.RENAMED),
-                "both": lambda: (new_copy.write_text(self.renamed_current),
-                                 self.install_plist(self.RENAMED))}
+        job_file = lambda: new_copy.write_text(self.renamed_current)
+        plist = lambda: self.install_plist(self.RENAMED)
+        label = lambda: self.loaded(self.RENAMED).touch()
+        return {"job file": job_file,
+                "plist": plist,
+                "both": lambda: (job_file(), plist(), label()),
+                "unloaded": lambda: (job_file(), plist()),
+                "label": lambda: (job_file(), label())}
 
     def reset_new_name(self):
         (self.jobs / f"{self.RENAMED}.job").unlink(missing_ok=True)
         self.new_plist().unlink(missing_ok=True)
+        self.loaded(self.RENAMED).unlink(missing_ok=True)
 
     def pair_calls(self):
         """The installs and uninstalls of either name, in order."""
@@ -1403,6 +1421,38 @@ class CronJobRefreshFromExample(Case):
         self.addCleanup(self.jobs.chmod, 0o755)
         result = self.run_script("update", "cron", "--apply")
         self.assert_new_name_runs(result.stdout)
+
+    def test_an_unloaded_new_name_leaves_the_working_old_one(self):
+        """Lane blocker (sd:14587 ruling): the new name's plist and job
+        file are here, but its first bootstrap failed, so launchd holds
+        only the old label. Counted as installed, the old name was
+        uninstalled and the new bootstrap failed again: no sync ran."""
+        old, copy = self.old_name_profile()
+        copy.write_text(old)
+        self.loaded(self.RENAMED_FROM).touch()
+        self.hold_new_name("unloaded")
+        result = self.run_script("update", "cron", "--apply", FAIL_BOOTSTRAP=self.RENAMED)
+        out = result.stdout
+        self.assertEqual(result.returncode, 0, out + result.stderr)
+        self.assertEqual(self.pair_calls(), [], out)
+        self.assertIn(f"  ok      {self.RENAMED_FROM}", out)
+        self.assertNotIn(f"runs in its place", out)
+
+    def test_a_loaded_new_name_whose_plist_is_gone_seeds_no_old_one(self):
+        """Lane blocker (sd:14587 ruling): an uninstall whose bootout
+        launchd refused removed the plist, and launchd still runs the
+        new label. Seeded and installed, the old name ran a second
+        sync beside it."""
+        _, copy = self.old_name_profile()
+        (self.agents / f"{fixture_config.LABEL_PREFIX}.cron.{self.RENAMED_FROM}.plist").unlink()
+        self.hold_new_name("label")
+        result = self.run_script("update", "cron", "--apply")
+        out = result.stdout
+        self.assertEqual(result.returncode, 0, out + result.stderr)
+        self.assertNotIn(f"install {self.RENAMED_FROM}", self.pair_calls(), out)
+        self.assertNotIn(f"uninstall {self.RENAMED}", self.pair_calls(), out)
+        self.assertFalse(copy.exists(), out)
+        self.assert_new_name_runs(out)
 
     def test_a_new_plist_with_no_job_file_still_seeds_the_old_name(self):
         """Round 2: a plist whose job file is gone runs nothing, and the

@@ -155,16 +155,20 @@ cron_example_of() { # job
     return 0
   done
 }
-# The new name of an old one (SD_HUB_ROLE_OLD), when it is installed
-# here: our plist under it, and a job file that defines it. Exits 1 with
-# no output when it is not. A plist alone runs nothing and a job file
-# alone schedules nothing, so both are asked ($defined_jobs is the
-# stage's list).
+# The new name of an old one (SD_HUB_ROLE_OLD), when it runs here:
+# launchd holds its label, and a job file defines it ($defined_jobs is
+# the stage's list). Exits 1 with no output when it does not. launchd
+# decides, not the plist file: a plist whose bootstrap failed runs
+# nothing, so the old name stopped for it left no sync; a label whose
+# plist an uninstall removed still runs, so an old name seeded beside
+# it ran a second sync (sd:14587 lane). A plist that is here must be
+# ours: another installer's label is not this job.
 cron_new_installed() { # old name
   for cni in $SD_HUB_ROLE_OLD; do
     [ "${cni%%:*}" = "$1" ] || continue
     cni_plist="$HOME/Library/LaunchAgents/$LABEL_PREFIX.cron.${cni#*:}.plist"
-    [ -f "$cni_plist" ] && cron_plist_ours "$cni_plist" "${cni#*:}" 2>/dev/null &&
+    launchctl print "gui/$(id -u)/$LABEL_PREFIX.cron.${cni#*:}" >/dev/null 2>&1 &&
+      { [ ! -f "$cni_plist" ] || cron_plist_ours "$cni_plist" "${cni#*:}" 2>/dev/null; } &&
       printf '%s\n' "$defined_jobs" | grep -qxF -- "${cni#*:}" || continue
     echo "${cni#*:}"
     return 0
@@ -505,7 +509,7 @@ stage_cron() {
     # config folder that git knows as an older example is refreshed; an
     # edited one stays (sd:11520, cron_copy_refresh). A copy in a
     # CRON_JOBS_EXTRA_DIRS folder belongs to another checkout: never written.
-    # An old name here has no installed new name (cron_new_installed
+    # An old name here has no new name launchd runs (cron_new_installed
     # above), so its copy is the only one of the two that runs.
     cj_ex=$(cron_example_of "$j")
     if [ -n "$seed_dir" ] && [ -n "$cj_ex" ] &&
