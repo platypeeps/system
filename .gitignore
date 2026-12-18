@@ -37,6 +37,8 @@ __pycache__/
 # Secrets — real values live only locally; commit *.example instead
 .env
 *.secret
+# Read-only targets live in <config>/machine-setup/ (sd:14690)
+local-machine-setup/readonly-targets.json
 
 # Backups / superseded files
 *.bak*

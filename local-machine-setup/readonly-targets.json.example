@@ -1,0 +1,5 @@
+{
+  "kube_contexts": ["ro-cluster.example.test", "*-prod.example.test"],
+  "hosts": ["*.ro.example.test"],
+  "ports": [10199]
+}
