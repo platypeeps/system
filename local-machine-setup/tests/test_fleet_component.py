@@ -1374,7 +1374,7 @@ class CronJobRefreshFromExample(Case):
         stopped first, a seed or an install that then failed left the
         hub no sync (round 4). The schedule that runs stays."""
         old, copy = self.old_name_profile()
-        for case, text in (("no old copy", None),):
+        for case, text in (("no old copy", None), ("an untouched old copy", old)):
             with self.subTest(case=case):
                 self.hold_new_name("both")
                 copy.unlink(missing_ok=True)
