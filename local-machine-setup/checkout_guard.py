@@ -40,9 +40,9 @@ agents write, so a copy of this file run from one protects nothing there.
   changes is unknown after it.
 - A word expands as the shell expands it: braces, `~`, variables, the
   `${..}` forms in parameter(), `$'..'` escapes, splitting of the values
-  an expansion makes (a quoted space beside it splits nothing), and globs. What the reader cannot know (input, xargs
-  input, `$( )`, arrays, other `${..}` forms, a stack entry) reads as
-  unknown.
+  an expansion makes (a quoted space beside it splits nothing), and globs.
+  What the reader cannot know (input, xargs input, `$( )`, arrays, other
+  `${..}` forms, a stack entry) reads as unknown.
 - `sh -c` and `bash -c` read their script in a child shell (sd:6153). A
   function definition is unknown: the reader does not follow functions.
 
