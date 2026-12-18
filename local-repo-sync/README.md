@@ -437,10 +437,11 @@ safe classes:
   ancestor, a tree equal to its merge base, or every path it changed
   holding the same content on the default branch (a squash merge, or a
   builder branch inside a wider bundle squash, sd:9241; read from the
-  trees, so no merge driver takes part), or each of its commits' patches
-  on the default branch, line numbers and whitespace kept, with no merge
-  commit, and its whole change still reverse-applying there with the
-  modes it set, so no revert undid it (a rebase merge, sd:14702);
+  trees, so no merge driver takes part), or a run of default-branch
+  commits that replays its patches in order, line numbers and whitespace
+  kept, which no later commit touched: no changed line, no changed mode
+  (a rebase merge, sd:14702; `rebase_landed.py` holds the rules, and a
+  run replayed at other line numbers proves nothing);
   the branch must also sit unmoved for `REPO_SYNC_HYGIENE_MIN_AGE` seconds
   (default 86400, at most 12 digits, read from its reflog), so a fresh
   branch survives;

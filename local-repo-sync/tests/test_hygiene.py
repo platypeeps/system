@@ -1504,39 +1504,106 @@ class HygieneTest(unittest.TestCase):
         turn, printing part of its output or none; a failed step proves
         nothing, so the rebase-merged branch stays. Before, a failed
         `comm` printed nothing, which read as every patch matched."""
-        real = {tool: shutil.which(tool) for tool in ("sort", "awk")}
-        stubs = {
-            "comm": ("comm", "exit 1"),
-            "sort": ("sort", f'case "$*" in *patch.*) "{real["sort"]}" "$@" | head -n 1; exit 1 ;; esac\n'
-                             f'exec "{real["sort"]}" "$@"'),
-            "awk": ("awk", f'case "$*" in *patch.*) "{real["awk"]}" "$@"; exit 1 ;; esac\n'
-                           f'exec "{real["awk"]}" "$@"'),
-        }
-        gits = {
-            "hash-object": ("*hash-object*", '"$REAL_GIT" "$@" | head -n 1; exit 1'),
-            "read-tree": ("*read-tree*", "exit 1"),
-            "apply": ('*" apply "*', "exit 1"),
-            "log": ('*" log -p "*', "exit 1"),
-            "diff": ('*" diff --binary "*', "exit 1"),
-            "diff-tree": ("*diff-tree*", "exit 1"),
-            "ls-tree": ("*ls-tree*", "exit 1"),
+        real = shutil.which("python3")
+        steps = {
             "rev-list": ("*--merges*", "exit 1"),
+            "log": ('*" log "*', '"$REAL_GIT" "$@" | head -n 12; exit 1'),
+            "diff": ('*" diff -U0 "*', '"$REAL_GIT" "$@" | head -n 4; exit 1'),
+            "helper": None,
         }
-        for step in [*stubs, *gits]:
+        for step, stub in steps.items():
             with self.subTest(step=step):
                 f = self.fixture()
                 repo = f.repo()
                 sha = self.rebase_merged(f, repo, "rebased")
-                if step in stubs:
-                    name, body = stubs[step]
-                    (f.bin / name).write_text(f"#!/bin/sh\n{body}\n")
-                    (f.bin / name).chmod(0o755)
+                if stub:
+                    f.wrap_git("before", *stub)
                 else:
-                    f.wrap_git("before", *gits[step])
+                    (f.bin / "python3").write_text(
+                        f'#!/bin/sh\ncase "$*" in *rebase_landed.py*) exit 1 ;; esac\nexec "{real}" "$@"\n')
+                    (f.bin / "python3").chmod(0o755)
 
                 f.run("hygiene", "--apply", expect=0)
 
                 self.assertEqual(sha, f.branch_sha(repo, "rebased"))
+
+    def test_a_revert_beside_a_like_edit_in_another_section_is_not_deleted(self):
+        """NEW (sd:14702 review round 2). The branch's edit of the second
+        of two equal sections landed; main then undid it and made the same
+        edit in the first. `git apply -R` found the hunk at that offset;
+        the line walk sees the landed line change, so the branch stays."""
+        f = self.fixture()
+        repo = f.repo()
+        section = "a\nb\nc\nx\nd\ne\nf\n"
+        f.commit(repo, "s.txt", section * 2, "two equal sections")
+        f.git(repo, "push", "-q", "origin", "main")
+        f.git(repo, "switch", "-q", "-c", "moved-edit")
+        sha = f.commit(repo, "s.txt", section + section.replace("x", "y"), "edit the second")
+        f.git(repo, "switch", "-q", "main")
+        f.commit(repo, "other.txt", "other\n", "main moves on")
+        f.git(repo, "cherry-pick", sha)
+        f.commit(repo, "s.txt", section.replace("x", "y") + section, "undo it, edit the first")
+        f.git(repo, "push", "-q", "origin", "main")
+
+        f.run("hygiene", "--apply", expect=0)
+
+        self.assertEqual(sha, f.branch_sha(repo, "moved-edit"))
+
+    def test_a_whitespace_edit_of_a_landed_line_is_not_hidden_by_config(self):
+        """NEW (sd:14702 review round 2). main re-spaced the landed line;
+        with `apply.ignoreWhitespace` set, `git apply -R` still matched it.
+        The walk reads no apply setting, so the branch stays."""
+        f = self.fixture()
+        repo = f.repo()
+        sha = self.rebase_merged(f, repo, "respaced")
+        text = (repo / "f.txt").read_text().replace("line two\n", "line   two\n")
+        f.commit(repo, "f.txt", text, "re-space the landed line")
+        f.git(repo, "push", "-q", "origin", "main")
+        f.git(repo, "config", "apply.ignoreWhitespace", "change")
+
+        f.run("hygiene", "--apply", expect=0)
+
+        self.assertEqual(sha, f.branch_sha(repo, "respaced"))
+
+    def test_commits_replayed_apart_do_not_prove_a_branch(self):
+        """NEW (sd:14702 review round 2). Each patch is on main, but not
+        as one run in the branch's order: a main commit sits between them.
+        A rebase merge lands a run, so this proves nothing; the branch
+        stays. Before, any main commit anywhere matched."""
+        f = self.fixture()
+        repo = f.repo()
+        f.commit(repo, "f.txt", self.LINES, "seed f.txt")
+        f.git(repo, "push", "-q", "origin", "main")
+        f.git(repo, "switch", "-q", "-c", "apart")
+        one = f.commit(repo, "f.txt", self.LINES.replace("line 2\n", "line two\n"), "first")
+        two = f.commit(repo, "g.txt", "two\n", "second")
+        f.git(repo, "switch", "-q", "main")
+        f.commit(repo, "other.txt", "other\n", "main moves on")
+        f.git(repo, "cherry-pick", one)
+        f.commit(repo, "between.txt", "between\n", "main moves between them")
+        f.git(repo, "cherry-pick", two)
+        text = (repo / "f.txt").read_text().replace("line 19\n", "line nineteen\n")
+        f.commit(repo, "f.txt", text, "main edits f.txt later")
+        f.git(repo, "push", "-q", "origin", "main")
+
+        f.run("hygiene", "--apply", expect=0)
+
+        self.assertEqual(two, f.branch_sha(repo, "apart"))
+
+    def test_a_later_append_to_a_file_the_branch_added_still_lands(self):
+        """NEW (sd:14702 review round 2). main appends to g.txt, which the
+        branch added: the landed line is untouched, so the branch goes.
+        Before, `git apply -R` wanted the whole file as the branch left it."""
+        f = self.fixture()
+        repo = f.repo()
+        sha = self.rebase_merged(f, repo, "appended")
+        f.commit(repo, "g.txt", "two\nmore\n", "main appends to g.txt")
+        f.git(repo, "push", "-q", "origin", "main")
+
+        result = f.run("hygiene", "--apply", expect=0)
+
+        self.assertEqual("", f.branch_sha(repo, "appended"), result.stdout)
+        self.assertIn(f"deleted branch appended {sha}", result.stdout)
 
     def test_a_rebase_merge_differing_only_in_whitespace_is_not_deleted(self):
         """NEW (sd:14702). `git cherry` ignores whitespace; the patch ids
