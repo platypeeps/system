@@ -143,38 +143,6 @@ cron_old_names() { # job
     [ "${con#*:}" != "$1" ] || echo "${con%%:*}"
   done
 }
-# The example a job's copy comes from: its own, else, for an old name
-# (SD_HUB_ROLE_OLD) a profile still asks for, its new name's. No example
-# holds the old name, so its copy was neither seeded nor refreshed
-# (sd:14606, sd:14592). Prints nothing when neither exists.
-cron_example_of() { # job
-  if [ -f "$ROOT/local-cron-jobs/examples/$1.job" ]; then echo "$1"; return 0; fi
-  for ceo in $SD_HUB_ROLE_OLD; do
-    [ "${ceo%%:*}" = "$1" ] && [ -f "$ROOT/local-cron-jobs/examples/${ceo#*:}.job" ] || continue
-    echo "${ceo#*:}"
-    return 0
-  done
-}
-# The new name of an old one (SD_HUB_ROLE_OLD), when it runs here:
-# launchd holds its label, and a job file defines it ($defined_jobs is
-# the stage's list). Exits 1 with no output when it does not. launchd
-# decides, not the plist file: a plist whose bootstrap failed runs
-# nothing, so the old name stopped for it left no sync; a label whose
-# plist an uninstall removed still runs, so an old name seeded beside
-# it ran a second sync (sd:14587 lane). A plist that is here must be
-# ours: another installer's label is not this job.
-cron_new_installed() { # old name
-  for cni in $SD_HUB_ROLE_OLD; do
-    [ "${cni%%:*}" = "$1" ] || continue
-    cni_plist="$HOME/Library/LaunchAgents/$LABEL_PREFIX.cron.${cni#*:}.plist"
-    launchctl print "gui/$(id -u)/$LABEL_PREFIX.cron.${cni#*:}" >/dev/null 2>&1 &&
-      { [ ! -f "$cni_plist" ] || cron_plist_ours "$cni_plist" "${cni#*:}" 2>/dev/null; } &&
-      printf '%s\n' "$defined_jobs" | grep -qxF -- "${cni#*:}" || continue
-    echo "${cni#*:}"
-    return 0
-  done
-  return 1
-}
 # Is this name the old one of a job in the wanted list?
 cron_old_of_wanted() { # name, wanted jobs
   for cow in $SD_HUB_ROLE_OLD; do
@@ -425,17 +393,6 @@ stage_cron() {
   jobs=$(printf '%s\n' "$jobs" | while IFS= read -r oj; do
     cron_old_of_wanted "$oj" "$jobs" || printf '%s\n' "$oj"
   done)
-  # An old name asked for alone, where its new name is installed, counts
-  # for the new name: the schedule that runs stays, and nothing is seeded
-  # or installed beside it. Seeded beside it, the old name ran a second
-  # sync; with the new name stopped first, an unread fence or a failed
-  # seed left the machine no sync at all (sd:14606 review). The stage
-  # uninstalls nothing for this; DIFFERS waits for the line to change.
-  for oj in $jobs; do
-    oj_new=$(cron_new_installed "$oj") || continue
-    echo "  DIFFERS $oj — $PROFILE.cron or a host copy asks for it, but its new name $oj_new is installed here and runs in its place; change the line to $oj_new (sd:13815)"
-    jobs=$(printf '%s\n' "$jobs" | awk -v o="$oj" -v n="$oj_new" '{ print ($0 == o) ? n : $0 }')
-  done
   # Runners first: a step's copy goes manual only once its runner loaded
   # (sd:13920), so the loop has to know before it reaches the step.
   jobs=$( { runner_cron_jobs "$jobs"; printf '%s\n' "$jobs"; } | awk 'NF && !seen[$0]++')
@@ -509,35 +466,32 @@ stage_cron() {
     # config folder that git knows as an older example is refreshed; an
     # edited one stays (sd:11520, cron_copy_refresh). A copy in a
     # CRON_JOBS_EXTRA_DIRS folder belongs to another checkout: never written.
-    # An old name here has no new name launchd runs (cron_new_installed
-    # above), so its copy is the only one of the two that runs.
-    cj_ex=$(cron_example_of "$j")
-    if [ -n "$seed_dir" ] && [ -n "$cj_ex" ] &&
+    if [ -n "$seed_dir" ] && [ -f "$ROOT/local-cron-jobs/examples/$j.job" ] &&
         ! printf '%s\n' "$defined_jobs" | grep -qxF "$j"; then
-      echo "  MISSING $seed_dir/$j.job — no cron-jobs folder holds it; from local-cron-jobs/examples/$cj_ex.job"
+      echo "  MISSING $seed_dir/$j.job — no cron-jobs folder holds it; from local-cron-jobs/examples/$j.job"
       # Recorded nowhere and skipped on a failure: the file has to be in
       # place before cron-jobs.sh can render a plist from it.
       run_ok mkdir -p "$seed_dir" &&
-        cron_copy_put "$cj_ex" "$seed_dir/$j.job" ||
+        cron_copy_put "$j" "$seed_dir/$j.job" ||
         continue
-    elif [ -n "$seed_dir" ] && [ -n "$cj_ex" ]; then
+    elif [ -n "$seed_dir" ] && [ -f "$ROOT/local-cron-jobs/examples/$j.job" ]; then
       if ! cf=$(cron_job_file "$j"); then
-        echo "  DIFFERS $j — cron-jobs.sh cannot say which file defines it; not compared with local-cron-jobs/examples/$cj_ex.job"
+        echo "  DIFFERS $j — cron-jobs.sh cannot say which file defines it; not compared with local-cron-jobs/examples/$j.job"
       else
         case "$cf" in
           "$seed_dir"/*)
             if printf '%s\n' $held_steps $unloaded_steps | grep -qxF -- "$j"; then
-              cron_copy_refresh "$cf" "$cj_ex" keep
+              cron_copy_refresh "$cf" "$j" keep
             # A restored calendar stays while no runner runs the step:
             # refreshed, it went manual and was restored again, on every
             # run (sd:14017 review). Only while the rest is the example's:
             # a fix to the example is taken, and runner_unscheduled puts
             # the calendar back below (sd:14220).
             elif printf '%s\n' $norun_steps | grep -qxF -- "$j" && cron_copy_restored "$cf" &&
-                cron_copy_unrestored "$cf" | cmp -s - "$ROOT/local-cron-jobs/examples/$cj_ex.job"; then
+                cron_copy_unrestored "$cf" | cmp -s - "$ROOT/local-cron-jobs/examples/$j.job"; then
               :
             else
-              cron_copy_refresh "$cf" "$cj_ex"
+              cron_copy_refresh "$cf" "$j"
             fi ;;
         esac
       fi
