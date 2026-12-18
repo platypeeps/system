@@ -26,6 +26,36 @@ class LastErrorLine(unittest.TestCase):
     def test_with_no_error_word_the_last_line_is_named(self):
         self.assertEqual(self.finding("one\ntwo\n"), MARK + "two")
 
+    # sd:14730: a sync that held its cursor printed summary lines after
+    # the cause, none with an error word, and the alert quoted the last.
+    HELD = ("[demo] 2026-12-18T11:35:05-0700 starting (cwd: /)\n"
+            "sync[a]: wrote 229 row(s)\n"
+            "sync[a]: coverage is incomplete; retry a smaller window\n"
+            "sync[a]: cursor held: author: search result timestamp is invalid\n"
+            "sync[a]: observation incomplete: item:1: tag is required\n"
+            "sync[a]: alerts: 1 filed, 1 cleared, 22 state(s) open\n"
+            "sync[b]: alerts: 1 filed, 1 cleared, 22 state(s) open\n"
+            "[demo] 2026-12-18T11:43:50-0700 FAILED rc=1\n")
+
+    def test_an_invalid_line_wins_over_later_summary_lines(self):
+        self.assertEqual(self.finding(self.HELD), MARK + "sync[a]: cursor held: author:"
+                         " search result timestamp is invalid")
+
+    def test_a_held_or_incomplete_line_wins_the_first_over_the_last(self):
+        text = "wrote 3\ncoverage is incomplete\ncursor held\nalerts: 1 filed\n"
+        self.assertEqual(self.finding(text), MARK + "coverage is incomplete")
+        self.assertEqual(self.finding("cursor held: x\nalerts: 0 filed\n"),
+                         MARK + "cursor held: x")
+
+    def test_an_error_word_wins_over_a_held_or_incomplete_line(self):
+        text = "coverage is incomplete\nerror: feed returned 503\ndone\n"
+        self.assertEqual(self.finding(text), MARK + "error: feed returned 503")
+
+    def test_soft_words_match_whole_words_only(self):
+        for text in ("withheld 2\nupheld\nlast\n", "invalidated\nincompleteness\nlast\n"):
+            with self.subTest(text=text):
+                self.assertEqual(self.finding(text), MARK + "last")
+
     def test_runner_and_mark_lines_are_not_the_jobs_output(self):
         text = ("[demo] 2026-12-17T05:15:00-0700 starting (cwd: /)\n"
                 "SD_REPORT_ATTENTION: interrupted by a signal\n"
