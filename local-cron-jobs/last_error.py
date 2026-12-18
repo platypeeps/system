@@ -8,7 +8,10 @@ prints to LOG. A failed run with no finding filed its alert as `job
 exited 1` alone, and the reader opened the log to learn why (sd:14613).
 
 It prints one `SD_REPORT_ATTENTION: last error line: <line>` line: the
-run's last line that reads as an error, else its last line. It prints
+run's last line that reads as an error, else its first line that says
+it held back or did not finish, else its last line. A run that held
+back prints its summary lines after the cause, and the first such line
+is the cause; the rest follow from it (sd:14730). It prints
 nothing when the run printed nothing. The fixed label keeps a job's own
 text from reading as another mark, such as the data-safe grade. Exits 0
 on any failure: a finding is help, never a reason to change the run's
@@ -43,7 +46,10 @@ MAX_LINE = 200
 #: The code run_bounded exits with at the job's limit (breaker_record).
 TIMEOUT_CODE = 124
 ERROR = re.compile(r"error|fail|fatal|exception|traceback|denied|refused|cannot|can't"
-                   r"|not found|no such|timed out|panic", re.IGNORECASE)
+                   r"|not found|no such|timed out|panic|\binvalid\b", re.IGNORECASE)
+#: Words of a run that held back or stopped short, whole words only:
+#: `withheld` is not a hold.
+SOFT = re.compile(r"\b(?:held|incomplete)\b", re.IGNORECASE)
 #: Terminal escapes, then every control and format character: a line
 #: holds no newline, so none of them ends one.
 CONTROL = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]")
@@ -68,7 +74,8 @@ def last_error(job, text, code):
             lines.append(line)
     if not lines:
         return ""
-    line = next((line for line in reversed(lines) if ERROR.search(line)), lines[-1])
+    line = next((line for line in reversed(lines) if ERROR.search(line)),
+                next((line for line in lines if SOFT.search(line)), lines[-1]))
     if len(line) > MAX_LINE:
         line = line[:MAX_LINE - 3] + "..."
     return f"SD_REPORT_ATTENTION: last error line: {line}"
