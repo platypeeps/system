@@ -201,7 +201,7 @@ Claude Code plugins, as `<plugin>@<marketplace> <marketplace source>` (`example-
 
 Global agent skills, as `<skill> <source>` (`example-skill example-owner/example-repo`); the name comes first, so `!<skill>` drops one. A skill is `ok` when `~/.agents/.skill-lock.json` names it with that source and `~/.agents/skills/<skill>/SKILL.md` exists, else `MISSING`; `--apply` runs `npx -y skills@1.11.0 add <source> -g -y -s <skill>`, the pin the weekly skills update job holds, and `SKIP`s the install where no `npx` is on PATH. A skill in the lock that no line names is `EXTRA`, a report only; with no roster file, nothing is. A lock that does not parse is `DIFFERS` and installs nothing. `capture` does not write it (sd:14732).
 
-For both kinds a malformed line is one `DIFFERS` line and installs nothing; so are two lines that give one name, or one marketplace, two sources. A failed marketplace add skips its plugin's install; every failure prints `FAILED`, the entry stays `MISSING`, the stage goes on, and the next run retries. Nothing is uninstalled.
+For both kinds a malformed line is one `DIFFERS` line and installs nothing; so are two lines that give one name, or one marketplace, two sources. A failed marketplace add skips the install of every plugin of that marketplace, each `SKIP`; an opt-in tool, `jev` or `claude-mem` by plugin or skill name, is `SKIP` and installs only where `.optional` names it (sd:11296); the sample files hold their sample lines as comments, since the README's bootstrap copies `examples/`; every failure prints `FAILED`, the entry stays `MISSING`, the stage goes on, and the next run retries. Nothing is uninstalled.
 
 ### `.sdconfig`
 

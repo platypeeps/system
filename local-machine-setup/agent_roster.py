@@ -8,8 +8,9 @@ prints rows the tooling stage acts on (sd:14732):
     skill<TAB><skill><TAB><source>
 
 ask the stage to install one missing entry; an empty marketplace source
-means the marketplace is here or an earlier row adds it. Every other row
-is a report line, printed as it is.
+means the marketplace is here. Every other row is a report line, printed
+as it is. An opt-in tool (OPT_IN) installs only where the profile's
+.optional names it, read from AR_OPTIONAL, one name a line (sd:11296).
 
 Roster lines:  plugin  `<plugin>@<marketplace> <marketplace source>`
                skill   `<skill> <source>`
@@ -30,6 +31,10 @@ from pathlib import Path
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
 # A source goes on argv: no leading dash, no whitespace, printable ASCII.
 SOURCE = re.compile(r"[A-Za-z0-9][\x21-\x7e]*\Z")
+# The opt-in tools no machine gets unasked; README's `.optional` row.
+OPT_IN = ("jev", "claude-mem")
+# On every machine's roster, so never EXTRA.
+ALWAYS = "claude-hud"
 
 
 def shown(line):
@@ -79,17 +84,29 @@ def has_version(folder):
         return False
 
 
-def plugins(entries, home, named, extra):
+def gated(kind, name, short, opted):
+    """A SKIP row when `short` is an opt-in tool the profile leaves off."""
+    if short in OPT_IN and short not in opted:
+        return f"  SKIP    {kind} {name}: opt-in; .optional does not name {short}"
+    return None
+
+
+def plugins(entries, home, opted, extra):
     plugins_dir = home / ".claude/plugins"
-    rows, adding = [], set()
+    rows = []
     for name, source in entries.items():
         plugin, market = name.split("@")
+        skip = gated("plugin", name, plugin, opted)
+        if skip:
+            rows.append(skip)
+            continue
         if has_version(plugins_dir / "cache" / market / plugin):
             rows.append(f"  ok      plugin {name}")
             continue
         rows.append(f"  MISSING plugin {name}")
-        here = (plugins_dir / "marketplaces" / market).is_dir() or market in adding
-        adding.add(market)
+        # Each row carries the source while the marketplace is absent: the
+        # stage adds it once and holds the rest when the add fails.
+        here = (plugins_dir / "marketplaces" / market).is_dir()
         rows.append(f"plugin\t{name}\t{'' if here else source}")
     if extra:
         cache = plugins_dir / "cache"
@@ -101,12 +118,12 @@ def plugins(entries, home, named, extra):
             pass
         for market, plugin in sorted(held):
             name = f"{plugin}@{market}"
-            if name not in entries and plugin not in named:
+            if name not in entries and plugin != ALWAYS and plugin not in opted:
                 rows.append(f"  EXTRA   plugin {shown(name)}: no roster line names it")
     return rows
 
 
-def skills(entries, home, extra):
+def skills(entries, home, opted, extra):
     lock_path = home / ".agents/.skill-lock.json"
     try:
         lock = json.loads(lock_path.read_text(encoding="utf-8"))
@@ -119,6 +136,10 @@ def skills(entries, home, extra):
         return ["  DIFFERS skill lock ~/.agents/.skill-lock.json has no skills object; skills not checked"]
     rows = []
     for skill, source in entries.items():
+        skip = gated("skill", skill, skill, opted)
+        if skip:
+            rows.append(skip)
+            continue
         locked = held.get(skill, {}).get("source")
         if locked == source and (home / ".agents/skills" / skill / "SKILL.md").is_file():
             rows.append(f"  ok      skill {skill}")
@@ -136,18 +157,17 @@ def skills(entries, home, extra):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("kind", choices=("plugin", "skill"))
-    ap.add_argument("--named", action="append", default=[],
-                    help="a plugin name held beyond the roster that is not EXTRA")
     ap.add_argument("--no-extra", action="store_true", help="report nothing held beyond the roster")
     args = ap.parse_args(argv)
     text = sys.stdin.buffer.read().decode("utf-8", "replace")
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     entries, report = parse(args.kind, lines)
     home = Path(os.environ["HOME"])
+    opted = {x.strip() for x in os.environ.get("AR_OPTIONAL", "").splitlines() if x.strip()}
     if args.kind == "plugin":
-        rows = plugins(entries, home, set(args.named), not args.no_extra)
+        rows = plugins(entries, home, opted, not args.no_extra)
     else:
-        rows = skills(entries, home, not args.no_extra)
+        rows = skills(entries, home, opted, not args.no_extra)
     print("\n".join(report + rows))
     return 0
 

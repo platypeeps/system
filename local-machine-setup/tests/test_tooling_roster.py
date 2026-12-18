@@ -295,6 +295,48 @@ class ToolingRosterTest(unittest.TestCase):
         self.assertIn("FAILED  env DISABLE_TELEMETRY=1 npx -y skills@1.11.0 add", out)
         self.assertIn("MISSING skill one-skill", self.run_tooling())
 
+    def test_a_failed_marketplace_add_holds_every_plugin_of_that_marketplace(self):
+        self.roster("common.plugin", "alpha@example-market example-owner/example-market\n"
+                    "beta@example-market example-owner/example-market\n"
+                    "gamma@known-market example-owner/known-market\n")
+        (self.claude_dir / "plugins/marketplaces/known-market").mkdir(parents=True)
+
+        out = self.run_tooling("--apply", fail_on="marketplace add", rc=1)
+
+        self.assertEqual(self.calls(), [
+            "claude plugin marketplace add example-owner/example-market",
+            "claude plugin install -s user gamma@known-market",
+        ])
+        self.assertIn("SKIP    plugin beta@example-market not installed: marketplace example-market"
+                      " was not added", out)
+        self.assertEqual(out.count("FAILED  "), 1, out)
+
+    def test_opt_in_tools_install_only_where_the_profile_opts_in(self):
+        """sd:11296: claude-mem and jev install only where .optional names
+        them; a roster line does not get round that."""
+        self.roster("common.plugin", "claude-mem@example-mem example-owner/example-mem\n"
+                    "jev@example-jev example-owner/example-jev\n")
+        self.roster("common.skill", "jev example-owner/jev-skill\nclaude-mem example-owner/mem-skill\n")
+
+        out = self.run_tooling("--apply")
+
+        self.assertEqual(self.calls(), [])
+        for line in ("SKIP    plugin claude-mem@example-mem: opt-in; .optional does not name claude-mem",
+                     "SKIP    plugin jev@example-jev: opt-in; .optional does not name jev",
+                     "SKIP    skill jev: opt-in; .optional does not name jev",
+                     "SKIP    skill claude-mem: opt-in; .optional does not name claude-mem"):
+            self.assertIn(line, out)
+        self.assertNotIn("MISSING plugin claude-mem", out)
+
+        self.roster("personal.optional", "claude-mem\n")
+        self.log.unlink(missing_ok=True)
+        self.run_tooling("--apply")
+        self.assertEqual(self.calls(), [
+            "claude plugin marketplace add example-owner/example-mem",
+            "claude plugin install -s user claude-mem@example-mem",
+            f"{NPX} example-owner/mem-skill -g -y -s claude-mem",
+        ])
+
     def test_no_npx_skips_the_skill_install(self):
         self.roster("common.skill", "one-skill example-owner/skills-one\n")
         (self.stubs / "npx").unlink()
@@ -311,11 +353,16 @@ class RosterLineProperty(unittest.TestCase):
     PIECES = ["", "a", "-", "@", "/", "..", " ", "\t", "\x00", "\u00e9", "\u202e", "<b>", "'",
               "x" * 5000, "example-owner/repo", "https://example.test/r.git", "1e308", "inf", "0"]
 
-    def test_the_example_rosters_parse(self):
+    def test_the_example_rosters_hold_no_live_line(self):
+        """README's bootstrap copies examples/ into the config folder, so a
+        live sample line would install a placeholder on every new machine.
+        Each sample line is a comment that parses once uncommented."""
         for kind in ("plugin", "skill"):
             text = (FOLDER / f"examples/profiles/common.{kind}").read_text()
-            lines = [ln for ln in (x.split("#")[0].strip() for x in text.splitlines()) if ln]
-            entries, report = agent_roster.parse(kind, lines)
+            live = [ln for ln in (x.split("#")[0].strip() for x in text.splitlines()) if ln]
+            self.assertEqual(live, [], kind)
+            samples = [x[2:] for x in text.splitlines() if x.startswith("# example-")]
+            entries, report = agent_roster.parse(kind, samples)
             self.assertEqual((len(entries), report), (1, []), kind)
 
     def test_every_line_is_a_clean_entry_or_one_differs_row(self):

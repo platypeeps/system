@@ -498,22 +498,34 @@ herdr_integrations() {
 agent_roster() { # kind, [line]
   ar_extra=--no-extra
   if [ -f "$PROFILE_DIR/common.$1" ] || [ -f "$PROFILE_DIR/$PROFILE.$1" ]; then ar_extra=; fi
-  ar_named=
-  if [ "$1" = plugin ]; then
-    ar_named="--named claude-hud"
-    if optional_on claude-mem; then ar_named="$ar_named --named claude-mem"; fi
-  fi
-  # shellcheck disable=SC2086 # two flags or none each
+  # .optional gates the opt-in tools (sd:11296); agent_roster.py reads it.
+  ar_optional=$(manifest optional)
+  # shellcheck disable=SC2086 # one flag or none
   ar_rows=$({ manifest "$1"; [ -z "${2:-}" ] || printf '%s\n' "$2"; } \
-    | python3 "$DIR/agent_roster.py" "$1" $ar_named $ar_extra) \
+    | AR_OPTIONAL="$ar_optional" python3 "$DIR/agent_roster.py" "$1" $ar_extra) \
     || { echo "  DIFFERS $1 roster not checked (agent_roster.py failed)"; return 0; }
+  # Names hold no space (agent_roster.py), so a marketplace in the
+  # space-separated added or failed list matches whole.
+  ar_added='' ar_failed=''
   printf '%s\n' "$ar_rows" | while IFS="$(printf '\t')" read -r ar_do ar_name ar_source; do
     case $ar_do in
       plugin)
-        # An empty source: the marketplace is here, or an earlier row adds it.
-        if [ -z "$ar_source" ] || run_ok bound_step 300 claude plugin marketplace add "$ar_source"; then
-          run bound_step 600 claude plugin install -s user "$ar_name"
+        ar_market=${ar_name#*@}
+        case " $ar_failed " in *" $ar_market "*)
+          echo "  SKIP    plugin $ar_name not installed: marketplace $ar_market was not added"
+          continue ;;
+        esac
+        # An empty source: the marketplace is here. Each is added once a run.
+        case " $ar_added " in *" $ar_market "*) ar_source= ;; esac
+        if [ -n "$ar_source" ]; then
+          if run_ok bound_step 300 claude plugin marketplace add "$ar_source"; then
+            ar_added="$ar_added $ar_market"
+          else
+            ar_failed="$ar_failed $ar_market"
+            continue
+          fi
         fi
+        run bound_step 600 claude plugin install -s user "$ar_name"
         ;;
       skill)
         if command -v npx >/dev/null 2>&1; then

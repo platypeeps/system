@@ -1,4 +1,5 @@
 # Global agent skills every machine carries: <skill> <source>. A
 # <profile>.skill line "!<skill>" drops one on that profile. capture does not
 # write this file.
-example-skill example-owner/example-repo
+# README's bootstrap copies this file, so the sample stays a comment:
+# example-skill example-owner/example-repo
