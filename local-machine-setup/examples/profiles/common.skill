@@ -1,0 +1,4 @@
+# Global agent skills every machine carries: <skill> <source>. A
+# <profile>.skill line "!<skill>" drops one on that profile. capture does not
+# write this file.
+example-skill example-owner/example-repo

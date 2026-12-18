@@ -39,7 +39,7 @@ exit 0
 """
 
 MARKETPLACE_ADD = "plugin marketplace add jarrodwatts/claude-hud"
-PLUGIN_INSTALL = "plugin install claude-hud@claude-hud"
+PLUGIN_INSTALL = "plugin install -s user claude-hud@claude-hud"
 
 
 def write_exec(path, body):
@@ -107,7 +107,7 @@ class ToolingClaudeHudTest(unittest.TestCase):
     def test_a_dry_run_names_both_missing_pieces_and_changes_nothing(self):
         out = self.run_tooling()
 
-        self.assertIn("MISSING claude-hud plugin", out)
+        self.assertIn("MISSING plugin claude-hud@claude-hud", out)
         self.assertIn("MISSING statusLine -> local-statusline", out)
         self.assertIn("MISSING claude-hud config", out)
         self.assertEqual(self.calls(self.claude_log), [])
@@ -201,7 +201,7 @@ class ToolingClaudeHudTest(unittest.TestCase):
 
         out = self.run_tooling("--apply")
 
-        self.assertIn("ok      claude-hud plugin", out)
+        self.assertIn("ok      plugin claude-hud@claude-hud", out)
         self.assertIn("ok      statusLine -> local-statusline", out)
         self.assertNotIn("MISSING claude-hud", out)
         self.assertNotIn("MISSING statusLine", out)
@@ -221,7 +221,7 @@ class ToolingClaudeHudTest(unittest.TestCase):
 
         out = self.run_tooling()
 
-        self.assertIn("ok      claude-hud plugin", out)
+        self.assertIn("ok      plugin claude-hud@claude-hud", out)
         self.assertIn("MISSING statusLine -> local-statusline", out)
 
     def test_a_machine_without_claude_is_missing_and_names_the_cask(self):

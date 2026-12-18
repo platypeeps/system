@@ -488,6 +488,45 @@ herdr_integrations() {
   done
 }
 
+# The plugins and global skills a machine carries (sd:14732): the roster
+# files common.<kind> and <profile>.<kind>, read like every manifest.
+# agent_roster.py names each gap and asks for each install; EXTRA is a
+# report, as nothing here uninstalls. With no roster file of the kind,
+# nothing beyond the roster is reported. $2, when given, is a line on the
+# roster of every machine. Skills install at the skills CLI pin the weekly
+# skills update job holds; versions and updates are that job's.
+agent_roster() { # kind, [line]
+  ar_extra=--no-extra
+  if [ -f "$PROFILE_DIR/common.$1" ] || [ -f "$PROFILE_DIR/$PROFILE.$1" ]; then ar_extra=; fi
+  ar_named=
+  if [ "$1" = plugin ]; then
+    ar_named="--named claude-hud"
+    if optional_on claude-mem; then ar_named="$ar_named --named claude-mem"; fi
+  fi
+  # shellcheck disable=SC2086 # two flags or none each
+  ar_rows=$({ manifest "$1"; [ -z "${2:-}" ] || printf '%s\n' "$2"; } \
+    | python3 "$DIR/agent_roster.py" "$1" $ar_named $ar_extra) \
+    || { echo "  DIFFERS $1 roster not checked (agent_roster.py failed)"; return 0; }
+  printf '%s\n' "$ar_rows" | while IFS="$(printf '\t')" read -r ar_do ar_name ar_source; do
+    case $ar_do in
+      plugin)
+        # An empty source: the marketplace is here, or an earlier row adds it.
+        if [ -z "$ar_source" ] || run_ok bound_step 300 claude plugin marketplace add "$ar_source"; then
+          run bound_step 600 claude plugin install -s user "$ar_name"
+        fi
+        ;;
+      skill)
+        if command -v npx >/dev/null 2>&1; then
+          run bound_step 600 env DISABLE_TELEMETRY=1 npx -y skills@1.11.0 add "$ar_source" -g -y -s "$ar_name"
+        else
+          echo "  SKIP    skill $ar_name not installed: no npx on PATH"
+        fi
+        ;;
+      ?*) printf '%s\n' "$ar_do" ;;
+    esac
+  done
+}
+
 stage_tooling() {
   echo "== tooling"
   sd_settings
@@ -614,23 +653,16 @@ stage_tooling() {
     echo "  SKIP    rtk not installed"
   fi
   herdr_integrations
-  # The Claude Code HUD, on every profile: the claude-hud plugin, a
-  # statusLine that runs local-statusline, which wraps the plugin, and the
-  # plugin's display options in ~/.claude/plugins/claude-hud/config.json.
+  # The Claude Code HUD, on every profile: the claude-hud plugin, on every
+  # machine's plugin roster, a statusLine that runs local-statusline, which
+  # wraps the plugin, and the plugin's display options in
+  # ~/.claude/plugins/claude-hud/config.json.
   # Each gap prints MISSING so --fail-on-drift sees it. The config is seeded
   # from local-statusline's example only when nothing is at that path, so an
   # operator's own config is never overwritten (sd:2929), except that the
   # speed readout is switched off (sd:6069).
   if command -v claude >/dev/null 2>&1; then
-    if ls -d "$HOME"/.claude/plugins/cache/*/claude-hud/*/ >/dev/null 2>&1; then
-      echo "  ok      claude-hud plugin"
-    else
-      echo "  MISSING claude-hud plugin"
-      if [ -d "$HOME/.claude/plugins/marketplaces/claude-hud" ] \
-        || run_ok claude plugin marketplace add jarrodwatts/claude-hud; then
-        run claude plugin install claude-hud@claude-hud
-      fi
-    fi
+    agent_roster plugin "claude-hud@claude-hud jarrodwatts/claude-hud"
     hud_config="$HOME/.claude/plugins/claude-hud/config.json"
     if [ -e "$hud_config" ] || [ -L "$hud_config" ]; then
       echo "  ok      claude-hud config"
@@ -696,6 +728,7 @@ stage_tooling() {
     # installs what the profile lists; this names the gap for status.
     echo "  MISSING claude (brew install --cask claude-code@latest)"
   fi
+  agent_roster skill
   # sd is the one work-state store, so claude-mem's own stays off
   # (sd:5995); its default is on. The plugin writes this file on its first
   # run, and a machine without it has no claude-mem to switch off.
