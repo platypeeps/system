@@ -2,7 +2,10 @@
 
 Byte caps (sd:13539): shared.md stays at or under 16 KB, as Antigravity
 cut a longer block without a word; shared.md with claude-only.md, the
-claude block, at or under 24 KB, as Claude Code cuts none.
+claude block, at or under 24 KB, as Claude Code cuts none. The rendered
+~/.claude/CLAUDE.md adds markers, the local overlay and the machine
+section to that block, so the block leaves `MACHINE_ROOM` for them
+(sd:14713).
 
 Shell size cap (sd:13526): a shell script stays at or under 150 lines;
 the scripts already longer are grandfathered by name in `LONG_SHELL`.
@@ -26,6 +29,10 @@ GLOBAL_COPIES = ("the one required check", "Actions CI is off")
 PROMPT = ROOT / "local-agent-prompt/prompt"
 BYTE_CAP = 16384
 CLAUDE_BYTE_CAP = 24576
+# What the work satellite's rendered ~/.claude/CLAUDE.md held beyond
+# shared.md and claude-only.md: markers, overlay and machine section,
+# 25409 - 19347 bytes measured 2026-12-18 (sd:14713).
+MACHINE_ROOM = 6062
 SHELL_CAP = 150
 SHEBANG = re.compile(rb"#!(/bin/(ba)?sh|/usr/bin/env (ba)?sh)\b")
 # Grandfathered scripts over SHELL_CAP (sd:13526): extract touched logic into
@@ -125,6 +132,14 @@ class InstructionCaps(unittest.TestCase):
                                 ("shared.md + claude-only.md", claude, CLAUDE_BYTE_CAP)):
             with self.subTest(block=name):
                 self.assertLessEqual(len(body), cap, f"{name} is {len(body)} bytes; the cap is {cap}")
+
+    def test_the_rendered_claude_file_leaves_room_for_the_machine_section(self):
+        body = (PROMPT / "shared.md").read_bytes() + b"\n" + (PROMPT / "claude-only.md").read_bytes()
+        total = len(body) + MACHINE_ROOM
+        self.assertLessEqual(total, CLAUDE_BYTE_CAP,
+                             f"shared.md + claude-only.md is {len(body)} bytes; with the"
+                             f" {MACHINE_ROOM}-byte machine section the rendered file is"
+                             f" {total}, over {CLAUDE_BYTE_CAP}")
 
     def test_agents_md_copies_no_global_rule(self):
         text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
