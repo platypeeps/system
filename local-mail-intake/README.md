@@ -13,7 +13,7 @@ a firehose and the signal in it is "something changed since yesterday", not
 ./mail-intake.sh peek     # say what a fetch would find, change nothing
 ./mail-intake.sh fetch    # search both aliases, append arrivals, advance state
 ./mail-intake.sh report   # print undelivered arrivals
-./mail-intake.sh stamp    # mark arrivals delivered, --through TIMESTAMP
+./mail-intake.sh stamp    # mark arrivals delivered, --through TIMESTAMP or Nh (hours ago)
 ./mail-intake.sh status   # config, server reachability, undelivered count
 ./mail-intake.sh test     # the unittest suite
 ```
@@ -166,11 +166,11 @@ The dashboard's Today is the one mail surface (sd:4651). A daily job runs
 then `cron-jobs.sh install mail-intake-daily`. The job turns `fetch`'s quiet-day
 3 into 0, because cron-jobs counts any other non-zero code as a failure.
 
-Until the morning digest drops its mail section (sd:4878), mail is also its
-third section, after what is due and what arrived in Drive. The digest script, in a separate private repository, runs a `fetch`, reads the
-undelivered rows, and stamps them only after the mail is actually sent — the
-same two-phase delivery the Drive half uses, with its own cutoff file so one
-half cannot stamp the other's rows.
+After the fetch the job runs `stamp --through 48h`: it marks delivered every
+row older than Today's 48-hour window (hoa sd:14647). The morning digest
+dropped its mail section (sd:4878), and with it the only caller of `stamp`, so
+the undelivered count grew until this job took the stamp over. `report` now
+lists what arrived in about the last two days and has not aged out.
 
 Its plan lives in that private repository. The plan assumed Gmail had no shell
 path and scoped this as an agent job; the `curl` handshake above disproved

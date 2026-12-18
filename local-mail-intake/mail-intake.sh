@@ -36,7 +36,7 @@ usage: mail-intake.sh fetch|peek|report|stamp|status|test
   peek      say what a fetch would find, and change nothing
   report    print undelivered threads, those waiting on you first.
             --all includes rows already delivered
-  stamp     mark rows delivered, up to --through TIMESTAMP, default now
+  stamp     mark rows delivered, up to --through TIMESTAMP or Nh ago, default now
   status    config, aliases, server reachability, undelivered count
             exit 0 ok, 3 not configured or never run here (no state
             folder, which fetch makes first), 1 broken or no fetch
