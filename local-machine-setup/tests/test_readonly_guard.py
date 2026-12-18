@@ -44,7 +44,10 @@ class Base(unittest.TestCase):
         (self.config / "machine-setup" / "readonly-targets.json").write_text(text)
 
     def run_guard(self, payload, env=None):
-        base = {k: v for k, v in os.environ.items() if k not in ("KUBECONFIG", "HELM_KUBECONTEXT")}
+        # The guard reads these; the host's own values must not decide a case.
+        base = {k: v for k, v in os.environ.items()
+                if not k.startswith(("PG", "MYSQL", "KUBECONFIG", "HELM_"))
+                and not k.lower().endswith("_proxy")}
         base.update(SYSTEM_TOOLS_CONFIG=str(self.config), HOME=str(self.base),
                     KUBECONFIG=str(self.kubeconfig))
         base.update(env or {})
@@ -179,7 +182,7 @@ class Http(Base):
                     ("curl -X DELETE https://api.ro.example.test/x", "deny"),
                     ("curl -X DELETE https://API.RO.example.test./x", "deny"),
                     ("curl -X POST https://api.example.test/x", "allow"),
-                    (f"curl -X POST http://192.0.2.1:{PORT}/", "allow"),
+                    (f"curl -X POST http://192.0.2.1:{PORT}/", "deny"),
                     ('curl -X POST "$URL"', "deny"),
                     (f"wget --post-data=a http://127.0.0.1:{PORT}/", "deny"),
                     (f"wget -q -O - http://127.0.0.1:{PORT}/", "allow"),
@@ -313,8 +316,8 @@ class TargetText(Base):
                     ('redis-cli -u "$U"', "deny"),
                     ('http --proxy=http:$PROXY POST example.test a=1', "deny"),
                     (f'http $M 127.0.0.1:{PORT}/x', "deny"),
-                    ('redis-cli get "$KEY"', "allow"),
-                    ('mysql -h db.example.test -e "$SQL" "$DB"', "allow"),
+                    ('redis-cli get "$KEY"', "deny"),
+                    ('mysql -h db.example.test -e "$SQL" "$DB"', "deny"),
                     ('curl -X POST -H "X: $H" -d "$B" https://api.example.test/', "allow")])
 
     def test_a_target_is_parsed_as_its_client_parses_it(self):
@@ -328,7 +331,7 @@ class TargetText(Base):
             ("psql 'postgresql://db%2Ero.example.test/x'", "deny"),
             ("psql 'host=db.r\\o.example.test,a.example.test'", "deny"),
             ("psql \"password='a\\' host=example.test' host=db.ro.example.test\"", "deny"),
-            ("psql \"password='a b\"", "deny"),
+            ("psql \"password='a b\"", "allow"),
             ("psql 'dbname=postgresql://db.ro.example.test/x'", "deny"),
             (f"psql -d 'host=127.0.0.1 port={PORT}'", "deny"),
             (f"mongosh 127.0.0.1:{PORT}/x", "deny"),
@@ -344,12 +347,12 @@ class TargetText(Base):
             ("curl -X POST http://api\uff0ero.example.test/", "deny"),
             (f"curl -X POST 'http://example.test\\@127.0.0.1:{PORT}/'", "deny"),
             (f"curl -X POST -x '127.0.0.1:{PORT}/?a=b://c' http://example.test/", "deny"),
-            (f"curl -X POST http://192.0.2.7:{PORT}/", "allow"),
+            (f"curl -X POST http://192.0.2.7:{PORT}/", "deny"),
             ("curl -X POST 'https://api.example.test/x?next=http://y.example.test'", "allow"),
             ("psql \"host='db.example.test' port=5432 options='-c search_path=a'\"", "allow"),
             ("psql 'postgresql://u:p@db.example.test:5432/x?sslmode=require'", "allow"),
             ("mongosh mydb", "allow"),
-            ("mysql mydb host=db.ro.example.test", "allow")])
+            ("mysql mydb host=db.ro.example.test", "deny")])
 
     def test_a_refusal_never_prints_an_expanded_value(self):
         """Kind 3: the walker expands variables; a message must not echo them."""
@@ -393,31 +396,123 @@ class DatabaseWords(Base):
                     (f"mongosh --unmodeled value {uri}", "deny"),
                     (f'mongosh --eval "db.x.drop()" mongodb://127.0.0.1:{PORT}/app', "deny"),
                     (f"mongosh mongodb://db.example.test/app {uri}", "deny"),
-                    ('mongosh --eval "$JS" mongodb://db.example.test/app', "allow"),
+                    ('mongosh --eval "$JS" mongodb://db.example.test/app', "deny"),
                     ("mongosh mongodb://db.example.test/app script.js", "allow"),
                     ("mongosh --eval 'db.stats()' mongodb://db.example.test/app", "allow")])
 
 
 class DefaultPorts(Base):
-    """Lane ruling 2: a host with no port of its own takes the client's default."""
+    """A listed default port refuses every run of its client: no option is parsed."""
     targets = {"ports": [5432, 27017]}
 
-    def test_a_listed_host_without_a_port_takes_the_default(self):
+    def test_a_listed_default_port_refuses_its_client(self):
         self.table([("psql postgresql://db.example.test:5433,localhost/x", "deny"),
                     ("mongosh mongodb://db.example.test:27018,127.0.0.1/x", "deny"),
-                    ("psql 'host=db.example.test,localhost port=5433,5432'", "deny"),
-                    ("psql", "deny"),
-                    ("psql mydb", "deny"),
-                    ("mongosh --eval 'db.stats()'", "deny"),
-                    ("mongosh --unmodeled a.b", "deny"),
-                    ("mongosh script.js", "deny"),
-                    ("PGPORT=5432 psql postgresql://db.example.test:5433,localhost/x", "deny"),
-                    ("psql postgresql://db.example.test:5433,localhost:5433/x", "allow"),
-                    ("psql -h db.example.test", "allow"),
-                    ("psql -p 5433", "allow"),
-                    ("mongosh mongodb://db.example.test/x", "allow"),
-                    ("mongosh db.example.test:27017/x", "allow"),
-                    ("mongosh 127.0.0.1:27018/x", "allow")])
+                    ("PGPORT=5433 psql postgresql://db.example.test:5433,localhost/x", "deny"),
+                    ("psql 'postgresql://localhost:5433/x?port=5432'", "deny"),
+                    ("psql -h db.example.test -p 5433", "deny"),
+                    ("mongosh mongodb://db.example.test/x", "deny"),
+                    ("mysql -h db.example.test", "allow"),
+                    ("redis-cli get x", "allow")])
+
+class ReviewProbes(Base):
+    """Lead review at 61f475f4: a shape the parser does not model read as safe."""
+
+    def test_the_review_probes_are_refused(self):
+        dev = self.base / "dev.yaml"
+        dev.write_text(f"current-context: {OTHER}\n")
+        self.table([(f"KUBECONFIG={dev}; kubectl delete pod x", "deny"),
+                    ("echo ro | xargs -I {} kubectl --context {} get secrets", "deny"),
+                    ("psql -a -h db.ro.example.test -c 'DELETE FROM jobs'", "deny"),
+                    (f'args=(-X POST); curl "${{args[@]}}" http://localhost:{PORT}', "deny"),
+                    ("echo a | xargs sh -c 'kubectl delete pod x'", "deny")])
+
+
+class TextRules(Base):
+    """Lead ruling on the review at 61f475f4: fail closed on text."""
+
+    def test_rule_1_a_database_line_naming_a_target_is_refused(self):
+        self.table([("psql -X --unmodeled v -h db.ro.example.test", "deny"),
+                    (f"psql -p{PORT} -c 'select 1'", "deny"),
+                    (f"mysql -P{PORT}", "deny"),
+                    ("mongosh --unmodeled db.ro.example.test", "deny"),
+                    ("psql -c '\\connect host=db.ro.example.test'", "deny"),
+                    ("echo db.ro.example.test | xargs psql -h", "deny"),
+                    ("psql 'service=x'", "deny"),
+                    ("psql -h db.example.test -c 'select 1'", "allow"),
+                    ("redis-cli -h db.example.test get x", "allow")])
+        self.assertEqual(self.bash("psql", env={"PGHOST": "db.ro.example.test"}), "deny")
+
+    def test_rule_2_an_http_write_sign_beside_a_target_is_refused(self):
+        self.table([(f"curl --data-urlencode a=1 localhost:{PORT}", "deny"),
+                    (f"curl -sd a localhost:{PORT}", "deny"),
+                    (f"curl --request PATCH localhost:{PORT}", "deny"),
+                    (f"wget --method=PUT http://127.0.0.1:{PORT}/", "deny"),
+                    (f"curl $OPTS http://127.0.0.1:{PORT}/", "deny"),
+                    (f"curl -X POST http://192.0.2.1:{PORT}/", "deny"),
+                    (f"watch curl http://127.0.0.1:{PORT}/", "deny"),
+                    (f"echo -X POST | xargs curl http://127.0.0.1:{PORT}/", "deny"),
+                    (f"rtk proxy sh -c 'curl -s http://127.0.0.1:{PORT}/ | head'", "allow"),
+                    (f"curl -s http://127.0.0.1:{PORT}/health", "allow"),
+                    (f'curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:{PORT}/',
+                     "allow"),
+                    (f"curl -X GET http://127.0.0.1:{PORT}/", "allow"),
+                    ("curl -X POST -d a http://example.test/", "allow")])
+
+    def test_rule_3_kubectl_is_judged_on_every_candidate_target(self):
+        dev = self.base / "dev.yaml"
+        dev.write_text(f"current-context: {OTHER}\n")
+        ro = self.base / "ro.yaml"
+        ro.write_text(f"current-context: {RO}\n")
+        self.table([(f"KUBECONFIG={dev}; kubectl delete pod x", "deny"),
+                    (f"KUBECONFIG={ro} kubectl get pods; KUBECONFIG={dev} kubectl delete pod x",
+                     "deny"),
+                    (f'kubectl --context "$(echo {OTHER})" delete pod x', "deny"),
+                    (f"export KUBECONFIG={dev}; kubectl delete pod x", "allow"),
+                    (f"KUBECONFIG={dev} kubectl delete pod x", "allow"),
+                    (f"KUBECONFIG={dev}; kubectl get pods", "allow")])
+        self.assertEqual(self.bash("KUBECONFIG= kubectl get pods"), "deny")
+        self.assertIn("cannot tell", self.reason)  # no default file under HOME
+
+    def test_rule_4_runners_and_interpreters_are_read_or_refused(self):
+        self.table([(f"find . -exec kubectl --context {OTHER} delete pod {{}} \\;", "allow"),
+                    ("find . -exec kubectl delete pod {} \\;", "deny"),
+                    ("parallel kubectl delete pod ::: a", "deny"),
+                    ("watch 'kubectl delete pod x'", "deny"),
+                    ("xargs -I R kubectl --context R get pods", "deny"),
+                    ("xargs --replace kubectl --context replace.example.test delete pod {}",
+                     "allow"),
+                    ("node -e 'require(\"child_process\").execSync(\"curl example.test\")'",
+                     "deny"),
+                    ("perl -e 'system q(psql)'", "deny"),
+                    ("source <(echo kubectl get pods)", "deny"),
+                    ('opts=(get pods); kubectl "${opts[@]}"', "deny"),
+                    ("watch kubectl get pods", "allow"),
+                    ("sh -c 'kubectl get pods'", "allow"),
+                    ("find . -name '*.yaml' -exec grep -l x {} +", "allow"),
+                    ("echo a | xargs -n1 echo", "allow")])
+        self.assertEqual(self.bash('sh -c "curl $U"'), "deny")
+
+    def test_the_text_readers_hold_over_extreme_values(self):
+        """Property: empty, long, non-ASCII, markup and newlines never crash."""
+        import readonly_guard as guard
+        targets = guard.validate(self.targets)
+        rng = random.Random(4335)
+        alphabet = list("ab09.:-$`'\"\\{}[]@*=(\n\x00ü。%") + ["10199", "-X", "${", "ro."]
+        for _ in range(300):
+            text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 60)))
+            with self.subTest(text=text):
+                self.assertIn(type(guard.names_target(text, targets)), (str, type(None)))
+                self.assertIn(type(guard.write_sign(text)), (str, type(None)))
+                self.assertIn(guard.unquoted_expansion(text), (True, False))
+        self.assertIsNone(guard.names_target("9" * 100000, targets))
+        self.assertIsNone(guard.names_target("110199 101990", targets))
+        self.assertEqual(guard.names_target("-p010199", targets), f"local port {PORT}")
+        self.assertEqual(guard.names_target("-hDB%2Ero.example.test", targets),
+                         "*.ro.example.test")
+        self.assertIsNone(guard.write_sign(""))
+        self.assertTrue(guard.unquoted_expansion("a $"[:-1] + "$x"))
+        self.assertFalse(guard.unquoted_expansion("'$x' \"\\$x\" $"))
 
 
 class ContextsOnly(Base):

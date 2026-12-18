@@ -95,7 +95,14 @@ verbs and reads no secret, helm runs only list, status, get and history
 through no proxy or route to such a target, and database clients do not
 run. While the file lists a context, kubectl or helm with a target the
 guard cannot resolve is refused, as is one in a command that also changes
-the kubeconfig, and `kubectl config view --raw`. A machine without the file is not
+the kubeconfig, and `kubectl config view --raw`. The guard fails closed
+on text it does not parse: a line that runs a database client and names a
+listed host or port anywhere, or reaches a listed default port, is
+refused; so is an HTTP client line that names one beside any write sign
+(`-X POST`, `-d`, `--data*`, an array or unquoted expansion, a runner).
+Runners (`xargs`, `find -exec`, `parallel`, `watch`) have their inner
+command judged; an interpreter (`python -c`, `node -e`, `source`) that
+names a guarded program is refused. A machine without the file is not
 guarded. Not covered: MCP tools, codex and opencode (no hook), and
 scripts or Makefiles the command runs.
 
