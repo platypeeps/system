@@ -1436,7 +1436,7 @@ class CronJobRefreshFromExample(Case):
         self.assertEqual(result.returncode, 0, out + result.stderr)
         self.assertEqual(self.pair_calls(), [], out)
         self.assertIn(f"  ok      {self.RENAMED_FROM}", out)
-        self.assertNotIn(f"runs in its place", out)
+        self.assertNotIn("runs in its place", out)
 
     def test_a_loaded_new_name_whose_plist_is_gone_seeds_no_old_one(self):
         """Lane blocker (sd:14587 ruling): an uninstall whose bootout
