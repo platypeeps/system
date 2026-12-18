@@ -457,6 +457,17 @@ def append_arrivals(path: Path, rows: list[dict]) -> None:
             writer.writerow(row)
 
 
+def not_after(detected: str, through: str) -> bool:
+    """`detected <= through` as instants: the log mixes -06:00 and -07:00 across a DST change. Text when either does not parse."""
+    try:
+        a, b = datetime.fromisoformat(detected), datetime.fromisoformat(through)
+        if a.tzinfo and b.tzinfo:
+            return a <= b
+    except ValueError:
+        pass
+    return detected <= through
+
+
 def stamp_arrivals(path: Path, through: str, stamped_at: str) -> int:
     """Mark rows delivered up to a cutoff. Bounded for the same race reason."""
     if not path.exists():
@@ -467,7 +478,7 @@ def stamp_arrivals(path: Path, through: str, stamped_at: str) -> int:
     for row in rows:
         if (row.get("reported_at") or "").strip():
             continue
-        if (row.get("detected_at") or "") <= through:
+        if not_after(row.get("detected_at") or "", through):
             row["reported_at"] = stamped_at
             count += 1
     if not count:
