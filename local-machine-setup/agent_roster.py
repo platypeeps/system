@@ -6,18 +6,25 @@ prints rows the tooling stage acts on (sd:14732):
 
     plugin<TAB><plugin>@<marketplace><TAB><marketplace source or empty>
     skill<TAB><skill><TAB><source>
+    remove-plugin<TAB><plugin>@<marketplace>
+    remove-skill<TAB><skill><TAB>skills|aws
 
-ask the stage to install one missing entry; an empty marketplace source
-means the marketplace is here. Every other row is a report line, printed
+ask the stage to install one missing entry, or to remove one a `!` line
+drops (sd:14742); an empty marketplace source means the marketplace is
+here. Every other row is a report line, printed
 as it is. An opt-in tool (OPT_IN) installs only where the profile's
 .optional names it, read from AR_OPTIONAL, one name a line (sd:11296).
 
 Roster lines:  plugin  `<plugin>@<marketplace> <marketplace source>`
-               skill   `<skill> <source>`
+               skill   `<skill> <source>`, the source `aws:<profile>` for
+                       an AWS Agent Toolkit skill
 The name comes first, so a `!name` line drops it as in every manifest.
 
-EXTRA is a report only: nothing here uninstalls. With --no-extra (no
-roster file of the kind) nothing held beyond the roster is reported.
+EXTRA is a report, but one the profile's `!name` lines (AR_DROPS, one a
+line) name is removed: a plugin Claude Code records, a skill the skills
+lock or an .aws-skill-metadata file names. Other skills (the pack's, a
+person's own) are never removed. With --no-extra (no roster file of the
+kind) nothing held beyond the roster is reported.
 """
 
 import argparse
@@ -35,6 +42,8 @@ SOURCE = re.compile(r"[A-Za-z0-9][\x21-\x7e]*\Z")
 OPT_IN = ("jev", "claude-mem")
 # On every machine's roster, so never EXTRA.
 ALWAYS = "claude-hud"
+# AWS profiles a roster line may not install with (the auto-mode deny list).
+AWS_REFUSED = re.compile(r"(default|admin-.*)\Z")
 
 
 def shown(line):
@@ -54,11 +63,14 @@ def parse(kind, lines):
             parts = words[0].split("@")
             ok = len(parts) == 2 and all(NAME.match(p) for p in parts)
         elif ok:
-            ok = NAME.match(words[0])
+            ok = NAME.match(words[0]) and (not words[1].startswith("aws:") or NAME.match(words[1][4:]))
         if not ok:
             report.append(f"  DIFFERS {kind} roster line '{shown(line)}' is malformed; want '{want}'")
             continue
         name, source = words
+        if kind == "skill" and source.startswith("aws:") and AWS_REFUSED.match(source[4:]):
+            report.append(f"  DIFFERS skill {name}: profile {source[4:]} is refused; not installed")
+            continue
         sources.setdefault(name, set()).add(source)
         entries.setdefault(name, source)
     if kind == "plugin":
@@ -91,8 +103,40 @@ def gated(kind, name, short, opted):
     return None
 
 
-def plugins(entries, home, opted, extra):
+def held_plugins(plugins_dir):
+    """`plugin@market` names Claude Code records at user scope, or None when
+    the record does not read. With no record, the cache's version folders:
+    an uninstall edits the record and may leave the cache."""
+    try:
+        record = json.loads((plugins_dir / "installed_plugins.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        try:
+            return {f"{p.name}@{m.name}" for m in (plugins_dir / "cache").iterdir() if m.is_dir()
+                    for p in m.iterdir() if has_version(p)}
+        except OSError:
+            return set()
+    except (OSError, ValueError):
+        return None
+    held = record.get("plugins") if isinstance(record, dict) else None
+    if not isinstance(held, dict) or not all(isinstance(v, list) for v in held.values()):
+        return None
+    return {name for name, installs in held.items()
+            if any(isinstance(i, dict) and i.get("scope") == "user" for i in installs)}
+
+
+def extra_line(kind, name, drops):
+    """(the EXTRA line, whether to remove it): a `!` line drops a valid name."""
+    if name in drops and all(NAME.match(p) for p in name.split("@")):
+        return f"  EXTRA   {kind} {name}: a '!' line drops it; --apply removes it", True
+    return f"  EXTRA   {kind} {shown(name)}: no roster line names it", False
+
+
+def plugins(entries, home, opted, extra, drops=()):
     plugins_dir = home / ".claude/plugins"
+    held = held_plugins(plugins_dir)
+    if held is None:
+        return ["  DIFFERS plugin record ~/.claude/plugins/installed_plugins.json does not read;"
+                " plugins not checked"]
     rows = []
     for name, source in entries.items():
         plugin, market = name.split("@")
@@ -100,7 +144,7 @@ def plugins(entries, home, opted, extra):
         if skip:
             rows.append(skip)
             continue
-        if has_version(plugins_dir / "cache" / market / plugin):
+        if name in held:
             rows.append(f"  ok      plugin {name}")
             continue
         rows.append(f"  MISSING plugin {name}")
@@ -109,21 +153,25 @@ def plugins(entries, home, opted, extra):
         here = (plugins_dir / "marketplaces" / market).is_dir()
         rows.append(f"plugin\t{name}\t{'' if here else source}")
     if extra:
-        cache = plugins_dir / "cache"
-        held = []
-        try:
-            held = [(m.name, p.name) for m in cache.iterdir() if m.is_dir()
-                    for p in m.iterdir() if has_version(p)]
-        except OSError:
-            pass
-        for market, plugin in sorted(held):
-            name = f"{plugin}@{market}"
+        for name in sorted(held):
+            plugin = name.split("@")[0]
             if name not in entries and plugin != ALWAYS and plugin not in opted:
-                rows.append(f"  EXTRA   plugin {shown(name)}: no roster line names it")
+                line, remove = extra_line("plugin", name, drops)
+                rows.append(line)
+                if remove:
+                    rows.append(f"remove-plugin\t{name}")
     return rows
 
 
-def skills(entries, home, opted, extra):
+def aws_held(skills_dir):
+    """Skill folders the AWS Agent Toolkit installed."""
+    try:
+        return {d.name for d in skills_dir.iterdir() if (d / ".aws-skill-metadata").is_file()}
+    except OSError:
+        return set()
+
+
+def skills(entries, home, opted, extra, drops=()):
     lock_path = home / ".agents/.skill-lock.json"
     try:
         lock = json.loads(lock_path.read_text(encoding="utf-8"))
@@ -134,6 +182,8 @@ def skills(entries, home, opted, extra):
     held = lock.get("skills") if isinstance(lock, dict) else None
     if not isinstance(held, dict) or not all(isinstance(v, dict) for v in held.values()):
         return ["  DIFFERS skill lock ~/.agents/.skill-lock.json has no skills object; skills not checked"]
+    skills_dir = home / ".agents/skills"
+    aws = aws_held(skills_dir)
     rows = []
     for skill, source in entries.items():
         skip = gated("skill", skill, skill, opted)
@@ -141,16 +191,24 @@ def skills(entries, home, opted, extra):
             rows.append(skip)
             continue
         locked = held.get(skill, {}).get("source")
-        if locked == source and (home / ".agents/skills" / skill / "SKILL.md").is_file():
+        if source.startswith("aws:"):
+            here = skill in aws
+        else:
+            here = locked == source and (skills_dir / skill / "SKILL.md").is_file()
+        if here:
             rows.append(f"  ok      skill {skill}")
             continue
-        why = f"; the lock names {shown(str(locked))}" if locked not in (None, source) else ""
+        why = f"; the lock names {shown(str(locked))}" if locked not in (None, source) \
+            and not source.startswith("aws:") else ""
         rows.append(f"  MISSING skill {skill} from {source}{why}")
         rows.append(f"skill\t{skill}\t{source}")
     if extra:
-        for skill in sorted(held):
+        for skill in sorted(held) + sorted(aws - set(held)):
             if skill not in entries:
-                rows.append(f"  EXTRA   skill {shown(skill)}: no roster line names it")
+                line, remove = extra_line("skill", skill, drops)
+                rows.append(line)
+                if remove:
+                    rows.append(f"remove-skill\t{skill}\t{'skills' if skill in held else 'aws'}")
     return rows
 
 
@@ -164,10 +222,12 @@ def main(argv=None):
     entries, report = parse(args.kind, lines)
     home = Path(os.environ["HOME"])
     opted = {x.strip() for x in os.environ.get("AR_OPTIONAL", "").splitlines() if x.strip()}
+    # A `!` line's name is its first word, as the manifest's drop reads it.
+    drops = {x.split()[0] for x in os.environ.get("AR_DROPS", "").splitlines() if x.split()}
     if args.kind == "plugin":
-        rows = plugins(entries, home, opted, not args.no_extra)
+        rows = plugins(entries, home, opted, not args.no_extra, drops)
     else:
-        rows = skills(entries, home, opted, not args.no_extra)
+        rows = skills(entries, home, opted, not args.no_extra, drops)
     print("\n".join(report + rows))
     return 0
 
