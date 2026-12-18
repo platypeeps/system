@@ -277,6 +277,20 @@ class CheckoutGuard(unittest.TestCase):
         self.assertDenied(self.bash(f'D="/tmp/a {lane}"; git -C $D commit -m x'), lane)
         self.assertDenied(self.bash(f'git -C "$HOME/Op Notes" -C {lane} commit -m x'), lane)
 
+    def test_a_value_split_to_one_field_still_names_a_root(self):
+        """Review of sd:14778: an unquoted value with leading whitespace
+        splits to one field, the path without it; the reader kept only the
+        whole value, relative to the session folder, and let the write by."""
+        lane = self.system
+        for command in (f'D=" {lane}/x"; touch $D',
+                        f"D=$'\\t{lane}/x'; touch $D",
+                        f"D=$'\\n{lane}/x '; touch $D",
+                        f'D=" {lane}"; git -C $D commit -m x',
+                        f'set -- " {lane}/x"; touch $1',
+                        f'for D in " {lane}/x"; do touch $D; done'):
+            with self.subTest(command=command):
+                self.assertDenied(self.bash(command), lane)
+
     def test_git_verbs_that_move_the_work_tree_are_denied(self):
         for command in (f"git -C {self.system} checkout -b topic",
                         f"rtk git -C {self.pack} commit -m x",

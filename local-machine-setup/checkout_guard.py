@@ -376,7 +376,8 @@ def fields(word, variables, cwd, spend):
         live = VARIABLE.search(text)  # only an expansion splits: quoted spaces stay
         for value in expand(held(tilde(text)), variables, spend):
             pieces = value.split() if live else []
-            for piece in [value] + (pieces if len(pieces) > 1 else []):
+            # one piece differs from the value when a split drops its edge whitespace
+            for piece in [value] + (pieces if pieces != [value] else []):
                 piece = piece.translate(SPACED)
                 out.append(piece)
                 relative = not piece.startswith("/")
