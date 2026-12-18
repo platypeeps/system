@@ -445,6 +445,71 @@ class RosterRemoveAndAwsTest(RosterCase):
         self.assertNotIn("stray", out)
         self.assertEqual(self.calls(), ["claude plugin install -s user alpha@example-market"])
 
+    def test_a_rejected_plugin_override_never_removes_the_held_plugin(self):
+        """A `!` line with an override the roster rejects (a second source
+        for one marketplace, a malformed line) still names the plugin: it is
+        DIFFERS, not EXTRA, and stays installed."""
+        self.roster("common.plugin", "alpha@example-market example-owner/example-market\n"
+                    "beta@example-market example-owner/example-market\n"
+                    "gamma@other-market example-owner/other-market\n")
+        self.roster("personal.plugin", "!alpha@example-market\nalpha@example-market example-owner/moved\n"
+                    "!gamma@other-market\ngamma@other-market\n")
+        for plugin, market in (("alpha", "example-market"), ("beta", "example-market"),
+                               ("gamma", "other-market")):
+            self.hold_plugin(plugin, market)
+
+        out = self.run_tooling("--apply")
+
+        self.assertIn("DIFFERS plugin alpha@example-market: roster lines name two sources", out)
+        self.assertIn("DIFFERS plugin roster line 'gamma@other-market' is malformed", out)
+        self.assertNotIn("EXTRA", out)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_rejected_skill_override_never_removes_the_held_skill(self):
+        self.roster("common.skill", "one-skill example-owner/one\ntwo-skill example-owner/two\n"
+                    "three-skill example-owner/three\n")
+        self.roster("personal.skill", "!one-skill\none-skill aws:default\n!two-skill\ntwo-skill\n"
+                    "!three-skill\nthree-skill example-owner/a\nthree-skill example-owner/b\n")
+        self.hold_skills(**{"one-skill": "example-owner/one", "two-skill": "example-owner/two",
+                            "three-skill": "example-owner/three"})
+
+        out = self.run_tooling("--apply")
+
+        self.assertIn("DIFFERS skill one-skill: profile default is refused", out)
+        self.assertIn("DIFFERS skill roster line 'two-skill' is malformed", out)
+        self.assertIn("DIFFERS skill three-skill: roster lines name two sources", out)
+        self.assertNotIn("EXTRA", out)
+        self.assertEqual(self.calls(), [])
+
+    def test_an_opted_in_claude_mem_skill_is_never_removed(self):
+        self.roster("personal.skill", "!claude-mem\n")
+        self.roster("personal.optional", "claude-mem\n")
+        self.hold_skills(**{"claude-mem": "example-owner/mem-skill"})
+
+        out = self.run_tooling("--apply")
+
+        self.assertNotIn("EXTRA", out)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_recorded_plugin_without_its_cache_is_missing(self):
+        """A stale record must not hide a plugin whose files are gone."""
+        self.roster("common.plugin", "alpha@example-market example-owner/example-market\n")
+        self.roster("personal.plugin", "!stray@other-market\n")
+        self.record_plugins("claude-hud@claude-hud", "alpha@example-market", "stray@other-market")
+        # claude-hud's cache is gone; alpha and stray never had one.
+        shutil.rmtree(self.claude_dir / "plugins/cache/claude-hud")
+
+        out = self.run_tooling("--apply")
+
+        self.assertIn("MISSING plugin claude-hud@claude-hud", out)
+        self.assertIn("MISSING plugin alpha@example-market", out)
+        self.assertNotIn("stray", out)
+        self.assertEqual(self.calls(), [
+            "claude plugin marketplace add example-owner/example-market",
+            "claude plugin install -s user alpha@example-market",
+            HUD,
+        ])
+
     def test_an_unreadable_install_record_is_differs_and_runs_nothing(self):
         self.roster("common.plugin", "alpha@example-market example-owner/example-market\n")
         self.roster("personal.plugin", "!stray@other-market\n")
