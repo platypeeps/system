@@ -34,6 +34,9 @@ guard fails closed on text:
 
 MCP tools, codex and opencode are not guarded.
 
+A refusal is no denial: it asks the operator (permissionDecision "ask"),
+who sees the command and decides each one (sd:14740).
+
 Exit 0 with no output = allow.
 """
 
@@ -51,10 +54,11 @@ from urllib.parse import unquote, urlsplit
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import aaif_guard as walker  # the one shell lexer and walker
-from aaif_guard import deny, is_dynamic, options
+from aaif_guard import is_dynamic, options
 import system_tools_config  # on sys.path through aaif_guard
 
 KEYS = ("kube_contexts", "hosts", "ports")
+OK = "Ask the operator's explicit OK for this one action."
 OVERLAY = "readonly-targets.json"
 # A command that may reach a target: the gate before any parsing.
 GUARDED = re.compile(r"\b(kubectl|helm|curl|wget|https?|xhs?|psql|mysql|mongosh|mongo|redis-cli)\b")
@@ -148,6 +152,16 @@ KUBECONFIG_CAP = 1 << 22
 CURRENT = re.compile(r"^current-context:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
 
 
+def ask(reason):
+    """Hand the command to the operator, who sees it and decides (sd:14740)."""
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "ask",
+        "permissionDecisionReason": reason,
+    }}))
+    sys.exit(0)
+
+
 def validate(data):
     """The three lists of the overlay; ValueError for any other shape."""
     if not isinstance(data, dict):
@@ -181,8 +195,8 @@ def load_targets():
         return None
     except (OSError, ValueError, RecursionError) as error:
         # A broken list must not silently turn the guard off.
-        deny(f"readonly_guard: cannot read {path} ({error}): refusing commands that "
-             "may reach a read-only target until it is fixed.")
+        ask(f"readonly_guard: cannot read {path} ({error}), so it cannot tell "
+            f"whether this command writes to a read-only target. {OK}")
 
 
 def context_in(text):
@@ -747,18 +761,17 @@ def main():
         shell.refuse("a runner or interpreter runs a guarded program from text the guard "
                      "cannot read")
     if shell.refused:
-        deny(f"Blocked: {shell.refused}. Targets in {where} are read-only for agents; "
-             "hand a change there to the operator.")
+        ask(f"Read-only target: {shell.refused}. Targets in {where} are read-only "
+            f"for agents. {OK}")
     if shell.unknown:
         if targets["kube_contexts"] and KUBE.search(command):
-            deny("Blocked: the guard cannot read this command fully, and it runs kubectl "
-                 f"or helm while {where} lists read-only contexts. Write it as one plain "
-                 "kubectl or helm command.")
+            ask("Read-only target: the guard cannot read this command fully, and it runs "
+                f"kubectl or helm while {where} lists the read-only contexts "
+                f"{', '.join(targets['kube_contexts'])}. {OK}")
         named = names_target(command, targets) if CLIENT.search(command) else None
         if named:
-            deny(f"Blocked: the guard cannot read this command fully, and it names the "
-                 f"read-only target {named} beside an HTTP or database client. Write it "
-                 "as one plain command.")
+            ask("Read-only target: the guard cannot read this command fully, and it names "
+                f"the read-only target {named} beside an HTTP or database client. {OK}")
     sys.exit(0)
 
 

@@ -102,8 +102,10 @@ refused; so is an HTTP client line that names one beside any write sign
 (`-X POST`, `-d`, `--data*`, an array or unquoted expansion, a runner).
 Runners (`xargs`, `find -exec`, `parallel`, `watch`) have their inner
 command judged; an interpreter (`python -c`, `node -e`, `source`) that
-names a guarded program is refused. A machine without the file is not
-guarded. Not covered: MCP tools, codex and opencode (no hook), and
+names a guarded program is refused. A refusal asks the operator
+(`permissionDecision` `ask`) rather than denying: the operator sees the
+command and its target and decides each one (sd:14740); so does a
+broken file. A machine without the file is not guarded. Not covered: MCP tools, codex and opencode (no hook), and
 scripts or Makefiles the command runs.
 It catches an agent's mistakes; it is not a security boundary: a
 command built to hide its target (a heredoc, process substitution, an
