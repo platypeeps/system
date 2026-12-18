@@ -39,7 +39,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
@@ -709,6 +709,22 @@ def cmd_report(state_dir: Path, out, show_all: bool = False) -> int:
     return EXIT_FOUND
 
 
+def through_time(value: str) -> str | None:
+    """`--through`'s value: an ISO time as given, or `<N>h`, N hours before now (hoa sd:14647). None if neither.
+
+    The daily job stamps `48h`, the rows Today's 48-hour window has aged out, since nothing else stamps now.
+    """
+    match = re.fullmatch(r"(\d{1,5})h", value)
+    if match:
+        then = datetime.now(tz=timezone.utc).astimezone() - timedelta(hours=int(match.group(1)))
+        return then.isoformat(timespec="seconds")
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return value
+
+
 def cmd_stamp(state_dir: Path, through: str | None, out) -> int:
     log_path = state_dir / "mail-arrivals.csv"
     if not log_path.exists():
@@ -825,9 +841,9 @@ def main(argv: list[str], environ: dict[str, str] | None = None, out=None) -> in
         if "--through" in rest:
             index = rest.index("--through")
             if index + 1 < len(rest):
-                through = rest[index + 1]
-            else:
-                print("error: --through needs a timestamp", file=out)
+                through = through_time(rest[index + 1])
+            if not through:
+                print("error: --through needs a timestamp or a number of hours ago, as 48h", file=out)
                 return EXIT_ERROR
         return cmd_stamp(state_dir, through, out)
     if verb == "status":
