@@ -2643,32 +2643,72 @@ hyg_paths_hold() {
   done < "$HYG_TMP/branch.paths"
 }
 
-# Writes the patch ids of the commits in range $2 of repo $1 to file $3,
-# sorted; $4 is -R for the reverse patches, else empty. --verbatim keeps
-# whitespace, which `git cherry` ignores (sd:9241 review); --binary keeps
-# two binary edits apart; --no-prefix keeps -R from swapping a/ and b/,
-# so a revert matches. The other flags pin what user config could change.
-hyg_patch_ids() {
-  git -C "$1" -c core.quotePath=false log -p $4 --no-merges --format='commit %H' \
-    --no-color --no-ext-diff --no-textconv --no-relative --no-renames --binary --no-prefix \
-    --ignore-submodules=none "$2" > "$HYG_TMP/patches" 2>/dev/null || return 1
-  git -C "$1" patch-id --verbatim < "$HYG_TMP/patches" > "$HYG_TMP/patch.ids" 2>/dev/null || return 1
-  cut -d ' ' -f 1 "$HYG_TMP/patch.ids" | sort -u > "$3"
+# Writes one key per non-empty commit in range $2 of repo $1 to file $3,
+# sorted with duplicates kept, so two like commits need two matches. A
+# key hashes the commit's whole patch, line numbers and whitespace kept:
+# `git patch-id` drops line numbers, so a like edit in another section
+# matched (sd:14702 review); `git cherry` also drops whitespace (sd:9241
+# review). index lines go: their blob ids name the whole file, which main
+# may have changed elsewhere. Each failed step returns 1, so a partial
+# list never reads as a match. The flags pin what user config changes.
+hyg_patch_keys() {
+  rm -rf "$HYG_TMP/patch.split" && mkdir "$HYG_TMP/patch.split" || return 1
+  git -C "$1" -c core.quotePath=false -c diff.suppressBlankEmpty=false log -p --no-merges \
+    --format='commit %H' --no-color --no-ext-diff --no-textconv --no-relative --no-renames \
+    --binary --src-prefix=a/ --dst-prefix=b/ --ignore-submodules=none "$2" \
+    > "$HYG_TMP/patch.log" 2>/dev/null || return 1
+  # One file per commit; an empty commit writes none. No patch line is
+  # empty or starts `commit `: each carries a prefix.
+  LC_ALL=C awk -v dir="$HYG_TMP/patch.split" '
+    /^commit [0-9a-f]+$/ { if (f != "") close(f); n++; f = dir "/" n; next }
+    /^$/ || /^index / { next }
+    { print > f }' "$HYG_TMP/patch.log" || return 1
+  find "$HYG_TMP/patch.split" -type f > "$HYG_TMP/patch.list" || return 1
+  git -C "$1" hash-object --no-filters --stdin-paths < "$HYG_TMP/patch.list" \
+    > "$HYG_TMP/patch.hashes" 2>/dev/null || return 1
+  h_nf=$(wc -l < "$HYG_TMP/patch.list") || return 1
+  h_nh=$(wc -l < "$HYG_TMP/patch.hashes") || return 1
+  [ "$((h_nf))" = "$((h_nh))" ] || return 1
+  LC_ALL=C sort "$HYG_TMP/patch.hashes" > "$3" || return 1
 }
 
-# Returns 0 when branch $2 holds no merge commit, every one of its
-# commits has its patch on $3 since merge base $4, and no reverse of one
-# is there: `git cherry` without its whitespace blindness (sd:14702). A
-# merge commit has no patch to match, so one keeps the branch.
+# Returns 0 when branch $2 holds no merge commit, each of its commits'
+# patches is on $3 since merge base $4, one main commit for each, and the
+# branch's whole change still reverse-applies at the tip of $3, so no
+# revert, whole, combined or partial, undid it (sd:14702 review). The
+# keys pin where each edit landed; the reverse-apply, which may find a
+# hunk at an offset, proves it is still there. A merge commit has no
+# patch to match, so one keeps the branch. Each failed step returns 1.
+# The scratch index lives in $HYG_TMP, with no split index or monitor,
+# so no file is written in the repository.
 hyg_patches_landed() {
   h_mg=$(git -C "$1" rev-list --count --merges "$3..$2" 2>/dev/null) || return 1
   [ "$h_mg" = 0 ] || return 1
-  hyg_patch_ids "$1" "$3..$2" "$HYG_TMP/ids.branch" "" || return 1
-  [ -s "$HYG_TMP/ids.branch" ] || return 1
-  hyg_patch_ids "$1" "$4..$3" "$HYG_TMP/ids.main" "" || return 1
-  [ -z "$(comm -23 "$HYG_TMP/ids.branch" "$HYG_TMP/ids.main")" ] || return 1
-  hyg_patch_ids "$1" "$3..$2" "$HYG_TMP/ids.revert" -R || return 1
-  [ -z "$(comm -12 "$HYG_TMP/ids.revert" "$HYG_TMP/ids.main")" ]
+  hyg_patch_keys "$1" "$3..$2" "$HYG_TMP/keys.branch" || return 1
+  [ -s "$HYG_TMP/keys.branch" ] || return 1
+  hyg_patch_keys "$1" "$4..$3" "$HYG_TMP/keys.main" || return 1
+  LC_ALL=C comm -23 "$HYG_TMP/keys.branch" "$HYG_TMP/keys.main" > "$HYG_TMP/keys.missing" || return 1
+  [ ! -s "$HYG_TMP/keys.missing" ] || return 1
+  git -C "$1" -c core.quotePath=false -c diff.suppressBlankEmpty=false diff --binary --full-index \
+    --no-color --no-ext-diff --no-textconv --no-relative --no-renames --src-prefix=a/ --dst-prefix=b/ \
+    --ignore-submodules=none "$4" "$2" > "$HYG_TMP/patch.branch" 2>/dev/null || return 1
+  # apply only warns when a mode differs, so each mode the branch set must
+  # hold at the tip: a dropped exec bit undoes part of the change.
+  git -C "$1" -c core.quotePath=false diff-tree -r --no-renames --ignore-submodules=none \
+    "$4" "$2" > "$HYG_TMP/patch.modes" 2>/dev/null || return 1
+  h_tab=$(printf '\t')
+  while IFS=$h_tab read -r h_meta h_path; do
+    case "$h_path" in \"*) return 1 ;; esac
+    [ "${h_meta##* }" = D ] && continue
+    h_new=${h_meta#* }; h_new=${h_new%% *}
+    h_tip=$(git -C "$1" --literal-pathspecs ls-tree "$3" -- "$h_path" 2>/dev/null) || return 1
+    [ "${h_tip%% *}" = "$h_new" ] || return 1
+  done < "$HYG_TMP/patch.modes"
+  rm -f "$HYG_TMP/patch.index" || return 1
+  GIT_INDEX_FILE="$HYG_TMP/patch.index" git -C "$1" -c core.splitIndex=false -c core.fsmonitor=false \
+    read-tree "$3" 2>/dev/null || return 1
+  GIT_INDEX_FILE="$HYG_TMP/patch.index" git -C "$1" -c core.splitIndex=false -c core.fsmonitor=false \
+    apply --cached --check -R --whitespace=nowarn "$HYG_TMP/patch.branch" 2>/dev/null
 }
 
 # Returns 0 when the pack's lane proves branch $2 of repo $1 landed at tip
