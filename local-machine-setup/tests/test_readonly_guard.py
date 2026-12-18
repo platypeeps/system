@@ -578,6 +578,95 @@ class AsksTheOperator(Base):
         self.assertIn("cannot read", self.reason)
 
 
+class EveryTargetIsNamed(Base):
+    """An ask names every listed target its command may reach (sd:14740).
+
+    An approval covers the whole command. A reason that resolves a target
+    names it; one that cannot tell names every listed target of its kind.
+    """
+
+    PROD = "*-prod.example.test"
+    HOST, HOST2, PORT2 = "*.ro.example.test", "db2.example.test", 10200
+    targets = {"kube_contexts": [RO, PROD], "hosts": [HOST, HOST2], "ports": [PORT, PORT2]}
+    KUBE = [RO, PROD]
+    NET = [HOST, HOST2, f"local port {PORT}", f"local port {PORT2}"]
+    # (command, the labels its ask must hold)
+    RESOLVED = [
+        (f"kubectl --context {RO} delete pod x", [RO]),
+        ("kubectl --context a-prod.example.test apply -f x.yaml", [PROD]),
+        (f"helm --kube-context {RO} uninstall y", [RO]),
+        (f"curl -X POST http://127.0.0.1:{PORT}/", [f"local port {PORT}"]),
+        ("curl -X DELETE https://a.ro.example.test/x", [HOST]),
+        (f"wget --post-data=a http://127.0.0.1:{PORT2}/", [f"local port {PORT2}"]),
+        ("psql -h db2.example.test", [HOST2]),
+        (f"redis-cli -p {PORT} set a 1", [f"local port {PORT}"]),
+        ("ls -la", []),
+        (f"kubectl --context {OTHER} delete pod x", [])]
+    CANNOT_TELL = [
+        # kubectl and helm: a target the guard cannot resolve
+        ('kubectl --context "$UNSET_CTX" delete pod x', KUBE),
+        ("echo a | xargs -I{} kubectl --context {} delete pod x", KUBE),
+        (f"for c in {RO} a-prod.example.test; do kubectl --context $c delete pod x; done", KUBE),
+        ("kubectl --kubeconfig none.yaml delete pod x", KUBE),
+        (f"kubectl config use-context {OTHER} && kubectl delete pod x", KUBE),
+        ("kubectl config view --raw", KUBE),
+        ('kubectl config rename-context "$UNSET_CTX" y', KUBE),
+        # HTTP clients: a URL, route or config the guard cannot read
+        ('curl -X POST "$UNSET_URL"', NET),
+        ("curl -K cfg https://dev.example.test/", NET),
+        ("curl -X POST 'http://a b/'", NET),
+        ("curl -X POST -x localhost https://dev.example.test/", NET),
+        ('curl -X POST -x "$UNSET_PROXY" https://dev.example.test/', NET),
+        ("wget --post-data=a -i urls.txt", NET),
+        # database clients: no option is parsed
+        ('psql "$UNSET_DSN"', NET),
+        ("mysql --defaults-file=x.cnf", NET),
+        ('psql -h db2.example.test "$UNSET_DSN"', NET),
+        # text the guard does not read
+        ("python3 -c 'import os; os.system(\"kubectl delete pod x\")'", KUBE + NET),
+        ("a=(kubectl delete pod x); \"${a[@]}\"", KUBE + NET),
+        (f"curl http://127.0.0.1:{PORT}/ && kubectl get pods 'unclosed", KUBE + NET),
+        (f"curl -X POST http://127.0.0.1:{PORT}/ 'unclosed", NET)]
+
+    def check(self, command, labels):
+        decision = self.bash(command)
+        self.assertEqual(decision, "ask" if labels else "allow", self.reason)
+        for label in labels:
+            self.assertIn(label, self.reason, command)
+
+    def test_a_reason_that_cannot_tell_names_every_target_of_its_kind(self):
+        for command, labels in self.CANNOT_TELL:
+            with self.subTest(command=command):
+                self.check(command, labels)
+
+    def test_a_resolved_reason_names_its_own_target(self):
+        for command, labels in self.RESOLVED:
+            with self.subTest(command=command):
+                self.check(command, labels)
+                for other in set(self.KUBE + self.NET) - set(labels):
+                    self.assertNotIn(other, self.reason, command)
+
+    def test_one_run_that_may_read_two_kubeconfigs_names_both_contexts(self):
+        second = self.base / "second"
+        second.write_text("current-context: a-prod.example.test\n")
+        self.check(f"KUBECONFIG={second}; kubectl delete pod x", [RO, self.PROD])
+
+    def test_a_target_two_patterns_list_is_named_by_both(self):
+        self.write_targets({"kube_contexts": [RO, "ro-*"], "hosts": ["*.ro.example.test", "a.*"]})
+        self.check(f"kubectl --context {RO} delete pod x", [RO, "ro-*"])
+        self.check("curl -X POST https://a.ro.example.test/", ["*.ro.example.test", "a.*"])
+
+    def test_every_part_of_a_random_line_has_its_targets_named(self):
+        """Property: whatever parts share a line, the one ask holds each part's labels."""
+        rng = random.Random(14740)
+        pool = self.RESOLVED + self.CANNOT_TELL[:-4]  # the last four end or span the line
+        for _ in range(40):
+            parts = rng.sample(pool, rng.randint(2, 4))
+            command = rng.choice(["; ", " && ", " || "]).join(c for c, _ in parts)
+            with self.subTest(command=command):
+                self.check(command, [label for _, labels in parts for label in labels])
+
+
 class NoOverlay(Base):
     targets = None
 

@@ -35,7 +35,10 @@ guard fails closed on text:
 MCP tools, codex and opencode are not guarded.
 
 A refusal is no denial: it asks the operator (permissionDecision "ask"),
-who sees the command and decides each one (sd:14740).
+who sees the command and decides each one (sd:14740). One approval covers
+the whole command, so the one ask holds every refusal and names every
+listed target the command may reach: a refusal that resolves its target
+names it, and one that cannot tell lists every target of its kind.
 
 Exit 0 with no output = allow.
 """
@@ -146,6 +149,11 @@ SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 # control character, or a curl glob (`{a,b}`, `[1-3]`).
 URL_ODD = re.compile(r"[\\\s\x00-\x1f{}]|\[[^\]]*-")
 UNREADABLE = "a URL the guard cannot read"  # fixed text: a message never quotes the command
+ROUTE_COMPUTED, ANY_PORT = "a route the shell computes", "a local port"
+CLUSTER_UNTOLD = "a cluster the guard cannot tell"
+# Labels that name no one target, and the kind of target each may be: an ask
+# whose reason holds one lists every target of that kind (sd:14740).
+VAGUE = {UNREADABLE: "net", ROUTE_COMPUTED: "net", ANY_PORT: "net", CLUSTER_UNTOLD: "kube"}
 # One host of a list: `[v6]`, `[v6]:port`, `host:port` or `host`.
 HOST_PORT = re.compile(r"(\[[^\]]*\]|[^:\[\]]*)(?::(\d*))?")
 KUBECONFIG_CAP = 1 << 22
@@ -254,9 +262,15 @@ class Walk(walker.Shell):
         self.added = False  # ... and may add words the line does not show
         self.refusals = []  # every refusal: one ask must show each write (sd:14740)
 
-    def refuse(self, what):
-        if what and what not in self.refusals:
+    def refuse(self, what, reach=""):
+        """Record a refusal; REACH names the kinds of target it cannot name."""
+        if not what:
+            return
+        if what not in self.refusals:
             self.refusals.append(what)
+        # A vague label in the text counts too; a false match only lists more.
+        self.protected["vague"] |= set(reach.split()) | {
+            kind for label, kind in VAGUE.items() if label in what}
         super().refuse(what)
 
     def nested(self, command, env):
@@ -322,7 +336,7 @@ class Walk(walker.Shell):
         if guarded and (CODE.fullmatch(head) or head in ("source", ".")):
             self.inner = True
             self.refuse(f"`{head}` runs code that names kubectl, helm, or an HTTP or "
-                        "database client, which the guard does not read")
+                        "database client, which the guard does not read", "kube net")
             return
         if guarded and (head in walker.SHELLS or head == "eval"):
             self.inner = True  # its string is walked; computed, it is refused in main
@@ -337,7 +351,8 @@ class Walk(walker.Shell):
                    if os.path.basename(words[k]) in inner
                    or CODE.fullmatch(os.path.basename(words[k]))), None)
         if at is None:
-            self.refuse(f"`{head}` runs a guarded program the guard cannot find in its words")
+            self.refuse(f"`{head}` runs a guarded program the guard cannot find in its words",
+                        "kube net")
             return
         replace = "{}" if head in ("find", "parallel") else None
         options = words[start + 1:at]
@@ -369,14 +384,14 @@ class Walk(walker.Shell):
         if verb == "config" and not is_dynamic(sub) and sub in KUBE_SUB_READS["config"]:
             if names & KUBE_RAW and self.protected["kube_contexts"]:
                 self.refuse("`kubectl config view` with --raw or --flatten prints the "
-                            "credentials of read-only targets")
+                            "credentials of read-only targets", "kube")
                 return
         elif verb == "config":
             self.switch = self.switch or f"kubectl config {self.shown(sub)}"
             # A rename or redefinition would let another name reach a listed cluster.
             if sub != "use-context" and any(is_dynamic(w) or self.listed(w) for w in words[2:]):
                 self.refuse(f"`kubectl config {self.shown(sub)}` would change a read-only "
-                            "context")
+                            "context", "kube")
                 return
         else:
             self.kube_runs += 1
@@ -444,25 +459,27 @@ class Walk(walker.Shell):
         sources = [flag] if flag is not None else [env.get("KUBECONFIG")]
         if flag is None and self.protected["loose_kube"]:
             sources.append(os.environ.get("KUBECONFIG"))
-        whys = []
+        labels, whys = [], []
         for k, value in enumerate(sources + self.protected["kube_words"]):
             context, why = self.current_context(value, env, single=k == 0 and flag is not None)
             label = context and self.listed(context)
             if label:
-                return label
-            if why:
+                labels.append(label)
+            elif why:
                 whys.append(why)
+        if labels:  # every one the run may reach, and a mark for a source left unread
+            return ", ".join(dict.fromkeys(labels + [CLUSTER_UNTOLD] * bool(whys)))
         return self.unresolved(tool, whys[0]) if whys else None
 
     def listed(self, context):
-        """The overlay pattern CONTEXT matches, None for no match."""
-        return next((p for p in self.protected["kube_contexts"]
-                     if fnmatch.fnmatchcase(context, p)), None)
+        """Every overlay pattern CONTEXT matches, joined; None for no match."""
+        return ", ".join(p for p in self.protected["kube_contexts"]
+                         if fnmatch.fnmatchcase(context, p)) or None
 
     def unresolved(self, tool, why):
         if self.protected["kube_contexts"]:
             self.refuse(f"the guard cannot tell which cluster `{tool}` reaches ({why}); "
-                        "name a --context")
+                        "name a --context", "kube")
         return None
 
     def current_context(self, value, env, single=False):
@@ -584,7 +601,7 @@ class Walk(walker.Shell):
             return
         if unread:
             self.refuse(f"`{tool}` reads its target from {sorted(unread)[0]}, which the "
-                        "guard cannot read")
+                        "guard cannot read", "net")
         for route in routes:
             target = self.route_target(route)
             if target:
@@ -592,7 +609,7 @@ class Walk(walker.Shell):
                             f"({target})")
         for url in urls:
             if is_dynamic(url):
-                self.refuse(f"`{tool}` writes to a URL the shell computes")
+                self.refuse(f"`{tool}` writes to a URL the shell computes", "net")
                 continue
             target = self.url_target(url)
             if target:
@@ -620,7 +637,7 @@ class Walk(walker.Shell):
         None for another target, and for an empty TEXT (no proxy).
         """
         if is_dynamic(text):
-            return "a route the shell computes"
+            return ROUTE_COMPUTED
         if not text:
             return None
         if SCHEME.match(text):
@@ -639,14 +656,14 @@ class Walk(walker.Shell):
         """
         host = unicodedata.normalize("NFKC", unquote(str(host))).replace("。", ".")
         host = host.lower().strip("[]").rstrip(".")
-        for pattern in self.protected["hosts"]:
-            if host and fnmatch.fnmatchcase(host, pattern):
-                return pattern
+        patterns = [p for p in self.protected["hosts"] if host and fnmatch.fnmatchcase(host, p)]
+        if patterns:
+            return ", ".join(patterns)
         if loopback(host) and self.protected["ports"]:
             if port in self.protected["ports"]:
                 return f"local port {port}"
             if port is None:
-                return "a local port"
+                return ANY_PORT
         return None
 
 def names_target(text, targets):
@@ -699,32 +716,37 @@ def write_sign(text):
 
 
 def database_reason(command, runs, targets):
-    """Why a line that runs the database clients RUNS reaches a listed target."""
+    """(why, reach): every way a line that runs the database clients RUNS reaches a
+    listed target, and "net" when one of them names no target; (None, "") for none."""
     text = "\n".join([command] + [v for k, v in os.environ.items()
                                   if k.startswith(("PG", "MYSQL")) and "PASS" not in k])
+    whys, reach = [], ""
     named = names_target(text, targets)
     if named:
-        return f"names the read-only target {named}"
-    ports = sorted({DATABASES[r] for r in runs if DATABASES[r] in targets["ports"]})
-    if ports:
-        return f"reach the read-only local ports {', '.join(map(str, ports))} by default"
+        whys.append(f"names the read-only target {named}")
+    for port in sorted({DATABASES[r] for r in runs if DATABASES[r] in targets["ports"]}):
+        whys.append(f"reaches the read-only local port {port} by default")
     if DB_INDIRECT.search(text):
-        return "reads its target from a service or option file, which the guard cannot read"
+        whys.append("reads its target from a service or option file, which the guard "
+                    "cannot read")
+        reach = "net"
     if re.search(r"[$`]", command):
-        return "reaches a target the shell computes"
-    return None
+        whys.append("reaches a target the shell computes")
+        reach = "net"
+    return " and ".join(whys) or None, reach
 
 
 def walk(command, cwd, targets):
     # The command rides along for `shown`; nested walkers share the dict.
     shell = Walk(cwd, os.environ, dict(targets, command=command, kube_words=[],
-                                       loose_kube=False))
+                                       loose_kube=False, vague=set()))
     try:
         return shell.run(command)
     except (RecursionError, walker.Unknown):
         shell.unknown = True
     except Exception as error:  # a shape the walker trips on: fail closed
-        shell.refuse(f"the guard failed to read this command ({type(error).__name__})")
+        shell.refuse(f"the guard failed to read this command ({type(error).__name__})",
+                     "kube net")
     return shell
 
 
@@ -749,12 +771,12 @@ def main():
             command)), None)
         if changed:
             shell.refuse(f"{changed} changes the kubeconfig before kubectl or helm reads "
-                         "it, so the guard cannot tell the cluster; run them apart")
+                         "it, so the guard cannot tell the cluster; run them apart", "kube")
     if targets["hosts"] or targets["ports"]:
         runs = shell.db_runs | (set(DATABASE.findall(command)) if shell.unknown else set())
-        why = runs and database_reason(command, runs, targets)
+        why, reach = database_reason(command, runs, targets) if runs else (None, "")
         if why:
-            shell.refuse(f"`{'`, `'.join(sorted(runs))}` {why}")
+            shell.refuse(f"the line that runs `{'`, `'.join(sorted(runs))}` {why}", reach)
         if shell.http_runs or (shell.unknown and HTTP.search(command)):
             named = names_target(command, targets)
             sign = named and (write_sign(command) or (shell.added and "a runner"))
@@ -763,25 +785,31 @@ def main():
                              f"{sign}; send a plain GET or HEAD")
     if GUARDED.search(command) and ARRAY.search(command):
         shell.refuse("an array expansion may hide what kubectl, helm, or an HTTP or "
-                     "database client runs")
+                     "database client runs", "kube net")
     if shell.unknown and shell.inner and GUARDED.search(command):
         shell.refuse("a runner or interpreter runs a guarded program from text the guard "
-                     "cannot read")
-    # One ask lists every reason: the operator approves only what it shows.
-    reasons = list(shell.refusals)
+                     "cannot read", "kube net")
     if shell.unknown:
         if targets["kube_contexts"] and KUBE.search(command):
-            reasons.append("the guard cannot read this command fully, and it runs kubectl "
-                           "or helm while the read-only contexts "
-                           f"{', '.join(targets['kube_contexts'])} are listed")
+            shell.refuse("the guard cannot read this command fully, and it runs kubectl "
+                         "or helm", "kube")
         named = names_target(command, targets) if CLIENT.search(command) else None
-        if named:
-            reasons.append("the guard cannot read this command fully, and it names the "
-                           f"read-only target {named} beside an HTTP or database client")
-    if reasons:
-        ask(f"Read-only target: {'; '.join(reasons)}. Targets in {where} are read-only "
-            f"for agents. {OK}")
-    sys.exit(0)
+        if named:  # unread text may reach more than it names
+            shell.refuse("the guard cannot read this command fully, and it names the "
+                         f"read-only target {named} beside an HTTP or database client", "net")
+    if not shell.refusals:
+        sys.exit(0)
+    # One ask shows every reason and every target: the operator approves only
+    # what it shows. A reason that cannot tell its target lists each it may be.
+    vague = shell.protected["vague"]
+    kinds = [("context", targets["kube_contexts"] if "kube" in vague else []),
+             ("host or port", (targets["hosts"] + [f"local port {p}" for p in targets["ports"]])
+              if "net" in vague else [])]
+    may = " and ".join(f"any read-only {kind} ({', '.join(names)})"
+                       for kind, names in kinds if names)
+    ask(f"Read-only target: {'; '.join(shell.refusals)}. "
+        + (f"The guard cannot tell every target: this command may reach {may}. " if may else "")
+        + f"Targets in {where} are read-only for agents. {OK}")
 
 
 if __name__ == "__main__":
