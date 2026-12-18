@@ -782,13 +782,13 @@ class SharedPolicy(unittest.TestCase):
         self.assertIn("`p1`", refusal)
         self.assertIn("state-move|in-lane|p1", refusal)
 
-    def test_the_beat_rule_names_the_verb_of_either_pack(self):
-        # sd:11401: pack sd:11274 renames `sd assignments` to `sd builds` with no
-        # alias; a machine on either pack reads this prompt until it is everywhere.
+    def test_the_beat_rule_names_the_current_verb(self):
+        # sd:11401: pack sd:11274 renamed `sd assignments` to `sd builds`
+        # (done 2026-12-02); the old name cost bytes under the cap (sd:14713).
         source = all_rules()
         rule = next(line for line in source.splitlines() if "refuses a second open branch" in line)
         self.assertIn("`sd builds beat --start`", rule)
-        self.assertIn("`sd assignments beat --start`", rule)
+        self.assertNotIn("sd assignments", rule)
 
     def test_the_round_three_rule_asks_for_a_recorded_ruling_per_item(self):
         # sd:10204: rounds counted per build run let one item pass 20 review rounds; a
