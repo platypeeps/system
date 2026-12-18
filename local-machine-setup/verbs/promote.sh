@@ -906,7 +906,7 @@ for peer in (status.get("Peer") or {}).values():
     # run beside the new one the stages just installed (sd:13815).
     for ho in $(hub_role_old); do
       "$ROOT/local-cron-jobs/cron-jobs.sh" uninstall "$ho" </dev/null >/dev/null ||
-        promote_refuse "the $ho job, the old name of a role job, did not stop; rerun once its run ends"
+        promote_refuse "the $ho job, the old name of a role job, did not stop (a run holds it, or launchd kept it); rerun once it stops"
     done
     # A stage that cannot read the fence skips the role and still exits 0;
     # so a fresh probe here, and launchd for each label below.
@@ -1298,7 +1298,7 @@ promote_undo() { # marker step
     # A role job's old name too: one installed before its rename (sd:13815).
     for uj in $(hub_role_labels cron) $(hub_role_old); do
       "$ROOT/local-cron-jobs/cron-jobs.sh" uninstall "$uj" </dev/null ||
-        undo_restart "the $uj job did not stop; rerun once its run ends"
+        undo_restart "the $uj job did not stop (a run holds it, or launchd kept it); rerun once it stops"
     done
     # A satellite's own build-dispatch stops here too, and its next cron
     # stage starts it again (sd:7932). Every role agent is hub-only, so a
@@ -1308,9 +1308,10 @@ promote_undo() { # marker step
       [ -f "$HOME/Library/LaunchAgents/$ua.plist" ] || launchctl print "gui/$(id -u)/$ua" >/dev/null 2>&1 || continue
       if agent_bootout "$ua"; then rm -f "$HOME/Library/LaunchAgents/$ua.plist"; else undo_restart "$ua did not stop"; fi
     done
-    # cron-jobs.sh uninstall removes the plist even when its bootout fails, so
-    # launchd, not the plist, says each label stopped (round 4). Only print's
-    # 113 is "not loaded"; any other answer is none.
+    # launchd, not the plist, says each label stopped (round 4): before
+    # sd:14591 an uninstall whose bootout failed still removed the plist
+    # and exited 0. Only print's 113 is "not loaded"; any other answer is
+    # none.
     for ul in $( { hub_role_labels cron; hub_role_old; } | sed "s/^/$LABEL_PREFIX.cron./") $(hub_role_labels agent); do
       lr=0
       launchctl print "gui/$(id -u)/$ul" >/dev/null 2>&1 || lr=$?

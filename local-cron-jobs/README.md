@@ -212,6 +212,10 @@ JOB_RESULT_OK=""             # optional ERE the reply's last `RESULT: ` line mus
 JOB_TIMEOUT=""               # optional run limit: N seconds, or Ns, Nm, Nh; 0 = none
 ```
 
+`JOB_CLAUDE_ARGS` reads as shell words: quote a path that holds spaces
+(`--add-dir "/path/My Vault"`). A value holding a backquote or any of
+`;` `&` `|` `<` `>` `$` `(` `)` `#` does not load (sd:14587).
+
 Each run appends `sd.job=<name>` to `OTEL_RESOURCE_ATTRIBUTES`, so its OTel
 export names the job (sd:6944). A command job gets it in its environment. A
 prompt job's claude gets it through `--settings`, since settings.json's env

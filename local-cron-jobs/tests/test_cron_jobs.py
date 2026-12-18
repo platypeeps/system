@@ -356,6 +356,87 @@ class PromptJobEnvironmentTest(unittest.TestCase):
         self.assertFalse(self.fx.claude_was_called())
 
 
+class JobClaudeArgsTest(unittest.TestCase):
+    """JOB_CLAUDE_ARGS reads as shell words (sd:14587)."""
+
+    def setUp(self):
+        self.fx = Fixture()
+        self.addCleanup(self.fx.destroy)
+
+    def said(self, result):
+        log = self.fx.logs / "nightly.log"
+        return result.stderr + (log.read_text() if log.exists() else "")
+
+    def args_job(self, args):
+        return PROMPT_JOB + f"JOB_CLAUDE_ARGS='{args}'\n"
+
+    def test_a_quoted_path_with_spaces_reaches_claude_as_one_argument(self):
+        # REGRESSION. The bare $JOB_CLAUDE_ARGS split a vault path on its
+        # spaces, so no job could --add-dir it.
+        folder = self.fx.tmp / "My Vault" / "Tasks"
+        folder.mkdir(parents=True)
+        self.fx.write_job("nightly", self.args_job(
+            f'--add-dir "{folder}" --add-dir {self.fx.tmp}'))
+        result = self.fx.exec_job("nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = self.fx.claude_argv()
+        self.assertEqual(argv[-4:], ["--add-dir", str(folder),
+                                     "--add-dir", str(self.fx.tmp)])
+
+    def test_odd_folder_names_stay_one_argument(self):
+        for name in ("Café  Notes", "tab\there", "x " * 100, "-dash"):
+            with self.subTest(name=name):
+                folder = self.fx.tmp / name
+                folder.mkdir(exist_ok=True)
+                self.fx.write_job("nightly", self.args_job(f'--add-dir "{folder}"'))
+                result = self.fx.exec_job("nightly")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.fx.claude_argv()[-2:], ["--add-dir", str(folder)])
+
+    def test_an_empty_value_adds_no_argument(self):
+        self.fx.write_job("nightly", PROMPT_JOB + 'JOB_CLAUDE_ARGS=""\n')
+        result = self.fx.exec_job("nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = self.fx.claude_argv()
+        self.assertEqual(argv[-2], "--debug-file", argv)
+
+    def test_a_glob_for_a_space_still_matches(self):
+        # PIN. Jobs written before the fix stand in for a space with `?`.
+        folder = self.fx.tmp / "My Vault"
+        folder.mkdir()
+        self.fx.write_job("nightly", self.args_job(
+            f"--add-dir {self.fx.tmp}/My?Vault"))
+        result = self.fx.exec_job("nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.fx.claude_argv()[-2:], ["--add-dir", str(folder)])
+
+    def test_a_newline_separates_words_as_before(self):
+        self.fx.write_job("nightly", PROMPT_JOB
+                          + 'JOB_CLAUDE_ARGS="--model\nsonnet"\n')
+        result = self.fx.exec_job("nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.fx.claude_argv()[-2:], ["--model", "sonnet"])
+
+    def test_an_unclosed_quote_is_refused_before_claude_starts(self):
+        self.fx.write_job("nightly", self.args_job('--add-dir "/a b'))
+        result = self.fx.exec_job("nightly")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unclosed quote", self.said(result))
+        self.assertFalse(self.fx.claude_was_called())
+
+    def test_a_command_in_the_value_is_refused_not_run(self):
+        marker = self.fx.tmp / "ran"
+        for args in (f"--model x; touch {marker}", f"$(touch {marker})",
+                     f"`touch {marker}`", f"--model x | touch {marker}"):
+            with self.subTest(args=args):
+                self.fx.write_job("nightly", self.args_job(args))
+                result = self.fx.exec_job("nightly")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("JOB_CLAUDE_ARGS", self.said(result))
+                self.assertFalse(marker.exists())
+                self.assertFalse(self.fx.claude_was_called())
+
+
 class JobTelemetryTagTest(unittest.TestCase):
     """Each run tags its OTel resource with sd.job (sd:6944).
 
@@ -2549,6 +2630,20 @@ class InstallRespectsTheJobLockTest(unittest.TestCase):
         self.assertNotIn("uninstalled:", out)
         self.assertEqual(self.bootouts(), [])
         self.assertTrue(self.plist().exists())
+
+    def test_uninstall_fails_while_launchd_still_holds_the_label(self):
+        # REGRESSION sd:14591. A bootout launchd refused was swallowed:
+        # the plist went and uninstall said `uninstalled:`, so the cron
+        # stage installed a renamed job's new name beside the old one.
+        self.plist().write_text("the plist launchd holds\n")
+        path = self.fx.path(self.launchd("refuses", on_bootout="exit 5; "))
+        result = self.run_script("uninstall", "demo", path=path)
+        out = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, out)
+        self.assertIn("demo: launchd still holds the label after bootout", result.stderr)
+        self.assertNotIn("uninstalled:", out)
+        self.assertTrue(self.plist().exists(), "kept, so the next uninstall retries")
+        self.assertTrue(self.lock_is_free())
 
     def test_uninstall_all_skips_only_the_busy_job(self):
         self.fx.write_job("other", 'JOB_SCHEDULE="0 * * * *"\nJOB_COMMAND="true"\n')
