@@ -155,21 +155,19 @@ cron_example_of() { # job
     return 0
   done
 }
-# The other names of a job's pair (SD_HUB_ROLE_OLD, old:new), one per
-# line: a new name's old ones, and an old name's new one.
-cron_pair_names() { # job
-  for cpn in $SD_HUB_ROLE_OLD; do
-    [ "${cpn#*:}" != "$1" ] || echo "${cpn%%:*}"
-    [ "${cpn%%:*}" != "$1" ] || echo "${cpn#*:}"
-  done
-}
-# Is this name the other one of a wanted job's pair? cron_pair_stop
-# answered for its plist, so the sweep leaves it: swept after a stop
-# that failed, it went while its wanted name was left out, and the run
-# ended with neither (sd:14606 review).
-cron_pair_of_wanted() { # name, wanted jobs
-  for cpw in $(cron_pair_names "$1"); do
-    ! printf '%s\n' "$2" | grep -qxF -- "$cpw" || return 0
+# The new name of an old one (SD_HUB_ROLE_OLD), when it is installed
+# here: our plist under it, and a job file that defines it. Exits 1 with
+# no output when it is not. A plist alone runs nothing and a job file
+# alone schedules nothing, so both are asked ($defined_jobs is the
+# stage's list).
+cron_new_installed() { # old name
+  for cni in $SD_HUB_ROLE_OLD; do
+    [ "${cni%%:*}" = "$1" ] || continue
+    cni_plist="$HOME/Library/LaunchAgents/$LABEL_PREFIX.cron.${cni#*:}.plist"
+    [ -f "$cni_plist" ] && cron_plist_ours "$cni_plist" "${cni#*:}" 2>/dev/null &&
+      printf '%s\n' "$defined_jobs" | grep -qxF -- "${cni#*:}" || continue
+    echo "${cni#*:}"
+    return 0
   done
   return 1
 }
@@ -180,27 +178,24 @@ cron_old_of_wanted() { # name, wanted jobs
   done
   return 1
 }
-# A wanted job's other name stops before the stage installs the job. Left
+# A wanted job's old name stops before the stage installs the job. Left
 # to the sweep, a plist under the old name stayed as a DIFFERS line
 # while its job file was there: a promoted standby's next update
 # installed the new name beside it, and both ran the sync at :20
-# (sd:13815 review). The same the other way: a profile that still asks
-# for the old name alone stops an installed new one, then seeds and
-# installs the old. One rule, so a run ends with the one name its lists
-# ask for: seeded beside the new name the old one ran a second sync, and
-# kept out because a job file or a plist was "here" it ran none, as
-# neither says the new name is scheduled or stays so (sd:14606 review).
-# Exits 1 when one did not stop, as cron-jobs.sh refuses while a run
-# holds the job's lock or launchd keeps its label: the caller then
-# leaves the wanted name as it is, so one of the two runs, and the next
-# update retries.
-cron_pair_stop() { # job
-  for cos in $(cron_pair_names "$1"); do
+# (sd:13815 review). Exits 1 when one did not stop, as cron-jobs.sh
+# refuses while a run holds the job's lock: the caller then leaves the
+# new name as it is, so one of the two runs, and the next update retries.
+cron_old_stop() { # job
+  for cos in $(cron_old_names "$1"); do
     cos_plist="$HOME/Library/LaunchAgents/$LABEL_PREFIX.cron.$cos.plist"
     { [ -f "$cos_plist" ] && cron_plist_ours "$cos_plist" "$cos" 2>/dev/null; } || continue
-    cos_kind=new
-    ! cron_old_names "$1" | grep -qxF -- "$cos" || cos_kind=old
-    echo "  EXTRA   $cos — the $cos_kind name of $1; uninstalled first, so the two never run together"
+    # A list stage_cron could not read (sweep=0) seeds no job file, so the
+    # new name may not install: the old one stays the only sync (sd:14604).
+    if [ "${sweep:-1}" != 1 ]; then
+      echo "  EXTRA   $cos — the old name of $1; left installed, as a job list could not be read; $1 is not installed this run"
+      return 1
+    fi
+    echo "  EXTRA   $cos — the old name of $1; uninstalled first, so the two never run together"
     try_run "$ROOT/local-cron-jobs/cron-jobs.sh" uninstall "$cos" && continue
     echo "  FAILED  $cos — cron-jobs.sh uninstall $cos did not finish; $1 is not installed this run, and the next update retries both"
     return 1
@@ -426,6 +421,17 @@ stage_cron() {
   jobs=$(printf '%s\n' "$jobs" | while IFS= read -r oj; do
     cron_old_of_wanted "$oj" "$jobs" || printf '%s\n' "$oj"
   done)
+  # An old name asked for alone, where its new name is installed, counts
+  # for the new name: the schedule that runs stays, and nothing is seeded
+  # or installed beside it. Seeded beside it, the old name ran a second
+  # sync; with the new name stopped first, an unread fence or a failed
+  # seed left the machine no sync at all (sd:14606 review). The stage
+  # uninstalls nothing for this; DIFFERS waits for the line to change.
+  for oj in $jobs; do
+    oj_new=$(cron_new_installed "$oj") || continue
+    echo "  DIFFERS $oj — $PROFILE.cron or a host copy asks for it, but its new name $oj_new is installed here and runs in its place; change the line to $oj_new (sd:13815)"
+    jobs=$(printf '%s\n' "$jobs" | awk -v o="$oj" -v n="$oj_new" '{ print ($0 == o) ? n : $0 }')
+  done
   # Runners first: a step's copy goes manual only once its runner loaded
   # (sd:13920), so the loop has to know before it reaches the step.
   jobs=$( { runner_cron_jobs "$jobs"; printf '%s\n' "$jobs"; } | awk 'NF && !seen[$0]++')
@@ -465,10 +471,10 @@ stage_cron() {
   fi
   printf '%s' "${jobs:+$jobs
 }" | while read -r j; do
-    # Its other name stops first, on any machine (cron_pair_stop). While
+    # Its old name stops first, on any machine (cron_old_stop). While
     # that one still runs, this job is recorded below and not installed.
     old_stopped=1
-    cron_pair_stop "$j" || old_stopped=0
+    cron_old_stop "$j" || old_stopped=0
     # The agents stage's guard: skipped, and left to the satellite stage's
     # EXTRA when one is here, so the sweep below keeps it too.
     if sd_hub_only "$LABEL_PREFIX.cron.$j" && is_satellite && ! hub_holder; then
@@ -499,8 +505,8 @@ stage_cron() {
     # config folder that git knows as an older example is refreshed; an
     # edited one stays (sd:11520, cron_copy_refresh). A copy in a
     # CRON_JOBS_EXTRA_DIRS folder belongs to another checkout: never written.
-    # An old name the profile still asks for: its new name stopped above
-    # (cron_pair_stop), so this copy is the only one that runs.
+    # An old name here has no installed new name (cron_new_installed
+    # above), so its copy is the only one of the two that runs.
     cj_ex=$(cron_example_of "$j")
     if [ -n "$seed_dir" ] && [ -n "$cj_ex" ] &&
         ! printf '%s\n' "$defined_jobs" | grep -qxF "$j"; then
@@ -610,8 +616,8 @@ stage_cron() {
       owner=0
       cron_plist_ours "$xp" "$xj" || owner=$?
       case "$owner" in
-        0) # The other name of a wanted job: cron_pair_stop said so above.
-           ! cron_pair_of_wanted "$xj" "$jobs" || continue
+        0) # The old name of a wanted job: cron_old_stop said so above.
+           ! cron_old_of_wanted "$xj" "$jobs" || continue
            if printf '%s\n' "$defined_jobs" | grep -qxF "$xj" &&
               ! { sd_hub_only "$LABEL_PREFIX.cron.$xj" && is_satellite && ! hub_holder; }; then
              # A runner its `!` line drops is never uninstalled here: a step

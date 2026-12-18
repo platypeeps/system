@@ -1359,27 +1359,63 @@ class CronJobRefreshFromExample(Case):
         self.cron_log.write_text("")
         self.held_new_name()[how]()
 
-    def test_a_new_name_installed_here_stops_before_the_old_one_is_seeded(self):
-        """Review of sd:14606, rounds 1 and 2: seeded beside an installed
-        new name, the old one ran a second hourly sync; not seeded, a
-        hub whose new plist the sweep then removed ran none. The name
-        the profile asks for runs, and the other one stops first."""
-        _, copy = self.old_name_profile()
-        for how in ("plist", "both"):
-            with self.subTest(held=how):
+    def assert_new_name_runs(self, out):
+        """The installed new name is the job: nothing stops it, and the
+        old name gets no copy and no plist beside it."""
+        self.assertNotIn(f"uninstall {self.RENAMED}", self.pair_calls(), out)
+        self.assertNotIn(f"install {self.RENAMED_FROM}", self.pair_calls(), out)
+        self.assertIn(f"  DIFFERS {self.RENAMED_FROM} — personal.cron or a host copy asks for it, "
+                      f"but its new name {self.RENAMED} is installed here and runs in its place; "
+                      f"change the line to {self.RENAMED} (sd:13815)", out)
+
+    def test_a_new_name_installed_here_runs_in_place_of_the_old_one(self):
+        """Review of sd:14606: seeded beside an installed new name, the
+        old one ran a second hourly sync (round 1); with the new name
+        stopped first, a seed or an install that then failed left the
+        hub no sync (round 4). The schedule that runs stays."""
+        old, copy = self.old_name_profile()
+        for case, text in (("no old copy", None),):
+            with self.subTest(case=case):
+                self.hold_new_name("both")
                 copy.unlink(missing_ok=True)
-                self.hold_new_name(how)
+                if text is not None:
+                    copy.write_text(text)
                 result = self.run_script("update", "cron", "--apply")
                 out = result.stdout
                 self.assertEqual(result.returncode, 0, out + result.stderr)
-                self.assertIn(f"  EXTRA   {self.RENAMED} — the new name of {self.RENAMED_FROM}; "
-                              "uninstalled first, so the two never run together", out)
-                self.assertEqual(self.pair_calls(), [f"uninstall {self.RENAMED}",
-                                                     f"install {self.RENAMED_FROM}"], out)
-                self.assertEqual(copy.read_text(), self.renamed_current)
-                # The stub leaves the plist, so the sweep meets it again.
+                self.assert_new_name_runs(out)
+                self.assertEqual(copy.read_text() if copy.exists() else None, text)
+                wanted = (self.home / ".local/state/cron-jobs/wanted").read_text().splitlines()
+                self.assertIn(self.RENAMED, wanted)
+                self.assertNotIn(self.RENAMED_FROM, wanted)
+                # The sweep leaves the wanted name, and the old one too.
                 self.assertNotIn(f"DIFFERS {self.RENAMED} —", out)
-                self.assertNotIn(f"EXTRA   {self.RENAMED} — installed", out)
+                self.assertNotIn("installed but no longer in this profile",
+                                 "".join(line for line in out.splitlines() if "shadow-sync" in line))
+
+    def test_a_working_new_name_survives_a_seed_that_would_fail(self):
+        """Round 4, blocker 2: with the jobs folder read-only the old
+        name's copy cannot be written. The new name was uninstalled
+        first, so the hub lost its only sync."""
+        self.old_name_profile()
+        self.hold_new_name("both")
+        self.jobs.chmod(0o555)
+        self.addCleanup(self.jobs.chmod, 0o755)
+        result = self.run_script("update", "cron", "--apply")
+        self.assert_new_name_runs(result.stdout)
+
+    def test_a_new_plist_with_no_job_file_still_seeds_the_old_name(self):
+        """Round 2: a plist whose job file is gone runs nothing, and the
+        sweep removes it, so the hub ran no sync."""
+        _, copy = self.old_name_profile()
+        self.hold_new_name("plist")
+        result = self.run_script("update", "cron", "--apply")
+        out = result.stdout
+        self.assertEqual(result.returncode, 0, out + result.stderr)
+        self.assertEqual(self.pair_calls(), [f"install {self.RENAMED_FROM}",
+                                             f"uninstall {self.RENAMED}"], out)
+        self.assertIn(f"  EXTRA   {self.RENAMED} — installed but no longer in this profile", out)
+        self.assertEqual(copy.read_text(), self.renamed_current)
 
     def test_a_new_job_file_with_no_plist_still_seeds_the_old_name(self):
         """Round 2: a job file alone schedules nothing, and this profile
@@ -1392,51 +1428,11 @@ class CronJobRefreshFromExample(Case):
         self.assertEqual(self.pair_calls(), [f"install {self.RENAMED_FROM}"], out)
         self.assertEqual(copy.read_text(), self.renamed_current)
 
-    def test_a_new_name_that_does_not_stop_leaves_the_old_one_out(self):
-        """Its uninstall is refused: seeded and installed then, the old
-        name would run beside it. The sweep leaves it too, or the run
-        could end with neither."""
-        _, copy = self.old_name_profile()
-        write_exec(self.root / "local-cron-jobs/cron-jobs.sh", CRON_JOBS_REFUSES)
-        for how in ("plist", "both"):
-            with self.subTest(held=how):
-                self.hold_new_name(how)
-                result = self.run_script("update", "cron", "--apply", REFUSED=self.RENAMED)
-                out = result.stdout
-                self.assertIn(f"  FAILED  {self.RENAMED} — cron-jobs.sh uninstall {self.RENAMED} did not "
-                              f"finish; {self.RENAMED_FROM} is not installed this run", out)
-                self.assertEqual(self.pair_calls(), [f"uninstall {self.RENAMED}"], out)
-                self.assertFalse(copy.exists(), "no job file is seeded for it")
-                self.assertNotIn(f"DIFFERS {self.RENAMED} —", out)
-
-    def test_an_old_copy_is_refreshed_once_the_new_name_stopped(self):
-        old, copy = self.old_name_profile()
-        for how in ("plist", "both"):
-            with self.subTest(held=how):
-                self.hold_new_name(how)
-                copy.write_text(old)
-                result = self.run_script("update", "cron", "--apply")
-                out = result.stdout
-                self.assertEqual(result.returncode, 0, out + result.stderr)
-                self.assertEqual(self.pair_calls()[:1], [f"uninstall {self.RENAMED}"], out)
-                self.assertIn(f"  STALE   {copy} — an untouched copy of an older "
-                              f"local-cron-jobs/examples/{self.RENAMED}.job", out)
-                self.assertEqual(copy.read_text(), self.renamed_current)
-
-    def test_an_old_copy_stays_while_the_new_name_does_not_stop(self):
-        old, copy = self.old_name_profile()
-        write_exec(self.root / "local-cron-jobs/cron-jobs.sh", CRON_JOBS_REFUSES)
-        self.hold_new_name("both")
-        copy.write_text(old)
-        result = self.run_script("update", "cron", "--apply", REFUSED=self.RENAMED)
-        self.assertEqual(self.pair_calls(), [f"uninstall {self.RENAMED}"], result.stdout)
-        self.assertEqual(copy.read_text(), old)
-
-    def test_a_dry_run_stops_and_seeds_nothing(self):
+    def test_a_dry_run_names_the_line_and_changes_nothing(self):
         _, copy = self.old_name_profile()
         self.hold_new_name("both")
         out = self.run_script("update", "cron").stdout
-        self.assertIn(f"  EXTRA   {self.RENAMED} — the new name of {self.RENAMED_FROM}", out)
+        self.assert_new_name_runs(out)
         self.assertEqual(self.pair_calls(), [], out)
         self.assertFalse(copy.exists())
 
@@ -1577,6 +1573,23 @@ class CronJobOldName(Case):
         wanted = (self.home / ".local/state/cron-jobs/wanted").read_text().splitlines()
         self.assertIn(self.NEW, wanted)
         self.assertNotIn(self.OLD, wanted)
+
+    def test_an_unread_fence_keeps_a_standbys_role_sync(self):
+        """Round 4, blocker 1: a promoted standby keeps its satellite
+        profile, which still names the old name, and its role installed
+        the new one. A fence that cannot be read adds no role job, so
+        the old name alone was wanted: the new name was uninstalled as
+        its other name, then the old one skipped as hub-only."""
+        (self.profiles / "personal.satellite").write_text("hub.example.test\n")
+        (self.profiles / "personal.cron").write_text(f"{self.OLD}\n")
+        write_exec(self.pack / "bin/sd", "#!/bin/sh\nexit 1\n")
+        (self.jobs / f"{self.OLD}.job").rename(self.jobs / f"{self.NEW}.job")
+        (self.agents / f"{fixture_config.LABEL_PREFIX}.cron.{self.OLD}.plist").unlink()
+        self.install_plist(self.NEW)
+        result = self.update("--apply")
+        out = result.stdout
+        self.assertIn("  MISSING hub fence", out, out + result.stderr)
+        self.assertEqual(self.calls(), [], out)
 
     def test_a_hub_whose_profile_names_the_old_name_alone_keeps_it(self):
         """Until its profile line changes, a plain hub wants no new name:
