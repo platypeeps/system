@@ -109,6 +109,7 @@ Rotate a key or token only once others can read it (public GitHub, a shared clou
 Read secrets from env vars filled from 1Password (st_secret, @secret: refs); prompt hidden only on a terminal; pick the target with the system's selector (AWS_PROFILE, or the one local.md names), never prod by default; never put a value on argv, in a file or log (system sd:13896).
 Never print process arguments or environments (`pgrep -fl`, `pgrep -a`, `ps e`, `ps -E`): they hold secrets; use `pgrep -x NAME` or `pgrep -q` (sd:14554).
 Set up every recurring job as a `local-cron-jobs` `.job` file plus a machine-setup profile line; never a cloud routine.
+Before removing a merged worktree by hand, list its git-ignored files (`git status --ignored`) and keep any that is not build output: `git worktree remove` deletes them too.
 Before moving an unassigned Jira ticket, assign it to yourself; never replace an assignee.
 
 # Gen-AI experiments

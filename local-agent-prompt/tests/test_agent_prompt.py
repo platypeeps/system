@@ -916,6 +916,15 @@ class SharedPolicy(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, source)
 
+    def test_a_worktree_removed_by_hand_keeps_its_ignored_files(self):
+        # sd:14633: `git worktree remove` deletes ignored files with the
+        # tree; an .env or a local database there is not rebuildable.
+        shared = (FOLDER / "prompt/shared.md").read_text()
+        line = next((line for line in shared.splitlines() if "removing a merged worktree by hand" in line), "")
+        for word in ("`git status --ignored`", "not build output"):
+            with self.subTest(word=word):
+                self.assertIn(word, line)
+
     def test_no_command_prints_a_process_environment(self):
         # sd:14554: a session's pgrep -fl printed a process environment,
         # five credentials, into its transcript. Every tool reads it.
