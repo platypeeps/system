@@ -38,7 +38,9 @@ A refusal is no denial: it asks the operator (permissionDecision "ask"),
 who sees the command and decides each one (sd:14740). One approval covers
 the whole command, so the one ask holds every refusal and names every
 listed target the command may reach: a refusal that resolves its target
-names it, and one that cannot tell lists every target of its kind.
+names it, and one that cannot tell lists every target of its kind. A
+pattern lists many targets, so a name the command shows stands beside its
+pattern; a name from the environment is never printed.
 
 Exit 0 with no output = allow.
 """
@@ -153,11 +155,33 @@ ROUTE_COMPUTED, ANY_PORT = "a route the shell computes", "a local port"
 CLUSTER_UNTOLD = "a cluster the guard cannot tell"
 # Labels that name no one target, and the kind of target each may be: an ask
 # whose reason holds one lists every target of that kind (sd:14740).
-VAGUE = {UNREADABLE: "net", ROUTE_COMPUTED: "net", ANY_PORT: "net", CLUSTER_UNTOLD: "kube"}
+CONTEXT_UNSHOWN = "a context the command does not show"
+HOST_UNSHOWN = "a host the command does not show"
+VAGUE = {UNREADABLE: "net", ROUTE_COMPUTED: "net", ANY_PORT: "net", CLUSTER_UNTOLD: "kube",
+         CONTEXT_UNSHOWN: "kube", HOST_UNSHOWN: "net"}
+# A context name a kubeconfig may hold and a message may print.
+NAME_SAFE = re.compile(r"[\w.@:/+=-]{1,128}")
 # One host of a list: `[v6]`, `[v6]:port`, `host:port` or `host`.
 HOST_PORT = re.compile(r"(\[[^\]]*\]|[^:\[\]]*)(?::(\d*))?")
 KUBECONFIG_CAP = 1 << 22
 CURRENT = re.compile(r"^current-context:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
+
+
+def label(name, patterns, command, unshown, safe=False):
+    """NAME beside the overlay PATTERNS that list it; None when none does.
+
+    A glob lists many targets, so an ask names the one reached, not the
+    pattern alone. NAME shows only when COMMAND holds it or it is SAFE; one
+    the environment supplied becomes UNSHOWN, a vague label.
+    """
+    if not patterns:
+        return None
+    listed = ", ".join(patterns)
+    if name in patterns:
+        return listed
+    if not (safe or name.lower() in command.lower()):
+        name = unshown
+    return f"{name} [listed as {listed}]"
 
 
 def ask(reason):
@@ -428,8 +452,8 @@ class Walk(walker.Shell):
                     cluster_flags):
         """The label of the read-only target a kubectl or helm run reaches.
 
-        None for another target. The label is the overlay's pattern or port,
-        never text of the command. A target the guard cannot resolve is
+        None for another target. The label is `label`s: the context, or a port,
+        never text the command does not show. An unresolved target is
         refused while the overlay lists a context.
         """
         def last(names):
@@ -462,19 +486,21 @@ class Walk(walker.Shell):
         labels, whys = [], []
         for k, value in enumerate(sources + self.protected["kube_words"]):
             context, why = self.current_context(value, env, single=k == 0 and flag is not None)
-            label = context and self.listed(context)
-            if label:
-                labels.append(label)
+            # A kubeconfig's context is no text of the command or the environment.
+            found = context and self.listed(context, bool(NAME_SAFE.fullmatch(context)))
+            if found:
+                labels.append(found)
             elif why:
                 whys.append(why)
         if labels:  # every one the run may reach, and a mark for a source left unread
             return ", ".join(dict.fromkeys(labels + [CLUSTER_UNTOLD] * bool(whys)))
         return self.unresolved(tool, whys[0]) if whys else None
 
-    def listed(self, context):
-        """Every overlay pattern CONTEXT matches, joined; None for no match."""
-        return ", ".join(p for p in self.protected["kube_contexts"]
-                         if fnmatch.fnmatchcase(context, p)) or None
+    def listed(self, context, safe=False):
+        """CONTEXT beside every overlay pattern it matches (`label`); None for no match."""
+        return label(context, [p for p in self.protected["kube_contexts"]
+                               if fnmatch.fnmatchcase(context, p)],
+                     self.protected["command"], CONTEXT_UNSHOWN, safe)
 
     def unresolved(self, tool, why):
         if self.protected["kube_contexts"]:
@@ -650,7 +676,7 @@ class Walk(walker.Shell):
     def host_target(self, host, port):
         """The label of the read-only target HOST and PORT name, None for another.
 
-        The label is the overlay's pattern or port, never text of the command.
+        The label is `label`s or a port, never text the command does not show.
         HOST is read as a client reads it: percent-decoded, width-folded,
         lower-cased, without brackets or a root dot.
         """
@@ -658,7 +684,7 @@ class Walk(walker.Shell):
         host = host.lower().strip("[]").rstrip(".")
         patterns = [p for p in self.protected["hosts"] if host and fnmatch.fnmatchcase(host, p)]
         if patterns:
-            return ", ".join(patterns)
+            return label(host, patterns, self.protected["command"], HOST_UNSHOWN)
         if loopback(host) and self.protected["ports"]:
             if port in self.protected["ports"]:
                 return f"local port {port}"
@@ -666,13 +692,15 @@ class Walk(walker.Shell):
                 return ANY_PORT
         return None
 
-def names_target(text, targets):
-    """Every overlay entry a host or port named anywhere in TEXT matches, or None.
+def names_target(text, targets, command=None):
+    """Every listed host or port named anywhere in TEXT, as its `label`; or None.
 
     TEXT is read as written and decoded (percent, width, backslashes); a port
     is any run of digits, a host any name, past a flag's leading `-x`. The
-    entries come joined by ", ", so an ask shows each one.
+    labels come joined by ", ", so an ask shows each one. A host shows by
+    name only when COMMAND (default TEXT) holds it.
     """
+    command = text if command is None else command
     plain = unicodedata.normalize("NFKC", unquote(text)).replace("。", ".").replace("\\", "")
     hits = []
     for variant in (text.lower(), plain.lower()):
@@ -680,10 +708,13 @@ def names_target(text, targets):
             if int(digits) in targets["ports"]:
                 hits.append(f"local port {int(digits)}")
         for token in re.findall(r"[\w.-]+", variant):
-            for name in {token, token.lstrip("-"), token[2:] if token[:1] == "-" else ""}:
+            # Sorted: a flag glued to its value (`-hNAME`) lists each reading, in one order.
+            for name in sorted({token, token.lstrip("-"), token[2:] if token[:1] == "-" else ""}):
                 name = name.rstrip(".")
-                hits += [p for p in targets["hosts"] if name and fnmatch.fnmatchcase(name, p)]
-    return ", ".join(dict.fromkeys(hits)) or None
+                hits.append(label(name, [p for p in targets["hosts"]
+                                         if name and fnmatch.fnmatchcase(name, p)],
+                                  command, HOST_UNSHOWN))
+    return ", ".join(dict.fromkeys(filter(None, hits))) or None
 
 
 def unquoted_expansion(text):
@@ -721,7 +752,7 @@ def database_reason(command, runs, targets):
     text = "\n".join([command] + [v for k, v in os.environ.items()
                                   if k.startswith(("PG", "MYSQL")) and "PASS" not in k])
     whys, reach = [], ""
-    named = names_target(text, targets)
+    named = names_target(text, targets, command)
     if named:
         whys.append(f"names the read-only target {named}")
     for port in sorted({DATABASES[r] for r in runs if DATABASES[r] in targets["ports"]}):

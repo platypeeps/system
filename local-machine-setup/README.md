@@ -107,8 +107,11 @@ names a guarded program is refused. A refusal asks the operator
 command and its target and decides each one (sd:14740); so does a
 broken file. One ask holds every refusal on the line and names every
 listed target the command may reach; where the guard cannot tell the
-target, it lists every listed context, or every listed host and port. A machine without the file is not guarded. Not covered: MCP tools, codex and opencode (no hook), and
-scripts or Makefiles the command runs.
+target, it lists every listed context, or every listed host and port.
+A context or host that a glob lists shows by its own name when the
+command holds it; a name from the environment is never printed.
+A machine without the file is not guarded. Not covered: MCP tools,
+codex and opencode (no hook), and scripts or Makefiles the command runs.
 It catches an agent's mistakes; it is not a security boundary: a
 command built to hide its target (a heredoc, process substitution, an
 encoded API path) can pass (sd:14690).

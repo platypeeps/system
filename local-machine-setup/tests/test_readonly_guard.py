@@ -508,8 +508,9 @@ class TextRules(Base):
         self.assertIsNone(guard.names_target("9" * 100000, targets))
         self.assertIsNone(guard.names_target("110199 101990", targets))
         self.assertEqual(guard.names_target("-p010199", targets), f"local port {PORT}")
+        # A decoded name is no text of the command: the label keeps it out.
         self.assertEqual(guard.names_target("-hDB%2Ero.example.test", targets),
-                         "*.ro.example.test")
+                         f"{guard.HOST_UNSHOWN} [listed as *.ro.example.test]")
         self.assertIsNone(guard.write_sign(""))
         self.assertTrue(guard.unquoted_expansion("a $"[:-1] + "$x"))
         self.assertFalse(guard.unquoted_expansion("'$x' \"\\$x\" $"))
@@ -655,6 +656,43 @@ class EveryTargetIsNamed(Base):
         self.write_targets({"kube_contexts": [RO, "ro-*"], "hosts": ["*.ro.example.test", "a.*"]})
         self.check(f"kubectl --context {RO} delete pod x", [RO, "ro-*"])
         self.check("curl -X POST https://a.ro.example.test/", ["*.ro.example.test", "a.*"])
+
+    def test_two_targets_one_pattern_lists_are_each_named(self):
+        """A glob lists many targets: the ask names each one, not the pattern alone."""
+        self.kubeconfig.write_text("current-context: b-prod.example.test\n")
+        rows = (
+            # The lane's repro: a --context and the current context, one pattern.
+            ("kubectl --context a-prod.example.test delete pod x && kubectl delete pod y",
+             ["a-prod.example.test", "b-prod.example.test", self.PROD]),
+            ("kubectl --context a-prod.example.test delete pod x && helm uninstall y",
+             ["a-prod.example.test", "b-prod.example.test", self.PROD]),
+            ("helm --kube-context a-prod.example.test uninstall y; "
+             "HELM_KUBECONTEXT=c-prod.example.test helm uninstall z",
+             ["a-prod.example.test", "c-prod.example.test"]),
+            ("curl -X POST https://a.ro.example.test/ https://b.ro.example.test/",
+             ["a.ro.example.test", "b.ro.example.test", self.HOST]),
+            ("curl -X POST -x proxy.ro.example.test https://dev.example.test/ && "
+             "curl -X DELETE https://b.ro.example.test/",
+             ["proxy.ro.example.test", "b.ro.example.test"]),
+            ("psql -h a.ro.example.test; psql -h b.ro.example.test",
+             ["a.ro.example.test", "b.ro.example.test", self.HOST]))
+        for command, labels in rows:
+            with self.subTest(command=command):
+                self.check(command, labels)
+
+    def test_a_target_the_command_does_not_show_is_not_printed(self):
+        """A name from the environment stays out; the ask lists every target instead."""
+        env = {"CTX": f"{SECRET}-prod.example.test", "HELM_KUBECONTEXT": f"{SECRET}-prod.example.test",
+               "PGHOST": f"{SECRET}.ro.example.test"}
+        for command, labels in (
+                ('kubectl --context "$CTX" delete pod x', self.KUBE),
+                ("helm uninstall y", self.KUBE),
+                ("psql -c 'select 1'", self.NET)):
+            with self.subTest(command=command):
+                self.assertEqual(self.bash(command, env), "ask", self.reason)
+                self.assertNotIn(SECRET, self.reason)
+                for label in labels:
+                    self.assertIn(label, self.reason)
 
     def test_every_part_of_a_random_line_has_its_targets_named(self):
         """Property: whatever parts share a line, the one ask holds each part's labels."""
