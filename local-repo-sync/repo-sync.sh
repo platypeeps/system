@@ -2593,14 +2593,16 @@ hyg_default() {
 }
 
 # Prints how <branch> landed on <compare-ref> and returns 0, or returns 1.
-# Three ways: the tip is an ancestor; the branch tree equals its merge base
-# (nothing left to land); or every path the branch changed since the merge
+# Four ways: the tip is an ancestor; the branch tree equals its merge base
+# (nothing left to land); every path the branch changed since the merge
 # base holds the same mode and object on the default branch, so the branch
-# adds nothing. The third covers a squash merge and a builder branch landed
-# inside a wider bundle squash (sd:9241); a branch landed and later
-# reverted fails it and stays. It reads trees only: no merge runs, so no
-# configured merge driver can hide an unlanded edit (sd:9241 review), and
-# report mode writes no object.
+# adds nothing; or each branch commit's patch is on the default branch.
+# The third covers a squash merge and a builder branch landed inside a
+# wider bundle squash (sd:9241); the fourth a rebase merge whose paths
+# changed again on the default branch since (sd:14702). A branch landed
+# and later reverted fails both and stays. It reads trees and patches
+# only: no merge runs, so no configured merge driver can hide an unlanded
+# edit (sd:9241 review), and report mode writes no object.
 hyg_merged() {
   if git -C "$1" merge-base --is-ancestor "$2" "$3" 2>/dev/null; then
     echo "ancestor"; return 0
@@ -2613,8 +2615,20 @@ hyg_merged() {
   fi
   # --ignore-submodules=none: a submodule's `ignore` setting must not hide
   # a changed gitlink the branch holds (sd:9241 review).
+  if hyg_paths_hold "$1" "$2" "$3" "$h_mt" "$h_bt"; then
+    echo "its paths hold on the default branch"; return 0
+  fi
+  if hyg_patches_landed "$1" "$2" "$3" "$h_mb"; then
+    echo "each commit's patch on the default branch"; return 0
+  fi
+  return 1
+}
+
+# Returns 0 when every path branch $2 changed between trees $4 and $5
+# holds the same mode and object on $3.
+hyg_paths_hold() {
   git -C "$1" -c core.quotePath=false diff-tree -r --no-renames --name-only \
-    --ignore-submodules=none "$h_mt" "$h_bt" 2>/dev/null > "$HYG_TMP/branch.paths" || return 1
+    --ignore-submodules=none "$4" "$5" 2>/dev/null > "$HYG_TMP/branch.paths" || return 1
   while IFS= read -r h_path; do
     # git still quotes a name holding a quote, tab or newline; such a name
     # cannot be looked up as printed, so the branch stays.
@@ -2627,7 +2641,34 @@ hyg_merged() {
     h_b=$(git -C "$1" --literal-pathspecs ls-tree "$3" -- "$h_path" 2>/dev/null) || return 1
     [ "$h_a" = "$h_b" ] || return 1
   done < "$HYG_TMP/branch.paths"
-  echo "its paths hold on the default branch"
+}
+
+# Writes the patch ids of the commits in range $2 of repo $1 to file $3,
+# sorted; $4 is -R for the reverse patches, else empty. --verbatim keeps
+# whitespace, which `git cherry` ignores (sd:9241 review); --binary keeps
+# two binary edits apart; --no-prefix keeps -R from swapping a/ and b/,
+# so a revert matches. The other flags pin what user config could change.
+hyg_patch_ids() {
+  git -C "$1" -c core.quotePath=false log -p $4 --no-merges --format='commit %H' \
+    --no-color --no-ext-diff --no-textconv --no-relative --no-renames --binary --no-prefix \
+    --ignore-submodules=none "$2" > "$HYG_TMP/patches" 2>/dev/null || return 1
+  git -C "$1" patch-id --verbatim < "$HYG_TMP/patches" > "$HYG_TMP/patch.ids" 2>/dev/null || return 1
+  cut -d ' ' -f 1 "$HYG_TMP/patch.ids" | sort -u > "$3"
+}
+
+# Returns 0 when branch $2 holds no merge commit, every one of its
+# commits has its patch on $3 since merge base $4, and no reverse of one
+# is there: `git cherry` without its whitespace blindness (sd:14702). A
+# merge commit has no patch to match, so one keeps the branch.
+hyg_patches_landed() {
+  h_mg=$(git -C "$1" rev-list --count --merges "$3..$2" 2>/dev/null) || return 1
+  [ "$h_mg" = 0 ] || return 1
+  hyg_patch_ids "$1" "$3..$2" "$HYG_TMP/ids.branch" "" || return 1
+  [ -s "$HYG_TMP/ids.branch" ] || return 1
+  hyg_patch_ids "$1" "$4..$3" "$HYG_TMP/ids.main" "" || return 1
+  [ -z "$(comm -23 "$HYG_TMP/ids.branch" "$HYG_TMP/ids.main")" ] || return 1
+  hyg_patch_ids "$1" "$3..$2" "$HYG_TMP/ids.revert" -R || return 1
+  [ -z "$(comm -12 "$HYG_TMP/ids.revert" "$HYG_TMP/ids.main")" ]
 }
 
 # Returns 0 when the pack's lane proves branch $2 of repo $1 landed at tip

@@ -1362,13 +1362,135 @@ class HygieneTest(unittest.TestCase):
 
         self.assertEqual(sha, f.branch_sha(repo, "reverted-squash"))
 
+    def rebase_merged(self, f, repo, name):
+        """Branch `name` with two commits on f.txt and g.txt, pushed, then
+        replayed onto main as a rebase merge does, each under a new id;
+        main then edits
+        f.txt again, so the path probe cannot prove it, and the remote
+        branch is deleted (GONE). Returns the branch tip."""
+        f.git(repo, "switch", "-q", "-c", name)
+        one = f.commit(repo, "f.txt", "one\n", "first")
+        two = f.commit(repo, "g.txt", "two\n", "second")
+        f.git(repo, "push", "-q", "-u", "origin", name)
+        f.git(repo, "switch", "-q", "main")
+        f.commit(repo, "other.txt", "other\n", "main moves on")
+        for sha in (one, two):
+            f.git(repo, "cherry-pick", sha)
+        f.commit(repo, "f.txt", "one\nmore\n", "main edits f.txt later")
+        f.git(repo, "push", "-q", "origin", "main")
+        bare = f.git(repo, "remote", "get-url", "origin")
+        f.git(bare, "branch", "-D", name)
+        return two
+
+    def test_a_rebase_merged_branch_is_deleted(self):
+        """NEW (sd:14702). A rebase merge replays each commit under a new
+        id; once main edits the same path again only the patches prove it
+        landed. Before: listed GONE, never deleted."""
+        f = self.fixture()
+        repo = f.repo()
+        sha = self.rebase_merged(f, repo, "rebased")
+
+        result = f.run("hygiene", "--apply", expect=0)
+
+        self.assertEqual("", f.branch_sha(repo, "rebased"), result.stdout)
+        self.assertIn(f"deleted branch rebased {sha} (landed by each commit's patch on the default branch",
+                      result.stdout)
+
+    def test_a_rebase_merged_branch_is_reported_in_report_mode(self):
+        """NEW (sd:14702). Report mode names it a delete, not GONE."""
+        f = self.fixture()
+        repo = f.repo()
+        sha = self.rebase_merged(f, repo, "rebased")
+
+        result = f.run("hygiene", expect=1)
+
+        self.assertEqual(sha, f.branch_sha(repo, "rebased"))
+        self.assertIn(f"would delete branch rebased {sha} (landed by each commit's patch", result.stdout)
+        self.assertNotIn("GONE", result.stdout)
+
+    def test_a_branch_with_one_unlanded_commit_stays(self):
+        """NEW (sd:14702). One commit replayed, one not: the branch stays."""
+        f = self.fixture()
+        repo = f.repo()
+        f.git(repo, "switch", "-q", "-c", "half")
+        one = f.commit(repo, "f.txt", "one\n", "first")
+        two = f.commit(repo, "g.txt", "two\n", "second")
+        f.git(repo, "switch", "-q", "main")
+        f.commit(repo, "other.txt", "other\n", "main moves on")
+        f.git(repo, "cherry-pick", one)
+        f.commit(repo, "f.txt", "one\nmore\n", "main edits f.txt later")
+        f.git(repo, "push", "-q", "origin", "main")
+
+        result = f.run("hygiene", "--apply", expect=0)
+
+        self.assertEqual(two, f.branch_sha(repo, "half"))
+        self.assertIn(f"LOCAL    branch half {two} (2 commit(s) on no remote ref)", result.stdout)
+
+    def test_a_rebase_merge_reverted_on_main_is_not_deleted(self):
+        """NEW (sd:14702). Both patches landed, then main reverted one: its
+        reverse patch is on main, so the branch stays."""
+        f = self.fixture()
+        repo = f.repo()
+        sha = self.rebase_merged(f, repo, "undone")
+        f.git(repo, "rm", "-q", "g.txt")
+        f.git(repo, "commit", "-q", "-m", "revert second")
+        f.git(repo, "push", "-q", "origin", "main")
+
+        result = f.run("hygiene", "--apply", expect=0)
+
+        self.assertEqual(sha, f.branch_sha(repo, "undone"))
+        self.assertIn("GONE     branch undone", result.stdout)
+
+    def test_a_rebase_merge_differing_only_in_whitespace_is_not_deleted(self):
+        """NEW (sd:14702). `git cherry` ignores whitespace; the patch ids
+        are verbatim, so a replay with other spacing does not match."""
+        f = self.fixture()
+        repo = f.repo()
+        f.git(repo, "switch", "-q", "-c", "spaced")
+        sha = f.commit(repo, "w.txt", "hello world\n", "branch")
+        f.git(repo, "switch", "-q", "main")
+        f.commit(repo, "w.txt", "hello   world\n", "landed with other spacing")
+        f.commit(repo, "w.txt", "hello   world\nmore\n", "main edits it later")
+        f.git(repo, "push", "-q", "origin", "main")
+
+        f.run("hygiene", "--apply", expect=0)
+
+        self.assertEqual(sha, f.branch_sha(repo, "spaced"))
+
+    def test_a_branch_holding_a_merge_commit_is_not_proved_by_patches(self):
+        """NEW (sd:14702). A merge commit has no patch to match; it may hold
+        a conflict resolution main never got, so the branch stays."""
+        f = self.fixture()
+        repo = f.repo()
+        f.git(repo, "switch", "-q", "-c", "side")
+        f.commit(repo, "s.txt", "side\n", "side")
+        f.git(repo, "switch", "-q", "main")
+        f.git(repo, "switch", "-q", "-c", "merged-in")
+        one = f.commit(repo, "f.txt", "one\n", "first")
+        f.git(repo, "merge", "-q", "--no-ff", "-m", "merge side", "side")
+        tip = f.git(repo, "rev-parse", "HEAD")
+        f.git(repo, "switch", "-q", "main")
+        f.commit(repo, "other.txt", "other\n", "main moves on")
+        f.git(repo, "cherry-pick", one)
+        f.commit(repo, "s.txt", "side\n", "side again")
+        f.commit(repo, "f.txt", "one\nmore\n", "main edits f.txt later")
+        f.git(repo, "push", "-q", "origin", "main")
+        f.git(repo, "branch", "-D", "side")
+
+        f.run("hygiene", "--apply", expect=0)
+
+        self.assertEqual(tip, f.branch_sha(repo, "merged-in"))
+
     def test_a_squash_whose_mode_changed_on_main_is_not_deleted(self):
         """NEW (review round 3). The squash landed an executable file and main
         dropped the bit later; same blob, different mode, so the branch
-        stays."""
+        stays. The branch holds two commits, so no one commit's patch
+        matches the squash: a one-commit squash is a rebase merge, which
+        counts as landed (sd:14702)."""
         f = self.fixture()
         repo = f.repo()
         f.git(repo, "switch", "-q", "-c", "mode-squash")
+        f.commit(repo, "notes.txt", "notes\n", "branch notes")
         (repo / "run.sh").write_text("#!/bin/sh\n")
         (repo / "run.sh").chmod(0o755)
         f.git(repo, "add", "run.sh")

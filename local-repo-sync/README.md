@@ -437,7 +437,9 @@ safe classes:
   ancestor, a tree equal to its merge base, or every path it changed
   holding the same content on the default branch (a squash merge, or a
   builder branch inside a wider bundle squash, sd:9241; read from the
-  trees, so no merge driver takes part);
+  trees, so no merge driver takes part), or each of its commits' patches
+  on the default branch with no merge commit and no revert (a rebase
+  merge, sd:14702; `git patch-id --verbatim`, so whitespace counts);
   the branch must also sit unmoved for `REPO_SYNC_HYGIENE_MIN_AGE` seconds
   (default 86400, at most 12 digits, read from its reflog), so a fresh
   branch survives;
