@@ -237,7 +237,7 @@ Delegates to: `local-bin-links`.
 
 ### `dotfiles`
 
-Install `.zshrc`, `.bash_aliases`, `.gitconfig`, `.gitignore_global`, `.ssh/config`, `.config/gh/config.yml`, `.prism/.env`, `.gito/.env`, `.aws/config`, `.vale.ini`, `.local/bin/sdm-login` from `dotfiles/<profile>/`, falling back to `dotfiles/common/`.
+Install `.zshrc`, `.bash_aliases`, `.gitconfig`, `.gitignore_global`, `.ssh/config`, `.config/gh/config.yml`, `.prism/.env`, `.gito/.env`, `.aws/config`, `.vale.ini`, `.config/ponytail/config.json`, `.local/bin/sdm-login` from `dotfiles/<profile>/`, falling back to `dotfiles/common/`.
 
 ### `envs`
 

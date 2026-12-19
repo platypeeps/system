@@ -163,7 +163,9 @@ FORCE=0
 # A command under .local/bin/ is a per-profile extra, not an entry here:
 # dotfile_list adds each one the profile's or common's folder carries
 # (sd:11269); examples/dotfiles/work/.local/bin/sdm-login is one.
-DOTFILES=".zshrc .zshenv .zprofile .bash_aliases .gitconfig .gitignore_global .ssh/config .config/gh/config.yml .prism/.env .gito/.env .aws/config .vale.ini"
+# .config/ponytail/config.json holds the ponytail plugin's default level
+# (sd:14786).
+DOTFILES=".zshrc .zshenv .zprofile .bash_aliases .gitconfig .gitignore_global .ssh/config .config/gh/config.yml .prism/.env .gito/.env .aws/config .vale.ini .config/ponytail/config.json"
 # Dotfiles installed 0600 rather than with cp's default mode. Not because
 # they hold secrets — capture refuses those — but because they sit where a
 # secret would go, and a world-readable ~/.gito/.env is how the last one
