@@ -463,7 +463,12 @@ class Walk(walker.Shell):
         server = last(server_flags)
         if server is not None:
             if is_dynamic(server):
-                return self.unresolved(tool, "its API server is computed")
+                # It may be any listed cluster, host or local port (sd:14740).
+                if any(self.protected[k] for k in ("kube_contexts", "hosts", "ports")):
+                    self.refuse(f"the guard cannot tell which cluster `{tool}` reaches "
+                                "(its API server is computed); write the server out",
+                                "kube net")
+                return None
             label = self.url_target(server)
             if label:
                 return label

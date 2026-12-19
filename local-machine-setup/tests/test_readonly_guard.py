@@ -612,6 +612,10 @@ class EveryTargetIsNamed(Base):
         (f"kubectl config use-context {OTHER} && kubectl delete pod x", KUBE),
         ("kubectl config view --raw", KUBE),
         ('kubectl config rename-context "$UNSET_CTX" y', KUBE),
+        # a computed API server may be any listed cluster, host or port
+        ('kubectl -s "$UNSET_SRV" delete pod x', KUBE + NET),
+        ('kubectl --server="$UNSET_SRV" delete pod x', KUBE + NET),
+        ('helm --kube-apiserver "$UNSET_SRV" uninstall y', KUBE + NET),
         # HTTP clients: a URL, route or config the guard cannot read
         ('curl -X POST "$UNSET_URL"', NET),
         ("curl -K cfg https://dev.example.test/", NET),
@@ -720,6 +724,10 @@ class HostsOnly(Base):
     def test_kubectl_is_not_fail_closed_when_no_context_is_listed(self):
         self.kubeconfig.unlink()
         self.assertEqual(self.bash("kubectl delete pod x"), "allow")
+
+    def test_a_computed_api_server_asks_when_only_hosts_are_listed(self):
+        self.assertEqual(self.bash('kubectl -s "$UNSET_SRV" delete pod x'), "ask")
+        self.assertIn("*.ro.example.test", self.reason)
 
 
 class Overlay(Base):
