@@ -437,6 +437,7 @@ case "$SUITE_LEG" in
     run_suite lib-reclaim "$PYTHON" lib/tests/test_reclaim.py -v
     run_suite lib-runtime-move "$PYTHON" lib/tests/test_runtime_move.py -v
     run_suite lib-brew-python "$PYTHON" lib/tests/test_brew_python.py -v
+    run_suite lib-program-paths "$PYTHON" lib/tests/test_program_paths.py -v
     # machine-setup alone took 887 s against sd-check's 900 s (sd:6504),
     # so it runs in parts, each the test modules of some stages
     # (sd:13794): `make test SUITE=machine-setup-1` runs what a change to

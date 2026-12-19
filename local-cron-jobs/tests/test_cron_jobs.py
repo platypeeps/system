@@ -50,6 +50,7 @@ LIB_CONFIG = FOLDER.parent / "lib" / "config.sh"
 LIB_BOUNDED = FOLDER.parent / "lib" / "bounded.sh"
 LIB_QUARANTINE = FOLDER.parent / "lib" / "claude_quarantine.sh"
 LIB_MOVE = FOLDER.parent / "lib" / "runtime_move.py"
+LIB_PATHS = FOLDER.parent / "lib" / "program_paths.py"
 MIRROR_SYNC_DIR = FOLDER.parent / "local-mirror-sync"
 
 # The fake agent: one file for argv and one for the environment it was
@@ -97,6 +98,8 @@ class Fixture:
         shutil.copy(LIB_QUARANTINE, self.tmp / "lib" / "claude_quarantine.sh")
         if LIB_MOVE.exists():
             shutil.copy(LIB_MOVE, self.tmp / "lib" / "runtime_move.py")
+        if LIB_PATHS.exists():
+            shutil.copy(LIB_PATHS, self.tmp / "lib" / "program_paths.py")
         if (FOLDER / "logs_move.py").exists():
             shutil.copy(FOLDER / "logs_move.py", self.folder / "logs_move.py")
         # The backup jobs run these tracked scripts beside them (sd:13528).
@@ -2143,6 +2146,25 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
             self.assertIn(f"file: {self.fx.jobs / (job + '.job')}\n", one.stdout)
         installed = self.fx.home / "Library" / "LaunchAgents"
         self.assertEqual(list(installed.glob("*.plist")), [], "list wrote a plist")
+
+    def test_list_names_a_program_the_command_runs_that_is_gone(self):
+        """sd:14872: a pack delete left a job exiting 127; doctor reads
+        these lines. The job still loads: install is not refused."""
+        gone = self.fx.tmp / "pack" / "bin" / "sd-db"
+        here = self.fx.tmp / "pack" / "bin" / "sd"
+        here.parent.mkdir(parents=True)
+        here.write_text("#!/bin/sh\n")
+        self.fx.write_job("gone", f'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="\\"{gone}\\" backup"\n')
+        self.fx.write_job("here", f'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="sh \\"{here}\\" db"\n')
+        self.fx.write_job("prompt", 'JOB_SCHEDULE="0 3 * * *"\nJOB_PROMPT="hello"\n')
+        result = self.run_script("list", "gone")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"missing program: {gone}\n", result.stdout)
+        for job in ("here", "prompt"):
+            result = self.run_script("list", job)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn("missing program", result.stdout)
+            self.assertNotIn("unchecked", result.stdout)
 
     def test_dirs_names_the_folders_the_shell_reads(self):
         """sd:10797: machine-setup modelled this lookup in Python, which
