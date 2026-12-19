@@ -121,7 +121,8 @@ to it. A profile with only one file is therefore almost exactly `common`.
 A `!name` line in `<profile>.<kind>` drops the entry `common.<kind>` lists as
 `name`, or as `<tap>/name`; an entry's name is its first word, and a `.release`
 entry's is its first bin. `capture` keeps `!` lines. A formula still installed
-under one is `extra` in `status`.
+under one is `extra` in `status`. A plugin or skill a `!` line names is
+`EXTRA` too, and `update tooling --apply` removes it.
 
 Each kind is one file, `<name>.<kind>`; REFERENCE.md, "Profile kinds", says
 what each line holds.
@@ -144,7 +145,7 @@ what each line holds.
 | `.unity` | Unity editor modules |
 | `.npm` | global npm CLIs |
 | `.plugin` | Claude Code plugins, as `<plugin>@<marketplace> <source>` |
-| `.skill` | global agent skills, as `<skill> <source>` |
+| `.skill` | global agent skills, as `<skill> <source>` (`aws:<profile>` for AWS) |
 | `.sdconfig` | per-machine pack settings |
 | `.mailto` | the app that answers mailto: links |
 

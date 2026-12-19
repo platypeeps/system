@@ -1,5 +1,7 @@
-# Global agent skills every machine carries: <skill> <source>. A
-# <profile>.skill line "!<skill>" drops one on that profile. capture does not
+# Global agent skills every machine carries: <skill> <source>, the source
+# aws:<profile> for an AWS Agent Toolkit skill. A <profile>.skill line
+# "!<skill>" drops one on that profile, and update tooling --apply removes
+# it where the skills CLI or the AWS toolkit installed it. capture does not
 # write this file.
 # README's bootstrap copies this file, so the sample stays a comment:
 # example-skill example-owner/example-repo
