@@ -36,6 +36,7 @@ if [ "$(basename "$0")" = aws ]; then
 else
   echo "$(basename "$0") $*" >> "$CALL_LOG"
 fi
+echo "$(pwd -P)" >> "$CWD_LOG"
 case "$(basename "$0") $*" in
   *"$FAIL_ON"*) [ -n "$FAIL_ON" ] && { echo "a first line"; echo "$FAIL_MSG" >&2; echo >&2; exit 1; } ;;
 esac
@@ -90,6 +91,7 @@ class RosterCase(unittest.TestCase):
             **fixture_config.env(self.config_root),
             "SYSTEM_TOOLS_LABEL_PREFIX": fixture_config.LABEL_PREFIX,
             "CALL_LOG": str(self.log),
+            "CWD_LOG": str(self.log.with_name("cwd.log")),
             "FAIL_ON": fail_on,
             "FAIL_MSG": fail_msg,
         }
@@ -116,10 +118,19 @@ class RosterCase(unittest.TestCase):
             (folder / "SKILL.md").write_text("---\nname: x\n---\n")
             (folder / ".aws-skill-metadata").write_text('{"version": "v1"}')
 
-    def record_plugins(self, *names):
-        """Claude Code's own install record, which an uninstall edits."""
+    def record_plugins(self, *names, local=()):
+        """Claude Code's own install record, which an uninstall edits;
+        `local` holds (name, projectPath) pairs at local scope."""
+        plugins = {n: [{"scope": "user", "version": "1.0.0"}] for n in names}
+        for name, path in local:
+            plugins.setdefault(name, []).append(
+                {"scope": "local", "projectPath": str(path), "version": "1.0.0"})
         (self.claude_dir / "plugins/installed_plugins.json").write_text(json.dumps(
-            {"version": 2, "plugins": {n: [{"scope": "user", "version": "1.0.0"}] for n in names}}))
+            {"version": 2, "plugins": plugins}))
+
+    def cwds(self):
+        path = self.log.with_name("cwd.log")
+        return path.read_text().splitlines() if path.exists() else []
 
     def hold_skills(self, **sources):
         lock = self.home / ".agents/.skill-lock.json"
@@ -237,12 +248,76 @@ class ToolingRosterTest(RosterCase):
 
         self.assertEqual(out.count("DIFFERS plugin roster line"), len(bad), out)
         self.assertEqual(out.count("DIFFERS skill roster line"), 2, out)
-        self.assertIn("is malformed; want '<plugin>@<marketplace> <source>'", out)
+        self.assertIn("is malformed; want '<plugin>@<marketplace> <source> [local:<checkout>]'", out)
         self.assertIn("caf\\xe9@m", out)
         self.assertEqual(self.calls(), [
             "claude plugin marketplace add example-owner/example-market",
             "claude plugin install -s user good@example-market",
         ])
+
+    def test_a_local_line_installs_at_local_scope_in_its_checkout(self):
+        """sd:14804: `local:<checkout>` installs the plugin at local scope,
+        run in that checkout; a user-scope install does not count for it."""
+        checkout = self.home / "repos/example-repo"
+        checkout.mkdir(parents=True)
+        self.roster("common.plugin", "alpha@example-market example-owner/example-market"
+                    f" local:{checkout}\n")
+        self.record_plugins("claude-hud@claude-hud", "alpha@example-market")
+        self.hold_plugin("alpha", "other-market")
+
+        dry = self.run_tooling()
+        self.assertIn(f"MISSING plugin alpha@example-market local:{checkout}", dry)
+        self.assertIn(f"[dry-run] env -C {checkout} claude plugin install -s local alpha@example-market", dry)
+        self.assertEqual(self.calls(), [])
+
+        self.run_tooling("--apply")
+        self.assertEqual(self.calls(), [
+            "claude plugin marketplace add example-owner/example-market",
+            "claude plugin install -s local alpha@example-market",
+        ])
+        self.assertEqual(self.cwds()[-1], str(checkout.resolve()))
+
+    def test_a_tilde_checkout_is_under_home_and_a_recorded_one_is_ok(self):
+        checkout = self.home / "repos/example-repo"
+        checkout.mkdir(parents=True)
+        self.roster("common.plugin", "alpha@example-market example-owner/example-market"
+                    " local:~/repos/example-repo\n"
+                    "alpha@example-market example-owner/example-market\n")
+        self.hold_plugin("alpha", "example-market")
+        self.record_plugins("claude-hud@claude-hud", local=[("alpha@example-market", checkout.resolve())])
+
+        out = self.run_tooling("--apply")
+
+        self.assertIn("ok      plugin alpha@example-market local:~/repos/example-repo", out)
+        self.assertIn("MISSING plugin alpha@example-market\n", out)
+        self.assertEqual(self.calls(), ["claude plugin install -s user alpha@example-market"])
+
+    def test_a_local_line_without_its_checkout_is_skipped(self):
+        self.roster("common.plugin", "alpha@example-market example-owner/example-market"
+                    " local:~/repos/absent\n")
+
+        out = self.run_tooling("--apply")
+
+        self.assertIn("SKIP    plugin alpha@example-market local:~/repos/absent:"
+                      " no such checkout; not installed", out)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_local_word_that_is_not_a_clean_absolute_path_is_malformed(self):
+        bad = ["local:relative/repo", "local:/a/../b", "local://x", "local:~other/x",
+               "local:/a/./b", "local:/a/", "local:", "local:/caf\u00e9", "local:/" + "x" * 1001,
+               "remote:/a"]
+        for word in bad:
+            with self.subTest(word=word[:40]):
+                entries, report = agent_roster.parse("plugin", [f"a@m example-owner/m {word}"])
+                self.assertEqual(entries, {})
+                self.assertEqual(len(report), 1)
+                self.assertIn("is malformed", report[0])
+        for word in ("local:/", "local:~", "local:~/", "local:/a/b-c_d.e", "local:~/repos/x"):
+            with self.subTest(word=word):
+                entries, report = agent_roster.parse("plugin", [f"a@m example-owner/m {word}"])
+                self.assertEqual((list(entries), report), ([("a@m", word)], []))
+        entries, report = agent_roster.parse("skill", ["s example-owner/s local:/a"])
+        self.assertEqual(entries, {})
 
     def test_two_sources_for_one_marketplace_install_nothing_from_it(self):
         self.roster("common.plugin", "alpha@example-market example-owner/one\n"
@@ -625,7 +700,10 @@ class RosterLineProperty(unittest.TestCase):
                         self.assertNotIn("\t", row)
                         self.assertLess(len(row), 200)
                         self.assertTrue(row.isascii())
-                    for name, source in entries.items():
+                    for (name, where), source in entries.items():
+                        if where:
+                            self.assertTrue(agent_roster.local_ok(where))
+                            self.assertNotIn("..", where.split("/"))
                         for part in name.split("@"):
                             self.assertRegex(part, r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
                         self.assertFalse(source.startswith("-"))

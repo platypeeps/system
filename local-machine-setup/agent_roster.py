@@ -5,6 +5,7 @@ Reads the roster lines of one kind on stdin, as `manifest plugin` or
 prints rows the tooling stage acts on (sd:14732):
 
     plugin<TAB><plugin>@<marketplace><TAB><marketplace source or empty>
+    plugin-local<TAB><plugin>@<marketplace><TAB><checkout><TAB><source or empty>
     skill<TAB><skill><TAB><source>
     remove-plugin<TAB><plugin>@<marketplace>
     remove-skill<TAB><skill><TAB>skills|aws
@@ -15,7 +16,9 @@ here. Every other row is a report line, printed
 as it is. An opt-in tool (OPT_IN) installs only where the profile's
 .optional names it, read from AR_OPTIONAL, one name a line (sd:11296).
 
-Roster lines:  plugin  `<plugin>@<marketplace> <marketplace source>`
+Roster lines:  plugin  `<plugin>@<marketplace> <marketplace source>`, and a
+                       third word `local:<checkout>` installs it at local
+                       scope in that checkout, `/` or `~/` (sd:14804)
                skill   `<skill> <source>`, the source `aws:<profile>` for
                        an AWS Agent Toolkit skill
 The name comes first, so a `!name` line drops it as in every manifest.
@@ -30,6 +33,7 @@ kind) nothing held beyond the roster is reported.
 import argparse
 import json
 import os
+import posixpath
 import re
 import sys
 from pathlib import Path
@@ -44,6 +48,17 @@ OPT_IN = ("jev", "claude-mem")
 ALWAYS = "claude-hud"
 # AWS profiles a roster line may not install with (the auto-mode deny list).
 AWS_REFUSED = re.compile(r"(default|admin-.*)\Z")
+# A checkout: absolute or under ~/, printable ASCII, capped like PATH_MAX.
+LOCAL = re.compile(r"local:(~|~/[\x21-\x7e]{0,1000}|/[\x21-\x7e]{0,1000})\Z")
+
+
+def local_ok(word):
+    """A `local:` word naming a normalized path: no `.`, `..` or `//`."""
+    if not LOCAL.match(word):
+        return False
+    path = word[6:]
+    path = "/" + path[2:] if path.startswith("~") else path
+    return path == "/" or (posixpath.normpath(path) == path and not path.startswith("//"))
 
 
 def shown(line):
@@ -53,11 +68,13 @@ def shown(line):
 
 
 def parse(kind, lines):
-    """(entries, report): entries maps name to source, in roster order."""
+    """(entries, report): entries maps (name, where) to source, in roster
+    order; where is a plugin line's `local:<checkout>` word, else empty."""
     entries, report, sources = {}, [], {}
-    want = "<plugin>@<marketplace> <source>" if kind == "plugin" else "<skill> <source>"
+    want = "<plugin>@<marketplace> <source> [local:<checkout>]" if kind == "plugin" else "<skill> <source>"
     for line in lines:
         words = line.split()
+        where = words.pop() if kind == "plugin" and len(words) == 3 and local_ok(words[2]) else ""
         ok = len(words) == 2 and SOURCE.match(words[1])
         if ok and kind == "plugin":
             parts = words[0].split("@")
@@ -72,18 +89,19 @@ def parse(kind, lines):
             report.append(f"  DIFFERS skill {name}: profile {source[4:]} is refused; not installed")
             continue
         sources.setdefault(name, set()).add(source)
-        entries.setdefault(name, source)
+        entries.setdefault((name, where), source)
     if kind == "plugin":
         # One marketplace has one source; two lines that disagree name both.
         market = {}
-        for name in entries:
+        for name, _ in entries:
             market.setdefault(name.split("@")[1], set()).update(sources[name])
-        for name in list(entries):
+        for name in sources:
             if len(market[name.split("@")[1]]) > 1:
                 sources[name] = market[name.split("@")[1]]
-    for name in list(entries):
+    for name in sources:
         if len(sources[name]) > 1:
-            del entries[name]
+            for key in [k for k in entries if k[0] == name]:
+                del entries[key]
             report.append(f"  DIFFERS {kind} {name}: roster lines name two sources"
                           f" ({' '.join(sorted(sources[name]))}); not installed")
     return entries, report
@@ -104,10 +122,11 @@ def gated(kind, name, short, opted):
 
 
 def held_plugins(plugins_dir):
-    """`plugin@market` names with a version folder in the cache that Claude
-    Code also records at user scope, or None when the record does not read.
+    """(`plugin@market`, where) pairs with a version folder in the cache
+    that Claude Code also records, where empty at user scope and the
+    projectPath at local scope; None when the record does not read.
     An uninstall edits the record and may leave the cache; a stale record
-    may outlive the cache. With no record, the cache alone."""
+    may outlive the cache. With no record, the cache alone, at user scope."""
     try:
         cached = {f"{p.name}@{m.name}" for m in (plugins_dir / "cache").iterdir() if m.is_dir()
                   for p in m.iterdir() if has_version(p)}
@@ -116,14 +135,27 @@ def held_plugins(plugins_dir):
     try:
         record = json.loads((plugins_dir / "installed_plugins.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return cached
+        return {(name, "") for name in cached}
     except (OSError, ValueError):
         return None
     held = record.get("plugins") if isinstance(record, dict) else None
     if not isinstance(held, dict) or not all(isinstance(v, list) for v in held.values()):
         return None
-    return cached & {name for name, installs in held.items()
-                     if any(isinstance(i, dict) and i.get("scope") == "user" for i in installs)}
+    pairs = set()
+    for name, installs in held.items():
+        for i in installs:
+            if name in cached and isinstance(i, dict) and i.get("scope") == "user":
+                pairs.add((name, ""))
+            elif name in cached and isinstance(i, dict) and i.get("scope") == "local" \
+                    and isinstance(i.get("projectPath"), str):
+                pairs.add((name, i["projectPath"]))
+    return pairs
+
+
+def checkout_of(where, home):
+    """The folder a `local:` word names, `~` read as HOME."""
+    path = where[6:]
+    return str(home) + path[1:] if path.startswith("~") else path
 
 
 def extra_line(kind, name, drops):
@@ -140,22 +172,34 @@ def plugins(entries, home, opted, extra, drops, named):
         return ["  DIFFERS plugin record ~/.claude/plugins/installed_plugins.json does not read;"
                 " plugins not checked"]
     rows = []
-    for name, source in entries.items():
+    for (name, where), source in entries.items():
         plugin, market = name.split("@")
         skip = gated("plugin", name, plugin, opted)
         if skip:
             rows.append(skip)
             continue
-        if name in held:
-            rows.append(f"  ok      plugin {name}")
+        checkout = checkout_of(where, home) if where else ""
+        # The roster's own word: checked printable ASCII, never cut short.
+        label = f"{name} {where}" if where else name
+        if where and not checkout.isprintable():
+            rows.append(f"  DIFFERS plugin {label}: HOME is not printable; not installed")
             continue
-        rows.append(f"  MISSING plugin {name}")
+        if where and not os.path.isdir(checkout):
+            rows.append(f"  SKIP    plugin {label}: no such checkout; not installed")
+            continue
+        # Claude Code records the folder it ran in, a link resolved.
+        keys = {(name, checkout), (name, os.path.realpath(checkout))} if where else {(name, "")}
+        if keys & held:
+            rows.append(f"  ok      plugin {label}")
+            continue
+        rows.append(f"  MISSING plugin {label}")
         # Each row carries the source while the marketplace is absent: the
         # stage adds it once and holds the rest when the add fails.
-        here = (plugins_dir / "marketplaces" / market).is_dir()
-        rows.append(f"plugin\t{name}\t{'' if here else source}")
+        source = "" if (plugins_dir / "marketplaces" / market).is_dir() else source
+        rows.append(f"plugin-local\t{name}\t{checkout}\t{source}" if where else f"plugin\t{name}\t{source}")
     if extra:
-        for name in sorted(held):
+        held = sorted(name for name, where in held if not where)
+        for name in held:
             plugin = name.split("@")[0]
             if name not in named and plugin != ALWAYS and plugin not in opted:
                 line, remove = extra_line("plugin", name, drops)
@@ -187,7 +231,7 @@ def skills(entries, home, opted, extra, drops, named):
     skills_dir = home / ".agents/skills"
     aws = aws_held(skills_dir)
     rows = []
-    for skill, source in entries.items():
+    for (skill, _), source in entries.items():
         skip = gated("skill", skill, skill, opted)
         if skip:
             rows.append(skip)
