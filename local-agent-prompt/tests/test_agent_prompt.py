@@ -708,7 +708,30 @@ class PromptDistribution(unittest.TestCase):
         self.overlay.write_text("# Operator\n\n" + "Use the example.test voice.\n" * 700)
         self.run_script("refresh", "--apply")
         out = self.run_script("status").stdout
-        self.assertRegex(out, r"DIFFERS codex block is \d+ bytes, over the 16384-byte cap")
+        self.assertRegex(out, r"DIFFERS gemini .* is \d+ bytes, over the 16384-byte cap")
+
+    def test_status_counts_the_machine_section_outside_the_block(self):
+        # sd:14783: the block fit, but the file with its hand-written
+        # machine section passed the cap the tool reads.
+        # Codex reads 32 KiB, so its larger section stays under its cap.
+        section = {"claude": 9000, "gemini": 3500, "codex": 9000}
+        for label, size in section.items():
+            self.targets[label].write_text("# Machine\n\n" + "x" * size + "\n")
+        # Before the first refresh the file has no block: status counts
+        # the file refresh will write, the same bytes as after it.
+        before = self.run_script("status").stdout
+        self.run_script("refresh", "--apply")
+        out = self.run_script("status").stdout
+        for label, cap in (("claude", 24576), ("gemini", 16384)):
+            whole = len(self.targets[label].read_bytes())
+            line = f"DIFFERS {label} {self.targets[label]} is {whole} bytes, over the {cap}-byte cap"
+            with self.subTest(target=label):
+                self.assertGreater(whole, cap)
+                self.assertIn(line, before)
+                self.assertIn(line, out)
+        self.assertGreater(len(self.targets["codex"].read_bytes()), 16384)
+        for label in ("codex", "copilot", "opencode"):
+            self.assertNotIn(f"DIFFERS {label}", out)
 
     def test_status_flags_each_claude_rule_file_the_block_replaces(self):
         """sd:3031: shared.md holds the user rules, so a ~/.claude/rules file is drift."""
@@ -724,6 +747,177 @@ class PromptDistribution(unittest.TestCase):
         self.assertIn(f"DIFFERS {rules / 'merge-lane.md'} — shared.md holds the user rules", out)
         self.assertNotIn("notes.txt", out)
         self.assertEqual("# Merge lane (integrator sessions)\n", (rules / "merge-lane.md").read_text())
+
+    def fake_host(self, name="Example-Host"):
+        """Put a `hostname` on PATH that prints name; return its section file."""
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        fake = bin_dir / "hostname"
+        fake.write_text(f"#!/bin/sh\necho {name}\n")
+        fake.chmod(0o755)
+        self.env["PATH"] = f"{bin_dir}:{os.environ['PATH']}"
+        return self.config / "agent-prompt" / f"{name.lower()}.md"
+
+    def write_host_file(self, text=b"# This machine\n\nUse the example.test voice.\n"):
+        host = self.fake_host()
+        host.parent.mkdir(parents=True, exist_ok=True)
+        host.write_bytes(text)
+        return host
+
+    def test_the_host_file_lands_below_the_claude_block_alone(self):
+        # sd:14787: a reinstall leaves no section; refresh writes it back.
+        self.write_host_file()
+        self.run_script("refresh", "--apply")
+        claude = self.targets["claude"].read_bytes()
+        self.assertTrue(claude.endswith(END + b"\n\n# This machine\n\nUse the example.test voice.\n"), claude[-200:])
+        for label in ("codex", "gemini", "copilot", "opencode"):
+            with self.subTest(target=label):
+                self.assertNotIn(b"# This machine", self.targets[label].read_bytes())
+        out = self.run_script("status").stdout
+        self.assertIn("ok      claude machine section", out)
+        self.assertNotIn("DIFFERS", out)
+        before = self.snapshot()
+        self.run_script("refresh", "--apply")
+        self.assertEqual(before, self.snapshot())
+
+    def test_capture_copies_the_hand_written_section_to_the_host_file(self):
+        self.run_script("refresh", "--apply")
+        claude = self.targets["claude"]
+        claude.write_bytes(claude.read_bytes() + b"\n# This machine\n\nold rule\n")
+        host = self.fake_host()
+        self.assertIn("DIFFERS claude: the text below the block is in no file", self.run_script("status").stdout)
+        self.run_script("capture", "claude")
+        self.assertFalse(host.exists())
+        self.run_script("capture", "claude", "--apply")
+        self.assertEqual(b"# This machine\n\nold rule\n", host.read_bytes())
+        self.assertNotIn("DIFFERS", self.run_script("status").stdout)
+        claude.unlink()
+        self.run_script("refresh", "--apply")
+        self.assertTrue(claude.read_bytes().endswith(END + b"\n\n# This machine\n\nold rule\n"))
+
+    def test_a_moved_host_file_is_stale_and_refresh_writes_it(self):
+        host = self.write_host_file()
+        self.run_script("refresh", "--apply")
+        host.write_bytes(b"# This machine\n\nnew rule\n")
+        self.assertIn("STALE   claude machine section", self.run_script("status").stdout)
+        self.run_script("refresh", "--apply")
+        self.assertTrue(self.targets["claude"].read_bytes().endswith(END + b"\n\n# This machine\n\nnew rule\n"))
+
+    def test_an_edit_below_the_block_is_kept_until_captured(self):
+        host = self.write_host_file()
+        self.run_script("refresh", "--apply")
+        claude = self.targets["claude"]
+        edited = claude.read_bytes() + b"added in place\n"
+        claude.write_bytes(edited)
+        self.assertIn("DIFFERS claude machine section", self.run_script("status").stdout)
+        out = self.run_script("refresh", "--apply", expected=2).stdout
+        self.assertIn("kept    claude machine section", out)
+        self.assertEqual(edited, claude.read_bytes())
+        self.run_script("capture", "claude", "--apply")
+        self.assertTrue(host.read_bytes().endswith(b"added in place\n"))
+        self.run_script("refresh", "--apply")
+        self.assertEqual(edited, claude.read_bytes())
+
+    def test_capture_refuses_when_the_host_file_moved_too(self):
+        # Review blocker: capture overwrote an independent host file edit.
+        host = self.write_host_file()
+        self.run_script("refresh", "--apply")
+        claude = self.targets["claude"]
+        claude.write_bytes(claude.read_bytes() + b"added in place\n")
+        moved = host.read_bytes() + b"host file moved too\n"
+        host.write_bytes(moved)
+        result = self.run_script("capture", "claude", "--apply", expected=1)
+        self.assertIn("both", result.stderr)
+        self.assertEqual(moved, host.read_bytes())
+
+    def test_capture_refuses_a_hand_made_host_file_it_never_recorded(self):
+        self.run_script("refresh", "--apply")
+        claude = self.targets["claude"]
+        claude.write_bytes(claude.read_bytes() + b"\n# This machine\n\nold rule\n")
+        host = self.write_host_file(b"# This machine\n\nhand-made\n")
+        self.run_script("capture", "claude", "--apply", expected=1)
+        self.assertEqual(b"# This machine\n\nhand-made\n", host.read_bytes())
+
+    def test_capture_checks_the_markers_before_writing_the_host_file(self):
+        # Review blocker: a second start marker passed, and capture wrote.
+        self.run_script("refresh", "--apply")
+        claude = self.targets["claude"]
+        claude.write_bytes(BEGIN + b"\n" + claude.read_bytes() + b"\n# This machine\n\nold rule\n")
+        host = self.fake_host()
+        self.run_script("capture", "claude", "--apply", expected=1)
+        self.assertFalse(host.exists())
+
+    def test_a_matching_section_gets_its_baseline_and_then_reads_stale(self):
+        # Review blocker: a section already equal to the host file got no
+        # record, so a later host file edit read as an edit in place.
+        self.run_script("refresh", "--apply")
+        claude = self.targets["claude"]
+        claude.write_bytes(claude.read_bytes() + b"\n# This machine\n\nold rule\n")
+        host = self.write_host_file(b"# This machine\n\nold rule\n")
+        self.run_script("refresh", "--apply")
+        host.write_bytes(b"# This machine\n\nnew rule\n")
+        self.assertIn("STALE   claude machine section", self.run_script("status").stdout)
+        self.run_script("refresh", "--apply")
+        self.assertTrue(claude.read_bytes().endswith(END + b"\n\n# This machine\n\nnew rule\n"))
+
+    def test_a_recreated_target_with_no_block_gets_its_section_back(self):
+        # Review round 3: a reinstall left CLAUDE.md with one include line
+        # and the state folder kept its record, so the empty section read
+        # as an edit, and the capture status named erased the host file.
+        host = self.write_host_file()
+        rules = host.read_bytes()
+        self.run_script("refresh", "--apply")
+        claude = self.targets["claude"]
+        claude.write_bytes(b"@RTK.md\n")
+        self.assertNotIn("DIFFERS claude machine section", self.run_script("status").stdout)
+        self.run_script("refresh", "--apply")
+        self.assertTrue(claude.read_bytes().startswith(b"@RTK.md\n"))
+        self.assertTrue(claude.read_bytes().endswith(END + b"\n\n" + rules))
+        self.run_script("capture", "claude", "--apply")
+        self.assertEqual(rules, host.read_bytes())
+
+    def test_a_deleted_section_is_not_restored_without_force(self):
+        # Review blocker: deleting the whole section read as stale.
+        self.write_host_file()
+        self.run_script("refresh", "--apply")
+        claude = self.targets["claude"]
+        cut = claude.read_bytes()
+        cut = cut[:cut.find(END) + len(END)] + b"\n"
+        claude.write_bytes(cut)
+        self.assertIn("DIFFERS claude machine section", self.run_script("status").stdout)
+        self.run_script("refresh", "--apply", expected=2)
+        self.assertEqual(cut, claude.read_bytes())
+
+    def test_force_saves_the_replaced_section(self):
+        host = self.write_host_file()
+        self.run_script("refresh", "--apply")
+        claude = self.targets["claude"]
+        claude.write_bytes(claude.read_bytes() + b"added in place\n")
+        self.run_script("refresh", "--apply", "--force")
+        self.assertTrue(claude.read_bytes().endswith(END + b"\n\n" + host.read_bytes()))
+        saved = list(self.state.glob("claude.machine.replaced-*.md"))
+        self.assertEqual(1, len(saved))
+        self.assertTrue(saved[0].read_bytes().endswith(b"added in place\n"))
+
+    def test_a_host_file_holding_a_marker_writes_nothing(self):
+        self.write_host_file(b"# This machine\n" + END + b"\n")
+        result = self.run_script("refresh", "--apply", expected=1)
+        self.assertIn("marker", result.stderr)
+        self.assertFalse(self.targets["claude"].exists())
+
+    def test_status_counts_the_host_file_against_the_claude_cap(self):
+        self.write_host_file(b"# This machine\n\n" + b"x" * 20000 + b"\n")
+        line = "DIFFERS claude " + str(self.targets["claude"])
+        self.assertIn(line, self.run_script("status").stdout)
+        self.run_script("refresh", "--apply")
+        self.assertIn(line + f" is {len(self.targets['claude'].read_bytes())} bytes", self.run_script("status").stdout)
+
+    def test_a_host_named_local_is_not_the_overlay(self):
+        self.overlay.parent.mkdir(parents=True)
+        self.overlay.write_bytes(b"# Operator\n\nprivate rule\n")
+        self.fake_host("local")
+        self.run_script("refresh", "--apply")
+        self.assertEqual(1, self.targets["claude"].read_bytes().count(b"private rule"))
 
 
 def all_rules():
@@ -790,19 +984,28 @@ class SharedPolicy(unittest.TestCase):
         self.assertIn("`sd builds beat --start`", rule)
         self.assertNotIn("sd assignments", rule)
 
-    def test_the_round_three_rule_asks_for_a_recorded_ruling_per_item(self):
-        # sd:10204: rounds counted per build run let one item pass 20 review rounds; a
-        # lane blocker was retried with no ruling, and a parked one came back twice.
+    def test_the_round_three_rule_ships_and_files_the_rest(self):
+        # sd:14521: at round 3 the item ships; a fix covers the reported
+        # instance, every other finding becomes a follow-up item, none dropped.
         source = all_rules()
-        rule = next(line for line in source.splitlines() if "after round 3" in line)
-        self.assertIn("builder and lane rounds together", rule)
-        self.assertIn("--kind decision", rule)
-        self.assertIn("repro or test", rule)
-        self.assertIn("fix or reject a lane blocker", rule)
-        # sd:11111: chained after "after round 3 ... then", the lane-blocker clause
-        # read as round 3 only and set "file" beside "never file"; keep it apart.
-        self.assertIn(". At any round, fix or reject a lane blocker; never retry or file it", rule)
-        self.assertNotIn("; then fix or reject a lane blocker", rule)
+        rule = next(line for line in source.splitlines() if line.startswith("At round 3"))
+        self.assertIn("builder and lane rounds counted together", rule)
+        self.assertIn("data-loss, secret-leak or normal path once, proven by its failing test", rule)
+        # Review of sd:14521: a data-loss or secret-leak blocker found at
+        # round 3 is fixed too, never filed and shipped.
+        self.assertIn("and every new data-loss or secret-leak blocker", rule)
+        self.assertIn("file every other finding as an advisory item; then ship", rule)
+        self.assertNotIn("every new finding as an advisory item", rule)
+        self.assertIn("Drop nothing", rule)
+        follow = next(line for line in source.splitlines() if line.startswith("Note each follow-up"))
+        self.assertIn("on the PR and track it as an sd item", follow)
+        self.assertIn("name only its key on the PR", follow)
+        # The lead's per-blocker ruling and the class-fix rounds are gone.
+        for gone in ("after round 3", "stop single-finding fixes", "names the class in the brief",
+                     "Send the next round with the table"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, source)
+        self.assertIn("a class finding becomes one follow-up item", source)
 
     def test_a_blocker_needs_a_reachable_trigger_or_a_trust_boundary(self):
         # sd:10322: pack sd:10288 made a repro on input no caller or data carries
@@ -901,8 +1104,7 @@ class SharedPolicy(unittest.TestCase):
             "then only items of its area", "an unchanged caller or consumer it breaks",
             "not a review round", "outside the threat model", "in the Status or PR thread",
             "`~/repos/system/docs/local-ci-rollout.md`", "`-C` first and once", "in its `design.md` or PR body",
-            "subnormal", "a new reader, audit or entry kind becomes its own item",
-            "names the class in the brief", "cite a deferred advisory", "`AURA_REPO`", "`GENAI_TRACES_HOME`",
+            "subnormal", "cite a deferred advisory", "`AURA_REPO`", "`GENAI_TRACES_HOME`",
             "`aura-local:instrumented`", "open an upstream PR unasked", "imported from the built pptx",
             "`.gitignore` line", "`~/.agents/skills/hallmark`", "a plugin key",
             "a hub session does not enqueue a satellite-hosted lane", "its result in the job's report",

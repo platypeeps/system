@@ -1,5 +1,7 @@
 # Claude Code plugins every machine carries: <plugin>@<marketplace> <source>.
 # claude-hud needs no line. A <profile>.plugin line "!<plugin>@<marketplace>"
-# drops one on that profile. capture does not write this file.
+# drops one on that profile, and update tooling --apply uninstalls it.
+# capture does not write this file.
+# A third word local:<checkout> (/ or ~/) installs it at local scope there.
 # README's bootstrap copies this file, so the sample stays a comment:
 # example-plugin@example-market example-owner/example-market

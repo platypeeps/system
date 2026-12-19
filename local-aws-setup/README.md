@@ -527,11 +527,14 @@ aws logout --profile default
   ```
 
   It revokes each key of the agent user but the one this machine reads and
-  the one the registry names, and deletes its 1Password item. It refuses,
+  the one the registry names, and deletes its 1Password item. It lists
+  each key it would delete with its create date and asks (y/N, default
+  no) first; a no deletes nothing. It refuses,
   revoking nothing, a key newer than every key it keeps: this machine's
-  registry is behind, so pull it first. A user holds
-  at most two keys, so the next `rotate` fails until `revoke-old` ran.
-  Running it before a machine did both breaks that machine until it does.
+  registry is behind, so pull it first. A user holds at most two keys, so
+  the next `rotate` fails, naming both keys with their dates, until one
+  is gone. Running `revoke-old` before a machine did both breaks that
+  machine until it does.
 
   `keys`, `rotate` and `revoke-old` are the commands `DRY_RUN=1` cannot
   preview: they have no printing path, so they refuse a dry run rather than

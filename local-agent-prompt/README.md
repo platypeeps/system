@@ -30,9 +30,9 @@ Use `gh` for missing equivalents or an unavailable MCP connection.
 `prompt/claude-only.md` holds rules only Claude Code can follow (its tools, agents and lane roles).
 The claude target's block holds `shared.md`, one blank line, then `claude-only.md`; other targets get `shared.md` alone.
 `capture` refuses a block whose Claude part changed: edit `claude-only.md` instead.
-Antigravity cut a long block without a word, so each block stays at or under 16384 bytes; the claude block gets 24576, as Claude Code cuts none.
-`tests/test_instruction_caps.py` holds the repository files to it; `status` reports a block over it as `DIFFERS`, which leaves `local.md` to trim.
-The whole rendered `~/.claude/CLAUDE.md` stays under 24576 bytes too, so that test also leaves `MACHINE_ROOM` bytes beside `shared.md` and `claude-only.md` for the markers, overlay and machine section.
+Antigravity cut a long file without a word, so each target file stays at or under 16384 bytes; `~/.claude/CLAUDE.md` gets 24576, as Claude Code cuts none, and codex 32768, the most it reads.
+`status` measures each file whole, the block and the hand-written text outside it, and reports one over its cap as `DIFFERS`: trim `local.md` or the machine section.
+`tests/test_instruction_caps.py` holds `shared.md` and `claude-only.md` under their `FILE_LIMITS`, which leave `MACHINE_ROOM` (claude) and `OTHER_ROOM` (the rest) for the markers, overlay and machine section.
 
 ## Local overlay
 
@@ -45,6 +45,16 @@ The state folder records that a block carries an overlay: `capture` refuses a bl
 `refresh --apply --force` rewrites such a block and saves the one it replaced as `<label>.replaced-<time>.md` in the state folder; then edit again.
 `capture` also refuses a block nobody edited since `refresh` wrote it (it holds only an older `shared.md`), and any added line that `local.md` holds.
 It takes a block only while `shared.md` is the file `refresh` wrote it from, and refuses any line the overlay held, by a hash the state folder keeps: so a block from before an upgrade, or from a `local.md` since removed, puts no old line back.
+
+## Machine section
+
+Each machine's own rules live in `<config>/agent-prompt/<host>.md`, `<host>` being the lower-cased `hostname -s`.
+`refresh` writes that file below the block in `~/.claude/CLAUDE.md` alone, replacing the text there; other targets keep their own text.
+So the section is versioned in the config folder, and a reinstall gets it back (sd:14787).
+`capture claude --apply` copies the text below the block into the host file when that file is missing or the text was edited in place.
+`status` reports text with no host file, or edited in place, as `DIFFERS`, and a moved host file as `STALE`.
+`refresh` keeps an edited section and exits 2; `--force` replaces it and saves the old text in the state folder.
+A host named `local`, or one with other than `a-z`, `0-9`, `_` and `-`, gets no section.
 
 ## Verification
 
@@ -199,7 +209,7 @@ Deleting first would have lost both of those. The file is now block-only.
 A file in `~/.claude/rules/` is a second copy that reaches only the machine it sits on.
 `status` reports each `~/.claude/rules/*.md` as `DIFFERS`, so the machine-setup drift count sees it.
 Fold anything the file has that `shared.md` lacks into `shared.md`, then delete the file.
-Personal lines for one machine stay below the block in `~/.claude/CLAUDE.md`.
+Personal lines for one machine go in its machine section (below).
 
 ## RTK is inlined, not imported
 

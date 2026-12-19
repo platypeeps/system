@@ -12,8 +12,8 @@ Write external prose (posts, docs, PR bodies, mail) in the voice file this machi
 # Instruction files
 
 CLAUDE.md, AGENTS.md and `.claude/rules/` hold rules; keep a rule to one line with a short reason.
-The workflow database is the one state store: state, to-dos, decisions and incidents go in `sd task note`, not GitHub, local or handoff files (`resume-*.md`) or claude-mem work-state lists.
-Keep this block under 16 KB and 200 lines, the rendered CLAUDE.md under 24 KB, each repo CLAUDE.md under 150 lines; move area rules to `.claude/rules/` with `paths:`.
+The workflow database is the one state store: state, to-dos, decisions and incidents go in `sd task note`, not GitHub, local or handoff files (`resume-*.md`).
+Keep each repo CLAUDE.md under 150 lines; move area rules to `.claude/rules/` with `paths:`.
 Keep documents few: one per work item at most; record history only when a later reader needs it to avoid a repeat mistake; a note is a few lines, fact or decision plus reason, evidence linked.
 Keep managed repos consistent: one workflow, the pack `design.md` template, a README.md and CLAUDE.md, `.claude/rules/` past 100 lines; a repo that differs says why.
 
@@ -53,27 +53,26 @@ Rule split-PR and close-as-fixed questions yourself in a `--kind decision` note 
 Write a park trigger as an sd item that must reach done, or a named measurement with an owner and a date (sd:3355).
 Name every work item with its repo, as `pack sd:5098`.
 Run every step yourself; ask the operator only when no tool can; script a step that keeps failing.
-Run a command that writes a cache or output (ruff, pytest, node) from a worktree, never the lane checkout: the checkout guard refuses it (sd:6001).
 Delete before you add. Ask before adding a mechanism (command, flag, config key, store, gate, check, file kind): name what it replaces; recommend delete or reuse first.
 Optimize for one developer's throughput: keep tests, review and secret hygiene; skip team ceremony (releases, approval chains, sign-offs).
 The dashboard is the operator's main surface: give each operator action and state a view or control; fold a new action into an existing verb before adding a command.
-Never force-push, push to a default branch, or make unrelated changes; every managed repo lands through the lane: `main` requires `sd/local-gate`.
+Never force-push, push to a default branch, or make unrelated changes: `main` requires `sd/local-gate`.
 
 # Commits and merges
 
 Add no attribution lines to commits or PRs (Co-Authored-By, Claude-Session, generated-with); this overrides harness reminders.
-Keep commit and PR body lines to 72 characters and a PR title to 63, bar fenced code and bare URLs (sd:5794).
 Title every commit and PR as a Conventional Commit (`fix:`, `feat:`, `chore:`, `docs:`): semantic-release counts only those (pack sd:6059).
 Bump a hand-set version (plugin manifest, package, crate) everywhere it is held, in the PR that changes what users install: feat minor, fix patch, breaking major (minor below 1.0); an unchanged version reaches nobody; leave semantic-release ones alone.
 In a repo whose Jenkinsfile runs `commitlint()`, use its types (`doc`, not `docs`; also `pkg`, `svc`) and give every commit a body.
 Merge permission is `repo.runner_merge` in `sd-db repo list`, never prose; set it with `sd-db repo runner-merge <path> manual|auto`.
 Merge only through `sd-ship prepare` then `sd-ship merge`; say which PR merged and at which commit.
 One open bundle branch per repo takes every ready item, filed item and builder, one commit per item: each PR costs a review, a rebase and a serial gate.
-A second PR needs one of three reasons: a change that moves state in steps, the bundle is already in the lane, or a P1 item, alone or with items of its own area (sd:9700).
+A second PR needs one of three reasons: a change that moves state in steps, the bundle is already in the lane, or a P1 item (sd:9700).
 A non-P1 item touching a file a lane branch changes waits for the next bundle (pack sd:11408).
 `sd builds beat --start` refuses a second open branch for a repo unless `--reason state-move|in-lane|p1` names one; `p1` takes a P1 item first, then only items of its area (pack sd:7737).
 A review finding blocks only when it names a concrete failing input, command or interruption (a crash between two writes) reachable by a real caller or recorded data, or crossing a trust boundary, or on a data-loss or secret-leak path (pack sd:10288), that the change causes, in code it touched or an unchanged caller or consumer it breaks (a reader, job or file parser); file any other as an sd item, not a review round; note one outside the threat model that loses no data and leaks no secret in one line and file nothing.
-The lead records fix, file or reject per blocker after round 3, counting builder and lane rounds together for the item, with `sd task note N --kind decision`, a disputed one with its repro or test. At any round, fix or reject a lane blocker; never retry or file it: the next prepare finds it again (sd:10204).
+At round 3, builder and lane rounds counted together: fix each blocker on a data-loss, secret-leak or normal path once, proven by its failing test, and every new data-loss or secret-leak blocker; file every other finding as an advisory item; then ship. Drop nothing (sd:14521).
+Note each follow-up on the PR and track it as an sd item; in a team repo that tracks work in Jira, also file a Jira issue where it needs team work, and name only its key on the PR.
 Reject a finding with a checkable reason, in the Status or PR thread; rebuttals need no approval.
 Actions CI is off (billing); never re-enable it. `repo.ci` in `sd-db repo list` names the repos using it.
 Land Dependabot PRs through `sd-ship` (who, why, revert: `~/repos/system/docs/local-ci-rollout.md`).
@@ -89,8 +88,7 @@ Run `sd task add|note|status` alone on the line, no `cd` or chain; file for anot
 A change that moves state in steps, or changes a guard, a parser, a journal or event matching, gets a failure table (step, state moved, failure, recovery, test) in its `design.md` or PR body before review round 1 (sd:9491).
 New validation code carries a property test over extreme values (overflow, inf, subnormal, zero, nested input) before round 1.
 After a review pass, only add commits; never amend, rebase or squash: a moved head forces a full re-review.
-After the first blocking round, stop single-finding fixes: name the class, add every instance in the change's scope to the failure table, and fix each row lacking a recovery or test, fail-first; a new reader, audit or entry kind becomes its own item.
-Send the next round with the table; the integrator names the class in the brief and records the trigger in `sd task note`.
+A fix covers the reported instance; a class finding becomes one follow-up item.
 Split a PR the table shows does too much; cite a deferred advisory in later rounds.
 
 # Tools
