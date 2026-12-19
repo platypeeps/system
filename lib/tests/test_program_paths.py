@@ -76,6 +76,18 @@ class ProgramPaths(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(program_paths.missing(program_paths.command_programs(text)), [script])
 
+    def test_a_script_after_timeout_options_is_named(self):
+        """sd:14948: timeout -k 5 60 <cmd> read the 5 as the program."""
+        script = str(self.root / "vault-autosave.sh")
+        for text in (f"timeout -k 5 60 {script}", f"timeout --kill-after 5 -s TERM 60 {script}",
+                     f"timeout --kill-after=5 --signal=KILL --preserve-status 60 sh {script}",
+                     f"/usr/bin/timeout -v -k5 -- 60 {script} run", f"timeout -f -p 1m {script}"):
+            with self.subTest(text=text):
+                self.assertEqual(program_paths.missing(program_paths.command_programs(text)), [script])
+        for text in ("timeout -k", "timeout -k 5", "timeout --", "timeout -s TERM -- 60"):
+            with self.subTest(text=text):
+                self.assertEqual(program_paths.missing(program_paths.command_programs(text)), [])
+
     def test_an_unreadable_plist_exits_2(self):
         bad = self.root / "bad.plist"
         bad.write_text("not a plist")

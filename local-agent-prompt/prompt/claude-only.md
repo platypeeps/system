@@ -25,6 +25,10 @@ Put large uncommitted data under the bulk storage root, `<root>/<repo>/`; what t
 
 # Merge lane
 
+One open bundle branch per repo takes every ready item, filed item and builder, one commit per item: each PR costs a review, a rebase and a serial gate.
+A second PR needs one of three reasons: a change that moves state in steps, the bundle is already in the lane, or a P1 item (sd:9700).
+A non-P1 item touching a file a lane branch changes waits for the next bundle (pack sd:11408).
+`sd builds beat --start` refuses a second open branch for a repo unless `--reason state-move|in-lane|p1` names one; `p1` takes a P1 item first, then only items of its area (pack sd:7737).
 Shift failures left: each builder merges `origin/main` and reports, with no codex review; the lead runs `sd-review -C <wt> --scope branch` in the background, sends blockers to the idle builder to fix fail-first, re-reviews, runs the touched suites and enqueues only on a clean pass, which the lane reuses at the same head (pack sd:5988); a fix commit needs a fresh lead pass (sd:10058), which plain `--scope branch` runs as a fix verification when the fix touches only the findings' files or tests (pack sd:14158); the lane's prepare is the one full gate: run no pre-enqueue gate (sd:5800).
 `sd-ship lane enqueue` the item, then keep one background `sd-ship lane watch --item A --item B …` for all your lane items, restarted after each enqueue, sd outage or exit without `ok: true` (`hub_unavailable`: a hub build mismatch); build no hand-run chains.
 Keep one background watch on every build you own; on its end, review and enqueue it or rule its blockers (sd:10893).
