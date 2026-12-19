@@ -25,6 +25,14 @@ OVERLAY="$(st_config_dir agent-prompt)/local.md"
 # Rules only Claude Code can follow (sd:13539): the claude target's block
 # holds them after shared.md, so other tools' blocks stay small.
 CLAUDE_ONLY="$DIR/prompt/claude-only.md"
+# The machine's own section (sd:14787): <config>/agent-prompt/<host>.md,
+# <host> the lower-cased `hostname -s`, below the claude target's block.
+# A name that is no plain host name, or `local` (the overlay), gives none.
+HOST=$(hostname -s 2>/dev/null | tr '[:upper:]' '[:lower:]')
+case "$HOST" in
+  ''|local|*[!a-z0-9_-]*) MACHINE="" ;;
+  *) MACHINE="$(st_config_dir agent-prompt)/$HOST.md" ;;
+esac
 # Antigravity cut a longer block without a word (sd:13539); Claude Code cuts
 # none, so its block, with claude-only.md, gets more room. Codex reads
 # 32 KiB of its file (sd:14783).
@@ -340,6 +348,11 @@ PYEOF
 
 extract() { managed extract "$1"; }
 
+# The claude target's machine section; machine_section.py holds the logic.
+machine() { # operation, path, [apply, force]
+  python3 "$DIR/machine_section.py" "$MACHINE" "$STATE_DIR" "$@"
+}
+
 hash_file() { echo "$STATE_DIR/$1.sha"; }
 
 installed_hash() { managed hash "$1"; }
@@ -496,6 +509,10 @@ cmd_status() {
       codex)  cap=$CODEX_CAP_BYTES ;;
       *)      cap=$CAP_BYTES ;;
     esac
+    if [ "$label" = claude ]; then
+      machine status "$path"
+      size=$((size + $(machine grow "$path")))
+    fi
     if [ "$size" -gt "$cap" ]; then
       echo "  DIFFERS $label $path is $size bytes, over the $cap-byte cap; trim local.md or the text outside the block"
     fi
@@ -542,7 +559,9 @@ cmd_refresh() {
     failed=0 edited=0
     while IFS='|' read -r label path; do
       installed "$label" "$path" || continue
-      if ! st=$(state "$label" "$path"); then
+      if [ "$label" = claude ] && ! machine state "$path" > /dev/null; then
+        failed=1
+      elif ! st=$(state "$label" "$path"); then
         failed=1
       elif ! refresh_conflict "$st" "$label" "$path"; then
         if [ "$st" = edited ]; then edited=1; else failed=1; fi
@@ -557,6 +576,12 @@ cmd_refresh() {
   # status failed for drift the edit alone caused (sd:7845). The edits were
   # read above, so which targets are written does not depend on order.
   # Each step checks its own exit: set -e is off left of ||.
+  # A claude target with no block before the write (missing, or recreated
+  # by a reinstall) holds no cut machine section: the section below the
+  # new block is written back.
+  cpath=$(targets | grep '^claude|' | cut -d'|' -f2)
+  cfresh=0
+  grep -qF "$END" "$cpath" 2>/dev/null || cfresh=1
   wr_rc=0
   targets | (
     edited=0
@@ -602,6 +627,17 @@ cmd_refresh() {
     done
     [ "$edited" -eq 0 ] || exit 2
   ) || wr_rc=$?
+  # The machine section goes below the claude block once it is in place;
+  # an edit in place there holds back that section alone (sd:14787).
+  if { [ "$wr_rc" -eq 0 ] || [ "$wr_rc" -eq 2 ]; } && installed claude "$cpath"; then
+    ms_rc=0
+    machine refresh "$cpath" "$APPLY" "$FORCE" "$cfresh" || ms_rc=$?
+    case $ms_rc in
+      0) ;;
+      2) wr_rc=2 ;;
+      *) wr_rc=1 ;;
+    esac
+  fi
   return "$wr_rc"
 }
 
@@ -637,6 +673,8 @@ cmd_capture() {
   [ -n "$path" ] || die "unknown target '$label' (see: agent-prompt.sh targets)"
   [ -f "$path" ] || die "$path does not exist"
   grep -qF "$BEGIN" "$path" || die "$path has no managed block — nothing to capture"
+  # First the text below the block, which the block checks below may refuse.
+  if [ "$label" = claude ]; then machine capture "$path" "$APPLY" || return 1; fi
   # A block refresh wrote and nobody edited holds nothing new, only an
   # older shared.md, with whatever has since moved out of it.
   cap_state=$(state "$label" "$path") || return 1
@@ -698,6 +736,9 @@ followed by <config>/agent-prompt/local.md when that file exists: the
 operator's own rules, kept out of this public repository. status reports
 a file over 16384 bytes (24576 for claude, 32768 for codex), the block
 and the text outside it, as DIFFERS: a tool may cut it without a word.
+<config>/agent-prompt/<host>.md, <host> the lower-cased hostname -s,
+replaces the text below the claude target's block; capture claude copies
+that text into it.
 
   status     per-target report: is the managed block present and current
   refresh    write the block into every target (dry run without --apply)
