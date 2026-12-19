@@ -713,7 +713,8 @@ for a in "$@"; do
                    session, prints each step's seconds, and deletes the
                    home, pass or fail; hub.json, launchd and Tailscale stay
   doctor           read-only sanity check: CLT, brew, docker, fnm, key
-                   material, launchd agents, and which .env files still
+                   material, launchd agents and the programs they and
+                   each cron job run, and which .env files still
                    need filling in on this machine; on a profile with an sd
                    agent, also the database (integrity_check), the
                    dashboard's tailscale route and its answer

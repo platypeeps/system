@@ -2692,6 +2692,23 @@ load_and_render() { # job
 cmd_list_one() { # job
   echo "file: $(job_file "$1")"
   load_and_render "$1"
+  list_missing_programs "$1"
+}
+
+# A program JOB_COMMAND runs that is gone exits 127 at the next run, as a
+# pack delete left one (sd:14872): one `missing program: <path>` line each,
+# which machine-setup's doctor fails on. The job still loads, so install is
+# not refused; a check that cannot run says `programs unchecked:`.
+list_missing_programs() { # job
+  local cmd out rc=0
+  cmd="$( (set -e; load_job "$1" >/dev/null; printf '%s' "$JOB_COMMAND") )"
+  [ -n "$cmd" ] || return 0
+  out="$(printf '%s' "$cmd" | python3 "$ROOT/../lib/program_paths.py" command)" || rc=$?
+  case "$rc" in
+    0) ;;
+    1) printf '%s\n' "$out" | sed 's/^/missing program: /' ;;
+    *) echo "programs unchecked: lib/program_paths.py exited $rc" ;;
+  esac
 }
 
 # load_and_render's answer for a caller that tests it. A child process, not

@@ -25,6 +25,7 @@ one step, holding every job lock there. Nothing needs removing by hand.
 ```sh
 ./cron-jobs.sh list                    # jobs, schedules, installed state, FROM folder
 ./cron-jobs.sh list <job>              # the file it loads; exit 1 unless install could install it
+                                       #   and `missing program: <path>` per program it runs that is gone
 ./cron-jobs.sh dirs                    # the job folders, in lookup order
 ./cron-jobs.sh install <job>|--all     # generate plist + load into launchd
 ./cron-jobs.sh verify <job>|--all      # installed plist still matches the generator

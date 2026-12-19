@@ -22,6 +22,49 @@ doctor_profile() {
 
 doctor_fail() { echo "  FAIL    $*"; fails=$((fails + 1)); }
 
+# A program a LaunchAgent or a cron job runs that is gone exits 127 at each
+# start, and a loaded check reads it as fine: a pack delete left sd-serve
+# so for 80 minutes (sd:14872). An agent's installed plist and its template
+# are read; a job's command is cron-jobs.sh's to read (`list <job>`).
+doctor_programs() { # label
+  case "$1" in
+    "$LABEL_PREFIX.cron."*)
+      dp_job=${1#"$LABEL_PREFIX.cron."}
+      dp_out=$("$ROOT/local-cron-jobs/cron-jobs.sh" list "$dp_job" </dev/null 2>/dev/null) ||
+        dp_out="programs unchecked: cron-jobs.sh list $dp_job failed (update cron names why)"
+      doctor_program_lines "$1" "job $dp_job" "$dp_out"
+      ;;
+    *)
+      dp_tmp=$(mktemp -d) || { echo "  WARN    $1 — programs unchecked: no temporary folder"; return 0; }
+      dp_src=$(agent_source "$1")
+      [ -z "$dp_src" ] || agent_render "$1" "$dp_src" "$dp_tmp/template.plist"
+      for dp_plist in "$HOME/Library/LaunchAgents/$1.plist" "$dp_tmp/template.plist"; do
+        [ -f "$dp_plist" ] || continue
+        dp_where="installed plist"
+        [ "$dp_plist" = "$HOME/Library/LaunchAgents/$1.plist" ] || dp_where="template $dp_src"
+        dp_rc=0
+        dp_out=$(python3 "$ROOT/lib/program_paths.py" plist "$dp_plist" 2>/dev/null) || dp_rc=$?
+        case "$dp_rc" in
+          0) ;;
+          1) doctor_program_lines "$1" "$dp_where" "$(printf '%s\n' "$dp_out" | sed 's/^/missing program: /')" ;;
+          *) doctor_program_lines "$1" "$dp_where" "programs unchecked: it does not read as a plist" ;;
+        esac
+      done
+      rm -rf "$dp_tmp"
+      ;;
+  esac
+}
+doctor_program_lines() { # label, where, `missing program:` and `programs unchecked:` lines
+  while IFS= read -r dp_line; do
+    case "$dp_line" in
+      "missing program: "*) doctor_fail "$1 runs ${dp_line#missing program: } ($2), which is missing: each start exits 127" ;;
+      "programs unchecked: "*) echo "  WARN    $1 ($2) — $dp_line" ;;
+    esac
+  done <<EOF
+$3
+EOF
+}
+
 # One read of the database. Not `sqlite3 -readonly`: the library keeps the
 # file in WAL mode (the pack's lib/sd_db/database.py), and a read-only open of
 # a WAL database whose -wal and -shm sidecars are absent — every database
@@ -802,8 +845,10 @@ cmd_doctor() {
         echo "  SKIP    $label — $(dispatch_pack_why)"
       elif launchctl print "gui/$uid/$label" >/dev/null 2>&1; then
         echo "  ok      loaded: $label"
+        doctor_programs "$label"
       else
         echo "  WARN    not loaded: $label"
+        doctor_programs "$label"
       fi
     done
   fi
