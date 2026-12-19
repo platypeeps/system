@@ -30,9 +30,9 @@ Use `gh` for missing equivalents or an unavailable MCP connection.
 `prompt/claude-only.md` holds rules only Claude Code can follow (its tools, agents and lane roles).
 The claude target's block holds `shared.md`, one blank line, then `claude-only.md`; other targets get `shared.md` alone.
 `capture` refuses a block whose Claude part changed: edit `claude-only.md` instead.
-Antigravity cut a long block without a word, so each block stays at or under 16384 bytes; the claude block gets 24576, as Claude Code cuts none.
-`tests/test_instruction_caps.py` holds the repository files to it; `status` reports a block over it as `DIFFERS`, which leaves `local.md` to trim.
-The whole rendered `~/.claude/CLAUDE.md` stays under 24576 bytes too, so that test also leaves `MACHINE_ROOM` bytes beside `shared.md` and `claude-only.md` for the markers, overlay and machine section.
+Antigravity cut a long file without a word, so each target file stays at or under 16384 bytes; `~/.claude/CLAUDE.md` gets 24576, as Claude Code cuts none, and codex 32768, the most it reads.
+`status` measures each file whole, the block and the hand-written text outside it, and reports one over its cap as `DIFFERS`: trim `local.md` or the machine section.
+`tests/test_instruction_caps.py` holds `shared.md` and `claude-only.md` under their `FILE_LIMITS`, which leave `MACHINE_ROOM` (claude) and `OTHER_ROOM` (the rest) for the markers, overlay and machine section.
 
 ## Local overlay
 

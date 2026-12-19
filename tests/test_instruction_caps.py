@@ -5,7 +5,9 @@ cut a longer block without a word; shared.md with claude-only.md, the
 claude block, at or under 24 KB, as Claude Code cuts none. The rendered
 ~/.claude/CLAUDE.md adds markers, the local overlay and the machine
 section to that block, so the block leaves `MACHINE_ROOM` for them
-(sd:14713).
+(sd:14713); the other targets leave `OTHER_ROOM` under 16 KB. Each
+prompt file stays under its `FILE_LIMITS` entry, set so both fit
+(sd:14783).
 
 Shell size cap (sd:13526): a shell script stays at or under 150 lines;
 the scripts already longer are grandfathered by name in `LONG_SHELL`.
@@ -29,10 +31,14 @@ GLOBAL_COPIES = ("the one required check", "Actions CI is off")
 PROMPT = ROOT / "local-agent-prompt/prompt"
 BYTE_CAP = 16384
 CLAUDE_BYTE_CAP = 24576
-# What the work satellite's rendered ~/.claude/CLAUDE.md held beyond
-# shared.md and claude-only.md: markers, overlay and machine section,
-# 25409 - 19347 bytes measured 2026-12-18 (sd:14713).
-MACHINE_ROOM = 6062
+# What the hub's rendered ~/.claude/CLAUDE.md held beyond shared.md and
+# claude-only.md: markers, overlay and machine section, 26208 - 14222 -
+# 5356 bytes measured 2026-12-18 (sd:14783); the work satellite's was 6062
+# (sd:14713). OTHER_ROOM: the same for the hub's gemini and opencode
+# files, 17078 - 14222 bytes.
+MACHINE_ROOM = 6630
+OTHER_ROOM = 2856
+FILE_LIMITS = {"shared.md": 13300, "claude-only.md": 4300}
 SHELL_CAP = 150
 SHEBANG = re.compile(rb"#!(/bin/(ba)?sh|/usr/bin/env (ba)?sh)\b")
 # Grandfathered scripts over SHELL_CAP (sd:13526): extract touched logic into
@@ -133,13 +139,22 @@ class InstructionCaps(unittest.TestCase):
             with self.subTest(block=name):
                 self.assertLessEqual(len(body), cap, f"{name} is {len(body)} bytes; the cap is {cap}")
 
-    def test_the_rendered_claude_file_leaves_room_for_the_machine_section(self):
-        body = (PROMPT / "shared.md").read_bytes() + b"\n" + (PROMPT / "claude-only.md").read_bytes()
-        total = len(body) + MACHINE_ROOM
-        self.assertLessEqual(total, CLAUDE_BYTE_CAP,
-                             f"shared.md + claude-only.md is {len(body)} bytes; with the"
-                             f" {MACHINE_ROOM}-byte machine section the rendered file is"
-                             f" {total}, over {CLAUDE_BYTE_CAP}")
+    def test_the_rendered_files_leave_room_for_the_machine_section(self):
+        shared = (PROMPT / "shared.md").read_bytes()
+        body = shared + b"\n" + (PROMPT / "claude-only.md").read_bytes()
+        for name, size, room, cap in (("claude", len(body), MACHINE_ROOM, CLAUDE_BYTE_CAP),
+                                      ("gemini", len(shared), OTHER_ROOM, BYTE_CAP)):
+            with self.subTest(target=name):
+                self.assertLessEqual(size + room, cap,
+                                     f"{name}: the prompt files are {size} bytes; with the"
+                                     f" {room}-byte machine section the file is"
+                                     f" {size + room}, over {cap}")
+
+    def test_each_prompt_file_is_within_its_limit(self):
+        for name, limit in FILE_LIMITS.items():
+            size = len((PROMPT / name).read_bytes())
+            with self.subTest(file=name):
+                self.assertLessEqual(size, limit, f"{name} is {size} bytes; the limit is {limit}")
 
     def test_agents_md_copies_no_global_rule(self):
         text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")

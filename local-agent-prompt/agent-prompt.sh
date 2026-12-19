@@ -26,9 +26,11 @@ OVERLAY="$(st_config_dir agent-prompt)/local.md"
 # holds them after shared.md, so other tools' blocks stay small.
 CLAUDE_ONLY="$DIR/prompt/claude-only.md"
 # Antigravity cut a longer block without a word (sd:13539); Claude Code cuts
-# none, so its block, with claude-only.md, gets more room.
+# none, so its block, with claude-only.md, gets more room. Codex reads
+# 32 KiB of its file (sd:14783).
 CAP_BYTES=16384
 CLAUDE_CAP_BYTES=24576
+CODEX_CAP_BYTES=32768
 
 if [ "${1:-}" = test ]; then
   shift
@@ -220,7 +222,15 @@ def run():
         print(hashlib.sha256(source_bytes()).hexdigest())
         return
     if operation == "size":
-        print(len(desired()))
+        # The whole file a refresh leaves: the block plus the text outside
+        # it, joined the way write_block joins them (sd:14783).
+        old = target.read_bytes() if target.exists() else b""
+        i, j = old.find(begin), old.find(end)
+        if i >= 0 and j >= 0:
+            outside = len(old) - (j + len(end) - i)
+        else:
+            outside = len(old) + (0 if not old or old.endswith(b"\n\n") else 2) + 1
+        print(outside + len(desired()))
         return
     if operation == "strip":
         # A captured body without the overlay. The target is editable, so
@@ -477,14 +487,17 @@ cmd_status() {
       absent)  echo "  ABSENT  $label $path — file exists, no managed block yet" ;;
       missing) echo "  MISSING $label $path — file does not exist yet" ;;
     esac
-    # Over the cap a tool may cut the block without a word (sd:13539); the
+    # Over the cap a tool may cut the file without a word (sd:13539); the
     # repo files are capped by tests/test_instruction_caps.py, so local.md
-    # is what pushes a block over here.
+    # or the text outside the block pushes a file over here (sd:14783).
     size=$(managed size "$path" "$label")
-    cap=$CAP_BYTES
-    [ "$label" != claude ] || cap=$CLAUDE_CAP_BYTES
+    case "$label" in
+      claude) cap=$CLAUDE_CAP_BYTES ;;
+      codex)  cap=$CODEX_CAP_BYTES ;;
+      *)      cap=$CAP_BYTES ;;
+    esac
     if [ "$size" -gt "$cap" ]; then
-      echo "  DIFFERS $label block is $size bytes, over the $cap-byte cap; trim local.md"
+      echo "  DIFFERS $label $path is $size bytes, over the $cap-byte cap; trim local.md or the text outside the block"
     fi
     dupes "$path" "$label" | while read -r h; do
       echo "          duplicate section outside the block: \"$h\" — remove it by hand"
@@ -683,8 +696,8 @@ instructions file. The source of truth is prompt/shared.md in this folder;
 the claude target also gets prompt/claude-only.md after it. Both are
 followed by <config>/agent-prompt/local.md when that file exists: the
 operator's own rules, kept out of this public repository. status reports
-a block over 16384 bytes (24576 for claude) as DIFFERS: a tool may cut
-it without a word.
+a file over 16384 bytes (24576 for claude, 32768 for codex), the block
+and the text outside it, as DIFFERS: a tool may cut it without a word.
 
   status     per-target report: is the managed block present and current
   refresh    write the block into every target (dry run without --apply)
