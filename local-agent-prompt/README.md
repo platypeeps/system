@@ -46,6 +46,16 @@ The state folder records that a block carries an overlay: `capture` refuses a bl
 `capture` also refuses a block nobody edited since `refresh` wrote it (it holds only an older `shared.md`), and any added line that `local.md` holds.
 It takes a block only while `shared.md` is the file `refresh` wrote it from, and refuses any line the overlay held, by a hash the state folder keeps: so a block from before an upgrade, or from a `local.md` since removed, puts no old line back.
 
+## Machine section
+
+Each machine's own rules live in `<config>/agent-prompt/<host>.md`, `<host>` being the lower-cased `hostname -s`.
+`refresh` writes that file below the block in `~/.claude/CLAUDE.md` alone, replacing the text there; other targets keep their own text.
+So the section is versioned in the config folder, and a reinstall gets it back (sd:14787).
+`capture claude --apply` copies the text below the block into the host file when that file is missing or the text was edited in place.
+`status` reports text with no host file, or edited in place, as `DIFFERS`, and a moved host file as `STALE`.
+`refresh` keeps an edited section and exits 2; `--force` replaces it and saves the old text in the state folder.
+A host named `local`, or one with other than `a-z`, `0-9`, `_` and `-`, gets no section.
+
 ## Verification
 
 Run these checks from the repository root:
@@ -199,7 +209,7 @@ Deleting first would have lost both of those. The file is now block-only.
 A file in `~/.claude/rules/` is a second copy that reaches only the machine it sits on.
 `status` reports each `~/.claude/rules/*.md` as `DIFFERS`, so the machine-setup drift count sees it.
 Fold anything the file has that `shared.md` lacks into `shared.md`, then delete the file.
-Personal lines for one machine stay below the block in `~/.claude/CLAUDE.md`.
+Personal lines for one machine go in its machine section (below).
 
 ## RTK is inlined, not imported
 
