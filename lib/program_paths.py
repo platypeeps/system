@@ -73,7 +73,8 @@ def plist_programs(path):
     if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
         raise ValueError("ProgramArguments is not a list of strings")
     program = data.get("Program")
-    return ([program] if isinstance(program, str) else []) + programs(args)
+    # With Program set, ProgramArguments[0] is argv[0] alone.
+    return programs([program] + args[1:]) if isinstance(program, str) else programs(args)
 
 
 def missing(paths):

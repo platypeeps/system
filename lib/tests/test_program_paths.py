@@ -50,6 +50,15 @@ class ProgramPaths(unittest.TestCase):
         self.assertEqual(program_paths.missing(program_paths.programs(
             ["/opt/example/job-launch", "/bin/bash", script, "exec", "job"])), [script])
 
+    def test_a_program_key_replaces_argv0(self):
+        """With Program set, ProgramArguments[0] is argv[0] alone."""
+        path = self.root / "program.plist"
+        path.write_bytes(plistlib.dumps({"Program": "/bin/sh",
+                                         "ProgramArguments": [self.gone, str(self.here)]}))
+        self.assertEqual(program_paths.missing(program_paths.plist_programs(str(path))), [])
+        path.write_bytes(plistlib.dumps({"Program": self.gone}))
+        self.assertEqual(program_paths.missing(program_paths.plist_programs(str(path))), [self.gone])
+
     def test_an_unreadable_plist_exits_2(self):
         bad = self.root / "bad.plist"
         bad.write_text("not a plist")
