@@ -509,9 +509,13 @@ agent_roster() { # kind, [line]
   # Names hold no space (agent_roster.py), so a marketplace in the
   # space-separated added or failed list matches whole.
   ar_added='' ar_failed=''
-  printf '%s\n' "$ar_rows" | while IFS="$(printf '\t')" read -r ar_do ar_name ar_source; do
+  printf '%s\n' "$ar_rows" | while IFS="$(printf '\t')" read -r ar_do ar_name ar_source ar_more; do
     case $ar_do in
-      plugin)
+      plugin|plugin-local)
+        # plugin-local carries its checkout first (sd:14804): tabs collapse,
+        # so the source, which may be empty, comes last.
+        ar_dir=''
+        [ "$ar_do" = plugin ] || { ar_dir=$ar_source; ar_source=$ar_more; }
         ar_market=${ar_name#*@}
         case " $ar_failed " in *" $ar_market "*)
           echo "  SKIP    plugin $ar_name not installed: marketplace $ar_market was not added"
@@ -527,7 +531,11 @@ agent_roster() { # kind, [line]
             continue
           fi
         fi
-        run bound_step 600 claude plugin install -s user "$ar_name"
+        if [ -z "$ar_dir" ]; then
+          run bound_step 600 claude plugin install -s user "$ar_name"
+        else
+          run bound_step 600 env -C "$ar_dir" claude plugin install -s local "$ar_name"
+        fi
         ;;
       skill)
         case $ar_source in aws:*) ar_tool=aws ;; *) ar_tool=npx ;; esac
