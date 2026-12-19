@@ -31,8 +31,14 @@ LIB = FOLDER.parent / "lib"
 EXAMPLE = FOLDER.parent / "local-statusline" / "claude-hud.config.example.json"
 
 STUB = r"""#!/bin/sh
-echo "$(basename "$0") $*" >> "$CALL_LOG"
-case "$(basename "$0") $*" in *"$FAIL_ON"*) [ -n "$FAIL_ON" ] && exit 1 ;; esac
+if [ "$(basename "$0")" = aws ]; then
+  echo "aws AWS_PROFILE=${AWS_PROFILE:-} $*" >> "$CALL_LOG"
+else
+  echo "$(basename "$0") $*" >> "$CALL_LOG"
+fi
+case "$(basename "$0") $*" in
+  *"$FAIL_ON"*) [ -n "$FAIL_ON" ] && { echo "a first line"; echo "$FAIL_MSG" >&2; echo >&2; exit 1; } ;;
+esac
 exit 0
 """
 
@@ -46,7 +52,7 @@ def write_exec(path, body):
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
-class ToolingRosterTest(unittest.TestCase):
+class RosterCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -70,11 +76,12 @@ class ToolingRosterTest(unittest.TestCase):
         self.stubs = base / "stubs"
         write_exec(self.stubs / "claude", STUB)
         write_exec(self.stubs / "npx", STUB)
+        write_exec(self.stubs / "aws", STUB)
         fixture_config.seal(self, self.stubs)
         # claude-hud is on every roster; held here so it stays out of the calls.
         self.hold_plugin("claude-hud", "claude-hud")
 
-    def run_tooling(self, *flags, fail_on="", rc=0):
+    def run_tooling(self, *flags, fail_on="", fail_msg="", rc=0):
         env = {
             "HOME": str(self.home),
             "MACHINE_SETUP_STATE": str(self.state),
@@ -84,6 +91,7 @@ class ToolingRosterTest(unittest.TestCase):
             "SYSTEM_TOOLS_LABEL_PREFIX": fixture_config.LABEL_PREFIX,
             "CALL_LOG": str(self.log),
             "FAIL_ON": fail_on,
+            "FAIL_MSG": fail_msg,
         }
         result = subprocess.run([str(self.folder / "machine-setup.sh"), "update", "tooling", *flags],
                                 env=env, capture_output=True, text=True, cwd=self.tmp.name,
@@ -101,6 +109,18 @@ class ToolingRosterTest(unittest.TestCase):
         (self.claude_dir / f"plugins/cache/{market}/{plugin}/1.0.0").mkdir(parents=True, exist_ok=True)
         (self.claude_dir / f"plugins/marketplaces/{market}").mkdir(parents=True, exist_ok=True)
 
+    def hold_aws_skills(self, *skills):
+        for skill in skills:
+            folder = self.home / ".agents/skills" / skill
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "SKILL.md").write_text("---\nname: x\n---\n")
+            (folder / ".aws-skill-metadata").write_text('{"version": "v1"}')
+
+    def record_plugins(self, *names):
+        """Claude Code's own install record, which an uninstall edits."""
+        (self.claude_dir / "plugins/installed_plugins.json").write_text(json.dumps(
+            {"version": 2, "plugins": {n: [{"scope": "user", "version": "1.0.0"}] for n in names}}))
+
     def hold_skills(self, **sources):
         lock = self.home / ".agents/.skill-lock.json"
         lock.parent.mkdir(parents=True, exist_ok=True)
@@ -110,6 +130,7 @@ class ToolingRosterTest(unittest.TestCase):
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "SKILL.md").write_text("---\nname: x\n---\n")
 
+class ToolingRosterTest(RosterCase):
     def test_a_missing_plugin_is_named_and_apply_installs_it(self):
         self.roster("common.plugin", "# the roster\nalpha@example-market example-owner/example-market\n"
                     "beta@example-market example-owner/example-market\n")
@@ -347,11 +368,235 @@ class ToolingRosterTest(unittest.TestCase):
         self.assertIn("SKIP    skill one-skill not installed: no npx on PATH", out)
 
 
+class RosterRemoveAndAwsTest(RosterCase):
+    """sd:14742: a `!name` line in <profile>.plugin or <profile>.skill
+    removes a held entry on --apply; `aws:<profile>` is a skill source."""
+
+    AWS_ADD = "aws AWS_PROFILE=example-profile agent-toolkit add-skill --skill-name"
+    REMOVES = "a '!' line drops it; --apply removes it"
+
+    def test_a_drop_line_removes_a_held_plugin_on_apply(self):
+        self.roster("common.plugin", "alpha@example-market example-owner/example-market\n"
+                    "beta@example-market example-owner/example-market\n")
+        self.roster("personal.plugin", "!alpha@example-market\n")
+        self.hold_plugin("alpha", "example-market")
+        self.hold_plugin("beta", "example-market")
+
+        dry = self.run_tooling()
+        self.assertEqual(dry.count("alpha@example-market"), 2, dry)
+        self.assertIn(f"EXTRA   plugin alpha@example-market: {self.REMOVES}", dry)
+        self.assertEqual(self.calls(), [])
+
+        self.run_tooling("--apply")
+        self.assertEqual(self.calls(), ["claude plugin uninstall -s user alpha@example-market"])
+
+    def test_a_drop_line_removes_cli_and_aws_skills_but_never_an_own_skill(self):
+        self.roster("common.skill", "kept-skill example-owner/kept\n")
+        self.roster("personal.skill", "!one-skill\n!aws-one\n!own-skill\n!absent-skill\n")
+        self.hold_skills(**{"kept-skill": "example-owner/kept", "one-skill": "example-owner/one"})
+        self.hold_aws_skills("aws-one")
+        own = self.home / ".agents/skills/own-skill"
+        own.mkdir(parents=True)
+        (own / "SKILL.md").write_text("own\n")
+
+        out = self.run_tooling("--apply")
+
+        self.assertIn(f"EXTRA   skill one-skill: {self.REMOVES}", out)
+        self.assertIn(f"EXTRA   skill aws-one: {self.REMOVES}", out)
+        self.assertNotIn("own-skill", out)
+        self.assertNotIn("absent-skill", out)
+        self.assertEqual(self.calls(), [
+            "npx -y skills@1.11.0 remove -g -y one-skill",
+            "aws AWS_PROFILE= agent-toolkit remove-skill --skill-name aws-one --no-cli-pager",
+        ])
+        self.assertTrue((own / "SKILL.md").is_file())
+
+    def test_claude_hud_and_an_opted_in_claude_mem_are_never_removed(self):
+        self.roster("personal.plugin", "!claude-hud@claude-hud\n!claude-mem@example-mem\n")
+        self.roster("personal.optional", "claude-mem\n")
+        self.hold_plugin("claude-mem", "example-mem")
+
+        out = self.run_tooling("--apply")
+
+        self.assertNotIn("EXTRA", out)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_failed_uninstall_leaves_extra_and_the_next_run_retries(self):
+        self.roster("personal.plugin", "!stray@other-market\n")
+        self.hold_plugin("stray", "other-market")
+
+        out = self.run_tooling("--apply", fail_on="plugin uninstall", rc=1)
+
+        self.assertIn("FAILED  claude plugin uninstall -s user stray@other-market", out)
+        self.assertIn(f"EXTRA   plugin stray@other-market: {self.REMOVES}", self.run_tooling())
+
+    def test_a_plugin_is_held_when_claude_records_it_not_by_its_cache_alone(self):
+        """An uninstall edits installed_plugins.json and may leave the cache;
+        the cache alone would read it held and uninstall it every night."""
+        self.roster("common.plugin", "alpha@example-market example-owner/example-market\n")
+        self.roster("personal.plugin", "!stray@other-market\n")
+        self.hold_plugin("alpha", "example-market")
+        self.hold_plugin("stray", "other-market")
+        self.record_plugins("claude-hud@claude-hud")
+
+        out = self.run_tooling("--apply")
+
+        self.assertIn("MISSING plugin alpha@example-market", out)
+        self.assertNotIn("stray", out)
+        self.assertEqual(self.calls(), ["claude plugin install -s user alpha@example-market"])
+
+    def test_a_rejected_plugin_override_never_removes_the_held_plugin(self):
+        """A `!` line with an override the roster rejects (a second source
+        for one marketplace, a malformed line) still names the plugin: it is
+        DIFFERS, not EXTRA, and stays installed."""
+        self.roster("common.plugin", "alpha@example-market example-owner/example-market\n"
+                    "beta@example-market example-owner/example-market\n"
+                    "gamma@other-market example-owner/other-market\n")
+        self.roster("personal.plugin", "!alpha@example-market\nalpha@example-market example-owner/moved\n"
+                    "!gamma@other-market\ngamma@other-market\n")
+        for plugin, market in (("alpha", "example-market"), ("beta", "example-market"),
+                               ("gamma", "other-market")):
+            self.hold_plugin(plugin, market)
+
+        out = self.run_tooling("--apply")
+
+        self.assertIn("DIFFERS plugin alpha@example-market: roster lines name two sources", out)
+        self.assertIn("DIFFERS plugin roster line 'gamma@other-market' is malformed", out)
+        self.assertNotIn("EXTRA", out)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_rejected_skill_override_never_removes_the_held_skill(self):
+        self.roster("common.skill", "one-skill example-owner/one\ntwo-skill example-owner/two\n"
+                    "three-skill example-owner/three\n")
+        self.roster("personal.skill", "!one-skill\none-skill aws:default\n!two-skill\ntwo-skill\n"
+                    "!three-skill\nthree-skill example-owner/a\nthree-skill example-owner/b\n")
+        self.hold_skills(**{"one-skill": "example-owner/one", "two-skill": "example-owner/two",
+                            "three-skill": "example-owner/three"})
+
+        out = self.run_tooling("--apply")
+
+        self.assertIn("DIFFERS skill one-skill: profile default is refused", out)
+        self.assertIn("DIFFERS skill roster line 'two-skill' is malformed", out)
+        self.assertIn("DIFFERS skill three-skill: roster lines name two sources", out)
+        self.assertNotIn("EXTRA", out)
+        self.assertEqual(self.calls(), [])
+
+    def test_an_opted_in_claude_mem_skill_is_never_removed(self):
+        self.roster("personal.skill", "!claude-mem\n")
+        self.roster("personal.optional", "claude-mem\n")
+        self.hold_skills(**{"claude-mem": "example-owner/mem-skill"})
+
+        out = self.run_tooling("--apply")
+
+        self.assertNotIn("EXTRA", out)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_recorded_plugin_without_its_cache_is_missing(self):
+        """A stale record must not hide a plugin whose files are gone."""
+        self.roster("common.plugin", "alpha@example-market example-owner/example-market\n")
+        self.roster("personal.plugin", "!stray@other-market\n")
+        self.record_plugins("claude-hud@claude-hud", "alpha@example-market", "stray@other-market")
+        # claude-hud's cache is gone; alpha and stray never had one.
+        shutil.rmtree(self.claude_dir / "plugins/cache/claude-hud")
+
+        out = self.run_tooling("--apply")
+
+        self.assertIn("MISSING plugin claude-hud@claude-hud", out)
+        self.assertIn("MISSING plugin alpha@example-market", out)
+        self.assertNotIn("stray", out)
+        self.assertEqual(self.calls(), [
+            "claude plugin marketplace add example-owner/example-market",
+            "claude plugin install -s user alpha@example-market",
+            HUD,
+        ])
+
+    def test_an_unreadable_install_record_is_differs_and_runs_nothing(self):
+        self.roster("common.plugin", "alpha@example-market example-owner/example-market\n")
+        self.roster("personal.plugin", "!stray@other-market\n")
+        self.hold_plugin("stray", "other-market")
+        record = self.claude_dir / "plugins/installed_plugins.json"
+        for text in ("not json", "[1]", '{"plugins": {"stray@other-market": "x"}}'):
+            record.write_text(text)
+            out = self.run_tooling("--apply")
+            self.assertIn("DIFFERS plugin record ~/.claude/plugins/installed_plugins.json", out)
+            self.assertEqual(self.calls(), [])
+
+    def test_an_aws_skill_is_missing_until_its_metadata_and_apply_adds_it(self):
+        self.roster("common.skill", "aws-one aws:example-profile\n")
+
+        dry = self.run_tooling()
+        self.assertIn("MISSING skill aws-one from aws:example-profile", dry)
+        self.assertEqual(self.calls(), [])
+
+        self.run_tooling("--apply")
+        self.assertEqual(self.calls(), [f"{self.AWS_ADD} aws-one --no-cli-pager"])
+
+        self.log.unlink()
+        self.hold_aws_skills("aws-one")
+        out = self.run_tooling("--apply")
+        self.assertIn("ok      skill aws-one", out)
+        self.assertEqual(self.calls(), [])
+
+    def test_an_aws_add_refused_for_sign_in_keeps_missing_with_the_cli_line(self):
+        self.roster("common.skill", "aws-one aws:example-profile\n")
+
+        out = self.run_tooling("--apply", fail_on="add-skill",
+                               fail_msg="Unable to locate credentials <b>\x1b[31m", rc=1)
+
+        self.assertIn("FAILED  env AWS_PROFILE=example-profile aws agent-toolkit add-skill", out)
+        self.assertIn("MISSING skill aws-one: Unable to locate credentials <b>[31m", out)
+        self.assertNotIn("\x1b", out)
+        self.assertIn("MISSING skill aws-one from aws:example-profile", self.run_tooling())
+
+    def test_an_aws_line_naming_default_or_an_admin_profile_installs_nothing(self):
+        self.roster("common.skill", "a-skill aws:default\nb-skill aws:admin-example\nc-skill aws:\n"
+                    "d-skill aws:-x\n")
+
+        out = self.run_tooling("--apply")
+
+        self.assertIn("DIFFERS skill a-skill: profile default is refused; not installed", out)
+        self.assertIn("DIFFERS skill b-skill: profile admin-example is refused; not installed", out)
+        self.assertEqual(out.count("DIFFERS skill roster line"), 2, out)
+        self.assertEqual(self.calls(), [])
+
+    def test_an_aws_skill_no_line_names_is_extra(self):
+        self.roster("common.skill", "aws-one aws:example-profile\n")
+        self.hold_aws_skills("aws-one", "aws-two")
+
+        out = self.run_tooling("--apply")
+
+        self.assertIn("ok      skill aws-one", out)
+        self.assertIn("EXTRA   skill aws-two: no roster line names it", out)
+        self.assertEqual(self.calls(), [])
+
+    def test_no_aws_on_path_skips_the_add(self):
+        self.roster("common.skill", "aws-one aws:example-profile\n")
+        (self.stubs / "aws").unlink()
+
+        out = self.run_tooling("--apply")
+
+        self.assertIn("SKIP    skill aws-one not installed: no aws on PATH", out)
+
+    def test_a_roster_file_may_link_to_another_profiles_file(self):
+        self.roster("other.plugin", "alpha@example-market example-owner/example-market\n!stray@other-market\n")
+        (self.profiles / "personal.plugin").symlink_to("other.plugin")
+        self.hold_plugin("stray", "other-market")
+
+        self.run_tooling("--apply")
+
+        self.assertEqual(self.calls(), [
+            "claude plugin marketplace add example-owner/example-market",
+            "claude plugin install -s user alpha@example-market",
+            "claude plugin uninstall -s user stray@other-market",
+        ])
+
+
 class RosterLineProperty(unittest.TestCase):
     """Any roster line is an entry safe for argv and a path, or one row."""
 
     PIECES = ["", "a", "-", "@", "/", "..", " ", "\t", "\x00", "\u00e9", "\u202e", "<b>", "'",
-              "x" * 5000, "example-owner/repo", "https://example.test/r.git", "1e308", "inf", "0"]
+              "x" * 5000, "example-owner/repo", "https://example.test/r.git", "1e308", "inf", "0",
+              "aws:", "default", "admin-", "\n"]
 
     def test_the_example_rosters_hold_no_live_line(self):
         """README's bootstrap copies examples/ into the config folder, so a
@@ -385,6 +630,23 @@ class RosterLineProperty(unittest.TestCase):
                             self.assertRegex(part, r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
                         self.assertFalse(source.startswith("-"))
                         self.assertTrue(source.isascii() and source.isprintable() and " " not in source)
+                        if source.startswith("aws:"):
+                            self.assertRegex(source[4:], r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
+                            self.assertNotRegex(source[4:], r"\A(default|admin-.*)\Z")
+
+    def test_an_extra_line_is_one_safe_row_and_removes_only_a_clean_dropped_name(self):
+        rng = random.Random(14742)
+        for _ in range(3000):
+            name = "".join(rng.choice(self.PIECES) for _ in range(rng.randint(1, 4)))
+            for kind in ("plugin", "skill"):
+                for drops in (set(), {name}, {name.split()[0] if name.split() else ""}):
+                    line, remove = agent_roster.extra_line(kind, name, drops)
+                    with self.subTest(kind=kind, name=name[:60]):
+                        self.assertTrue(line.startswith(f"  EXTRA   {kind} "))
+                        self.assertTrue(line.isascii() and line.isprintable())
+                        self.assertLess(len(line), 300)
+                        self.assertEqual(remove, name in drops and all(
+                            agent_roster.NAME.match(p) for p in name.split("@")))
 
 
 if __name__ == "__main__":

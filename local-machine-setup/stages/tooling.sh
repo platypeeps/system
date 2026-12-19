@@ -491,8 +491,9 @@ herdr_integrations() {
 # The plugins and global skills a machine carries (sd:14732): the roster
 # files common.<kind> and <profile>.<kind>, read like every manifest.
 # agent_roster.py names each gap and asks for each install; EXTRA is a
-# report, as nothing here uninstalls. With no roster file of the kind,
-# nothing beyond the roster is reported. $2, when given, is a line on the
+# report, but a `!name` line of the profile's file removes one it names
+# (sd:14742). With no roster file of the kind, nothing beyond the roster
+# is reported. $2, when given, is a line on the
 # roster of every machine. Skills install at the skills CLI pin the weekly
 # skills update job holds; versions and updates are that job's.
 agent_roster() { # kind, [line]
@@ -500,9 +501,10 @@ agent_roster() { # kind, [line]
   if [ -f "$PROFILE_DIR/common.$1" ] || [ -f "$PROFILE_DIR/$PROFILE.$1" ]; then ar_extra=; fi
   # .optional gates the opt-in tools (sd:11296); agent_roster.py reads it.
   ar_optional=$(manifest optional)
+  ar_drops=$(profile_drops "$PROFILE" "$1")
   # shellcheck disable=SC2086 # one flag or none
   ar_rows=$({ manifest "$1"; [ -z "${2:-}" ] || printf '%s\n' "$2"; } \
-    | AR_OPTIONAL="$ar_optional" python3 "$DIR/agent_roster.py" "$1" $ar_extra) \
+    | AR_OPTIONAL="$ar_optional" AR_DROPS="$ar_drops" python3 "$DIR/agent_roster.py" "$1" $ar_extra) \
     || { echo "  DIFFERS $1 roster not checked (agent_roster.py failed)"; return 0; }
   # Names hold no space (agent_roster.py), so a marketplace in the
   # space-separated added or failed list matches whole.
@@ -528,15 +530,47 @@ agent_roster() { # kind, [line]
         run bound_step 600 claude plugin install -s user "$ar_name"
         ;;
       skill)
-        if command -v npx >/dev/null 2>&1; then
+        case $ar_source in aws:*) ar_tool=aws ;; *) ar_tool=npx ;; esac
+        if ! command -v "$ar_tool" >/dev/null 2>&1; then
+          echo "  SKIP    skill $ar_name not installed: no $ar_tool on PATH"
+        elif [ "$ar_tool" = npx ]; then
           run bound_step 600 env DISABLE_TELEMETRY=1 npx -y skills@1.11.0 add "$ar_source" -g -y -s "$ar_name"
         else
-          echo "  SKIP    skill $ar_name not installed: no npx on PATH"
+          aws_skill_add "$ar_name" "${ar_source#aws:}"
+        fi
+        ;;
+      remove-plugin) run bound_step 300 claude plugin uninstall -s user "$ar_name" ;;
+      remove-skill)
+        case $ar_source in aws) ar_tool=aws ;; *) ar_tool=npx ;; esac
+        if ! command -v "$ar_tool" >/dev/null 2>&1; then
+          echo "  SKIP    skill $ar_name not removed: no $ar_tool on PATH"
+        elif [ "$ar_tool" = npx ]; then
+          run bound_step 300 env DISABLE_TELEMETRY=1 npx -y skills@1.11.0 remove -g -y "$ar_name"
+        else
+          run bound_step 300 aws agent-toolkit remove-skill --skill-name "$ar_name" --no-cli-pager
         fi
         ;;
       ?*) printf '%s\n' "$ar_do" ;;
     esac
   done
+}
+
+# One AWS Agent Toolkit skill, signed in as the roster line's profile. A
+# refusal (a profile that cannot sign in) is FAILED, and MISSING carries
+# the CLI's last line, cut to printable text; bound_step's own [step]
+# line goes to stderr on a failure, so it is left out.
+aws_skill_add() { # skill, profile
+  if [ "$APPLY" -ne 1 ]; then
+    try_run env AWS_PROFILE="$2" aws agent-toolkit add-skill --skill-name "$1" --no-cli-pager
+    return 0
+  fi
+  as_rc=0
+  as_out=$(bound_step 600 env AWS_PROFILE="$2" aws agent-toolkit add-skill \
+    --skill-name "$1" --no-cli-pager 2>&1 </dev/null) || as_rc=$?
+  [ "$as_rc" -ne 0 ] || return 0
+  note_failure "env AWS_PROFILE=$2 aws agent-toolkit add-skill --skill-name $1" "$as_rc"
+  as_last=$(printf '%s\n' "$as_out" | LC_ALL=C tr -cd '[:print:]\n' | sed -e '/^\[step [0-9:]*\] /d' -e '/^[[:space:]]*$/d' | tail -1)
+  echo "  MISSING skill $1: $(printf '%.160s' "$as_last")"
 }
 
 stage_tooling() {
