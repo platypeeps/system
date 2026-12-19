@@ -5,8 +5,8 @@ claude target alone (ruling on sd:14787: codex, gemini, copilot and
 opencode keep their own text), so the section lives in the private config
 repo and a reinstall does not lose it.
 
-usage: machine_section.py state|status|refresh|capture|grow
-       TARGET HOSTFILE STATE_DIR [APPLY FORCE]
+usage: machine_section.py HOSTFILE STATE_DIR
+       state|status|refresh|capture|grow TARGET [APPLY FORCE]
 
 HOSTFILE is empty when the host has no usable name: then nothing happens.
 """
@@ -102,7 +102,7 @@ def read(path: Path) -> bytes | None:
 
 
 def main(argv: list[str]) -> int:
-    op, target, hostfile, state_dir = argv[:4]
+    hostfile, state_dir, op, target = argv[:4]
     apply, force = (argv[4:6] + ["0", "0"])[:2]
     if not hostfile:
         if op in ("state", "grow"):

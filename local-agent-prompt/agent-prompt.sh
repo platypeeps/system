@@ -350,9 +350,7 @@ extract() { managed extract "$1"; }
 
 # The claude target's machine section; machine_section.py holds the logic.
 machine() { # operation, path, [apply, force]
-  op="$1" mpath="$2"
-  shift 2
-  python3 "$DIR/machine_section.py" "$op" "$mpath" "$MACHINE" "$STATE_DIR" "$@"
+  python3 "$DIR/machine_section.py" "$MACHINE" "$STATE_DIR" "$@"
 }
 
 hash_file() { echo "$STATE_DIR/$1.sha"; }
