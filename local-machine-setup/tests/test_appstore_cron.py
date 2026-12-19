@@ -425,6 +425,17 @@ class DoctorProgramsTest(CronTest):
         self.assertIn(f"  FAIL    {self.label('cron.shared-job')} runs {self.gone} (job shared-job), "
                       "which is missing", out)
 
+    def test_a_cron_plist_whose_launcher_is_gone_fails(self):
+        """Review of build 4451: doctor read a job's command, never the
+        launcher its installed plist runs."""
+        launcher = str(pathlib.Path(self.tmp.name) / "libexec/job-launch")
+        self.plist_path("shared-job").write_bytes(plistlib.dumps({
+            "Label": self.label("cron.shared-job"),
+            "ProgramArguments": [launcher, "/bin/bash", self.here, "exec", "shared-job"]}))
+        out = self.run_doctor(CRON_LIST_OUT="file: x\\n")
+        self.assertIn(f"  FAIL    {self.label('cron.shared-job')} runs {launcher} (installed plist), "
+                      "which is missing: each start exits 127", out)
+
     def test_programs_that_are_here_pass(self):
         self.write_agent(self.agents / f"{self.label('sd-serve')}.plist", self.here)
         out = self.run_doctor(CRON_LIST_OUT="file: x\\n")

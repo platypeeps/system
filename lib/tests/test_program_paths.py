@@ -47,8 +47,10 @@ class ProgramPaths(unittest.TestCase):
     def test_a_direct_program_and_an_interpreter_script_are_checked(self):
         self.assertEqual(program_paths.missing(program_paths.programs([self.gone, "x"])), [self.gone])
         script = str(self.root / "gone.sh")
+        launcher = self.root / "bin/job-launch"
+        launcher.write_text("")
         self.assertEqual(program_paths.missing(program_paths.programs(
-            ["/opt/example/job-launch", "/bin/bash", script, "exec", "job"])), [script])
+            [str(launcher), "/bin/bash", script, "exec", "job"])), [script])
 
     def test_a_program_key_replaces_argv0(self):
         """With Program set, ProgramArguments[0] is argv[0] alone."""
@@ -58,6 +60,21 @@ class ProgramPaths(unittest.TestCase):
         self.assertEqual(program_paths.missing(program_paths.plist_programs(str(path))), [])
         path.write_bytes(plistlib.dumps({"Program": self.gone}))
         self.assertEqual(program_paths.missing(program_paths.plist_programs(str(path))), [self.gone])
+
+    def test_a_launcher_that_is_gone_is_named(self):
+        """Review of build 4451: the cron plist's job-launch was skipped as
+        a prefix word, so a launcher that is gone passed."""
+        launcher = str(self.root / "libexec/job-launch")
+        self.assertEqual(program_paths.missing(program_paths.programs(
+            [launcher, "/bin/bash", str(self.here), "exec", "job"])), [launcher])
+
+    def test_a_script_under_a_bound_is_named(self):
+        """Review of build 4451: st_step 5400 sh <script> passed unread."""
+        script = str(self.root / "local-mirror-sync/sd-backup-publish.sh")
+        for text in (f'st_step 5400 sh "{script}" nightly /a /b', f"st_bounded 60 {script}",
+                     f"timeout 30 {script}"):
+            with self.subTest(text=text):
+                self.assertEqual(program_paths.missing(program_paths.command_programs(text)), [script])
 
     def test_an_unreadable_plist_exits_2(self):
         bad = self.root / "bad.plist"

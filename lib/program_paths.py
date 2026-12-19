@@ -26,18 +26,30 @@ PREFIXES = {"exec", "env", "nohup", "command", "job-launch", "{", "}", "!", "if"
 #: Programs whose first non-option argument is the script they run.
 INTERPRETERS = {"sh", "bash", "zsh", "dash", "python", "python3", "perl", "ruby", "node", ".",
                 "source"}
+#: Bounds that run the words after their duration (lib/bounded.sh).
+BOUNDS = {"st_step", "st_bounded", "timeout"}
 SEPARATORS = {"&&", "||", ";", ";;", "|", "&", "(", ")"}
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 
 
 def programs(words):
     """The program words of one simple command."""
-    i = 0
-    while i < len(words) and (os.path.basename(words[i]) in PREFIXES or ASSIGNMENT.match(words[i])):
-        i += 1
-    if i == len(words):
-        return []
-    found = [words[i]]
+    i, found = 0, []
+    while i < len(words):
+        name = os.path.basename(words[i])
+        if name in BOUNDS:
+            i += 2
+        elif name in PREFIXES:
+            # A launcher is a program too: job-launch heads each cron plist.
+            found.append(words[i])
+            i += 1
+        elif ASSIGNMENT.match(words[i]):
+            i += 1
+        else:
+            break
+    if i >= len(words):
+        return found
+    found.append(words[i])
     if os.path.basename(words[i]) in INTERPRETERS:
         j = i + 1
         while j < len(words) and words[j].startswith("-"):

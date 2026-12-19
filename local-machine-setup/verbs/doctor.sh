@@ -24,9 +24,10 @@ doctor_fail() { echo "  FAIL    $*"; fails=$((fails + 1)); }
 
 # A program a LaunchAgent or a cron job runs that is gone exits 127 at each
 # start, and a loaded check reads it as fine: a pack delete left sd-serve
-# so for 80 minutes (sd:14872). An agent's installed plist and its template
-# are read; a job's command is cron-jobs.sh's to read (`list <job>`).
+# so for 80 minutes (sd:14872). Each installed plist is read, an agent's
+# template too; a job's command is cron-jobs.sh's to read (`list <job>`).
 doctor_programs() { # label
+  dp_tmp=$(mktemp -d) || { echo "  WARN    $1 — programs unchecked: no temporary folder"; return 0; }
   case "$1" in
     "$LABEL_PREFIX.cron."*)
       dp_job=${1#"$LABEL_PREFIX.cron."}
@@ -35,24 +36,23 @@ doctor_programs() { # label
       doctor_program_lines "$1" "job $dp_job" "$dp_out"
       ;;
     *)
-      dp_tmp=$(mktemp -d) || { echo "  WARN    $1 — programs unchecked: no temporary folder"; return 0; }
       dp_src=$(agent_source "$1")
       [ -z "$dp_src" ] || agent_render "$1" "$dp_src" "$dp_tmp/template.plist"
-      for dp_plist in "$HOME/Library/LaunchAgents/$1.plist" "$dp_tmp/template.plist"; do
-        [ -f "$dp_plist" ] || continue
-        dp_where="installed plist"
-        [ "$dp_plist" = "$HOME/Library/LaunchAgents/$1.plist" ] || dp_where="template $dp_src"
-        dp_rc=0
-        dp_out=$(python3 "$ROOT/lib/program_paths.py" plist "$dp_plist" 2>/dev/null) || dp_rc=$?
-        case "$dp_rc" in
-          0) ;;
-          1) doctor_program_lines "$1" "$dp_where" "$(printf '%s\n' "$dp_out" | sed 's/^/missing program: /')" ;;
-          *) doctor_program_lines "$1" "$dp_where" "programs unchecked: it does not read as a plist" ;;
-        esac
-      done
-      rm -rf "$dp_tmp"
       ;;
   esac
+  for dp_plist in "$HOME/Library/LaunchAgents/$1.plist" "$dp_tmp/template.plist"; do
+    [ -f "$dp_plist" ] || continue
+    dp_where="installed plist"
+    [ "$dp_plist" = "$HOME/Library/LaunchAgents/$1.plist" ] || dp_where="template $dp_src"
+    dp_rc=0
+    dp_out=$(python3 "$ROOT/lib/program_paths.py" plist "$dp_plist" 2>/dev/null) || dp_rc=$?
+    case "$dp_rc" in
+      0) ;;
+      1) doctor_program_lines "$1" "$dp_where" "$(printf '%s\n' "$dp_out" | sed 's/^/missing program: /')" ;;
+      *) doctor_program_lines "$1" "$dp_where" "programs unchecked: it does not read as a plist" ;;
+    esac
+  done
+  rm -rf "$dp_tmp"
 }
 doctor_program_lines() { # label, where, `missing program:` and `programs unchecked:` lines
   while IFS= read -r dp_line; do
