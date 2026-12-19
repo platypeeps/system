@@ -782,6 +782,14 @@ stage_tooling() {
     # installs what the profile lists; this names the gap for status.
     echo "  MISSING claude (brew install --cask claude-code@latest)"
   fi
+  # The prod ports readonly_guard.py keeps to reads, from `sdm status` where
+  # it answers; a bad read keeps the file (sd:14800).
+  ro_targets="$CONFIG_DIR/readonly-targets.json"
+  if [ -f "$ro_targets" ]; then
+    ro_apply=; [ "$APPLY" -ne 1 ] || ro_apply=--apply
+    python3 "$DIR/sdm_ports.py" "$ro_targets" ${ro_apply:+"$ro_apply"} </dev/null ||
+      note_failure "sdm_ports.py $ro_targets" "$?"
+  fi
   agent_roster skill
   # sd is the one work-state store, so claude-mem's own stays off
   # (sd:5995); its default is on. The plugin writes this file on its first
