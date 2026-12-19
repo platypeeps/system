@@ -581,9 +581,15 @@ class Setup:
                                  "--query", "AccessKey.[AccessKeyId,SecretAccessKey]",
                                  "--output", "text")
         if status != 0:
-            raise Die("could not create an access key for %s (a user holds at most two: "
-                      "once every machine reads the newest, 'revoke-old %s' frees one)"
-                      % (a.agent_user, a.name))
+            # Never send the reader to revoke-old here: the other key may be
+            # one another machine still reads (sd:14747).
+            try:
+                held = "it holds " + self.dated(self.live_keys())
+            except Die as error:
+                held = str(error)
+            raise Die("could not create an access key for %s (a user holds at most two; "
+                      "%s); revoke-old deletes every key but the one this machine reads, "
+                      "so delete one only once no machine reads it" % (a.agent_user, held))
         # Key id and secret are whitespace-free.
         fields = out.split()
         if len(fields) < 2:
@@ -660,6 +666,12 @@ class Setup:
             raise Die("could not list the access keys of %s; nothing was changed"
                       % a.agent_user) from None
 
+    @staticmethod
+    def dated(keys):
+        """'KEY (created DATE), ...' for a live_keys() map, oldest first."""
+        return ", ".join("%s (created %s)" % (key, keys[key].isoformat())
+                         for key in sorted(keys, key=keys.get))
+
     def adopt_stored(self, old_id="", old_secret="", old_token=""):
         """Point AGENT_PROFILE at the key the registry line names: another
         machine stored it, or rotated past the static key this profile
@@ -683,9 +695,10 @@ class Setup:
 
     def revoke_old(self):
         """Revoke each key of AGENT_USER but the one this machine reads and
-        the one its registry line names, with its 1Password item. Run it once
-        every machine pulled the registry line rotate wrote: rotate leaves
-        the replaced key live for them (review of sd:13913)."""
+        the one its registry line names, with its 1Password item, once the
+        operator says yes to the list. Run it once every machine pulled the
+        registry line rotate wrote: rotate leaves the replaced key live for
+        them (review of sd:13913)."""
         a = self.a
         self.require_admin_profile()
         self.require_aws()
@@ -719,6 +732,14 @@ class Setup:
         print("every machine must have run 'keys %s' or 'rotate %s' after pulling the "
               "registry: one still on its static key uses the old key until then"
               % (a.name, a.name))
+        # Another machine may still read a key listed here: delete only on a
+        # yes typed for this list (sd:14747).
+        print("revoke-old deletes %s" % self.dated({key: live[key] for key in old}))
+        sys.stdout.write("revoke these keys and their 1Password items? [y/N] ")
+        sys.stdout.flush()
+        if sys.stdin.readline().strip().lower() not in ("y", "yes"):
+            print("nothing was revoked")
+            return
         for key in old:
             must(self.admin("iam", "delete-access-key", "--user-name", a.agent_user,
                             "--access-key-id", key, stdout=None)[0])

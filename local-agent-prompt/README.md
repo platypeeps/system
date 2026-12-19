@@ -32,6 +32,7 @@ The claude target's block holds `shared.md`, one blank line, then `claude-only.m
 `capture` refuses a block whose Claude part changed: edit `claude-only.md` instead.
 Antigravity cut a long block without a word, so each block stays at or under 16384 bytes; the claude block gets 24576, as Claude Code cuts none.
 `tests/test_instruction_caps.py` holds the repository files to it; `status` reports a block over it as `DIFFERS`, which leaves `local.md` to trim.
+The whole rendered `~/.claude/CLAUDE.md` stays under 24576 bytes too, so that test also leaves `MACHINE_ROOM` bytes beside `shared.md` and `claude-only.md` for the markers, overlay and machine section.
 
 ## Local overlay
 
