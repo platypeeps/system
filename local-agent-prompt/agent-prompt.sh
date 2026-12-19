@@ -576,11 +576,12 @@ cmd_refresh() {
   # status failed for drift the edit alone caused (sd:7845). The edits were
   # read above, so which targets are written does not depend on order.
   # Each step checks its own exit: set -e is off left of ||.
-  # A claude target missing before the write is a reinstall, not a cut
-  # machine section: the section below the new block is written back.
+  # A claude target with no block before the write (missing, or recreated
+  # by a reinstall) holds no cut machine section: the section below the
+  # new block is written back.
   cpath=$(targets | grep '^claude|' | cut -d'|' -f2)
   cfresh=0
-  [ -s "$cpath" ] || cfresh=1
+  grep -qF "$END" "$cpath" 2>/dev/null || cfresh=1
   wr_rc=0
   targets | (
     edited=0

@@ -8,7 +8,7 @@ repo and a reinstall does not lose it.
 usage: machine_section.py HOSTFILE STATE_DIR
        state|status|refresh|capture|grow TARGET [APPLY FORCE FRESH]
 
-FRESH=1: the target was missing or empty before refresh wrote its block.
+FRESH=1: the target held no block before refresh wrote one.
 
 HOSTFILE is empty when the host has no usable name: then nothing happens.
 """
@@ -120,9 +120,9 @@ def main(argv: list[str]) -> int:
         raise ValueError(f"{host_path} holds a shared-prompt marker{RERUN}")
     raw = read(record_path)
     record = raw.decode("ascii").strip() if raw else None
-    # A missing target (a reinstall) is no cut section: the record, if the
-    # state folder survived, must not hold its section back.
-    now = state(content, host, None if fresh == "1" or not content.strip() else record)
+    # A target with no block (a reinstall) holds no cut section: the
+    # record, if the state folder survived, must not hold its section back.
+    now = state(content, host, None if fresh == "1" or END not in content else record)
     name = f"claude machine section {host_path}"
 
     def keep(text: bytes) -> None:

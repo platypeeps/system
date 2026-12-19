@@ -860,6 +860,22 @@ class PromptDistribution(unittest.TestCase):
         self.run_script("refresh", "--apply")
         self.assertTrue(claude.read_bytes().endswith(END + b"\n\n# This machine\n\nnew rule\n"))
 
+    def test_a_recreated_target_with_no_block_gets_its_section_back(self):
+        # Review round 3: a reinstall left CLAUDE.md with one include line
+        # and the state folder kept its record, so the empty section read
+        # as an edit, and the capture status named erased the host file.
+        host = self.write_host_file()
+        rules = host.read_bytes()
+        self.run_script("refresh", "--apply")
+        claude = self.targets["claude"]
+        claude.write_bytes(b"@RTK.md\n")
+        self.assertNotIn("DIFFERS claude machine section", self.run_script("status").stdout)
+        self.run_script("refresh", "--apply")
+        self.assertTrue(claude.read_bytes().startswith(b"@RTK.md\n"))
+        self.assertTrue(claude.read_bytes().endswith(END + b"\n\n" + rules))
+        self.run_script("capture", "claude", "--apply")
+        self.assertEqual(rules, host.read_bytes())
+
     def test_a_deleted_section_is_not_restored_without_force(self):
         # Review blocker: deleting the whole section read as stale.
         self.write_host_file()
