@@ -58,7 +58,7 @@ def local_ok(word):
         return False
     path = word[6:]
     path = "/" + path[2:] if path.startswith("~") else path
-    return path == "/" or (posixpath.normpath(path) == path and not path.startswith("//"))
+    return posixpath.normpath(path) == path and not path.startswith("//")
 
 
 def shown(line):
@@ -143,11 +143,10 @@ def held_plugins(plugins_dir):
         return None
     pairs = set()
     for name, installs in held.items():
-        for i in installs:
-            if name in cached and isinstance(i, dict) and i.get("scope") == "user":
+        for i in installs if name in cached else ():
+            if isinstance(i, dict) and i.get("scope") == "user":
                 pairs.add((name, ""))
-            elif name in cached and isinstance(i, dict) and i.get("scope") == "local" \
-                    and isinstance(i.get("projectPath"), str):
+            elif isinstance(i, dict) and i.get("scope") == "local" and isinstance(i.get("projectPath"), str):
                 pairs.add((name, i["projectPath"]))
     return pairs
 
@@ -198,8 +197,7 @@ def plugins(entries, home, opted, extra, drops, named):
         source = "" if (plugins_dir / "marketplaces" / market).is_dir() else source
         rows.append(f"plugin-local\t{name}\t{checkout}\t{source}" if where else f"plugin\t{name}\t{source}")
     if extra:
-        held = sorted(name for name, where in held if not where)
-        for name in held:
+        for name in sorted(name for name, where in held if not where):
             plugin = name.split("@")[0]
             if name not in named and plugin != ALWAYS and plugin not in opted:
                 line, remove = extra_line("plugin", name, drops)
