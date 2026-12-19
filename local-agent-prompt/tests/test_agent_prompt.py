@@ -708,7 +708,30 @@ class PromptDistribution(unittest.TestCase):
         self.overlay.write_text("# Operator\n\n" + "Use the example.test voice.\n" * 700)
         self.run_script("refresh", "--apply")
         out = self.run_script("status").stdout
-        self.assertRegex(out, r"DIFFERS codex block is \d+ bytes, over the 16384-byte cap")
+        self.assertRegex(out, r"DIFFERS gemini .* is \d+ bytes, over the 16384-byte cap")
+
+    def test_status_counts_the_machine_section_outside_the_block(self):
+        # sd:14783: the block fit, but the file with its hand-written
+        # machine section passed the cap the tool reads.
+        # Codex reads 32 KiB, so its larger section stays under its cap.
+        section = {"claude": 9000, "gemini": 3500, "codex": 9000}
+        for label, size in section.items():
+            self.targets[label].write_text("# Machine\n\n" + "x" * size + "\n")
+        # Before the first refresh the file has no block: status counts
+        # the file refresh will write, the same bytes as after it.
+        before = self.run_script("status").stdout
+        self.run_script("refresh", "--apply")
+        out = self.run_script("status").stdout
+        for label, cap in (("claude", 24576), ("gemini", 16384)):
+            whole = len(self.targets[label].read_bytes())
+            line = f"DIFFERS {label} {self.targets[label]} is {whole} bytes, over the {cap}-byte cap"
+            with self.subTest(target=label):
+                self.assertGreater(whole, cap)
+                self.assertIn(line, before)
+                self.assertIn(line, out)
+        self.assertGreater(len(self.targets["codex"].read_bytes()), 16384)
+        for label in ("codex", "copilot", "opencode"):
+            self.assertNotIn(f"DIFFERS {label}", out)
 
     def test_status_flags_each_claude_rule_file_the_block_replaces(self):
         """sd:3031: shared.md holds the user rules, so a ~/.claude/rules file is drift."""
