@@ -714,7 +714,8 @@ class PromptDistribution(unittest.TestCase):
         # sd:14783: the block fit, but the file with its hand-written
         # machine section passed the cap the tool reads.
         # Codex reads 32 KiB, so its larger section stays under its cap.
-        section = {"claude": 9000, "gemini": 3500, "codex": 9000}
+        # Gemini's passes OTHER_ROOM in tests/test_instruction_caps.py.
+        section = {"claude": 9000, "gemini": 4500, "codex": 9000}
         for label, size in section.items():
             self.targets[label].write_text("# Machine\n\n" + "x" * size + "\n")
         # Before the first refresh the file has no block: status counts

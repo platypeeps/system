@@ -34,11 +34,11 @@ CLAUDE_BYTE_CAP = 24576
 # What the hub's rendered ~/.claude/CLAUDE.md held beyond shared.md and
 # claude-only.md: markers, overlay and machine section, 26208 - 14222 -
 # 5356 bytes measured 2026-12-18 (sd:14783); the work satellite's was 6062
-# (sd:14713). OTHER_ROOM: the same for the hub's gemini and opencode
-# files, 17078 - 14222 bytes.
+# (sd:14713). OTHER_ROOM: the same for the work satellite's opencode
+# file, the largest of the other targets, 16712 - 13116 bytes (sd:14951).
 MACHINE_ROOM = 6630
-OTHER_ROOM = 2856
-FILE_LIMITS = {"shared.md": 13300, "claude-only.md": 4300}
+OTHER_ROOM = 3596
+FILE_LIMITS = {"shared.md": 12788, "claude-only.md": 4900}
 SHELL_CAP = 150
 SHEBANG = re.compile(rb"#!(/bin/(ba)?sh|/usr/bin/env (ba)?sh)\b")
 # Grandfathered scripts over SHELL_CAP (sd:13526): extract touched logic into

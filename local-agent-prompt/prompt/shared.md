@@ -66,10 +66,6 @@ Bump a hand-set version (plugin manifest, package, crate) everywhere it is held,
 In a repo whose Jenkinsfile runs `commitlint()`, use its types (`doc`, not `docs`; also `pkg`, `svc`) and give every commit a body.
 Merge permission is `repo.runner_merge` in `sd-db repo list`, never prose; set it with `sd-db repo runner-merge <path> manual|auto`.
 Merge only through `sd-ship prepare` then `sd-ship merge`; say which PR merged and at which commit.
-One open bundle branch per repo takes every ready item, filed item and builder, one commit per item: each PR costs a review, a rebase and a serial gate.
-A second PR needs one of three reasons: a change that moves state in steps, the bundle is already in the lane, or a P1 item (sd:9700).
-A non-P1 item touching a file a lane branch changes waits for the next bundle (pack sd:11408).
-`sd builds beat --start` refuses a second open branch for a repo unless `--reason state-move|in-lane|p1` names one; `p1` takes a P1 item first, then only items of its area (pack sd:7737).
 A review finding blocks only when it names a concrete failing input, command or interruption (a crash between two writes) reachable by a real caller or recorded data, or crossing a trust boundary, or on a data-loss or secret-leak path (pack sd:10288), that the change causes, in code it touched or an unchanged caller or consumer it breaks (a reader, job or file parser); file any other as an sd item, not a review round; note one outside the threat model that loses no data and leaks no secret in one line and file nothing.
 At round 3, builder and lane rounds counted together: fix each blocker on a data-loss, secret-leak or normal path once, proven by its failing test, and every new data-loss or secret-leak blocker; file every other finding as an advisory item; then ship. Drop nothing (sd:14521).
 Note each follow-up on the PR and track it as an sd item; in a team repo that tracks work in Jira, also file a Jira issue where it needs team work, and name only its key on the PR.
