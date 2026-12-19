@@ -6,7 +6,7 @@
 Prints each absolute program path that does not exist, one per line, and
 exits 1 when it printed one, 0 when none, 2 when FILE is no readable plist.
 
-A pack delete (its bin/sd-db, sd:13764) left a LaunchAgent exiting 127,
+A pack delete (sd:13764) left a LaunchAgent exiting 127,
 unseen for 80 minutes. A program is the first word of each simple command,
 or the script an interpreter (sh, bash, python3) runs, or `$0` after a
 shell's `-c` script. Only absolute paths with no `$` are checked: anything
