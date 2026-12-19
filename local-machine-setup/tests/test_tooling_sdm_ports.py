@@ -1,9 +1,9 @@
-"""The tooling stage rebuilds readonly-targets.json's prod ports (sd:14800).
+"""The tooling stage adds sdm's prod ports to readonly-targets.json (sd:14800).
 
 `sdm_ports.py` reads `sdm status` and keeps the local port of every resource
-whose name holds `prod` as a whole word. It rewrites only the `ports` key,
-and keeps the file on a bad read: no sdm, signed out (exit 9), another exit,
-or no prod row. The rows below follow the runbook's sample layout: name,
+whose name holds `prod` as a whole word. It adds to the `ports` key alone,
+never drops a port, and keeps the file on a bad read: no sdm, signed out
+(exit 9), another exit, or no prod row. The rows below follow the runbook's sample layout: name,
 status (two words when not connected), address, type; names are synthetic.
 """
 
@@ -74,13 +74,23 @@ class RefreshTest(unittest.TestCase):
     def test_apply_rewrites_only_the_ports_key(self):
         rc, out = self.run_refresh((STATUS, None))
         self.assertEqual(rc, 0)
-        self.assertIn("DIFFERS readonly-targets ports: 3 new, 1 gone", out)
+        self.assertIn("DIFFERS readonly-targets ports: 3 new prod port(s)", out)
         data = json.loads(self.path.read_text())
-        self.assertEqual(data, {**TARGETS, "ports": [10342, 10400, 10402, 10500]})
+        self.assertEqual(data, {**TARGETS, "ports": [10342, 10400, 10402, 10500, 11111]})
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
         self.assertEqual(os.listdir(self.tmp.name), ["readonly-targets.json"])
         rc, out = self.run_refresh((STATUS, None))
-        self.assertIn("  ok      readonly-targets ports (4, from sdm status)", out)
+        self.assertIn("  ok      readonly-targets ports (4 prod, 5 listed, from sdm status)", out)
+
+    def test_a_hand_listed_port_is_kept(self):
+        # 11111 is no sdm resource's port: the operator listed it by hand,
+        # and a refresh adds ports, never drops one (sd:14800 review).
+        self.run_refresh(("a1.prod.example 127.0.0.1:10342 postgres\n", None))
+        self.assertEqual(json.loads(self.path.read_text())["ports"], [10342, 11111])
+        self.path.write_text(json.dumps({**TARGETS, "ports": [11111]}))
+        rc, out = self.run_refresh(("a1.prod.example 127.0.0.1:10342 postgres\n", None))
+        self.assertIn("1 new prod port(s)", out)
+        self.assertEqual(json.loads(self.path.read_text())["ports"], [10342, 11111])
 
     def test_a_dry_run_names_the_drift_and_writes_nothing(self):
         before = self.path.read_text()
@@ -111,7 +121,7 @@ class RefreshTest(unittest.TestCase):
         self.path.symlink_to(real.name)
         self.run_refresh((STATUS, None))
         self.assertTrue(self.path.is_symlink())
-        self.assertEqual(json.loads(real.read_text())["ports"], [10342, 10400, 10402, 10500])
+        self.assertEqual(json.loads(real.read_text())["ports"], [10342, 10400, 10402, 10500, 11111])
 
 
 def write_exec(path, body):
@@ -162,10 +172,10 @@ class StageTest(unittest.TestCase):
                            stdin=subprocess.DEVNULL, timeout=60)
         return r.stdout + r.stderr
 
-    def test_apply_rebuilds_the_ports(self):
+    def test_apply_adds_the_prod_ports(self):
         out = self.tooling("--apply")
-        self.assertIn("DIFFERS readonly-targets ports: 3 new, 1 gone", out)
-        self.assertEqual(json.loads(self.targets.read_text())["ports"], [10342, 10400, 10402, 10500])
+        self.assertIn("DIFFERS readonly-targets ports: 3 new prod port(s)", out)
+        self.assertEqual(json.loads(self.targets.read_text())["ports"], [10342, 10400, 10402, 10500, 11111])
 
     def test_signed_out_keeps_the_file(self):
         self.sdm_rc = "9"

@@ -463,10 +463,11 @@ Only a profile with a copy gets it: start one from
 `SDM_EMAIL`, exported or in `machine-setup.env` (`change-me` in the
 example). A file under `.local/bin/` installs 0755 whatever mode its copy kept.
 
-Where `sdm status` answers, the `tooling` stage rebuilds the `ports` of
-`readonly-targets.json` from it on each `update` (`sdm_ports.py`): the
-local port of every StrongDM resource whose name holds `prod` as a whole
-word (split on `.`, `-`, `_`). Only `ports` changes, written atomically.
+Where `sdm status` answers, the `tooling` stage adds to the `ports` of
+`readonly-targets.json` on each `update` (`sdm_ports.py`) the local port
+of every StrongDM resource whose name holds `prod` as a whole word (split
+on `.`, `-`, `_`). Only `ports` changes, written atomically, and no port
+is dropped: one sdm does not list may be listed by hand.
 Signed out, no sdm, another exit or no prod row keeps the file as is, so
 a bad read never shrinks the guard (sd:14800).
 

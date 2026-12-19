@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Rebuild the prod ports of readonly-targets.json from `sdm status` (sd:14800).
+"""Add the prod ports `sdm status` lists to readonly-targets.json (sd:14800).
 
 readonly_guard.py keeps commands on the `ports` of
 `<config>/machine-setup/readonly-targets.json` to reads. sdm gives each
 resource its own local port, so a new prod resource stays unguarded until
 the list names its port. The tooling stage runs this on every
-`machine-setup.sh update`; with `--apply` it rewrites the `ports` key alone,
-atomically, with the port of each resource whose name holds `prod` as a
-whole word (split on `.`, `-` and `_`, as the `*.prod.*` globs read).
+`machine-setup.sh update`; with `--apply` it adds to the `ports` key alone,
+atomically, the port of each resource whose name holds `prod` as a whole
+word (split on `.`, `-` and `_`, as the `*.prod.*` globs read). It never
+drops a port: one sdm does not list may be the operator's own.
 
 A row is a resource name, then words, one of them its local address
 (`127.0.0.1:10342` or `localhost:10342`); any other line is skipped.
@@ -99,16 +100,17 @@ def refresh(path, apply, status=sdm_status):
     except (OSError, ValueError, RecursionError) as error:
         print(f"  DIFFERS {LABEL}: {path} is not valid ({str(error)[:80]}); not rewritten")
         return 0
+    # Add only: a port sdm does not list may be one the operator set by hand.
     have = set(data.get("ports", []))
-    added, dropped = sorted(set(want) - have), sorted(have - set(want))
-    if not added and not dropped:
-        print(f"  ok      {LABEL} ({len(want)}, from sdm status)")
+    added = sorted(set(want) - have)
+    if not added:
+        print(f"  ok      {LABEL} ({len(want)} prod, {len(have)} listed, from sdm status)")
         return 0
-    print(f"  DIFFERS {LABEL}: {len(added)} new, {len(dropped)} gone (from sdm status)")
+    print(f"  DIFFERS {LABEL}: {len(added)} new prod port(s) (from sdm status)")
     if not apply:
-        print(f"  [dry-run] rewrite ports in {path}")
+        print(f"  [dry-run] add them to ports in {path}")
         return 0
-    data["ports"] = want
+    data["ports"] = sorted(have | set(want))
     try:
         write_atomic(path, data)
     except OSError as error:
