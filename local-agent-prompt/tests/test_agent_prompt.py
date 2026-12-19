@@ -820,7 +820,11 @@ class SharedPolicy(unittest.TestCase):
         rule = next(line for line in source.splitlines() if line.startswith("At round 3"))
         self.assertIn("builder and lane rounds counted together", rule)
         self.assertIn("data-loss, secret-leak or normal path once, proven by its failing test", rule)
-        self.assertIn("file every other and every new finding as an advisory item; then ship", rule)
+        # Review of sd:14521: a data-loss or secret-leak blocker found at
+        # round 3 is fixed too, never filed and shipped.
+        self.assertIn("and every new data-loss or secret-leak blocker", rule)
+        self.assertIn("file every other finding as an advisory item; then ship", rule)
+        self.assertNotIn("every new finding as an advisory item", rule)
         self.assertIn("Drop nothing", rule)
         follow = next(line for line in source.splitlines() if line.startswith("Note each follow-up"))
         self.assertIn("on the PR and track it as an sd item", follow)
