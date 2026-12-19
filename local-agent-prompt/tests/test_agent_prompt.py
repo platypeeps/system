@@ -813,19 +813,28 @@ class SharedPolicy(unittest.TestCase):
         self.assertIn("`sd builds beat --start`", rule)
         self.assertNotIn("sd assignments", rule)
 
-    def test_the_round_three_rule_asks_for_a_recorded_ruling_per_item(self):
-        # sd:10204: rounds counted per build run let one item pass 20 review rounds; a
-        # lane blocker was retried with no ruling, and a parked one came back twice.
+    def test_the_round_three_rule_ships_and_files_the_rest(self):
+        # sd:14521: at round 3 the item ships; a fix covers the reported
+        # instance, every other finding becomes a follow-up item, none dropped.
         source = all_rules()
-        rule = next(line for line in source.splitlines() if "after round 3" in line)
-        self.assertIn("builder and lane rounds together", rule)
-        self.assertIn("--kind decision", rule)
-        self.assertIn("repro or test", rule)
-        self.assertIn("fix or reject a lane blocker", rule)
-        # sd:11111: chained after "after round 3 ... then", the lane-blocker clause
-        # read as round 3 only and set "file" beside "never file"; keep it apart.
-        self.assertIn(". At any round, fix or reject a lane blocker; never retry or file it", rule)
-        self.assertNotIn("; then fix or reject a lane blocker", rule)
+        rule = next(line for line in source.splitlines() if line.startswith("At round 3"))
+        self.assertIn("builder and lane rounds counted together", rule)
+        self.assertIn("data-loss, secret-leak or normal path once, proven by its failing test", rule)
+        # Review of sd:14521: a data-loss or secret-leak blocker found at
+        # round 3 is fixed too, never filed and shipped.
+        self.assertIn("and every new data-loss or secret-leak blocker", rule)
+        self.assertIn("file every other finding as an advisory item; then ship", rule)
+        self.assertNotIn("every new finding as an advisory item", rule)
+        self.assertIn("Drop nothing", rule)
+        follow = next(line for line in source.splitlines() if line.startswith("Note each follow-up"))
+        self.assertIn("on the PR and track it as an sd item", follow)
+        self.assertIn("name only its key on the PR", follow)
+        # The lead's per-blocker ruling and the class-fix rounds are gone.
+        for gone in ("after round 3", "stop single-finding fixes", "names the class in the brief",
+                     "Send the next round with the table"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, source)
+        self.assertIn("a class finding becomes one follow-up item", source)
 
     def test_a_blocker_needs_a_reachable_trigger_or_a_trust_boundary(self):
         # sd:10322: pack sd:10288 made a repro on input no caller or data carries
@@ -924,8 +933,7 @@ class SharedPolicy(unittest.TestCase):
             "then only items of its area", "an unchanged caller or consumer it breaks",
             "not a review round", "outside the threat model", "in the Status or PR thread",
             "`~/repos/system/docs/local-ci-rollout.md`", "`-C` first and once", "in its `design.md` or PR body",
-            "subnormal", "a new reader, audit or entry kind becomes its own item",
-            "names the class in the brief", "cite a deferred advisory", "`AURA_REPO`", "`GENAI_TRACES_HOME`",
+            "subnormal", "cite a deferred advisory", "`AURA_REPO`", "`GENAI_TRACES_HOME`",
             "`aura-local:instrumented`", "open an upstream PR unasked", "imported from the built pptx",
             "`.gitignore` line", "`~/.agents/skills/hallmark`", "a plugin key",
             "a hub session does not enqueue a satellite-hosted lane", "its result in the job's report",
