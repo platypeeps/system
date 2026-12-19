@@ -28,6 +28,8 @@ INTERPRETERS = {"sh", "bash", "zsh", "dash", "python", "python3", "perl", "ruby"
                 "source"}
 #: Bounds that run the words after their duration (lib/bounded.sh).
 BOUNDS = {"st_step", "st_bounded", "timeout"}
+#: timeout's options whose value is the next word (sd:14948).
+TIMEOUT_VALUED = {"-k", "-s", "--kill-after", "--signal"}
 SEPARATORS = {"&&", "||", ";", ";;", "|", "&", "(", ")"}
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 
@@ -38,7 +40,13 @@ def programs(words):
     while i < len(words):
         name = os.path.basename(words[i])
         if name in BOUNDS:
-            i += 2
+            i += 1
+            while name == "timeout" and i < len(words) and words[i].startswith("-"):
+                word = words[i]
+                i += 2 if word in TIMEOUT_VALUED else 1
+                if word == "--":
+                    break
+            i += 1  # the duration
         elif name in PREFIXES:
             # A launcher is a program too: job-launch heads each cron plist.
             found.append(words[i])
