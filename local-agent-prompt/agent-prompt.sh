@@ -576,6 +576,11 @@ cmd_refresh() {
   # status failed for drift the edit alone caused (sd:7845). The edits were
   # read above, so which targets are written does not depend on order.
   # Each step checks its own exit: set -e is off left of ||.
+  # A claude target missing before the write is a reinstall, not a cut
+  # machine section: the section below the new block is written back.
+  cpath=$(targets | grep '^claude|' | cut -d'|' -f2)
+  cfresh=0
+  [ -s "$cpath" ] || cfresh=1
   wr_rc=0
   targets | (
     edited=0
@@ -623,10 +628,9 @@ cmd_refresh() {
   ) || wr_rc=$?
   # The machine section goes below the claude block once it is in place;
   # an edit in place there holds back that section alone (sd:14787).
-  cpath=$(targets | grep '^claude|' | cut -d'|' -f2)
   if { [ "$wr_rc" -eq 0 ] || [ "$wr_rc" -eq 2 ]; } && installed claude "$cpath"; then
     ms_rc=0
-    machine refresh "$cpath" "$APPLY" "$FORCE" || ms_rc=$?
+    machine refresh "$cpath" "$APPLY" "$FORCE" "$cfresh" || ms_rc=$?
     case $ms_rc in
       0) ;;
       2) wr_rc=2 ;;

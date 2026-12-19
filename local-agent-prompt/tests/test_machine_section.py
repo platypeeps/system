@@ -24,6 +24,7 @@ class State(unittest.TestCase):
             (here.replace(b"\n", b"\r\n"), b"# Machine\r\n\r\nrule\r\n", None, "current"),
             (BLOCK + b"\n", b"# Machine\n", None, "stale"),
             (b"", b"# Machine\n", None, "stale"),
+            (BLOCK + b"\n", b"# Machine\n", ms.digest(b"# Machine"), "edited"),
             (here, b"other\n", ms.digest(b"# Machine\n\nrule"), "stale"),
             (here, b"other\n", None, "edited"),
             (here, b"other\n", ms.digest(b"before"), "edited"),
@@ -33,9 +34,11 @@ class State(unittest.TestCase):
             with self.subTest(content=content[-30:], host=host, want=want):
                 self.assertEqual(want, ms.state(content, host, record))
 
-    def test_two_end_markers_are_refused(self):
-        with self.assertRaises(ValueError):
-            ms.state(BLOCK + b"\n" + ms.END + b"\n", b"x", None)
+    def test_bad_markers_are_refused(self):
+        for content in (BLOCK + b"\n" + ms.END + b"\n", ms.BEGIN + BLOCK + b"\nx\n",
+                        ms.END + b"\n" + ms.BEGIN + b"\nx\n", ms.END + b"\nx\n"):
+            with self.subTest(content=content), self.assertRaises(ValueError):
+                ms.state(content, b"x", None)
 
     def test_place_keeps_the_block_and_replaces_the_text_below(self):
         above = b"# Above\n\n" + BLOCK

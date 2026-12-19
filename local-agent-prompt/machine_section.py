@@ -6,7 +6,9 @@ opencode keep their own text), so the section lives in the private config
 repo and a reinstall does not lose it.
 
 usage: machine_section.py HOSTFILE STATE_DIR
-       state|status|refresh|capture|grow TARGET [APPLY FORCE]
+       state|status|refresh|capture|grow TARGET [APPLY FORCE FRESH]
+
+FRESH=1: the target was missing or empty before refresh wrote its block.
 
 HOSTFILE is empty when the host has no usable name: then nothing happens.
 """
@@ -32,10 +34,11 @@ def norm(text: bytes) -> bytes:
 
 def below(content: bytes) -> bytes:
     """The text after the block's end marker; none in a file with no block."""
-    if END not in content:
+    if BEGIN not in content and END not in content:
         return b""
-    if content.count(END) != 1:
-        raise ValueError("invalid managed block markers")
+    # Checked in full before anything reads or writes the text below.
+    if content.count(BEGIN) != 1 or content.count(END) != 1 or content.find(END) < content.find(BEGIN):
+        raise ValueError(f"invalid managed block markers{RERUN}")
     return content[content.find(END) + len(END):]
 
 
@@ -59,7 +62,9 @@ def state(content: bytes, host: bytes | None, record: str | None) -> str:
         return "unsaved" if here else "none"
     if here == norm(host):
         return "current"
-    if not here or digest(here) == record:
+    # An empty section is a fresh target only with no record; with one,
+    # someone cut it, and refresh must not put it back unasked.
+    if digest(here) == record or (not here and record is None):
         return "stale"
     return "edited"
 
@@ -103,7 +108,7 @@ def read(path: Path) -> bytes | None:
 
 def main(argv: list[str]) -> int:
     hostfile, state_dir, op, target = argv[:4]
-    apply, force = (argv[4:6] + ["0", "0"])[:2]
+    apply, force, fresh = (argv[4:7] + ["0", "0", "0"])[:3]
     if not hostfile:
         if op in ("state", "grow"):
             print("none" if op == "state" else 0)
@@ -113,13 +118,17 @@ def main(argv: list[str]) -> int:
     host = read(host_path)
     if host is not None and (BEGIN in host or END in host):
         raise ValueError(f"{host_path} holds a shared-prompt marker{RERUN}")
-    record = read(record_path)
-    now = state(content, host, record.decode("ascii").strip() if record else None)
+    raw = read(record_path)
+    record = raw.decode("ascii").strip() if raw else None
+    # A missing target (a reinstall) is no cut section: the record, if the
+    # state folder survived, must not hold its section back.
+    now = state(content, host, None if fresh == "1" or not content.strip() else record)
     name = f"claude machine section {host_path}"
 
     def keep(text: bytes) -> None:
         # What capture or refresh left there, so a later edit reads as one.
-        write(record_path, (digest(text) + "\n").encode())
+        if digest(text) != record:
+            write(record_path, (digest(text) + "\n").encode())
 
     if op == "state":
         print(now)
@@ -144,6 +153,9 @@ def main(argv: list[str]) -> int:
         if now == "edited" and force != "1":
             print(f"  kept    {name} — edited in place, left as it is")
             return 2
+        if now == "current" and apply == "1":
+            assert host is not None
+            keep(host)  # A section that already matched gets its baseline.
         if now in ("none", "unsaved", "current"):
             return 0
         if apply != "1":
@@ -160,8 +172,14 @@ def main(argv: list[str]) -> int:
         keep(host)
         print(f"  wrote   {name} ({now})")
     elif op == "capture":
+        if now == "current" and apply == "1":
+            keep(below(content))
         if now not in ("unsaved", "edited"):
             return 0
+        if now == "edited" and (host is None or digest(host) != record):
+            raise ValueError(f"both {host_path} and the text below the claude block changed since"
+                             " the last refresh; nothing captured: merge the text into the host file,"
+                             " then run refresh --apply --force (it saves the replaced text)")
         if apply != "1":
             print(f"  [dry-run] would capture the text below the claude block -> {host_path}")
             return 0
