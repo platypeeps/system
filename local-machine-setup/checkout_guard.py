@@ -39,10 +39,10 @@ agents write, so a copy of this file run from one protects nothing there.
   A loop body runs zero, one or two times; what the second pass still
   changes is unknown after it.
 - A word expands as the shell expands it: braces, `~`, variables, the
-  `${..}` forms in parameter(), `$'..'` escapes, splitting of a word that
-  holds an expansion, and globs. What the reader cannot know (input, xargs
-  input, `$( )`, arrays, other `${..}` forms, a stack entry) reads as
-  unknown.
+  `${..}` forms in parameter(), `$'..'` escapes, splitting of the values
+  an expansion makes (a quoted space beside it splits nothing), and globs.
+  What the reader cannot know (input, xargs input, `$( )`, arrays, other
+  `${..}` forms, a stack entry) reads as unknown.
 - `sh -c` and `bash -c` read their script in a child shell (sd:6153). A
   function definition is unknown: the reader does not follow functions.
 
@@ -123,6 +123,8 @@ MARK = chr(HIDDEN + 0x7F)  # a quote was here; a quoted reserved word keeps it
 UNHIDE = {HIDDEN + ord(char): char for char in OPERATOR} | {ord(MARK): None}
 LITERAL = {HIDDEN + ord(char): char for char in QUOTED} | {ord(MARK): None}
 LIVE = {HIDDEN + ord(char): char for char in "*?["}  # an unquoted `$D` may glob its value
+SPACES = {ord(char): HIDDEN + ord(char) for char in " \t\n"}  # whitespace no split takes
+SPACED = {code: char for char, code in SPACES.items()}
 ESCAPED = {**LITERAL, **{HIDDEN + ord(char): glob.escape(char) for char in "*?["}}
 ANSI = re.compile(r"\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|c.|.)",
                   re.DOTALL)
@@ -351,6 +353,17 @@ def sequence(body, spend):
     return [str(number).zfill(max(map(len, (first, last))) if padded else 0) for number in numbers]
 
 
+def held(text):
+    """TEXT with the whitespace outside its `$` forms hidden: in a word that
+    whitespace was quoted or escaped, and only a value an expansion makes
+    splits (sd:14778)."""
+    out, last = [], 0
+    for match in VARIABLE.finditer(text):
+        out += [text[last:match.start()].translate(SPACES), match.group(0)]
+        last = match.end()
+    return "".join(out) + text[last:].translate(SPACES)
+
+
 def fields(word, variables, cwd, spend):
     """Every field WORD may become: braces, `~`, variables, splitting, then globs.
 
@@ -361,9 +374,11 @@ def fields(word, variables, cwd, spend):
     out = []
     for text in braces(word, spend):
         live = VARIABLE.search(text)  # only an expansion splits: quoted spaces stay
-        for value in expand(tilde(text), variables, spend):
+        for value in expand(held(tilde(text)), variables, spend):
             pieces = value.split() if live else []
-            for piece in [value] + (pieces if len(pieces) > 1 else []):
+            # one piece differs from the value when a split drops its edge whitespace
+            for piece in [value] + (pieces if pieces != [value] else []):
+                piece = piece.translate(SPACED)
                 out.append(piece)
                 relative = not piece.startswith("/")
                 if not GLOB.search(piece) or UNKNOWN in piece or (relative and cwd is None):
