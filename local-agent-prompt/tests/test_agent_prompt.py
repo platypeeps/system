@@ -714,7 +714,10 @@ class PromptDistribution(unittest.TestCase):
         # sd:14783: the block fit, but the file with its hand-written
         # machine section passed the cap the tool reads.
         # Codex reads 32 KiB, so its larger section stays under its cap.
-        section = {"claude": 9000, "gemini": 3500, "codex": 9000}
+        # Sized from the sources, so a shorter prompt still passes each cap.
+        shared = len(self.source.read_bytes())
+        claude = 24576 - shared - len((self.component / "prompt/claude-only.md").read_bytes()) + 500
+        section = {"claude": claude, "gemini": 16384 - shared + 500, "codex": claude}
         for label, size in section.items():
             self.targets[label].write_text("# Machine\n\n" + "x" * size + "\n")
         # Before the first refresh the file has no block: status counts
@@ -944,19 +947,6 @@ class SharedPolicy(unittest.TestCase):
         self.assertNotIn("output-styles/", source)
         self.assertNotIn("**any private repo**", source)
 
-    def test_the_merge_lane_rule_says_the_lane_reuses_a_clean_pass(self):
-        # sd:10129: lane prepare reuses a clean `sd-review --scope branch` pass at the same
-        # head (pack sd:5988), so a rule saying the lane reviews again sent leads to enqueue
-        # after a fix commit with no fresh pass, and each paid an extra lane review round.
-        source = all_rules()
-        rule = next(line for line in source.splitlines() if line.startswith("Shift failures left"))
-        self.assertNotIn("records no pass the lane reuses", rule)
-        self.assertNotIn("the lane reviews again", rule)
-        self.assertIn("same head", rule)
-        self.assertIn("fix commit", rule)
-        # sd:14192: that fresh pass reads only the fix when the pack can verify it alone.
-        self.assertIn("runs as a fix verification when the fix touches only the findings' files or tests (pack sd:14158)", rule)
-
     def test_the_rtk_rule_has_claude_code_write_the_prefix(self):
         # sd:12397: auto mode gave no verdict on a line the rtk hook rewrote; a line
         # that already starts with `rtk` is not rewritten, so the classifier judges it.
@@ -965,56 +955,15 @@ class SharedPolicy(unittest.TestCase):
         self.assertIn("write the `rtk` prefix yourself", rule)
         self.assertIn("(sd:12397)", rule)
 
-    def test_the_second_pr_rule_names_the_p1_exception(self):
-        # sd:10421: the pack lets a P1 item open its own branch beside the bundle
-        # (sd:9700, `--reason p1`), but the prompt still named only two reasons.
+    def test_the_class_fix_rounds_stay_gone(self):
+        # sd:14521: a fix covers the reported instance, a class finding becomes
+        # one follow-up item; the round-3 rule itself lives in lane-rules.md.
         source = all_rules()
-        rule = next(line for line in source.splitlines() if line.startswith("A second PR needs"))
-        self.assertIn("three reasons", rule)
-        self.assertIn("a P1 item", rule)
-        refusal = next(line for line in source.splitlines() if "refuses a second open branch" in line)
-        self.assertIn("`p1`", refusal)
-        self.assertIn("state-move|in-lane|p1", refusal)
-
-    def test_the_beat_rule_names_the_current_verb(self):
-        # sd:11401: pack sd:11274 renamed `sd assignments` to `sd builds`
-        # (done 2026-12-02); the old name cost bytes under the cap (sd:14713).
-        source = all_rules()
-        rule = next(line for line in source.splitlines() if "refuses a second open branch" in line)
-        self.assertIn("`sd builds beat --start`", rule)
-        self.assertNotIn("sd assignments", rule)
-
-    def test_the_round_three_rule_ships_and_files_the_rest(self):
-        # sd:14521: at round 3 the item ships; a fix covers the reported
-        # instance, every other finding becomes a follow-up item, none dropped.
-        source = all_rules()
-        rule = next(line for line in source.splitlines() if line.startswith("At round 3"))
-        self.assertIn("builder and lane rounds counted together", rule)
-        self.assertIn("data-loss, secret-leak or normal path once, proven by its failing test", rule)
-        # Review of sd:14521: a data-loss or secret-leak blocker found at
-        # round 3 is fixed too, never filed and shipped.
-        self.assertIn("and every new data-loss or secret-leak blocker", rule)
-        self.assertIn("file every other finding as an advisory item; then ship", rule)
-        self.assertNotIn("every new finding as an advisory item", rule)
-        self.assertIn("Drop nothing", rule)
-        follow = next(line for line in source.splitlines() if line.startswith("Note each follow-up"))
-        self.assertIn("on the PR and track it as an sd item", follow)
-        self.assertIn("name only its key on the PR", follow)
-        # The lead's per-blocker ruling and the class-fix rounds are gone.
         for gone in ("after round 3", "stop single-finding fixes", "names the class in the brief",
                      "Send the next round with the table"):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, source)
         self.assertIn("a class finding becomes one follow-up item", source)
-
-    def test_a_blocker_needs_a_reachable_trigger_or_a_trust_boundary(self):
-        # sd:10322: pack sd:10288 made a repro on input no caller or data carries
-        # advisory, except across a trust boundary or on a data-loss or leak path.
-        source = all_rules()
-        rule = next(line for line in source.splitlines() if line.startswith("A review finding blocks only"))
-        self.assertIn("interruption (a crash between two writes) reachable by a real caller or recorded data", rule)
-        self.assertIn("crossing a trust boundary", rule)
-        self.assertIn("data-loss or secret-leak path (pack sd:10288)", rule)
 
     def test_the_token_rule_reads_the_name_env_sh_exports(self):
         # sd:5786: env.sh exports the token under another name, so a rule that only sourced it left
@@ -1100,23 +1049,48 @@ class SharedPolicy(unittest.TestCase):
             "if the check changed, say why", "fail-first DOM test", "probe until clear",
             "ask only where options differ in money, risk or a ruling", "recommend delete or reuse first",
             "(releases, approval chains, sign-offs)", "fold a new action into an existing verb",
-            "`sd-db repo runner-merge <path> manual|auto`", "takes every ready item, filed item and builder",
-            "then only items of its area", "an unchanged caller or consumer it breaks",
-            "not a review round", "outside the threat model", "in the Status or PR thread",
-            "`~/repos/system/docs/local-ci-rollout.md`", "`-C` first and once", "in its `design.md` or PR body",
+            "takes every ready item, filed item and builder",
+            "`-C` first and once", "in its `design.md` or PR body",
             "subnormal", "cite a deferred advisory", "`AURA_REPO`", "`GENAI_TRACES_HOME`",
             "`aura-local:instrumented`", "open an upstream PR unasked", "imported from the built pptx",
             "`.gitignore` line", "`~/.agents/skills/hallmark`", "a plugin key",
             "a hub session does not enqueue a satellite-hosted lane", "its result in the job's report",
             "`! <interpreter> <path>`", "means it hung", "`external_reviews`", "keep each raw reply",
             "unlimited", "`~/repos/<org>/<repo>`", "only a reader may be replaced", "without asking",
-            "even one the bulk root names", "with no codex review", "to fix fail-first", "no pre-enqueue gate",
-            "build no hand-run chains", "`hub_unavailable`", "never again after a push",
-            "a builder never pushes to a branch handed to the lane", "concurrency work on Opus",
-            "`make test SUITE=<name>`",
+            "even one the bulk root names",
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, source)
+
+    def test_lane_rules_live_in_the_sd_ship_skill(self):
+        # sd:14841: pack sd:14912 moved the merge, bundle, finding and
+        # merge-lane rules to the sd-ship skill's lane-rules.md; the prompt
+        # points there once and keeps only the rules that file lacks.
+        source = all_rules()
+        pointers = [line for line in source.splitlines() if "references/lane-rules.md" in line]
+        self.assertEqual(1, len(pointers), pointers)
+        self.assertIn("`sd-ship` skill", pointers[0])
+        for heading in ("# Commits and merges", "# Merge lane"):
+            with self.subTest(heading=heading):
+                self.assertNotIn(heading + "\n", source)
+        for moved in (
+            "Merge permission is", "Merge only through", "A second PR needs", "waits for the next bundle",
+            "refuses a second open branch", "A review finding blocks only", "At round 3",
+            "Note each follow-up", "Reject a finding", "Actions CI is off", "Land Dependabot PRs",
+            "Shift failures left", "`sd-ship lane enqueue`", "Keep one background watch",
+            "Request Copilot", "Count gates with", "Before a builder merges main",
+            "Run mechanical builder work", "Run a suite as the gate does", "Pause a scheduled job",
+        ):
+            with self.subTest(moved=moved):
+                self.assertNotIn(moved, source)
+        for kept in (
+            "Add no attribution lines", "as a Conventional Commit", "Bump a hand-set version",
+            "runs `commitlint()`", "takes every ready item, filed item and builder",
+            "a failure table", "property test over extreme values", "only add commits",
+            "a class finding becomes one follow-up item", "cite a deferred advisory",
+        ):
+            with self.subTest(kept=kept):
+                self.assertIn(kept, source)
 
     def test_a_worktree_removed_by_hand_keeps_its_ignored_files(self):
         # sd:14633: `git worktree remove` deletes ignored files with the
