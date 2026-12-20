@@ -22,19 +22,4 @@ A lead session ends after its day's merges.
 Never auto-retry a ship on a locked repo or use `sd-ship --wait` outside the lane.
 After a merge, once its builder stopped, remove the clean worktree, branches, build output and unused agents without asking; keep unpushed unmerged work.
 Put large uncommitted data under the bulk storage root, `<root>/<repo>/`; what tests and runs write stays on the system disk, never a NAS share, even one the bulk root names (sd:8243).
-
-# Merge lane
-
 One open bundle branch per repo takes every ready item, filed item and builder, one commit per item: each PR costs a review, a rebase and a serial gate.
-A second PR needs one of three reasons: a change that moves state in steps, the bundle is already in the lane, or a P1 item (sd:9700).
-A non-P1 item touching a file a lane branch changes waits for the next bundle (pack sd:11408).
-`sd builds beat --start` refuses a second open branch for a repo unless `--reason state-move|in-lane|p1` names one; `p1` takes a P1 item first, then only items of its area (pack sd:7737).
-Shift failures left: each builder merges `origin/main` and reports, with no codex review; the lead runs `sd-review -C <wt> --scope branch` in the background, sends blockers to the idle builder to fix fail-first, re-reviews, runs the touched suites and enqueues only on a clean pass, which the lane reuses at the same head (pack sd:5988); a fix commit needs a fresh lead pass (sd:10058), which plain `--scope branch` runs as a fix verification when the fix touches only the findings' files or tests (pack sd:14158); the lane's prepare is the one full gate: run no pre-enqueue gate (sd:5800).
-`sd-ship lane enqueue` the item, then keep one background `sd-ship lane watch --item A --item B …` for all your lane items, restarted after each enqueue, sd outage or exit without `ok: true` (`hub_unavailable`: a hub build mismatch); build no hand-run chains.
-Keep one background watch on every build you own; on its end, review and enqueue it or rule its blockers (sd:10893).
-Request Copilot only on a PR the operator names, once, on the final head, never again after a push; a person's review only after each requested review's findings are answered.
-Count gates with `sd gate status --json`; stop a ship chain by its process group (`kill -- -<pgid>`).
-Before a builder merges main, stop every queued ship for that item; enqueue only after its final report, once `ListAgents` shows it idle; a builder never pushes to a branch handed to the lane: shared-worktree writes lost commits (sd:3399).
-Run mechanical builder work on Sonnet; design, review fixes and concurrency work on Opus.
-Run a suite as the gate does, `make test SUITE=<name>` against the pinned pack in `.ci/pack` (sd:3534).
-Pause a scheduled job, or hold its merge, while an approval it depends on is pending (sd:4694).
