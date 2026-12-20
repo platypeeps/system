@@ -38,7 +38,9 @@ CLAUDE_BYTE_CAP = 24576
 # file, the largest of the other targets, 16712 - 13116 bytes (sd:14951).
 MACHINE_ROOM = 6630
 OTHER_ROOM = 3596
-FILE_LIMITS = {"shared.md": 12788, "claude-only.md": 4900}
+# sd:15078: the hub's ~/.claude/CLAUDE.md stays under 18000 bytes; its
+# markers, overlay and machine section took 5378 bytes on 2026-12-20.
+FILE_LIMITS = {"shared.md": 10340, "claude-only.md": 2280}
 SHELL_CAP = 150
 SHEBANG = re.compile(rb"#!(/bin/(ba)?sh|/usr/bin/env (ba)?sh)\b")
 # Grandfathered scripts over SHELL_CAP (sd:13526): extract touched logic into
