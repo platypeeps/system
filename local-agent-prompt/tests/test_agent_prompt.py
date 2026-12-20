@@ -1070,6 +1070,8 @@ class SharedPolicy(unittest.TestCase):
         pointers = [line for line in source.splitlines() if "references/lane-rules.md" in line]
         self.assertEqual(1, len(pointers), pointers)
         self.assertIn("`sd-ship` skill", pointers[0])
+        # Review: SD_PACK_ROOT is often unset, and only Claude has the skill.
+        self.assertIn("default `~/repos/platypeeps/sd-workflow`", pointers[0])
         for heading in ("# Commits and merges", "# Merge lane"):
             with self.subTest(heading=heading):
                 self.assertNotIn(heading + "\n", source)

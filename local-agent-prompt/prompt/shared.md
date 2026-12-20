@@ -65,7 +65,7 @@ Title every commit and PR as a Conventional Commit (`fix:`, `feat:`, `chore:`, `
 Bump a hand-set version (plugin manifest, package, crate) everywhere it is held, in the PR that changes what users install: feat minor, fix patch, breaking major (minor below 1.0); an unchanged version reaches nobody; leave semantic-release ones alone.
 In a repo whose Jenkinsfile runs `commitlint()`, use its types (`doc`, not `docs`; also `pkg`, `svc`) and give every commit a body.
 One open bundle branch per repo takes every ready item, filed item and builder, one commit per item: each PR costs a review, a rebase and a serial gate.
-Before you pick, build, review, enqueue or merge lane work, read the `sd-ship` skill's `references/lane-rules.md` (`$SD_PACK_ROOT/skills/sd-ship/`): merges, second PRs, blocking findings, round 3 and the merge lane.
+Before you pick, build, review, enqueue or merge lane work, read the `sd-ship` skill's `references/lane-rules.md` (`skills/sd-ship/` in `$SD_PACK_ROOT`, default `~/repos/platypeeps/sd-workflow`): merges, second PRs, blocking findings, round 3 and the merge lane.
 
 # sd lane commands take `-C <dir>`
 
