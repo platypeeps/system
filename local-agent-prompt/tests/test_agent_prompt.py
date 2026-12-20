@@ -957,13 +957,13 @@ class SharedPolicy(unittest.TestCase):
 
     def test_the_class_fix_rounds_stay_gone(self):
         # sd:14521: a fix covers the reported instance, a class finding becomes
-        # one follow-up item; the round-3 rule itself lives in lane-rules.md.
+        # one follow-up item; sd:15078 moved that rule, with round 3, to
+        # lane-rules.md.
         source = all_rules()
         for gone in ("after round 3", "stop single-finding fixes", "names the class in the brief",
                      "Send the next round with the table"):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, source)
-        self.assertIn("a class finding becomes one follow-up item", source)
 
     def test_the_token_rule_reads_the_name_env_sh_exports(self):
         # sd:5786: env.sh exports the token under another name, so a rule that only sourced it left
@@ -1049,9 +1049,7 @@ class SharedPolicy(unittest.TestCase):
             "if the check changed, say why", "fail-first DOM test", "probe until clear",
             "ask only where options differ in money, risk or a ruling", "recommend delete or reuse first",
             "(releases, approval chains, sign-offs)", "fold a new action into an existing verb",
-            "takes every ready item, filed item and builder",
-            "`-C` first and once", "in its `design.md` or PR body",
-            "subnormal", "cite a deferred advisory", "`AURA_REPO`", "`GENAI_TRACES_HOME`",
+            "`-C` first and once", "`AURA_REPO`", "`GENAI_TRACES_HOME`",
             "`aura-local:instrumented`", "open an upstream PR unasked", "imported from the built pptx",
             "`.gitignore` line", "`~/.agents/skills/hallmark`", "a plugin key",
             "a hub session does not enqueue a satellite-hosted lane", "its result in the job's report",
@@ -1072,7 +1070,7 @@ class SharedPolicy(unittest.TestCase):
         self.assertIn("`sd-ship` skill", pointers[0])
         # Review: SD_PACK_ROOT is often unset, and only Claude has the skill.
         self.assertIn("default `~/repos/platypeeps/sd-workflow`", pointers[0])
-        for heading in ("# Commits and merges", "# Merge lane"):
+        for heading in ("# Commits and merges", "# Merge lane", "# Review rounds"):
             with self.subTest(heading=heading):
                 self.assertNotIn(heading + "\n", source)
         for moved in (
@@ -1082,14 +1080,18 @@ class SharedPolicy(unittest.TestCase):
             "Shift failures left", "`sd-ship lane enqueue`", "Keep one background watch",
             "Request Copilot", "Count gates with", "Before a builder merges main",
             "Run mechanical builder work", "Run a suite as the gate does", "Pause a scheduled job",
+            # sd:15078: pack sd:15077 moved Review rounds and three
+            # lane-only Parallel work lines there too.
+            "takes every ready item, filed item and builder", "Set an item in_progress",
+            "Never auto-retry a ship", "a failure table", "property test over extreme values",
+            "only add commits", "a class finding becomes one follow-up item",
+            "cite a deferred advisory",
         ):
             with self.subTest(moved=moved):
                 self.assertNotIn(moved, source)
         for kept in (
             "Add no attribution lines", "as a Conventional Commit", "Bump a hand-set version",
-            "runs `commitlint()`", "takes every ready item, filed item and builder",
-            "a failure table", "property test over extreme values", "only add commits",
-            "a class finding becomes one follow-up item", "cite a deferred advisory",
+            "runs `commitlint()`",
         ):
             with self.subTest(kept=kept):
                 self.assertIn(kept, source)
@@ -1177,14 +1179,6 @@ class SharedPolicy(unittest.TestCase):
         line = next((l for l in source.splitlines() if "what tests and runs write" in l), "")
         self.assertIn("on the system disk", line)
         self.assertIn("never a NAS share", line)
-
-    def test_claim_an_item_when_picked(self):
-        # sd:8357: the Suggested list hides only claimed items; claim at pick time.
-        source = all_rules()
-        section = source.partition("# Parallel work")[2].partition("\n# ")[0]
-        line = next((l for l in section.splitlines() if l.startswith("Set an item in_progress")), "")
-        self.assertIn("when you pick it", line)
-        self.assertIn("not when the build starts", line)
 
 
 if __name__ == "__main__":
