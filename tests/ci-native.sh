@@ -437,6 +437,7 @@ case "$SUITE_LEG" in
     run_suite lib-reclaim "$PYTHON" lib/tests/test_reclaim.py -v
     run_suite lib-runtime-move "$PYTHON" lib/tests/test_runtime_move.py -v
     run_suite lib-brew-python "$PYTHON" lib/tests/test_brew_python.py -v
+    run_suite lib-program-paths "$PYTHON" lib/tests/test_program_paths.py -v
     # machine-setup alone took 887 s against sd-check's 900 s (sd:6504),
     # so it runs in parts, each the test modules of some stages
     # (sd:13794): `make test SUITE=machine-setup-1` runs what a change to
@@ -462,9 +463,9 @@ case "$SUITE_LEG" in
     run_suite machine-setup-4 sh local-machine-setup/machine-setup.sh test -v \
       -k 'tests.test_aws_config_dotfile.*' -k 'tests.test_bulkmove.*' -k 'tests.test_claude_settings.*' \
       -k 'tests.test_config_clone.*' -k 'tests.test_leak_guard_hooks.*' -k 'tests.test_local_block.*' \
-      -k 'tests.test_nsmb_conf.*' -k 'tests.test_repos_stage.*' -k 'tests.test_sdm_login.*' \
-      -k 'tests.test_shell_env_*' -k 'tests.test_spotlight_exclusions.*' -k 'tests.test_sys_plugin.*' \
-      -k 'tests.test_tmpdisk.*' -k 'tests.test_tooling_*' \
+      -k 'tests.test_nsmb_conf.*' -k 'tests.test_ponytail_dotfile.*' -k 'tests.test_repos_stage.*' \
+      -k 'tests.test_sdm_login.*' -k 'tests.test_shell_env_*' -k 'tests.test_spotlight_exclusions.*' \
+      -k 'tests.test_sys_plugin.*' -k 'tests.test_tmpdisk.*' -k 'tests.test_tooling_*' \
       -k 'tests.test_vale_dotfile.*' -k 'tests.test_work_identity.*'
     # 5: the capture and status verbs, every stage's run rules, and the guards.
     run_suite machine-setup-5 sh local-machine-setup/machine-setup.sh test -v -k 'tests.test_aaif_guard.*' \

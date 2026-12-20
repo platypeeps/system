@@ -163,7 +163,7 @@ FORCE=0
 # A command under .local/bin/ is a per-profile extra, not an entry here:
 # dotfile_list adds each one the profile's or common's folder carries
 # (sd:11269); examples/dotfiles/work/.local/bin/sdm-login is one.
-DOTFILES=".zshrc .zshenv .zprofile .bash_aliases .gitconfig .gitignore_global .ssh/config .config/gh/config.yml .prism/.env .gito/.env .aws/config .vale.ini"
+DOTFILES=".zshrc .zshenv .zprofile .bash_aliases .gitconfig .gitignore_global .ssh/config .config/gh/config.yml .prism/.env .gito/.env .aws/config .vale.ini .config/ponytail/config.json"
 # Dotfiles installed 0600 rather than with cp's default mode. Not because
 # they hold secrets — capture refuses those — but because they sit where a
 # secret would go, and a world-readable ~/.gito/.env is how the last one
@@ -713,7 +713,8 @@ for a in "$@"; do
                    session, prints each step's seconds, and deletes the
                    home, pass or fail; hub.json, launchd and Tailscale stay
   doctor           read-only sanity check: CLT, brew, docker, fnm, key
-                   material, launchd agents, and which .env files still
+                   material, launchd agents and the programs they and
+                   each cron job run, and which .env files still
                    need filling in on this machine; on a profile with an sd
                    agent, also the database (integrity_check), the
                    dashboard's tailscale route and its answer

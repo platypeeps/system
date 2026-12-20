@@ -47,6 +47,7 @@ esac
 CRON_JOBS_STUB = r"""#!/bin/sh
 [ "$1" != dirs ] || exec sh "$(dirname "$0")/cron-jobs-real.sh" dirs
 printf '%s\n' "$*" >> "$CRON_LOG"
+[ "$1" != list ] || printf '%b' "${CRON_LIST_OUT:-}"
 exit 0
 """
 REAL_CRON_JOBS = pathlib.Path(__file__).resolve().parents[2] / "local-cron-jobs/cron-jobs.sh"
@@ -378,6 +379,77 @@ class CronSatelliteTest(CronTest):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("MISSING sd-db-backup", result.stdout)
         self.assertIn("install sd-db-backup", self.cron_log.read_text())
+
+
+class DoctorProgramsTest(CronTest):
+    """sd:14872: a pack delete left sd-serve exiting 127 for 80 minutes, and
+    doctor read it as loaded. Doctor fails a program path that is gone."""
+
+    run_doctor = CronSatelliteTest.run_doctor
+
+    def setUp(self):
+        super().setUp()
+        self.gone = str(pathlib.Path(self.tmp.name) / "pack/bin/sd-db")
+        here = pathlib.Path(self.tmp.name) / "pack/bin/sd"
+        write_exec(here, "#!/bin/sh\n")
+        self.here = str(here)
+        # Only sd-serve, a template naming a program that is here.
+        (self.profiles / "personal.agent").write_text(f"{self.label('sd-serve')}\n")
+        self.template = self.config_root / f"machine-setup/launchagents/{self.label('sd-serve')}.plist"
+        self.write_agent(self.template, self.here)
+
+    @staticmethod
+    def label(name):
+        return f"{fixture_config.LABEL_PREFIX}.{name}"
+
+    def write_agent(self, path, program):
+        path.write_bytes(plistlib.dumps({
+            "Label": self.label("sd-serve"),
+            "ProgramArguments": ["/bin/bash", "-c", '"$0" db serve; exit $?', program]}))
+
+    def test_an_installed_agent_whose_program_is_gone_fails(self):
+        self.write_agent(self.agents / f"{self.label('sd-serve')}.plist", self.gone)
+        out = self.run_doctor()
+        self.assertIn(f"  FAIL    {self.label('sd-serve')} runs {self.gone} (installed plist), "
+                      "which is missing: each start exits 127", out)
+        # The fixture's own: brew is not installed.
+        self.assertIn("2 hard failure(s)", out)
+
+    def test_a_template_whose_program_is_gone_fails(self):
+        self.write_agent(self.template, self.gone)
+        out = self.run_doctor()
+        self.assertIn(f"  FAIL    {self.label('sd-serve')} runs {self.gone} (template {self.template})", out)
+
+    def test_a_job_whose_program_is_gone_fails(self):
+        out = self.run_doctor(CRON_LIST_OUT=f"file: x\\nmissing program: {self.gone}\\n")
+        self.assertIn(f"  FAIL    {self.label('cron.shared-job')} runs {self.gone} (job shared-job), "
+                      "which is missing", out)
+
+    def test_a_cron_plist_whose_launcher_is_gone_fails(self):
+        """Review of build 4451: doctor read a job's command, never the
+        launcher its installed plist runs."""
+        launcher = str(pathlib.Path(self.tmp.name) / "libexec/job-launch")
+        self.plist_path("shared-job").write_bytes(plistlib.dumps({
+            "Label": self.label("cron.shared-job"),
+            "ProgramArguments": [launcher, "/bin/bash", self.here, "exec", "shared-job"]}))
+        out = self.run_doctor(CRON_LIST_OUT="file: x\\n")
+        self.assertIn(f"  FAIL    {self.label('cron.shared-job')} runs {launcher} (installed plist), "
+                      "which is missing: each start exits 127", out)
+
+    def test_programs_that_are_here_pass(self):
+        self.write_agent(self.agents / f"{self.label('sd-serve')}.plist", self.here)
+        out = self.run_doctor(CRON_LIST_OUT="file: x\\n")
+        self.assertNotIn("which is missing", out)
+        self.assertNotIn("unchecked", out)
+        self.assertIn("1 hard failure(s)", out)  # the fixture's own: brew
+
+    def test_a_check_that_cannot_run_warns(self):
+        (self.agents / f"{self.label('sd-serve')}.plist").write_text("not a plist")
+        out = self.run_doctor(CRON_LIST_OUT="programs unchecked: lib/program_paths.py exited 2\\n")
+        self.assertIn(f"  WARN    {self.label('sd-serve')} (installed plist) — programs unchecked: "
+                      "it does not read as a plist", out)
+        self.assertIn(f"  WARN    {self.label('cron.shared-job')} (job shared-job) — programs unchecked: "
+                      "lib/program_paths.py exited 2", out)
 
 
 class CronDiscoveryTest(CronTest):

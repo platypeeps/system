@@ -22,3 +22,4 @@ A lead session ends after its day's merges.
 Never auto-retry a ship on a locked repo or use `sd-ship --wait` outside the lane.
 After a merge, once its builder stopped, remove the clean worktree, branches, build output and unused agents without asking; keep unpushed unmerged work.
 Put large uncommitted data under the bulk storage root, `<root>/<repo>/`; what tests and runs write stays on the system disk, never a NAS share, even one the bulk root names (sd:8243).
+One open bundle branch per repo takes every ready item, filed item and builder, one commit per item: each PR costs a review, a rebase and a serial gate.
