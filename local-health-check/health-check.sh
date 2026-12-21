@@ -40,7 +40,8 @@ usage: health-check.sh run|check|test
          health-check-nightly cron job runs). With findings it prints an
          SD_REPORT_ATTENTION line, so the run's report reaches Reports and
          Today; nothing is mailed.
-  check  print the same report without that line.
+  check  print the same report without that line and without the log-fault
+         count, which reads 24 h of log and takes minutes.
   test   run the status sweep's unittest suite (tests/) against a fixture
          tree of scratch tools; extra arguments go to unittest (-v).
 
@@ -54,7 +55,8 @@ checks:
   - memory pressure level, and swap over 8192 MB while under 50% of memory
     is free or pages come back from swap
   - unified-log fault volume: flagged when it more than doubles against
-    the stored baseline (the raw count is meaningless noise on macOS)
+    the stored baseline (the raw count is meaningless noise on macOS);
+    `run` only, bounded at 10 minutes
   - new files in /Library/LaunchDaemons, /Library/LaunchAgents and
     ~/Library/LaunchAgents since the stored baseline (catches software
     that installed persistence behind your back)
@@ -427,10 +429,20 @@ fi
 
 # Absolute fault counts are meaningless on macOS (a healthy day logs six
 # figures), so only a big jump against the stored baseline is a finding.
-faults=$(log show --last 24h --predicate 'messageType == fault' --style compact 2>/dev/null \
-  | tee "$TMPD/faults" | wc -l | tr -d ' ')
-prev=$(cat "$STATE/fault-count" 2>/dev/null || echo "")
-if [ -z "$prev" ]; then
+# Reading the day of log takes minutes, so a hand `check` leaves it to `run`
+# (sd:15255). A read that fails or hits the bound leaves the baseline alone.
+prev=$(cat "$STATE/fault-count" 2>/dev/null || echo ""); rc=0
+if [ "$REPORT" -eq 1 ]; then
+  st_bounded 600 log show --last 24h --predicate 'messageType == fault' --style compact \
+    > "$TMPD/faults" || rc=$?
+  faults=$(wc -l < "$TMPD/faults" | tr -d ' ')
+fi
+if [ "$REPORT" -eq 0 ]; then
+  info "log faults not counted: only \`run\` reads the 24 h log"
+elif [ "$rc" -ne 0 ]; then
+  finding "log fault count did not finish (exit $rc)" \
+    "124 is the 10-minute bound; else run log show --last 1h by hand and read its error"
+elif [ -z "$prev" ]; then
   info "fault baseline seeded: $faults faults/24h"
 elif [ "$faults" -gt $(( prev * 2 )) ] && [ "$faults" -gt 50000 ]; then
   # compact format is: <date> <time> <type> <process>[<pid>:<tid>] ... and
@@ -443,7 +455,7 @@ elif [ "$faults" -gt $(( prev * 2 )) ] && [ "$faults" -gt 50000 ]; then
     "the top process is misbehaving — check for an update, or restart it and watch tomorrow's count" \
     "log faults jumped; top: $(printf '%s' "$top" | sed 's/([0-9]*) /\n/g' | sort | tr '\n' ' ')"
 fi
-echo "$faults" > "$STATE/fault-count"
+[ "$REPORT" -eq 0 ] || [ "$rc" -ne 0 ] || echo "$faults" > "$STATE/fault-count"
 
 # --- persistence baseline ---------------------------------------------------
 
