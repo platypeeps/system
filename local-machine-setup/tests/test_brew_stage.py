@@ -588,6 +588,52 @@ class BrewStageTest(unittest.TestCase):
         self.assertIn("DIFFERS tailscaled runs 1.104.5-tdef", result.stdout)
         self.assertIn("-n /bin/launchctl kickstart -k system/sh.brew.tailscale", sudo_log.read_text() if sudo_log.exists() else "")
 
+    def tailscale_app(self, state, up_rc=0, after="Running"):
+        """The app cask's CLI: `status --json` prints the state (none: it
+        fails), and `up` moves it to AFTER. Returns the env and the calls."""
+        _, app, env = self.tailscale_profile()
+        cli, calls = app / "Tailscale.app/Contents/MacOS/Tailscale", self.home / "app-calls"
+        held = self.home / "app-state"
+        held.write_text(state)
+        write_exec(cli, f'#!/bin/sh\necho "$*" >> "{calls}"\n'
+                   f'if [ "$1" = up ]; then printf %s "{after}" > "{held}"; exit {up_rc}; fi\n'
+                   f's=$(cat "{held}"); [ -n "$s" ] || exit 1\n'
+                   'printf \'{\\n  "BackendState": "%s"\\n}\\n\' "$s"\n')
+        return env, lambda: calls.read_text().splitlines() if calls.exists() else []
+
+    def test_the_sweep_reconnects_the_tailscale_app(self):
+        # sd:15242: the weekly upgrade of the cask left the app Stopped, or
+        # hung, and the machine offline.
+        for state in ("Stopped", ""):
+            with self.subTest(state=state):
+                env, calls = self.tailscale_app(state)
+                (self.home / "app-calls").unlink(missing_ok=True)
+                result = self.run_verb("upgrade", "--apply", **env)
+                self.assertIn("  DIFFERS tailscale-app is not connected\n", result.stdout)
+                self.assertIn("  ok      tailscale-app connected\n", result.stdout)
+                self.assertEqual(calls(), ["status --json", "up", "status --json"])
+
+    def test_the_sweep_leaves_a_connected_tailscale_app_alone(self):
+        env, calls = self.tailscale_app("Running")
+        result = self.run_verb("upgrade", "--apply", **env)
+        self.assertIn("  ok      tailscale-app connected\n", result.stdout)
+        self.assertEqual(calls(), ["status --json"])
+
+    def test_a_tailscale_app_that_stays_down_fails_the_sweep(self):
+        # `up` that fails, and one that exits 0 with the app still down.
+        for up_rc in (1, 0):
+            with self.subTest(up_rc=up_rc):
+                env, _ = self.tailscale_app("Stopped", up_rc=up_rc, after="Stopped")
+                result = self.run_verb("upgrade", "--apply", **env)
+                self.assertRegex(result.stdout, r"failed steps: (.*, )?tailscale-app(,|\n)")
+                self.assertNotEqual(result.returncode, 0)
+
+    def test_a_dry_run_sweep_brings_no_tailscale_app_up(self):
+        env, calls = self.tailscale_app("Stopped")
+        result = self.run_verb("upgrade", **env)
+        self.assertIn("Tailscale.app/Contents/MacOS/Tailscale up\n", result.stdout)
+        self.assertEqual(calls(), ["status --json"])
+
     def test_the_brew_stage_cleans_up_no_tailscale(self):
         # sd:9282: the stage's sudo brew services restart leaves root-owned
         # files in the keg (sd:8241), and its installs clean up too.

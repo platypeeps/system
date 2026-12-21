@@ -202,6 +202,28 @@ brew_cleanup_env() {
   echo "  SKIP    brew cleanup of tailscale: sudo brew services leaves root-owned files"
 }
 
+# The tailscale-app cask's upgrade can leave the app stopped or hung, and a
+# satellite then loses the hub until someone runs `tailscale up` (sd:15242).
+# Not tied to the cask list: the askpass sweep upgrades it before that list
+# is read. The app's own CLI is asked, as another `tailscale` on PATH may
+# answer for another daemon.
+tailscale_app_up() {
+  tailscale_runs_app || return 0
+  ta_cli="$APPLICATIONS_DIR/Tailscale.app/Contents/MacOS/Tailscale"
+  [ -x "$ta_cli" ] || { echo "  SKIP    tailscale-app check: no $ta_cli"; return 0; }
+  if ! tailscale_app_running; then
+    echo "  DIFFERS tailscale-app is not connected"
+    run_ok bound_step 60 "$ta_cli" up || return 1
+    [ "$APPLY" -eq 1 ] || return 0
+    tailscale_app_running || { note_failure "tailscale-app still not connected after tailscale up" 1; return 1; }
+  fi
+  echo "  ok      tailscale-app connected"
+}
+
+tailscale_app_running() {
+  bound_step 20 "$ta_cli" status --json 2>/dev/null | grep -q '"BackendState": *"Running"'
+}
+
 # Maintenance sweep: refresh what is already installed. Dry run by default
 # like every other mutating verb. A step that fails or times out does not stop
 # the sweep; the steps after it still run, and the sweep exits 1 naming it.
@@ -254,6 +276,7 @@ cmd_upgrade() {
     else
       failed="$failed, brew cask list"
     fi
+    tailscale_app_up || failed="$failed, tailscale-app"
     claude_quarantine || failed="$failed, claude quarantine"
     codex_quarantine || failed="$failed, codex quarantine"
     brew_python_lib

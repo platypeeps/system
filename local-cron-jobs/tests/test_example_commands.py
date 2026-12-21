@@ -123,8 +123,10 @@ class HostTailscaleIsolationTest(unittest.TestCase):
 class MachineHealthTailscaleTest(unittest.TestCase):
     """sd:13060: a stopped Tailscale is brought up before the job runs sd."""
 
-    def run_job(self, status_out, status_rc, up_rc=0):
+    def run_job(self, status_out, status_rc, up_rc=0, hang=""):
         job = EXAMPLES / "machine-health-hourly.job"
+        text = job.read_text()
+        self.assertIn("st_step 20 ", text)
         fx = Fixture()
         self.addCleanup(fx.destroy)
         calls = fx.tmp / "calls"
@@ -134,6 +136,7 @@ class MachineHealthTailscaleTest(unittest.TestCase):
         tailscale.write_text(
             "#!/bin/sh\n"
             f'echo "tailscale $*" >> "{calls}"\n'
+            f'[ "$1" = "{hang}" ] && exec sleep 60\n'
             f'[ "$1" = status ] && {{ printf "%s\\n" "{status_out}"; exit {status_rc}; }}\n'
             f"exit {up_rc}\n")
         tailscale.chmod(0o755)
@@ -145,7 +148,8 @@ class MachineHealthTailscaleTest(unittest.TestCase):
         env_sh = fx.home / ".config" / "shell" / "env.sh"
         env_sh.parent.mkdir(parents=True)
         env_sh.write_text(f'export SD_PACK_ROOT="{pack}"\nexport PATH="{stubs}:$PATH"\n')
-        fx.write_job(job.stem, job.read_text())
+        # The hung call meets the real bound, shortened.
+        fx.write_job(job.stem, text.replace("st_step 20 ", "st_step 3 ") if hang else text)
         result = fx.exec_job(job.stem)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return calls.read_text().splitlines(), result.stdout + result.stderr
@@ -157,6 +161,17 @@ class MachineHealthTailscaleTest(unittest.TestCase):
 
     def test_a_running_tailscale_is_left_alone(self):
         calls, _ = self.run_job("192.0.2.1  host  operator@  macOS  -", 0)
+        self.assertEqual(calls, ["tailscale status", "sd services list --record 3600"])
+
+    def test_a_hung_status_is_brought_up_before_sd(self):
+        # sd:15242: after a cask upgrade `tailscale status` hung to its
+        # bound, no `up` followed, and the machine stayed offline.
+        calls, out = self.run_job("", 0, hang="status")
+        self.assertIn("tailscale status exited 124", out)
+        self.assertEqual(calls, ["tailscale status", "tailscale up", "sd services list --record 3600"])
+
+    def test_a_status_that_fails_otherwise_is_left_alone(self):
+        calls, _ = self.run_job("Logged out.", 1)
         self.assertEqual(calls, ["tailscale status", "sd services list --record 3600"])
 
     def test_a_failed_up_still_runs_sd(self):
