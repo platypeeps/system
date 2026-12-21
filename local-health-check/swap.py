@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Print why swap in use is a fault, or nothing when it is not one.
 
 Swap over LIMIT_MB matters only when less than half of memory is free or

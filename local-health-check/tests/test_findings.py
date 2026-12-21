@@ -118,7 +118,3 @@ echo "Swapouts:                                 9." """)
         self.swap("11055.00M", free=89, swapins=(7, 7))
         self.assertEqual(self.check("swap", HEALTH_CHECK_SWAP_WAIT="soon"),
                          ["swap check did not run"])
-
-
-if __name__ == "__main__":
-    unittest.main()
