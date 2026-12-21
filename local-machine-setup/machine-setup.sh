@@ -846,6 +846,8 @@ environment:
   MACHINE_SETUP_RELEASE_BASE  tests only: the URL that stands in for https://github.com
   MACHINE_SETUP_UNITY_ROOT    tests only: the folder that stands in for /Applications/Unity
   MACHINE_SETUP_UNITY_BASE    tests only: the URL that stands in for Unity's download site
+  SD_BUILD_RUN            not read here: the shell and dotfiles stages write a
+                          test of it, so a builder's shell skips env.sh
   SD_ACCEPTANCE_PACK      test: the pinned pack the suite runs against;
                           unset hands the run to make test
   MACHINE_SETUP_TMPDISK_MB  tmpdisk: the RAM disk's size in MiB; unset turns
