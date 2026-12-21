@@ -276,7 +276,9 @@ cmd_upgrade() {
     else
       failed="$failed, brew cask list"
     fi
-    tailscale_app_up || failed="$failed, tailscale-app"
+    # Bounded from a terminal too: a hung app CLI never ends, and it asks
+    # for no password (sd:15242).
+    (ATTENDED=0; tailscale_app_up) || failed="$failed, tailscale-app"
     claude_quarantine || failed="$failed, claude quarantine"
     codex_quarantine || failed="$failed, codex quarantine"
     brew_python_lib
