@@ -1,7 +1,7 @@
-"""Crash reports and swap that are, and are not, findings (sd:15205).
+"""Crash reports, swap and log faults that are, and are not, findings.
 
-Each case is one `health-check.sh check` run on a fixture HOME, with
-`sysctl`, `memory_pressure` and `vm_stat` stubbed first on PATH.
+Each case is one `health-check.sh` run on a fixture HOME, with `log`,
+`sysctl`, `memory_pressure` and `vm_stat` stubbed first on PATH (sd:15205).
 """
 
 import os
@@ -68,14 +68,14 @@ echo "Swapouts:                                 9." """)
         (self.reports / f"{name}-{stamp}.ips").write_text(
             REPORT % {"name": name, "sender": sender, "pid": pid, "by": by})
 
-    def check(self, about, **extra):
-        """The `check` run's findings whose headline starts with `about`."""
+    def check(self, about, verb="check", **extra):
+        """The run's findings and notes whose headline starts with `about`."""
         env = dict(os.environ, HOME=str(self.tmp / "home"),
                    PATH=f"{self.tmp / 'bin'}:{os.environ.get('PATH', '/usr/bin:/bin')}",
                    HEALTH_CHECK_SYSTEM_REPORTS=str(self.tmp / "none"),
                    HEALTH_CHECK_TOOLS_ROOT=str(self.tmp / "tools"),
                    HEALTH_CHECK_STATE=str(self.tmp / "state"), **extra)
-        proc = subprocess.Popen(["sh", str(SCRIPT), "check"], stdout=subprocess.PIPE,
+        proc = subprocess.Popen(["sh", str(SCRIPT), verb], stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, env=env,
                                 start_new_session=True)
         try:
@@ -118,3 +118,32 @@ echo "Swapouts:                                 9." """)
         self.swap("11055.00M", free=89, swapins=(7, 7))
         self.assertEqual(self.check("swap", HEALTH_CHECK_SWAP_WAIT="soon"),
                          ["swap check did not run"])
+
+    def faults(self, verb, body):
+        """The fault lines of a `verb` run on a baseline of 100, and the
+        baseline it leaves, with `log` running `body`."""
+        (self.tmp / "state").mkdir(exist_ok=True)
+        baseline = self.tmp / "state/fault-count"
+        baseline.write_text("100\n")
+        self.stub("log", f': > "{self.tmp}/log-ran"\n{body}')
+        return self.check("log fault", verb), baseline.read_text()
+
+    def test_a_hand_check_does_not_read_the_day_of_log(self):
+        """The count took over 2 minutes of each hand run (sd:15255)."""
+        self.assertEqual(self.faults("check", "echo fault"),
+                         (["log faults not counted: only `run` reads the 24 h log"], "100\n"))
+        self.assertFalse((self.tmp / "log-ran").exists())
+
+    def test_the_nightly_run_counts_against_the_baseline(self):
+        line = "2026-01-01 00:00:00.000 F  Some App[1a:2b] text"
+        heads, baseline = self.faults("run", f"yes '{line}' | head -50001")
+        self.assertEqual(heads, ["log faults jumped: 50001 in 24h (baseline 100); "
+                                 "top: Some App(50001)"])
+        self.assertEqual(baseline, "50001\n")
+
+    def test_a_count_that_does_not_finish_keeps_the_baseline(self):
+        """124 is st_bounded's code at its bound; a part of the day is no count."""
+        for code in (1, 124):
+            with self.subTest(code=code):
+                self.assertEqual(self.faults("run", f"echo fault; exit {code}"),
+                                 ([f"log fault count did not finish (exit {code})"], "100\n"))

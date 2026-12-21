@@ -4,13 +4,12 @@
 `HEALTH_CHECK_TOOLS_ROOT`, with `HEALTH_CHECK_STATE` in a temp dir so the
 real baselines are never touched, and `HEALTH_CHECK_STATUS_BOUND=2` so the
 hang fixture costs two seconds and not thirty. The other stages -- crash
-reports, launchd, SMART, log faults, network -- still run against the real
+reports, launchd, SMART, network -- still run against the real
 machine and may raise findings of their own, so every assertion here is
 scoped to the lines that name a fixture folder or the fixture root.
 
 One `check` run is shared by the cases (setUpClass): the fixture stage is
-cheap, but the machine stages are not (`log show --last 24h` alone takes
-tens of seconds on a lived-in Mac), and running them once per case would
+cheap, but the machine stages are not, and running them once per case would
 multiply that by the number of cases for no extra evidence.
 
 Python `unittest` and not sh for the reason CLAUDE.md gives for the sibling
@@ -54,19 +53,6 @@ def _session(pid):
         return None
 
 
-def _log_stub(parent):
-    """A `log` that prints no faults, first on PATH.
-
-    The real `log show --last 24h` reads the whole unified log, which alone
-    can outlast RUN_TIMEOUT on a busy machine; this suite is about the
-    status sweep, not fault volume.
-    """
-    stub = parent / "bin"
-    stub.mkdir(exist_ok=True)
-    log = stub / "log"
-    log.write_text("#!/bin/sh\nexit 0\n")
-    log.chmod(0o755)
-    return f"{stub}:{os.environ.get('PATH', '/usr/bin:/bin')}"
 # How long the process group may take to empty after `check` returns.
 SURVIVOR_GRACE = 2
 
@@ -205,7 +191,6 @@ esac
 """)
 
         env = dict(os.environ)
-        env["PATH"] = _log_stub(cls.tmp)
         env["HEALTH_CHECK_TOOLS_ROOT"] = str(cls.root)
         env["HEALTH_CHECK_STATE"] = str(cls.state)
         env["HEALTH_CHECK_STATUS_BOUND"] = str(STATUS_BOUND)
@@ -384,9 +369,10 @@ esac
         self.assertEqual(survivors, [])
 
     def test_state_stayed_in_the_temp_dir(self):
-        # `check` seeds both baselines on a first run, and it seeded them
-        # where it was told to and not in ~/.config/health-check.
-        self.assertTrue((self.state / "fault-count").exists())
+        # `check` seeds the launchd baseline on a first run, and it seeded it
+        # where it was told to and not in ~/.config/health-check. The fault
+        # baseline is `run`'s alone (sd:15255).
+        self.assertFalse((self.state / "fault-count").exists())
         self.assertTrue((self.state / "launchd-baseline").exists())
         self.assertIn("baseline seeded", self.out)
 
@@ -427,8 +413,8 @@ case "${{1:-}}" in
   status) exit 0 ;;
 esac
 """)
-        path = _log_stub(tmp)
         perl = tmp / "bin" / "perl"
+        perl.parent.mkdir()
         real = shutil.which("perl")
         perl.write_text(f"""#!/bin/sh
 case "$2" in *'setpgrp(0, 0)'*)
@@ -437,7 +423,8 @@ esac
 exec "{real}" "$@"
 """)
         perl.chmod(0o755)
-        env = dict(os.environ, PATH=path, HEALTH_CHECK_TOOLS_ROOT=str(root),
+        env = dict(os.environ, HEALTH_CHECK_TOOLS_ROOT=str(root),
+                   PATH=f"{perl.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
                    HEALTH_CHECK_STATE=str(tmp / "state"),
                    HEALTH_CHECK_STATUS_BOUND="2")
         proc = subprocess.Popen(["sh", str(SCRIPT), "check"],
@@ -475,7 +462,6 @@ class StatusBoundIsValidated(unittest.TestCase):
         self.runs = getattr(self, "runs", 0) + 1
         state = self.tmp / f"state-{self.runs}"
         env = dict(os.environ)
-        env["PATH"] = _log_stub(self.tmp)
         env["HEALTH_CHECK_TOOLS_ROOT"] = str(self.tmp / "tools")
         env["HEALTH_CHECK_STATE"] = str(state)
         env["HEALTH_CHECK_STATUS_BOUND"] = bound

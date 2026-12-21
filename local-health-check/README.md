@@ -7,7 +7,7 @@ log rotation) — this one asks "is the machine sick?", not "is it tidy?".
 ## Usage
 
 ```sh
-./health-check.sh check   # print the report
+./health-check.sh check   # print the report, without the log-fault count
 ./health-check.sh run     # the same, marked for Reports (cron entrypoint)
 ./health-check.sh test    # the status sweep's unittest suite (-v forwarded)
 ```
@@ -54,7 +54,10 @@ nothing is mailed (sd:3454). A clean run prints no such line.
   50% free, `Swapins` grow over 30 seconds, or one of the two cannot be
   read; pages parked in swap that nothing reads back cost nothing (sd:15205)
 - unified-log fault volume — flagged only when it more than doubles the
-  stored baseline (absolute counts are six-figure noise on a healthy Mac)
+  stored baseline (absolute counts are six-figure noise on a healthy Mac);
+  only `run` counts, as the read of 24 h of log takes minutes (sd:15255).
+  A read that fails or passes its 10-minute bound is a finding and leaves
+  the baseline as it was
 - new entries in /Library/LaunchDaemons, /Library/LaunchAgents and
   ~/Library/LaunchAgents since the baseline: persistence added behind your
   back gets flagged once, then joins the baseline
@@ -114,13 +117,12 @@ points one `check` run at it with `HEALTH_CHECK_TOOLS_ROOT` and a temp
 right findings and first lines, silence for the others, the
 `declared`/`checked` count, the bound enforced, and nothing left running
 afterwards. The other stages still
-run against the real machine, which is where the suite's wall time goes
-(`log show --last 24h` is most of it). `make check` runs it
+run against the real machine. `make check` runs it
 as one `run_suite` line in `tests/ci-native.sh`; a skip fails there.
 
-`tests/test_findings.py` covers which crash reports and which swap are
-findings, on a fixture HOME with stubbed `sysctl`, `memory_pressure` and
-`vm_stat`.
+`tests/test_findings.py` covers which crash reports, swap and log faults are
+findings, on a fixture HOME with stubbed `log`, `sysctl`, `memory_pressure`
+and `vm_stat`.
 
 The suites start each run in its own session and end it with `kill_group`
 from `tests/procgroup.py`. A group that is already gone is no error there:
