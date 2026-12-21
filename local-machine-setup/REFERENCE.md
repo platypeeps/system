@@ -51,6 +51,9 @@ command to run in a terminal, such as `brew upgrade --cask example-cask` (sd:504
 After the cask upgrade the sweep runs the brew stage's quarantine check on `claude`
 and each file in the `codex` cask's `bin/`: a quarantined binary under launchd
 waits on a Gatekeeper prompt no one can answer with the screen locked (sd:4787, sd:7095).
+On a profile with the `tailscale-app` cask the sweep then checks that the app is
+connected and runs one bounded `tailscale up` when it is not; an app that stays
+down fails the step `tailscale-app` (sd:15242).
 The sweep's `brew upgrade --formula` leaves casks to the cask steps, which
 hold the askpass and the skip list (sd:8101).
 Before `brew upgrade` the sweep removes each pin the brew stage would
