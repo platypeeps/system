@@ -137,6 +137,19 @@ class BuilderShells(base.SyntheticHome):
         self.assertIn(GUARD, real.read_text())
         self.assertEqual([p.name for p in real.parent.iterdir()], ["zshenv"])
 
-
-if __name__ == "__main__":
-    base.unittest.main()
+    def test_a_failed_step_leaves_the_file_whole_and_the_next_run_guards_it(self):
+        # Each step in turn: the backup, the copy's rename, and the check
+        # that no save came in between.
+        for tool, only in (("cp", ".bash_profile."), ("mv", "sd15150"), ("cmp", "sd15150")):
+            with self.subTest(tool=tool):
+                self.write()
+                stub = self.stubs / tool
+                base.write_exec(stub, f'#!/bin/sh\ncase "$*" in *{only}*) exit 1 ;; esac\n'
+                                      f'exec {shutil.which(tool)} "$@"\n')
+                with self.assertRaisesRegex(AssertionError, "FAILED  "):  # the run exits 1
+                    self.stage("--apply")
+                self.assertEqual(self.profile.read_text(), PROFILE)
+                self.assertEqual(list(self.home.glob("*sd15150*")), [])
+                stub.unlink()
+                self.stage("--apply")
+                self.assert_only_builders_skip()
