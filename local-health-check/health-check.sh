@@ -45,13 +45,14 @@ usage: health-check.sh run|check|test
          tree of scratch tools; extra arguments go to unittest (-v).
 
 checks:
-  - app crash reports (.ips) from the last day, one count per process and
-    no JetsamEvent, kernel panics from the last week (~/Library and
-    /Library DiagnosticReports)
+  - app crash reports (.ips) from the last day, one count per process, no
+    JetsamEvent and no abort a timeout sent, kernel panics from the last
+    week (~/Library and /Library DiagnosticReports)
   - launchd: every loaded $SYSTEM_TOOLS_LABEL_PREFIX.* (default
     local.system-tools.*) job/agent whose last exit was nonzero
   - disk0 SMART status, NVMe wear/media errors via smartctl if installed
-  - memory pressure level and swap in use
+  - memory pressure level, and swap over 8192 MB while under 50% of memory
+    is free or pages come back from swap
   - unified-log fault volume: flagged when it more than doubles against
     the stored baseline (the raw count is meaningless noise on macOS)
   - new files in /Library/LaunchDaemons, /Library/LaunchAgents and
@@ -198,10 +199,19 @@ SYSTEM_APP_RE='"procPath"[[:space:]]*:[[:space:]]*"[^"]*\.app\\?/'
 # report this check leaves out, or counts in the cargo note, or that is a
 # timeout's own (it may be dropped in turn), carries none: the timeout's counts.
 TIMEOUT_PROC_RE='"procPath"[[:space:]]*:[[:space:]]*"[^"]*\\?/g?timeout"'
-echoed_child() { # <file>: byPid is the report's pid, and a child's finding names it
+self_signalled() { # <file>: byPid is the report's own pid, left in _p
   _p=$(sed -En 's/^[[:space:]]*"pid"[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p' "$1" 2>/dev/null | head -n 1)
   _b=$(sed -En 's/.*"byPid"[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p' "$1" 2>/dev/null | head -n 1)
-  [ -n "$_p" ] && [ "$_p" = "$_b" ] || return 1
+  [ -n "$_p" ] && [ "$_p" = "$_b" ]
+}
+# A timeout that aborts its command at the bound did it on purpose: a report
+# that names another process, a (g)timeout, as the sender is no crash
+# (sd:15205). A subshell, as echoed_child still needs its own _p.
+timeout_abort() ( # <file>
+  grep -Eq '"byProc"[[:space:]]*:[[:space:]]*"g?timeout"' "$1" 2>/dev/null && ! self_signalled "$1"
+)
+echoed_child() { # <file>: byPid is the report's pid, and a child's finding names it
+  self_signalled "$1" || return 1
   for _d in "$HOME/Library/Logs/DiagnosticReports" "$SYSTEM_REPORTS"; do
     [ -d "$_d" ] || continue
     _c=$(find "$_d" -maxdepth 1 -name '*.ips' ! -name 'JetsamEvent*' -exec grep -El \
@@ -222,6 +232,7 @@ crash_report() { # <file>
   ! grep -Eq "$SYSTEM_PROC_RE" "$1" 2>/dev/null || grep -Eq "$SYSTEM_APP_RE" "$1" 2>/dev/null || return 1
   _t=$(printf '%s\n' "$_h" | sed -En 's/.*"bug_type"[[:space:]]*:[[:space:]]*"?([0-9]+).*/\1/p')
   [ -z "$_t" ] || [ "$_t" = 309 ] || [ "$_t" = 109 ] || return 1
+  ! timeout_abort "$1" || return 1
   # Last, on a report that would count: echoed_child reuses _h and _t.
   ! grep -Eq "$TIMEOUT_PROC_RE" "$1" 2>/dev/null || ! echoed_child "$1"
 }
@@ -404,9 +415,10 @@ if [ -n "$load5" ] && [ "$load5" -gt $(( ncpu * 2 )) ] 2>/dev/null; then
     "something is pegging the CPU — Activity Monitor > CPU, sort by % CPU" \
     "5-minute load average over $(( ncpu * 2 )) on $ncpu cores"
 fi
-swap_used=$(sysctl -n vm.swapusage 2>/dev/null | sed -n 's/.*used = \([0-9.]*\)M.*/\1/p')
-if [ -n "$swap_used" ] && [ "$(printf '%.0f' "$swap_used")" -gt 8192 ] 2>/dev/null; then
-  finding "swap in use: ${swap_used}MB" \
+if ! swap=$(python3 "$DIR/swap.py"); then
+  finding "swap check did not run" "run python3 $DIR/swap.py by hand and read its error"
+elif [ -n "$swap" ]; then
+  finding "$swap" \
     "something is leaking or the workload outgrew RAM — Activity Monitor > Memory, sort by memory" \
     "swap in use over 8192MB"
 fi

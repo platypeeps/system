@@ -43,10 +43,16 @@ nothing is mailed (sd:3454). A clean run prints no such line.
     child's signal on itself); beside no child report, or one this check
     leaves out, counts in the cargo note, or that is a timeout's own, the
     timeout report counts
+  - a report that names another process, a `gtimeout` or `timeout`, as the
+    sender of its signal (`byProc`) is left out: the timeout ended its
+    command on purpose at the bound (sd:15205)
 - every `$SYSTEM_TOOLS_LABEL_PREFIX.*` (default `local.system-tools.*`)
   LaunchAgent: loaded, and last exit code clean
 - disk0 SMART status
-- memory pressure level, swap usage, 5-minute load vs core count
+- memory pressure level, 5-minute load vs core count
+- swap over 8192 MB (`swap.py`), only while `memory_pressure` reports under
+  50% free, `Swapins` grow over 30 seconds, or one of the two cannot be
+  read; pages parked in swap that nothing reads back cost nothing (sd:15205)
 - unified-log fault volume — flagged only when it more than doubles the
   stored baseline (absolute counts are six-figure noise on a healthy Mac)
 - new entries in /Library/LaunchDaemons, /Library/LaunchAgents and
@@ -111,6 +117,10 @@ afterwards. The other stages still
 run against the real machine, which is where the suite's wall time goes
 (`log show --last 24h` is most of it). `make check` runs it
 as one `run_suite` line in `tests/ci-native.sh`; a skip fails there.
+
+`tests/test_findings.py` covers which crash reports and which swap are
+findings, on a fixture HOME with stubbed `sysctl`, `memory_pressure` and
+`vm_stat`.
 
 The suites start each run in its own session and end it with `kill_group`
 from `tests/procgroup.py`. A group that is already gone is no error there:
