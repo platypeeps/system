@@ -402,7 +402,12 @@ capture_dotfiles() {
     src=$(dotfile_view "$f" "$src" "$tmp/dotfile-view")
     prof="$DOTFILE_DIR/$PROFILE/$f"
     common="$DOTFILE_DIR/common/$f"
-    if [ -f "$common" ] && cmp -s "$src" "$common"; then
+    shared="$common"
+    if ! src=$(dotfile_guarded "$f" "$src" "$tmp/dotfile-guarded") ||
+        { [ -f "$common" ] && ! shared=$(dotfile_guarded "$f" "$common" "$tmp/dotfile-shared"); }; then
+      die "capture: cannot read $f in its guarded form; not written"
+    fi
+    if [ -f "$common" ] && cmp -s "$src" "$shared"; then
       # common/ already carries this exact file. Writing a profile copy too
       # would be a duplicate that goes stale the next time common changes.
       if [ -f "$prof" ]; then

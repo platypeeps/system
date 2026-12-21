@@ -7,9 +7,14 @@ stage_dotfiles() {
   # Scratch for dotfile_view; the record is a hash of what the stage judges,
   # so a session line written after install does not read as a local edit.
   view=$(mktemp)
+  guarded=$(mktemp)
   for f in $(dotfile_list); do
     src=$(dotfile_src "$f")
     dst="$HOME/$f"
+    if [ -n "$src" ] && ! src=$(dotfile_guarded "$f" "$src" "$guarded"); then
+      note_failure "guard the captured $f" 1
+      continue
+    fi
     if [ -z "$src" ]; then
       echo "  --      $f not captured for $PROFILE yet"
     elif [ ! -e "$dst" ]; then
@@ -60,7 +65,11 @@ stage_dotfiles() {
       fi
     fi
   done
-  rm -f "$view"
+  rm -f "$view" "$guarded"
+  # After the loop: guarded before it, an untouched file no longer matches
+  # its record and never refreshes. This reaches one edited here or not
+  # captured, which the loop leaves alone.
+  shell_env_loader .zshenv
   for f in $DOTFILES_DENY; do
     echo "  skip    $f (holds live credentials — never tracked)"
   done

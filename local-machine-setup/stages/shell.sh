@@ -19,6 +19,58 @@
 # reads ~/.bash_profile, which sources ~/.config/shell/env.sh, same as
 # ~/.zshenv does for zsh. The stage verifies that loader line instead of
 # assuming it, since ~/.bash_profile is machine-local (never captured).
+
+# The file with each command that sources env.sh guarded, so a headless
+# builder's shell does not regain the credentials its dispatcher left out
+# (sd:15150). The guard wraps the command, not the line, so it holds inside
+# an `if` and after `&&` or `||`. A command with an argument is no match.
+builder_guarded() { # file
+  # shellcheck disable=SC2016 # the login shell expands it
+  LC_ALL=C sed -E '/^[[:space:]]*#/!{
+    /\[ -n "\$\{SD_BUILD_RUN:-\}" \] \|\| /!s~(^|[[:space:];&|({])((\.|source)[[:space:]]+["'\'']?[^"'\''[:space:];&|]*\.config/shell/env\.sh["'\'']?)([[:space:]]*([;&|)<>]|$)|[[:space:]]+[#0-9])~\1{ [ -n "${SD_BUILD_RUN:-}" ] || \2; }\4~
+  }' "$1"
+}
+
+# Renames a finished copy over the file a symlink leads to, and only while
+# the file still yields that copy: a save in between wins, and the next run
+# guards it. cp -p first, so the copy never has a wider mode than the file.
+builder_guard_write() { # file
+  bg_file=$(readlink -f "$1") || return 1
+  bg_tmp="$bg_file.sd15150.$$"
+  if cp -p "$bg_file" "$bg_tmp" && builder_guarded "$bg_file" > "$bg_tmp" &&
+      builder_guarded "$bg_file" | cmp -s - "$bg_tmp" && mv -f "$bg_tmp" "$bg_file"; then
+    return 0
+  fi
+  rm -f "$bg_tmp"
+  return 1
+}
+
+# ~/.bash_profile gets a missing loader: it is machine-local, and without one
+# a bash login shell sees none of the credential layer. ~/.zshenv is a
+# captured dotfile, and doctor names one without a loader.
+shell_env_loader() { # dotfile
+  se_file="$HOME/$1"
+  if ! LC_ALL=C grep -Eq '^[[:space:]]*[^#[:space:]].*config/shell/env\.sh' "$se_file" 2>/dev/null; then
+    [ "$1" = .bash_profile ] || return 0
+    echo "  MISSING ~/$1 loader for ~/.config/shell/env.sh"
+    # The leading newline ends a last line that has none.
+    if run_ok backup_file "$se_file"; then
+      # shellcheck disable=SC2016 # the login shell expands it
+      run sh -c 'printf "\n%s\n" "$1" >> "$2"' sh \
+        '[ -f "$HOME/.config/shell/env.sh" ] && { [ -n "${SD_BUILD_RUN:-}" ] || . "$HOME/.config/shell/env.sh"; }' "$se_file"
+    fi
+  elif ! builder_guarded "$se_file" | cmp -s - "$se_file"; then
+    echo "  DIFFERS ~/$1 loads ~/.config/shell/env.sh in a builder's shell too"
+    if run_ok backup_file "$se_file"; then
+      run builder_guard_write "$se_file"
+    fi
+  elif LC_ALL=C grep -Eq '^[[:space:]]*[^#[:space:]].*SD_BUILD_RUN' "$se_file"; then
+    echo "  ok      ~/$1 loads ~/.config/shell/env.sh, but not in a builder"
+  else
+    echo "  DIFFERS ~/$1 names ~/.config/shell/env.sh in a form this stage cannot guard; skip it by hand where SD_BUILD_RUN is set"
+  fi
+}
+
 stage_shell() {
   echo "== shell"
 
@@ -91,13 +143,6 @@ stage_shell() {
     sudo_run "sudo chsh -s $BREW_BASH $me" chsh -s "$BREW_BASH" "$me"
   fi
 
-  if grep -q 'config/shell/env.sh' "$HOME/.bash_profile" 2>/dev/null; then
-    echo "  ok      ~/.bash_profile loads ~/.config/shell/env.sh"
-  else
-    # ~/.bash_profile is machine-local (never captured), so converge it here
-    # rather than just warning: without the loader a bash login shell sees
-    # none of the credential layer.
-    echo "  MISSING ~/.bash_profile loader for ~/.config/shell/env.sh"
-    run sh -c "printf '%s\n' '[ -f \"\$HOME/.config/shell/env.sh\" ] && . \"\$HOME/.config/shell/env.sh\"' >> \"\$HOME/.bash_profile\""
-  fi
+  # The dotfiles stage does the same for ~/.zshenv, once it has installed it.
+  shell_env_loader .bash_profile
 }

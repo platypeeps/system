@@ -10,7 +10,10 @@
 # any MCP server authenticating by ${VAR} resolved empty. ~/.bash_profile,
 # ~/.zshenv and local-cron-jobs/cron-jobs.sh all source this file now. (zsh
 # never reads .bash_profile, so .zshenv is what makes the set visible there —
-# every invocation, not just login ones.)
+# every invocation, not just login ones.) A headless builder's shell, one
+# with SD_BUILD_RUN set, skips it in both files: the `shell` and
+# `dotfiles` stages guard them (sd:15150). So set no PATH or tool variable
+# a builder needs here.
 #
 # Names only: the real file holds live credentials and is never committed.
 # machine-setup.sh doctor reports which of these this machine has not set.
