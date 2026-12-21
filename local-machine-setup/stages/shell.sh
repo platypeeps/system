@@ -143,6 +143,6 @@ stage_shell() {
     sudo_run "sudo chsh -s $BREW_BASH $me" chsh -s "$BREW_BASH" "$me"
   fi
 
+  # The dotfiles stage does the same for ~/.zshenv, once it has installed it.
   shell_env_loader .bash_profile
-  shell_env_loader .zshenv
 }

@@ -90,6 +90,19 @@ class CaptureBackup(unittest.TestCase):
     def copies(self, path):
         return sorted(self.backups.glob(path.name + ".[0-9]*"))
 
+    def test_the_builder_guard_alone_does_not_fork_a_shared_zshenv(self):
+        # The stage guards the installed copy; the shared one may lag (sd:15150).
+        bare = '[ -f ~/.config/shell/env.sh ] && . ~/.config/shell/env.sh\n'
+        guarded = bare.replace("&& . ~/.config/shell/env.sh",
+                               '&& { [ -n "${SD_BUILD_RUN:-}" ] || . ~/.config/shell/env.sh; }')
+        shared = self.config_root / "machine-setup/dotfiles/common/.zshenv"
+        for home, tracked in ((guarded, bare), (bare, guarded), (bare, bare)):
+            with self.subTest(home=home, tracked=tracked):
+                shared.write_text(tracked)
+                (self.home / ".zshenv").write_text(home)
+                self.assertIn("ok      .zshenv unchanged (common)", self.capture())
+                self.assertFalse((self.dotfile.parent / ".zshenv").exists())
+
     def test_a_copy_goes_to_the_hosts_backups_folder_not_beside_the_profile(self):
         # sd:6731: ten .bak- and .pre- copies sat among the live profiles.
         self.capture()

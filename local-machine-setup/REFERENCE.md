@@ -912,10 +912,11 @@ servers reported `EMPTY` before the split and `SET` after.
 drift.
 
 A headless builder's shell, one with `SD_BUILD_RUN` set, does not load it: the
-`shell` stage guards the command that sources `env.sh` in `~/.bash_profile` and
-`~/.zshenv`, after a backup (sd:15150). `env.sh` itself stays as it is, because
-the dispatcher needs it. `~/.zshenv` is also a captured dotfile, so the
-`dotfiles` stage reports it as edited until one machine runs `capture --apply`.
+`shell` stage guards the command that sources `env.sh` in `~/.bash_profile`, and
+the `dotfiles` stage does so in `~/.zshenv`, after a backup (sd:15150). `env.sh`
+itself stays as it is, because the dispatcher needs it. The captured `.zshenv`
+may stay unguarded: the stage installs and compares it in its guarded form, and
+`capture` forks no shared copy for the guard alone.
 
 `shell-env.example` tracks the variable **names** (values `change-me`), so a
 new machine gets the list without the secrets. This folder ships a generic

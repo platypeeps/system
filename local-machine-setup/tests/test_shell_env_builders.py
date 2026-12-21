@@ -7,6 +7,7 @@ shell with SD_BUILD_RUN set skips it, and every other shell loads it as
 before.
 """
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -40,7 +41,13 @@ class BuilderShells(base.SyntheticHome):
             self.assertIsNotNone(self.zsh, "macOS ships zsh")
 
     def stage(self, *flags):
-        return self.run_tooling(*flags, stage="shell")
+        """The two stages that keep the loaders, in the order a full run has."""
+        return self.run_tooling(*flags, stage="shell") + self.run_tooling(*flags, stage="dotfiles")
+
+    def track(self, text):
+        """The captured ~/.zshenv every profile shares."""
+        self.tracked = self.config_root / "machine-setup/dotfiles/common/.zshenv"
+        self.tracked.write_text(text)
 
     def write(self, profile=PROFILE, zshenv=ZSHENV):
         self.profile.write_text(profile)
@@ -153,3 +160,47 @@ class BuilderShells(base.SyntheticHome):
                 stub.unlink()
                 self.stage("--apply")
                 self.assert_only_builders_skip()
+
+    def test_a_fresh_install_of_the_captured_zshenv_is_guarded(self):
+        self.track(ZSHENV)
+        self.stage("--apply")
+        self.assertEqual(self.zshenv.read_text(), ZSHENV.replace("  " + SOURCE, "  " + GUARD))
+        self.assertEqual(self.zshenv.stat().st_mode & 0o777, 0o600)
+        self.assert_only_builders_skip()
+        self.assertIn("ok      .zshenv\n", self.stage("--apply"))
+        self.assertEqual(self.tracked.read_text(), ZSHENV)
+
+    def test_the_guard_is_no_local_edit_so_the_captured_zshenv_still_refreshes(self):
+        # As an install before the guard left it: the text and its record.
+        record = self.state / "installed/dotfiles_.zshenv.sha"
+        for moved_first in (False, True):
+            with self.subTest(moved_first=moved_first):
+                self.write()
+                record.parent.mkdir(exist_ok=True)
+                record.write_text(hashlib.sha256(ZSHENV.encode()).hexdigest() + "\n")
+                self.track(ZSHENV)
+                if not moved_first:
+                    self.assertNotIn("edited here", self.stage("--apply"))
+                    self.assert_only_builders_skip()
+                self.track(ZSHENV + "export MOVED=1\n")
+                self.assertIn("STALE   .zshenv", self.stage("--apply"))
+                self.assertIn("export MOVED=1\n", self.zshenv.read_text())
+                self.assert_only_builders_skip()
+                self.assertIn("ok      .zshenv\n", self.stage("--apply"))
+
+    def test_a_locally_edited_zshenv_is_guarded_and_keeps_its_edit(self):
+        self.track(ZSHENV)
+        self.write(zshenv=ZSHENV + "export MINE=1\n")
+        self.assertIn("DIFFERS .zshenv", self.stage("--apply"))
+        self.assertIn("export MINE=1\n", self.zshenv.read_text())
+        self.assert_only_builders_skip()
+
+    def test_a_guard_that_fails_installs_no_empty_zshenv(self):
+        self.track(ZSHENV)
+        self.write()
+        stub = self.stubs / "sed"
+        base.write_exec(stub, '#!/bin/sh\ncase "$*" in *SD_BUILD_RUN*) exit 1 ;; esac\n'
+                              f'exec {shutil.which("sed")} "$@"\n')
+        with self.assertRaisesRegex(AssertionError, "FAILED  "):  # the run exits 1
+            self.run_tooling("--apply", "--force", stage="dotfiles")
+        self.assertEqual(self.zshenv.read_text(), ZSHENV)

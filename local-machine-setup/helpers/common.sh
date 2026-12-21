@@ -55,6 +55,19 @@ dotfile_view() { # dotfile, path, scratch
   echo "$3"
 }
 
+# A ~/.zshenv with its env.sh loader guarded (sd:15150), or any other file
+# as it is; prints the path to read. The stage installs and compares this
+# form and capture compares it, so a shared copy from before the guard
+# neither lands bare, reads as a local edit nor is forked for a profile.
+dotfile_guarded() { # dotfile, path, scratch
+  if [ "$1" = .zshenv ]; then
+    builder_guarded "$2" > "$3" || return 1
+    echo "$3"
+  else
+    echo "$2"
+  fi
+}
+
 # Write the tracked file over the machine's, carrying each session line into
 # the section it sat under. A session under a profile the tracked file no
 # longer names is dropped with the profile.
