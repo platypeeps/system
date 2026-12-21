@@ -321,14 +321,15 @@ class CheckScript(CheckFixture):
         self.assertIn(f"check.sh: pack {self.pin} in {self.root}/.ci/pack\n", again.stdout)
 
 
-    # sd:13553: the gate took python3.15 alone; any 3.13 or later runs it,
-    # 3.15 first, then 3.14, 3.13 and python3.
+    # sd:13553: the gate took python3.15 alone; any 3.14 or later runs it,
+    # 3.15 first, then 3.14 and python3. The pinned pack's lib/ needs 3.14.
     def old_python(self, name):
-        """NAME in the fixture bin, a python older than 3.13: its version
-        probe fails, as a 3.12's would."""
+        """NAME in the fixture bin, a python that answers the version probe
+        (`-I -c CODE`) as a 3.13 does."""
         stub = self.bin / name
         stub.unlink(missing_ok=True)
-        stub.write_text(f"#!/bin/sh\nexec {sys.executable} -c 'raise SystemExit(1)'\n")
+        stub.write_text(f"#!/bin/sh\nexec {sys.executable} -c 'import sys; sys.version_info = (3, 13, 0); "
+                        "exec(sys.argv[3])' \"$@\"\n")
         stub.chmod(0o755)
 
     def chosen(self):
@@ -340,21 +341,21 @@ class CheckScript(CheckFixture):
         self.assertEqual(self.chosen(), str(self.bin / "python3.15"))
 
     def test_an_older_name_runs_when_3_15_does_not(self):
-        for name in ("python3.14", "python3.13", "python3"):
+        for name in ("python3.14", "python3"):
             with self.subTest(name=name):
-                for old in ("python3.15", "python3.14", "python3.13", "python3"):
+                for old in ("python3.15", "python3.14", "python3"):
                     self.old_python(old)
                 (self.bin / name).unlink()
                 (self.bin / name).symlink_to(sys.executable)
                 self.check()
                 self.assertEqual(self.chosen(), str(self.bin / name))
 
-    def test_no_python_3_13_or_later_refuses_the_run(self):
-        for old in ("python3.15", "python3.14", "python3.13", "python3"):
+    def test_no_python_3_14_or_later_refuses_the_run(self):
+        for old in ("python3.15", "python3.14", "python3"):
             self.old_python(old)
         done = self.check(expect=1)
-        self.assertIn("check.sh: no python 3.13 or later on PATH (python3.15, python3.14, "
-                      "python3.13 or python3); the suites need one\n", done.stderr)
+        self.assertIn("check.sh: no python 3.14 or later on PATH (python3.15, python3.14 "
+                      "or python3); the suites need one\n", done.stderr)
         self.assertEqual([], self.ran())
 
 class FailFast(CheckFixture):
