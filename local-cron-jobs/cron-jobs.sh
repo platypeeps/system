@@ -1890,8 +1890,10 @@ cmd_exec() { # invoked by launchd (and by `run`)
   # No overlapping runs of the same job.
   # Never deleted: a file unlinked while held lets the next run lock a new
   # inode beside it. Perl failing to run at all must not read as "held", or
-  # every run would skip itself quietly.
+  # every run would skip itself quietly. A step run inherits its runner's
+  # fd 9, which this run's end would release (LOCK_RELEASE): closed here.
   local lock="$LOG_DIR/.$job.flock" taken=0
+  exec 9>&-
   exec 8>>"$lock" || {
     echo "[$job] cannot open the lock file $lock" >&2
     exit 1

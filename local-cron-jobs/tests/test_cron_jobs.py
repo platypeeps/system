@@ -7283,6 +7283,27 @@ class StaleLockTest(UnfinishedRunTest.__base__):
         self.assertNotIn("skipped", after.stderr)
         self.assertEqual(after.returncode, 0, after.stderr)
 
+    def test_a_step_run_leaves_its_runners_home_lock_alone(self):
+        """PIN (sd:15435 review). A step's run (`cron-jobs.sh run` inside
+        a runner job) inherits the runner's fd 9, HOME's lock while the
+        logs move waits; the step's end released it with the runner
+        still at work."""
+        outer = self.fx.tmp / ".runner.flock"
+        held = open(outer, "a")
+        self.addCleanup(held.close)
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.job('"true"')
+        fd = held.fileno()
+        run = subprocess.run(
+            ["sh", "-c", f'exec sh "$0" exec demo 9>&{fd}',
+             str(self.fx.folder / "cron-jobs.sh")],
+            env=stub_env(self.fx, self.bin, 4), pass_fds=(fd,),
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        probe = subprocess.run([sys.executable, "-c", PROBE_LOCK, str(outer)],
+                               capture_output=True, text=True, check=True)
+        self.assertEqual(probe.stdout.strip(), "held")
+
     def test_a_surviving_tee_does_not_hold_the_lock(self):
         """REGRESSION (#576 review). The log's tee is a helper, not the job.
         The workload here closes its own copy of the lock and keeps writing,
