@@ -267,6 +267,10 @@ class Secrets(Fixture):
         self.addCleanup(lambda: [d.chmod(0o700) for d in self.tmp.glob("ro.*")])
         status = self.run_verb("status")
         self.assertEqual(status.returncode, 1, status.stdout + status.stderr)
+        self.assertIn("MISSING alpha-token: the read left no result", status.stdout)
+        self.assertNotIn("/ro.", status.stdout)
+        # doctor itself died at a failed `cat` before it named the read.
+        self.assertIn("MISSING alpha-token: the read left no result", self.run_verb("doctor").stdout)
 
     def test_a_healthy_registry_passes(self):
         self.registry("# name ref used-by scope rotate-by\n"
@@ -303,6 +307,60 @@ class Secrets(Fixture):
         self.assertIn("OVERDUE old-token (rotate by 2000-01-01)", done.stdout)
         self.assertIn("UNREGISTERED new-token", done.stdout)
         self.assertIn("UNUSED  idle-token", done.stdout)
+
+    def test_status_names_the_first_problem_past_ok_and_warning_lines(self):
+        # sd:15497: status said only "broken; run secrets.sh doctor", so a
+        # failure gone by morning left the nightly report no evidence.
+        self.registry("alpha-token - tool personal -\n"
+                      "idle-token - - personal -\n"
+                      "gone-token - tool personal -\n"
+                      "lost-token - tool personal -\n")
+        self.store("alpha-token")
+        self.store("idle-token")
+        self.dotenv("tool", "A=@secret:alpha-token\nB=@secret:gone-token\nC=@secret:lost-token\n")
+        status = self.run_verb("status")
+        self.assertEqual(status.returncode, 1)
+        self.assertEqual(status.stdout,
+                         "secrets: broken (secrets.sh doctor lists all): MISSING gone-token: st_secret: secret"
+                         " gone-token did not resolve from op://system-tools/gone-token/credential.\n")
+
+    def test_status_drops_what_moves_while_the_problem_stays(self):
+        # The health sweep keys its report by this line: op's clock, the
+        # cache's age or a temp folder's name in it files a new one a night.
+        (self.config / "secrets").rmdir()
+        self.env.update(FAKE_SECURITY_RC="0", FAKE_SECURITY_TOKEN="revoked")
+        op = Path(self.env["PATH"].split(":")[0]) / "op"
+        op.write_text("#!/bin/sh\ncat >&2 <<'E'\n[ERROR] 2026/12/13 10:00:00 no réseau\x1b[0m\nE\nexit 1\n",
+                      encoding="utf-8")
+        self.assertEqual(self.run_verb("status").stdout,
+                         "secrets: broken (secrets.sh doctor lists all): TOKEN Keychain item"
+                         " system-tools/op-service-account: op rejects it (7 characters):"
+                         " [ERROR] no réseau[0m\n")
+
+    def test_status_gives_a_stale_cache_no_day_count(self):
+        # Same key rule: the count moves each night, the problem does not.
+        self.registry("")
+        fake = self.tmp / "bin/python"
+        fake.write_text("#!/bin/sh\n[ \"$2\" = check ] || exit 0\n"
+                        "echo 'CACHE   stale: filled 3 day(s) ago; run secrets.sh cache'\nexit 1\n")
+        fake.chmod(0o755)
+        self.env["PYTHON"] = str(fake)
+        self.assertIn("filled 3 day(s) ago", self.run_verb("doctor").stdout)
+        status = self.run_verb("status")
+        self.assertEqual(status.returncode, 1)
+        self.assertEqual(status.stdout, "secrets: broken (secrets.sh doctor lists all):"
+                                        " CACHE stale: filled over two days ago; run secrets.sh cache\n")
+
+    def test_status_says_so_when_doctor_fails_without_a_problem_line(self):
+        self.registry("")
+        fake = self.tmp / "bin/python"
+        fake.write_text("#!/bin/sh\n[ \"$2\" != check ]\n")
+        fake.chmod(0o755)
+        self.env["PYTHON"] = str(fake)
+        status = self.run_verb("status")
+        self.assertEqual(status.returncode, 1)
+        self.assertEqual(status.stdout, "secrets: broken (secrets.sh doctor lists all):"
+                                        " doctor exited 1 and named no problem\n")
 
     def test_import_lists_names_and_files_never_values(self):
         self.dotenv("pager", f"NTFY_TOKEN={VALUE}\nNTFY_TOPIC=alerts\n"

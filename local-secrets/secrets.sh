@@ -44,8 +44,9 @@ Usage: secrets.sh <command>
               over two days ago, or lacks a `used-by shell` name
               ~/.config/shell/env.sh reads).
               Exits 1 on any but UNUSED.
-  status      doctor's verdict in one line. Exits 0 when healthy, 3 when
-              there is no registry and no rejected token, 1 when broken;
+  status      doctor's verdict in one line, with its first problem when
+              broken. Exits 0 when healthy, 3 when there is no registry
+              and no rejected token, 1 when broken;
               local-health-check reads these codes.
   cache       Read every `used-by shell` name in one `op inject` call and
               write the lines env.sh loads, encrypted, to
@@ -157,7 +158,7 @@ doctor() {
     # The cache names env.sh and the files it sources read (sd:14449);
     # a sourced file that does not read is a problem, not a skip.
     here=$("${PYTHON:-python3}" "$DIR/secrets_cache.py" here 2>"$reads/here.err") || {
-        cat "$reads/here.err"
+        cat "$reads/here.err" || : # absent when $reads takes no file; go on under set -e
         bad=1
     }
     seen=
@@ -174,7 +175,7 @@ doctor() {
         if [ ! -e "$reads/$at.ok" ]; then
             why=
             [ ! -s "$reads/$at" ] || why=$(head -n 1 "$reads/$at")
-            echo "MISSING $name: ${why:-the read left no result in $reads}"
+            echo "MISSING $name: ${why:-the read left no result under ${TMPDIR:-/tmp}}"
             problem=1
         fi
         case "$rotate" in
@@ -213,6 +214,15 @@ doctor() {
     return "$bad"
 }
 
+# doctor's first problem on stdin, as one line for status (sd:15497). The
+# health sweep keys its report by that line, so op's clock and the cache's
+# age go: with them one problem files a new report each night.
+first_problem() {
+    grep -Ev '^(ok|UNUSED|LEGACY) ' | head -n 1 | LC_ALL=C tr -d '\000-\037\177' |
+        sed -E -e 's/  +/ /' -e 's|[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} ||' \
+            -e 's/filled [0-9]+ day\(s\) ago/filled over two days ago/'
+}
+
 case "${1:-}" in
     get)
         [ "$#" -eq 2 ] || { usage >&2; exit 1; }
@@ -221,11 +231,14 @@ case "${1:-}" in
     doctor) doctor ;;
     status)
         rc=0
-        doctor >/dev/null 2>&1 || rc=$?
+        found=$(doctor 2>/dev/null) || rc=$?
         case "$rc" in
             0) echo "secrets: healthy" ;;
             3) echo "secrets: no registry at $REGISTRY" ;;
-            *) echo "secrets: broken; run secrets.sh doctor"; rc=1 ;;
+            *) found=$(printf '%s\n' "$found" | first_problem)
+                printf 'secrets: broken (secrets.sh doctor lists all): %s\n' \
+                    "${found:-doctor exited $rc and named no problem}"
+                rc=1 ;;
         esac
         exit "$rc"
         ;;
