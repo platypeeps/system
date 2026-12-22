@@ -357,6 +357,8 @@ class Walk(walker.Shell):
             self.inner = self.added = True
             self.runner(head, words, start)
             return
+        if CODE.fullmatch(head):  # a script's own file name runs nothing (sd:15500)
+            guarded = bool(GUARDED.search(" ".join(w for w in words if not self.script(w))))
         if guarded and (CODE.fullmatch(head) or head in ("source", ".")):
             self.inner = True
             self.refuse(f"`{head}` runs code that names kubectl, helm, or an HTTP or "
@@ -365,6 +367,11 @@ class Walk(walker.Shell):
         if guarded and (head in walker.SHELLS or head == "eval"):
             self.inner = True  # its string is walked; computed, it is refused in main
         super().simple(words)
+
+    def script(self, item):
+        """ITEM is a script file that exists, named literally."""
+        return bool(re.search(r"\.(?:[cm]?[jt]sx?|py|pl|rb|php)$", item)) and not is_dynamic(item) \
+            and not self.cwd_dynamic and os.path.isfile(os.path.join(self.cwd, item))
 
     def runner(self, head, words, start):
         """Walk the command a runner runs, its placeholders read as computed."""
@@ -527,6 +534,7 @@ class Walk(walker.Shell):
         else:
             paths = [p for p in (value or "").split(os.pathsep) if p] or ["~/.kube/config"]
         home = env.get("HOME") or os.path.expanduser("~")
+        unread = False
         for path in paths:
             name = path if path == "~/.kube/config" else self.shown(path)
             if path == "~" or path.startswith("~/"):
@@ -543,10 +551,15 @@ class Walk(walker.Shell):
                 return None, f"cannot read {name}: {error.strerror or 'error'}"
             if len(raw) > KUBECONFIG_CAP:
                 return None, f"{name} is over {KUBECONFIG_CAP} bytes"
-            name = context_in(raw.decode("utf-8", "replace"))
+            text = raw.decode("utf-8", "replace")
+            name = context_in(text)
             if name:
                 return name, None
-        return None, "no current-context is set"
+            # Only the empty value kubectl writes is no context: any other form may be one.
+            unread = unread or "current-context" in re.sub(r'(?m)^current-context: ""$', "", text)
+        if unread or env.get("KUBERNETES_MASTER"):
+            return None, "no current-context is set"
+        return None, None  # every kubeconfig reads and names no cluster (sd:15500)
 
     def secret(self, flags, words):
         """A get or describe that may read a Secret."""

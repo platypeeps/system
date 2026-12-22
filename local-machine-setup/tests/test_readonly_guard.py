@@ -151,7 +151,7 @@ class Kubectl(Base):
                     (f"KUBECONFIG={other} kubectl delete pod x", "allow"),
                     (f"kubectl --kubeconfig={quoted} delete pod x", "ask"),
                     (f"KUBECONFIG={empty}:{other} kubectl delete pod x", "allow"),
-                    (f"KUBECONFIG={empty} kubectl delete pod x", "ask"),
+                    (f"KUBECONFIG={empty} kubectl delete pod x", "allow"),
                     ("kubectl --kubeconfig other.yaml delete pod x", "allow"),
                     (f"kubectl --server https://api.ro.example.test:6443 --context {OTHER} "
                      "delete pod x", "ask")])
@@ -165,6 +165,35 @@ class Kubectl(Base):
                     (f"helm --kube-context {OTHER} upgrade y ./chart", "allow")])
         self.assertEqual(self.bash("helm upgrade y ./chart", env={"HELM_KUBECONTEXT": OTHER}),
                          "allow")
+
+
+class FalseAsks(Base):
+    """sd:15500: two asks that guarded nothing, and the cases beside them that still ask."""
+
+    def test_a_script_s_own_file_name_is_no_guarded_word(self):
+        (self.base / "mongo-connect.test.js").write_text("")
+        self.table([("node --test mongo-connect.test.js", "allow"),
+                    ("node --test gone-mongo.test.js", "ask"),
+                    ("node mongo-connect.test.js psql -h db", "ask"),
+                    ("node -r ./mongo-connect.test.js -e 'run(\"kubectl delete pod x\")'", "ask"),
+                    ("python3 -m mongo", "ask"),
+                    ("source mongo-connect.test.js", "ask")])
+
+    def test_kubectl_with_no_context_reaches_no_cluster(self):
+        path = self.kubeconfig
+        for text, want in (("contexts: []\n", "allow"), ('current-context: ""\n', "allow"),
+                           ('"current-context": prod\n', "ask"), ("current-context:\n  prod\n", "ask")):
+            path.write_text(text)
+            with self.subTest(text=text):
+                self.assertEqual(self.bash("kubectl get pods"), want, self.reason)
+        path.write_text("contexts: []\n")
+        self.table([("kubectl config use-context prod && kubectl delete pod x", "ask"),
+                    ("kubectx prod && kubectl delete pod x", "ask"),
+                    (f"cp prod.yaml {path} && kubectl delete pod x", "ask"),
+                    ("kubectl --cluster prod delete pod x", "ask"),
+                    (f"KUBECONFIG={path}:{self.base}/none kubectl delete pod x", "ask"),
+                    ("KUBERNETES_MASTER=https://x.example.test kubectl delete pod x", "ask"),
+                    ("export KUBERNETES_MASTER=https://x.example.test; kubectl delete pod x", "ask")])
 
 
 class Http(Base):
