@@ -2956,6 +2956,25 @@ hyg_item_number() {
     }'
 }
 
+# Prints `sd:<n> <status>` and returns 0 when branch $2 of checkout $1 is
+# unpushed work of an open item, which a ruling keeps (sd:15468): it is
+# then noted, not a LOCAL line. open_item.py asks the pack's `sd`, so a
+# satellite answers too. Once `sd` fails, the run asks no more: each ask
+# could wait on an unreachable hub, and an unanswered branch stays listed.
+hyg_item_open() {
+  [ ! -e "$HYG_TMP/sd.unanswered" ] || return 1
+  case "$2" in
+    build/sd-[0-9]*) o_kind=build; o_n=$(hyg_build_id "$2") ;;
+    *) o_kind=item; o_n=$(hyg_item_number "$2") ;;
+  esac
+  [ -n "$o_n" ] || return 1
+  o_rc=0
+  st_bounded 90 python3 -I "$DIR/open_item.py" "$SD_PACK_ROOT/bin/sd" "$1" "$o_kind" "$o_n" \
+    < /dev/null 2> /dev/null || o_rc=$?
+  [ "$o_rc" -le 1 ] || : > "$HYG_TMP/sd.unanswered"
+  return "$o_rc"
+}
+
 # `<conf>/keep-branches` names branches local on purpose (sd:9230): one
 # `<owner/name> <branch glob>` line each; `#` starts a comment only at a
 # line's start or after a blank, so `local/topic#1` is a branch name. Such a
@@ -3303,7 +3322,11 @@ hyg_repo() {
     else
       h_n=$(git -C "$d" rev-list --count "refs/heads/$b_name" --not --remotes 2>/dev/null || echo 0)
       if [ "$h_n" -gt 0 ] && ! hyg_build_live "$b_name"; then
-        hyg_list "LOCAL    branch $b_name $b_sha ($h_n commit(s) on no remote ref)"
+        if h_open=$(hyg_item_open "$d" "$b_name"); then
+          hyg_note "kept branch $b_name $b_sha ($h_n commit(s) on no remote ref; $h_open is open)"
+        else
+          hyg_list "LOCAL    branch $b_name $b_sha ($h_n commit(s) on no remote ref)"
+        fi
       fi
     fi
     h_item=$(hyg_item_number "$b_name")

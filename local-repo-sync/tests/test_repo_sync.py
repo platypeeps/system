@@ -193,6 +193,9 @@ class Fixture:
         # hygiene proves a rebase merge through it (sd:14702).
         if (FOLDER / "rebase_landed.py").exists():
             shutil.copy(FOLDER / "rebase_landed.py", self.folder / "rebase_landed.py")
+        # hygiene asks it whether a LOCAL branch's item is open (sd:15468).
+        if (FOLDER / "open_item.py").exists():
+            shutil.copy(FOLDER / "open_item.py", self.folder / "open_item.py")
         (self.tmp / "lib").mkdir()
         shutil.copy(LIB / "config.sh", self.tmp / "lib" / "config.sh")
         shutil.copy(LIB / "bounded.sh", self.tmp / "lib" / "bounded.sh")
