@@ -322,7 +322,7 @@ class Secrets(Fixture):
         self.assertEqual(status.returncode, 1)
         self.assertEqual(status.stdout,
                          "secrets: broken (secrets.sh doctor lists all): MISSING gone-token: st_secret: secret"
-                         " gone-token did not resolve from op://system-tools/gone-token/credential.\n")
+                         " gone-token did not resolve\n")
 
     def test_status_drops_what_moves_while_the_problem_stays(self):
         # The health sweep keys its report by this line: op's clock, the
@@ -336,6 +336,41 @@ class Secrets(Fixture):
                          "secrets: broken (secrets.sh doctor lists all): TOKEN Keychain item"
                          " system-tools/op-service-account: op rejects it (7 characters):"
                          " [ERROR] no réseau[0m\n")
+
+    def test_status_echoes_no_malformed_registry_field(self):
+        # Review of sd:15497: the health report keeps this line, and a value
+        # pasted into a registry field came back in it. A name stays: it is
+        # what the report is for.
+        head = "secrets: broken (secrets.sh doctor lists all): "
+        no_ref = "MISSING gone-token: st_secret: secret gone-token did not resolve"
+        no_name = "MISSING malformed name: st_secret: no secret name (letters, digits, . _ -)\n"
+        for line, want in (
+                ("gone-token pasted(é)value tool personal -",
+                 no_ref + " (a ref is op://... or keychain:<service>).\n"),
+                ("gone-token keychain:pasted-value tool personal -", no_ref + "\n"),
+                ("gone-token op://pasted-value tool personal -", no_ref + "\n"),
+                ("alpha-token - tool personal pasted-value",
+                 "BAD alpha-token: rotate-by is no YYYY-MM-DD\n"),
+                ("alpha-token - tool|pasted-value personal -",
+                 "BAD alpha-token: rotate-by is no YYYY-MM-DD\n"),
+                ("pasted-value$ - tool personal -", no_name),
+                ("pasted-value:é - tool personal -", no_name),
+                ("pasted-value$ - tool personal - six",
+                 "BAD malformed name: more than five fields; a ref with a space is cut,"
+                 " so name the 1Password item by its ID\n"),
+                ("pasted-value$ - tool personal -\npasted-value$ - tool personal -",
+                 "DUPLICATE malformed name: (lines 1 2)\n")):
+            with self.subTest(line=line):
+                self.registry(line + "\n")
+                self.store("alpha-token")
+                status = self.run_verb("status")
+                self.assertEqual(status.returncode, 1)
+                self.assertNotIn("pasted", status.stdout)
+                self.assertEqual(status.stdout, head + want)
+        self.registry("gone-token - tool personal -\n")
+        (self.config / "shared.env").write_text("SECRETS_BACKEND=pasted-value\n")
+        self.assertEqual(self.run_verb("status").stdout, head + "MISSING gone-token: st_secret:"
+                         " SECRETS_BACKEND is not onepassword or keychain\n")
 
     def test_status_gives_a_stale_cache_no_day_count(self):
         # Same key rule: the count moves each night, the problem does not.

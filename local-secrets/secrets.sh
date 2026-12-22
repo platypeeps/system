@@ -216,12 +216,21 @@ doctor() {
 
 # doctor's first problem on stdin, as one line for status (sd:15497). The
 # health sweep keys its report by that line, so op's clock and the cache's
-# age go: with them one problem files a new report each night.
-first_problem() {
-    grep -Ev '^(ok|UNUSED|LEGACY) ' | head -n 1 | LC_ALL=C tr -d '\000-\037\177' |
+# age go: with them one problem files a new report each night. The report
+# also keeps it, so no registry field but a well-formed name is echoed: a
+# value pasted into the wrong field would stay there. doctor shows them.
+# LC_ALL=C: a byte that is no UTF-8 must not stop sed before its masks.
+first_problem() (
+    export LC_ALL=C
+    grep -Ev '^(ok|UNUSED|LEGACY) ' | head -n 1 | tr -d '\000-\037\177' |
         sed -E -e 's/  +/ /' -e 's|[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} ||' \
-            -e 's/filled [0-9]+ day\(s\) ago/filled over two days ago/'
-}
+            -e 's/filled [0-9]+ day\(s\) ago/filled over two days ago/' \
+            -e 's/ did not resolve from [^ ]*/ did not resolve/' \
+            -e 's/: rotate-by .* is no YYYY/: rotate-by is no YYYY/' \
+            -e 's/: SECRETS_BACKEND is .*, not /: SECRETS_BACKEND is not /' \
+            -e 's/: st_secret: .* is no secret name/: st_secret: no secret name/' \
+            -e '/: env\.sh sources it and it does not read$/!s/^(MISSING|BAD|DUPLICATE|OVERDUE) [^ ]*([^A-Za-z0-9._: -]|:[^ ])[^ ]*/\1 malformed name:/'
+)
 
 case "${1:-}" in
     get)
