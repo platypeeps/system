@@ -254,7 +254,7 @@ Delegates to: `local-agent-prompt`.
 
 ### `repos`
 
-Clone a missing checkout or fix an origin `repo-sync check` reports (`repo-sync-nightly` pulls the fleet); write the shared `CLAUDE.local.md` keys (`SHARED_LOCAL_KEYS` in `claude_settings.py`) into each auto repo's `SD-AI-COMMAND-PACK:LOCAL` block, keeping the repo's own keys (a file git does not ignore is reported, not written); install `local-leak-guard`'s pre-push and commit-msg hooks in each public managed repo checked out here (a hook another tool wrote is reported, not replaced); register the main checkout as the `sys` sd plugin (another root under `sys` is reported, not replaced); join the config folder to `MACHINE_SETUP_CONFIG_REMOTE` and report uncommitted or unpushed config (see "The config folder as a clone").
+Clone a missing checkout or fix an origin `repo-sync check` reports (`repo-sync-nightly` pulls the fleet); write the shared `CLAUDE.local.md` keys (`SHARED_LOCAL_KEYS` in `claude_settings.py`) into each auto repo's `SD-AI-COMMAND-PACK:LOCAL` block, keeping the repo's own keys (a file git does not ignore is reported, not written); install `local-leak-guard`'s pre-push and commit-msg hooks in each public managed repo checked out here (a hook another tool wrote is reported, not replaced); register the main checkout as the `sys` sd plugin, and the pack's sibling `sd-plugins/research` as the `research` one when that checkout is here (another root under either prefix is reported, not replaced); join the config folder to `MACHINE_SETUP_CONFIG_REMOTE` and report uncommitted or unpushed config (see "The config folder as a clone").
 
 Delegates to: `local-repo-sync`, the pack's `bin/sd`, `local-leak-guard`.
 
