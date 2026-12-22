@@ -6562,6 +6562,30 @@ class FailureNotificationTest(unittest.TestCase):
         self.assertRegex(self.log(), r"\[demo\] \S+ the job still runs 1s after TERM "
                                      r"\(perl pid \d+\); its end goes unreported")
 
+    def test_a_job_that_outlasts_the_grace_period_keeps_the_lock(self):
+        """PIN (sd:15435). The run's end releases the lock a daemon it
+        left still holds, but not one its own job, still running, does."""
+        began = self.fx.tmp / "job-began"
+        tail = "trap \"\" TERM; kill -TERM $(ps -o ppid= -p $PPID); exec sleep 6.1"
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\n'
+                                  f"JOB_COMMAND='{names_its_pid(began, tail)}'\n")
+        with open(self.fx.logs / "demo.log", "ab") as out:
+            run = subprocess.run(
+                ["sh", str(self.fx.folder / "cron-jobs.sh"), "exec", "demo"],
+                env={"PATH": self.fx.path(), "HOME": str(self.fx.home),
+                     "SYSTEM_TOOLS_CONFIG": str(self.fx.config),
+                     "SD_REPORT_BIN": "/usr/bin/true", "CRON_JOBS_TIMEOUT_GRACE": "1"},
+                stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, timeout=30)
+        pid = job_pid(began)
+        self.assertIsNotNone(pid, "the job starts")
+        self.addCleanup(kill_group, pid)
+        self.assertEqual(run.returncode, -signal.SIGTERM, self.log()[-400:])
+        self.assertTrue(group_alive(pid), "the job outlasts its runner")
+        probe = subprocess.run([sys.executable, "-c", PROBE_LOCK,
+                                str(self.fx.logs / ".demo.flock")],
+                               capture_output=True, text=True, check=True)
+        self.assertEqual(probe.stdout.strip(), "held")
+
     def test_a_job_ended_by_a_signal_is_still_at_risk(self):
         # Only the runner's own end is an interruption: a workload that a
         # TERM ended is a failure like any other (ruling on sd:6030).
@@ -7230,6 +7254,55 @@ class StaleLockTest(UnfinishedRunTest.__base__):
         run.wait()
         second = self.second_run()
         self.assertIn("skipped: previous run still active", second.stderr)
+
+    def test_a_daemon_the_job_left_does_not_hold_the_lock(self):
+        """REGRESSION (sd:15435). A job started a daemon (1Password's op)
+        that inherited the lock's fd and outlived the run, so the lock read
+        held until it exited: every later run skipped, and a nightly
+        reinstall refused "a run is in progress". The run releases the
+        lock when it ends, whoever still holds the file open."""
+        pid_file = self.fx.tmp / "workload.pid"
+        self.job(f"'{names_its_pid(pid_file, 'sleep 33.1 >/dev/null 2>&1 &')}'")
+        # stdout on the log, as launchd runs it: a hand run's tee keeps
+        # the caller's pipe in the job, and the daemon would hold it too.
+        with open(self.log, "ab") as out:
+            first = subprocess.run(
+                ["sh", str(self.fx.folder / "cron-jobs.sh"), "exec", "demo"],
+                env=stub_env(self.fx, self.bin, 4), stdin=subprocess.DEVNULL,
+                stdout=out, stderr=subprocess.STDOUT, timeout=30)
+        self.assertEqual(first.returncode, 0, self.log.read_text()[-400:])
+        pid = job_pid(pid_file)
+        self.assertIsNotNone(pid, "the workload never started")
+        self.addCleanup(kill_group, pid)
+        self.assertTrue(group_alive(pid), "the daemon outlives the run")
+        probe = subprocess.run([sys.executable, "-c", PROBE_LOCK,
+                                str(self.fx.logs / ".demo.flock")],
+                               capture_output=True, text=True, check=True)
+        self.assertEqual(probe.stdout.strip(), "free")
+        after = self.exec_job('"true"')
+        self.assertNotIn("skipped", after.stderr)
+        self.assertEqual(after.returncode, 0, after.stderr)
+
+    def test_a_step_run_leaves_its_runners_home_lock_alone(self):
+        """PIN (sd:15435 review). A step's run (`cron-jobs.sh run` inside
+        a runner job) inherits the runner's fd 9, HOME's lock while the
+        logs move waits; the step's end released it with the runner
+        still at work."""
+        outer = self.fx.tmp / ".runner.flock"
+        held = open(outer, "a")
+        self.addCleanup(held.close)
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.job('"true"')
+        fd = held.fileno()
+        run = subprocess.run(
+            ["sh", "-c", f'exec sh "$0" exec demo 9>&{fd}',
+             str(self.fx.folder / "cron-jobs.sh")],
+            env=stub_env(self.fx, self.bin, 4), pass_fds=(fd,),
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        probe = subprocess.run([sys.executable, "-c", PROBE_LOCK, str(outer)],
+                               capture_output=True, text=True, check=True)
+        self.assertEqual(probe.stdout.strip(), "held")
 
     def test_a_surviving_tee_does_not_hold_the_lock(self):
         """REGRESSION (#576 review). The log's tee is a helper, not the job.

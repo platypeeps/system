@@ -680,7 +680,8 @@ with an MCP initialize and restarts the agent once when that goes unanswered.
   (a kernel `flock` on `logs/.<job>.flock`, taken through perl). The job's
   processes inherit it, so it stays held while any of them runs, even with the
   runner killed. The kernel releases it when the last one exits, so a SIGKILL
-  leaves no stale lock behind.
+  leaves no stale lock behind. A run that ends releases it itself, so a daemon
+  the job started (1Password's `op`) does not hold it after the run.
 - `status` names a run that started, recorded no outcome and whose process is
   gone as `abandoned` in its verdict line. That is not a failure: the exit code
   stays 0, and the next completed run clears it.
