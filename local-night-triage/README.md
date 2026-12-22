@@ -82,6 +82,12 @@ and `CLAUDE_BIN` names the claude binary.
 
 ## Failures
 
+A read (`sd reports list`, `sd task show`) that finds the hub
+unreachable waits 30, 60, then 90 seconds and asks again before it fails
+the run: a tailnet blip passes in a minute or two (sd:15466). Each step
+spends those waits once, however many reads it makes. A write is never
+asked again, as a session that ended mid-request may have landed it.
+
 A failed step exits non-zero, and cron's failure channel reports it. A
 failure before step 4 releases every claim with a release note and no
 verdict; the alert's status and followups stay as they were. The failure table

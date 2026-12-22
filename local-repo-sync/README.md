@@ -483,7 +483,12 @@ on no remote, one named for a done sd item
 or `build/sd-<n>-<suffix>` branch counts by its lead assignment's item,
 only an item of that checkout's repo counts, and a trailing date such as
 `-1118` names no item), and a checkout
-still behind its upstream. It never touches a stash, a remote branch, the
+still behind its upstream. A branch with commits on no remote whose item
+is open in that checkout's repo is a `kept branch` note instead: a ruling
+keeps an open item's unpushed work (sd:15468). `open_item.py` asks the
+pack's `sd`, so a satellite answers too; a `build/sd-<n>` branch counts by
+its build's item, or by item `<n>` when no build `<n>` exists. A failed
+ask keeps the line, and the run asks no more. It never touches a stash, a remote branch, the
 default branch, or a dirty or in-use worktree. All checks are local git
 plumbing, except two calls to `origin`: the remote prune, and
 `git ls-remote` for the default branch; and the one `sd-ship lane prune`

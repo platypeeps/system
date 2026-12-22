@@ -684,7 +684,9 @@ class HygieneTest(unittest.TestCase):
         """REGRESSION (sd:13194): every night listed live builder branches
         build/sd-<n> as LOCAL, an alert no one could act on. While its
         build row is queued, running or blocked, the branch is no LOCAL
-        line; once the build is done or cancelled, it is again."""
+        line; once the build is done or cancelled, it is again, unless
+        `sd` says its item is open (sd:15468; this case's `sd` says
+        nothing)."""
         f = self.fixture()
         repo = f.repo()
         for name in ("build/sd-41", "build/sd-42", "build/sd-43-prerebase", "build/sd-44"):
@@ -714,6 +716,80 @@ class HygieneTest(unittest.TestCase):
         result = f.run("hygiene", extra_env=self.done_db(f, []), expect=1)
 
         self.assertIn("LOCAL    branch build/sd-45 ", result.stdout)
+
+    def test_a_local_branch_of_an_open_item_is_noted_not_listed(self):
+        """REGRESSION (sd:15468): a satellite, with no sd.db, listed every
+        unpushed branch of an open item as LOCAL each night, though a
+        ruling keeps them (sd:15412). `sd` answers there too; a branch of
+        an open item is a note, one of a done item stays LOCAL."""
+        f = self.fixture()
+        repo = f.repo()
+        for name in ("build/sd-31", "build/sd-14620-pr2", "fix/sd-8", "build/sd-32"):
+            f.git(repo, "switch", "-q", "-c", name, "main")
+            f.commit(repo, name.replace("/", "_") + ".txt", "work\n", name)
+        f.git(repo, "switch", "-q", "main")
+        here = real(repo)
+        stub = f.sd_pack / "bin" / "sd"
+        stub.rename(stub.with_name("sd-db-stub"))
+        rows = f.tmp / "sd-rows.json"
+        rows.write_text(json.dumps({
+            "builds": {"31": {"id": 31, "item": 13311}, "32": {"id": 32, "item": 7}},
+            "items": {"13311": {"id": 13311, "status": "blocked", "repo": here},
+                      "14620": {"id": 14620, "status": "in_progress", "repo": here},
+                      "8": {"id": 8, "status": "ready", "repo": here},
+                      "7": {"id": 7, "status": "done", "repo": here}}}))
+        stub.write_text(f"""#!{sys.executable}
+import json, os, sys
+args = [a for a in sys.argv[1:] if a != "--json"]
+if args[:1] == ["db"]:
+    os.execv(sys.argv[0] + "-db-stub", [sys.argv[0] + "-db-stub", *sys.argv[1:]])
+rows = json.load(open({str(rows)!r}))
+table = {{"builds get": "builds", "task show": "items"}}[" ".join(args[:2])]
+row = rows[table].get(args[2])
+if row is None:
+    print(f"sd: no build {{args[2]}}", file=sys.stderr); sys.exit(1)
+print(json.dumps(row if table == "builds" else {{"item": row}}))
+""")
+        stub.chmod(0o755)
+
+        result = f.run("hygiene", extra_env={"REPO_SYNC_SD_DB": str(f.tmp / "none.db")}, expect=1)
+
+        for name, item in (("build/sd-31", "sd:13311 blocked"), ("build/sd-14620-pr2", "sd:14620 in_progress"),
+                           ("fix/sd-8", "sd:8 ready")):
+            self.assertNotIn(f"LOCAL    branch {name} ", result.stdout)
+            self.assertIn(f"note: kept branch {name} ", result.stdout)
+            self.assertIn(f"{item} is open)", result.stdout)
+        self.assertIn("LOCAL    branch build/sd-32 ", result.stdout)
+
+        found = findings(f.run("nightly", extra_env={"REPO_SYNC_SD_DB": str(f.tmp / "none.db")}))
+        self.assertEqual([x.split("branch ")[1].split()[0] for x in found if "branch " in x],
+                         ["build/sd-32"], found)
+
+    def test_after_one_unanswered_ask_the_run_asks_no_more(self):
+        # sd:15468: each ask may wait on an unreachable hub; the branches
+        # it could not ask about stay LOCAL.
+        f = self.fixture()
+        repo = f.repo()
+        for name in ("fix/sd-8", "fix/sd-9"):
+            f.git(repo, "switch", "-q", "-c", name, "main")
+            f.commit(repo, name.replace("/", "_") + ".txt", "work\n", name)
+        f.git(repo, "switch", "-q", "main")
+        stub = f.sd_pack / "bin" / "sd"
+        stub.rename(stub.with_name("sd-db-stub"))
+        log = f.tmp / "asks"
+        stub.write_text(f"""#!/bin/sh
+[ "$1" = db ] && exec "$0-db-stub" "$@"
+echo "$*" >> {log}
+echo "sd: the sd hub at hub.example.test:8769 is unreachable: timed out" >&2
+exit 1
+""")
+        stub.chmod(0o755)
+
+        result = f.run("hygiene", expect=1)
+
+        self.assertIn("LOCAL    branch fix/sd-8 ", result.stdout)
+        self.assertIn("LOCAL    branch fix/sd-9 ", result.stdout)
+        self.assertEqual(len(log.read_text().splitlines()), 1)
 
     def test_a_date_in_a_branch_name_is_no_item(self):
         f = self.fixture()

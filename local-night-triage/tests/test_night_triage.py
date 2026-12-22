@@ -979,6 +979,69 @@ class NightTriage(unittest.TestCase):
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
 
+    def flaky_sd(self, fails, stderr):
+        """An `sd` that fails its first `fails` calls with `stderr`, then
+        answers `[]`; each call appends a line to its log."""
+        log = self.tmp / "flaky.log"
+        self.tool(self.bin / "flaky-sd",
+                  f"#!/bin/sh\necho \"$*\" >> {log}\n"
+                  f"[ \"$(wc -l < {log})\" -gt {fails} ] && {{ echo '[]'; exit 0; }}\n"
+                  f"echo '{stderr}' >&2; exit 1\n")
+        sys.path.insert(0, str(FOLDER))
+        self.addCleanup(sys.path.remove, str(FOLDER))
+        import night_triage
+        budget = mock.patch.object(night_triage, "waits_left", list(night_triage.HUB_WAITS))
+        budget.start()
+        self.addCleanup(budget.stop)
+        return night_triage, str(self.bin / "flaky-sd"), log
+
+    def test_a_read_waits_for_an_unreachable_hub_and_asks_again(self):
+        # sd:15466: one hub timeout at 08:51 failed the whole run.
+        down = "sd: the sd hub at hub.example.test:8769 is unreachable: at 192.0.2.1: timed out"
+        night_triage, sd, log = self.flaky_sd(2, down)
+        with mock.patch.object(night_triage.time, "sleep") as sleep:
+            self.assertEqual(night_triage.sd(sd, "reports", "list"), "[]\n")
+        self.assertEqual(len(log.read_text().splitlines()), 3)
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], list(night_triage.HUB_WAITS[:2]))
+
+    def test_a_hub_down_past_every_wait_fails_and_says_how_long(self):
+        down = "sd: the sd hub at hub.example.test:8769 is unreachable: timed out"
+        night_triage, sd, log = self.flaky_sd(99, down)
+        with mock.patch.object(night_triage.time, "sleep"), self.assertRaises(RuntimeError) as raised:
+            night_triage.sd(sd, "task", "show", "1", "--json")
+        self.assertEqual(len(log.read_text().splitlines()), len(night_triage.HUB_WAITS) + 1)
+        self.assertIn("is unreachable", str(raised.exception))
+        self.assertIn(f"asked {len(night_triage.HUB_WAITS) + 1} times over "
+                      f"{sum(night_triage.HUB_WAITS)} s", str(raised.exception))
+
+    def test_one_process_waits_for_the_hub_once(self):
+        # Review: release reads once per claim; each read waited 180 s again,
+        # past the step's bound and, unbounded after a failure, the job's.
+        down = "sd: the sd hub at hub.example.test:8769 is unreachable: timed out"
+        night_triage, sd, log = self.flaky_sd(99, down)
+        with mock.patch.object(night_triage.time, "sleep") as sleep:
+            for item in ("1", "2"):
+                with self.assertRaises(RuntimeError):
+                    night_triage.sd(sd, "task", "show", item, "--json")
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], list(night_triage.HUB_WAITS))
+        self.assertEqual(len(log.read_text().splitlines()), len(night_triage.HUB_WAITS) + 2)
+
+    def test_a_write_or_another_error_is_never_asked_again(self):
+        # A session that ended mid-request may have landed the note.
+        down = "sd: the sd hub at hub.example.test:8769 is unreachable: session ended"
+        night_triage, sd, log = self.flaky_sd(1, down)
+        with mock.patch.object(night_triage.time, "sleep") as sleep, self.assertRaises(RuntimeError):
+            night_triage.sd(sd, "task", "note", "1", "a note")
+        night_triage, sd, log = self.flaky_sd(99, "sd: database unavailable")
+        with mock.patch.object(night_triage.time, "sleep"), self.assertRaises(RuntimeError):
+            night_triage.sd(sd, "reports", "list")
+        self.assertEqual(len(log.read_text().splitlines()), 2)
+        sleep.assert_not_called()
+
+    def test_the_hub_down_line_is_the_pinned_pack_s(self):
+        source = (pinned_pack() / "lib/sd_db/remote.py").read_text()
+        self.assertIn('f"the sd hub at {host}:{port} is unreachable: {reason}"', source)
+
     def test_help_exits_zero_and_no_argument_exits_one(self):
         script = str(self.folder / "night-triage.sh")
         self.assertEqual(subprocess.run(["sh", script, "help"], capture_output=True).returncode, 0)
