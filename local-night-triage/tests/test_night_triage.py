@@ -990,6 +990,9 @@ class NightTriage(unittest.TestCase):
         sys.path.insert(0, str(FOLDER))
         self.addCleanup(sys.path.remove, str(FOLDER))
         import night_triage
+        budget = mock.patch.object(night_triage, "waits_left", list(night_triage.HUB_WAITS))
+        budget.start()
+        self.addCleanup(budget.stop)
         return night_triage, str(self.bin / "flaky-sd"), log
 
     def test_a_read_waits_for_an_unreachable_hub_and_asks_again(self):
@@ -1010,6 +1013,18 @@ class NightTriage(unittest.TestCase):
         self.assertIn("is unreachable", str(raised.exception))
         self.assertIn(f"asked {len(night_triage.HUB_WAITS) + 1} times over "
                       f"{sum(night_triage.HUB_WAITS)} s", str(raised.exception))
+
+    def test_one_process_waits_for_the_hub_once(self):
+        # Review: release reads once per claim; each read waited 180 s again,
+        # past the step's bound and, unbounded after a failure, the job's.
+        down = "sd: the sd hub at hub.example.test:8769 is unreachable: timed out"
+        night_triage, sd, log = self.flaky_sd(99, down)
+        with mock.patch.object(night_triage.time, "sleep") as sleep:
+            for item in ("1", "2"):
+                with self.assertRaises(RuntimeError):
+                    night_triage.sd(sd, "task", "show", item, "--json")
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], list(night_triage.HUB_WAITS))
+        self.assertEqual(len(log.read_text().splitlines()), len(night_triage.HUB_WAITS) + 2)
 
     def test_a_write_or_another_error_is_never_asked_again(self):
         # A session that ended mid-request may have landed the note.

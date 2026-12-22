@@ -116,14 +116,16 @@ class Refused(Exception):
 # pack's remote.HubUnreachable); a tailnet blip passes in a minute or two
 # (sd:7650). A read waits HUB_WAITS seconds in turn and asks again before
 # the run fails (sd:15466). A write is never asked again: a session that
-# ended mid-request may have landed it.
+# ended mid-request may have landed it. The waits are one budget for the
+# process, so a hub that stays down ends inside each step's bound.
 HUB_DOWN = re.compile(r"^sd: the sd hub at \S+ is unreachable: ", re.M)
 HUB_WAITS = (30, 60, 90)
+waits_left = list(HUB_WAITS)
 READS = (("reports", "list"), ("task", "show"))
 
 
 def sd(binary, *args):
-    waits, waited = list(HUB_WAITS) if args[:2] in READS else [], []
+    waits, waited = waits_left if args[:2] in READS else [], []
     while True:
         done = subprocess.run([binary, *args], capture_output=True, text=True, timeout=120)
         if not done.returncode:
