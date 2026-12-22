@@ -1168,7 +1168,8 @@ prestart_safe() { # step
 # (sd:1251). The kernel releases it when the last process holding the file
 # open exits, however it exits, so a killed run leaves no stale lock to judge
 # and nothing to reclaim. The workload inherits fd 8, so the lock stays held
-# while `bash -c` or claude outlives a runner killed alone. A lock directory
+# while `bash -c` or claude outlives a runner killed alone; a run that ends
+# releases it (LOCK_RELEASE, sd:15435). A lock directory
 # with a pid in it needed a liveness guess and a remove-and-retake that two
 # runs could both win. Perl, because macOS ships no flock(1); `>&=` locks the
 # shell's own open file, so the lock outlives the perl that took it.
@@ -1396,10 +1397,19 @@ stop_workload() { # job
   done
   unblock_log
   echo "[$1] $(date '+%Y-%m-%dT%H:%M:%S%z') the job still runs ${grace}s after TERM (perl pid $pid); its end goes unreported"
+  return 1
 }
 
+# The run's end releases its locks (sd:15435). The workload inherits fd 8
+# and 9, so a daemon it started (1Password's op) held them after the run,
+# and every later run skipped and every reinstall refused until it exited.
+# LOCK_UN releases the open file itself, in every process that holds it.
+# A workload stop_workload could not end keeps them: it still runs.
+# shellcheck disable=SC2016 # perl source, expanded by perl
+LOCK_RELEASE='use Fcntl ":flock"; for my $fd (8, 9) { open(my $fh, ">&=", $fd) or next; flock($fh, LOCK_UN) }'
+
 exec_exit() {
-  local code=$? owed="$EXEC_JOB"
+  local code=$? owed="$EXEC_JOB" keep_lock=""
   if [ -n "$EXEC_JOB" ]; then
     # A run that still owes an outcome here did not reach the end of
     # `cmd_exec`, so it failed whatever the shell's status happens to be. The
@@ -1411,7 +1421,7 @@ exec_exit() {
     # log, the report and the push; the grade stays the job's own: at risk
     # unless it already logged its data-safe line (ruling on sd:6030).
     if [ -n "$EXEC_IN_JOB" ]; then
-      stop_workload "$EXEC_JOB"
+      stop_workload "$EXEC_JOB" || keep_lock=1
       unblock_log
       echo "[$EXEC_JOB] $(date '+%Y-%m-%dT%H:%M:%S%z') $INTERRUPTED"
       echo "SD_REPORT_ATTENTION: $INTERRUPTED"
@@ -1430,6 +1440,7 @@ exec_exit() {
   [ -z "$owed" ] || file_run_report "$owed" "$EXEC_OFFSET" "$EXEC_RUN" "$EXEC_STARTED" "$ended" "$code"
   [ -z "$owed" ] || push_at_risk "$owed" "$code" "$EXEC_OWN_OFFSET" \
     "${EXEC_IN_JOB:+$INTERRUPTED; }" || true
+  [ -n "$keep_lock" ] || perl -e "$LOCK_RELEASE" 2>/dev/null || true
 }
 
 # launchd's own spawn counter for a job, or "" when launchd does not hold the
