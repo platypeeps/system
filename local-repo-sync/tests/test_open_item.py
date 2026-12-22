@@ -95,6 +95,12 @@ class OpenItemTest(unittest.TestCase):
         sd = fake_sd(self.tmp, rows)
         self.assertEqual(open_item.open_item(sd, str(link), "item", 9), "sd:9 ready")
 
+    def test_a_number_that_is_no_item_is_an_answer(self):
+        # Review: `fix/notes-99999` exited 2 and stopped every later ask.
+        rows = {"builds": {}, "items": {}}
+        self.assertEqual(self.run_main(rows, "item", "99999"), (1, ""))
+        self.assertEqual(self.run_main(rows, "item", "0"), (1, ""))
+
     def test_an_unreachable_hub_or_odd_answer_is_unanswered(self):
         self.assertEqual(self.run_main({"down": True}, "build", "4429")[0], 2)
         rows = {"builds": {"5": {"id": 5, "item": "13311"}}, "items": {}}

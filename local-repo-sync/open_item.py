@@ -12,7 +12,7 @@ item (`build/sd-<item>-pr2`). It counts only in this checkout's repo.
 
 Usage: open_item.py <sd> <checkout> build|item <n>
 Prints `sd:<item> <status>` and exits 0 for an open item; exits 1 for
-none, a done one or another repo's; exits 2 when `sd` fails or its
+none (`sd: no item <n>`), a done one or another repo's; exits 2 when `sd` fails or its
 answer has another shape, so the branch stays listed.
 """
 
@@ -62,8 +62,13 @@ def repo_keys(checkout):
 
 def open_item(sd, checkout, kind, number):
     """`sd:<n> <status>` for an open item of this checkout, else None."""
+    if number < 1:
+        return None
     item = item_of_build(sd, number) if kind == "build" else number
     done = ask(sd, "task", "show", str(item))
+    # A number in a branch name that is no item is an answer: the hub is up.
+    if done.returncode and done.stderr.strip() == f"sd: no item {item}":
+        return None
     if done.returncode:
         raise Unanswered(f"sd task show {item}: exit {done.returncode}")
     row = json.loads(done.stdout).get("item")
