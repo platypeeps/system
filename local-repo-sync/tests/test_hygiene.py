@@ -761,6 +761,10 @@ print(json.dumps(row if table == "builds" else {{"item": row}}))
             self.assertIn(f"{item} is open)", result.stdout)
         self.assertIn("LOCAL    branch build/sd-32 ", result.stdout)
 
+        found = findings(f.run("nightly", extra_env={"REPO_SYNC_SD_DB": str(f.tmp / "none.db")}))
+        self.assertEqual([x.split("branch ")[1].split()[0] for x in found if "branch " in x],
+                         ["build/sd-32"], found)
+
     def test_after_one_unanswered_ask_the_run_asks_no_more(self):
         # sd:15468: each ask may wait on an unreachable hub; the branches
         # it could not ask about stay LOCAL.
