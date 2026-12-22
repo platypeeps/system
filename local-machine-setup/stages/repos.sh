@@ -192,16 +192,26 @@ EOF
 # sd stores the resolved path, so a row naming it resolved is ours too. A row
 # for the prefix from another root is reported, never replaced: sd has no
 # remove verb, and the operator picks the checkout. A failed list is SKIP,
-# never MISSING.
+# never MISSING. The research plugin, at the pack's sibling sd-plugins
+# checkout, registers the same way (sd:15434): its manifest bin links
+# sd-research-kit; a machine without that checkout skips it.
 sys_plugin() {
   . "$ROOT/lib/config.sh"
-  if ! sp_main=$(st_main_checkout "$ROOT"); then
+  if sp_main=$(st_main_checkout "$ROOT"); then
+    plugin_ensure sys "$sp_main"
+  else
     echo "  SKIP    sys sd plugin: git cannot name the main checkout of $ROOT"
-    return 0
   fi
+  plugin_ensure research "$(dirname "$SD_PACK_ROOT")/sd-plugins/research"
+}
+
+# Registers the plugin at <dir> unless `sd plugin list` has it. <label>
+# names it until its manifest's prefix is read.
+plugin_ensure() { # label dir
+  sp_main=$2
   sp_prefix=$(sed -n 's/^ *"prefix": *"\([a-z0-9-]*\)".*/\1/p' "$sp_main/sd-plugin.json" 2>/dev/null | head -1)
   if [ -z "$sp_prefix" ]; then
-    echo "  SKIP    sys sd plugin: $sp_main has no sd-plugin.json with a prefix"
+    echo "  SKIP    $1 sd plugin: $sp_main has no sd-plugin.json with a prefix"
     return 0
   fi
   sp_sd="$SD_PACK_ROOT/bin/sd"

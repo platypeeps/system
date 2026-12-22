@@ -25,7 +25,8 @@ from tests import test_claude_settings as base
 MANIFEST = base.FOLDER.parent / "sd-plugin.json"
 
 # `plugin list` prints $SD_ROWS, or exits $SD_LIST_RC when it is set;
-# `plugin add <path>` appends `sys  <path>`. Every call is logged.
+# `plugin add <path>` appends `<prefix>  <path>`, the prefix read from the
+# path's manifest. Every call is logged.
 SD = r"""#!/bin/sh
 [ "$1" != db ] || exit 1
 printf '%s\n' "$*" >> "$SD_LOG"
@@ -35,15 +36,16 @@ case "$1 $2" in
     cat "$SD_ROWS"
     ;;
   "plugin add")
-    printf 'sys  %s  config: cswap_account\n' "$3" >> "$SD_ROWS"
-    echo "registered sys from $3"
+    p=$(sed -n 's/^ *"prefix": *"\([a-z0-9-]*\)".*/\1/p' "$3/sd-plugin.json")
+    printf '%s  %s  config: x\n' "$p" "$3" >> "$SD_ROWS"
+    echo "registered $p from $3"
     ;;
   *) exit 9 ;;
 esac
 """
 
 
-class SysPlugin(base.SyntheticHome):
+class PluginStage(base.SyntheticHome):
     def setUp(self):
         super().setUp()
         (self.repo / "sd-plugin.json").write_text(MANIFEST.read_text())
@@ -59,7 +61,7 @@ class SysPlugin(base.SyntheticHome):
                 "LANG": "en_US.UTF-8", "MACHINE_SETUP_STATE": str(self.state),
                 **fixture_config.env(self.config_root),
                 "SYSTEM_TOOLS_LABEL_PREFIX": fixture_config.LABEL_PREFIX,
-                "SD_PACK_ROOT": str(self.pack), "SD_LOG": str(self.log),
+                "SD_PACK_ROOT": str(self.pack) + getattr(self, "pack_suffix", ""), "SD_LOG": str(self.log),
                 "SD_ROWS": str(self.rows), "SD_LIST_RC": self.list_rc}
 
     def run_verb(self, *args, script=None):
@@ -76,6 +78,8 @@ class SysPlugin(base.SyntheticHome):
         calls = self.log.read_text().splitlines() if self.log.exists() else []
         return [c for c in calls if c.startswith("plugin add")]
 
+
+class SysPlugin(PluginStage):
     def test_a_dry_run_names_the_missing_plugin_and_adds_nothing(self):
         out = self.run_repos()
 
@@ -179,6 +183,61 @@ class SysPlugin(base.SyntheticHome):
         self.assertIn("MISSING sys sd plugin", before)
         self.assertIn("ok      sys sd plugin", after)
         self.assertEqual(drift_before - drift_after, 1, before + after)
+
+
+class ResearchPlugin(PluginStage):
+    """The pack's sibling sd-plugins/research registers too (sd:15434).
+
+    sd-research-kit is that plugin's manifest bin: a machine that never
+    added the plugin never links it, and research renders go stale.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.research = self.home / "sd-plugins/research"
+        self.research.mkdir(parents=True)
+        (self.research / "sd-plugin.json").write_text('{\n  "prefix": "research",\n  "bin": []\n}\n')
+        real = os.path.realpath(self.repo)
+        self.rows.write_text(f"sys  {real}  config: cswap_account\n")
+
+    def test_the_missing_research_plugin_is_added_once(self):
+        out = self.run_repos("--apply")
+
+        self.assertIn(f"MISSING research sd plugin: {self.research} is not registered", out)
+        self.assertIn("ok      sys sd plugin", out)
+        self.assertEqual(self.adds(), [f"plugin add {self.research}"])
+
+        again = self.run_repos("--apply")
+
+        self.assertIn(f"ok      research sd plugin from {self.research}", again)
+        self.assertEqual(len(self.adds()), 1)
+
+    def test_no_sibling_checkout_skips_and_adds_nothing(self):
+        (self.research / "sd-plugin.json").unlink()
+        self.research.rmdir()
+
+        out = self.run_repos("--apply")
+
+        self.assertIn(f"SKIP    research sd plugin: {self.research} has no sd-plugin.json", out)
+        self.assertNotIn("MISSING", out)
+        self.assertEqual(self.adds(), [])
+
+    def test_research_from_another_root_is_differs_and_left_alone(self):
+        with self.rows.open("a") as rows:
+            rows.write("research  /srv/example.test/old-plugins/research  config: x\n")
+
+        out = self.run_repos("--apply")
+
+        self.assertIn("DIFFERS research sd plugin is registered from "
+                      f"/srv/example.test/old-plugins/research, not {self.research}", out)
+        self.assertEqual(self.adds(), [])
+
+    def test_a_pack_root_with_a_trailing_slash_finds_the_sibling(self):
+        self.pack_suffix = "/"
+
+        self.run_repos("--apply")
+
+        self.assertEqual(self.adds(), [f"plugin add {self.research}"])
 
 
 PACK = pathlib.Path(os.environ.get("SD_ACCEPTANCE_PACK") or pathlib.Path(__file__).resolve().parents[2] / ".ci/pack")
