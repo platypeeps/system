@@ -66,7 +66,7 @@ Scope that service account to the one vault the registry names.
 
 ```sh
 ./secrets.sh get <name>   # the value, to stdout only
-./secrets.sh doctor       # TOKEN, DUPLICATE, MISSING, OVERDUE, BAD, UNREGISTERED, UNUSED
+./secrets.sh doctor       # TOKEN, DUPLICATE, MISSING, UNRESOLVED, OVERDUE, BAD, UNREGISTERED, UNUSED
 ./secrets.sh status       # one line; exit 0, 3 or 1
 ./secrets.sh import       # dry run: plaintext secrets by file, line and name
 ./secrets.sh import --write <tool>...  # move them; leave references
@@ -80,6 +80,13 @@ Scope that service account to the one vault the registry names.
 
 `doctor` reads each name through `st_secret`: one `op read` per name, about
 a second each with the app or a service account.
+
+The registry is shared and the Keychain is per machine. So a Keychain item
+that does not resolve is `UNRESOLVED`, a warning that names the item, when
+no config file or `env.sh` here names the secret; `status` mentions it and
+exits 0. A reader outside those files still fails without the item. The
+secret stays `MISSING` when one of those files names it, or when its
+`used-by` lists `shell`: `cache` reads every shell name.
 
 `import` reads `<config>`'s `.env` files and `~/.config/shell/env.sh` (its
 `.bak-` copies too) and prints each plaintext secret by place and name, the

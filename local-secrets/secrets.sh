@@ -30,7 +30,10 @@ Usage: secrets.sh <command>
               (lib/config.sh): the registry's ref, else SECRETS_BACKEND.
   doctor      Check <config>/secrets/secrets.list, one
               `name ref used-by scope rotate-by` line each: DUPLICATE name,
-              MISSING (does not resolve), OVERDUE (rotate-by passed),
+              MISSING (does not resolve), UNRESOLVED (a keychain: item this
+              machine lacks and no file below names; a warning, as the
+              registry is shared and the Keychain is not),
+              OVERDUE (rotate-by passed),
               TOKEN (op rejects the Keychain item
               system-tools/op-service-account; checked with no registry too),
               BAD (a rotate-by that is no date, or a line of more than
@@ -43,7 +46,7 @@ Usage: secrets.sh <command>
               CACHE (the shell cache is missing, unreadable, filled
               over two days ago, or lacks a `used-by shell` name
               ~/.config/shell/env.sh reads).
-              Exits 1 on any but UNUSED.
+              Exits 1 on any but UNRESOLVED, UNUSED and LEGACY.
   status      doctor's verdict in one line. Exits 0 when healthy, 3 when
               there is no registry and no rejected token, 1 when broken;
               local-health-check reads these codes.
@@ -80,7 +83,8 @@ USAGE
 
 # Every config file that may hold a value or a reference, one per line.
 config_files() {
-    find "$SYSTEM_TOOLS_CONFIG" -maxdepth 2 -type f \( -name .env -o -name '*.env' \) 2>/dev/null | sort
+    # -L: st_source_env reads a linked .env too.
+    find -L "$SYSTEM_TOOLS_CONFIG" -maxdepth 2 -type f \( -name .env -o -name '*.env' \) 2>/dev/null | sort
     for f in "$HOME/.config/shell/env.sh" "$HOME"/.config/shell/env.sh.bak-*; do
         [ ! -f "$f" ] || printf '%s\n' "$f"
     done
@@ -90,6 +94,15 @@ config_files() {
 registry_lines() {
     awk '!/^[[:space:]]*(#|$)/ { print NR, $1, ($2 == "" ? "-" : $2), ($3 == "" ? "-" : $3),
         ($4 == "" ? "-" : $4), ($5 == "" ? "-" : $5) }' "$REGISTRY"
+}
+
+# True when a config file holds <name> as a whole word, a reference or not.
+# A file that does not read counts: nobody can tell that it does not.
+named_here() {
+    config_files | while IFS= read -r f; do
+        LC_ALL=C grep -aho '[A-Za-z0-9._-][A-Za-z0-9._-]*' "$f" 2>/dev/null ||
+            [ -r "$f" ] || printf '%s\n' "$1"
+    done | grep -Fxq -- "$1"
 }
 
 # Each name a config file references as @secret:<name>, once.
@@ -171,11 +184,26 @@ doctor() {
         case " $seen " in *" $name "*) continue ;; esac
         seen="$seen $name"
         problem=
+        unresolved=
+        cached=__st_s_$(printf '%s' "$name" | tr '.-' '__')
         if [ ! -e "$reads/$at.ok" ]; then
             why=
             [ ! -s "$reads/$at" ] || why=$(head -n 1 "$reads/$at")
-            echo "MISSING $name: ${why:-the read left no result in $reads}"
-            problem=1
+            # The Keychain is per machine and the registry is shared: an item
+            # nothing here reads may live on another machine alone (sd:15495).
+            # A shell name stays MISSING: `cache` reads each one and writes
+            # nothing when one fails.
+            case ",$users,:$why" in
+                *,shell,*:*) ;;
+                *",:st_secret: secret $name did not resolve from keychain:"[!\ ]*)
+                    named_here "$name" || printf '%s\n' "$here" | grep -Fxq -- "$cached" || unresolved=1 ;;
+            esac
+            if [ -n "$unresolved" ]; then
+                echo "UNRESOLVED $name: $why No config file here reads it; a reader outside them fails."
+            else
+                echo "MISSING $name: ${why:-the read left no result in $reads}"
+                problem=1
+            fi
         fi
         case "$rotate" in
             -) ;;
@@ -198,12 +226,12 @@ doctor() {
         # `export TOKEN=` keeps shell-token. No delete advice: this machine
         # cannot see what another reads (review of sd:13900).
         case "$name" in
-            shell-*) cached=__st_s_$(printf '%s' "$name" | tr '.-' '__')
+            shell-*)
                 printf '%s\n' "$refs" | grep -Fxq -- "$name" ||
                     printf '%s\n' "$here" | grep -Fxq -- "$cached" ||
                     echo "LEGACY  $name: not read on this machine" ;;
         esac
-        if [ -n "$problem" ]; then bad=1; else echo "ok      $name"; fi
+        if [ -n "$problem" ]; then bad=1; elif [ -z "$unresolved" ]; then echo "ok      $name"; fi
     done
     for name in $refs; do
         case " $seen " in *" $name "*) ;; *) echo "UNREGISTERED $name: add a line to $REGISTRY"; bad=1 ;; esac
@@ -221,10 +249,11 @@ case "${1:-}" in
     doctor) doctor ;;
     status)
         rc=0
-        doctor >/dev/null 2>&1 || rc=$?
-        case "$rc" in
-            0) echo "secrets: healthy" ;;
-            3) echo "secrets: no registry at $REGISTRY" ;;
+        report=$(doctor 2>&1) || rc=$?
+        case "$rc:$report" in
+            0:*"UNRESOLVED "*) echo "secrets: healthy; UNRESOLVED Keychain items, see secrets.sh doctor" ;;
+            0:*) echo "secrets: healthy" ;;
+            3:*) echo "secrets: no registry at $REGISTRY" ;;
             *) echo "secrets: broken; run secrets.sh doctor"; rc=1 ;;
         esac
         exit "$rc"
