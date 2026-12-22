@@ -43,6 +43,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 WHO = "night-triage"
@@ -111,11 +112,28 @@ class Refused(Exception):
     """The model's reply cannot be read; every alert goes back as it was."""
 
 
+# A satellite's `sd` names a hub it could not reach in this line (the
+# pack's remote.HubUnreachable); a tailnet blip passes in a minute or two
+# (sd:7650). A read waits HUB_WAITS seconds in turn and asks again before
+# the run fails (sd:15466). A write is never asked again: a session that
+# ended mid-request may have landed it.
+HUB_DOWN = re.compile(r"^sd: the sd hub at \S+ is unreachable: ", re.M)
+HUB_WAITS = (30, 60, 90)
+READS = (("reports", "list"), ("task", "show"))
+
+
 def sd(binary, *args):
-    done = subprocess.run([binary, *args], capture_output=True, text=True, timeout=120)
-    if done.returncode:
-        raise RuntimeError(f"sd {' '.join(args[:3])}: exit {done.returncode}: {done.stderr.strip()}")
-    return done.stdout
+    waits, waited = list(HUB_WAITS) if args[:2] in READS else [], []
+    while True:
+        done = subprocess.run([binary, *args], capture_output=True, text=True, timeout=120)
+        if not done.returncode:
+            return done.stdout
+        if not (waits and HUB_DOWN.search(done.stderr)):
+            break
+        waited.append(waits.pop(0))
+        time.sleep(waited[-1])
+    asked = f" (asked {len(waited) + 1} times over {sum(waited)} s)" if waited else ""
+    raise RuntimeError(f"sd {' '.join(args[:3])}: exit {done.returncode}: {done.stderr.strip()}{asked}")
 
 
 def show(binary, item):

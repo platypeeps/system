@@ -6,7 +6,8 @@
 #
 # 08:40 local, after the day's last daily job: cold-outreach-triage at
 # 08:04 with a 30m limit ends by 08:34. Every machine, hub and satellite.
-# The steps sum to 43 minutes (the model 28); JOB_TIMEOUT bounds the run.
+# The steps sum to 49 minutes (the model 28; release and claim wait for
+# an unreachable hub, sd:15466); JOB_TIMEOUT bounds the run.
 JOB_SCHEDULE="40 8 * * *"
-JOB_TIMEOUT="45m"
+JOB_TIMEOUT="55m"
 JOB_COMMAND="sh \"$ROOT/../local-night-triage/night-triage.sh\" run"

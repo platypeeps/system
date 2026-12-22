@@ -55,6 +55,8 @@ Usage: night-triage.sh <command>
             fix with evidence for every open followup is then acknowledged
             with `sd reports acknowledge N` and the resolve flag. Both writes
             carry --if-revision, so another writer's change is judged again.
+         A read that finds the hub unreachable waits 30, 60, then 90 s
+         and asks again before the run fails; a write is not asked again.
          Exits 0 when every alert is settled, non-zero when any step fails;
          a failure before step 4 leaves every alert as it was.
   test   Run this folder's tests (extra args go to unittest).
@@ -73,10 +75,12 @@ run() {
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/night-triage.XXXXXX")
   trap 'rm -rf "$tmp"' EXIT
 
-  st_step 120 python3 "$DIR/night_triage.py" release "$SD" "$host" "$claims"
+  # 300 s and 480 s: a read waits up to 180 s for an unreachable hub
+  # (night_triage.HUB_WAITS, sd:15466).
+  st_step 300 python3 "$DIR/night_triage.py" release "$SD" "$host" "$claims"
   # Any failure from here gives back what this run claimed.
   rc=0
-  count=$(st_step 300 python3 "$DIR/night_triage.py" claim "$SD" "$host" "$claims" "$tmp/alerts.json") || rc=$?
+  count=$(st_step 480 python3 "$DIR/night_triage.py" claim "$SD" "$host" "$claims" "$tmp/alerts.json") || rc=$?
   [ "$rc" -eq 0 ] || { python3 "$DIR/night_triage.py" release "$SD" "$host" "$claims" || :; return "$rc"; }
 
   role=satellite
