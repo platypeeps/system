@@ -1,0 +1,260 @@
+"""Tests for the hub's plugin step of `repo-sync.sh follow` (sd:15527).
+
+Every hub pass brings each registered plugin checkout to its upstream with
+`sd plugin update`. The `sd` here is the gate's pinned pack, reading a
+registry in the fixture's home, so the cases hold the real verb's contract.
+Each case is NEW: written before the step and seen to fail without it, but
+for the PIN cases, which hold that the step leaves a checkout alone.
+"""
+
+import json
+import pathlib
+import sys
+import unittest
+
+FOLDER = pathlib.Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(FOLDER), str(FOLDER / "tests")]
+import plugin_update  # noqa: E402
+from test_follow import FollowFixture  # noqa: E402
+from test_refresh_migrate import source_pack  # noqa: E402
+
+ATTENTION = "SD_REPORT_ATTENTION"
+
+
+class PluginFixture(FollowFixture):
+    def __init__(self):
+        super().__init__()
+        sd = self.sd_pack / "bin" / "sd"
+        sd.rename(self.sd_pack / "bin" / "sd-stub")
+        sd.write_text('#!/bin/sh\n[ "$1" != plugin ] || { [ -z "${SD_BROKEN:-}" ] || { echo "sd: broken" >&2; exit 1; }\n'
+                      f'  exec "{source_pack()}/bin/sd" "$@"; }}\nexec "$(dirname "$0")/sd-stub" "$@"\n')
+        sd.chmod(0o755)
+        # bin/sd runs `env python3`; this run's interpreter is new enough.
+        (self.bin / "python3").symlink_to(sys.executable)
+        self.config = self.tmp / "home" / ".config"
+        self.record = self.tmp / "state" / "system" / "repo-sync" / "plugin-failures.json"
+
+    def register(self, *roots):
+        path = self.config / "sd-ai-command-pack" / "config.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        held = json.loads(path.read_text())["plugins"] if path.exists() else []
+        path.write_text(json.dumps({"plugins": held + [str(pathlib.Path(r).resolve()) for r in roots]}))
+
+    def plugin(self, name, **files):
+        """A registered plugin's checkout, on main at its origin."""
+        repo = self.repo(f"p/{name}")
+        self.commit(repo, "sd-plugin.json", json.dumps({"prefix": name}), "manifest")
+        self.git(repo, "push", "-q", "origin", "main")
+        self.register(repo)
+        return repo
+
+    def follow(self, expect=0, **env):
+        result = self.run("follow", expect=expect, extra_env={"XDG_CONFIG_HOME": str(self.config), **env})
+        return result.stdout + result.stderr
+
+
+class PluginUpdateTest(unittest.TestCase):
+    def fixture(self):
+        f = PluginFixture()
+        self.addCleanup(f.destroy)
+        return f
+
+    def lines(self, out, repo):
+        return [line for line in out.splitlines() if str(pathlib.Path(repo).resolve()) in line]
+
+    def assert_skipped(self, f, repo, why):
+        before = f.head(repo), f.branch(repo), f.git(repo, "status", "--porcelain")
+        out = f.follow()
+        said = self.lines(out, repo)
+        self.assertEqual(1, len(said), out)
+        self.assertIn("skipped", said[0])
+        self.assertIn(why, said[0])
+        self.assertNotIn(ATTENTION, out)
+        self.assertEqual(before, (f.head(repo), f.branch(repo), f.git(repo, "status", "--porcelain")))
+
+    def test_behind_and_clean_moves_and_text_needs_no_restart(self):
+        f = self.fixture()
+        repo = f.plugin("alpha")
+        new = f.advance_origin(repo, "sources.json", "[]\n")
+
+        out = f.follow()
+
+        self.assertEqual((new, "main"), (f.head(repo), f.branch(repo)))
+        self.assertEqual(1, len(self.lines(out, repo)), out)
+        self.assertNotIn("restart pending", out)
+        self.assertNotIn(ATTENTION, out)
+
+    def test_python_or_a_manifest_says_restart_pending(self):
+        f = self.fixture()
+        code, manifest = f.plugin("alpha"), f.plugin("beta")
+        f.advance_origin(code, "pages/añadir page.py", "x = 1\n")
+        f.advance_origin(manifest, "sd-plugin.json", '{"prefix": "beta", "interface": 1}\n')
+
+        out = f.follow()
+
+        for repo in (code, manifest):
+            self.assertIn("restart pending", self.lines(out, repo)[0])
+
+    def test_current_is_silent_dirty_or_not(self):
+        """PIN. No line names a checkout with nothing to take."""
+        f = self.fixture()
+        repo = f.plugin("alpha")
+        (repo / "note").write_text("mine\n")
+
+        self.assertEqual([], self.lines(f.follow(), repo))
+
+    def test_dirty_side_branch_detached_and_locked_stay_untouched(self):
+        for why in ("uncommitted", "on work", "detached", "index.lock"):
+            with self.subTest(why):
+                f = self.fixture()
+                repo = f.plugin("alpha")
+                f.advance_origin(repo)
+                if why == "uncommitted":
+                    (repo / "README").write_text("mine\n")
+                elif why == "on work":  # its upstream is origin/main: sd would move it
+                    f.git(repo, "switch", "-q", "-c", "work", "--track", "origin/main")
+                elif why == "detached":
+                    f.pin(repo)
+                else:
+                    (repo / ".git" / "index.lock").touch()
+                self.assert_skipped(f, repo, why)
+
+    def test_a_bad_manifest_is_named_once_per_commit_and_the_next_still_moves(self):
+        f = self.fixture()
+        bad, good = f.plugin("alpha"), f.plugin("beta")
+        before = f.head(bad)
+        broken = f.advance_origin(bad, "sd-plugin.json", "not json\n")
+        new = f.advance_origin(good)
+
+        first, second = f.follow(), f.follow()
+
+        self.assertEqual((before, "main"), (f.head(bad), f.branch(bad)))
+        self.assertEqual(new, f.head(good))
+        said = [line for line in first.splitlines() if line.startswith(ATTENTION)]
+        self.assertEqual(1, len(said), first)
+        self.assertIn(broken[:12], said[0])
+        self.assertIn("is refused", said[0])
+        self.assertNotIn(ATTENTION, second)
+        self.assertEqual(1, len(self.lines(second, bad)), second)
+        f.advance_origin(bad, "sd-plugin.json", "still not json\n")
+        self.assertEqual(1, f.follow().count(ATTENTION))
+
+    def test_a_failed_fetch_is_named_once_and_does_not_hide_a_failed_update(self):
+        f = self.fixture()
+        repo, good = f.plugin("alpha"), f.plugin("beta")
+        origin = pathlib.Path(f.bare(repo))
+        f.advance_origin(repo, "sd-plugin.json", "not json\n")
+        f.git(repo, "fetch", "-q")
+        new = f.advance_origin(good)
+        origin.rename(f"{origin}.gone")
+
+        first, second = f.follow(), f.follow()
+
+        self.assertEqual(1, first.count(ATTENTION), first)
+        self.assertIn("git fetch", first)
+        self.assertNotIn(ATTENTION, second)
+        self.assertEqual(new, f.head(good))
+        pathlib.Path(f"{origin}.gone").rename(origin)
+        self.assertEqual(1, f.follow().count(ATTENTION))
+
+    def test_an_unreadable_record_still_names_the_failure_and_is_replaced(self):
+        for held in ("not json", "[]", '{"%s": 3}'):
+            with self.subTest(held):
+                f = self.fixture()
+                repo = f.plugin("alpha")
+                f.advance_origin(repo, "sd-plugin.json", "not json\n")
+                f.record.parent.mkdir(parents=True)
+                f.record.write_text(held.replace("%s", str(repo.resolve())))
+
+                self.assertEqual([1, 0], [f.follow().count(ATTENTION) for _ in range(2)])
+
+    def test_system_and_the_pack_are_never_touched(self):
+        """PIN. Both registered, on main and behind: not even fetched."""
+        f = self.fixture()
+        system, pack = f.system_repo(), f.pack_repo()
+        f.register(system, pack)
+        before = [f.head(system), f.head(pack)]
+        for repo in (system, pack):
+            f.commit(repo, "sd-plugin.json", json.dumps({"prefix": repo.name}), "manifest")
+            f.git(repo, "push", "-q", "origin", "main")
+            f.git(repo, "reset", "-q", "--keep", "HEAD~1")
+            f.advance_origin(repo)
+
+        out = f.follow()
+
+        self.assertEqual(before, [f.head(system), f.head(pack)])
+        self.assertEqual([], self.lines(out, system) + self.lines(out, pack))
+        self.assertFalse([v for v in f.git_verbs() if " fetch " in f"{v} "])
+
+    def test_a_satellite_does_nothing(self):
+        """PIN. The step is the hub's."""
+        f = self.fixture()
+        repo = f.plugin("alpha")
+        before = f.head(repo)
+        f.advance_origin(repo)
+        f.satellite()
+
+        f.follow()
+
+        self.assertEqual(before, f.head(repo))
+
+    def test_two_plugins_in_one_checkout_move_once(self):
+        f = self.fixture()
+        repo = f.plugin("alpha")
+        (repo / "sub").mkdir()
+        f.commit(repo, "sub/sd-plugin.json", '{"prefix": "sub"}', "second")
+        f.git(repo, "push", "-q", "origin", "main")
+        f.register(repo / "sub")
+        new = f.advance_origin(repo)
+
+        out = f.follow()
+
+        self.assertEqual(new, f.head(repo))
+        self.assertEqual(1, len(self.lines(out, repo)), out)
+
+    def test_an_update_cut_off_at_its_upstream_is_finished(self):
+        """sd was stopped after the checkout moved and before it validated:
+        HEAD is at the upstream, and only sd's journal says it is not done."""
+        f = self.fixture()
+        repo = f.plugin("alpha")
+        old = f.head(repo)
+        new = f.advance_origin(repo, "sd-plugin.json", "not json\n")
+        f.git(repo, "pull", "-q", "--ff-only")
+        (repo / ".git" / "sd-plugin-update.json").write_text(json.dumps(
+            {"old": old, "branch": "main", "targets": [new], "prefixes": {str(repo.resolve()): "alpha"}}))
+
+        out = f.follow()
+
+        self.assertEqual((old, "main"), (f.head(repo), f.branch(repo)), out)
+        self.assertEqual(1, out.count(ATTENTION))
+
+    def test_a_deferred_refresh_runs_too(self):
+        f = self.fixture()
+        system, pack, repo = f.system_repo(), f.pack_repo(), f.plugin("alpha")
+        for hub in (system, pack):
+            f.pin(hub)
+        marker = f.tmp / "state" / "repo-sync" / "refresh-deferred"
+        marker.parent.mkdir(parents=True)
+        marker.write_text("deferred\n")
+        news = [f.advance_origin(r) for r in (repo, system, pack)]
+
+        f.follow()
+
+        self.assertEqual(news, [f.head(r) for r in (repo, system, pack)])
+        self.assertFalse(marker.exists())
+
+    def test_a_list_that_fails_is_named_once(self):
+        f = self.fixture()
+        first, second = f.follow(SD_BROKEN="1"), f.follow(SD_BROKEN="1")
+
+        self.assertIn("sd: broken", first)
+        self.assertEqual([1, 0], [first.count(ATTENTION), second.count(ATTENTION)])
+
+    def test_a_step_past_its_bound_ends_and_says_so(self):
+        code, _, why = plugin_update.run(1, "sleep", "30")
+
+        self.assertEqual((124, "timed out after 1s: sleep 30"), (code, why))
+
+
+if __name__ == "__main__":
+    unittest.main()

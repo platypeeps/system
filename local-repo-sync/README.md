@@ -233,6 +233,27 @@ itself fails, as a broken pack would make it, the refusal prints the manual
 move: `git -C <checkout> switch --detach origin/main`, then `make setup` in
 the pack.
 
+### Plugin checkouts on the hub
+
+On the hub, each `follow` run first brings every registered plugin checkout
+(`sd plugin list`) to its upstream (sd:15527), so a merged plugin change
+arrives within about five minutes. `plugin_update.py` fetches each one and
+runs `sd plugin update` on one that is behind: that fast-forwards it,
+validates the manifest and goes back on a bad one. It never touches system
+or the pack, which the hub pin moves, and a satellite does not run it.
+
+- A current checkout prints nothing.
+- One that is dirty, on another branch, detached or locked by git keeps its
+  state and prints one `skipped:` line. Nothing resets, stashes or switches it.
+- A failure prints one `SD_REPORT_ATTENTION` line per upstream commit and a
+  plain line on later runs, which try again. The other checkouts still move.
+  `~/.local/state/system/repo-sync/plugin-failures.json` holds what was
+  named; delete it to be told again.
+- An update stopped halfway leaves the journal of `sd plugin update`; the
+  next run finishes it or goes back.
+- `restart pending` marks a change to a manifest or a Python file, which the
+  dashboard loads at its start: restart it to serve the change.
+
 ### Super-hotfix pin
 
 A super-hotfix runs an item's reviewed fix on the hub before the lane lands
@@ -623,6 +644,8 @@ offline.
 real lock files, held from another process, and an `sd` stub.
 `tests/test_follow.py` covers the `hub-pin` tag push and `follow` with the same
 bare-origin fixtures, one origin shared by a hub and a satellite checkout.
+`tests/test_plugin_update.py` covers the plugin checkouts on those fixtures,
+with the pinned pack's real `sd plugin`.
 `tests/test_satellite_refresh.py` covers Refresh satellites on those fixtures,
 with the real `satellite_refresh.py` against a real database at the pinned
 pack's schema, opened through `REPO_SYNC_SD_DB`; the hub is never reached.
