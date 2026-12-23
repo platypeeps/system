@@ -333,7 +333,8 @@ class Secrets(Fixture):
                 ("# a comment\n\nalpha-token - tool personal -",
                  "A=@secret:alpha-token\nB=@secret:pasted-value\n", "UNREGISTERED"),
                 ("gone-token pasted(é)value tool personal -", "", "MISSING at registry line 1"),
-                ("gone-token keychain:pasted-value tool personal -", "", "MISSING at registry line 1"),
+                ("gone-token keychain:pasted-value tool personal -", "A=@secret:gone-token\n",
+                 "MISSING at registry line 1"),
                 ("# a comment\nalpha-token - tool personal pasted-value", "", "BAD at registry line 2"),
                 ("pasted-value$ - tool personal - six", "", "BAD at registry line 1"),
                 # Exact: the name with the colon, not the one without it.
@@ -397,6 +398,76 @@ class Secrets(Fixture):
         status = self.run_verb("status")
         self.assertEqual(status.returncode, 1)
         self.assertEqual(status.stdout, self.HEAD + "doctor exited 1 and named no problem\n")
+
+    def test_an_unresolved_keychain_ref_nothing_here_reads_is_a_warning(self):
+        # sd:15495: the Keychain is per machine and secrets.list is shared,
+        # so a machine without the item and without a reader is healthy.
+        # The warning names both: a reader outside these files still fails.
+        self.dotenv("tool", "KEY=@secret:pager-key-ro\n# my-pager-key\n")
+        self.registry("pager-key keychain:pager-item tool work -\n"
+                      "pager-key-ro - tool work -\n")
+        self.store("pager-key-ro")
+        done = self.run_verb("doctor")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("UNRESOLVED pager-key: st_secret: secret pager-key did not"
+                      " resolve from keychain:pager-item.", done.stdout)
+        self.assertNotIn("MISSING", done.stdout)
+        self.assertNotIn("ok      pager-key\n", done.stdout)
+        status = self.run_verb("status")
+        self.assertEqual(status.returncode, 0, status.stdout)
+        self.assertIn("UNRESOLVED", status.stdout)
+
+    def test_an_unresolved_keychain_ref_read_here_is_missing(self):
+        self.registry("pager-key keychain:pager-item tool work -\n")
+        shell = self.tmp / ".config/shell"
+        shell.mkdir(parents=True)
+        tool = self.config / "tool"
+        real = self.tmp / "elsewhere.env"
+        real.write_text("KEY=@secret:pager-key\n")
+
+        def unreadable():
+            self.dotenv("tool", "KEY=x\n")
+            (tool / ".env").chmod(0)
+
+        readers = {
+            "a reference": lambda: self.dotenv("tool", "KEY=@secret:pager-key\n"),
+            "a linked .env": lambda: (tool / ".env").symlink_to(real),
+            "a file that does not read": unreadable,
+            "env.sh, by name": lambda: (shell / "env.sh").write_text(
+                'export KEY="$(secrets get pager-key)"\n'),
+            "env.sh, from the cache": lambda: (shell / "env.sh").write_text(
+                'export KEY="${__st_s_pager_key-}"\n'),
+        }
+        tool.mkdir()
+        for reader, make in readers.items():
+            with self.subTest(reader=reader):
+                (tool / ".env").unlink(missing_ok=True)
+                (shell / "env.sh").unlink(missing_ok=True)
+                make()
+                done = self.run_verb("doctor")
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn("MISSING pager-key", done.stdout)
+                self.assertEqual(self.run_verb("status").returncode, 1)
+
+    def test_only_an_unread_keychain_item_is_a_warning(self):
+        # Unused, yet still MISSING: a 1Password item every machine shares,
+        # a ref with no service, and a shell name, which `cache` reads
+        # whatever env.sh does and writes nothing without.
+        for line in ("pager-key - tool work -", "pager-key keychain: tool work -",
+                     "pager-key keychain:pager-item other,shell work -"):
+            with self.subTest(line=line):
+                self.registry(line + "\n")
+                done = self.run_verb("doctor")
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn("MISSING pager-key", done.stdout)
+
+    def test_status_names_the_problem_past_an_unresolved_warning(self):
+        self.registry("pager-key keychain:pager-item tool work -\n"
+                      "gone-token - tool personal -\n")
+        self.assertRegex(self.run_verb("doctor").stdout, r"(?ms)^UNRESOLVED pager-key.*^MISSING gone-token")
+        status = self.run_verb("status")
+        self.assertEqual(status.returncode, 1)
+        self.assertEqual(status.stdout, self.HEAD + "MISSING at registry line 2\n")
 
     def test_import_lists_names_and_files_never_values(self):
         self.dotenv("pager", f"NTFY_TOKEN={VALUE}\nNTFY_TOPIC=alerts\n"
