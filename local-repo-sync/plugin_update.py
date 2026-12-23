@@ -95,7 +95,7 @@ def checkouts(sd):
                 print(f"plugins: {entry['root']} skipped: {entry.get('why')}")
     except (ValueError, TypeError, AttributeError, KeyError) as error:
         raise Failed(f"sd plugin list: not the list expected: {type(error).__name__}: {error}") from None
-    return {top: root for top, root in found.items() if not hub_moves(top)}
+    return found
 
 
 def upstream(top):
@@ -159,9 +159,9 @@ def unmerged(top, fresh):
 
 def restart(tops, sd, path):
     """Restart the dashboard when it loaded other code than a checkout in `tops` holds, and each of them holds
-    merged code only; a failure is named."""
+    merged code only; a failure is named. System and the pack only hold: what moves them is not this step."""
     config = pathlib.Path.home() / ".config" / "sd" / "dashboard.json"
-    if not tops or not config.exists():
+    if all(map(hub_moves, tops)) or not config.exists():
         return
     due = []
     try:
@@ -190,7 +190,7 @@ def restart(tops, sd, path):
         def roots(top, *kinds):
             return [root for root, kind in changes.items() if kind in kinds and pathlib.Path(root).is_relative_to(top)]
 
-        differ = [top for top in tops if any(code_moved(top, loaded.get(root)) for root in roots(top, "updated"))]
+        differ = [top for top in tops if not hub_moves(top) and any(code_moved(top, loaded.get(root)) for root in roots(top, "updated"))]
         if not differ:
             return
         held = {top: why for top in tops if (why := unmerged(top, bool(roots(top, "updated", "added"))))}
@@ -254,6 +254,8 @@ def main(argv):
         fail(path, str(pathlib.Path(sd).parents[1]), error, "HEAD")
         return 0
     for top, root in found.items():
+        if hub_moves(top):
+            continue
         try:
             said = update(top, root, sd)
         except (Failed, OSError) as error:

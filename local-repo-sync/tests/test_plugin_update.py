@@ -413,6 +413,27 @@ class PluginUpdateTest(unittest.TestCase):
 
                 self.assertEqual([1, 0], [f.follow().count(ATTENTION) for _ in range(2)])
 
+    def test_unfinished_code_in_system_or_the_pack_holds_the_restart(self):
+        """Lane review of sd:15529: neither is updated here, but a restart loads a plugin in it all the same."""
+        for name in ("system_repo", "pack_repo"):
+            with self.subTest(name):
+                f = self.fixture()
+                merged, own = f.plugin("alpha"), getattr(f, name)()
+                f.commit(own, "sd-plugin.json", json.dumps({"prefix": "own"}), "manifest")
+                f.git(own, "push", "-q", "origin", "main")
+                f.register(own)
+                board = self.dashboard(f, merged, own)
+                (own / "sd-plugin.json").write_text(json.dumps({"prefix": "own", "description": "mine"}))
+                f.advance_origin(merged, "page.py", "x = 1\n")
+
+                out = f.follow()
+
+                self.assertEqual(0, board.asked, out)
+                self.assertIn(f"{own.resolve()} has uncommitted", out)
+                f.git(own, "checkout", "-q", "--", "sd-plugin.json")
+                f.follow()
+                self.assertEqual(1, board.asked)
+
     def test_system_and_the_pack_are_never_touched(self):
         """PIN. Both registered, on main and behind: not even fetched."""
         f = self.fixture()
