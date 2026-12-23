@@ -46,6 +46,11 @@ nothing is mailed (sd:3454). A clean run prints no such line.
   - a report that names another process, a `gtimeout` or `timeout`, as the
     sender of its signal (`byProc`) is left out: the timeout ended its
     command on purpose at the bound (sd:15205)
+  - a Python abort that arrived from outside and that `faulthandler` raised
+    again (`reraised.py`) is left out too: the report names Python as the
+    sender and never the real one, so an abort from any other process is
+    left out with a timeout's. An abort Python raised itself, or a stack
+    that does not tell, counts (sd:15568)
 - every `$SYSTEM_TOOLS_LABEL_PREFIX.*` (default `local.system-tools.*`)
   LaunchAgent: loaded, and last exit code clean
 - disk0 SMART status
