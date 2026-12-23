@@ -2043,7 +2043,11 @@ if attrs:
     # job whose prompt ends its reply with a `RESULT: ` line can have that
     # line judged. The reply is kept in a file for the check and printed
     # after the agent exits, so such a job's log fills at the end, not live.
+    # The runner states the rule itself (sd:15610): a run ended on "Writing
+    # the final report now.", its work done, and failed. In the system
+    # prompt, as text after a /skill prompt becomes the skill's arguments.
     local reply="$LOG_DIR/.$job.reply"
+    local result_rule="This run is unattended, and only your last message is read. Your last message must end with the RESULT: line your instructions define, on a line of its own, stating what really happened. Never end on a message that announces a report: write the report and its RESULT: line in that same message."
     # JOB_ALLOWED_TOOLS: dontAsk denies what the rules do not name, and
     # --restricted drops the inherited settings files (their Bash and MCP
     # grants) and every code-running tool --tools does not name, so --tools
@@ -2093,6 +2097,7 @@ if attrs:
         ${JOB_ALLOWED_TOOLS:+--permission-mode dontAsk --restricted --strict-mcp-config --tools "$job_tools" --allowedTools "$JOB_ALLOWED_TOOLS"} \
         ${JOB_DISALLOWED_TOOLS:+--disallowedTools "$JOB_DISALLOWED_TOOLS"} \
         ${mcp_config:+--mcp-config "$mcp_config"} \
+        --append-system-prompt "$result_rule" \
         --debug-file "$debug_file" \
         ${JOB_MODEL:+--model "$JOB_MODEL"} \
         ${otel_settings:+--settings "$otel_settings"} \

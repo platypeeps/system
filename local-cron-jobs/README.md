@@ -266,8 +266,11 @@ silences the flag. `examples/dependabot-daily.job` shows an allowlist.
 `claude -p` exits 0 whatever the prompt concluded. A prompt that ends its reply
 with a `RESULT: ...` line can set `JOB_RESULT_OK` to an extended regex. The run
 then fails (exit 1) when the reply has no `RESULT: ` line, or when its last one
-does not match. The reply is printed after the agent exits, so the log of such
-a job fills at the end rather than live. Example:
+does not match. The runner tells the agent, through `--append-system-prompt`,
+that its last message must end with that line (sd:15610); the prompt still
+defines its wording. Leave that flag out of such a job's `JOB_CLAUDE_ARGS`.
+The reply is printed after the agent exits, so the log of such a job fills at
+the end rather than live. Example:
 `JOB_RESULT_OK="^RESULT: (ok|skipped, window closed)$"`.
 
 Jobs that don't need Claude set `JOB_COMMAND` instead of `JOB_PROMPT` — a
