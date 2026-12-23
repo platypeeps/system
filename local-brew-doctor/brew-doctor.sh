@@ -100,28 +100,26 @@ fi
 
 # Unlinked kegs: only link ones brew still has a formula for, and never
 # --overwrite — an orphaned formula keg once clobbered a cask's binary here.
-if grep -q 'You have unlinked kegs' "$tmp/doctor1"; then
-  st_unlinked_kegs "$tmp/doctor1" > "$tmp/unlinked"
-  while IFS= read -r keg; do
-    [ -n "$keg" ] || continue
-    # 1 is no formula; a timeout or a signal is no answer, not an orphan.
-    i_rc=0
-    st_step 120 brew info --formula "$keg" < /dev/null >/dev/null 2>&1 || i_rc=$?
-    if [ "$i_rc" -eq 124 ] || [ "$i_rc" -gt 128 ]; then
-      echo "skip: brew info $keg did not answer (exit $i_rc)"
-    elif [ "$i_rc" -eq 0 ]; then
-      if st_step 300 brew link "$keg" < /dev/null >/dev/null 2>&1; then
-        echo "autofix: brew link $keg"
-        fixed="$fixed- brew link $keg
+st_unlinked_kegs "$tmp/doctor1" > "$tmp/unlinked"
+while IFS= read -r keg; do
+  [ -n "$keg" ] || continue
+  # 1 is no formula; a timeout or a signal is no answer, not an orphan.
+  i_rc=0
+  st_step 120 brew info --formula "$keg" < /dev/null >/dev/null 2>&1 || i_rc=$?
+  if [ "$i_rc" -eq 124 ] || [ "$i_rc" -gt 128 ]; then
+    echo "skip: brew info $keg did not answer (exit $i_rc)"
+  elif [ "$i_rc" -eq 0 ]; then
+    if st_step 300 brew link "$keg" < /dev/null >/dev/null 2>&1; then
+      echo "autofix: brew link $keg"
+      fixed="$fixed- brew link $keg
 "
-      else
-        echo "skip: brew link $keg failed (conflict — needs a human)"
-      fi
     else
-      echo "skip: $keg has no formula (orphan — reported)"
+      echo "skip: brew link $keg failed (conflict — needs a human)"
     fi
-  done < "$tmp/unlinked"
-fi
+  else
+    echo "skip: $keg has no formula (orphan — reported)"
+  fi
+done < "$tmp/unlinked"
 
 # --- re-check and report ---------------------------------------------------
 

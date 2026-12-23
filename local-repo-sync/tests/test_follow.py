@@ -1501,7 +1501,7 @@ class FollowTest(unittest.TestCase):
 
         result = f.run("follow", expect=1, extra_env={
             "MAKE_RC": "1", "BREW_DOCTOR_RC": "1",
-            "BREW_DOCTOR": "Warning: You have unlinked kegs in your Cellar.\n"
+            "BREW_DOCTOR": "Warning: Some kegs in your Cellar are not linked.\n"
                            "Run `brew link` on these:\n  example-keg\n  python@3.12\n\n"})
 
         self.assertIn("python@3.12 is unlinked; relink it: brew link python@3.12", result.stdout)
