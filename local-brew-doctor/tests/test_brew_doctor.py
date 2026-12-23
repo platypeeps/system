@@ -16,8 +16,8 @@ from datetime import date
 FOLDER = pathlib.Path(__file__).resolve().parent.parent
 LIB = FOLDER.parent / "lib"
 
-# The first doctor run warns of an unlinked keg in Homebrew's text of
-# 2026-11-25, a blank line before the keg list (sd:10699), and exits
+# The first doctor run warns of an unlinked keg in Homebrew's text since
+# 2026-12-22 (sd:15567), a blank line before the keg list (sd:10699), and exits
 # BREW_FIRST_RC; the second prints BREW_RECHECK and exits BREW_RECHECK_RC. The unlinked keg is
 # BREW_UNLINKED, example-keg by default; `list` exits BREW_LIST_RC. `info` exits BREW_INFO_RC, or ends
 # itself with a TERM when that is "term"; `info --json=v2` prints BREW_INFO_JSON.
@@ -26,9 +26,8 @@ case "$1" in
   doctor)
     n=$(cat "$COUNT" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$COUNT"
     if [ "$n" -eq 1 ]; then
-      printf 'Warning: You have unlinked kegs in your Cellar.\n%s\n%s\n\nRun `brew link` on these:\n  %b\n\n' \
-        'Leaving kegs unlinked can lead to build-trouble and cause formulae that depend on' \
-        'those kegs to fail to run properly once built.' \
+      printf 'Warning: Some kegs in your Cellar are not linked.\n%s\n\nRun `brew link` on these:\n  %b\n\n' \
+        'Formulae that depend on them may fail to build or run.' \
         "${BREW_UNLINKED:-example-keg}" >&2
       [ -z "$BREW_STALE" ] || printf 'Warning: Broken symlinks were found.\n' >&2
       exit "${BREW_FIRST_RC:-1}"
@@ -188,19 +187,20 @@ class BrewDoctorTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn("brew doctor: clean", run.stdout)
         self.assertNotIn("https", run.stdout)
-        doctor = self.tmp / "doctor"
-        doctor.write_text("Warning: You have unlinked kegs in your Cellar.\n\n"
-                          "Run `brew link` on these:\n  example-keg\n\n"
-                          "This is a Tier 2 configuration:\n  https://docs.brew.sh/Support-Tiers#tier-2\n")
-        kegs = subprocess.run(["sh", "-c", f'. "{LIB}/brew_unlinked.sh"; st_unlinked_kegs "$1"', "sh", str(doctor)],
-                              capture_output=True, text=True, timeout=30)
-        self.assertEqual(kegs.stdout, "example-keg\n")
+        self.assertEqual(self.lib_call("st_unlinked_kegs",
+                                       "Warning: You have unlinked kegs in your Cellar.\n\n"
+                                       "Run `brew link` on these:\n  example-keg\n\n"
+                                       "This is a Tier 2 configuration:\n"
+                                       "  https://docs.brew.sh/Support-Tiers#tier-2\n"), "example-keg\n")
 
-    def drop_keg(self, text, keg="rust"):
+    def lib_call(self, call, text):
         doctor = self.tmp / "doctor"
         doctor.write_text(text)
-        return subprocess.run(["sh", "-c", f'. "{LIB}/brew_unlinked.sh"; st_drop_unlinked_keg "$1" "$2"',
-                               "sh", keg, str(doctor)], capture_output=True, text=True, timeout=30).stdout
+        return subprocess.run(["sh", "-c", f'. "{LIB}/brew_unlinked.sh"; {call} "$1"', "sh", str(doctor)],
+                              capture_output=True, text=True, timeout=30).stdout
+
+    def drop_keg(self, text):
+        return self.lib_call("st_drop_unlinked_keg rust", text)
 
     def test_dropped_last_warning_takes_the_footer_with_it(self):
         """The footer after a dropped last warning read as the text of the
@@ -214,13 +214,33 @@ class BrewDoctorTest(unittest.TestCase):
                          other + kept + footer)
         self.assertEqual(self.drop_keg(unlinked + other + footer), other + footer)
 
+    def test_an_older_homebrew_heading_still_lists_and_drops_its_kegs(self):
+        """A machine that has not updated prints the heading from before
+        2026-12-22 (sd:15567)."""
+        old = "Warning: You have unlinked kegs in your Cellar.\n\nRun `brew link` on these:\n  rust\n"
+        for text in (old, old.replace("You have unlinked kegs in your Cellar.",
+                                      "Some kegs in your Cellar are not linked.")):
+            with self.subTest(heading=text.splitlines()[0]):
+                self.assertEqual(self.drop_keg(text), "")
+                self.assertEqual(self.lib_call("st_unlinked_kegs", text), "rust\n")
+
+    def test_a_dropped_keg_leaves_the_kegs_brew_cannot_link(self):
+        """Homebrew lists a keg whose conflict is linked under a second
+        heading; dropping the one linkable keg dropped it too (sd:15567)."""
+        head = "Warning: Some kegs in your Cellar are not linked.\n\n"
+        blocked = ("`brew link` cannot be run on these while their conflicts are linked:\n"
+                   "  example-keg (conflicts with other-keg)\n\n")
+        self.assertEqual(self.drop_keg(head + "Run `brew link` on these:\n  rust\n" + blocked), head + blocked)
+        self.assertEqual(self.drop_keg(head + blocked), head + blocked)
+        self.assertEqual(self.lib_call("st_unlinked_kegs", head + blocked), "")
+
     def test_rust_on_purpose_leaves_other_unlinked_kegs_reported(self):
-        recheck = ("Warning: You have unlinked kegs in your Cellar.\n"
+        recheck = ("Warning: Some kegs in your Cellar are not linked.\n"
                    "Run `brew link` on these:\n  rust\n  other-keg\n\n")
         run = self.run_doctor(BREW_UNLINKED="rust\n  other-keg", BREW_LIST_RC="0",
                               BREW_RECHECK=recheck, BREW_RECHECK_RC="1")
-        self.assertIn("unlinked kegs in your Cellar.: other-keg", run.stdout)
-        self.assertNotIn("Cellar.: rust", run.stdout)
+        self.assertIn("are not linked.: other-keg", run.stdout)
+        self.assertNotIn("not linked.: rust", run.stdout)
         self.assertNotIn("link rust", self.links.read_text())
 
     def test_rust_unlinked_without_rustup_is_linked(self):
