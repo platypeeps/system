@@ -2245,10 +2245,24 @@ deferral_age() {
   echo "SD_REPORT_ATTENTION: a deferred refresh has waited over 6 h ($REFRESH_DEFERRED); the lines above name why; refresh by hand: local-repo-sync/repo-sync.sh refresh"
 }
 
+# On the hub, every pass brings the registered plugin checkouts to their
+# upstreams with `sd plugin update` (plugin_update.py, sd:15527), before the
+# deferred refresh, which moves system and the pack. In a subshell, so the
+# https fallback ends with it. The preflight's own lines would repeat every
+# five minutes, so only a fetch that fails names their cause.
+follow_plugins() {
+  (ssh_preflight > /dev/null || true
+   GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes" \
+     python3 "$DIR/plugin_update.py" "$SD_PACK_ROOT/bin/sd" \
+     "$(st_state_dir repo-sync)/plugin-failures.json" "$SSH_CAUSE" < /dev/null)
+}
+
 follow() {
   if ! is_satellite; then
+    f_plugins=0
+    follow_plugins || f_plugins=$?
     follow_hub
-    return
+    return "$f_plugins"
   fi
   f_sys=$(hub_dir system)
   if [ -z "$f_sys" ]; then
@@ -3840,8 +3854,14 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              (REPO_SYNC_DEFER_BUSY=1): one refresh of system and the pack,
              waiting 60 s on the lanes, then agent-prompt.sh refresh
              --apply and dashboard.sh health; busy again, it exits 0 and
-             the marker stays; with none deferred it does nothing
-             (sd:13508). On a satellite, sync and nightly never pull system or
+             the marker stays; with none deferred it refreshes nothing
+             (sd:13508). Before that, on every hub run, each registered
+             plugin checkout behind its upstream gets `sd plugin update`
+             (plugin_update.py, sd:15527), but never system or the pack. A
+             dirty, detached, side-branch or locked one is skipped with one
+             line; a failure prints SD_REPORT_ATTENTION once per upstream
+             commit; "restart pending" says the dashboard must restart to
+             load the change. On a satellite, sync and nightly never pull system or
              pack; only follow moves them. When the dashboard's Refresh
              satellites wrote a request this satellite has not answered,
              follow drains first, follows, then runs machine-setup.sh

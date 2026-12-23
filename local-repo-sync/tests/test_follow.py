@@ -17,11 +17,13 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import unittest
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+FOLDER = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(FOLDER / "tests"))
 from test_pinned import DASHBOARD, SERVE  # noqa: E402
 from test_refresh_drain import GATE_NEW_HOLDER_EACH_CALL, HOSTED_RUNNER, DrainFixture  # noqa: E402
 
@@ -97,6 +99,12 @@ class FollowFixture(DrainFixture):
         super().__init__()
         (self.folder / "satellite_refresh.py").write_text(SATELLITE_REFRESH_STUB)
         (self.folder / "satellite_tiles.py").write_text(SATELLITE_TILES_STUB)
+        # The hub's plugin step (sd:15527): no plugin is registered here;
+        # test_plugin_update.py runs the pinned pack's real `sd plugin`.
+        shutil.copy(FOLDER / "plugin_update.py", self.folder / "plugin_update.py")
+        sd = self.sd_pack / "bin" / "sd"
+        sd.write_text(sd.read_text().replace(
+            "#!/bin/sh\n", "#!/bin/sh\n[ \"$*\" != 'plugin list --json' ] || { echo '[]'; exit 0; }\n", 1))
 
     def satellite(self):
         config = self.tmp / "home" / ".config" / "sd"
