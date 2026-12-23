@@ -10,12 +10,16 @@
 # machine-setup's doctor drop the Intel platform warning. One parser each, so
 # they agree.
 
+# The warning's heading: Homebrew reworded it on 2026-12-22, and a machine that
+# has not updated prints the older one (sd:15567).
+ST_UNLINKED_HEAD='^Warning: (You have unlinked kegs|Some kegs in your Cellar are not linked)'
+
 # st_unlinked_kegs FILE: print each unlinked keg in doctor output FILE, one per
 # line. Prints nothing, and succeeds, when the output lists none. The list is
 # the indented lines right after `Run \`brew link\` on these:`: Homebrew puts
 # blank lines before it (sd:10699) and an indented support-tier URL after it.
 st_unlinked_kegs() {
-    awk '/^Warning:/ { inblk = /^Warning: You have unlinked kegs/; inlist = 0; next }
+    awk -v head="$ST_UNLINKED_HEAD" '/^Warning:/ { inblk = $0 ~ head; inlist = 0; next }
       inblk && /^Run `brew link` on these:/ { inlist = 1; next }
       inlist && /^  [a-z0-9]/ { sub(/^ +/, ""); sub(/ +$/, ""); print; next }
       { inlist = 0 }' "$1"
@@ -32,17 +36,21 @@ st_drop_platform_warning() {
 
 # st_drop_unlinked_keg KEG [FILE]: print doctor output FILE, or stdin, less
 # KEG's line in the unlinked kegs warning, and less the warning when it lists
-# no other keg. KEG matches a whole line, never a part of one. The warning
+# no other keg. A second list, of kegs whose conflicts are linked, stays
+# (sd:15567). KEG matches a whole line, never a part of one. The warning
 # ends with its list, read as st_unlinked_kegs reads it. A dropped warning
 # takes the text after its list, to the next warning, with it, as
 # st_drop_platform_warning does: Homebrew's support-tier footer after it
 # read as part of the warning before it (sd:10734).
 st_drop_unlinked_keg() {
     st_keg_line="  $1"; shift
-    awk -v k="$st_keg_line" '
+    awk -v k="$st_keg_line" -v head="$ST_UNLINKED_HEAD" '
       function flush() { if (keep) printf "%s", buf; else if (inblk) drop = 1
                          buf = ""; inblk = inlist = 0 }
-      /^Warning:/ { flush(); drop = 0; inblk = /^Warning: You have unlinked kegs/; keep = 0 }
+      /^Warning:/ { flush(); drop = 0; inblk = $0 ~ head; keep = 0 }
+      inblk && /^`brew link` cannot be run on these/ {
+        if (!keep) sub(/Run `brew link` on these:\n$/, "", buf)
+        keep = 1; buf = buf $0 "\n"; next }
       inlist && !/^  [a-z0-9]/ { flush() }
       drop { next }
       !inblk { print; next }
