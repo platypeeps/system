@@ -254,9 +254,11 @@ or the pack, which the hub pin moves, and a satellite does not run it.
 - The dashboard loads a plugin's manifest and Python at its start. Each run
   compares the commit it loaded with the checkout; when either kind of file
   differs, it asks for the restart of Settings > Plugins (sd:15529). A text
-  change restarts nothing, nor does a skipped checkout. One with unpushed
-  commits or uncommitted files waits, with a plain line, as a restart would
-  load that unfinished code. The dashboard checks
+  change restarts nothing. A restart loads every registered checkout as it
+  is, so none is asked for, with one plain line, while any of them has
+  uncommitted files, or commits origin's default branch lacks that the
+  dashboard does not serve yet. Restart in Settings to serve those. The
+  dashboard checks
   first that a new start works; when it does not, the old process keeps
   serving and one `SD_REPORT_ATTENTION` line per commit says why.
 - A restart ends the page sessions, so an open page needs a reload.

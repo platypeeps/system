@@ -249,7 +249,7 @@ class PluginUpdateTest(unittest.TestCase):
 
     def test_code_that_is_not_merged_does_not_restart_until_it_is(self):
         """A restart loads the working tree, so an unpushed commit or an edit would serve unfinished code."""
-        for why in ("commits origin does not have", "uncommitted"):
+        for why in ("commits origin's default branch does not have", "uncommitted"):
             with self.subTest(why):
                 f = self.fixture()
                 repo = f.plugin("alpha")
@@ -269,6 +269,51 @@ class PluginUpdateTest(unittest.TestCase):
                 f.git(repo, *(("checkout", "-q", "README") if why == "uncommitted" else ("push", "-q", "origin", "main")))
                 f.follow()
                 self.assertEqual(1, board.asked)
+
+    def test_unmerged_code_in_another_checkout_holds_the_restart(self):
+        """A restart loads every registered checkout as it is, not only the one that moved."""
+        for case, why in (("edit", "uncommitted"), ("commit", "commits origin"), ("branch", "commits origin"),
+                          ("diverged", "commits origin")):
+            with self.subTest(case):
+                f = self.fixture()
+                merged, other = f.plugin("alpha"), f.plugin("beta")
+                board = self.dashboard(f, merged, other)
+                if case == "edit":
+                    (other / "page.py").write_text("x = 1\n")
+                else:
+                    if case == "branch":
+                        f.git(other, "switch", "-q", "-c", "work")
+                    f.commit(other, "page.py", "x = 1\n", "mine")
+                    if case == "diverged":
+                        f.advance_origin(other)
+                new = f.advance_origin(merged, "page.py", "x = 1\n")
+
+                out = f.follow()
+
+                self.assertEqual((new, 0), (f.head(merged), board.asked), out)
+                said = [line for line in out.splitlines() if "does not restart" in line]
+                self.assertEqual(1, len(said), out)
+                for word in (str(merged.resolve()), f"{other.resolve()} has {why}"):
+                    self.assertIn(word, said[0])
+                if case == "edit":
+                    (other / "page.py").unlink()
+                else:
+                    f.git(other, *(("switch", "-q", "main") if case == "branch" else ("reset", "-q", "--hard", "origin/main")))
+                f.follow()
+                self.assertEqual(1, board.asked)
+
+    def test_a_branch_the_dashboard_serves_already_holds_no_restart(self):
+        """PIN. The operator restarted onto it by hand, so a restart loads nothing new from it."""
+        f = self.fixture()
+        merged, other = f.plugin("alpha"), f.plugin("beta")
+        f.git(other, "switch", "-q", "-c", "work")
+        f.commit(other, "page.py", "x = 1\n", "mine")
+        board = self.dashboard(f, merged, other)
+        f.advance_origin(merged, "page.py", "x = 1\n")
+
+        f.follow()
+
+        self.assertEqual(1, board.asked)
 
     def test_a_dashboard_that_is_down_is_a_plain_line(self):
         """It reads the checkouts when it starts, so nothing is lost."""
@@ -449,6 +494,12 @@ class PluginUpdateTest(unittest.TestCase):
 
         self.assertIn("sd: broken", first)
         self.assertEqual([1, 0], [first.count(ATTENTION), second.count(ATTENTION)])
+
+    def test_a_checkout_git_does_not_read_holds_the_restart(self):
+        """Not known to be merged, so it is not loaded."""
+        f = self.fixture()
+
+        self.assertIn("a state git did not read (git status: fatal: ", plugin_update.unmerged(str(f.tmp), False))
 
     def test_a_step_past_its_bound_ends_and_says_so(self):
         code, _, why = plugin_update.run(1, "sleep", "30")

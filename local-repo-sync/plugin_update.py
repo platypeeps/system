@@ -10,10 +10,13 @@ upstream commit, kept in the record file, and a plain line after that; the
 next pass tries again, and the other checkouts still move.
 
 Then the dashboard, which reads each plugin's manifest and Python at its start,
-is asked which commit it loaded (sd:15529). Where a checkout at its upstream
-differs from that in either, one POST of Settings' own restart asks it to exit
-for launchd: it checks first that a new start works, and else keeps serving.
-Nothing is kept here, so a pass stopped before the restart asks on the next.
+is asked which commit it loaded (sd:15529). Where a checkout differs from that
+in either, one POST of Settings' own restart asks it to exit for launchd: it
+checks first that a new start works, and else keeps serving. A restart loads
+every registered checkout as it is, so none is asked for while one of them has
+uncommitted files, or commits origin's default branch lacks that the dashboard
+does not serve yet. Nothing is kept here, so a pass stopped before the restart
+asks on the next.
 
 Exits 0 with each failure named; another exit is a fault of this script.
 """
@@ -140,15 +143,23 @@ def code_moved(top, loaded):
     return code != 0 or any(n.endswith(".py") or n.rsplit("/", 1)[-1] == "sd-plugin.json" for n in names.split("\0"))
 
 
-def unmerged(top):
-    """What `top` holds beyond its upstream, which a restart would load too, or ""."""
-    if git(top, "rev-list", "--count", "@{upstream}..HEAD") != "0":
-        return "commits origin does not have"
-    return "uncommitted or untracked files" if git(top, "status", "--porcelain", "--untracked-files=all") else ""
+def unmerged(top, fresh):
+    """What `top` holds that a restart would load and origin's default branch lacks, or "".
+
+    `fresh` says the dashboard loaded another commit; one it serves already is not loaded anew. A state git does
+    not read holds too: it is not known to be merged."""
+    try:
+        ref = upstream(top)
+        if fresh and (not ref or git(top, "rev-list", "--count", f"{ref}..HEAD") != "0"):
+            return "commits origin's default branch does not have"
+        return "uncommitted or untracked files" if git(top, "status", "--porcelain", "--untracked-files=all") else ""
+    except Failed as error:
+        return f"a state git did not read ({error})"
 
 
 def restart(tops, sd, path):
-    """Restart the dashboard when it loaded other code than a checkout in `tops` holds; a failure is named."""
+    """Restart the dashboard when it loaded other code than a checkout in `tops` holds, and each of them holds
+    merged code only; a failure is named."""
     config = pathlib.Path.home() / ".config" / "sd" / "dashboard.json"
     if not tops or not config.exists():
         return
@@ -174,15 +185,20 @@ def restart(tops, sd, path):
         if answer.status != 200 or doc.get("installed") is None:
             raise Failed(f"/api/settings answered {answer.status}: {doc.get('error') or doc.get('plugins_reason') or 'no plugins'}")
         loaded = {row["root"]: row["loaded_head"] for row in doc["installed"]}
-        moved = [row["root"] for row in doc["restart"] if row["change"] == "updated"]
-        differ = [top for top in tops if any(
-            pathlib.Path(root).is_relative_to(top) and code_moved(top, loaded.get(root)) for root in moved)]
-        held = {top: unmerged(top) for top in differ}
-        for top in filter(held.get, differ):
-            print(f"plugins: {top} skipped: the dashboard loaded other code, and it has {held[top]}", flush=True)
-        due = [top for top in differ if not held[top]]
-        if not due:
+        changes = {row["root"]: row["change"] for row in doc["restart"]}
+
+        def roots(top, *kinds):
+            return [root for root, kind in changes.items() if kind in kinds and pathlib.Path(root).is_relative_to(top)]
+
+        differ = [top for top in tops if any(code_moved(top, loaded.get(root)) for root in roots(top, "updated"))]
+        if not differ:
             return
+        held = {top: why for top in tops if (why := unmerged(top, bool(roots(top, "updated", "added"))))}
+        if held:
+            print(f"plugins: the dashboard does not restart to load {', '.join(differ)}: "
+                  + "; ".join(f"{top} has {why}" for top, why in held.items()), flush=True)
+            return
+        due = differ
         answer, body = ask("POST", "/api/settings/restart", session, "{}")
         if answer.status != 202:
             raise Failed(f"the restart answered {answer.status}: {json.loads(body)['error']}")
@@ -237,7 +253,6 @@ def main(argv):
     except Failed as error:
         fail(path, str(pathlib.Path(sd).parents[1]), error, "HEAD")
         return 0
-    current = []
     for top, root in found.items():
         try:
             said = update(top, root, sd)
@@ -248,9 +263,7 @@ def main(argv):
             continue
         if said:
             print(f"plugins: {top} {said}", flush=True)
-        if not (said or "").startswith("skipped"):
-            current.append(top)
-    restart(current, sd, path)
+    restart(list(found), sd, path)
     return 0
 
 
