@@ -8,9 +8,7 @@ for the PIN cases, which hold that the step leaves a checkout alone.
 """
 
 import json
-import os
 import pathlib
-import subprocess
 import sys
 import unittest
 
