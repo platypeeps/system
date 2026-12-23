@@ -4,6 +4,7 @@ Each case is one `health-check.sh` run on a fixture HOME, with `log`,
 `sysctl`, `memory_pressure` and `vm_stat` stubbed first on PATH (sd:15205).
 """
 
+import json
 import os
 import pathlib
 import shutil
@@ -98,6 +99,40 @@ echo "Swapouts:                                 9." """)
         self.assertEqual(len(heads), 1, heads)
         self.assertEqual(sorted(heads[0].partition(": ")[2].split()),
                          ["gtimeout(1)", "lookalike(1)", "selfabort(1)"])
+
+    def faulthandler_crash(self, name, *below, sender=200, code=6):
+        """A report whose faulthandler raised signal `code` again, with the
+        frames `below` its signal handler; a None frame has no symbol."""
+        self.crash(name, name, by=sender)
+        path, = self.reports.glob(f"{name}-*.ips")
+        head, _, body = path.read_text().partition("\n")
+        report = json.loads(body)
+        report["termination"]["code"] = code
+        frames = ["__pthread_kill", "pthread_kill", "raise",
+                  "faulthandler_fatal_error", "_sigtramp", *below]
+        report["faultingThread"] = 1
+        report["threads"] = [{"frames": []}, {"frames": [
+            {"imageIndex": 0, **({"symbol": f} if f else {})} for f in frames]}]
+        path.write_text(f"{head}\n{json.dumps(report)}\n")
+        return path
+
+    def test_an_abort_faulthandler_raised_again_is_left_out(self):
+        """The report names Python as the sender, not the timeout (sd:15568)."""
+        self.faulthandler_crash("bounded", "nanosleep", "time_sleep")
+        # Python aborted itself, or the report does not tell.
+        self.faulthandler_crash("osabort", "pthread_kill", "abort", "os_abort")
+        self.faulthandler_crash("oskill", "os_kill_impl")
+        self.faulthandler_crash("nosymbol", None, "time_sleep")
+        self.faulthandler_crash("noframe")
+        self.faulthandler_crash("segfault", "PyObject_Vectorcall", code=11)
+        self.faulthandler_crash("othersender", "nanosleep", sender=100)
+        cut = self.faulthandler_crash("cutshort", "nanosleep")
+        cut.write_text(cut.read_text()[:-20])
+        heads = self.check("app crash report(s)")
+        self.assertEqual(len(heads), 1, heads)
+        self.assertEqual(sorted(heads[0].partition(": ")[2].split()),
+                         ["cutshort(1)", "noframe(1)", "nosymbol(1)", "osabort(1)",
+                          "oskill(1)", "othersender(1)", "segfault(1)"])
 
     def test_swap_that_nothing_reads_back_is_no_finding(self):
         self.swap("11055.00M", free=89, swapins=(673716, 673716))
