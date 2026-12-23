@@ -235,6 +235,9 @@ crash_report() { # <file>
   _t=$(printf '%s\n' "$_h" | sed -En 's/.*"bug_type"[[:space:]]*:[[:space:]]*"?([0-9]+).*/\1/p')
   [ -z "$_t" ] || [ "$_t" = 309 ] || [ "$_t" = 109 ] || return 1
   ! timeout_abort "$1" || return 1
+  # A bound's abort that Python's faulthandler raised again names Python as
+  # its sender; a report the check cannot judge still counts (sd:15568).
+  ! python3 "$DIR/reraised.py" "$1" 2>/dev/null || return 1
   # Last, on a report that would count: echoed_child reuses _h and _t.
   ! grep -Eq "$TIMEOUT_PROC_RE" "$1" 2>/dev/null || ! echoed_child "$1"
 }
