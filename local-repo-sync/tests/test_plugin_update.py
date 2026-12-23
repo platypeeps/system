@@ -247,6 +247,29 @@ class PluginUpdateTest(unittest.TestCase):
 
         self.assertEqual(0, board.asked)
 
+    def test_code_that_is_not_merged_does_not_restart_until_it_is(self):
+        """A restart loads the working tree, so an unpushed commit or an edit would serve unfinished code."""
+        for why in ("commits origin does not have", "uncommitted"):
+            with self.subTest(why):
+                f = self.fixture()
+                repo = f.plugin("alpha")
+                board = self.dashboard(f, repo)
+                if why == "uncommitted":  # merged Python waits for the restart, beside an edit
+                    f.advance_origin(repo, "page.py", "x = 1\n")
+                    f.git(repo, "pull", "-q", "--ff-only")
+                    (repo / "README").write_text("mine\n")
+                else:
+                    f.commit(repo, "page.py", "x = 1\n", "mine")
+
+                out = f.follow()
+
+                self.assertEqual(0, board.asked, out)
+                self.assertIn(why, self.lines(out, repo)[0])
+                self.assertNotIn(ATTENTION, out)
+                f.git(repo, *(("checkout", "-q", "README") if why == "uncommitted" else ("push", "-q", "origin", "main")))
+                f.follow()
+                self.assertEqual(1, board.asked)
+
     def test_a_dashboard_that_is_down_is_a_plain_line(self):
         """It reads the checkouts when it starts, so nothing is lost."""
         f = self.fixture()

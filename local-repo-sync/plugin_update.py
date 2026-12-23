@@ -140,6 +140,13 @@ def code_moved(top, loaded):
     return code != 0 or any(n.endswith(".py") or n.rsplit("/", 1)[-1] == "sd-plugin.json" for n in names.split("\0"))
 
 
+def unmerged(top):
+    """What `top` holds beyond its upstream, which a restart would load too, or ""."""
+    if git(top, "rev-list", "--count", "@{upstream}..HEAD") != "0":
+        return "commits origin does not have"
+    return "uncommitted or untracked files" if git(top, "status", "--porcelain", "--untracked-files=all") else ""
+
+
 def restart(tops, sd, path):
     """Restart the dashboard when it loaded other code than a checkout in `tops` holds; a failure is named."""
     config = pathlib.Path.home() / ".config" / "sd" / "dashboard.json"
@@ -168,8 +175,12 @@ def restart(tops, sd, path):
             raise Failed(f"/api/settings answered {answer.status}: {doc.get('error') or doc.get('plugins_reason') or 'no plugins'}")
         loaded = {row["root"]: row["loaded_head"] for row in doc["installed"]}
         moved = [row["root"] for row in doc["restart"] if row["change"] == "updated"]
-        due = [top for top in tops if any(
+        differ = [top for top in tops if any(
             pathlib.Path(root).is_relative_to(top) and code_moved(top, loaded.get(root)) for root in moved)]
+        held = {top: unmerged(top) for top in differ}
+        for top in filter(held.get, differ):
+            print(f"plugins: {top} skipped: the dashboard loaded other code, and it has {held[top]}", flush=True)
+        due = [top for top in differ if not held[top]]
         if not due:
             return
         answer, body = ask("POST", "/api/settings/restart", session, "{}")
