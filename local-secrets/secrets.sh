@@ -47,8 +47,10 @@ Usage: secrets.sh <command>
               over two days ago, or lacks a `used-by shell` name
               ~/.config/shell/env.sh reads).
               Exits 1 on any but UNRESOLVED, UNUSED and LEGACY.
-  status      doctor's verdict in one line. Exits 0 when healthy, 3 when
-              there is no registry and no rejected token, 1 when broken;
+  status      doctor's verdict in one line; when broken, its first
+              problem by kind and registry line, never a name, a ref or
+              a path. Exits 0 when healthy, 3 when there is no registry
+              and no rejected token, 1 when broken;
               local-health-check reads these codes.
   cache       Read every `used-by shell` name in one `op inject` call and
               write the lines env.sh loads, encrypted, to
@@ -170,7 +172,7 @@ doctor() {
     # The cache names env.sh and the files it sources read (sd:14449);
     # a sourced file that does not read is a problem, not a skip.
     here=$("${PYTHON:-python3}" "$DIR/secrets_cache.py" here 2>"$reads/here.err") || {
-        cat "$reads/here.err"
+        cat "$reads/here.err" || : # absent when $reads takes no file; go on under set -e
         bad=1
     }
     seen=
@@ -241,6 +243,31 @@ doctor() {
     return "$bad"
 }
 
+# doctor's first problem on stdin, as status names it (sd:15497): its kind
+# and its registry line, each word written here. The health report keeps
+# the line, so nothing doctor read is echoed: a value pasted into a
+# registry field, a name too, or what op says would stay there. It also
+# keys the report, and a line number moves less than an age or a clock.
+first_problem() {
+    grep -Ev '^(ok|UNRESOLVED|UNUSED|LEGACY) ' | head -n 1 | {
+        read -r kind word rest || :
+        case "$kind" in MISSING | BAD) word=${word%:} ;; esac # OVERDUE and DUPLICATE print none
+        case "$kind $rest" in
+            "MISSING "*"env.sh sources it and it does not read") echo "MISSING a file env.sh sources" ;;
+            MISSING\ * | BAD\ * | OVERDUE\ * | DUPLICATE\ *)
+                at=$(n=$word LC_ALL=C awk '!/^[[:space:]]*(#|$)/ && $1 == ENVIRON["n"] { print NR; exit }' \
+                    "$REGISTRY" 2>/dev/null) || at=
+                echo "$kind${at:+ at registry line $at}" ;;
+            CACHE\ *) case "$word" in
+                    missing: | unreadable: | stale:) echo "CACHE ${word%:}" ;;
+                    lacks) echo "CACHE lacks a name" ;;
+                    *) echo CACHE ;;
+                esac ;;
+            TOKEN\ * | UNREGISTERED\ * | FAILED\ *) echo "$kind" ;;
+        esac
+    }
+}
+
 case "${1:-}" in
     get)
         [ "$#" -eq 2 ] || { usage >&2; exit 1; }
@@ -249,12 +276,15 @@ case "${1:-}" in
     doctor) doctor ;;
     status)
         rc=0
-        report=$(doctor 2>&1) || rc=$?
-        case "$rc:$report" in
+        found=$(doctor 2>/dev/null) || rc=$?
+        case "$rc:$found" in
             0:*"UNRESOLVED "*) echo "secrets: healthy; UNRESOLVED Keychain items, see secrets.sh doctor" ;;
             0:*) echo "secrets: healthy" ;;
             3:*) echo "secrets: no registry at $REGISTRY" ;;
-            *) echo "secrets: broken; run secrets.sh doctor"; rc=1 ;;
+            *) found=$(printf '%s\n' "$found" | first_problem)
+                printf 'secrets: broken (secrets.sh doctor lists all): %s\n' \
+                    "${found:-doctor exited $rc and named no problem}"
+                rc=1 ;;
         esac
         exit "$rc"
         ;;

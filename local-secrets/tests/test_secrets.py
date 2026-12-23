@@ -267,6 +267,9 @@ class Secrets(Fixture):
         self.addCleanup(lambda: [d.chmod(0o700) for d in self.tmp.glob("ro.*")])
         status = self.run_verb("status")
         self.assertEqual(status.returncode, 1, status.stdout + status.stderr)
+        self.assertEqual(status.stdout, self.HEAD + "MISSING at registry line 1\n")
+        # doctor itself died at a failed `cat` before it named the read.
+        self.assertIn("MISSING alpha-token: the read left no result", self.run_verb("doctor").stdout)
 
     def test_a_healthy_registry_passes(self):
         self.registry("# name ref used-by scope rotate-by\n"
@@ -303,6 +306,98 @@ class Secrets(Fixture):
         self.assertIn("OVERDUE old-token (rotate by 2000-01-01)", done.stdout)
         self.assertIn("UNREGISTERED new-token", done.stdout)
         self.assertIn("UNUSED  idle-token", done.stdout)
+
+    HEAD = "secrets: broken (secrets.sh doctor lists all): "
+
+    def test_status_names_the_first_problem_past_ok_and_warning_lines(self):
+        # sd:15497: status said only "broken; run secrets.sh doctor", so a
+        # failure gone by morning left the nightly report no evidence.
+        self.registry("alpha-token - tool personal -\n"
+                      "idle-token - - personal -\n"
+                      "gone-token - tool personal -\n"
+                      "lost-token - tool personal -\n")
+        self.store("alpha-token")
+        self.store("idle-token")
+        self.dotenv("tool", "A=@secret:alpha-token\nB=@secret:gone-token\nC=@secret:lost-token\n")
+        status = self.run_verb("status")
+        self.assertEqual(status.returncode, 1)
+        self.assertEqual(status.stdout, self.HEAD + "MISSING at registry line 3\n")
+
+    def test_status_echoes_nothing_it_read(self):
+        # Review of sd:15497, twice: the health report keeps this line, and
+        # a value pasted into a registry field, a name-shaped one too, or
+        # into a `@secret:` reference came back in it. status gives the
+        # kind and the registry line; doctor shows the text.
+        for registry, dotenv, want in (
+                ("pasted-value - tool personal -", "", "MISSING at registry line 1"),
+                ("# a comment\n\nalpha-token - tool personal -",
+                 "A=@secret:alpha-token\nB=@secret:pasted-value\n", "UNREGISTERED"),
+                ("gone-token pasted(é)value tool personal -", "", "MISSING at registry line 1"),
+                ("gone-token keychain:pasted-value tool personal -", "A=@secret:gone-token\n",
+                 "MISSING at registry line 1"),
+                ("# a comment\nalpha-token - tool personal pasted-value", "", "BAD at registry line 2"),
+                ("pasted-value$ - tool personal - six", "", "BAD at registry line 1"),
+                # Exact: the name with the colon, not the one without it.
+                ("alpha-token - tool personal -\nalpha-token: - tool personal -", "",
+                 "MISSING at registry line 2"),
+                ("pasted-value$ - tool personal -\nalpha-token - tool personal -\n"
+                 "pasted-value$ - tool personal -", "", "DUPLICATE at registry line 1"),
+                ("alpha-token - tool personal 2000-01-01", "", "OVERDUE at registry line 1")):
+            with self.subTest(registry=registry):
+                self.registry(registry + "\n")
+                self.store("alpha-token")
+                self.dotenv("tool", dotenv)
+                status = self.run_verb("status")
+                self.assertEqual(status.returncode, 1)
+                self.assertEqual(status.stdout, self.HEAD + want + "\n")
+        self.dotenv("tool", "")
+        self.registry("gone-token - tool personal -\n")
+        (self.config / "shared.env").write_text("SECRETS_BACKEND=pasted-value\n")
+        self.assertEqual(self.run_verb("status").stdout, self.HEAD + "MISSING at registry line 1\n")
+        # A file env.sh sources is no registry line, whatever its path.
+        (self.config / "shared.env").unlink()
+        self.registry("alpha-token - tool personal -\n")
+        shell = self.tmp / ".config/shell/env.sh"
+        shell.parent.mkdir(parents=True)
+        shell.write_text('. "$SYSTEM_TOOLS_CONFIG/shell/pasted-value.sh"\n')
+        self.assertIn("MISSING $SYSTEM_TOOLS_CONFIG/shell/pasted-value.sh: env.sh sources it",
+                      self.run_verb("doctor").stdout)
+        self.assertEqual(self.run_verb("status").stdout, self.HEAD + "MISSING a file env.sh sources\n")
+
+    def test_status_echoes_nothing_op_says(self):
+        (self.config / "secrets").rmdir()
+        self.env.update(FAKE_SECURITY_RC="0", FAKE_SECURITY_TOKEN="revoked")
+        op = Path(self.env["PATH"].split(":")[0]) / "op"
+        op.write_text("#!/bin/sh\necho '[ERROR] 2026/12/13 10:00:00 pasted-value' >&2\nexit 1\n")
+        self.assertIn("pasted-value", self.run_verb("doctor").stdout)
+        self.assertEqual(self.run_verb("status").stdout, self.HEAD + "TOKEN\n")
+
+    def test_status_gives_a_cache_problem_by_its_kind_alone(self):
+        # The cache's age moves each night and the health sweep keys its
+        # report by this line; a name the cache lacks is registry text.
+        self.registry("")
+        fake = self.tmp / "bin/python"
+        self.env["PYTHON"] = str(fake)
+        for said, want in (("stale: filled 3 day(s) ago; run secrets.sh cache", "CACHE stale"),
+                           ("lacks pasted-value; run secrets.sh cache", "CACHE lacks a name"),
+                           ("pasted-value: a kind status does not know", "CACHE")):
+            with self.subTest(said=said):
+                fake.write_text(f"#!/bin/sh\n[ \"$2\" = check ] || exit 0\necho 'CACHE   {said}'\nexit 1\n")
+                fake.chmod(0o755)
+                self.assertIn(said, self.run_verb("doctor").stdout)
+                status = self.run_verb("status")
+                self.assertEqual(status.returncode, 1)
+                self.assertEqual(status.stdout, self.HEAD + want + "\n")
+
+    def test_status_says_so_when_doctor_fails_without_a_problem_line(self):
+        self.registry("")
+        fake = self.tmp / "bin/python"
+        fake.write_text("#!/bin/sh\n[ \"$2\" != check ]\n")
+        fake.chmod(0o755)
+        self.env["PYTHON"] = str(fake)
+        status = self.run_verb("status")
+        self.assertEqual(status.returncode, 1)
+        self.assertEqual(status.stdout, self.HEAD + "doctor exited 1 and named no problem\n")
 
     def test_an_unresolved_keychain_ref_nothing_here_reads_is_a_warning(self):
         # sd:15495: the Keychain is per machine and secrets.list is shared,
@@ -365,6 +460,14 @@ class Secrets(Fixture):
                 done = self.run_verb("doctor")
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                 self.assertIn("MISSING pager-key", done.stdout)
+
+    def test_status_names_the_problem_past_an_unresolved_warning(self):
+        self.registry("pager-key keychain:pager-item tool work -\n"
+                      "gone-token - tool personal -\n")
+        self.assertRegex(self.run_verb("doctor").stdout, r"(?ms)^UNRESOLVED pager-key.*^MISSING gone-token")
+        status = self.run_verb("status")
+        self.assertEqual(status.returncode, 1)
+        self.assertEqual(status.stdout, self.HEAD + "MISSING at registry line 2\n")
 
     def test_import_lists_names_and_files_never_values(self):
         self.dotenv("pager", f"NTFY_TOKEN={VALUE}\nNTFY_TOPIC=alerts\n"

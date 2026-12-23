@@ -67,7 +67,7 @@ Scope that service account to the one vault the registry names.
 ```sh
 ./secrets.sh get <name>   # the value, to stdout only
 ./secrets.sh doctor       # TOKEN, DUPLICATE, MISSING, UNRESOLVED, OVERDUE, BAD, UNREGISTERED, UNUSED
-./secrets.sh status       # one line; exit 0, 3 or 1
+./secrets.sh status       # one line, the first problem's kind in it; exit 0, 3 or 1
 ./secrets.sh import       # dry run: plaintext secrets by file, line and name
 ./secrets.sh import --write <tool>...  # move them; leave references
 ./secrets.sh import --write shell      # move env.sh's; it reads the cache
