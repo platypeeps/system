@@ -3860,10 +3860,11 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              (plugin_update.py, sd:15527), but never system or the pack. A
              dirty, detached, side-branch or locked one is skipped with one
              line; a failure prints SD_REPORT_ATTENTION once per upstream
-             commit; "restart pending" says the dashboard must restart to
-             load the change. On a satellite, sync and nightly never pull system or
-             pack; only follow moves them. When the dashboard's Refresh
-             satellites wrote a request this satellite has not answered,
+             commit. When the dashboard loaded another manifest or Python
+             than a checkout holds, it then restarts (sd:15529), unless its
+             start check fails. On a satellite, sync and nightly never pull
+             system or pack; only follow moves them. When the dashboard's
+             Refresh satellites wrote a request this satellite has not answered,
              follow drains first, follows, then runs machine-setup.sh
              update --apply (bounded at 1200 s) with the lanes held, and
              writes the result to the hub (satellite_refresh.py, sd:5108).

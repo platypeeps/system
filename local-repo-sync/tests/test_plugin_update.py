@@ -7,9 +7,11 @@ Each case is NEW: written before the step and seen to fail without it, but
 for the PIN cases, which hold that the step leaves a checkout alone.
 """
 
+import http.server
 import json
 import pathlib
 import sys
+import threading
 import unittest
 
 FOLDER = pathlib.Path(__file__).resolve().parents[1]
@@ -53,7 +55,78 @@ class PluginFixture(FollowFixture):
         return result.stdout + result.stderr
 
 
+class Dashboard(http.server.BaseHTTPRequestHandler):
+    """The pack's Settings as the step meets it: a page that opens a session, the
+    loaded commits, and the restart, which a request without that session or
+    its origin does not reach (dashboard/sd_dashboard/server.py, sd:15418)."""
+
+    TOKEN = "a" * 64
+
+    def log_message(self, *args):
+        pass
+
+    def send(self, status, body, **headers):
+        body = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(status)
+        for name, value in {"Content-Length": str(len(body)), **headers}.items():
+            self.send_header(name.replace("_", "-"), value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def trusted(self):
+        return self.headers["Cookie"] == "sd_session=s.1" and self.headers["Host"] == f"127.0.0.1:{self.server.server_port}"
+
+    def do_GET(self):
+        if self.path == "/settings":
+            return self.send(200, f'<head><meta name="sd-csrf" content="{self.TOKEN}"></head>'.encode(),
+                             Set_Cookie="sd_session=s.1; Path=/; HttpOnly")
+        if not self.trusted():
+            return self.send(403, {"error": "Reload the page"})
+        return self.send(200, self.server.document())
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        if not self.trusted() or self.headers["X-SD-CSRF"] != self.TOKEN or self.path != "/api/settings/restart" or (
+                self.headers["Origin"] != f"http://127.0.0.1:{self.server.server_port}"):
+            return self.send(403, {"error": "Open the dashboard again before saving."})
+        self.server.asked += 1
+        if self.server.refuses:
+            return self.send(409, {"error": self.server.refuses})
+        self.server.start()
+        return self.send(202, {"restarting": True})
+
+
+class DashboardServer(http.server.HTTPServer):
+    """`loaded` is each plugin's commit at the last start; `skipped` names one whose pages it did not load."""
+
+    def __init__(self, f, *repos):
+        super().__init__(("127.0.0.1", 0), Dashboard)
+        self.f, self.repos, self.asked, self.refuses, self.skipped, self.answer = f, repos, 0, "", (), None
+        self.start()
+        config = f.tmp / "home" / ".config" / "sd" / "dashboard.json"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"port": self.server_port}))
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def start(self):
+        self.loaded = {repo: self.f.head(repo) for repo in self.repos}
+
+    def document(self):
+        if self.answer is not None:
+            return self.answer
+        root = {repo: str(pathlib.Path(repo).resolve()) for repo in self.repos}
+        return {"installed": [{"root": root[r], "loaded_head": None if r in self.skipped else self.loaded[r]} for r in self.repos],
+                "restart": [{"name": "x", "root": root[r], "change": "updated"} for r in self.repos
+                            if self.f.head(r) != self.loaded[r]]}
+
+
 class PluginUpdateTest(unittest.TestCase):
+    def dashboard(self, f, *repos):
+        server = DashboardServer(f, *repos)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server
+
     def fixture(self):
         f = PluginFixture()
         self.addCleanup(f.destroy)
@@ -72,7 +145,7 @@ class PluginUpdateTest(unittest.TestCase):
         self.assertNotIn(ATTENTION, out)
         self.assertEqual(before, (f.head(repo), f.branch(repo), f.git(repo, "status", "--porcelain")))
 
-    def test_behind_and_clean_moves_and_text_needs_no_restart(self):
+    def test_behind_and_clean_moves(self):
         f = self.fixture()
         repo = f.plugin("alpha")
         new = f.advance_origin(repo, "sources.json", "[]\n")
@@ -81,19 +154,123 @@ class PluginUpdateTest(unittest.TestCase):
 
         self.assertEqual((new, "main"), (f.head(repo), f.branch(repo)))
         self.assertEqual(1, len(self.lines(out, repo)), out)
-        self.assertNotIn("restart pending", out)
         self.assertNotIn(ATTENTION, out)
 
-    def test_python_or_a_manifest_says_restart_pending(self):
+    def test_python_or_a_manifest_restarts_the_dashboard_once(self):
+        for path, body in (("pages/añadir page.py", "x = 1\n"), ("sd-plugin.json", '{"prefix": "alpha", "interface": 1}\n')):
+            with self.subTest(path):
+                f = self.fixture()
+                repo = f.plugin("alpha")
+                board = self.dashboard(f, repo)
+                new = f.advance_origin(repo, path, body)
+
+                out = f.follow()
+
+                self.assertEqual((1, new), (board.asked, board.loaded[repo]), out)
+                self.assertIn("the dashboard restarts", out)
+                self.assertNotIn(ATTENTION, out)
+                self.assertNotIn("dashboard", f.follow())
+                self.assertEqual(1, board.asked)
+
+    def test_a_text_change_does_not_restart(self):
+        """PIN. A plugin's page reads its text on each request."""
         f = self.fixture()
-        code, manifest = f.plugin("alpha"), f.plugin("beta")
-        f.advance_origin(code, "pages/añadir page.py", "x = 1\n")
-        f.advance_origin(manifest, "sd-plugin.json", '{"prefix": "beta", "interface": 1}\n')
+        repo = f.plugin("alpha")
+        board = self.dashboard(f, repo)
+        new = f.advance_origin(repo, "sources.json", "[]\n")
 
         out = f.follow()
 
-        for repo in (code, manifest):
-            self.assertIn("restart pending", self.lines(out, repo)[0])
+        self.assertEqual((new, 0), (f.head(repo), board.asked), out)
+
+    def test_a_pass_stopped_before_the_restart_restarts_on_the_next(self):
+        """Python, then text: the last update's own output would say no restart."""
+        f = self.fixture()
+        repo = f.plugin("alpha")
+        board = self.dashboard(f, repo)
+        f.advance_origin(repo, "page.py", "x = 1\n")
+        f.git(repo, "pull", "-q", "--ff-only")
+        f.advance_origin(repo, "sources.json", "[]\n")
+
+        f.follow()
+
+        self.assertEqual(1, board.asked)
+
+    def test_a_failed_probe_keeps_serving_and_is_named_once_per_commit(self):
+        f = self.fixture()
+        repo = f.plugin("alpha")
+        board = self.dashboard(f, repo)
+        board.refuses = "The new start would fail, so this one keeps serving: sd_db 9.1"
+        old, new = f.head(repo), f.advance_origin(repo, "page.py", "x = 1\n")
+
+        first, second = f.follow(), f.follow()
+
+        said = [line for line in first.splitlines() if line.startswith(ATTENTION)]
+        self.assertEqual(1, len(said), first)
+        for word in (new[:12], str(repo.resolve()), "not served", "sd_db 9.1"):
+            self.assertIn(word, said[0])
+        self.assertNotIn(ATTENTION, second)
+        self.assertIn("sd_db 9.1", second)
+        self.assertEqual((2, old), (board.asked, board.loaded[repo]))
+        f.advance_origin(repo, "page.py", "x = 2\n")
+        self.assertEqual(1, f.follow().count(ATTENTION))
+        board.refuses = ""
+        self.assertIn("the dashboard restarts", f.follow())
+
+    def test_a_loaded_commit_git_cannot_compare_restarts_once(self):
+        """None for a plugin the dashboard skipped, whose change may be its fix; or one the checkout lost."""
+        for why in ("skipped", "lost"):
+            with self.subTest(why):
+                f = self.fixture()
+                repo = f.plugin("alpha")
+                board = self.dashboard(f, repo)
+                if why == "skipped":
+                    board.skipped = (repo,)
+                else:
+                    board.loaded[repo] = "0" * 40
+                f.advance_origin(repo, "page.html", "<p>fixed</p>\n")
+
+                f.follow()
+                f.follow()
+
+                self.assertEqual(1, board.asked)
+
+    def test_a_side_branch_does_not_restart(self):
+        """PIN. Work by hand in the checkout is no update: each commit would drop the open pages."""
+        f = self.fixture()
+        repo = f.plugin("alpha")
+        board = self.dashboard(f, repo)
+        f.git(repo, "switch", "-q", "-c", "work")
+        f.commit(repo, "page.py", "x = 1\n", "mine")
+
+        f.follow()
+
+        self.assertEqual(0, board.asked)
+
+    def test_a_dashboard_that_is_down_is_a_plain_line(self):
+        """It reads the checkouts when it starts, so nothing is lost."""
+        f = self.fixture()
+        repo = f.plugin("alpha")
+        board = self.dashboard(f, repo)
+        board.shutdown()
+        board.server_close()
+        new = f.advance_origin(repo, "page.py", "x = 1\n")
+
+        out = f.follow()
+
+        self.assertEqual(new, f.head(repo))
+        self.assertIn("the dashboard is not running", out)
+        self.assertNotIn(ATTENTION, out)
+
+    def test_an_answer_of_another_shape_is_named_once(self):
+        for answer in ([], {"installed": None, "plugins_reason": "sd: broken"}, {"installed": [3], "restart": []}):
+            with self.subTest(answer):
+                f = self.fixture()
+                board = self.dashboard(f, f.plugin("alpha"))
+                board.answer = answer
+
+                self.assertEqual([1, 0], [f.follow().count(ATTENTION) for _ in range(2)])
+                self.assertEqual(0, board.asked)
 
     def test_current_is_silent_dirty_or_not(self):
         """PIN. No line names a checkout with nothing to take."""

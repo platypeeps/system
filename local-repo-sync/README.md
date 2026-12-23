@@ -251,8 +251,15 @@ or the pack, which the hub pin moves, and a satellite does not run it.
   named; delete it to be told again.
 - An update stopped halfway leaves the journal of `sd plugin update`; the
   next run finishes it or goes back.
-- `restart pending` marks a change to a manifest or a Python file, which the
-  dashboard loads at its start: restart it to serve the change.
+- The dashboard loads a plugin's manifest and Python at its start. Each run
+  compares the commit it loaded with the checkout; when either kind of file
+  differs, it asks for the restart of Settings > Plugins (sd:15529). A text
+  change restarts nothing, nor does a skipped checkout. The dashboard checks
+  first that a new start works; when it does not, the old process keeps
+  serving and one `SD_REPORT_ATTENTION` line per commit says why.
+- A restart ends the page sessions, so an open page needs a reload.
+- A dashboard that is down gets one plain line: it loads the checkouts when it
+  starts. With no `~/.config/sd/dashboard.json` nothing is asked.
 
 ### Super-hotfix pin
 
@@ -645,7 +652,7 @@ real lock files, held from another process, and an `sd` stub.
 `tests/test_follow.py` covers the `hub-pin` tag push and `follow` with the same
 bare-origin fixtures, one origin shared by a hub and a satellite checkout.
 `tests/test_plugin_update.py` covers the plugin checkouts on those fixtures,
-with the pinned pack's real `sd plugin`.
+with the pinned pack's real `sd plugin` and a stand-in for the dashboard.
 `tests/test_satellite_refresh.py` covers Refresh satellites on those fixtures,
 with the real `satellite_refresh.py` against a real database at the pinned
 pack's schema, opened through `REPO_SYNC_SD_DB`; the hub is never reached.

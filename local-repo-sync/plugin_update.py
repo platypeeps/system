@@ -9,12 +9,20 @@ line and stays as it is. A failure prints one SD_REPORT_ATTENTION line per
 upstream commit, kept in the record file, and a plain line after that; the
 next pass tries again, and the other checkouts still move.
 
+Then the dashboard, which reads each plugin's manifest and Python at its start,
+is asked which commit it loaded (sd:15529). Where a checkout at its upstream
+differs from that in either, one POST of Settings' own restart asks it to exit
+for launchd: it checks first that a new start works, and else keeps serving.
+Nothing is kept here, so a pass stopped before the restart asks on the next.
+
 Exits 0 with each failure named; another exit is a fault of this script.
 """
 
+import http.client
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -28,6 +36,8 @@ UPDATE = 600
 GIT = ("git", "-c", "maintenance.autoDetach=false", "-c", "gc.autoDetach=false", "-C")
 #: The journal `sd plugin update` leaves in the git directory when it is cut off before it validated.
 JOURNAL = "sd-plugin-update.json"
+#: Seconds for one answer of the dashboard: above the 60 s its restart gives its start check.
+DASHBOARD = 90
 
 
 class Failed(Exception):
@@ -108,8 +118,7 @@ def update(top, root, sd):
         return locked
     git(top, "fetch", "-q", "origin", kind="fetch")
     old = git(top, "rev-parse", "--verify", "HEAD")
-    cut_off = (folder / JOURNAL).exists()
-    if git(top, "rev-list", "--count", f"HEAD..{ref}") == "0" and not cut_off:
+    if git(top, "rev-list", "--count", f"HEAD..{ref}") == "0" and not (folder / JOURNAL).exists():
         return None
     if git(top, "status", "--porcelain", "--untracked-files=all"):
         return "skipped: an update waits, and it has uncommitted or untracked files"
@@ -118,11 +127,62 @@ def update(top, root, sd):
         if (folder / "index.lock").exists():
             return locked
         raise Failed(f"sd plugin update: {why}", "update")
-    new = git(top, "rev-parse", "--verify", "HEAD")
-    names = git(top, "diff", "--name-only", "--no-renames", "-z", old, new).split("\0")
-    # A finished cut-off update moved HEAD in an earlier pass, so its diff is not known here.
-    code_moved = cut_off or any(n.endswith(".py") or n.rsplit("/", 1)[-1] == "sd-plugin.json" for n in names)
-    return f"{old[:12]} -> {new[:12]}" + ("; restart pending: the dashboard loads its code at start" if code_moved else "")
+    return f"{old[:12]} -> {git(top, 'rev-parse', '--verify', 'HEAD')[:12]}"
+
+
+def code_moved(top, loaded):
+    """Whether a manifest or Python file differs between `loaded` and HEAD; yes when git cannot compare them.
+
+    The dashboard names no commit for a plugin it skipped, and the change may be the fix."""
+    if not re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", str(loaded)):
+        return True
+    code, names, _ = run(STEP, *GIT, top, "diff", "--name-only", "--no-renames", "-z", loaded, "HEAD", "--")
+    return code != 0 or any(n.endswith(".py") or n.rsplit("/", 1)[-1] == "sd-plugin.json" for n in names.split("\0"))
+
+
+def restart(tops, sd, path):
+    """Restart the dashboard when it loaded other code than a checkout in `tops` holds; a failure is named."""
+    config = pathlib.Path.home() / ".config" / "sd" / "dashboard.json"
+    if not tops or not config.exists():
+        return
+    due = []
+    try:
+        port = json.loads(config.read_text(encoding="utf-8")).get("port", 8767)
+        client = http.client.HTTPConnection("127.0.0.1", port, timeout=DASHBOARD)
+
+        def ask(method, where, headers, body=None):
+            client.request(method, where, body, headers)
+            answer = client.getresponse()
+            return answer, answer.read()
+
+        # The session a browser gets: its cookie, and the token in the page.
+        answer, page = ask("GET", "/settings", {})
+        token = re.search(rb'<meta name="sd-csrf" content="([0-9a-f]{64})">', page)
+        if not token:
+            raise Failed(f"/settings answered {answer.status} and opened no session")
+        session = {"Cookie": answer.getheader("Set-Cookie", "").split(";")[0], "X-SD-CSRF": token[1].decode(),
+                   "Origin": f"http://127.0.0.1:{port}", "Content-Type": "application/json"}
+        answer, body = ask("GET", "/api/settings", session)
+        doc = json.loads(body)
+        if answer.status != 200 or doc.get("installed") is None:
+            raise Failed(f"/api/settings answered {answer.status}: {doc.get('error') or doc.get('plugins_reason') or 'no plugins'}")
+        loaded = {row["root"]: row["loaded_head"] for row in doc["installed"]}
+        moved = [row["root"] for row in doc["restart"] if row["change"] == "updated"]
+        due = [top for top in tops if any(
+            pathlib.Path(root).is_relative_to(top) and code_moved(top, loaded.get(root)) for root in moved)]
+        if not due:
+            return
+        answer, body = ask("POST", "/api/settings/restart", session, "{}")
+        if answer.status != 202:
+            raise Failed(f"the restart answered {answer.status}: {json.loads(body)['error']}")
+    except ConnectionRefusedError:
+        print("plugins: the dashboard is not running; it loads each checkout when it starts", flush=True)
+    except (Failed, OSError, ValueError, TypeError, AttributeError, KeyError, http.client.HTTPException) as error:
+        why = Failed(" ".join(f"{error if isinstance(error, Failed) else repr(error)}".split())[:500], "restart")
+        for top in due or [str(pathlib.Path(sd).parents[1])]:
+            fail(path, top, why, "HEAD")
+    else:
+        print(f"plugins: the dashboard restarts to load {', '.join(due)}", flush=True)
 
 
 def read_record(path):
@@ -138,7 +198,8 @@ def fail(path, top, error, ref="@{upstream}"):
     """Name one failure: for attention the first time at `ref`'s commit now, plainly after that."""
     at = run(STEP, *GIT, top, "rev-parse", "-q", "--verify", ref)[1]
     kind = getattr(error, "kind", "read")
-    line = f"plugin checkout {top} not updated, at {at[:12] or 'an unknown commit'}: {error}"
+    state = "not served by the dashboard" if kind == "restart" else "not updated"
+    line = f"plugin checkout {top} {state}, at {at[:12] or 'an unknown commit'}: {error}"
     record = read_record(path)
     if record.get(top, {}).get(kind) == at:
         print(f"plugins: {line} (named before; the next run tries again)", flush=True)
@@ -165,6 +226,7 @@ def main(argv):
     except Failed as error:
         fail(path, str(pathlib.Path(sd).parents[1]), error, "HEAD")
         return 0
+    current = []
     for top, root in found.items():
         try:
             said = update(top, root, sd)
@@ -175,6 +237,9 @@ def main(argv):
             continue
         if said:
             print(f"plugins: {top} {said}", flush=True)
+        if not (said or "").startswith("skipped"):
+            current.append(top)
+    restart(current, sd, path)
     return 0
 
 
