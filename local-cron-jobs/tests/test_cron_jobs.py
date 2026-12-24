@@ -705,6 +705,21 @@ class PromptJobResultLineTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("no RESULT: line", result.stdout)
 
+    def test_the_agent_is_told_to_end_on_the_result_line(self):
+        # sd:15610: a run did its work, said "Writing the final report now."
+        # and ended there, so the runner failed it.
+        self.run_saying("RESULT: ok")
+        argv = self.fx.claude_argv()
+        self.assertIn("--append-system-prompt", argv)
+        told = argv[argv.index("--append-system-prompt") + 1]
+        self.assertIn("last message must end with the RESULT: line", told)
+        # The job's own prompt, maybe a /skill, reaches claude unchanged.
+        self.assertEqual(argv[:2], ["-p", "/sd-digest nightly"])
+
+        self.fx.write_job("nightly", PROMPT_JOB)
+        self.run_saying("done")
+        self.assertNotIn("--append-system-prompt", self.fx.claude_argv())
+
     def test_an_agent_failure_keeps_its_own_exit_code(self):
         result = self.fx.exec_job("nightly", {"FAKE_CLAUDE_SAY": "RESULT: ok", "FAKE_CLAUDE_EXIT": "7"})
         self.assertEqual(result.returncode, 7, result.stdout)
