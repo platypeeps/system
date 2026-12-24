@@ -35,8 +35,9 @@ into this machine's `<config>/cron-jobs/jobs/<host>/` on the hub, then run
    `sd store items` and `sd-db review export`. Then `claude -p` runs on Sonnet
    with read-only tools and `prompt.md`, and replies with suggestions as JSON.
    The prompt goes in on stdin, so the job log names the flags only. The model
-   may read the transcripts and the bulk root's `<repo>/lane` folders, not all
-   of the bulk root: a search over it outlived the bound (sd:10387). Each try
+   may read the transcripts, the cron job logs and each `<repo>/lane/logs`
+   folder under the pack's lane root (sd:15608), not the lanes' worktrees or
+   the bulk root: a search over that outlived the bound (sd:10387). Each try
    is bounded at 300 s; a try that hits the bound gets another, three tries in
    all (sd:7269, sd:10387).
    `nightly_review.py batch` writes the reply as
@@ -76,6 +77,7 @@ suggestions writes the file, files nothing and exits 0.
 | Lock | Nothing | A second run, from any checkout, starts while one holds the lock | It exits 0 with no model call; the first files once | `test_two_overlapping_runs_file_one_batch_and_call_the_model_once` |
 | Settings | Nothing | Bulk root unset, or its volume not mounted | Exit 1 before the model | `test_no_bulk_storage_root_fails_before_the_model`, `test_an_unmounted_bulk_storage_root_fails_before_the_model` |
 | Apply | Tasks and closes, in the pack | A pack without `sd-db review` | Exit non-zero before the model; nothing filed | `test_a_pack_without_review_fails_before_the_model` |
+| Lane root | Nothing | `sd config get sd.lane_root` fails, other than "is not set" | Exit 1 before the model; the rerun reads it again | `test_an_unread_lane_root_fails_before_the_model` |
 | Rejections | Nothing | `sd store items` or an export fails | Exit non-zero before the model | `test_a_failed_read_of_earlier_rejections_fails_before_the_model` |
 | Review | `<date>.json` through `.part` and a rename | `claude -p` fails, times out, or replies with no batch | No file; exit non-zero; the rerun asks again | `test_a_failed_model_run_writes_no_file_files_nothing_and_fails`, `test_a_reply_that_is_not_a_batch_writes_no_file_and_fails` |
 | Review | `<date>.reply` | One suggestion breaks the schema | That suggestion is dropped with a stderr line; the rest file | `test_one_malformed_suggestion_drops_itself_and_the_rest_file` |
