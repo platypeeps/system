@@ -301,6 +301,7 @@ class RoutineKind(unittest.TestCase):
     def test_the_pack_registers_the_routine_kind(self):
         sys_row = next(row for row in json.loads(self.listing) if row["prefix"] == "sys")
         self.assertEqual(sys_row.get("kinds"), ["routine"], self.listing)
+        self.assertTrue(sys_row["description"], "sd plugin list prints No description")
         self.assertNotIn("sections", sys_row["rules"]["routine"], self.listing)
         self.assertEqual(sys_row["store"], {"driver": "db"}, self.listing)
         self.assertEqual(sys_row["workflow"]["routine"]["status"],
