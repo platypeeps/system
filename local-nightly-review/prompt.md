@@ -2,7 +2,7 @@ You are the nightly review, an unattended read-only run. Read what happened on t
 
 Read, and change nothing:
 
-- Workflow: `sd today`, `sd task show <n>` for items that moved, lane runs and their logs under the bulk storage root's `<repo>/lane/` folders, merges, review rounds and blockers that repeat a prior round, gate failures (`sd gate status --json`), stalls.
+- Workflow: `sd today`, `sd task show <n>` for items that moved, lane runs and their logs in the lane root's `<repo>/lane/logs/` folders, merges, review rounds and blockers that repeat a prior round, gate failures (`sd gate status --json`), stalls.
 - Sessions: builder budgets, failures, retries and cost, from the Claude Code transcripts under `~/.claude/projects/`.
 - Operations: cron job results in `~/.local/state/system/cron-jobs/logs/` (`failures.log` and the job logs), the health check, dashboard health, services still on an old build, disk space (`df -h`) and store size (`du -sh`).
 

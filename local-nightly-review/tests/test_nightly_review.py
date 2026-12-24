@@ -65,7 +65,8 @@ class NightlyReview(unittest.TestCase):
         self.args = self.tmp / "claude-args"
         self.stdin = self.tmp / "claude-stdin"
         self.env = {key: value for key, value in os.environ.items()
-                    if key not in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "SYSTEM_TOOLS_CONFIG", "CLAUDE_BIN")}
+                    if key not in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "SYSTEM_TOOLS_CONFIG", "CLAUDE_BIN",
+                                   "XDG_STATE_HOME", "SD_LANE_ROOT")}
         self.env.update(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}", SD_PACK_ROOT=str(PACK),
                         CLAUDE_REPLY=str(self.reply), CLAUDE_CALLS=str(self.calls), CLAUDE_ARGS=str(self.args),
                         CLAUDE_STDIN=str(self.stdin))
@@ -235,17 +236,53 @@ class NightlyReview(unittest.TestCase):
         self.assertIn("trying once more", result.stderr)
         self.assertEqual(len(self.batches()[0]["questions"]), 2)
 
-    def test_the_model_reads_the_lane_folders_not_the_whole_bulk_root(self):
+    def readable(self):
+        """The folders the last model run was given past its own checkout."""
+        args = self.args.read_text().splitlines()
+        return args[args.index("--add-dir") + 1:args.index("--allowedTools")]
+
+    def test_the_model_reads_the_cron_and_lane_logs_and_no_more(self):
+        # sd:15608: both log folders were outside the allowed folders, so every read of them was blocked.
         # sd:10387: a grep -r over the whole bulk root ran past the 300 s bound and lost a finished reply.
-        (self.bulk / "repo-a" / "lane").mkdir(parents=True)
-        (self.bulk / "repo-b").mkdir()
+        cron = self.home / ".local/state/system/cron-jobs/logs"
+        lanes = self.home / ".local/state/sd/lanes"
+        logs = [lanes / "Repo A" / "lane/logs", lanes / "repo-b" / "lane/logs"]
+        for folder in (cron, *logs, lanes / "repo-b/lane/worktrees", lanes / "repo-c/lane/queue",
+                       self.bulk / "repo-b/lane"):
+            folder.mkdir(parents=True)
         result = self.run_job()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        args = self.args.read_text().splitlines()
-        self.assertNotIn(str(self.bulk), args)
-        self.assertIn(str(self.bulk / "repo-a" / "lane"), args)
-        self.assertNotIn(str(self.bulk / "repo-b"), args)
-        self.assertIn(str(self.home / ".claude" / "projects"), args)
+        self.assertEqual(self.readable(), [str(self.home / ".claude/projects"), str(cron), *map(str, logs)])
+        # The prompt names the folder the grant is for.
+        self.assertIn(f"Lane root: {lanes}\n", self.stdin.read_text())
+
+    def test_the_lane_logs_follow_the_packs_lane_root(self):
+        setting, variable = self.home / "set-lanes", self.tmp / "env-lanes"
+        for root in (setting, variable):
+            (root / "repo-a/lane/logs").mkdir(parents=True)
+        self.pack(PACK, "sd", "config", "set", "sd.lane_root", "~/set-lanes")
+        for root, extra in ((setting, {}), (variable, {"SD_LANE_ROOT": str(variable)})):
+            with self.subTest(root=root.name):
+                self.batch.unlink(missing_ok=True)
+                self.env.update(extra)
+                result = self.run_job()
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.readable()[1:], [str(root / "repo-a/lane/logs")])
+
+    def test_an_unread_lane_root_fails_before_the_model(self):
+        # Only "is not set" reads the default: any other failure would review the wrong folder, or none.
+        pack = self.tmp / "pack"
+        (pack / "bin").mkdir(parents=True)
+        fake = pack / "bin/sd"
+        fake.write_text('#!/bin/sh\n[ "$*" != "config get sd.lane_root" ] || { echo "sd: no answer" >&2; exit 1; }\n'
+                        f'exec "{PACK}/bin/sd" "$@"\n')
+        fake.chmod(0o755)
+        self.env["SD_PACK_ROOT"] = str(pack)
+        result = self.run_job()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("sd: no answer", result.stderr)
+        self.assertEqual(self.model_runs(), 0)
+        self.assertFalse(self.batch.exists())
 
     def test_a_third_hang_or_any_other_failure_fails_with_no_retry_after(self):
         for rc, runs in (("124", 3), ("1", 1)):

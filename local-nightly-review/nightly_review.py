@@ -2,6 +2,7 @@
 
   rejected <sd>                           each subject the nightly queue rejected in
                                           the last 90 days, one `- <subject>` line each
+  lane-root <sd>                          the folder that holds each repository's lane
   batch <reply> <out> <date> <source>     the model's reply as a batch file at <out>,
                                           through <out>.part and a rename
   check <file> <date>                     refuse a batch file the job must not file;
@@ -89,6 +90,23 @@ def rejected(sd):
                     subjects.append(question["subject"])
     for subject in subjects:
         print(f"- {subject}")
+
+
+def lane_root(sd):
+    """The pack's lane root: SD_LANE_ROOT, else sd.lane_root, else the state default.
+
+    Only "is not set" reads the default: past any other failure the model
+    would read the wrong folder, or none, and nobody would know (sd:15608).
+    """
+    value = os.environ.get("SD_LANE_ROOT")
+    if not value:
+        try:
+            value = _run([sd, "config", "get", "sd.lane_root"]).strip()
+        except Refused as failure:
+            if "sd.lane_root is not set" not in str(failure):
+                raise
+            value = os.path.join(os.environ.get("XDG_STATE_HOME") or "~/.local/state", "sd/lanes")
+    print(os.path.expanduser(value))
 
 
 def _reply(text):
@@ -211,7 +229,7 @@ def check(path, day):
 
 
 def main(argv):
-    steps = {"rejected": (rejected, 1), "batch": (batch, 4), "check": (check, 2)}
+    steps = {"rejected": (rejected, 1), "lane-root": (lane_root, 1), "batch": (batch, 4), "check": (check, 2)}
     step = steps.get(argv[0]) if argv else None
     if step is None or len(argv) - 1 != step[1]:
         print(__doc__, file=sys.stderr)
