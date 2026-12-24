@@ -14,15 +14,17 @@
 #   is the daemon oversized?  resident size against FSEVENTSD_RSS_MB
 #   is the machine hurting?   pressure level, or swap against FSEVENTSD_SWAP_MB
 #
-# Every line answers both, and each caller reads the one it needs. status
-# exits on the size alone: an oversized daemon is worth a nightly line before
-# the machine starts swapping, and the sweep prints nothing for exit 0. Only
-# repair reads the second answer, because the TERM drops the FSEvents history
-# that every backup and indexing tool reads: it signals when both say yes, and
+# Every line answers both. The TERM drops the FSEvents history that every
+# backup and indexing tool reads, so repair signals when both say yes, and
 # FSEVENTSD_MIN_HOURS keeps an hourly job from thrashing a daemon that grows
 # back fast. Past FSEVENTSD_TERM_MB the size alone earns the TERM: 19 GB on
 # a machine with memory to spare still slowed builds and gates under load
 # (sd:12452).
+#
+# status is a finding, exit 1, where repair would act or cannot tell. An
+# oversized daemon below that ceiling on a machine with memory to spare asks
+# for no action: status exits 0 with a NOTE line, which the nightly sweep
+# lists under its notes (sd:15702).
 #
 # A sysctl that does not answer leaves "is the machine hurting?" unknown. That
 # is neither a yes nor a no: the line says so and repair sends no TERM.
@@ -48,15 +50,17 @@ fseventsd.sh — fseventsd's resident size, and a TERM when it hurts.
 
 Usage: fseventsd.sh <command>
 
-  status   One line, starting with the daemon's resident size, so the trend
-           is visible on a healthy machine too. It answers two questions:
+  status   One line with the daemon's resident size, so the trend is
+           visible on a healthy machine too. It answers two questions:
            is the daemon oversized, and is the machine hurting. Exits 3
            when there is nothing to check: FSEVENTSD_RSS_MB unset, not
            macOS, or no fseventsd running. Exits 1 when the daemon is over
-           FSEVENTSD_RSS_MB, whatever the machine is doing, when a setting
-           is broken, or when a reading did not answer at all, which is
-           never taken for nothing to check. Exits 0 otherwise --
-           local-health-check reads these codes.
+           FSEVENTSD_RSS_MB, unless the machine has memory to spare and
+           the size is not past FSEVENTSD_TERM_MB: that is a line marked
+           NOTE and exit 0. Exits 1 too when a setting is broken, or when
+           the daemon could not be read, which is never taken for nothing
+           to check. Exits 0 otherwise -- local-health-check reads these
+           codes, and lists a NOTE line under its notes.
   repair   The same two answers, and a TERM to the daemon through sudo -A
            only when both say yes, or when the daemon is past
            FSEVENTSD_TERM_MB; launchd respawns it. At most one TERM
@@ -237,10 +241,12 @@ fs_collect() {
 
 # fs_judge: from the readings, two separate answers and the line that carries
 # both. fs_over (yes|no) is the size question, fs_hurting (yes|no|unknown) the
-# machine question, and neither is folded into the other: fs_code is status's
-# exit code and reads fs_over alone, while repair reads both. A reading that
-# did not answer makes the machine question unknown; one that answered
-# "hurting" wins over one that did not answer.
+# machine question, and neither is folded into the other. fs_past (yes|no) is
+# whether the size alone earns the TERM. fs_code is status's exit code: an
+# oversized daemon is a note only when the machine question answered no and the
+# size is not past the ceiling. A reading that did not answer makes the machine
+# question unknown; one that answered "hurting" wins over one that did not
+# answer.
 fs_judge() {
   fs_over=unknown
   fs_hurting=unknown
@@ -268,6 +274,11 @@ fs_judge() {
   esac
   fs_unknown=0
   fs_hurting=no
+  fs_past=no
+  fs_note=""
+  if [ "$fs_ceiling" -gt 0 ] && [ "$fs_rss_mb" -gt "$fs_ceiling" ]; then
+    fs_past=yes
+  fi
   if [ -z "$fs_pressure" ]; then
     fs_unknown=1
     fs_pressure_say="pressure unreadable"
@@ -296,8 +307,12 @@ fs_judge() {
     fs_over=yes
     fs_size_say="over the $fs_limit MB budget"
     fs_code=1
+    if [ "$fs_hurting" = no ] && [ "$fs_past" = no ]; then
+      fs_note="NOTE: "
+      fs_code=0
+    fi
   fi
-  fs_line="$TOOL: $fs_rss_mb MB resident (pid $fs_pid), $fs_size_say; $fs_machine_say: $fs_pressure_say, $fs_swap_say"
+  fs_line="$TOOL: $fs_note$fs_rss_mb MB resident (pid $fs_pid), $fs_size_say; $fs_machine_say: $fs_pressure_say, $fs_swap_say"
 }
 
 # fs_marker: the file holding the last TERM's epoch seconds. It is state a run
@@ -472,7 +487,7 @@ run_repair() {
     echo "$TOOL: no TERM: the daemon is within its budget, whatever the machine is doing"
     return 0
   fi
-  if [ "$fs_ceiling" -gt 0 ] && [ "$fs_rss_mb" -gt "$fs_ceiling" ]; then
+  if [ "$fs_past" = yes ]; then
     # Past the ceiling the size alone decides; the machine readings do not.
     echo "$TOOL: past the $fs_ceiling MB ceiling (FSEVENTSD_TERM_MB)"
   elif [ "$fs_hurting" = unknown ]; then

@@ -12,7 +12,7 @@ fix. launchd respawns the daemon, and System Integrity Protection refuses
 ## Usage
 
 ```sh
-./fseventsd.sh status   # one line, starting with the resident size; exit 0, 3 or 1
+./fseventsd.sh status   # one line with the resident size; exit 0, 3 or 1
 ./fseventsd.sh check    # one line per reading, then the status line
 ./fseventsd.sh repair   # a TERM when both say yes, or past the ceiling
 ./fseventsd.sh test -v  # this folder's portable suite
@@ -24,10 +24,12 @@ fix. launchd respawns the daemon, and System Integrity Protection refuses
 `sh tests/run-macos-only.sh fseventsd-macos`.
 
 `status` exits 3 when there is nothing to check: `FSEVENTSD_RSS_MB` is not set,
-this is not macOS, or no fseventsd is running. It exits 1 on the resident size
-alone, whatever the machine is doing, and 0 otherwise. local-health-check reads
-these codes, so its nightly sweep runs `status` from its own launchd job and
-reports only the 1.
+this is not macOS, or no fseventsd is running. It exits 1 when the daemon is
+over its budget, unless the machine has memory to spare and the size is not past
+`FSEVENTSD_TERM_MB`: that asks for no action, so it is exit 0 and a line marked
+`NOTE:` (sd:15702). It exits 0 otherwise. local-health-check reads these codes,
+so its nightly sweep runs `status` from its own launchd job, reports the 1 as a
+finding and lists the `NOTE:` line under its notes.
 
 A reading that did not answer at all exits 1, never 3. `pgrep` exits 1 for no
 match, and that alone means no fseventsd is running; its 2, its 3 and a missing
@@ -35,8 +37,8 @@ match, and that alone means no fseventsd is running; its 2, its 3 and a missing
 exit 3, which the sweep prints nothing for, so the machine would stop being
 checked in silence.
 
-The first line always starts with the resident size, so the trend is visible on
-a healthy machine too, and the sweep shows that line as the finding's remedy
+The first line always carries the resident size, so the trend is visible on a
+healthy machine too, and the sweep shows that line as the finding's remedy
 text.
 
 A failing `repair` prints one `SD_REPORT_ATTENTION: data safe, one step failed:
@@ -46,25 +48,23 @@ which is exit 0, or it did not.
 
 ## Two questions, one line each
 
-Every line answers both questions, and each caller reads the one it needs:
+Every line answers both questions:
 
-| Question | Reading | Who acts on it |
-| --- | --- | --- |
-| Is the daemon oversized? | resident size over `FSEVENTSD_RSS_MB` | `status`, in its exit code |
-| Is the machine hurting? | `kern.memorystatus_vm_pressure_level` above 1, or `vm.swapusage` used over `FSEVENTSD_SWAP_MB` | `repair`, before it signals |
+| Question | Reading |
+| --- | --- |
+| Is the daemon oversized? | resident size over `FSEVENTSD_RSS_MB` |
+| Is the machine hurting? | `kern.memorystatus_vm_pressure_level` above 1, or `vm.swapusage` used over `FSEVENTSD_SWAP_MB` |
 
-The two never fold into one answer. An oversized daemon is worth a nightly line
-before the machine starts swapping, and the sweep prints nothing for exit 0, so
-`status` reports the size on its own. A large fseventsd on a machine with memory
-to spare is still doing its job, and the TERM drops the FSEvents history that
-every backup and indexing tool reads, so `repair` signals when both
-questions answer yes. One exception: past `FSEVENTSD_TERM_MB` the size alone
+A large fseventsd on a machine with memory to spare is still doing its job, and
+the TERM drops the FSEvents history that every backup and indexing tool reads,
+so `repair` signals when both questions answer yes, and `status` names the size
+as a note until then. One exception: past `FSEVENTSD_TERM_MB` the size alone
 earns the TERM. 19 GB on a machine with memory to spare still slowed builds
 and gates under load (sd:12452).
 
 A sysctl that does not answer leaves the second question unknown. Unknown is
 neither a yes nor a no: the line says so, and `repair` sends no TERM and exits 1
-when the daemon is oversized but below the ceiling.
+when the daemon is oversized but below the ceiling. `status` exits 1 there too.
 
 `status` reads the daemon with `pgrep -x fseventsd` and `ps -o rss= -p`, and
 asks for no `comm` column: `ps` cuts its output to the window width when it

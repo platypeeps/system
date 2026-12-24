@@ -68,7 +68,8 @@ nothing is mailed (sd:3454). A clean run prints no such line.
   back gets flagged once, then joins the baseline
 - default gateway ping and DNS resolution
 - the `status` verb of every sibling tool that declares convention 6 (see
-  below): exit 0 and 3 are silent, 1 is a finding carrying the tool's own
+  below): exit 0 and 3 are silent, but a 0 whose first line starts
+  `<tool>: NOTE: ` goes to the notes; 1 is a finding carrying the tool's own
   first output line, any other code or no answer inside 30 seconds is a
   finding naming the code or the bound
 
@@ -91,7 +92,10 @@ When a folder has no `<stem>.sh` but exactly one `*.sh` at its root, that
 one is taken as the entrypoint; any other shape is skipped.
 
 To join: implement `status` as 0 healthy / 3 nothing to check / 1 broken,
-and add the sentence to `help`. Nothing here changes. To see who is in, read
+and add the sentence to `help`. A healthy tool that has something to say
+starts its first line with `<tool>: NOTE: `, `<tool>` being its entrypoint
+without `.sh`: the line goes under `notes:` and raises no attention
+(sd:15702). Nothing here changes. To see who is in, read
 the notes line `./health-check.sh check` prints:
 "status sweep: N tool(s) declared, M checked". The probe is the only count:
 a grep of the sources for the phrase also finds this folder's own script,
