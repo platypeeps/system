@@ -82,7 +82,7 @@ Area rules load from `.claude/rules/` when you touch matching files (index at th
    - Frozen Docker wrappers keep their gitignored `storage/`, `volumes/`, `falkordb_data/`, `mcp_logs/` folders, kept by `.gitkeep`. Why: idle, and a move buys nothing.
 5. Docker services use `--rm` and named containers; `update` removes images by ID with `docker images -aq --filter "reference=<repo>"` (Docker 29 moved the ID column).
 6. **A `status` subcommand answers with an exit code**: `0` healthy, `3` nothing to check (not configured or not running), `1` up and broken.
-   - `local-health-check` runs `status` only for tools that declare it, and reports only `1`, so unconfigured machines stay silent.
+   - `local-health-check` runs `status` only for tools that declare it, and reports only `1`, so unconfigured machines stay silent; a `0` whose line starts `<tool>: NOTE: ` is listed as a note.
    - Declare it with one sentence in the tool's `help`, next to its `status` line: "local-health-check reads these codes".
    - The sweep probes each folder's entrypoint `help` output, bounded by `HELP_BOUND`; there is no tool list to edit.
    - Do not list the declaring tools in prose; lists go stale.

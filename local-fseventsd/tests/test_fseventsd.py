@@ -177,7 +177,7 @@ printf '%8s\\n' "$size"
             text = f"{int(time.time()) - int(hours_ago * 3600)}\n"
         self.marker.write_text(text)
 
-    # --- status: the size verdict alone decides its exit code -------------
+    # --- status: 1 where an action is due, a note where none is -----------
 
     def test_a_high_size_with_pressure_above_one_exits_1(self):
         self.configure()
@@ -205,19 +205,45 @@ printf '%8s\\n' "$size"
         self.assertEqual(1, done.returncode, done.stdout + done.stderr)
         self.assertIn("swap used 19701 MB of 8192 MB", done.stdout)
 
-    def test_a_high_size_alone_exits_1_on_a_quiet_machine(self):
-        """Replaces test_a_high_size_with_nothing_hurting_exits_0, which
-        asserted the folded verdict. The sweep prints nothing for exit 0
-        (health-check.sh, `case "$rc" in 0|3) ;;`), so an oversized daemon
-        exiting 0 could not be named until the machine was already swapping.
-        A daemon over the budget is one nightly line on its own."""
+    def test_a_high_size_on_a_quiet_machine_is_a_note(self):
+        """repair sends no TERM here, so a finding asked for no action
+        (sd:15702). The sweep puts a "<tool>: NOTE: " line in its notes, so
+        the size is still named before the machine starts swapping."""
+        for ceiling, rss_mb in (("16384", 7706), ("16384", 16384), ("0", 28770)):
+            with self.subTest(ceiling=ceiling, rss_mb=rss_mb):
+                self.configure(FSEVENTSD_TERM_MB=ceiling)
+                self.fake_ps(rss_kb=rss_mb * 1024)
+                self.fake_sysctl(pressure="1", swap="120.00M")
+                done = self.run_fs("status")
+                self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+                self.assertTrue(done.stdout.startswith(
+                    f"fseventsd: NOTE: {rss_mb} MB resident (pid 400), over the "
+                    "4096 MB budget; the machine is not hurting"), done.stdout)
+
+    def test_a_size_past_the_ceiling_exits_1_on_a_quiet_machine(self):
+        """Past FSEVENTSD_TERM_MB repair TERMs on the size alone, so a size
+        still there at the nightly sweep is a repair that did not work."""
         self.configure()
-        self.fake_ps(rss_kb=28770 * 1024)
+        self.fake_ps(rss_kb=16385 * 1024)
         self.fake_sysctl(pressure="1", swap="120.00M")
         done = self.run_fs("status")
         self.assertEqual(1, done.returncode, done.stdout + done.stderr)
         self.assertIn("over the 4096 MB budget; the machine is not hurting",
                       done.stdout)
+        self.assertNotIn("NOTE", done.stdout)
+
+    def test_a_high_size_below_the_ceiling_exits_1_unless_the_machine_is_quiet(self):
+        """Hurting and unknown both stay findings: an unread sysctl is not
+        memory to spare."""
+        self.configure()
+        self.fake_ps(rss_kb=7706 * 1024)
+        for pressure, swap in (("2", "120.00M"), ("1", "19700.25M"),
+                               (None, "120.00M"), ("1", None)):
+            with self.subTest(pressure=pressure, swap=swap):
+                self.fake_sysctl(pressure=pressure, swap=swap)
+                done = self.run_fs("status")
+                self.assertEqual(1, done.returncode, done.stdout + done.stderr)
+                self.assertNotIn("NOTE", done.stdout)
 
     def test_a_hurting_machine_with_a_small_daemon_exits_0(self):
         """The other half of the separation: the machine's own trouble is
@@ -246,9 +272,10 @@ printf '%8s\\n' "$size"
                                  done.stdout + done.stderr)
                 self.assertIn(f"{size_say}; {machine_say}", done.stdout)
 
-    def test_the_first_line_always_starts_with_the_resident_size(self):
+    def test_the_first_line_starts_with_the_resident_size(self):
         """The trend is visible on a healthy machine too, and the sweep shows
-        this line as the finding's remedy text."""
+        this line as the finding's remedy text. The one line with a word
+        before the size is the NOTE above."""
         self.configure()
         for rss_mb, pressure in ((30, "1"), (28770, "1"), (28770, "4")):
             with self.subTest(rss_mb=rss_mb, pressure=pressure):
@@ -834,13 +861,14 @@ printf '%8s\\n' "$size"
     def test_help_and_readme_declare_the_contract_the_code_runs(self):
         """These codes are the interface the sweep and the hourly job are
         built on, so the declared contract has to be the one in fs_judge:
-        status on the size alone, a TERM on both."""
+        a finding where repair would act or cannot tell, a note otherwise."""
         text = " ".join(self.run_fs("help").stdout.split())
         self.assertIn("Exits 1 when the daemon is over FSEVENTSD_RSS_MB, "
-                      "whatever the machine is doing", text)
-        self.assertNotIn("and the machine is hurting with it", text)
+                      "unless the machine has memory to spare", text)
+        self.assertNotIn("whatever the machine is doing", text)
         readme = " ".join((FOLDER / "README.md").read_text().split())
-        self.assertIn("exits 1 on the resident size alone", readme)
+        self.assertIn("exits 1 when the daemon is over its budget, unless the "
+                      "machine has memory to spare", readme)
         self.assertNotIn("nothing is signalled until both hold", readme.lower())
 
     def test_no_argument_prints_usage_to_stderr_and_exits_1(self):

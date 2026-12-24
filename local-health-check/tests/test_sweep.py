@@ -1,6 +1,6 @@
 """The status sweep, run against a fixture tree of scratch tools.
 
-`health-check.sh check` is pointed at a root of seven scratch folders through
+`health-check.sh check` is pointed at a root of scratch folders through
 `HEALTH_CHECK_TOOLS_ROOT`, with `HEALTH_CHECK_STATE` in a temp dir so the
 real baselines are never touched, and `HEALTH_CHECK_STATUS_BOUND=2` so the
 hang fixture costs two seconds and not thirty. The other stages -- crash
@@ -180,6 +180,21 @@ case "${{1:-}}" in
 esac
 """)
         (cls.root / "acme-declares-vendor" / "lib.sh").write_text("# sourced helper\n")
+        # Healthy with something to say: exit 0 and a "<tool>: NOTE: " line
+        # is a note. The same exit with any other line stays silent (sd:15702).
+        for stem, line in (("declares-note", "declares-note: NOTE: 7706 MB, \\t 100%"),
+                           ("declares-healthy", "declares-healthy: up, last NOTE: none")):
+            _fixture(cls.root, f"local-{stem}", stem, f"""\
+echo "{stem} $1" >> "{cls.calls}"
+case "${{1:-}}" in
+  help)
+    echo "usage: {stem}.sh status"
+    echo "  status  0 healthy, 3 nothing to check, 1 broken; {PHRASE}"
+    exit 0 ;;
+  status) printf '%s\\n' '{line}' 'a second line the note must not carry'; exit 0 ;;
+  *) echo "usage: {stem}.sh status" >&2; exit 1 ;;
+esac
+""")
         # No phrase and no `status` verb: convention 1's usage-and-exit-1,
         # which is the finding code, and which the sweep must never see.
         cls.silent = _fixture(cls.root, "local-silent", "silent", f"""\
@@ -312,6 +327,16 @@ esac
         # omission.
         self.assertIn("declares-skip status", self.calls_made())
 
+    def test_a_healthy_note_reaches_the_notes_and_no_finding(self):
+        lines = self.out.splitlines()
+        self.assertIn("- local-declares-note: NOTE: 7706 MB, \\t 100%",
+                      lines[lines.index("notes:"):], self.out)
+        self.assertNotIn("the note must not carry", self.out)
+
+    def test_a_healthy_status_without_a_note_is_silent(self):
+        self.assertNotIn("local-declares-healthy", self.out)
+        self.assertIn("declares-healthy status", self.calls_made())
+
     def test_a_vendor_folder_s_entrypoint_is_asked_for_status(self):
         self.assertIn("declares-vendor status", self.calls_made(), self.out)
         self.assertNotIn("acme-declares-vendor", self.out)
@@ -323,9 +348,9 @@ esac
         self.assertEqual(calls, ["silent help"])
 
     def test_notes_count_declared_and_checked(self):
-        # Seven fixtures say the phrase; the three hangs are declared but never
+        # Nine fixtures say the phrase; the three hangs are declared but never
         # answered, so they are not counted as checked.
-        self.assertIn("- status sweep: 7 tool(s) declared, 4 checked",
+        self.assertIn("- status sweep: 9 tool(s) declared, 6 checked",
                       self.out.splitlines())
 
     def test_bound_is_enforced_from_the_moment_the_hang_began(self):

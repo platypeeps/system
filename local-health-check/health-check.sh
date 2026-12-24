@@ -64,6 +64,7 @@ checks:
   - status sweep: the `status` verb of every sibling tool that declares
     convention 6 — its `help` output contains the phrase `local-health-check`
     (as in "local-health-check reads these codes"). Exit 0 and 3 are silent,
+    but a 0 whose first line starts "<tool>: NOTE: " goes to the notes;
     1 is a finding carrying the tool's own first output line, and any other
     code or no answer inside 30s is a finding naming the code or the bound.
     No tool is named here: the sweep asks each folder's entrypoint, so a
@@ -522,6 +523,9 @@ fi
 # findings too: the first is a contract the tool declared and does not keep,
 # the second is a hang, and both are worth one line naming the tool.
 #
+# A 0 may still have something to say: a first line that starts
+# "<tool>: NOTE: " goes under the notes, which raise no attention (sd:15702).
+#
 # The remedy line is the tool's own first output line. Nothing here knows
 # what a 401 means for one tool and a dead container for another.
 HELP_BOUND=5
@@ -554,6 +558,7 @@ for d in "$TOOLS_ROOT"/*/; do
   fi
   grep -q 'local-health-check' "$TMPD/sweep.help" || continue
   declared=$((declared + 1))
+  tool=$(basename "$e" .sh)
   rc=0
   bounded "$STATUS_BOUND" sh "$e" status > "$TMPD/sweep.out" 2> "$TMPD/sweep.err" || rc=$?
   if [ "$BOUNDED_EXPIRED" -eq 1 ]; then
@@ -567,7 +572,8 @@ for d in "$TOOLS_ROOT"/*/; do
   # Tools prefix their verdict with their own name; do not print it twice.
   case "$first" in "$name: "*) first=${first#"$name: "} ;; esac
   case "$rc" in
-    0|3) ;;
+    0) case "$first" in "$tool: NOTE: "*) info "$name: ${first#"$tool: "}" ;; esac ;;
+    3) ;;
     1) finding "$name: ${first:-status exited 1 without a word}" \
          "run $e status by hand for the full response" ;;
     *) finding "$name: status exited $rc, which convention 6 does not define (0 healthy, 3 nothing to check, 1 broken)${first:+ — $first}" \
