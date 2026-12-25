@@ -3951,6 +3951,15 @@ class NasFullCopy(unittest.TestCase):
     def attempts(self) -> int:
         return len(self.calls.read_text().splitlines()) if self.calls.exists() else 0
 
+    def test_no_timeout_named_takes_the_first_this_machine_has(self) -> None:
+        """sd:15779: Homebrew's coreutils links `gtimeout` alone once the system ships `/usr/bin/timeout`, so the one
+        default path was gone and every night refused. With no NAS_COPY_TIMEOUT the run takes one the machine has."""
+        (self.src / "a.txt").write_text("a")
+        done = self.run_copy(NAS_COPY_TIMEOUT=None)
+        self.assertNotIn("missing", done.stdout + done.stderr)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.attempts(), 1)
+
     def lists(self) -> list[list[str]]:
         """Each rsync call's --files-from names, NUL-separated (rsync -0)."""
         out = []
