@@ -1041,7 +1041,7 @@ class MorningRunJobTest(unittest.TestCase):
     #: hidden Today row, no file written by git, no secret file read.
     DENIED = ["Bash(sd task note*--answers*)", "Bash(sd today*snooze*)", "Bash(git*--output*)"] + SECRET_DENIES
 
-    def run_job(self, reply="RESULT: filed 0, built 0, asked 0", without=None, **env):
+    def run_job(self, reply="RESULT: filed 0, built 0, asked 0", without=None, job=None, **env):
         fx = Fixture()
         self.addCleanup(fx.destroy)
         pack = fx.tmp / "pack"
@@ -1052,10 +1052,24 @@ class MorningRunJobTest(unittest.TestCase):
         env_sh.parent.mkdir(parents=True)
         env_sh.write_text(f'export SD_PACK_ROOT="{pack}"\n')
         (fx.home / "repos").mkdir()
-        fx.write_job(self.JOB.stem, self.JOB.read_text())
+        fx.write_job(self.JOB.stem, job or self.JOB.read_text())
         result = fx.exec_job(self.JOB.stem, dict(env, FAKE_CLAUDE_SAY=reply))
         argv = pathlib.Path(f"{fx.claude_log}.argv")
         return fx, result, argv.read_text() if argv.exists() else None
+
+    def test_the_packs_note_kinds_guard_has_its_place_and_no_invented_value(self):
+        """The deny pattern on `--answers` is a second line: quotes inside
+        the flag pass it. The firm guard is the pack's SD_NOTE_KINDS,
+        which reads the parsed line. Its value is the pack's to name, so
+        the job holds the place for it and exports nothing until then."""
+        text = self.JOB.read_text()
+        self.assertEqual(re.findall(r"^MR_NOTE_KINDS=.*$", text, re.M), ['MR_NOTE_KINDS=""'])
+        fx, result, _ = self.run_job()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("SD_NOTE_KINDS", fx.claude_env())
+        fx, result, _ = self.run_job(job=text.replace('MR_NOTE_KINDS=""', 'MR_NOTE_KINDS="first,second"'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(fx.claude_env().get("SD_NOTE_KINDS"), "first,second")
 
     def test_a_reply_with_no_result_line_fails_the_run(self):
         """`claude -p` exits 0 whatever the run concluded, and

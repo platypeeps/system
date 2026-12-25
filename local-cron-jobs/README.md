@@ -206,7 +206,9 @@ checkout reaches it. It holds no push, lane, review, delete, mail or
 Slack tool and loads no MCP server or settings file. Deny patterns stand
 behind the list: an answer to a waiting question (`sd task note` with
 `--answers`), a hidden Today row, a file `git` writes (`--output`) and
-the secret files a file tool must never read. A step
+the secret files a file tool must never read. The pattern on `--answers`
+is a second line: the firm guard is the pack's `SD_NOTE_KINDS`, which the
+job exports from `MR_NOTE_KINDS` once the pack names its value. A step
 that needs a tool it lacks gets a note on its item and a row under "needs
 a session"; a question for the operator is filed and waits on the
 dashboard. The reply is the run's report; it asks for attention only when
