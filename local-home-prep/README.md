@@ -31,8 +31,9 @@ repos. Run `preview`, then one `run` by hand, and read the notes. Then copy
    `--restricted` drops the settings files, `--strict-mcp-config` keeps only
    the workspace MCP server, and `--permission-mode dontAsk` denies every tool
    `--allowedTools` does not name. It may read the items and their repos, read
-   Gmail and Drive, make Gmail drafts and make a Google Doc. Send, label,
-   share and permission tools are also named in `--disallowedTools`.
+   Gmail, Drive and a spreadsheet's values, make Gmail drafts and make a Google
+   Doc. Send, label, share and permission tools are also named in
+   `--disallowedTools`.
 3. **Apply.** `home_prep.py apply` judges the run by the result object
    `--output-format json` prints, not by the exit code. Then it writes one note
    per item the reply names. The job never moves an item's status.
