@@ -34,6 +34,8 @@ into this machine's `<config>/cron-jobs/jobs/<host>/` on the hub, then run
    It lists the subjects the queue rejected in the last 90 days, through
    `sd store items` and `sd-db review export`. Then `claude -p` runs on Sonnet
    with read-only tools and `prompt.md`, and replies with suggestions as JSON.
+   A deny list keeps its file tools off secret files (`.env`, key files,
+   `secrets/`): `--restricted` drops the operator's own deny rules (sd:15853).
    The prompt goes in on stdin, so the job log names the flags only. The model
    may read the transcripts, the cron job logs and each `<repo>/lane/logs`
    folder under the pack's lane root (sd:15608), not the lanes' worktrees or
