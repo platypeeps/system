@@ -2954,9 +2954,38 @@ cmd_logs() {
 # stopped again, opens its own report and closes the older one on this host,
 # with the exceptions the README names (pack sd:4641). The host stays in each
 # line, as every host files under one job name.
+# The longest wait between two slots of a job that has several a day, in
+# seconds, from its hour field: 1 h for `*`, N h for `*/N`, the widest
+# gap of a list. Fails for one slot a day and for a field it cannot read.
+slot_gap() { # hour field
+  local hours h first="" prev="" gap=0
+  hours="$(expand_field "$1" 24 0)" || return 1
+  [ -n "$hours" ] || { echo 3600; return 0; }
+  for h in $(printf '%s\n' "$hours" | tr ',' '\n' | sort -n -u); do
+    h="${h#"${h%%[!0]*}"}"; h="${h:-0}"
+    [ -n "$first" ] || first="$h"
+    [ -z "$prev" ] || [ $((h - prev)) -le "$gap" ] || gap=$((h - prev))
+    prev="$h"
+  done
+  [ "$prev" != "$first" ] || return 1
+  [ $((first + 24 - prev)) -le "$gap" ] || gap=$((first + 24 - prev))
+  echo $((gap * 3600))
+}
+
+# When this machine last booted or woke, as an epoch; 0 when neither reads.
+awake_since() {
+  local at latest=0
+  for at in $(sysctl -n kern.waketime kern.boottime 2>/dev/null \
+      | sed -n 's/.*[^u]sec = *\([0-9][0-9]*\).*/\1/p'); do
+    [ "${#at}" -gt 12 ] || [ "$at" -le "$latest" ] || latest="$at"
+  done
+  echo "$latest"
+}
+
 cmd_watchdog() {
-  local job dom dow max age ref now stale last at reason since=""
+  local job dom dow max age ref now stale last at reason since="" gap short woke
   now=$(date +%s)
+  woke="$(awake_since)"
   stale="$LOG_DIR/.watchdog-stale"
   : > "$stale"
   for job in $(all_jobs); do
@@ -2988,9 +3017,22 @@ cmd_watchdog() {
     set -- $JOB_SCHEDULE
     set +f
     dom="$3"; dow="$5"
+    short=""
     if [ "$dow" != "*" ]; then max=$((8 * 86400))
     elif [ "$dom" != "*" ]; then max=$((32 * 86400))
-    else max=$((26 * 3600)); fi
+    else
+      max=$((26 * 3600))
+      # Several slots a day: 26 h let a 5-minute or hourly job that
+      # stopped read `ok` for up to two days of 10:00 runs. Its age is
+      # the longest wait between two slots, its limit (a run may last
+      # that long while later slots skip) and an hour for a late start:
+      # 4 h for an hourly job with the default limit. No limit keeps
+      # 26 h: such a run may last any time.
+      if gap="$(slot_gap "$2")" && [ "$JOB_TIMEOUT_SECONDS" -gt 0 ] \
+          && [ $((gap + JOB_TIMEOUT_SECONDS + 3600)) -lt "$max" ]; then
+        max=$((gap + JOB_TIMEOUT_SECONDS + 3600)) short=1
+      fi
+    fi
     # A paused routine's skip is a tick: launchd still fires it (sd:12279).
   last=$(last_log_line "$job" '(done|FAILED rc=[0-9]+|skipped: paused)' | awk '{print $2}')
     if [ -z "$last" ]; then
@@ -3007,7 +3049,10 @@ cmd_watchdog() {
       continue
     fi
     age=$(( now - at ))
-    if [ "$age" -gt "$max" ]; then
+    # A machine that slept through the slots owes them only once it has
+    # been awake that long: on wake, launchd starts this run and the
+    # missed slots together.
+    if [ "$age" -gt "$max" ] && { [ -z "$short" ] || [ $((now - woke)) -gt "$max" ]; }; then
       echo "- $job: $ref $(( age / 3600 ))h ago (cadence allows $(( max / 3600 ))h)" >> "$stale"
       since="$since$job: $ref $(date -r "$at" '+%Y-%m-%d %H:%M')
 "
@@ -3182,8 +3227,11 @@ case "${1:-}" in
                decide -- and a marker from an earlier boot is debris.
   logs         tail a job's log (default 40 lines)
   watchdog     flag installed jobs with no finished run within their cadence
-               (daily/weekly/monthly from the schedule); a stale job prints an
-               SD_REPORT_ATTENTION line, so its report reaches Reports and Today
+               (daily/weekly/monthly from the schedule; a job with several
+               slots a day: the longest wait between two, its limit and an
+               hour, counted only while the machine is awake); a stale job
+               prints an SD_REPORT_ATTENTION line, so its report reaches
+               Reports and Today
   exec         internal: what the LaunchAgent invokes
   reinstall-after-run
                internal: what the reinstall helper invokes; waits up to

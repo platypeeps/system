@@ -6701,18 +6701,25 @@ class WatchdogTest(unittest.TestCase):
         self.agents = self.fx.home / "Library" / "LaunchAgents"
         self.agents.mkdir(parents=True)
 
-    def install(self, job, installed_ago):
-        self.fx.write_job(job, 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+    def install(self, job, installed_ago, schedule="0 3 * * *", limit=""):
+        self.fx.write_job(job, f'JOB_SCHEDULE="{schedule}"\nJOB_COMMAND="true"\n'
+                          + (f'JOB_TIMEOUT="{limit}"\n' if limit else ""))
         plist = self.agents / f"local.system-tools.cron.{job}.plist"
         plist.write_text("<plist/>\n")
         then = time.time() - installed_ago
         os.utime(plist, (then, then))
 
-    def watchdog(self, day="", now=""):
+    def watchdog(self, day="", now="", woke=0):
         # FAKE_DAY stands for the run's date, which the reason must not carry;
-        # FAKE_NOW for the clock the ages are measured from.
+        # FAKE_NOW for the clock the ages are measured from. `woke` is how
+        # long ago, in seconds, the machine booted or woke; 0 is never.
         stub = self.fx.tmp / "day-bin" / "date"
         stub.parent.mkdir(exist_ok=True)
+        at = int(time.time()) - woke if woke else 0
+        sysctl = stub.parent / "sysctl"
+        sysctl.write_text("#!/bin/sh\nshift\nfor key in \"$@\"; do "
+                          f"echo '{{ sec = {at}, usec = 661834 }} Wed Sep 16 08:16:22 2026'; done\n")
+        sysctl.chmod(0o755)
         stub.write_text('#!/bin/sh\n[ -n "$FAKE_DAY" ] && [ "$1" = "+%Y-%m-%d" ] && { echo "$FAKE_DAY"; exit 0; }\n'
                         '[ -n "$FAKE_NOW" ] && [ "$1" = "+%s" ] && { echo "$FAKE_NOW"; exit 0; }\n'
                         'exec /bin/date "$@"\n')
@@ -6923,6 +6930,47 @@ class WatchdogTest(unittest.TestCase):
         self.assertEqual(later, first)
         self.assertEqual(len({" ".join(r) for r in (first, unreadable, finished, finished_again)}), 4,
                          (first, unreadable, finished, finished_again))
+
+    def test_a_job_with_slots_through_the_day_is_stale_within_hours(self):
+        """Every job with no day field had 26 h, so a 5-minute or hourly
+        job that stopped stayed `ok` for up to two days of 10:00 reads.
+        The age is now the longest wait between two slots, the job's
+        limit (a run may last that long while later slots skip) and an
+        hour: 4 h for an hourly job with the default 2 h limit."""
+        for schedule, limit, fresh, stale in (
+                ("15 * * * *", "", 3, 5),         # 1 h + 2 h + 1 h
+                ("*/5 * * * *", "5m", 1, 3),      # 1 h + 5 m + 1 h
+                ("0 */4 * * *", "", 6, 8),        # 4 h + 2 h + 1 h
+                ("30 4,16 * * *", "", 14, 16),    # 12 h + 2 h + 1 h
+                ("30 16,04 * * *", "1h", 13, 15),  # 12 h + 1 h + 1 h
+        ):
+            for hours, word in ((fresh, "ok      demo"), (stale, f"STALE   demo (last finished run {stale}h ago)")):
+                with self.subTest(schedule=schedule, hours=hours):
+                    self.install("demo", 5 * 86400, schedule, limit)
+                    (self.fx.logs / "demo.log").write_text(f"[demo] {self.stamp(hours * 3600 + 60)} done\n")
+                    self.assertIn(word, self.watchdog().stdout)
+
+    def test_a_daily_job_and_one_with_no_limit_keep_26_hours(self):
+        # One slot a day is the old case. With JOB_TIMEOUT=0 a run may
+        # last any time, so only the old age is safe to claim.
+        for schedule, limit in (("0 3 * * *", ""), ("15 * * * *", "0")):
+            with self.subTest(schedule=schedule):
+                self.install("demo", 5 * 86400, schedule, limit)
+                (self.fx.logs / "demo.log").write_text(f"[demo] {self.stamp(25 * 3600)} done\n")
+                self.assertIn("ok      demo", self.watchdog().stdout)
+                (self.fx.logs / "demo.log").write_text(f"[demo] {self.stamp(27 * 3600)} done\n")
+                self.assertIn("STALE   demo (last finished run 27h ago)", self.watchdog().stdout)
+
+    def test_a_machine_that_just_woke_is_given_the_same_age_awake(self):
+        """A laptop asleep overnight runs the watchdog and its missed
+        slots together on wake: the hourly job's last run is hours old
+        and it is not stale yet. Only time awake past the age is."""
+        self.install("demo", 5 * 86400, "15 * * * *")
+        (self.fx.logs / "demo.log").write_text(f"[demo] {self.stamp(9 * 3600)} done\n")
+        self.assertIn("ok      demo", self.watchdog(woke=600).stdout)
+        self.assertIn("ok      demo", self.watchdog(woke=3 * 3600).stdout)
+        self.assertIn("STALE   demo (last finished run 9h ago)", self.watchdog(woke=5 * 3600).stdout)
+        self.assertIn("STALE   demo (last finished run 9h ago)", self.watchdog().stdout)
 
     def test_an_unreadable_run_time_is_stale_not_fresh(self):
         self.install("demo", 3600)
