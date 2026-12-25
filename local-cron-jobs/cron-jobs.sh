@@ -938,16 +938,34 @@ stop_tee() {
 # database call held the next slots off for as long as it hung. A timeout or
 # failure is logged, returns 1 and leaves the job's exit code alone.
 # CRON_JOBS_REPORT_TIMEOUT is the bound in seconds (default 60).
+# REPORT_REFUSED is 1 after a call the hub answered with its refusal of a
+# run it already filed with other text: the one failure no later call can
+# pass. Its exit code is 1, as for a hub that is down, so the words are
+# the answer (the pack's reporting.py). A bound that expired, any other
+# answer and words that have changed are a failure, which keeps the run.
+REPORT_REFUSED=""
 record_run_report() { # job, run identity, start, end, exit, log offset
-  local report_sd
+  local report_sd said rc=0
+  REPORT_REFUSED=""
   report_sd="${SD_REPORT_BIN:-$(command -v sd 2>/dev/null || true)}"
-  if [ -z "$report_sd" ] || ! st_bounded "${CRON_JOBS_REPORT_TIMEOUT:-60}" \
+  said="$(mktemp 2>/dev/null || echo /dev/stderr)"
+  if [ -z "$report_sd" ]; then
+    rc=1
+  else
+    st_bounded "${CRON_JOBS_REPORT_TIMEOUT:-60}" \
       "$report_sd" reports ingest "$1" --run-id "$2" \
       --started "$3" --ended "$4" --exit-code "$5" --offset "$6" \
-      --log "$LOG_DIR/$1.log" --json >/dev/null; then
-    echo "[$1] report was not recorded in the workflow database; source remains in $LOG_DIR/$1.log (offset $6, run $2)" >&2
-    return 1
+      --log "$LOG_DIR/$1.log" --json >/dev/null 2>"$said" || rc=$?
   fi
+  if [ "$said" != /dev/stderr ]; then
+    cat "$said" >&2
+    [ "$rc" -eq 0 ] || [ "$rc" -eq 124 ] ||
+      ! grep -q 'this report identity already has different evidence' "$said" || REPORT_REFUSED=1
+    rm -f "$said"
+  fi
+  [ "$rc" -ne 0 ] || return 0
+  echo "[$1] report was not recorded in the workflow database; source remains in $LOG_DIR/$1.log (offset $6, run $2)" >&2
+  return 1
 }
 
 # A report that did not reach the database carries findings nothing else
@@ -1011,34 +1029,11 @@ file_run_report() { # job, log offset, run identity, start, end, exit
   else
     rm -f "$inflight.tmp"
   fi
-  local filed=""
-  if record_run_report "$1" "$3" "$4" "$5" "$6" "$2"; then
-    filed=1
-  elif ! report_unrecorded "$1" "$2" "$3" "$4" "$5" "$6"; then
-    return 0
+  if record_run_report "$1" "$3" "$4" "$5" "$6" "$2" \
+      || report_unrecorded "$1" "$2" "$3" "$4" "$5" "$6"; then
+    [ -z "$own" ] || rm -f "$inflight"
+    drop_carry "$1"
   fi
-  [ -z "$own" ] || rm -f "$inflight"
-  drop_carry "$1"
-  [ -z "$filed" ] || drop_refused "$1" "$6"
-}
-
-# A queue the hub did not take at this run's start, asked once more now
-# that the hub took this run's own report. A second no beside that yes is
-# no outage: the hub refuses the record, as it does a run it already
-# filed whose replay reads other text (sd:15853). Such a record stayed
-# for good: it held the log's rotation and the place of every later lost
-# report. It goes, named in the log, where its lines stay.
-# Not asked when this run failed and the queue's runs did not: the slice
-# runs to the log's end, so a clean run would file this run's failure.
-drop_refused() { # job, this run's exit
-  local pending="$LOG_DIR/.$1.unreported"
-  [ -n "$REPLAY_HELD" ] || return 0
-  [ "$2" -eq 0 ] || [ "$REPLAY_HELD" != 0 ] || return 0
-  replay_unrecorded "$1"
-  [ -n "$REPLAY_HELD" ] && [ -f "$pending" ] || return 0
-  echo "[$1] $(date '+%Y-%m-%dT%H:%M:%S%z') dropped the report queue the hub refused twice while it took this run's report: $(tr '\n' ';' < "$pending")" >&2
-  rm -f "$pending"
-  REPLAY_HELD=""
 }
 
 # Files the pending runs' reports as one, under the lock. A slice runs to
@@ -1046,16 +1041,18 @@ drop_refused() { # job, this run's exit
 # holds every pending run's lines, and filed one by one a clean run took
 # the failure lines of the runs after it (sd:15853). The one report is
 # that oldest slice under the newest failed run, else the newest run: a
-# failure keeps its exit code and grade, and no clean run files one. A
-# report that fails keeps every line and sets REPLAY_HELD to the filed
-# run's exit code (drop_refused). A bare offset, from a runner before
-# sd:8808, leaves the file in REPLAY_CARRY.
-REPLAY_HELD=""
+# failure keeps its exit code and grade, and no clean run files one.
+# A report that fails keeps every line for the next run, with one
+# exception: a run the hub refuses because it already filed it with other
+# text (REPORT_REFUSED). No later call can pass, so that record held the
+# log's rotation and every later lost report for good. Its line alone
+# goes, named in the log, and the rest files again without it.
+# A bare offset, from a runner before sd:8808, leaves the file in
+# REPLAY_CARRY.
 replay_unrecorded() { # job
   local pending="$LOG_DIR/.$1.unreported" offset run started ended code left="" bare="" used=""
-  local low="" p_run="" p_started="" p_ended="" p_code=""
+  local low p_run p_started p_ended p_code rest
   REPLAY_CARRY=""
-  REPLAY_HELD=""
   # A run killed while it filed its report left its line in its own
   # file. Run ids sort by time, so the glob's order is the runs'; the
   # first that cannot move stops the rest, which keeps that order.
@@ -1086,10 +1083,6 @@ replay_unrecorded() { # job
       echo "[$1] dropped a malformed retry record: $offset $run $started $ended $code" >&2
       used=1; continue
     fi
-    [ -n "$low" ] && [ "$low" -le "$offset" ] || low="$offset"
-    if [ "$code" -ne 0 ] || [ "${p_code:-0}" -eq 0 ]; then
-      p_run="$run" p_started="$started" p_ended="$ended" p_code="$code"
-    fi
     left="$left$offset $run $started $ended $code
 "
   done < "$pending"
@@ -1099,13 +1092,30 @@ replay_unrecorded() { # job
     echo "[$1] dropped a torn retry record: $offset $run $started $ended $code" >&2
     used=1
   fi
-  if [ -n "$left" ]; then
+  while [ -n "$left" ]; do
+    low="" p_run="" p_started="" p_ended="" p_code="" rest=""
+    while read -r offset run started ended code; do
+      [ -n "$low" ] && [ "$low" -le "$offset" ] || low="$offset"
+      if [ "$code" -ne 0 ] || [ "${p_code:-0}" -eq 0 ]; then
+        p_run="$run" p_started="$started" p_ended="$ended" p_code="$code"
+      fi
+    done <<QUEUE
+$(printf '%s' "$left")
+QUEUE
     if record_run_report "$1" "$p_run" "$p_started" "$p_ended" "$p_code" "$low"; then
       left="" used=1
-    else
-      REPLAY_HELD="$p_code"
+      break
     fi
-  fi
+    [ -n "$REPORT_REFUSED" ] || break
+    while read -r offset run started ended code; do
+      [ "$run" = "$p_run" ] || rest="$rest$offset $run $started $ended $code
+"
+    done <<QUEUE
+$(printf '%s' "$left")
+QUEUE
+    echo "[$1] dropped the retry record of run $p_run: the hub already holds its report, with other text" >&2
+    left="$rest" used=1
+  done
   # Rewrite only when a line was filed or skipped as malformed, through a
   # temp file renamed over the record: a failed write keeps the old record
   # whole, and its filed runs replay again, which ingest folds by run id.

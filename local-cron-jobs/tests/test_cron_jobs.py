@@ -4814,12 +4814,16 @@ class EveryRunLeavesAnOutcomeTest(unittest.TestCase):
 
 # The fake `sd`: one line per call, its arguments, then it exits with
 # FAKE_SD_EXIT (0 when unset); FAKE_SD_FAIL_RUN fails that run id alone. FAKE_SD_SLEEP, when set, makes it hang first.
+# FAKE_SD_REFUSE_RUN answers that run id as the hub does a run it filed with other text; FAKE_SD_SLOW_RUN hangs on it.
 # FAKE_SD_PIDS, when set, gets its pid, so a case can end a call it orphaned.
 FAKE_SD = """#!/bin/sh
 [ -z "$FAKE_SD_PIDS" ] || echo $$ >> "$FAKE_SD_PIDS"
 printf '%s\\n' "$*" >> "$FAKE_SD_LOG"
 [ -z "$FAKE_SD_SLEEP" ] || sleep "$FAKE_SD_SLEEP"
 case " $* " in *" --run-id $FAKE_SD_FAIL_RUN "*) [ -z "$FAKE_SD_FAIL_RUN" ] || exit 3 ;; esac
+case " $* " in *" --run-id $FAKE_SD_SLOW_RUN "*) [ -z "$FAKE_SD_SLOW_RUN" ] || sleep 30 ;; esac
+case " $* " in *" --run-id $FAKE_SD_REFUSE_RUN "*) [ -z "$FAKE_SD_REFUSE_RUN" ] ||
+  { echo "sd: this report identity already has different evidence" >&2; exit 1; } ;; esac
 exit "${FAKE_SD_EXIT:-0}"
 """
 
@@ -5399,26 +5403,46 @@ class RunReportTest(unittest.TestCase):
         self.assertEqual(self.ingests()[0], (second[0], "0", first[2]))
         self.assertEqual(len(self.ingests()), 2)
 
-    def test_a_queue_the_hub_refuses_beside_this_runs_report_goes(self):
+    def test_a_run_the_hub_already_holds_leaves_the_queue(self):
         """The hub filed a run's report but the runner did not hear so,
         and its replay reads other text: the hub refuses that identity on
         every run. The record then held the log's rotation, and every
-        later lost report's place, for good. A queue the hub refuses at a
-        run's start and again right after it took that run's own report
-        is refused, not lost to an outage: it goes, and the log says so."""
+        later lost report's place, for good (sd:15853). The hub's own
+        refusal drops that record, named in the log, and no other."""
         lost = self.lose("exit 7")
         self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
         self.sd_log.unlink()
-        result = self.exec_job(FAKE_SD_FAIL_RUN=lost[0])
+        result = self.exec_job(FAKE_SD_REFUSE_RUN=lost[0])
         self.assertEqual(result.returncode, 0)
-        self.assertEqual([run == lost[0] for run, _, _ in self.ingests()], [True, False, True])
+        self.assertEqual([run == lost[0] for run, _, _ in self.ingests()], [True, False])
         self.assertFalse((self.fx.logs / ".demo.unreported").exists())
         self.assertRegex((self.fx.logs / "demo.log").read_text() + result.stderr,
-                         rf"\[demo\] \S+ dropped the report queue the hub refused twice .*{lost[0]}")
-        # The next lost report has the queue to itself.
+                         rf"\[demo\] dropped the retry record of run {lost[0]}: the hub already holds its report")
+
+    def test_a_run_the_hub_already_holds_does_not_take_the_others_with_it(self):
+        # One report stands for the queue, so a refusal of its identity
+        # must not lose the run an outage kept back.
+        outage, held = self.lose("exit 5"), self.lose("exit 7")
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
         self.sd_log.unlink()
-        again = self.lose("exit 7")
-        self.assertEqual((self.fx.logs / ".demo.unreported").read_text().split()[1], again[0])
+        self.exec_job(FAKE_SD_REFUSE_RUN=held[0])
+        self.assertEqual(self.ingests()[:2], [(held[0], "7", outage[2]), (outage[0], "5", outage[2])])
+        self.assertEqual(len(self.ingests()), 3)
+        self.assertFalse((self.fx.logs / ".demo.unreported").exists())
+
+    def test_a_queue_the_hub_does_not_answer_in_time_stays(self):
+        """A lost queue is a lost report. Only the hub's own refusal drops
+        a record: a call past its bound, with this run's own report
+        taken, keeps the queue for the next run (sd:15853 review)."""
+        lost = self.lose("exit 7")
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        self.sd_log.unlink()
+        result = self.exec_job(FAKE_SD_SLOW_RUN=lost[0], CRON_JOBS_REPORT_TIMEOUT="2")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn(False, [run == lost[0] for run, _, _ in self.ingests()], "this run's report was filed")
+        pending = self.fx.logs / ".demo.unreported"
+        self.assertTrue(pending.exists(), (self.fx.logs / "demo.log").read_text() + result.stderr)
+        self.assertEqual(pending.read_text().split()[1], lost[0])
 
     def test_a_queue_stays_while_the_hub_takes_no_report_at_all(self):
         # An outage is no refusal: with nothing filed, nothing is dropped.
@@ -5446,16 +5470,14 @@ class RunReportTest(unittest.TestCase):
         # REGRESSION (sd:8807 lane review). The replay truncated and rewrote
         # the only record even when no report was filed, so a failed write
         # (ENOSPC, a short write, a kill) could erase every pending run.
-        # The lost run is clean and the next one fails, so the queue is
-        # not asked again once that run's own report is in: its slice
-        # would hand the clean run this run's failure (drop_refused).
-        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="exit 7"\n')
         self.exec_job(FAKE_SD_EXIT="3")
         pending = self.fx.logs / ".demo.unreported"
         lost = self.ingests()[0][0]
         before = pending.read_bytes()
         os.utime(pending, (1_000_000, 1_000_000))
-        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="exit 7"\n')
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        # A failure with no refusal in it (an outage, an error): asked once.
         self.exec_job(FAKE_SD_FAIL_RUN=lost)
         self.assertEqual([run == lost for run, _, _ in self.ingests()], [True, True, False])
         self.assertEqual(pending.read_bytes(), before)
