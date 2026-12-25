@@ -12,6 +12,7 @@ run through `cron-jobs.sh exec` the way launchd runs it, with SD_PACK_ROOT
 set only in the fixture's env.sh.
 """
 
+import fnmatch
 import os
 import pathlib
 import re
@@ -947,6 +948,42 @@ SECRET_DENIES = ["Read(//**/.env)", "Read(//**/.env.*)", "Read(//**/secrets/**)"
                  "Read(//**/*-key.pem)", "Read(//**/*.p12)", "Read(//**/*.pfx)", "Read(//**/id_rsa)",
                  "Read(//**/id_ecdsa)", "Read(//**/id_ed25519)", "Read(//**/.netrc)", "Read(//**/.pypirc)",
                  "Read(~/.ssh/**)", "Read(~/.config/gh/hosts.yml)", "Read(~/.aws/credentials)"]
+
+
+class DependabotDailyJobTest(unittest.TestCase):
+    """The daily sweep reads Dependabot PR prose and changelogs others
+    wrote, and its file tools reach every checkout (sd:15853).
+    --restricted drops the operator's own Read deny rules, so nothing
+    kept them off a checkout's .env, and `find -exec` ran any program."""
+
+    JOB = EXAMPLES / "dependabot-daily.job"
+    FIND = ["Bash(find* -exec*)", "Bash(find* -delete*)", "Bash(find* -fprint*)"]
+    DENIED = ["Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch", "Bash(git push --force:*)",
+              "Bash(git push -f:*)", "Bash(gh pr merge --admin:*)"] + FIND + SECRET_DENIES
+
+    def test_the_sweep_reads_no_secret_file_and_its_find_only_lists(self):
+        fx = Fixture()
+        self.addCleanup(fx.destroy)
+        (fx.home / "repos").mkdir()
+        fx.write_job(self.JOB.stem, self.JOB.read_text())
+        result = fx.exec_job(self.JOB.stem, {"FAKE_CLAUDE_SAY": "RESULT: swept"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        argv = fx.claude_argv()
+        self.assertEqual(re.findall(r"Bash\([^)]*\)|\S+", argv[argv.index("--disallowedTools") + 1]), self.DENIED)
+        self.assertIn("Bash(find:*)", argv[argv.index("--allowedTools") + 1])
+
+    def test_the_find_denies_leave_the_routines_one_call_alone(self):
+        """A `*` in a rule matches any text, so fnmatch stands in for it.
+        The routine's one find call lists checkouts; no deny may hold
+        it, or the sweep finds no repository."""
+        patterns = [rule[len("Bash("):-1] for rule in self.FIND]
+
+        def denied(command):
+            return any(fnmatch.fnmatchcase(command, pattern) for pattern in patterns)
+        self.assertFalse(denied('find "$HOME/repos" -mindepth 2 -maxdepth 3 -name .git'))
+        for command in ("find . -name x -exec rm {} ;", "find . -execdir sh -c x ;", "find . -name x -delete",
+                        "find . -fprint out", "find . -fprintf out %p"):
+            self.assertTrue(denied(command), command)
 
 
 class KissAuditJobTest(unittest.TestCase):
