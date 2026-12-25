@@ -2394,7 +2394,7 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
             for new in re.findall(r"Bash\(sd db ([^)]*)\)", text):
                 with self.subTest(job=job.name, grant=new):
                     self.assertIn(f"Bash(sd-db {new})", text)
-        self.assertEqual(granting, ["dependabot-daily.job", "kiss-audit-weekly.job"])
+        self.assertEqual(granting, ["dependabot-daily.job", "kiss-audit-weekly.job", "morning-triage.job"])
 
     def test_the_lane_run_example_outwaits_the_lane_unwind(self):
         # pack sd:9392 row 6: a lane run's TERM unwind (GROUP_CLEANUP_SECONDS,

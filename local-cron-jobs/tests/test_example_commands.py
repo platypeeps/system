@@ -994,7 +994,7 @@ class MorningTriageJobTest(unittest.TestCase):
             self.assertIn(name, prompt)
             self.assertTrue((PINNED_PACK / name).stat().st_size, f"the pinned pack has no {name}")
         for limit in ("no operator is present", "write no --answers", "Never acknowledge an alert",
-                      "is a claim under 24 hours old", "'fence: holder:'", "Never use sudo"):
+                      "close no item as fixed", "is a claim under 24 hours old", "'fence: holder:'", "Never use sudo"):
             self.assertIn(limit, prompt)
 
     def test_it_asks_for_attention_through_two_lines_that_do_not_move(self):
