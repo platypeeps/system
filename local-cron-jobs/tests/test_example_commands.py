@@ -52,10 +52,15 @@ class PackRootFromEnvShTest(unittest.TestCase):
                     program.parent.mkdir(parents=True, exist_ok=True)
                     program.write_text(RECORDER)
                     program.chmod(0o755)
-                # kiss-audit feeds this pack file to claude as its prompt.
+                # kiss-audit feeds this pack file to claude as its prompt,
+                # the morning run its three.
                 prompt = pack / "skills/sd-next/references/kiss-audit.md"
                 prompt.parent.mkdir(parents=True, exist_ok=True)
                 prompt.write_text("pack kiss audit, 'quoted' `x` $(no)\n")
+                for name in MORNING_TEXTS:
+                    (pack / "skills" / name).parent.mkdir(parents=True, exist_ok=True)
+                    (pack / "skills" / name).write_text(f"custom pack {name}\n")
+                (fx.home / "repos").mkdir()
                 # The working folders the examples name beside the checkout.
                 for sibling in ("local-agent-meter",):
                     (fx.tmp / sibling).mkdir(exist_ok=True)
@@ -63,15 +68,13 @@ class PackRootFromEnvShTest(unittest.TestCase):
                 env_sh.parent.mkdir(parents=True)
                 env_sh.write_text(f'export SD_PACK_ROOT="{pack}"\nexport PACK_MARKER="{marker}"\n')
                 fx.write_job(job.stem, job.read_text())
-                said = {"FAKE_CLAUDE_SAY": "RESULT: filed 0, built 0, asked 0"} if job.stem == "morning-triage" else None
-                result = fx.exec_job(job.stem, said)
+                result = fx.exec_job(job.stem)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 ran = marker.read_text().splitlines() if marker.exists() else []
-                if job.stem == "morning-triage":
-                    # The model reads the path in its own shell, after env.sh:
-                    # the prompt holds the expression, not a value from load.
+                if job.stem == "morning-run":
                     argv = pathlib.Path(f"{fx.claude_log}.argv").read_text()
-                    self.assertIn("echo ${SD_PACK_ROOT:-$HOME/repos/platypeeps/sd-workflow}", argv)
+                    for name in MORNING_TEXTS:
+                        self.assertIn(f"custom pack {name}\n", argv)
                     self.assertEqual(ran, [])
                     continue
                 if job.stem == "kiss-audit-weekly":
@@ -930,96 +933,126 @@ class ReportRefusalWordsTest(unittest.TestCase):
         self.assertIn(words, (PINNED_PACK / "lib" / "sd_db" / "reporting.py").read_text())
 
 
-class MorningTriageJobTest(unittest.TestCase):
-    """The morning triage (sd:15853): one unattended run of the pack's
-    triage and machine health files on the hub. The job file is the whole
-    of it, so its tools, its limits and its result line are pinned here."""
+#: The pack texts the morning run feeds to claude, under the pack's skills/.
+MORNING_TEXTS = ("sd-next/references/triage.md", "sd-next/references/health.md",
+                 "_shared/references/decide-ask-record.md")
 
-    JOB = EXAMPLES / "morning-triage.job"
-    #: What the run must never hold: a push, a merge or lane verb, a review,
-    #: a delete, a build cancel, an alert close, a fetch from the network.
-    NEVER = ("sd-ship", "gh", "git push", "git -C", "rm", "sudo", "curl", "crontab",
-             "sd builds cancel", "sd reports acknowledge")
-    #: Rules so wide that they hold one of those.
-    TOO_WIDE = ("git:*", "sd:*", "sd task:*", "sd builds:*", "sd reports:*", "launchctl:*", "sh:*", "bash:*")
 
-    def run_job(self, reply="RESULT: filed 0, built 0, asked 0"):
+class MorningRunJobTest(unittest.TestCase):
+    """The morning run (sd:15853; the pack's session-automations design,
+    section 5): one unattended run of the pack's triage and machine health
+    texts on the hub. The job file is the whole of it, so its tool list,
+    its prompt and its slot are pinned here."""
+
+    JOB = EXAMPLES / "morning-run.job"
+    HEALTH = "<checkout>/local-health-check/health-check.sh"
+    #: Every rule the run holds. A new one is a change of its authority.
+    ALLOWED = sorted([
+        "Read", "Grep", "Glob",
+        "Bash(sd today:*)", "Bash(sd task show:*)", "Bash(sd note list:*)", "Bash(sd store items:*)",
+        "Bash(sd reports list:*)", "Bash(sd builds list:*)", "Bash(sd builds pickup)", "Bash(sd gate status:*)",
+        "Bash(sd db repo list:*)", "Bash(sd-db repo list:*)",
+        "Bash(sd task status:*)", "Bash(sd task note:*)", "Bash(sd task edit:*)", "Bash(sd task add:*)",
+        "Bash(sd builds build:*)", "Bash(sd builds cancel:*)",
+        "Bash(git log:*)", "Bash(git show:*)", "Bash(git status:*)", "Bash(git diff:*)",
+        f"Bash({HEALTH} check:*)",
+    ])
+
+    def run_job(self, reply="", without=None):
         fx = Fixture()
         self.addCleanup(fx.destroy)
+        pack = fx.tmp / "pack"
+        for name in MORNING_TEXTS:
+            (pack / "skills" / name).parent.mkdir(parents=True, exist_ok=True)
+            (pack / "skills" / name).write_text("" if name == without else f"the pack's {name}, 'quoted' `x` $(no)\n")
+        env_sh = fx.home / ".config" / "shell" / "env.sh"
+        env_sh.parent.mkdir(parents=True)
+        env_sh.write_text(f'export SD_PACK_ROOT="{pack}"\n')
+        (fx.home / "repos").mkdir()
         fx.write_job(self.JOB.stem, self.JOB.read_text())
         result = fx.exec_job(self.JOB.stem, {"FAKE_CLAUDE_SAY": reply})
         argv = pathlib.Path(f"{fx.claude_log}.argv")
-        return fx, result, argv.read_text().splitlines() if argv.exists() else []
+        return fx, result, argv.read_text() if argv.exists() else None
 
-    def flag(self, argv, name):
-        return argv[argv.index(name) + 1]
+    def flag(self, fx, argv, name):
+        lines = argv.splitlines()
+        return lines[lines.index(name) + 1].replace(str(fx.folder.parent), "<checkout>")
 
-    def test_the_run_holds_only_its_named_tools_and_no_mcp_server(self):
+    def test_the_morning_job_allows_no_push_merge_delete_or_send(self):
         fx, result, argv = self.run_job()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for word in ("--restricted", "--strict-mcp-config", "dontAsk"):
-            self.assertIn(word, argv)
-        self.assertNotIn("--dangerously-skip-permissions", argv)
-        self.assertNotIn("--mcp-config", argv)
-        self.assertEqual(self.flag(argv, "--model"), "sonnet")
-        rules = re.findall(r"Bash\(([^)]*)\)|(\S+)", self.flag(argv, "--allowedTools"))
-        commands = [bash for bash, _ in rules if bash]
-        self.assertEqual(sorted(tool for _, tool in rules if tool), ["Glob", "Grep", "Read"])
-        for command in commands:
-            self.assertNotIn(command, self.TOO_WIDE)
-            self.assertFalse(command.startswith(self.NEVER), f"{command!r} is a tool the run must not hold")
-        # What the two runs need: reads, item moves, a build press, a repair.
-        for needed in ("sd task status:*", "sd task edit:*", "sd task note:*", "sd task add:*",
-                       "sd builds build:*", "sd reports list:*", "sd gate status:*",
-                       f"{fx.folder / 'cron-jobs.sh'} run:*", "launchctl kickstart:*"):
-            self.assertIn(needed, commands)
-        denied = self.flag(argv, "--disallowedTools")
-        for rule in ("Write", "Edit", "Agent", "Bash(git push:*)", "Bash(sd-ship:*)", "Bash(rm:*)",
-                     "Bash(sd builds cancel:*)", "Bash(sd reports acknowledge:*)"):
-            self.assertIn(rule, denied)
+        # Unlisted is refused, and no settings file or MCP server adds a tool.
+        self.assertEqual(self.flag(fx, argv, "--permission-mode"), "dontAsk")
+        for word in ("--restricted", "--strict-mcp-config"):
+            self.assertIn(word, argv.splitlines())
+        for word in ("--mcp-config", "--dangerously-skip-permissions"):
+            self.assertNotIn(word, argv)
+        self.assertEqual(self.flag(fx, argv, "--tools"), "Bash,Glob,Grep,Read")
+        allowed = self.flag(fx, argv, "--allowedTools")
+        self.assertEqual(sorted(re.findall(r"Bash\([^)]*\)|\S+", allowed)), self.ALLOWED)
+        for name in ("push", "merge", "sd-ship", "gh ", "rm ", "sudo", "curl", "fetch", "mail", "slack",
+                     "notion", "drive", "mcp__", "write", "edit", "acknowledge", "kickstart"):
+            self.assertNotIn(name, allowed.replace(self.HEALTH, "").replace("sd task edit", "").lower())
+        # A `*` inside a rule would let one grant reach another command.
+        for rule in self.ALLOWED:
+            self.assertNotIn("*", rule.removesuffix(":*)"), rule)
+        # The run answers no waiting question and hides no Today row.
+        self.assertEqual(self.flag(fx, argv, "--disallowedTools"),
+                         "Bash(sd task note*--answers*) Bash(sd today*snooze*)")
 
-    def test_only_the_runs_count_line_or_the_hub_skip_passes(self):
-        for reply, code in (("a table\nRESULT: filed 2, built 3, asked 1", 0),
-                            ("RESULT: skipped, not the hub", 0),
-                            ("RESULT: failed: skills/sd-next/references/triage.md", 1),
-                            ("RESULT: filed some, built 3, asked 1", 1),
-                            ("the tables, and no last line", 1)):
+    def test_the_prompt_skips_a_fresh_claim(self):
+        argv = self.run_job()[2]
+        for words in ("skip an alert another run claimed under 24 hours ago",
+                      "latest note is a claim ('claimed ...' or '<who> claims it') under 24 hours old",
+                      "latest 'night-triage on' note is under 24 hours old and starts 'claims it', 'filed as' or "
+                      "'waits until'"):
+            self.assertIn(words, argv)
+
+    def test_the_packs_three_texts_are_the_prompt(self):
+        """The file is the prompt, as for kiss-audit: a copy in the job
+        drifts from the text the typed run reads (sd:12083)."""
+        argv = self.run_job()[2]
+        places = [argv.index(f"the pack's {name}, 'quoted' `x` $(no)\n") for name in MORNING_TEXTS]
+        self.assertEqual(places, sorted(places))
+        self.assertIn("No operator is present", argv[:places[0]])
+        self.assertIn("for each repository whose lane this machine hosts", argv[:places[0]])
+        for name in MORNING_TEXTS:
+            self.assertTrue((PINNED_PACK / "skills" / name).stat().st_size, f"the pinned pack has no {name}")
+
+    def test_a_missing_text_fails_the_run_and_starts_no_claude(self):
+        for name in MORNING_TEXTS:
+            with self.subTest(text=name):
+                fx, result, argv = self.run_job(without=name)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIsNone(argv)
+                self.assertIn(f"failed: no morning run text at {fx.tmp}/pack/skills/{name}",
+                              (fx.logs / "morning-run.log").read_text())
+
+    def test_it_asks_for_attention_only_when_a_row_waits(self):
+        """Two fixed lines: a count or an item in one would open a new
+        report each morning; the same wait folds into the open one."""
+        argv = self.run_job()[2]
+        self.assertEqual(re.findall(r"SD_REPORT_ATTENTION: [^.]*\.", argv),
+                         ["SD_REPORT_ATTENTION: morning run: rows need a session.",
+                          "SD_REPORT_ATTENTION: morning run: questions wait for the operator."])
+        self.assertIn("Print neither line for an empty table", argv)
+        waits = "SD_REPORT_ATTENTION: morning run: questions wait for the operator"
+        for reply, asks in ((f"| item | question |\n{waits}\nRESULT: filed 1, built 0, asked 1", [waits]),
+                            ("no row waits\nRESULT: filed 0, built 2, asked 0", [])):
             with self.subTest(reply=reply):
-                self.assertEqual(self.run_job(reply)[1].returncode, code)
+                fx, result, _ = self.run_job(reply)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                log = (fx.logs / "morning-run.log").read_text().splitlines()
+                self.assertEqual([line for line in log if line.startswith("SD_REPORT_")], asks)
 
-    def test_the_prompt_follows_the_packs_own_files_under_its_limits(self):
-        prompt = " ".join(self.run_job()[2])
-        for name in ("skills/_shared/references/decide-ask-record.md", "skills/sd-next/references/triage.md",
-                     "skills/sd-next/references/health.md"):
-            self.assertIn(name, prompt)
-            self.assertTrue((PINNED_PACK / name).stat().st_size, f"the pinned pack has no {name}")
-        for limit in ("no operator is present", "write no --answers", "Never acknowledge an alert",
-                      "close no item as fixed", "is a claim under 24 hours old", "'fence: holder:'", "Never use sudo"):
-            self.assertIn(limit, prompt)
-
-    def test_it_asks_for_attention_through_two_lines_that_do_not_move(self):
-        """A count or an item in the line would open a new report each
-        morning; the same wait folds into the open one (sd:15853)."""
-        prompt = " ".join(self.run_job()[2])
-        lines = re.findall(r"SD_REPORT_ATTENTION: [^.]*\.", prompt)
-        self.assertEqual(lines, ["SD_REPORT_ATTENTION: morning triage: questions wait for the operator.",
-                                 "SD_REPORT_ATTENTION: morning triage: work waits for a session."])
-        self.assertIn("Print neither line when both tables are empty", prompt)
-
-    def test_a_reply_line_that_asks_for_attention_reaches_the_log(self):
-        fx, result, _ = self.run_job("| item | question |\nSD_REPORT_ATTENTION: morning triage: questions wait "
-                                     "for the operator\nRESULT: filed 1, built 0, asked 1")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        log = (fx.logs / "morning-triage.log").read_text()
-        self.assertIn("\nSD_REPORT_ATTENTION: morning triage: questions wait for the operator\n", log)
-
-    def test_it_runs_at_06_35_and_ends_before_the_sweep_at_07_50(self):
+    def test_it_runs_at_09_40_after_night_triages_bound(self):
         text = self.JOB.read_text()
-        self.assertIn('JOB_SCHEDULE="35 6 * * *"', text)
-        self.assertIn('JOB_TIMEOUT="70m"', text)
-        sweep = (EXAMPLES / "needs-sweep-nightly.job").read_text()
-        self.assertIn('JOB_SCHEDULE="50 7 * * *"', sweep)
-        self.assertLessEqual(6 * 60 + 35 + 70, 7 * 60 + 50)
+        self.assertIn('JOB_SCHEDULE="40 9 * * *"', text)
+        self.assertIn('JOB_TIMEOUT="75m"', text)
+        night = (EXAMPLES / "night-triage.job").read_text()
+        self.assertIn('JOB_SCHEDULE="40 8 * * *"', night)
+        self.assertIn('JOB_TIMEOUT="55m"', night)
+        self.assertLessEqual(8 * 60 + 40 + 55, 9 * 60 + 40)
 
 
 class NightlyReviewJobTest(unittest.TestCase):

@@ -192,20 +192,27 @@ is neither (its runner waits, a `!runner-…` line drops it, or its copy
 is manual) gets back the calendar it had before the runners, the
 example's `# BASE_SCHEDULE=` line, with a `DIFFERS <step>` line why.
 
-`morning-triage` is one unattended prompt job for the hub (sd:15853). It
-follows the pack's `skills/sd-next/references/triage.md` and `health.md`,
-the operator's typed "triage" and "machine health" runs, under the limits
-its prompt names. Its tool list holds no push, merge, lane, review,
-file-edit, delete, build-cancel, acknowledge, mail or Slack tool, and it
-loads no MCP server: a step that needs one gets a note on its item and a
-row in the report. A question for the operator is filed as a question
-note. The reply is the run's report; it asks for attention only when a
-question waits for the operator or work waits for a session, through two
-fixed lines, so the same wait folds into the open report. It closes no
-item as fixed: that proof needs a fetch of the default branch. Install it
-on the hub alone: copy it into `<config>/cron-jobs/jobs/`, list
-`morning-triage` in the hub's `.cron` profile, then run
-`cron-jobs.sh install morning-triage`.
+`morning-run` is one unattended Claude run for the hub (sd:15853; the
+pack's `docs/work/2026-12-25-session-automations/design.md`, section 5).
+Like `kiss-audit-weekly`, it feeds the pack's own texts to `claude -p` as
+the prompt: `skills/sd-next/references/triage.md`, for each repository
+whose lane the hub hosts, then `health.md`, with the
+`decide-ask-record.md` both follow. Its tool list sets what it may do:
+`sd` reads, `sd task status|note|edit|add`, `sd builds build|cancel`, git
+reads and `health-check.sh check`. It holds no push, lane, review,
+file-edit, delete, mail or Slack tool and loads no MCP server or settings
+file. Two deny patterns keep it from answering a waiting question
+(`sd task note` with `--answers`) and from hiding a Today row. A step
+that needs a tool it lacks gets a note on its item and a row under "needs
+a session"; a question for the operator is filed and waits on the
+dashboard. The reply is the run's report; it asks for attention only when
+a row waits, through two fixed lines, so the same wait folds into the
+open report. A command job's reply is not judged (`JOB_RESULT_OK` reads
+`JOB_PROMPT` jobs only): a reply with no `RESULT:` line counts as a clean
+run. Install it on the hub alone: copy it into the hub's
+`<config>/cron-jobs/jobs/<host>/`, then run
+`cron-jobs.sh install morning-run`. It runs at 09:40, after
+night-triage's 55-minute bound, with a 75-minute limit.
 
 A copy does not follow later fixes to its example. A PR that changes an
 example names, in its body, the commit that ports the change to the
