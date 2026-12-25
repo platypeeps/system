@@ -64,8 +64,8 @@ esac""")
 echo "Swapins:                                  $n."
 echo "Swapouts:                                 9." """)
 
-    def crash(self, name, sender, pid=200, by=100):
-        stamp = time.strftime("%Y-%m-%d-%H%M%S")
+    def crash(self, name, sender, pid=200, by=100, ago=0):
+        stamp = time.strftime("%Y-%m-%d-%H%M%S", time.localtime(time.time() - ago))
         (self.reports / f"{name}-{stamp}.ips").write_text(
             REPORT % {"name": name, "sender": sender, "pid": pid, "by": by})
 
@@ -85,6 +85,7 @@ echo "Swapouts:                                 9." """)
             kill_group(proc.pid)
         self.assertEqual(proc.returncode, 0, out + err)
         self.assertIn("status sweep:", out)
+        self.out = out
         return [l[2:].strip() for l in out.splitlines() if l.startswith(f"- {about}")]
 
     def test_only_an_abort_another_timeout_sent_is_left_out(self):
@@ -99,6 +100,23 @@ echo "Swapouts:                                 9." """)
         self.assertEqual(len(heads), 1, heads)
         self.assertEqual(sorted(heads[0].partition(": ")[2].split()),
                          ["gtimeout(1)", "lookalike(1)", "selfabort(1)"])
+
+    def test_a_process_that_crashed_once_is_a_note(self):
+        """One report of a process is nothing to act on, and each night's
+        other one-off changed the report's reason, so it opened anew
+        (sd:15853). A process that crashed again within the day is the
+        finding; the others go to the notes, which the job log keeps."""
+        self.crash("once", "mygtimeout")
+        self.crash("twice", "mygtimeout")
+        self.crash("twice", "mygtimeout", ago=120)
+        self.check("app crash report(s)", "run")
+        findings, _, rest = self.out.partition("\nnotes:\n")
+        notes, _, attention = rest.partition("SD_REPORT_ATTENTION: ")
+        self.assertIn("- app crash report(s) in the last day: twice(2) \n", findings)
+        self.assertNotIn("once", findings)
+        self.assertIn("- app crash report(s) in the last day, one of a process: once(1) \n", notes)
+        self.assertIn("app crash report(s) in the last day: twice\n", attention)
+        self.assertNotIn("once", attention)
 
     def faulthandler_crash(self, name, *below, sender=200, code=6):
         """A report whose faulthandler raised signal `code` again, with the

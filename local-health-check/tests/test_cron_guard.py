@@ -83,6 +83,10 @@ class CronGuardAgainstFixtures(unittest.TestCase):
         # launchd identity -- which is what a run by hand writes when launchd
         # holds no coalition for the label.
         (folder / "logs" / ".demo.runs").write_text("exit=3\n")
+        # Its job file, so the status sweep's `status` lists it too.
+        jobs = cls.home / ".config" / "system" / "cron-jobs" / "jobs"
+        jobs.mkdir(parents=True)
+        (jobs / "demo.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
         wrapper = folder / "cron-jobs.sh"
         wrapper.write_text(
             "#!/bin/sh\n"
@@ -119,7 +123,7 @@ class CronGuardAgainstFixtures(unittest.TestCase):
         env["PATH"] = f"{stub}:{os.environ.get('PATH', '/usr/bin:/bin')}"
         env["HEALTH_CHECK_TOOLS_ROOT"] = str(cls.root)
         env["HEALTH_CHECK_STATE"] = str(cls.tmp / "state")
-        env["HEALTH_CHECK_STATUS_BOUND"] = "2"
+        env["HEALTH_CHECK_STATUS_BOUND"] = "20"
         env["SYSTEM_TOOLS_LABEL_PREFIX"] = "org.example"
         env.pop("SYSTEM_TOOLS_CONFIG", None)
         env.pop("XDG_CONFIG_HOME", None)
@@ -165,20 +169,16 @@ class CronGuardAgainstFixtures(unittest.TestCase):
     def test_only_the_configured_label_prefix_is_checked(self):
         self.assertEqual([h for h, _ in self.findings() if "com.platypeeps" in h], [], self.out)
 
-    def test_a_recorded_failure_is_a_finding_although_launchd_is_clean(self):
-        """The finding itself. launchd's counter says the last run it spawned
-        exited 0; the job's own record says a completed run exited 3; `status`
-        exits 1 and the sweep used to print nothing."""
-        raised = self.about("demo")
-        self.assertEqual(len(raised), 1,
-                         "the sweep raised nothing for a job whose own record "
-                         f"says a completed run exited 3:\n{self.out}")
-        head, fix = raised[0]
-        self.assertIn("reports a failed run", head)
-        # The remedy points at what raised it, not at the plist.
-        self.assertIn("logs/demo.log", fix)
-        self.assertIn("logs/.demo.runs", fix)
-        self.assertNotIn("StandardErrorPath", fix)
+    def test_a_recorded_failure_is_named_once_although_launchd_is_clean(self):
+        """launchd's counter says the last run it spawned exited 0; the
+        job's own record says a completed run exited 3; `status` exits 1.
+        The status sweep names the job, from that same `status`. The
+        launchd section named it a second time, so a failed job, which
+        files its own report too, stood in three places (sd:15853)."""
+        named = [h for h, _ in self.findings() if h.startswith("local-cron-jobs: FAIL")]
+        self.assertEqual(len(named), 1, self.out)
+        self.assertIn("whose last run failed: demo", named[0])
+        self.assertEqual(self.about("demo"), [], self.out)
 
     def test_a_status_timeout_does_not_manufacture_a_finding(self):
         """`bounded` returns 124 of its own when it kills a hung `status`. A

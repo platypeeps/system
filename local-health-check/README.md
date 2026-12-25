@@ -26,7 +26,9 @@ nothing is mailed (sd:3454). A clean run prints no such line.
 ## Checks
 
 - app crash reports (`.ips`, last day) and kernel panics (last week) from
-  both DiagnosticReports folders; crashes count once per process name (a
+  both DiagnosticReports folders; a process with two or more crash reports
+  is the finding, one with a single report goes to the notes;
+  crashes count once per process name (a
   pid before the extension, as in `.claude-mem-<pid>.tmp`, is dropped), an
   `ExcUserFault_` report under its process, and `JetsamEvent` reports
   (memory pressure, not a crash) are left out; a report whose header names
@@ -52,7 +54,9 @@ nothing is mailed (sd:3454). A clean run prints no such line.
     left out with a timeout's. An abort Python raised itself, or a stack
     that does not tell, counts (sd:15568)
 - every `$SYSTEM_TOOLS_LABEL_PREFIX.*` (default `local.system-tools.*`)
-  LaunchAgent: loaded, and last exit code clean
+  LaunchAgent: loaded, and last exit code clean. A cron job whose own
+  `status` answers (0 or 1) is not judged here: the status sweep names a
+  failed one, once
 - disk0 SMART status
 - memory pressure level, 5-minute load vs core count
 - swap over 8192 MB (`swap.py`), only while `memory_pressure` reports under
