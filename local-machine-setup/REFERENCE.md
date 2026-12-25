@@ -816,7 +816,7 @@ run left behind in a temporary folder.
   flags two kinds of trouble. `CLASH` is theory — two candidates want the same
   port, so at most one may be listed in a profile. `BUSY` is fact — something
   on this machine is already listening, so the container will fail to bind
-  (a running service's own ports are not listed for it),
+  (a running service is not listed for a port its own container publishes),
   and the holder is often nothing in this repo (OpenWhispr and Miyo each
   bundle a qdrant; other projects run postgres containers). Listeners come
   from one `lsof` scan for the whole table, and each port reads `LISTEN`,

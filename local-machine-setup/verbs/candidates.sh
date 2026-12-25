@@ -174,16 +174,38 @@ discover_cron_jobs() {
   "$cand_sh" list 2>/dev/null | awk 'NR>1 && NF {print $1}' || :
 }
 
+# Whether one of service $1's containers publishes host port $2, read from
+# the docker ps rows $3: name first, Ports last. Docker writes a mapping as
+# "<address>:<host>-><container>/tcp" and folds neighbours that map to
+# themselves into "<address>:<low>-<high>-><low>-<high>/tcp"; a port with no
+# "->" is exposed, not published.
+service_publishes() { # svc port rows
+  printf '%s\n' "$3" | awk -F'\t' -v names="$(container_for "$1")" -v p="$2" '
+    BEGIN { n = split(names, name, " "); for (i = 1; i <= n; i++) mine[name[i]] = 1 }
+    $1 in mine {
+      n = split($NF, map, ", ")
+      for (i = 1; i <= n; i++) {
+        if (map[i] !~ /->/) continue
+        low = map[i]; sub(/->.*/, "", low); sub(/.*:/, "", low)
+        high = low; sub(/-.*/, "", low); sub(/.*-/, "", high)
+        if (p + 0 >= low + 0 && p + 0 <= high + 0) found = 1
+      }
+    }
+    END { exit !found }'
+}
+
 candidates_service() {
   cand_listed=$(docker_services)
-  # One docker ps answers both the service states and the CONTAINER lines the
-  # dashboard's Health > Containers reads (sd:5840). Its stderr is dropped: the
-  # reason printed is a fixed sentence, so nothing docker says reaches a page.
+  # One docker ps answers the service states, the ports each container
+  # publishes and the CONTAINER lines the dashboard's Health > Containers
+  # reads (sd:5840). Ports stays the last column: the CONTAINER lines are
+  # printed without it. Its stderr is dropped: the reason printed is a fixed
+  # sentence, so nothing docker says reaches a page.
   cand_ps=""
   if ! command -v docker >/dev/null 2>&1; then
     cand_docker_observed=0
     cand_docker_why="docker is not installed"
-  elif cand_ps=$(docker ps --no-trunc --format '{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.Mounts}}' 2>/dev/null); then
+  elif cand_ps=$(docker ps --no-trunc --format '{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.Mounts}}\t{{.Ports}}' 2>/dev/null); then
     cand_docker_observed=1
   else
     cand_ps=""
@@ -251,19 +273,24 @@ candidates_service() {
         continue
         ;;
     esac
-    # A running service holds its own published ports through its container,
-    # so the holder is no obstacle to it: only a service that does not run
-    # cannot bind the port (sd:15786). An unread docker ps runs none.
+    # A running service holds a port its own container publishes, so that
+    # holder is no obstacle to it (sd:15786). Every other service cannot bind
+    # the port: one that does not run, and one that runs without publishing
+    # it, as after a port override. An unread docker ps publishes none.
     cand_wants=""
     for cand_want in $(printf '%s' "$cand_pairs" | awk -v p="$cand_port" '$1==p {print $2}' | sort -u); do
-      service_running "$cand_want" "$cand_running" || cand_wants="$cand_wants ${cand_want#local-}"
+      if service_running "$cand_want" "$cand_running" &&
+          service_publishes "$cand_want" "$cand_port" "$cand_ps"; then
+        continue
+      fi
+      cand_wants="$cand_wants ${cand_want#local-}"
     done
     [ -n "$cand_wants" ] || continue
     echo "  BUSY    port $cand_port held by $cand_who —$cand_wants cannot bind it"
   done
   if [ "$cand_docker_observed" -eq 1 ]; then
     echo "  DOCKER  read: $(printf '%s' "$cand_ps" | grep -c .) running"
-    printf '%s\n' "$cand_ps" | grep . | sed 's/^/  CONTAINER	/' || :
+    printf '%s\n' "$cand_ps" | grep . | sed 's/	[^	]*$//; s/^/  CONTAINER	/' || :
   else
     echo "  DOCKER  unknown: $cand_docker_why"
   fi

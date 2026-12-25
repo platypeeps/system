@@ -159,17 +159,37 @@ class PortListeners(unittest.TestCase):
         states, output = self.candidates({"rows": [["fixture", "321", "*:9101"]]})
         self.assertEqual(states, {"9101": "LISTEN", "9102": "CLEAR", "9103": "CLEAR"}, output)
         self.assertIn("  LISTEN  port 9101 held by fixture (pid 321)\n", output)
-        # alpha runs (the docker stub lists it), so only beta cannot bind 9101.
-        self.assertIn("  BUSY    port 9101 held by fixture (pid 321) — beta cannot bind it\n", output)
+        # alpha runs (the docker stub lists it) but publishes no port: the
+        # holder is another program, for alpha as for beta.
+        self.assertIn("  BUSY    port 9101 held by fixture (pid 321) — alpha beta cannot bind it\n", output)
 
     # sd:15786: a running service's own published ports read BUSY, as its
     # container's forwarder holds them: two false warnings on Health.
     def test_a_port_its_own_running_service_holds_is_not_busy(self):
-        # alpha runs and alone wants 9103; the container runtime holds it.
-        states, output = self.candidates({"rows": [["com.docke", "321", "*:9103"]]})
-        self.assertEqual(states["9103"], "LISTEN", output)
-        self.assertIn("  LISTEN  port 9103 held by com.docke (pid 321)\n", output)
-        self.assertNotIn("BUSY", output)
+        # alpha runs, alone wants 9103 and publishes it; the runtime holds it.
+        for ports in ("127.0.0.1:9101->80/tcp, 0.0.0.0:9103->80/tcp, [::]:9103->80/tcp",
+                      # Docker folds neighbours that map to themselves into a range.
+                      "0.0.0.0:9102-9104->9102-9104/tcp"):
+            with self.subTest(ports=ports):
+                self.docker_ps("alpha\tex/alpha\tUp\t\t\t\t" + ports)
+                states, output = self.candidates({"rows": [["com.docke", "321", "*:9103"]]})
+                self.assertEqual(states["9103"], "LISTEN", output)
+                self.assertIn("  LISTEN  port 9103 held by com.docke (pid 321)\n", output)
+                self.assertNotIn("BUSY", output)
+
+    def test_a_port_its_running_service_does_not_publish_is_still_busy(self):
+        # alpha runs, yet none of its containers publishes 9103: a port moved
+        # by an override since the start, a neighbour's number, a container
+        # that is not alpha's. Another program holds it, so alpha cannot bind.
+        for rows in (["alpha\tex/alpha\tUp\t\t\t\t0.0.0.0:9101->80/tcp"],
+                     ["alpha\tex/alpha\tUp\t\t\t\t0.0.0.0:19103->80/tcp, 0.0.0.0:91030->9103/tcp, 9103/tcp"],
+                     ["alpha\tex/alpha\tUp\t\t\t\t0.0.0.0:9104-9106->9104-9106/tcp"],
+                     ["alpha\tex/alpha\tUp\t\t\t\t", "loose\tex/loose\tUp\t\t\t\t0.0.0.0:9103->80/tcp"]):
+            with self.subTest(rows=rows):
+                self.docker_ps(*rows)
+                _, output = self.candidates({"rows": [["fixture", "321", "*:9103"]]})
+                self.assertRegex(output, r"\+ local-alpha +9101 9103 +running")
+                self.assertIn("  BUSY    port 9103 held by fixture (pid 321) — alpha cannot bind it\n", output)
 
     def test_a_port_another_program_holds_is_still_busy(self):
         # beta does not run and alone wants 9102: whoever holds it, beta cannot bind.
@@ -263,16 +283,32 @@ class PortListeners(unittest.TestCase):
         stub.write_text("#!/bin/sh\n" + body)
         stub.chmod(0o755)
 
+    def docker_ps(self, *rows):
+        """A `docker ps` that prints each row, tab-separated with Ports last.
+
+        It prints the Ports column only for a format that ends in it, as
+        docker prints only what the format names.
+        """
+        body = ('[ "$1 $2" = "ps --no-trunc" ] || exit 91\n'
+                "case \"$4\" in *'{{.Ports}}') asked=1 ;; *) asked= ;; esac\n")
+        for row in rows:
+            columns, _, ports = row.rpartition("\t")
+            body += f"printf '%s' '{columns}'; [ -z \"$asked\" ] || printf '\\t%s' '{ports}'; echo\n"
+        self.docker(body)
+
     def test_the_one_docker_ps_lists_each_running_container(self):
-        self.docker('[ "$1 $2" = "ps --no-trunc" ] || exit 91\n'
-                    "printf 'alpha\\tex/alpha:1\\tUp 2 hours\\talpha\\t/work/alpha\\t/host_mnt/work/alpha/data,alpha_vol\\n'\n"
-                    "printf 'loose\\tex/loose\\tUp 5 minutes\\t\\t\\t\\n'\n")
+        # The Ports column the BUSY lines read never reaches a CONTAINER line:
+        # the dashboard parses those (sd:15786).
+        self.docker_ps("alpha\tex/alpha:1\tUp 2 hours\talpha\t/work/alpha\t/host_mnt/work/alpha/data,alpha_vol"
+                       "\t0.0.0.0:9101->80/tcp, [::]:9101->80/tcp",
+                       "loose\tex/loose\tUp 5 minutes\t\t\t\t")
         states, output = self.candidates({"rows": []})
         self.assertIn("  DOCKER  read: 2 running\n", output)
         self.assertIn("  CONTAINER\talpha\tex/alpha:1\tUp 2 hours\talpha\t/work/alpha\t"
                       "/host_mnt/work/alpha/data,alpha_vol\n", output)
         self.assertIn("  CONTAINER\tloose\tex/loose\tUp 5 minutes\t\t\t\n", output)
         self.assertRegex(output, r"\+ local-alpha +9101 9103 +running")
+        self.assertNotIn("->", output)
 
     def test_a_docker_ps_that_fails_is_unknown_with_its_reason_and_no_stderr(self):
         self.docker('echo "SECRET daemon detail" >&2\nexit 1\n')
