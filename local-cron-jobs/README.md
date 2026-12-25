@@ -199,11 +199,14 @@ Like `kiss-audit-weekly`, it feeds the pack's own texts to `claude -p` as
 the prompt: `skills/sd-next/references/triage.md`, for each repository
 whose lane the hub hosts, then `health.md`, with the
 `decide-ask-record.md` both follow. Its tool list sets what it may do:
-`sd` reads, `sd task status|note|edit|add`, `sd builds build|cancel`, git
-reads and `health-check.sh check`. It holds no push, lane, review,
-file-edit, delete, mail or Slack tool and loads no MCP server or settings
-file. Two deny patterns keep it from answering a waiting question
-(`sd task note` with `--answers`) and from hiding a Today row. A step
+`sd` reads, `sd task status|note|edit|add`, `sd builds build|cancel`,
+`git log`, `git show` and `health-check.sh check`. It holds no file tool:
+it reads a tracked file with `git show`, so no untracked `.env` in a
+checkout reaches it. It holds no push, lane, review, delete, mail or
+Slack tool and loads no MCP server or settings file. Deny patterns stand
+behind the list: an answer to a waiting question (`sd task note` with
+`--answers`), a hidden Today row, a file `git` writes (`--output`) and
+the secret files a file tool must never read. A step
 that needs a tool it lacks gets a note on its item and a row under "needs
 a session"; a question for the operator is filed and waits on the
 dashboard. The reply is the run's report; it asks for attention only when

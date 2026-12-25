@@ -938,6 +938,15 @@ MORNING_TEXTS = ("sd-next/references/triage.md", "sd-next/references/health.md",
                  "_shared/references/decide-ask-record.md")
 
 
+#: The secret files no unattended run's file tool may read (sd:15853): with
+#: --restricted the operator's own Read deny rules are gone, so each job
+#: that starts claude carries them.
+SECRET_DENIES = ["Read(//**/.env)", "Read(//**/.env.*)", "Read(//**/secrets/**)", "Read(//**/*.key)",
+                 "Read(//**/*-key.pem)", "Read(//**/*.p12)", "Read(//**/*.pfx)", "Read(//**/id_rsa)",
+                 "Read(//**/id_ecdsa)", "Read(//**/id_ed25519)", "Read(//**/.netrc)", "Read(//**/.pypirc)",
+                 "Read(~/.ssh/**)", "Read(~/.config/gh/hosts.yml)", "Read(~/.aws/credentials)"]
+
+
 class MorningRunJobTest(unittest.TestCase):
     """The morning run (sd:15853; the pack's session-automations design,
     section 5): one unattended run of the pack's triage and machine health
@@ -948,15 +957,17 @@ class MorningRunJobTest(unittest.TestCase):
     HEALTH = "<checkout>/local-health-check/health-check.sh"
     #: Every rule the run holds. A new one is a change of its authority.
     ALLOWED = sorted([
-        "Read", "Grep", "Glob",
         "Bash(sd today:*)", "Bash(sd task show:*)", "Bash(sd note list:*)", "Bash(sd store items:*)",
         "Bash(sd reports list:*)", "Bash(sd builds list:*)", "Bash(sd builds pickup)", "Bash(sd gate status:*)",
         "Bash(sd db repo list:*)", "Bash(sd-db repo list:*)",
         "Bash(sd task status:*)", "Bash(sd task note:*)", "Bash(sd task edit:*)", "Bash(sd task add:*)",
         "Bash(sd builds build:*)", "Bash(sd builds cancel:*)",
-        "Bash(git log:*)", "Bash(git show:*)", "Bash(git status:*)", "Bash(git diff:*)",
+        "Bash(git log:*)", "Bash(git show:*)",
         f"Bash({HEALTH} check:*)",
     ])
+    #: A second line behind that list: no answer to a waiting question, no
+    #: hidden Today row, no file written by git, no secret file read.
+    DENIED = ["Bash(sd task note*--answers*)", "Bash(sd today*snooze*)", "Bash(git*--output*)"] + SECRET_DENIES
 
     def run_job(self, reply="", without=None):
         fx = Fixture()
@@ -987,7 +998,7 @@ class MorningRunJobTest(unittest.TestCase):
             self.assertIn(word, argv.splitlines())
         for word in ("--mcp-config", "--dangerously-skip-permissions"):
             self.assertNotIn(word, argv)
-        self.assertEqual(self.flag(fx, argv, "--tools"), "Bash,Glob,Grep,Read")
+        self.assertEqual(self.flag(fx, argv, "--tools"), "Bash")
         allowed = self.flag(fx, argv, "--allowedTools")
         self.assertEqual(sorted(re.findall(r"Bash\([^)]*\)|\S+", allowed)), self.ALLOWED)
         for name in ("push", "merge", "sd-ship", "gh ", "rm ", "sudo", "curl", "fetch", "mail", "slack",
@@ -996,9 +1007,23 @@ class MorningRunJobTest(unittest.TestCase):
         # A `*` inside a rule would let one grant reach another command.
         for rule in self.ALLOWED:
             self.assertNotIn("*", rule.removesuffix(":*)"), rule)
-        # The run answers no waiting question and hides no Today row.
-        self.assertEqual(self.flag(fx, argv, "--disallowedTools"),
-                         "Bash(sd task note*--answers*) Bash(sd today*snooze*)")
+        self.assertEqual(self.flag(fx, argv, "--disallowedTools"), " ".join(self.DENIED))
+
+    def test_it_holds_no_file_tool_and_reads_no_file_outside_git(self):
+        """--restricted keeps a file tool inside the working folder, and
+        that folder holds every checkout with its .env files. The texts
+        name no file read but `git show`, which prints tracked content
+        only, so the run holds no file tool at all. `git diff` is out
+        too: it prints any file once a path is outside the worktree."""
+        fx, result, argv = self.run_job()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.flag(fx, argv, "--tools"), "Bash")
+        allowed = self.flag(fx, argv, "--allowedTools")
+        for name in ("Read", "Grep", "Glob", "git diff", "git status", "git grep", "cat", "tail", "head"):
+            self.assertNotIn(name, allowed)
+        self.assertIn("You hold no file tool: read a tracked file in a checkout with "
+                      "'git show origin/main:<path>'", argv)
+        self.assertEqual(self.flag(fx, argv, "--disallowedTools").split()[-len(SECRET_DENIES):], SECRET_DENIES)
 
     def test_the_prompt_skips_a_fresh_claim(self):
         argv = self.run_job()[2]
