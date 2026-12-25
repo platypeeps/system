@@ -201,9 +201,11 @@ loads no MCP server: a step that needs one gets a note on its item and a
 row in the report. A question for the operator is filed as a question
 note. The reply is the run's report; it asks for attention only when a
 question waits for the operator or work waits for a session, through two
-fixed lines, so the same wait folds into the open report. Install it on
-the hub alone: copy it, list `morning-triage` in the hub's `.cron`
-profile, and run `machine-setup.sh update cron`.
+fixed lines, so the same wait folds into the open report. It closes no
+item as fixed: that proof needs a fetch of the default branch. Install it
+on the hub alone: copy it into `<config>/cron-jobs/jobs/`, list
+`morning-triage` in the hub's `.cron` profile, then run
+`cron-jobs.sh install morning-triage`.
 
 A copy does not follow later fixes to its example. A PR that changes an
 example names, in its body, the commit that ports the change to the
