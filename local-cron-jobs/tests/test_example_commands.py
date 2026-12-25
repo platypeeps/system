@@ -919,6 +919,17 @@ class HourlyBackupJobTest(unittest.TestCase):
                                  " --require-mount /Volumes/change-me-backup-disk --keep 24 --no-row-prune"])
 
 
+class ReportRefusalWordsTest(unittest.TestCase):
+    def test_the_pinned_pack_refuses_in_the_words_the_runner_reads(self):
+        """`sd reports ingest` exits 1 for its refusal and for a hub that
+        is down, so the runner reads the refusal's words before it drops
+        a queued run (sd:15853). A pack that changes them leaves every
+        such record in its queue again: this fails first."""
+        words = "this report identity already has different evidence"
+        self.assertIn(words, (FOLDER / "cron-jobs.sh").read_text())
+        self.assertIn(words, (PINNED_PACK / "lib" / "sd_db" / "reporting.py").read_text())
+
+
 class MorningTriageJobTest(unittest.TestCase):
     """The morning triage (sd:15853): one unattended run of the pack's
     triage and machine health files on the hub. The job file is the whole
