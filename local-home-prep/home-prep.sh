@@ -20,7 +20,8 @@ SERVER=workspace-mcp
 TOOLS="Read Grep Glob Bash(sd task show:*)"
 for tool in search_gmail_messages get_gmail_message_content get_gmail_thread_content get_gmail_messages_content_batch \
   draft_gmail_message \
-  search_drive_files list_drive_items get_drive_file_content get_doc_as_markdown read_sheet_values create_doc; do
+  search_drive_files list_drive_items get_drive_file_content get_doc_as_markdown get_doc_content read_sheet_values \
+  create_doc; do
   TOOLS="$TOOLS mcp__${SERVER}__$tool"
 done
 # Named too, so a settings file that allows them cannot hand them back.
@@ -40,7 +41,9 @@ Usage: home-prep.sh <command>
            a private Drive doc, a checklist. It sends nothing. Then one
            `Prepped for <due>:` note per item names the drafts and links.
            Exits 0 when every item is prepped or none is due; 1 when a step
-           fails, an item has no prep, or the model was denied a tool.
+           fails or an item has no prep. A tool the model was denied is an
+           SD_REPORT_ATTENTION line once every item has a draft, a link or
+           a checklist; else the run exits 1.
   preview  List the items `run` would prep; no model, no note.
   test     Run this folder's tests (extra args go to unittest).
   help     This text.

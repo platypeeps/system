@@ -227,6 +227,8 @@ class HomePrep(unittest.TestCase):
         self.assertIn("mcp__workspace-mcp__list_drive_items", flag["--allowedTools"].split())
         # sd:15787: a prep whose source is a spreadsheet reads it; the run failed daily on the denied tool.
         self.assertIn("mcp__workspace-mcp__read_sheet_values", flag["--allowedTools"].split())
+        # sd:15811: the model reads a Google Doc's text with this one; the run failed on the denied tool.
+        self.assertIn("mcp__workspace-mcp__get_doc_content", flag["--allowedTools"].split())
         self.assertNotIn("mcp__workspace-mcp__list_drive_items", args[args.index("--disallowedTools") + 1].split())
         for denied in ("send_gmail_message", "manage_drive_access", "set_drive_file_permissions",
                        "modify_gmail_message_labels", "Bash(sd task note", "Write", "Edit"):
@@ -236,7 +238,7 @@ class HomePrep(unittest.TestCase):
         self.assertEqual(list(servers), ["workspace-mcp"])
 
     def test_the_prompt_names_the_one_bash_command_the_run_holds(self):
-        """dontAsk denies any other Bash call, and a denial fails the run."""
+        """dontAsk denies any other Bash call, and a denial is an attention line in the job's report."""
         chore = self.add("Fill the softener with salt", "--no-repo")
         result_ = self.run_job(reply=result(prepped(chore)))
         self.assertEqual(result_.returncode, 0, result_.stdout + result_.stderr)
@@ -278,13 +280,56 @@ class HomePrep(unittest.TestCase):
                 self.assertEqual(result_.returncode, 1, result_.stdout + result_.stderr)
                 self.assertEqual(self.notes(chore), [])
 
-    def test_a_permission_denial_fails_after_the_notes(self):
+    DENIAL = [{"tool_name": "mcp__workspace-mcp__send_gmail_message", "tool_use_id": "t1", "tool_input": {}},
+              {"tool_name": "Glob", "tool_use_id": "t2", "tool_input": {}},
+              {"tool_name": "Glob", "tool_use_id": "t3", "tool_input": {}}]
+
+    def test_a_permission_denial_with_every_item_prepped_is_an_attention_line(self):
+        """sd:15811: the prep is the job. A denied tool did no harm, and each new tool name failed the job."""
         chore = self.add("Fill the softener with salt", "--no-repo")
-        denial = [{"tool_name": "mcp__workspace-mcp__send_gmail_message", "tool_use_id": "t1", "tool_input": {}}]
-        result_ = self.run_job(reply=result(prepped(chore), permission_denials=denial))
-        self.assertEqual(result_.returncode, 1, result_.stdout + result_.stderr)
-        self.assertIn("mcp__workspace-mcp__send_gmail_message", result_.stderr)
+        result_ = self.run_job(reply=result(prepped(chore), permission_denials=self.DENIAL))
+        self.assertEqual(result_.returncode, 0, result_.stdout + result_.stderr)
+        # One line the job's report reads, each tool named once.
+        self.assertEqual([line for line in result_.stdout.splitlines() if line.startswith("SD_REPORT_")],
+                         ["SD_REPORT_ATTENTION: home-prep: every item is prepped; the model was denied "
+                          "Glob, mcp__workspace-mcp__send_gmail_message"])
         self.assertEqual(len(self.notes(chore)), 1)
+
+    def test_a_permission_denial_with_an_item_missing_still_fails_and_names_both(self):
+        chore = self.add("Fill the softener with salt", "--no-repo")
+        other = self.add("Order the furnace filter", "--no-repo")
+        result_ = self.run_job(reply=result(prepped(chore), permission_denials=self.DENIAL))
+        self.assertEqual(result_.returncode, 1, result_.stdout + result_.stderr)
+        self.assertIn(f"no prep for sd:{other}; the model was denied Glob, mcp__workspace-mcp__send_gmail_message",
+                      result_.stderr)
+        self.assertNotIn("SD_REPORT_ATTENTION", result_.stdout)
+        self.assertEqual((len(self.notes(chore)), self.notes(other)), (1, []))
+
+    def test_a_denial_that_left_an_item_with_nothing_prepared_still_fails(self):
+        """Review of sd:15811: the prompt has the model say why nothing could be prepared, lists empty. With a
+        denial, that reply is the denial's harm, not a prep: the note is written and the run fails naming it."""
+        chore = self.add("Fill the softener with salt", "--no-repo")
+        other = self.add("Renew the registration", "--no-repo")
+        reply = prepped(chore)
+        reply["items"].append({"id": other, "summary": "Cannot prepare: the source document was denied.",
+                               "checklist": [], "drafts": [" "], "links": []})
+        result_ = self.run_job(reply=result(reply, permission_denials=self.DENIAL))
+        self.assertEqual(result_.returncode, 1, result_.stdout + result_.stderr)
+        self.assertIn(f"nothing prepared for sd:{other}; the model was denied Glob, "
+                      "mcp__workspace-mcp__send_gmail_message", result_.stderr)
+        self.assertNotIn("SD_REPORT_ATTENTION", result_.stdout)
+        self.assertEqual((len(self.notes(chore)), len(self.notes(other))), (1, 1))
+        # With no denial the same reply is a prep the operator reads: a chore may need no draft.
+        again = self.add("Check the sump pump", "--no-repo")
+        bare = {"items": [{"id": again, "summary": "Nothing to draft: a ten minute check.", "checklist": []}]}
+        quiet = self.run_job(reply=result(bare))
+        self.assertEqual(quiet.returncode, 0, quiet.stdout + quiet.stderr)
+
+    def test_a_run_with_no_denial_prints_no_attention_line(self):
+        chore = self.add("Fill the softener with salt", "--no-repo")
+        result_ = self.run_job(reply=result(prepped(chore)))
+        self.assertEqual(result_.returncode, 0, result_.stdout + result_.stderr)
+        self.assertNotIn("SD_REPORT_ATTENTION", result_.stdout + result_.stderr)
 
     def test_a_reply_naming_an_unselected_item_writes_no_note_for_it(self):
         chore = self.add("Fill the softener with salt", "--no-repo")

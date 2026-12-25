@@ -54,7 +54,9 @@ A failed read is unknown, never "nothing due".
 | Select | Nothing | Nothing due, or all prepped | Exit 0, no model run | `test_nothing_due_runs_no_model` |
 | Prep | Gmail drafts, Drive docs | `claude -p` fails or times out | No note; exit non-zero; the rerun asks again, and the prompt has the model reuse a draft it made | `test_a_failed_model_run_writes_no_note_and_fails` |
 | Apply | Nothing | Exit 0 with an error subtype, `is_error`, no result object, or no JSON reply | No note; exit 1 | `test_the_result_object_judges_the_run_not_the_exit_code` |
-| Apply | Notes | The model was denied a tool | The notes of a valid reply are written, so the drafts are found; then exit 1 naming the tool | `test_a_permission_denial_fails_after_the_notes` |
+| Apply | Notes | The model was denied a tool, every item prepped | Exit 0 and one `SD_REPORT_ATTENTION` line naming the tools, so Reports and Today show it | `test_a_permission_denial_with_every_item_prepped_is_an_attention_line` |
+| Apply | The other notes | The model was denied a tool, an item has no prep | The rest are noted; exit 1 naming the item and the tools | `test_a_permission_denial_with_an_item_missing_still_fails_and_names_both` |
+| Apply | Notes | The model was denied a tool, an item's note is a summary alone | The notes are written; exit 1 naming the item and the tools, as the denial may be why nothing was prepared | `test_a_denial_that_left_an_item_with_nothing_prepared_still_fails` |
 | Apply | Some notes | The run stops after some notes | The rerun skips the noted items and asks only for the rest | `test_a_rerun_after_some_notes_preps_only_the_rest` |
 | Apply | Nothing | The reply names an item not selected | No note for it; a stderr line names it | `test_a_reply_naming_an_unselected_item_writes_no_note_for_it` |
 | Apply | The other notes | A selected item has no entry in the reply | The rest are noted; exit 1 naming it | `test_an_item_missing_from_the_reply_fails_the_run` |
