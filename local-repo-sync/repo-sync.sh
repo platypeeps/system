@@ -2257,6 +2257,15 @@ follow_plugins() {
      "$(st_state_dir repo-sync)/plugin-failures.json" "$SSH_CAUSE" < /dev/null)
 }
 
+# A follow that moved nothing, or put each checkout back, says so in the
+# line the report grades by: without it the failed job reads "data at
+# risk" and pushes (sd:6030). No sha or count in it, so a repeat folds
+# into the open report (sd:15853).
+follow_safe() { # what happened
+  case "$1" in refused*) echo "follow  : $1" ;; esac
+  echo "SD_REPORT_ATTENTION: data safe, one step failed: follow $1"
+}
+
 follow() {
   if ! is_satellite; then
     f_plugins=0
@@ -2280,7 +2289,7 @@ follow() {
       return 0
     fi
     flag "!!! refused: cannot fetch the hub-pin tag in $f_sys: $(grep -v '^\[step ' "$TMPD/err" | tail -1)"
-    echo "follow  : refused, nothing moved"
+    follow_safe "refused, nothing moved"
     return 1
   fi
   f_tag=$(git -C "$f_sys" rev-parse FETCH_HEAD)
@@ -2288,7 +2297,7 @@ follow() {
   f_pack_sha=$(git -C "$f_sys" cat-file tag "$f_tag" 2>/dev/null | sed -n 's/^pack=//p' | head -1)
   if ! printf '%s\n' "$f_pack_sha" | grep -Eq '^[0-9a-f]{40}([0-9a-f]{24})?$'; then
     flag "!!! refused: the hub-pin tag carries no pack=<sha> line, so the pair is unknown"
-    echo "follow  : refused, nothing moved"
+    follow_safe "refused, nothing moved"
     return 1
   fi
   : > "$TMPD/moves"
@@ -2308,7 +2317,7 @@ follow() {
   fi
   if [ "$f_failed" -gt 0 ]; then
     cat "$TMPD/says"
-    echo "follow  : refused, nothing moved"
+    follow_safe "refused, nothing moved"
     return 1
   fi
   if [ ! -s "$TMPD/moves" ]; then
@@ -2441,6 +2450,7 @@ follow() {
   # proves no update, and only that proof deletes it.
   if [ "$f_back" = 1 ]; then
     echo "follow  : failed; each checkout it moved is back at its old sha, so a migrate note above does not apply; the next run retries"
+    follow_safe "failed, each checkout is back at its old sha"
   else
     echo "follow  : failed; $FOLLOW_INTENT stays, so the next run finishes the move and sets up again"
   fi

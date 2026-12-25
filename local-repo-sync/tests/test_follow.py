@@ -1166,6 +1166,27 @@ class FollowTest(unittest.TestCase):
         self.assertIn("nothing moved", result.stdout)
         self.assertEqual(old, (f.head(system), f.head(pack)))
 
+    def test_a_follow_that_moved_nothing_says_the_data_is_safe(self):
+        """A failed job with no `data safe` line is titled "data at risk"
+        and pushes to the phone (sd:6030). Follow knows better in two
+        cases and said so only in prose: it refused before a move, or it
+        put each checkout back (sd:15853). The line holds no sha or count,
+        so a repeat folds into the open report."""
+        safe = "SD_REPORT_ATTENTION: data safe, one step failed: follow"
+        f = self.fixture()
+        system, pack, old = self.pair(f)
+        f.set_hub_pin(system, f.advance_origin(system), pack=f.advance_origin(pack))
+        f.wrap_git("before", "*'/a/system '*' fetch'*hub-pin*", 'echo "fatal: unreachable" >&2; exit 128')
+        refused = f.run("follow", expect=1)
+        self.assertIn(f"{safe} refused, nothing moved\n", refused.stdout)
+
+        f = self.fixture()
+        system, pack, old = self.pair(f)
+        f.set_hub_pin(system, f.advance_origin(system), pack=f.advance_origin(pack))
+        back = f.run("follow", expect=1, extra_env={"MAKE_HOOK": FAIL_FIRST_SETUP})
+        self.assertEqual(old, (f.head(system), f.head(pack)))
+        self.assertIn(f"{safe} failed, each checkout is back at its old sha\n", back.stdout)
+
     def test_a_pack_sha_it_cannot_fetch_refuses_and_moves_nothing(self):
         """NEW (round 1). The pack sha is fetched before any move: one the
         pack origin does not have leaves system unmoved too."""
