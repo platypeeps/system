@@ -135,7 +135,8 @@ def apply(sd, selected, result, due):
     permission denial still writes the notes of a valid reply. With every
     item prepped it is one `SD_REPORT_ATTENTION` line naming the tools: the
     prep is the job, and a denied tool did no harm (sd:15811). With an item
-    missing, the run fails and names both.
+    missing, or noted with a summary alone (the reply for "nothing could
+    be prepared"), the denial may be why: the run fails and names both.
     """
     wanted = {item["id"] for item in json.loads(Path(selected).read_text(encoding="utf-8"))}
     found = _json(Path(result).read_text(encoding="utf-8"), "claude -p")
@@ -144,7 +145,7 @@ def apply(sd, selected, result, due):
     if found.get("subtype") != "success" or found.get("is_error") is not False:
         raise Refused(f"the model run ended {found.get('subtype')} (is_error {found.get('is_error')}); no note written")
     entries = _reply(str(found.get("result") or ""))
-    noted, failures = set(), []
+    noted, bare, failures = set(), [], []
     for entry in entries:
         item = entry.get("id") if isinstance(entry, dict) else None
         if item not in wanted:
@@ -159,6 +160,8 @@ def apply(sd, selected, result, due):
             continue
         _run([sd, "task", "note", str(item), _note(entry, due)])
         noted.add(item)
+        if not any(_lines(entry, key) for key in ("checklist", "drafts", "links")):
+            bare.append(item)
         print(f"home-prep: sd:{item} prepped")
     missing = sorted(wanted - noted)
     if missing:
@@ -167,6 +170,8 @@ def apply(sd, selected, result, due):
     if denials:
         tools = sorted({str(denial.get("tool_name")) for denial in denials if isinstance(denial, dict)})
         denied = "the model was denied " + ", ".join(tools or ["a tool"])
+        if bare:
+            failures.append("nothing prepared for " + ", ".join(f"sd:{item}" for item in sorted(bare)))
         if failures:
             failures.append(denied)
         else:

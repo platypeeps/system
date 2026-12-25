@@ -42,7 +42,8 @@ Usage: home-prep.sh <command>
            `Prepped for <due>:` note per item names the drafts and links.
            Exits 0 when every item is prepped or none is due; 1 when a step
            fails or an item has no prep. A tool the model was denied is an
-           SD_REPORT_ATTENTION line once every item is prepped.
+           SD_REPORT_ATTENTION line once every item has a draft, a link or
+           a checklist; else the run exits 1.
   preview  List the items `run` would prep; no model, no note.
   test     Run this folder's tests (extra args go to unittest).
   help     This text.

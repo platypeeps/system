@@ -305,6 +305,26 @@ class HomePrep(unittest.TestCase):
         self.assertNotIn("SD_REPORT_ATTENTION", result_.stdout)
         self.assertEqual((len(self.notes(chore)), self.notes(other)), (1, []))
 
+    def test_a_denial_that_left_an_item_with_nothing_prepared_still_fails(self):
+        """Review of sd:15811: the prompt has the model say why nothing could be prepared, lists empty. With a
+        denial, that reply is the denial's harm, not a prep: the note is written and the run fails naming it."""
+        chore = self.add("Fill the softener with salt", "--no-repo")
+        other = self.add("Renew the registration", "--no-repo")
+        reply = prepped(chore)
+        reply["items"].append({"id": other, "summary": "Cannot prepare: the source document was denied.",
+                               "checklist": [], "drafts": [" "], "links": []})
+        result_ = self.run_job(reply=result(reply, permission_denials=self.DENIAL))
+        self.assertEqual(result_.returncode, 1, result_.stdout + result_.stderr)
+        self.assertIn(f"nothing prepared for sd:{other}; the model was denied Glob, "
+                      "mcp__workspace-mcp__send_gmail_message", result_.stderr)
+        self.assertNotIn("SD_REPORT_ATTENTION", result_.stdout)
+        self.assertEqual((len(self.notes(chore)), len(self.notes(other))), (1, 1))
+        # With no denial the same reply is a prep the operator reads: a chore may need no draft.
+        again = self.add("Check the sump pump", "--no-repo")
+        bare = {"items": [{"id": again, "summary": "Nothing to draft: a ten minute check.", "checklist": []}]}
+        quiet = self.run_job(reply=result(bare))
+        self.assertEqual(quiet.returncode, 0, quiet.stdout + quiet.stderr)
+
     def test_a_run_with_no_denial_prints_no_attention_line(self):
         chore = self.add("Fill the softener with salt", "--no-repo")
         result_ = self.run_job(reply=result(prepped(chore)))
