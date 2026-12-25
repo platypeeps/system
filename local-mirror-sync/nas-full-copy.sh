@@ -94,7 +94,12 @@ KEEP_LOG_DAYS=14
 # still failing after 15 minutes is down, and the cron failure says so.
 RETRIES=3
 RETRY_WAIT="${NAS_COPY_RETRY_WAIT:-300}"
-TIMEOUT="${NAS_COPY_TIMEOUT:-/opt/homebrew/bin/timeout}"
+# The first timeout this machine has (sd:15779): Homebrew's coreutils links `gtimeout` alone once the system ships
+# /usr/bin/timeout, so one fixed path went missing after an upgrade. Each takes --kill-after and exits 124.
+TIMEOUT="${NAS_COPY_TIMEOUT:-}"
+for found in /opt/homebrew/bin/timeout /opt/homebrew/bin/gtimeout /usr/bin/timeout; do
+  if [ -z "$TIMEOUT" ] && [ -x "$found" ]; then TIMEOUT=$found; fi
+done
 RSYNC="${NAS_COPY_RSYNC:-/usr/bin/rsync}"
 VERSIONS="$DST/.versions"
 KEEP_VERSION_DAYS="${NAS_COPY_KEEP_VERSION_DAYS:-30}"
@@ -222,7 +227,7 @@ fi
 
 mounted "$SRC" apfs || { say "refused: $SRC is not mounted (apfs)"; exit 1; }
 mounted "$DST" smbfs || { say "refused: $DST is not mounted (smbfs)"; exit 1; }
-[ -x "$TIMEOUT" ] || { say "refused: $TIMEOUT missing (brew install coreutils)"; exit 1; }
+[ -x "$TIMEOUT" ] || { say "refused: ${TIMEOUT:-a timeout command} missing (brew install coreutils)"; exit 1; }
 
 mkdir -p "$STATE_DIR" "$LOG_DIR"
 lock="$STATE_DIR/lock"
