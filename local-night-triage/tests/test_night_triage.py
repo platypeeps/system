@@ -904,6 +904,60 @@ class NightTriage(unittest.TestCase):
         self.assertEqual(args[args.index("--model") + 1], "sonnet")
         self.assertIn("Write Edit", args[args.index("--disallowedTools") + 1])
 
+    #: The secret files no file tool may read: --restricted drops the
+    #: operator's own Read deny rules, so the job carries them (sd:15853).
+    SECRET_DENIES = ["Read(//**/.env)", "Read(//**/.env.*)", "Read(//**/secrets/**)", "Read(//**/*.key)",
+                     "Read(//**/*-key.pem)", "Read(//**/*.p12)", "Read(//**/*.pfx)", "Read(//**/id_rsa)",
+                     "Read(//**/id_ecdsa)", "Read(//**/id_ed25519)", "Read(//**/.netrc)", "Read(//**/.pypirc)",
+                     "Read(~/.ssh/**)", "Read(~/.config/gh/hosts.yml)", "Read(~/.aws/credentials)"]
+
+    def tool_lists(self, home):
+        self.given({}, [])
+        self.assertEqual(self.run_job(HOME=str(home)).returncode, 0)
+        args = (self.tmp / "args").read_text().splitlines()
+
+        def rules(name):
+            text = args[args.index(name) + 1].replace(str(self.folder.parent), "<checkout>").replace(str(home), "~")
+            return re.findall(r"Bash\([^)]*\)|\S+", text)
+        return args, rules
+
+    def test_the_run_reads_the_checkout_and_the_state_folder_and_no_secret_file(self):
+        """Every rule the run holds. `tail` read any file on the machine,
+        `rm -f <logs>/../..` removed any, and nothing denied a secret
+        file inside the working folder."""
+        home = self.tmp / "home"
+        (home / ".local/state/system").mkdir(parents=True)
+        args, rules = self.tool_lists(home)
+        self.assertEqual(args[args.index("--tools") + 1], "Read,Grep,Glob,Bash")
+        self.assertEqual(args[args.index("--add-dir") + 1], f"{home}/.local/state/system")
+        cron = "<checkout>/local-cron-jobs/cron-jobs.sh"
+        self.assertEqual(rules("--allowedTools"), [
+            "Read", "Grep", "Glob", "Bash(sd today:*)", "Bash(sd task show:*)", "Bash(sd note list:*)",
+            "Bash(sd reports list:*)", "Bash(sd gate status:*)", "Bash(sd task add:*)",
+            f"Bash({cron} status:*)", f"Bash({cron} list:*)", f"Bash({cron} logs:*)", f"Bash({cron} run:*)",
+            "Bash(<checkout>/local-health-check/health-check.sh check:*)",
+            "Bash(launchctl print:*)", "Bash(launchctl list:*)", "Bash(launchctl kickstart:*)",
+            "Bash(rm -f ~/.local/state/system/cron-jobs/logs/:*)",
+            "Bash(df:*)", "Bash(du:*)", "Bash(ls:*)", "Bash(ps:*)", "Bash(pgrep:*)",
+            "Bash(git status:*)", "Bash(git log:*)"])
+        self.assertEqual(rules("--disallowedTools"), [
+            "Write", "Edit", "NotebookEdit", "Bash(sudo:*)", "Bash(git push:*)", "Bash(gh:*)", "Bash(sd-ship:*)",
+            "Bash(crontab:*)", "Bash(rm*..*)", "Bash(sd today*snooze*)", "Bash(git*--output*)",
+            "Bash(ps e*)", "Bash(ps* -E*)", "Bash(pgrep* -l*)", "Bash(pgrep* -fl*)", "Bash(pgrep* -a*)",
+        ] + self.SECRET_DENIES)
+
+    def test_a_machine_with_no_state_folder_adds_no_working_folder(self):
+        home = self.tmp / "bare-home"
+        home.mkdir()
+        self.assertNotIn("--add-dir", self.tool_lists(home)[0])
+
+    def test_the_prompt_names_the_process_checks_that_print_no_secret(self):
+        prompt = (FOLDER / "prompt.md").read_text()
+        self.assertIn("ask with `pgrep -x NAME`, `pgrep -q` or `ps -p <pid>`", prompt)
+        self.assertIn("Never print process arguments or environments (`ps e`, `ps -E`, `pgrep -fl`, `pgrep -a`)",
+                      prompt)
+        self.assertIn("you hold no `tail` or `cat`", prompt)
+
     def test_the_prompt_never_clears_a_waiting_report(self):
         # A `.<job>.unreported` or `.<job>.reporting.<run>` record outlives
         # the run that wrote it by design: the next run replays it. Its

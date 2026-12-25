@@ -23,16 +23,29 @@ CRON="$ROOT/local-cron-jobs/cron-jobs.sh"
 # sudo, scheduled-job or permission edit, mail, Slack or credential tool, and
 # no alert writer: the claim note, the settle note and `sd reports
 # acknowledge` are this script's. tests/test_night_triage.py pins the list.
-# ponytail: `rm -f` is held to the cron logs folder by prefix only; a wrapper
-# that proves a file stale goes in if a run ever removes the wrong one.
+# ponytail: `rm -f` is held to the cron logs folder by prefix and a deny of
+# `..`; a wrapper that proves a file stale goes in if a run ever removes
+# the wrong one.
+# What it reads (sd:15853): --restricted keeps Read, Grep and Glob inside
+# the working folders, the checkout and the state folder --add-dir names,
+# and drops the operator's own Read deny rules, so DENY carries the secret
+# files. It holds no `tail` or `cat`: either reads any file on the machine.
+# `ps` and `pgrep` stay for the stale-file proof. The denies on them are
+# best effort: a clustered flag (`-xfl`) passes, so the prompt says which
+# forms to use. A firm bound is its own item.
 TOOLS="Read Grep Glob Bash(sd today:*) Bash(sd task show:*) Bash(sd note list:*) \
 Bash(sd reports list:*) Bash(sd gate status:*) Bash(sd task add:*) \
 Bash($CRON status:*) Bash($CRON list:*) Bash($CRON logs:*) Bash($CRON run:*) \
 Bash($ROOT/local-health-check/health-check.sh check:*) \
 Bash(launchctl print:*) Bash(launchctl list:*) Bash(launchctl kickstart:*) \
 Bash(rm -f $HOME/.local/state/system/cron-jobs/logs/:*) \
-Bash(df:*) Bash(du:*) Bash(ls:*) Bash(ps:*) Bash(pgrep:*) Bash(tail:*) Bash(git status:*) Bash(git log:*)"
-DENY='Write Edit NotebookEdit Bash(sudo:*) Bash(git push:*) Bash(gh:*) Bash(sd-ship:*) Bash(crontab:*)'
+Bash(df:*) Bash(du:*) Bash(ls:*) Bash(ps:*) Bash(pgrep:*) Bash(git status:*) Bash(git log:*)"
+DENY="Write Edit NotebookEdit Bash(sudo:*) Bash(git push:*) Bash(gh:*) Bash(sd-ship:*) Bash(crontab:*) \
+Bash(rm*..*) Bash(sd today*snooze*) Bash(git*--output*) \
+Bash(ps e*) Bash(ps* -E*) Bash(pgrep* -l*) Bash(pgrep* -fl*) Bash(pgrep* -a*) \
+Read(//**/.env) Read(//**/.env.*) Read(//**/secrets/**) Read(//**/*.key) Read(//**/*-key.pem) \
+Read(//**/*.p12) Read(//**/*.pfx) Read(//**/id_rsa) Read(//**/id_ecdsa) Read(//**/id_ed25519) \
+Read(//**/.netrc) Read(//**/.pypirc) Read(~/.ssh/**) Read(~/.config/gh/hosts.yml) Read(~/.aws/credentials)"
 
 usage() {
   cat <<'USAGE'
@@ -102,8 +115,13 @@ run() {
   # As in nightly-review: --restricted drops inherited settings and code
   # tools, --strict-mcp-config every MCP server (no mail, Slack or Drive),
   # --tools names all the model has. The prompt goes in on stdin.
+  # --add-dir: the state folder holds the job logs and records, outside
+  # the checkout; without it no file tool reads them.
+  state_root="$HOME/.local/state/system"
+  [ -d "$state_root" ] || state_root=""
   (cd "$ROOT" && st_step 1680 "${CLAUDE_BIN:-claude}" -p --model sonnet \
     --restricted --strict-mcp-config --tools 'Read,Grep,Glob,Bash' \
+    ${state_root:+--add-dir "$state_root"} \
     --allowedTools "$TOOLS" --disallowedTools "$DENY" < "$tmp/prompt" > "$tmp/reply") || rc=$?
   [ "$rc" -eq 0 ] || { python3 "$DIR/night_triage.py" release "$SD" "$host" "$claims" || :; return "$rc"; }
   cp "$tmp/reply" "$state/$(date +%F).reply"

@@ -55,6 +55,13 @@ into `<config>/cron-jobs/jobs/`, list `night-triage` in the machine's
    `filed`; `operator` is left for what needs the person (sd:8969).
    It holds no merge, push, sudo, scheduled-job, permission, mail, Slack or
    credential tool, and no alert writer. It replies with one answer per alert.
+   Its file tools read the system checkout and `~/.local/state/system`
+   only (`--restricted`, `--add-dir`), and a deny list keeps them off
+   secret files (`.env`, key files, `secrets/`). It holds no `tail`: a log
+   outside those folders is a hub session's to read, so such a repair ends
+   as `filed`. `rm -f` takes no path with `..`. The denies on `ps` and
+   `pgrep` are best effort; the prompt names the forms that print no
+   arguments or environments (sd:15853).
 4. **Settle.** Each alert gets one note, which releases the claim. The
    note carries `--if-revision` of the state judged, and the acknowledge
    `--if-revision` of the state the note left: a writer in between
