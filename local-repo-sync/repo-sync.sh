@@ -3636,10 +3636,14 @@ case "$1" in
           echo "failed: $(head -1 "$fs" | sed 's/^=== //') [$(cksum < "$fs" | cut -d' ' -f1)]"
         done
         # A checkout further behind is the same finding: its counts are left out.
-        # An action's line is left out too (sd:4914).
+        # An action's line is left out too (sd:4914). A LOCAL or DONE branch
+        # line holds the branch and its commit, so each new commit or branch
+        # opened a new report: one fixed line a checkout, the list is in the
+        # report above (sd:15853).
         awk -v acted="$HYG_TMP/acted" 'BEGIN { while ((getline l < acted) > 0) done[l] = 1 }
              /^=== /{ h = substr($0, 5); next } /^  note: /||/^$/{ next } /^---/{ h = ""; next }
              $0 in done { next }
+             h != "" && /^  (LOCAL|DONE) +branch / { print "hygiene: " h ": branches wait to land or go; the report lists them"; next }
              h != "" { sub(/is [0-9]+ commit\(s\) behind/, "is behind"); sub(/\([0-9]+ local commit\(s\)\)/, "(local commits)")
                        print "hygiene: " h ": " $0 }' "$HYG_OUT"
       } | awk -v p="SD_REPORT_ATTENTION: repo-sync on $(hostname -s): " 'NF && !seen[$0]++ { print p $0 }'
