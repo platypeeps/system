@@ -251,8 +251,15 @@ candidates_service() {
         continue
         ;;
     esac
-    cand_wants=$(printf '%s' "$cand_pairs" | awk -v p="$cand_port" '$1==p {print substr($2,7)}' | sort -u | tr '\n' ' ')
-    echo "  BUSY    port $cand_port held by $cand_who — ${cand_wants% } cannot bind it"
+    # A running service holds its own published ports through its container,
+    # so the holder is no obstacle to it: only a service that does not run
+    # cannot bind the port (sd:15786). An unread docker ps runs none.
+    cand_wants=""
+    for cand_want in $(printf '%s' "$cand_pairs" | awk -v p="$cand_port" '$1==p {print $2}' | sort -u); do
+      service_running "$cand_want" "$cand_running" || cand_wants="$cand_wants ${cand_want#local-}"
+    done
+    [ -n "$cand_wants" ] || continue
+    echo "  BUSY    port $cand_port held by $cand_who —$cand_wants cannot bind it"
   done
   if [ "$cand_docker_observed" -eq 1 ]; then
     echo "  DOCKER  read: $(printf '%s' "$cand_ps" | grep -c .) running"

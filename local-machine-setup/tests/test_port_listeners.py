@@ -159,7 +159,28 @@ class PortListeners(unittest.TestCase):
         states, output = self.candidates({"rows": [["fixture", "321", "*:9101"]]})
         self.assertEqual(states, {"9101": "LISTEN", "9102": "CLEAR", "9103": "CLEAR"}, output)
         self.assertIn("  LISTEN  port 9101 held by fixture (pid 321)\n", output)
-        self.assertIn("  BUSY    port 9101 held by fixture (pid 321) — alpha beta cannot bind it\n", output)
+        # alpha runs (the docker stub lists it), so only beta cannot bind 9101.
+        self.assertIn("  BUSY    port 9101 held by fixture (pid 321) — beta cannot bind it\n", output)
+
+    # sd:15786: a running service's own published ports read BUSY, as its
+    # container's forwarder holds them: two false warnings on Health.
+    def test_a_port_its_own_running_service_holds_is_not_busy(self):
+        # alpha runs and alone wants 9103; the container runtime holds it.
+        states, output = self.candidates({"rows": [["com.docke", "321", "*:9103"]]})
+        self.assertEqual(states["9103"], "LISTEN", output)
+        self.assertIn("  LISTEN  port 9103 held by com.docke (pid 321)\n", output)
+        self.assertNotIn("BUSY", output)
+
+    def test_a_port_another_program_holds_is_still_busy(self):
+        # beta does not run and alone wants 9102: whoever holds it, beta cannot bind.
+        _, output = self.candidates({"rows": [["fixture", "321", "*:9102"]]})
+        self.assertIn("  BUSY    port 9102 held by fixture (pid 321) — beta cannot bind it\n", output)
+
+    def test_an_unread_docker_ps_clears_no_busy_port(self):
+        # A failed docker ps is not evidence that alpha runs: 9103 stays BUSY.
+        self.docker("exit 1\n")
+        _, output = self.candidates({"rows": [["fixture", "321", "*:9103"]]})
+        self.assertIn("  BUSY    port 9103 held by fixture (pid 321) — alpha cannot bind it\n", output)
 
     def test_a_warning_on_stderr_with_nothing_listening_is_clear(self):
         states, output = self.candidates({"rows": []})
