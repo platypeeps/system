@@ -25,7 +25,10 @@ usage: sd_steps.py shadow-sync|skill-intake|runner STEP...|calendars STEP...|hel
                 a `!name` line in this machine's <profile>.cron drops is
                 skipped and named on every run, record or none. A failed
                 step does not stop the next; the runner exits 1 when any
-                failed. While a step it would run keeps a calendar of
+                failed, with one `SD_REPORT_ATTENTION: data safe, one step
+                failed: <step>` line each. A step's own SD_REPORT_ lines
+                stay out of the runner's log: the step's report files
+                them. While a step it would run keeps a calendar of
                 its own (not "manual") with its plist installed, the
                 runner runs no step and prints one SD_REPORT_ATTENTION
                 line naming each such file; the steps' calendars run.
@@ -46,6 +49,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -353,8 +357,21 @@ def runner(environ, steps: list[str], run=subprocess.run) -> int:
         if wanted_jobs(environ) is None:
             print(f"no record of this machine's jobs (~/{WANTED}); running {step}, "
                   "which has a job file", flush=True)
-        # `run` reads the job file and needs no plist.
-        if run(["sh", str(HERE / "cron-jobs.sh"), "run", step], stdin=subprocess.DEVNULL).returncode:
+        # `run` reads the job file and needs no plist. The step files its
+        # own report from its own log: its SD_REPORT_ lines stop here, or
+        # this runner files each finding a second time. A file, not a
+        # pipe: a daemon the step leaves behind would hold a pipe open.
+        with tempfile.TemporaryFile() as out:
+            failed = run(["sh", str(HERE / "cron-jobs.sh"), "run", step], stdin=subprocess.DEVNULL,
+                         stdout=out, stderr=subprocess.STDOUT).returncode
+            out.seek(0)
+            kept = [line for line in out if not line.startswith(b"SD_REPORT_")]
+        text = b"".join(kept).decode("utf-8", "replace")
+        print(text, end="" if text.endswith("\n") or not text else "\n", flush=True)
+        if failed:
+            # The runner's own grade: it touched no data. The step's
+            # report carries the step's grade and its push.
+            print(f"SD_REPORT_ATTENTION: data safe, one step failed: {step}", flush=True)
             rc = 1
     return rc
 

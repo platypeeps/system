@@ -160,6 +160,10 @@ health-check-nightly is manual: its runner runs it (below).
 
 A runner job runs other jobs in order, each through `cron-jobs.sh run`:
 `runner-maintenance-nightly` and `runner-backup-nightly` (sd:13527).
+Each step files its own report from its own log; its `SD_REPORT_ATTENTION`
+lines stay out of the runner's log, so no finding is filed twice. A
+failed step fails the runner with one `data safe, one step failed:
+<step>` line: the step's report carries the step's grade.
 Since sd:13704 the runners are scheduled (02:45 and 05:05, their first
 step's old slots) and their steps are manual, so no step runs twice a
 night. A runner runs the steps machine-setup's cron stage wants on its
