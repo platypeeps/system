@@ -3021,11 +3021,9 @@ awake_since() {
 }
 
 cmd_watchdog() {
-  local job dom dow max age ref now stale last at reason since="" gap short woke
+  local job dom dow max age ref now last at reason since="" gap short woke
   now=$(date +%s)
   woke="$(awake_since)"
-  stale="$LOG_DIR/.watchdog-stale"
-  : > "$stale"
   for job in $(all_jobs); do
     [ -f "$(plist_for "$job")" ] || continue  # not installed on this machine
     [ "$job" = "watchdog-daily" ] && continue # its own log is this run
@@ -3033,7 +3031,6 @@ cmd_watchdog() {
     # named, not allowed to end the run before the others report (sd:14085).
     if reason="$(job_loads "$job" 2>&1)"; then :; else
       reason="$(printf '%s\n' "$reason" | sed -n '1s|^ERROR: [^ ]*\.job: ||p;1q')"
-      echo "- $job: job definition does not load" >> "$stale"
       since="$since$job: job definition does not load
 "
       echo "INVALID $job (${reason:-see cron-jobs.sh list $job})"
@@ -3043,7 +3040,6 @@ cmd_watchdog() {
     # A prompt job that neither names its tools nor opts in runs with every
     # permission skipped: flag it until it migrates (sd:13576).
     if [ -n "$JOB_PROMPT" ] && [ -z "$JOB_ALLOWED_TOOLS" ] && [ -z "$JOB_UNRESTRICTED" ]; then
-      echo "- $job: prompt job runs unrestricted; set JOB_ALLOWED_TOOLS, or JOB_UNRESTRICTED=1 to opt in" >> "$stale"
       since="$since$job: unrestricted prompt job, no JOB_ALLOWED_TOOLS
 "
       echo "UNRESTRICTED $job"
@@ -3080,7 +3076,6 @@ cmd_watchdog() {
       ref="last finished run"
     else
       # An unreadable time is unknown, not fresh: name it.
-      echo "- $job: cannot read the time of its last run ($last)" >> "$stale"
       echo "STALE   $job (cannot read the time of its last run: $last)"
       since="$since$job: cannot read $last
 "
@@ -3091,7 +3086,6 @@ cmd_watchdog() {
     # been awake that long: on wake, launchd starts this run and the
     # missed slots together.
     if [ "$age" -gt "$max" ] && { [ -z "$short" ] || [ $((now - woke)) -gt "$max" ]; }; then
-      echo "- $job: $ref $(( age / 3600 ))h ago (cadence allows $(( max / 3600 ))h)" >> "$stale"
       since="$since$job: $ref $(date -r "$at" '+%Y-%m-%d %H:%M')
 "
       echo "STALE   $job ($ref $(( age / 3600 ))h ago)"
@@ -3099,7 +3093,7 @@ cmd_watchdog() {
       echo "ok      $job"
     fi
   done
-  if [ ! -s "$stale" ]; then
+  if [ -z "$since" ]; then
     echo "watchdog: all installed jobs alive"
     return 0
   fi
@@ -3121,11 +3115,11 @@ profile_recorded() {
 
 each_or_one() { # cmd, target
   local cmd="$1" target="$2" j
-  if [ "$target" = "--all" ] || [ "$target" = "--every" ]; then
+  if [ "$target" = "--all" ]; then
     # --all is every job in the job folders: the shared jobs folder plus this
     # host's folder (and any extra directory); other hosts' folders are never
-    # read. --every is its older spelling, kept working. install and verify
-    # refuse it where a profile names the set; uninstall still clears all.
+    # read. install and verify refuse it where a profile names the set;
+    # uninstall still clears all.
     if [ "$cmd" != cmd_uninstall ] && profile_recorded; then
       echo "cron-jobs.sh: ${cmd#cmd_} --all ignores this machine's profile, so it is refused here (sd:3186)" >&2
       echo "  run: local-machine-setup/machine-setup.sh update cron   (a dry run; add --apply to change)" >&2

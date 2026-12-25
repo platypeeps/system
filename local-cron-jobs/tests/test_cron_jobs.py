@@ -4399,7 +4399,7 @@ class HostJobsTest(unittest.TestCase):
         state = self.fx.home / ".config" / "machine-setup"
         state.mkdir(parents=True, exist_ok=True)
         (state / "profile").write_text("satellite\n")
-        for args in (("install", "--all"), ("install", "--every"), ("verify", "--all"), ("verify",)):
+        for args in (("install", "--all"), ("verify", "--all"), ("verify",)):
             result = self.run_script(*args)
             self.assertEqual(result.returncode, 1, args)
             self.assertIn("machine-setup.sh update cron", result.stderr, args)
