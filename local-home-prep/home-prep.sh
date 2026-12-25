@@ -20,7 +20,7 @@ SERVER=workspace-mcp
 TOOLS="Read Grep Glob Bash(sd task show:*)"
 for tool in search_gmail_messages get_gmail_message_content get_gmail_thread_content get_gmail_messages_content_batch \
   draft_gmail_message \
-  search_drive_files list_drive_items get_drive_file_content get_doc_as_markdown create_doc; do
+  search_drive_files list_drive_items get_drive_file_content get_doc_as_markdown read_sheet_values create_doc; do
   TOOLS="$TOOLS mcp__${SERVER}__$tool"
 done
 # Named too, so a settings file that allows them cannot hand them back.

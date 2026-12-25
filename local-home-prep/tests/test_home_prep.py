@@ -225,6 +225,8 @@ class HomePrep(unittest.TestCase):
         self.assertIn("mcp__workspace-mcp__get_gmail_messages_content_batch", flag["--allowedTools"])
         # The model lists a Drive folder after a search hit; a denial failed the run (sd:14870).
         self.assertIn("mcp__workspace-mcp__list_drive_items", flag["--allowedTools"].split())
+        # sd:15787: a prep whose source is a spreadsheet reads it; the run failed daily on the denied tool.
+        self.assertIn("mcp__workspace-mcp__read_sheet_values", flag["--allowedTools"].split())
         self.assertNotIn("mcp__workspace-mcp__list_drive_items", args[args.index("--disallowedTools") + 1].split())
         for denied in ("send_gmail_message", "manage_drive_access", "set_drive_file_permissions",
                        "modify_gmail_message_labels", "Bash(sd task note", "Write", "Edit"):
