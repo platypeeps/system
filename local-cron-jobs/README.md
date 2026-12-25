@@ -192,6 +192,19 @@ is neither (its runner waits, a `!runner-…` line drops it, or its copy
 is manual) gets back the calendar it had before the runners, the
 example's `# BASE_SCHEDULE=` line, with a `DIFFERS <step>` line why.
 
+`morning-triage` is one unattended prompt job for the hub (sd:15853). It
+follows the pack's `skills/sd-next/references/triage.md` and `health.md`,
+the operator's typed "triage" and "machine health" runs, under the limits
+its prompt names. Its tool list holds no push, merge, lane, review,
+file-edit, delete, build-cancel, acknowledge, mail or Slack tool, and it
+loads no MCP server: a step that needs one gets a note on its item and a
+row in the report. A question for the operator is filed as a question
+note. The reply is the run's report; it asks for attention only when a
+question waits for the operator or work waits for a session, through two
+fixed lines, so the same wait folds into the open report. Install it on
+the hub alone: copy it, list `morning-triage` in the hub's `.cron`
+profile, and run `machine-setup.sh update cron`.
+
 A copy does not follow later fixes to its example. A PR that changes an
 example names, in its body, the commit that ports the change to the
 installed copy, or says why none needs it (sd:9112).
