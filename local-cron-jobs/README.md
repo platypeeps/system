@@ -420,8 +420,15 @@ it never folds into an acknowledged report.
 A report that does not reach the database (no `sd`, the hub down, a database
 error) is not lost: the wrapper posts a macOS notification, pushes to
 [ntfy.sh](https://ntfy.sh) when `NTFY_TOPIC` is set in `notify.conf`, and the
-job's next report starts where the lost one did, so it carries the findings a
-producer will not print again (sd:3537).
+job's next run files it first, so the findings a producer will not print
+again are kept (sd:3537). Several lost reports of one job file as one: the
+oldest run's slice of the log, which holds every later run's lines, under
+the newest failed run, else the newest run. Filed one by one, a clean run
+took the failure lines of the runs after it (sd:15853). A queue the hub
+refuses at a run's start, and again right after it took that run's own
+report, is dropped and named in the log: the hub refuses a run it already
+filed whose replay reads other text, and such a record held the log's
+rotation and every later lost report for good.
 
 `status` lists only failures that are still outstanding. A logged failure is
 dropped once the job's own log records a later `[<job>] <ts> done` line, so a

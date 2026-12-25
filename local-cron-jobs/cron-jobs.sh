@@ -1011,21 +1011,51 @@ file_run_report() { # job, log offset, run identity, start, end, exit
   else
     rm -f "$inflight.tmp"
   fi
-  if record_run_report "$1" "$3" "$4" "$5" "$6" "$2" \
-      || report_unrecorded "$1" "$2" "$3" "$4" "$5" "$6"; then
-    [ -z "$own" ] || rm -f "$inflight"
-    drop_carry "$1"
+  local filed=""
+  if record_run_report "$1" "$3" "$4" "$5" "$6" "$2"; then
+    filed=1
+  elif ! report_unrecorded "$1" "$2" "$3" "$4" "$5" "$6"; then
+    return 0
   fi
+  [ -z "$own" ] || rm -f "$inflight"
+  drop_carry "$1"
+  [ -z "$filed" ] || drop_refused "$1" "$6"
 }
 
-# Files each pending run's report, oldest first, under the lock. The first
-# that fails stops the replay and keeps itself and every later line. A
-# slice runs to the log's end, so an older one also holds the newer runs'
-# lines; ponytail: no end offset, add one if ingest ever takes it. A bare
-# offset, from a runner before sd:8808, leaves the file in REPLAY_CARRY.
+# A queue the hub did not take at this run's start, asked once more now
+# that the hub took this run's own report. A second no beside that yes is
+# no outage: the hub refuses the record, as it does a run it already
+# filed whose replay reads other text (sd:15853). Such a record stayed
+# for good: it held the log's rotation and the place of every later lost
+# report. It goes, named in the log, where its lines stay.
+# Not asked when this run failed and the queue's runs did not: the slice
+# runs to the log's end, so a clean run would file this run's failure.
+drop_refused() { # job, this run's exit
+  local pending="$LOG_DIR/.$1.unreported"
+  [ -n "$REPLAY_HELD" ] || return 0
+  [ "$2" -eq 0 ] || [ "$REPLAY_HELD" != 0 ] || return 0
+  replay_unrecorded "$1"
+  [ -n "$REPLAY_HELD" ] && [ -f "$pending" ] || return 0
+  echo "[$1] $(date '+%Y-%m-%dT%H:%M:%S%z') dropped the report queue the hub refused twice while it took this run's report: $(tr '\n' ';' < "$pending")" >&2
+  rm -f "$pending"
+  REPLAY_HELD=""
+}
+
+# Files the pending runs' reports as one, under the lock. A slice runs to
+# the log's end (ingest takes no end offset), so the oldest run's slice
+# holds every pending run's lines, and filed one by one a clean run took
+# the failure lines of the runs after it (sd:15853). The one report is
+# that oldest slice under the newest failed run, else the newest run: a
+# failure keeps its exit code and grade, and no clean run files one. A
+# report that fails keeps every line and sets REPLAY_HELD to the filed
+# run's exit code (drop_refused). A bare offset, from a runner before
+# sd:8808, leaves the file in REPLAY_CARRY.
+REPLAY_HELD=""
 replay_unrecorded() { # job
   local pending="$LOG_DIR/.$1.unreported" offset run started ended code left="" bare="" used=""
+  local low="" p_run="" p_started="" p_ended="" p_code=""
   REPLAY_CARRY=""
+  REPLAY_HELD=""
   # A run killed while it filed its report left its line in its own
   # file. Run ids sort by time, so the glob's order is the runs'; the
   # first that cannot move stops the rest, which keeps that order.
@@ -1056,8 +1086,9 @@ replay_unrecorded() { # job
       echo "[$1] dropped a malformed retry record: $offset $run $started $ended $code" >&2
       used=1; continue
     fi
-    if [ -z "$left" ] && record_run_report "$1" "$run" "$started" "$ended" "$code" "$offset"; then
-      used=1; continue
+    [ -n "$low" ] && [ "$low" -le "$offset" ] || low="$offset"
+    if [ "$code" -ne 0 ] || [ "${p_code:-0}" -eq 0 ]; then
+      p_run="$run" p_started="$started" p_ended="$ended" p_code="$code"
     fi
     left="$left$offset $run $started $ended $code
 "
@@ -1067,6 +1098,13 @@ replay_unrecorded() { # job
   if [ -n "$offset$run" ]; then
     echo "[$1] dropped a torn retry record: $offset $run $started $ended $code" >&2
     used=1
+  fi
+  if [ -n "$left" ]; then
+    if record_run_report "$1" "$p_run" "$p_started" "$p_ended" "$p_code" "$low"; then
+      left="" used=1
+    else
+      REPLAY_HELD="$p_code"
+    fi
   fi
   # Rewrite only when a line was filed or skipped as malformed, through a
   # temp file renamed over the record: a failed write keeps the old record

@@ -5050,8 +5050,10 @@ class RunReportTest(unittest.TestCase):
         self.sd_log.unlink()
         self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
         self.assertEqual(self.exec_job().returncode, 0)
-        runs = [(r, rc) for r, rc, _ in self.ingests()]
-        self.assertEqual(runs[:2], [("20260101T000000Z-1", "7"), (newer, "5")], runs)
+        # Both records reached the queue: one report from the older
+        # record's offset, under the newest failed run (sd:15853).
+        self.assertEqual(self.ingests()[0], (newer, "5", "0"), self.ingests())
+        self.assertEqual(len(self.ingests()), 2)
         self.assertEqual(sorted(p.name for p in logs.glob(".demo.report*")), [])
 
     def test_a_torn_queue_record_is_refused_not_completed(self):
@@ -5368,31 +5370,94 @@ class RunReportTest(unittest.TestCase):
         self.assertGreater(int(rest[1][2]), int(lost_offset))
         self.assertFalse((self.fx.logs / ".demo.unreported").exists())
 
+    def lose(self, command):
+        """One run of `command` whose report the hub does not take."""
+        self.fx.write_job("demo", f'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="{command}"\n')
+        self.exec_job(FAKE_SD_EXIT="3")
+        return self.ingests()[-1]
+
+    def test_lost_reports_file_as_one_report_under_the_failed_run(self):
+        """A replayed slice runs to the log's end, so a clean run whose
+        report was lost took the failure lines of the runs after it: 12
+        alerts in a week had exit code 0 and only `last error line:`
+        findings. The queue now files once: the oldest slice, which holds
+        every lost run's lines, under the newest failed run."""
+        clean, failed, later = self.lose("true"), self.lose("exit 7"), self.lose("true")
+        self.assertEqual((clean[1], failed[1], later[1]), ("0", "7", "0"))
+        self.sd_log.unlink()
+        self.assertEqual(self.exec_job().returncode, 0)
+        replayed, own = self.ingests()
+        self.assertEqual(replayed, (failed[0], "7", clean[2]))
+        self.assertEqual(own[1], "0")
+        self.assertGreater(int(own[2]), int(later[2]))
+        self.assertFalse((self.fx.logs / ".demo.unreported").exists())
+
+    def test_lost_clean_reports_file_as_one_report_under_the_newest(self):
+        first, second = self.lose("true"), self.lose("true")
+        self.sd_log.unlink()
+        self.exec_job()
+        self.assertEqual(self.ingests()[0], (second[0], "0", first[2]))
+        self.assertEqual(len(self.ingests()), 2)
+
+    def test_a_queue_the_hub_refuses_beside_this_runs_report_goes(self):
+        """The hub filed a run's report but the runner did not hear so,
+        and its replay reads other text: the hub refuses that identity on
+        every run. The record then held the log's rotation, and every
+        later lost report's place, for good. A queue the hub refuses at a
+        run's start and again right after it took that run's own report
+        is refused, not lost to an outage: it goes, and the log says so."""
+        lost = self.lose("exit 7")
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        self.sd_log.unlink()
+        result = self.exec_job(FAKE_SD_FAIL_RUN=lost[0])
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual([run == lost[0] for run, _, _ in self.ingests()], [True, False, True])
+        self.assertFalse((self.fx.logs / ".demo.unreported").exists())
+        self.assertRegex((self.fx.logs / "demo.log").read_text() + result.stderr,
+                         rf"\[demo\] \S+ dropped the report queue the hub refused twice .*{lost[0]}")
+        # The next lost report has the queue to itself.
+        self.sd_log.unlink()
+        again = self.lose("exit 7")
+        self.assertEqual((self.fx.logs / ".demo.unreported").read_text().split()[1], again[0])
+
+    def test_a_queue_stays_while_the_hub_takes_no_report_at_all(self):
+        # An outage is no refusal: with nothing filed, nothing is dropped.
+        lost = self.lose("exit 7")
+        again = self.lose("exit 7")
+        runs = [line.split()[1] for line in (self.fx.logs / ".demo.unreported").read_text().splitlines()]
+        self.assertEqual(runs, [lost[0], again[0]])
+
     def test_a_replay_that_fails_keeps_every_pending_run(self):
         self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="exit 7"\n')
         self.exec_job(FAKE_SD_EXIT="3")
         self.exec_job(FAKE_SD_EXIT="3")
         pending = (self.fx.logs / ".demo.unreported").read_text().splitlines()
         self.assertEqual(len(pending), 2, pending)
-        first, second = (self.ingests()[i][0] for i in (0, 2))
+        first, second = (self.ingests()[i] for i in (0, 2))
+        self.assertEqual([line.split()[1] for line in pending], [first[0], second[0]])
         self.sd_log.unlink()
         self.exec_job()
-        self.assertEqual([run for run, _, _ in self.ingests()][:2], [first, second])
-        self.assertEqual(len(self.ingests()), 3)
+        # One report for both: the first run's slice under the second run.
+        self.assertEqual(self.ingests()[0], (second[0], "7", first[2]))
+        self.assertEqual(len(self.ingests()), 2)
         self.assertFalse((self.fx.logs / ".demo.unreported").exists())
 
     def test_a_replay_that_files_nothing_leaves_the_record_untouched(self):
         # REGRESSION (sd:8807 lane review). The replay truncated and rewrote
         # the only record even when no report was filed, so a failed write
         # (ENOSPC, a short write, a kill) could erase every pending run.
-        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="exit 7"\n')
+        # The lost run is clean and the next one fails, so the queue is
+        # not asked again once that run's own report is in: its slice
+        # would hand the clean run this run's failure (drop_refused).
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
         self.exec_job(FAKE_SD_EXIT="3")
         pending = self.fx.logs / ".demo.unreported"
         lost = self.ingests()[0][0]
         before = pending.read_bytes()
         os.utime(pending, (1_000_000, 1_000_000))
-        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="exit 7"\n')
         self.exec_job(FAKE_SD_FAIL_RUN=lost)
+        self.assertEqual([run == lost for run, _, _ in self.ingests()], [True, True, False])
         self.assertEqual(pending.read_bytes(), before)
         self.assertEqual(pending.stat().st_mtime, 1_000_000)
 
@@ -5403,10 +5468,12 @@ class RunReportTest(unittest.TestCase):
         self.exec_job(FAKE_SD_EXIT="3")
         self.exec_job(FAKE_SD_EXIT="3")
         pending = self.fx.logs / ".demo.unreported"
+        # A malformed line asks for the rewrite; the hub takes nothing.
+        pending.write_bytes(b"7 not-a-run a b 1\n" + pending.read_bytes())
         before = pending.read_bytes()
-        second = self.ingests()[2][0]
         (self.fx.logs / ".demo.unreported.tmp").mkdir()
-        self.exec_job(FAKE_SD_FAIL_RUN=second)
+        result = self.exec_job(FAKE_SD_EXIT="3")
+        self.assertIn("dropped a malformed retry record", result.stderr + (self.fx.logs / "demo.log").read_text())
         self.assertTrue(pending.read_bytes().startswith(before), pending.read_text())
 
     def test_a_legacy_offset_s_log_range_is_reported(self):
@@ -5535,8 +5602,10 @@ class PausedRoutineTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(self.ran.exists())
         calls = self.calls()
+        # One report for both: the failed run's, from the oldest offset.
         self.assertIn("reports ingest demo --run-id 20260101T000000Z-1 ", calls)
-        self.assertIn("reports ingest demo --run-id 20260102T000000Z-2 ", calls)
+        self.assertIn(" --exit-code 3 --offset 0 ", calls)
+        self.assertEqual(calls.count("reports ingest "), 1, calls)
         self.assertFalse((logs / ".demo.unreported").exists())
         self.assertFalse((logs / ".demo.reporting.20260102T000000Z-2").exists())
 
