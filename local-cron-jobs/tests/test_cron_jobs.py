@@ -2370,7 +2370,9 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         # list is pinned here. `sd task show` reads the grill item's body
         # for step 5 (sd:12083 review).
         tools = command[command.index("--allowedTools"):]
-        for verb in ("git -C", "sd note list", "sd skill list",
+        # No rule holds -C since sd:15853: it reached every git verb.
+        self.assertNotIn("git -C", tools)
+        for verb in ("git log", "git ls-tree", "git grep", "sd note list", "sd skill list",
                      "sd store items", "sd task add", "sd task note",
                      "sd task show", "sd task status", "sd today",
                      "sd-db repo list", "sd db repo list"):

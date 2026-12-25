@@ -947,6 +947,76 @@ SECRET_DENIES = ["Read(//**/.env)", "Read(//**/.env.*)", "Read(//**/secrets/**)"
                  "Read(~/.ssh/**)", "Read(~/.config/gh/hosts.yml)", "Read(~/.aws/credentials)"]
 
 
+class KissAuditJobTest(unittest.TestCase):
+    """The weekly KISS audit reads commit text others wrote, so what it
+    may do is its rule list (sd:15853). It held `Bash(git -C:*)`, which
+    is every git verb in every folder, and it ran with the operator's
+    settings files and MCP servers."""
+
+    JOB = EXAMPLES / "kiss-audit-weekly.job"
+    #: Every rule the run holds. A new one is a change of its authority.
+    ALLOWED = sorted([
+        "Bash(git log:*)", "Bash(git show:*)", "Bash(git ls-tree:*)", "Bash(git grep:*)",
+        "Bash(sd store items:*)", "Bash(sd note list:*)", "Bash(sd task show:*)", "Bash(sd skill list:*)",
+        "Bash(sd builds list:*)", "Bash(sd today:*)", "Bash(sd db repo list:*)", "Bash(sd-db repo list:*)",
+        "Bash(sd db fence)", "Bash(sd-db fence)", "Bash(sd-ship lane list:*)",
+        "Bash(sd task add:*)", "Bash(sd task note:*)", "Bash(sd task status:*)",
+    ])
+    DENIED = ["Bash(sd task note*--answers*)", "Bash(sd today*snooze*)", "Bash(git*--output*)",
+              "Bash(git*--no-index*)", "Bash(git*--open-files-in-pager*)", "Bash(git grep* -O*)"] + SECRET_DENIES
+
+    def run_job(self):
+        fx = Fixture()
+        self.addCleanup(fx.destroy)
+        text = fx.tmp / "pack/skills/sd-next/references/kiss-audit.md"
+        text.parent.mkdir(parents=True)
+        text.write_text("the pack's kiss audit: git -C '<path>' log\n")
+        env_sh = fx.home / ".config" / "shell" / "env.sh"
+        env_sh.parent.mkdir(parents=True)
+        env_sh.write_text(f'export SD_PACK_ROOT="{fx.tmp / "pack"}"\n')
+        (fx.home / "repos").mkdir()
+        fx.write_job(self.JOB.stem, self.JOB.read_text())
+        result = fx.exec_job(self.JOB.stem, {"FAKE_CLAUDE_RUN": 'pwd > "$FAKE_CLAUDE_LOG.cwd"'})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return fx, pathlib.Path(f"{fx.claude_log}.argv").read_text()
+
+    def flag(self, argv, name):
+        lines = argv.splitlines()
+        return lines[lines.index(name) + 1]
+
+    def test_the_kiss_audit_holds_no_rule_that_reaches_a_git_write(self):
+        fx, argv = self.run_job()
+        allowed = self.flag(argv, "--allowedTools")
+        self.assertEqual(sorted(re.findall(r"Bash\([^)]*\)|\S+", allowed)), self.ALLOWED)
+        # `Bash(git -C:*)` matched `git -C <dir> push`, and a rule with a
+        # `*` inside it matches `git -C <dir> push ... log` as well.
+        self.assertNotIn("-C", allowed)
+        for rule in self.ALLOWED:
+            self.assertNotIn("*", rule.removesuffix(":*)"), rule)
+        for verb in ("push", "commit", "reset", "clean", "checkout", "fetch", "diff", "Read", "Grep", "Glob"):
+            self.assertNotIn(verb, allowed)
+        self.assertEqual(self.flag(argv, "--disallowedTools"), " ".join(self.DENIED))
+
+    def test_the_kiss_audit_loads_no_settings_file_mcp_server_or_file_tool(self):
+        fx, argv = self.run_job()
+        for word in ("--restricted", "--strict-mcp-config"):
+            self.assertIn(word, argv.splitlines())
+        for word in ("--mcp-config", "--dangerously-skip-permissions"):
+            self.assertNotIn(word, argv)
+        self.assertEqual(self.flag(argv, "--tools"), "Bash")
+
+    def test_the_kiss_audit_starts_where_the_checkouts_are_and_says_how_to_enter_one(self):
+        """No rule holds -C, so the run enters a checkout with `cd`: it
+        starts in the folder that holds them, and one sentence before
+        the pack's text says so."""
+        fx, argv = self.run_job()
+        cwd = pathlib.Path(f"{fx.claude_log}.cwd").read_text().strip()
+        self.assertEqual(os.path.realpath(cwd), os.path.realpath(fx.home / "repos"))
+        text = argv.index("the pack's kiss audit: git -C '<path>' log\n")
+        self.assertIn("first run 'cd <path>' as a command of its own, then the command without -C", argv[:text])
+        self.assertIn("You hold no file tool", argv[:text])
+
+
 class MorningRunJobTest(unittest.TestCase):
     """The morning run (sd:15853; the pack's session-automations design,
     section 5): one unattended run of the pack's triage and machine health
