@@ -21,9 +21,12 @@
 # question (sd task note with --answers), a hidden Today row (sd today
 # snooze), a file written by git (--output), and MR_SECRETS, the secret
 # files no file tool may read should one return to the list.
-# MR_NOTE_KINDS is the place for the pack's firm guard against an answer:
-# the note kinds this run may write, exported as SD_NOTE_KINDS on the
-# claude call when set. Empty until the pack names the value.
+# MR_NOTE_KINDS is the pack's firm guard against an answer: the note
+# kinds this run may write, exported as SD_NOTE_KINDS on the claude call.
+# The pack names the value. A pack that reads an answering note as the
+# kind `answer` refuses it under this list, in every spelling of the
+# flag. An older pack reads it as a decision, which the list holds, so
+# there the deny pattern is the guard. The job is right with either.
 #
 # The reply is the report, printed when the run ends. A reply with no
 # RESULT: line, or a claude that exits non-zero, fails the run: a run that
@@ -41,7 +44,7 @@
 # The pack path is escaped: the command reads it after ~/.config/shell/env.sh.
 # CLAUDE_BIN, when set, names the binary, as cron-jobs.sh reads it.
 MR_HEALTH="${ROOT%/*}/local-health-check/health-check.sh"
-MR_NOTE_KINDS=""
+MR_NOTE_KINDS="comment,question,decision"
 MR_SECRETS="Read(//**/.env) Read(//**/.env.*) Read(//**/secrets/**) Read(//**/*.key) Read(//**/*-key.pem) Read(//**/*.p12) Read(//**/*.pfx) Read(//**/id_rsa) Read(//**/id_ecdsa) Read(//**/id_ed25519) Read(//**/.netrc) Read(//**/.pypirc) Read(~/.ssh/**) Read(~/.config/gh/hosts.yml) Read(~/.aws/credentials)"
 JOB_SCHEDULE="40 9 * * *"
 JOB_TIMEOUT="75m"

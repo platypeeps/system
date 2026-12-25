@@ -1094,19 +1094,22 @@ class MorningRunJobTest(unittest.TestCase):
         argv = pathlib.Path(f"{fx.claude_log}.argv")
         return fx, result, argv.read_text() if argv.exists() else None
 
-    def test_the_packs_note_kinds_guard_has_its_place_and_no_invented_value(self):
-        """The deny pattern on `--answers` is a second line: quotes inside
-        the flag pass it. The firm guard is the pack's SD_NOTE_KINDS,
-        which reads the parsed line. Its value is the pack's to name, so
-        the job holds the place for it and exports nothing until then."""
+    def test_the_run_may_write_the_note_kinds_the_pack_names(self):
+        """The deny pattern on `--answers` is a second line: `--ans=0`
+        and quotes inside the flag pass it. The firm guard is the pack's
+        SD_NOTE_KINDS, which reads the parsed line, and the pack names
+        its value. A pack that reads an answering note as the kind
+        `answer` refuses it under this list; an older pack reads it as
+        a decision, which the list holds, so there the pattern guards."""
         text = self.JOB.read_text()
-        self.assertEqual(re.findall(r"^MR_NOTE_KINDS=.*$", text, re.M), ['MR_NOTE_KINDS=""'])
+        self.assertEqual(re.findall(r"^MR_NOTE_KINDS=.*$", text, re.M), ['MR_NOTE_KINDS="comment,question,decision"'])
         fx, result, _ = self.run_job()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn("SD_NOTE_KINDS", fx.claude_env())
-        fx, result, _ = self.run_job(job=text.replace('MR_NOTE_KINDS=""', 'MR_NOTE_KINDS="first,second"'))
+        self.assertEqual(fx.claude_env().get("SD_NOTE_KINDS"), "comment,question,decision")
+        # An emptied value exports nothing: a pack without the guard reads no limit.
+        fx, result, _ = self.run_job(job=re.sub(r'(?m)^MR_NOTE_KINDS=.*$', 'MR_NOTE_KINDS=""', text))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(fx.claude_env().get("SD_NOTE_KINDS"), "first,second")
+        self.assertNotIn("SD_NOTE_KINDS", fx.claude_env())
 
     def test_a_reply_with_no_result_line_fails_the_run(self):
         """`claude -p` exits 0 whatever the run concluded, and

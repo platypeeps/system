@@ -208,7 +208,9 @@ behind the list: an answer to a waiting question (`sd task note` with
 `--answers`), a hidden Today row, a file `git` writes (`--output`) and
 the secret files a file tool must never read. The pattern on `--answers`
 is a second line: the firm guard is the pack's `SD_NOTE_KINDS`, which the
-job exports from `MR_NOTE_KINDS` once the pack names its value. A step
+job exports from `MR_NOTE_KINDS` (`comment,question,decision`). A pack
+that reads an answering note as the kind `answer` refuses it under that
+list; with an older pack the pattern is the guard. A step
 that needs a tool it lacks gets a note on its item and a row under "needs
 a session"; a question for the operator is filed and waits on the
 dashboard. The reply is the run's report; it asks for attention only when
