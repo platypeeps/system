@@ -211,9 +211,9 @@ that needs a tool it lacks gets a note on its item and a row under "needs
 a session"; a question for the operator is filed and waits on the
 dashboard. The reply is the run's report; it asks for attention only when
 a row waits, through two fixed lines, so the same wait folds into the
-open report. A command job's reply is not judged (`JOB_RESULT_OK` reads
-`JOB_PROMPT` jobs only): a reply with no `RESULT:` line counts as a clean
-run. Install it on the hub alone: copy it into the hub's
+open report. The command judges the reply itself, as `JOB_RESULT_OK`
+reads `JOB_PROMPT` jobs only: a reply with no `RESULT:` line, or a
+`claude` that exits non-zero, fails the run. Install it on the hub alone: copy it into the hub's
 `<config>/cron-jobs/jobs/<host>/`, then run
 `cron-jobs.sh install morning-run`. It runs at 09:40, after
 night-triage's 55-minute bound, with a 75-minute limit.

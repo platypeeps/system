@@ -68,7 +68,9 @@ class PackRootFromEnvShTest(unittest.TestCase):
                 env_sh.parent.mkdir(parents=True)
                 env_sh.write_text(f'export SD_PACK_ROOT="{pack}"\nexport PACK_MARKER="{marker}"\n')
                 fx.write_job(job.stem, job.read_text())
-                result = fx.exec_job(job.stem)
+                # The morning run fails a reply with no RESULT: line.
+                said = {"FAKE_CLAUDE_SAY": "RESULT: filed 0, built 0, asked 0"} if job.stem == "morning-run" else None
+                result = fx.exec_job(job.stem, said)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 ran = marker.read_text().splitlines() if marker.exists() else []
                 if job.stem == "morning-run":
@@ -1039,7 +1041,7 @@ class MorningRunJobTest(unittest.TestCase):
     #: hidden Today row, no file written by git, no secret file read.
     DENIED = ["Bash(sd task note*--answers*)", "Bash(sd today*snooze*)", "Bash(git*--output*)"] + SECRET_DENIES
 
-    def run_job(self, reply="", without=None):
+    def run_job(self, reply="RESULT: filed 0, built 0, asked 0", without=None, **env):
         fx = Fixture()
         self.addCleanup(fx.destroy)
         pack = fx.tmp / "pack"
@@ -1051,9 +1053,29 @@ class MorningRunJobTest(unittest.TestCase):
         env_sh.write_text(f'export SD_PACK_ROOT="{pack}"\n')
         (fx.home / "repos").mkdir()
         fx.write_job(self.JOB.stem, self.JOB.read_text())
-        result = fx.exec_job(self.JOB.stem, {"FAKE_CLAUDE_SAY": reply})
+        result = fx.exec_job(self.JOB.stem, dict(env, FAKE_CLAUDE_SAY=reply))
         argv = pathlib.Path(f"{fx.claude_log}.argv")
         return fx, result, argv.read_text() if argv.exists() else None
+
+    def test_a_reply_with_no_result_line_fails_the_run(self):
+        """`claude -p` exits 0 whatever the run concluded, and
+        JOB_RESULT_OK reads JOB_PROMPT jobs only: a run that ended on
+        "Writing the report now." counted as a clean morning run."""
+        failed = "failed: claude exited {}, or its reply holds no RESULT: line"
+        for reply, code, env, line in (
+                ("the tables\nRESULT: filed 2, built 3, asked 1", 0, {}, None),
+                ("Writing the report now.", 1, {}, failed.format(0)),
+                ("", 1, {}, failed.format(0)),
+                ("the result: nothing, RESULT: mid-line", 1, {}, failed.format(0)),
+                ("RESULT: filed 0, built 0, asked 0", 1, {"FAKE_CLAUDE_EXIT": "7"}, failed.format(7))):
+            with self.subTest(reply=reply, env=env):
+                fx, result, _ = self.run_job(reply, **env)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                log = (fx.logs / "morning-run.log").read_text().splitlines()
+                # The reply reaches the log either way: it is the report.
+                for said in reply.splitlines():
+                    self.assertIn(said, log)
+                self.assertEqual([entry for entry in log if entry.startswith("failed:")], [line] if line else [])
 
     def flag(self, fx, argv, name):
         lines = argv.splitlines()
