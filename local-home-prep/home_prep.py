@@ -132,8 +132,10 @@ def apply(sd, selected, result, due):
     """Judge the run by its result object, never the exit code (system sd:6012 probe #28947).
 
     An error subtype, `is_error`, or no result object writes no note. A
-    permission denial still writes the notes of a valid reply, so the
-    operator finds the drafts, then fails the run naming the tool.
+    permission denial still writes the notes of a valid reply. With every
+    item prepped it is one `SD_REPORT_ATTENTION` line naming the tools: the
+    prep is the job, and a denied tool did no harm (sd:15811). With an item
+    missing, the run fails and names both.
     """
     wanted = {item["id"] for item in json.loads(Path(selected).read_text(encoding="utf-8"))}
     found = _json(Path(result).read_text(encoding="utf-8"), "claude -p")
@@ -164,7 +166,11 @@ def apply(sd, selected, result, due):
     denials = found.get("permission_denials") or []
     if denials:
         tools = sorted({str(denial.get("tool_name")) for denial in denials if isinstance(denial, dict)})
-        failures.append("the model was denied " + ", ".join(tools or ["a tool"]))
+        denied = "the model was denied " + ", ".join(tools or ["a tool"])
+        if failures:
+            failures.append(denied)
+        else:
+            print(f"SD_REPORT_ATTENTION: home-prep: every item is prepped; {denied}")
     if failures:
         raise Refused("; ".join(failures))
 
