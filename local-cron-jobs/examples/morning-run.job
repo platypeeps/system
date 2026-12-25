@@ -4,8 +4,8 @@
 # runs are the prompt, skills/sd-next/references/triage.md and health.md
 # with the decide-ask-record.md both follow, so the job and the typed run
 # read one procedure. A missing or empty text fails the run.
-# Design: docs/work/2026-12-25-session-automations/design.md in the pack,
-# section 5.
+# Design: the command pack's design record of 2026-12-25 for the session
+# automations, section 5.
 #
 # What the run may do is its tool list, not its prose: sd reads, sd task
 # status, note, edit and add, sd builds build and cancel, git reads in a

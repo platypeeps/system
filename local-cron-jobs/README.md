@@ -193,7 +193,8 @@ is manual) gets back the calendar it had before the runners, the
 example's `# BASE_SCHEDULE=` line, with a `DIFFERS <step>` line why.
 
 `morning-run` is one unattended Claude run for the hub (sd:15853; the
-pack's `docs/work/2026-12-25-session-automations/design.md`, section 5).
+command pack's design record of 2026-12-25 for the session automations,
+section 5, pack sd:15859).
 Like `kiss-audit-weekly`, it feeds the pack's own texts to `claude -p` as
 the prompt: `skills/sd-next/references/triage.md`, for each repository
 whose lane the hub hosts, then `health.md`, with the
