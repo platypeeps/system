@@ -20,6 +20,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -712,7 +713,7 @@ class APinFollow(Machine):
         self.assertEqual(self.count(), "6")
         self.seed("6", age=1500)
         result = self.sync("elsewhere", code=1, FAKE_SD_MISMATCH="1")
-        self.assertIn("7 runs in a row could not read the hub's account", result.stderr)
+        self.assertIn("6 or more runs in a row could not read the hub's account", result.stderr)
 
     def test_a_count_without_its_first_epoch_starts_the_window(self):
         # Older state holds the count alone; a clock that went back
@@ -753,12 +754,36 @@ class APinFollow(Machine):
         result = self.sync("elsewhere", code=1, FAKE_SD_MISMATCH="1")
         self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: cswap sync read",
                       result.stdout)
-        self.assertIn("6 runs in a row could not read the hub's account", result.stderr)
+        self.assertIn("6 or more runs in a row could not read the hub's account", result.stderr)
         self.assertIn("this run: the hub refuses this sd_db build", result.stderr)
         self.assertEqual(self.called("cswap switch"), [])
         # It keeps failing, one open report, until a read passes.
         self.sync("elsewhere", code=1, FAKE_SD_MISMATCH="1")
         self.assertEqual(self.count(), "7")
+
+    def test_a_repeat_failure_prints_the_same_error_line(self):
+        # The runner quotes a failed run's last error line as the alert's
+        # basis (local-cron-jobs/last_error.py), and a repeat folds into
+        # the open alert only while that line stays the same: the count
+        # in it opened one alert a run, 30 in a week. The count stays on
+        # stdout, in a line the runner does not read as an error.
+        self.publish(THREE)
+        self.seed("5\n")
+        first = self.sync("elsewhere", code=1, FAKE_SD_UNREACHABLE=UNREACHABLE)
+        second = self.sync("elsewhere", code=1, FAKE_SD_UNREACHABLE=UNREACHABLE)
+        self.assertEqual(self.count(), "7")
+        self.assertEqual(first.stderr, second.stderr)
+        self.assertIn("run 6 in a row with no read of the hub's account", first.stdout)
+        self.assertIn("run 7 in a row with no read of the hub's account", second.stdout)
+        sys.path.insert(0, str(FOLDER.parent / "local-cron-jobs"))
+        try:
+            import last_error
+        finally:
+            sys.path.pop(0)
+        lines = {last_error.last_error("cswap-sync", run.stdout + run.stderr, 1)
+                 for run in (first, second)}
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("could not read the hub's account", lines.pop())
 
     def test_a_good_read_clears_the_count(self):
         self.publish(THREE)
@@ -817,7 +842,7 @@ class APinFollow(Machine):
                 result = self.sync("elsewhere", code=1, FAKE_SD_UNREACHABLE=text)
                 self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: cswap sync read",
                               result.stdout)
-                self.assertIn("6 runs in a row could not read the hub's account",
+                self.assertIn("6 or more runs in a row could not read the hub's account",
                               result.stderr)
                 self.assertIn("this run: the hub is unreachable", result.stderr)
 
@@ -864,7 +889,7 @@ class APinFollow(Machine):
         self.seed("5\n")
         result = self.sync("elsewhere", code=1, FAKE_SD_UNREACHABLE=UNREACHABLE)
         self.assertNotIn("unreachable for 6 runs", result.stderr)
-        self.assertIn("6 runs in a row could not read the hub's account, each one "
+        self.assertIn("6 or more runs in a row could not read the hub's account, each one "
                       "a refused sd_db build, an unreachable hub or a read past its bound; "
                       "this run: the hub "
                       "is unreachable", result.stderr)
