@@ -924,8 +924,9 @@ class NightTriage(unittest.TestCase):
 
     def test_the_run_reads_the_checkout_and_the_state_folder_and_no_secret_file(self):
         """Every rule the run holds. `tail` read any file on the machine,
-        `rm -f <logs>/../..` removed any, and nothing denied a secret
-        file inside the working folder."""
+        `rm -f <logs>/../..` removed any, as did a second operand
+        (`rm -f <logs>/x <any path>`), and nothing denied a secret file
+        inside the working folder."""
         home = self.tmp / "home"
         (home / ".local/state/system").mkdir(parents=True)
         args, rules = self.tool_lists(home)
@@ -943,7 +944,7 @@ class NightTriage(unittest.TestCase):
             "Bash(git status:*)", "Bash(git log:*)"])
         self.assertEqual(rules("--disallowedTools"), [
             "Write", "Edit", "NotebookEdit", "Bash(sudo:*)", "Bash(git push:*)", "Bash(gh:*)", "Bash(sd-ship:*)",
-            "Bash(crontab:*)", "Bash(rm*..*)", "Bash(sd today*snooze*)", "Bash(git*--output*)",
+            "Bash(crontab:*)", "Bash(rm*..*)", "Bash(rm -f * *)", "Bash(sd today*snooze*)", "Bash(git*--output*)",
             "Bash(ps e*)", "Bash(ps* -E*)", "Bash(pgrep* -l*)", "Bash(pgrep* -fl*)", "Bash(pgrep* -a*)",
         ] + self.SECRET_DENIES)
 
