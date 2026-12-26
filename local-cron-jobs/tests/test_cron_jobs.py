@@ -4471,6 +4471,22 @@ class HostJobsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.installed(), [])
 
+    def test_the_every_spelling_is_no_word_for_all(self):
+        # --every was --all's older spelling, dropped once no caller was
+        # left (sd:15853). It is read as a job's name and names none:
+        # install and verify refuse it, and uninstall removes nothing.
+        self.fx.write_job("shared", self.JOB.format("true"))
+        result = self.run_script("install", "--every")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("no such job '--every'", result.stdout + result.stderr)
+        self.assertEqual(self.installed(), [])
+        self.assertEqual(self.run_script("install", "shared").returncode, 0)
+        verify = self.run_script("verify", "--every")
+        self.assertEqual(verify.returncode, 1, verify.stdout)
+        self.assertIn("missing --every", verify.stdout + verify.stderr)
+        self.run_script("uninstall", "--every")
+        self.assertEqual(self.installed(), [f"{LABEL_PREFIX}.cron.shared.plist"])
+
     def test_a_recorded_profile_refuses_install_all_and_verify_all(self):
         # REGRESSION (sd:3186). --all read every shared job, not the set the
         # machine-setup profile names, so a satellite loaded every hub job.
