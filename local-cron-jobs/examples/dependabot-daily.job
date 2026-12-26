@@ -80,7 +80,7 @@ for DEPENDABOT_REPO in "$HOME"/repos/*/.git "$HOME"/repos/*/*/.git; do
   [ -e "$DEPENDABOT_REPO" ] || continue
   DEPENDABOT_REPO="${DEPENDABOT_REPO%/.git}"
   case "$DEPENDABOT_REPO" in *[!A-Za-z0-9._/-]*) continue ;; esac
-  for DEPENDABOT_VERB in "remote get-url origin" "fetch origin:*" "worktree list" "worktree prune" "worktree add --track -b:*" "worktree remove --force $HOME/worktrees/dependabot-daily/*" "branch -D dependabot*" "rev-list origin/*" "rev-parse:*"; do
+  for DEPENDABOT_VERB in "remote get-url origin" "fetch origin:*" "worktree list:*" "worktree prune" "worktree add --track -b:*" "worktree remove --force $HOME/worktrees/dependabot-daily/*" "branch -D dependabot*" "rev-list origin/*" "rev-parse:*"; do
     DEPENDABOT_GIT="$DEPENDABOT_GIT Bash(git -C $DEPENDABOT_REPO $DEPENDABOT_VERB)"
   done
 done

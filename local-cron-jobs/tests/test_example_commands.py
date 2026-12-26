@@ -1029,6 +1029,7 @@ class DependabotDailyJobTest(unittest.TestCase):
                 f"{self.two} remote get-url origin",
                 f"{self.two} fetch origin {branch}",
                 f"{self.two} worktree list",
+                f"{self.two} worktree list --porcelain",
                 f"{self.two} worktree add --track -b {branch} {self.dir} origin/{branch}",
                 f"{self.two} worktree remove --force {self.dir}",
                 f"{self.two} worktree prune",
