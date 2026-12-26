@@ -1998,11 +1998,16 @@ class FollowUpdateTest(unittest.TestCase):
         system, pack, old, pinned = self.moved_pair(f)
         f.leave_intent(*old)
 
-        f.run("follow", expect=1, extra_env={"MAKE_HOOK": FAIL_FIRST_SETUP})
+        result = f.run("follow", expect=1, extra_env={"MAKE_HOOK": FAIL_FIRST_SETUP})
 
         self.assertEqual(old, (f.head(system), f.head(pack)))
         self.assertEqual([], f.update_calls())
         self.assertTrue(f.intent.exists())
+        # Back at a pair whose update never ran: the rollback keeps the
+        # earlier marker's grade, so the failed job reads as at risk.
+        self.assertNotIn("data safe", result.stdout)
+        self.assertIn(f"follow  : an earlier follow is unfinished ({f.intent}), "
+                      "so this run does not say the data is safe\n", result.stdout)
 
         f.set_hub_pin(system, old[0], pack=old[1])
         f.run("follow", expect=0)

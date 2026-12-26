@@ -2263,16 +2263,18 @@ follow_plugins() {
 # into the open report (sd:15853).
 # A run that refuses has not looked at the checkouts. With the marker
 # of an earlier follow left, that follow's move or its way back was not
-# proven: they may be split, so the run does not say safe.
-follow_safe() { # what happened
+# proven: they may be split, so the run does not say safe. A rollback
+# beside such a marker puts them back at a pair whose update never ran.
+follow_safe() { # what happened, [1: an earlier follow's marker stood before this run wrote its own]
   case "$1" in
     refused*)
       echo "follow  : $1"
-      if [ -e "$FOLLOW_INTENT" ]; then
-        echo "follow  : an earlier follow is unfinished ($FOLLOW_INTENT), so this run does not say the data is safe"
-        return 0
-      fi ;;
+      [ ! -e "$FOLLOW_INTENT" ] || set -- "$1" 1 ;;
   esac
+  if [ "${2:-}" = 1 ]; then
+    echo "follow  : an earlier follow is unfinished ($FOLLOW_INTENT), so this run does not say the data is safe"
+    return 0
+  fi
   echo "SD_REPORT_ATTENTION: data safe, one step failed: follow $1"
 }
 
@@ -2352,6 +2354,7 @@ follow() {
   # shared.md change and stopped before its refresh: refresh again.
   f_prompt=0
   [ ! -e "$FOLLOW_INTENT" ] || f_prompt=1
+  f_earlier=$f_prompt # read before this run writes its own marker; the rollback's grade needs it
   mkdir -p "${FOLLOW_INTENT%/*}" && printf 'system=%s\npack=%s\n' "$f_sys_sha" "$f_pack_sha" \
     > "$FOLLOW_INTENT.tmp" && mv -f "$FOLLOW_INTENT.tmp" "$FOLLOW_INTENT" \
     || { flag "!!! refused: cannot write $FOLLOW_INTENT; nothing moved"; follow_safe "refused, nothing moved"; return 1; }
@@ -2464,7 +2467,7 @@ follow() {
   # proves no update, and only that proof deletes it.
   if [ "$f_back" = 1 ]; then
     echo "follow  : failed; each checkout it moved is back at its old sha, so a migrate note above does not apply; the next run retries"
-    follow_safe "failed, each checkout is back at its old sha"
+    follow_safe "failed, each checkout is back at its old sha" "$f_earlier"
   else
     echo "follow  : failed; $FOLLOW_INTENT stays, so the next run finishes the move and sets up again"
   fi
