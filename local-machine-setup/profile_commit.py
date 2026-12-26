@@ -11,7 +11,7 @@ capture itself calls it once per roster it is about to write:
 
     profile_commit.py lost <roster> <new-body> <declared>
 
-`lost` prints each entry the new body drops and no committed file declares
+`lost` prints each entry the new body drops and no committed file names
 instead: what an additive capture holds. `<declared>` is a file of
 `<name><tab><declaring file>` lines, or absent; capture gives one for cron
 alone, from this host's job folder and both common.cron files (sd:15939).
@@ -109,35 +109,63 @@ def in_checkout(path):
     return any((parent / ".git").exists() for parent in pathlib.Path(os.path.realpath(path)).parents)
 
 
-def committed(path):
-    """True when HEAD holds the file at `path` as it is on disk."""
+def head_copy(path):
+    """What HEAD holds for the file at `path`, or None when that is not the
+    file on disk. A git call that fails raises: it is no answer."""
     folder, name = os.path.split(path)
-    folder = os.path.realpath(folder)
-    if not in_checkout(os.path.join(folder, name)):
-        return False
+    if not in_checkout(path):
+        return None
     listed = git(folder, "ls-tree", "-z", "HEAD", "--", name).stdout.decode(errors="surrogateescape")
-    done = git(folder, "hash-object", "--", name, check=False)
-    return bool(listed) and done.returncode == 0 and listed.split("\t")[0].split()[2] == done.stdout.decode().strip()
+    if not listed:
+        return None
+    blob = listed.split("\t")[0].split()[2]
+    if git(folder, "hash-object", "--", name).stdout.decode().strip() != blob:
+        return None
+    return git(folder, "cat-file", "blob", blob).stdout
+
+
+def unproven(path, job, in_git):
+    """Why the file at `path` does not prove `job` is declared, or None."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return "which is gone"
+    except OSError as error:
+        raise GitFailed(f"cannot look at a declaring file: {error}") from error
+    data = head_copy(path) if in_git else pathlib.Path(path).read_bytes()
+    if data is None:
+        return "which is not committed"
+    # A job file declares the job it is named for, as job_names_in reads it.
+    base = os.path.basename(path)
+    if job in ({base[:-len(".job")]} if base.endswith(".job") else entries(data)):
+        return None
+    return "whose committed copy does not name it" if in_git else "which no longer names it"
 
 
 def lost(roster, old, new, declared):
-    """{entry: files declaring it} for each entry of `old` that `new` drops
-    with no proof it is declared elsewhere.
+    """One line for each entry of `old` that `new` drops with no proof it is
+    declared elsewhere: the entry, and the file said to declare it.
 
-    `declared` is {name: files}. A file is proof only when HEAD holds it as
-    it is on disk: one a person has yet to commit leaves a rebuild from HEAD
-    without the entry (sd:15939). A roster in no checkout has no HEAD to
-    lose the entry from, so there any declaring file will do.
+    `declared` is {name: files} as capture found them, which may be stale by
+    now, so each file is read again here. The rule: the file is committed as
+    it is on disk, and that committed file names the job. Anything less
+    leaves a rebuild from HEAD without the entry (sd:15939). A roster in no
+    checkout has no HEAD to lose the entry from, so there the file on disk
+    has to name the job.
 
     Both sides through `entries`, not one raw and one cleaned: `mas list`
     right-aligns its IDs, and a stripped roster against an unstripped body
     read 12 of 18 App Store entries as removals on a machine that lost none.
     """
-    out = {}
-    for name in entries(old) - entries(new):
+    in_git = in_checkout(roster)
+    out = []
+    for name in sorted(entries(old) - entries(new)):
         files = declared.get(name, [])
-        if not ([path for path in files if committed(path)] if in_checkout(roster) else files):
-            out[name] = files
+        why = [unproven(path, name, in_git) for path in files]
+        if not files:
+            out.append(name)
+        elif None not in why:
+            out.append(f"{name} \u2014 declared in {files[0]}, {why[0]}")
     return out
 
 
@@ -153,7 +181,7 @@ def additive(repo, status, path, declared):
     old = git(repo, "show", f"HEAD:{path}").stdout
     with open(full, "rb") as handle:
         gone = lost(full, old, handle.read(), declared)
-    return f"would remove {len(gone)} entry(s)" if gone else None
+    return f"would remove {len(gone)} entry(s): {', '.join(gone)}" if gone else None
 
 
 def holds(repo, path, digest):
@@ -330,10 +358,8 @@ def print_lost(roster, body, declared_file):
         for line in pathlib.Path(declared_file).read_bytes().decode(errors="surrogateescape").splitlines():
             name, _, path = line.partition("\t")
             declared.setdefault(name, []).append(path)
-    held = lost(roster, pathlib.Path(roster).read_bytes(), pathlib.Path(body).read_bytes(), declared)
-    for name, files in sorted(held.items()):
-        why = f" \u2014 declared in {files[0]}, which is not committed" if files else ""
-        sys.stdout.buffer.write((name + why + "\n").encode(errors="surrogateescape"))
+    for line in lost(roster, pathlib.Path(roster).read_bytes(), pathlib.Path(body).read_bytes(), declared):
+        sys.stdout.buffer.write((line + "\n").encode(errors="surrogateescape"))
     return 0
 
 

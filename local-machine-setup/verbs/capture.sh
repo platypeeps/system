@@ -107,9 +107,9 @@ write_manifest() { # target, body-file, header-line...
   # which can destroy something is the direction it will not go.
   #
   # An entry $wm_declared names destroys nothing once the file it gives is
-  # committed: that is declared configuration too, so a rebuild still has it
-  # (sd:15939). The rule is lost() in profile_commit.py, which the job asks
-  # again before it commits.
+  # committed and names it there: that is declared configuration too, so a
+  # rebuild still has it (sd:15939). The rule is lost() in profile_commit.py,
+  # which the job asks again before it commits.
   if [ "$ADDITIVE" -eq 1 ] && [ -f "$wm_target" ]; then
     wm_gone=$(python3 "$DIR/profile_commit.py" lost "$wm_target" "$wm_body" "$wm_declared") ||
       die "capture: cannot compare $wm_target with this machine; not written"

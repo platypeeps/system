@@ -686,10 +686,11 @@ the manifest is left alone, and the run exits `3`. A cron job that leaves
 `<profile>.cron` because this host's job folder, the config folder's
 `common.cron` or the repository's now declares it is no removal: a rebuild
 still installs it, so the roster is written without it (sd:15939). The
-declaring file must be committed as it is on disk, or a rebuild from `HEAD`
-would lose the job: until then the entry is held, and its line names the file
-to commit. A config folder in no checkout has no `HEAD`, so there the file on
-disk is enough. A job in none of those is held. It also skips the stages that
+declaring file must be committed as it is on disk and that committed file must
+name the job, or a rebuild from `HEAD` would lose it: until then the entry is
+held, and its line names the file and what is wrong with it. Both are read
+again before the commit. A config folder in no checkout has no `HEAD`, so there
+the file on disk has to name the job. A job in none of those is held. It also skips the stages that
 copy file *content* — dotfiles, macOS defaults, iTerm2, and the launch-agent
 plist copy — where "additive" has no meaning; a file is replaced or it is not.
 So additive mode is rosters only, by construction. It skips the Spotlight
