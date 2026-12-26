@@ -96,6 +96,17 @@ class Deep(unittest.TestCase):
             self.assertNotIn("bypassPermissions", word)
             self.assertNotIn("dangerously", word)
 
+    def test_the_file_tools_read_no_secret_file(self):
+        """--restricted drops the operator's own Read deny rules, and the
+        checkout holds untracked files such as .env (sd:15877)."""
+        result = self.gate("--repo", str(self.repo), "--out", str(self.out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.value("--disallowedTools").split(), [
+            "Read(//**/.env)", "Read(//**/.env.*)", "Read(//**/*.env)", "Read(//**/.envrc)", "Read(//**/secrets/**)",
+            "Read(//**/*.key)", "Read(//**/*-key.pem)", "Read(//**/*.p12)", "Read(//**/*.pfx)", "Read(//**/id_rsa)",
+            "Read(//**/id_ecdsa)", "Read(//**/id_ed25519)", "Read(//**/.netrc)", "Read(//**/.pypirc)",
+            "Read(~/.ssh/**)", "Read(~/.config/gh/hosts.yml)", "Read(~/.aws/credentials)"])
+
     def test_the_deep_lens_reaches_claude_in_the_checkout_and_its_answer_lands_in_out(self):
         result = self.gate("--repo", str(self.repo), "--out", str(self.out), "--model", "opus", "--effort", "max")
         self.assertEqual(result.returncode, 0, result.stderr)
