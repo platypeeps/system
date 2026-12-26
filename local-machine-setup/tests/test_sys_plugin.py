@@ -316,7 +316,7 @@ class RoutineKind(unittest.TestCase):
         self.assertEqual(sys_row.get("name"), "Machines", self.listing)
         self.assertEqual(sys_row.get("channels"),
                          [{"id": "ntfy", "label": "A push to the phone through ntfy",
-                           "send": ["notify", "-t", "{title}", "-c", "ntfy", "{body}"]}], self.listing)
+                           "send": ["notify", "-t", "{title}", "-c", "ntfy", "--", "{body}"]}], self.listing)
 
     def test_a_prompt_with_its_own_headings_is_stored_and_edited_unchanged(self):
         result = subprocess.run([sys.executable, "-I", "-c", ROUND_TRIP, str(PACK), self.listing,
