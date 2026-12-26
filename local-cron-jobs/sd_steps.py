@@ -373,9 +373,11 @@ def runner(environ, steps: list[str], run=subprocess.run) -> int:
         # output with no last newline, so it is cut where it starts.
         # With no outcome line the step ended before its log (its lock is
         # held, or will not open) and filed nothing: its lines stay, the
-        # only cause anywhere.
+        # only cause anywhere, and a failed one gets a second fixed line.
         mark = f"[{step}] ".encode()
-        if any(re.search(re.escape(mark) + rb"\S+ (done|FAILED rc=\d+)$", line.rstrip(b"\n")) for line in kept):
+        reported = any(re.search(re.escape(mark) + rb"\S+ (done|FAILED rc=\d+)$", line.rstrip(b"\n"))
+                       for line in kept)
+        if reported:
             cut = (line if mark not in line else line[:line.index(mark)] for line in kept)
             kept = [line if line.endswith(b"\n") else line + b"\n" for line in cut
                     if line and not line.startswith((b"SD_REPORT_", f"[.{step}.".encode()))]
@@ -385,6 +387,9 @@ def runner(environ, steps: list[str], run=subprocess.run) -> int:
             # The runner's own grade: it touched no data. The step's
             # report carries the step's grade and its push.
             print(f"SD_REPORT_ATTENTION: data safe, one step failed: {step}", flush=True)
+            if not reported:
+                print(f"SD_REPORT_ATTENTION: one step ended before it filed a report: {step}; "
+                      "its lines are in the runner's log", flush=True)
             rc = 1
     return rc
 

@@ -673,39 +673,50 @@ class PromptJobPermissionsTest(unittest.TestCase):
 
 class RunnerStepFailureTest(unittest.TestCase):
     """A runner job runs each step through `cron-jobs.sh run <step>`, and
-    the step files its own report. The step wrapper's `[<step>] <time>
-    FAILED rc=N` line reached the runner's log, where the runner's last
-    error line quoted it, time included: each failed run of one step
-    ended in a new report line, so it opened a new report (sd:15853)."""
+    the step files its own report. The runner's report must fold, and it
+    did not while any step output could become its `last error line`:
+    the step wrapper's `[<step>] <time> FAILED rc=N`, an `st_step` line
+    with its clock time, a later step's findings (sd:15853). A runner's
+    report holds the runner's own fixed lines alone."""
 
-    def test_two_failed_runs_of_a_step_end_in_the_same_report_lines(self):
+    ONE = ["SD_REPORT_ATTENTION: data safe, one step failed: child"]
+
+    def parent_of(self, child_job, steps="child"):
         fx = Fixture()
         self.addCleanup(fx.destroy)
-        # The step grades its data safe, so no push line follows its FAILED line.
-        fx.write_job("child", 'JOB_SCHEDULE="manual"\n'
-                              "JOB_COMMAND=\"echo 'SD_REPORT_ATTENTION: data safe, one step failed: probe'; "
-                              "echo the child stopped; exit 7\"\n")
-        fx.write_job("parent", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="python3 \\"$ROOT/sd_steps.py\\" runner child"\n')
+        fx.write_job("child", f'JOB_SCHEDULE="manual"\nJOB_COMMAND="{child_job}"\n')
+        fx.write_job("parent", 'JOB_SCHEDULE="0 3 * * *"\n'
+                               f'JOB_COMMAND="python3 \\"$ROOT/sd_steps.py\\" runner {steps}"\n')
+        return fx
+
+    def two_runs(self, fx):
         log, marks = fx.logs / "parent.log", []
         for _ in range(2):
             before = log.stat().st_size if log.exists() else 0
             result = fx.exec_job("parent")
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
             marks.append(re.findall(r"(?m)^SD_REPORT_[A-Z_]+: .*$", log.read_bytes()[before:].decode()))
-            time.sleep(1.1)  # the wrapper's lines hold a time, to the second
-        self.assertEqual(marks[0], ["SD_REPORT_ATTENTION: data safe, one step failed: child",
-                                    "SD_REPORT_ATTENTION: last error line: the child stopped"])
-        self.assertEqual(marks[1], marks[0])
+            time.sleep(1.1)  # the lines with a time hold it to the second
+        return marks
+
+    def test_two_failed_runs_of_a_step_end_in_the_same_report_lines(self):
+        # The step grades its data safe, so no push line follows its FAILED
+        # line. Its output differs each run, and holds an `st_step` line.
+        fx = self.parent_of("echo 'SD_REPORT_ATTENTION: data safe, one step failed: probe'; "
+                            "echo the child stopped at \\$(date +%s); "
+                            "echo [step \\$(date +%H:%M:%S)] make exited 2; exit 7", steps="child later")
+        # The step after the failed one runs, and prints a finding of its own.
+        fx.write_job("later", 'JOB_SCHEDULE="manual"\n'
+                              "JOB_COMMAND=\"echo '- local-cron-jobs: FAIL — 2 job(s) whose last run failed'\"\n")
+        marks = self.two_runs(fx)
+        self.assertEqual(marks, [self.ONE, self.ONE])
+        log = (fx.logs / "parent.log").read_text()
+        self.assertEqual(len(set(re.findall(r"(?m)^the child stopped at \d+$", log))), 2, log)
+        self.assertRegex(log, r"(?m)^\[step \d\d:\d\d:\d\d\] make exited 2$")
+        self.assertIn("- local-cron-jobs: FAIL", log)
         # The wrapper's lines are in the step's own log, which its report reads.
         self.assertRegex((fx.logs / "child.log").read_text(), r"(?m)^\[child\] \S+ FAILED rc=7$")
-        self.assertNotIn("[child] ", log.read_text())
-
-    def parent_of(self, child_job):
-        fx = Fixture()
-        self.addCleanup(fx.destroy)
-        fx.write_job("child", f'JOB_SCHEDULE="manual"\nJOB_COMMAND="{child_job}"\n')
-        fx.write_job("parent", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="python3 \\"$ROOT/sd_steps.py\\" runner child"\n')
-        return fx
+        self.assertNotIn("[child] ", log)
 
     def test_a_step_that_ends_before_its_log_leaves_its_cause_with_the_runner(self):
         """A step that cannot take its lock ends before it starts its
@@ -718,31 +729,28 @@ class RunnerStepFailureTest(unittest.TestCase):
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
             result = fx.exec_job("parent")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertRegex((fx.logs / "parent.log").read_text(),
-                         r"(?m)^\[child\] \S+ skipped: previous run still active$")
+        log = (fx.logs / "parent.log").read_text()
+        self.assertRegex(log, r"(?m)^\[child\] \S+ skipped: previous run still active$")
+        self.assertNotIn("SD_REPORT_", log)
         self.assertFalse((fx.logs / "child.log").exists(), "the step started no log")
-        # A lock file it cannot open fails the step, with one line to say why.
+        # A lock file it cannot open fails the step. No report of the step
+        # says why, so a second fixed line sends the reader to this log.
         fx = self.parent_of("true")
         (fx.logs / ".child.flock").mkdir(parents=True)
-        result = fx.exec_job("parent")
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        marks = self.two_runs(fx)
+        self.assertEqual(marks[0], self.ONE + ["SD_REPORT_ATTENTION: one step ended before it filed a report: "
+                                               "child; its lines are in the runner's log"])
+        self.assertEqual(marks[1], marks[0])
         self.assertRegex((fx.logs / "parent.log").read_text(), r"(?m)^\[child\] cannot open the lock file ")
 
     def test_output_with_no_last_newline_takes_no_wrapper_line_with_it(self):
         """The step's last output had no newline, so the wrapper's
-        `[<step>] <time> FAILED rc=N` joined it, passed the filter and
-        gave two same failures two different last lines."""
+        `[<step>] <time> FAILED rc=N` joined it and passed the filter."""
         fx = self.parent_of("printf 'the child stopped'; exit 7")
-        log, marks = fx.logs / "parent.log", []
-        for _ in range(2):
-            before = log.stat().st_size if log.exists() else 0
-            self.assertEqual(fx.exec_job("parent").returncode, 1)
-            marks.append(re.findall(r"(?m)^SD_REPORT_[A-Z_]+: .*$", log.read_bytes()[before:].decode()))
-            time.sleep(1.1)
-        self.assertEqual(marks[0], ["SD_REPORT_ATTENTION: data safe, one step failed: child",
-                                    "SD_REPORT_ATTENTION: last error line: the child stopped"])
-        self.assertEqual(marks[1], marks[0])
-        self.assertNotIn("[child] ", log.read_text())
+        self.assertEqual(self.two_runs(fx), [self.ONE, self.ONE])
+        log = (fx.logs / "parent.log").read_text()
+        self.assertIn("the child stopped\n", log)
+        self.assertNotIn("[child] ", log)
 
 
 class LogsVerbTest(unittest.TestCase):

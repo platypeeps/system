@@ -783,8 +783,13 @@ breaker_record() { # job, exit code; logs the failure unless the breaker is open
 # said `job exited 1` and no more (sd:14613). Appended after stop_tee, so
 # the run's output is all in the log; last_error.py prints nothing on a
 # failure of its own, and the run's exit code stays its own.
+# Not for a runner job (sd_steps.py runner): its log holds its steps'
+# output, with clock times and other jobs' findings, so a quoted line
+# opened a new report each run. Each step files its own report; the
+# runner's holds its own fixed lines alone (sd:15853).
 error_mark() { # job, log offset of this run's own output, exit code
   [ -f "$ROOT/last_error.py" ] || return 0
+  case "${JOB_COMMAND:-}" in *sd_steps.py*" runner "*) return 0 ;; esac
   python3 -I "$ROOT/last_error.py" "$1" "$LOG_DIR/$1.log" "$2" "$3" \
     >> "$LOG_DIR/$1.log" 2>/dev/null 8>&- 9>&- || true
 }
