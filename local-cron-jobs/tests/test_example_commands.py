@@ -1051,6 +1051,15 @@ class KissAuditJobTest(unittest.TestCase):
             self.assertNotIn(word, argv)
         self.assertEqual(self.flag(argv, "--tools"), "Bash,Grep")
 
+    def test_the_kiss_audit_writes_comment_and_question_notes_only(self):
+        """The audit's text writes question notes and one comment. The
+        deny pattern on `--answers` is a second line: `--ans=0` passes
+        it. The firm guard is the pack's SD_NOTE_KINDS, which reads the
+        parsed line and reads an answer as a decision, so no spelling
+        of the flag closes a waiting question."""
+        fx, _ = self.run_job()
+        self.assertEqual(fx.claude_env().get("SD_NOTE_KINDS"), "comment,question")
+
     def test_the_kiss_audit_starts_where_the_checkouts_are_and_says_how_to_enter_one(self):
         """No rule holds -C, so the run enters a checkout with `cd`: it
         starts in the folder that holds them, and one sentence before
