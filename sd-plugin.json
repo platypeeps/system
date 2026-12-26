@@ -1,5 +1,6 @@
 {
   "prefix": "sys",
+  "name": "Machines",
   "interface": 1,
   "description": "Adds the rows that hold scheduled Claude prompts, or routines, and the setting that keeps every machine on one Claude account. For the operator who runs these tools on several Macs.",
   "config": {
@@ -37,5 +38,19 @@
         "paused": "done"
       }
     }
-  }
+  },
+  "channels": [
+    {
+      "id": "ntfy",
+      "label": "A push to the phone through ntfy",
+      "send": [
+        "notify",
+        "-t",
+        "{title}",
+        "-c",
+        "ntfy",
+        "{body}"
+      ]
+    }
+  ]
 }
