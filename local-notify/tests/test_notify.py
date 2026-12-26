@@ -5,6 +5,7 @@ fixture copies `notify.sh` into a throwaway tree and puts stub `osascript`
 and `curl` on PATH, so a "delivery" is a line in a log file.
 """
 
+import json
 import os
 import pathlib
 import shutil
@@ -269,6 +270,39 @@ esac
         r = self.fx.run(["-c", "ntfy", "msg"])
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("https://ntfy.example.test/", self.fx.read(self.fx.curl_log))
+
+    def test_a_body_naming_a_file_is_sent_as_text_not_read(self):
+        """curl's -d reads `@path` as a file to send, so a message that
+        began with `@` posted that file's content to ntfy (sd:15947
+        review). --data-raw sends the text; with and without a token."""
+        body = "@/srv/example.test/notes"
+        for token in (TOKEN, ""):
+            self.fx.curl_log.unlink(missing_ok=True)
+            r = self.fx.run(["-c", "ntfy", body], env={"NTFY_TOKEN": token})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            argv = self.fx.read(self.fx.curl_log).rstrip("\n").split("\t")
+            self.assertEqual(argv[argv.index(body) - 1], "--data-raw", argv)
+            self.assertFalse({"-d", "--data", "--data-ascii", "--data-binary"} & set(argv), argv)
+
+class PluginChannelTest(NotifyTestCase):
+    """The `sys` plugin's ntfy channel runs this script (sd:15947).
+
+    The pack puts a message's title and body where the manifest's
+    `send` says and runs it. The caller did not choose that text.
+    """
+
+    def test_a_title_and_a_body_that_start_with_a_hyphen_are_delivered(self):
+        """A Markdown bullet as the body was read as options: `illegal
+        option`, exit 1 and no push. `--` before `{body}` ends them."""
+        send = json.loads((FOLDER.parent / "sd-plugin.json").read_text())["channels"][0]["send"]
+        self.assertEqual(send[0], "notify")
+        filled = {"{title}": "- Alert", "{body}": "- Disk full"}
+        r = self.fx.run([filled.get(part, part) for part in send[1:]])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        argv = self.fx.read(self.fx.curl_log).rstrip("\n").split("\t")
+        self.assertIn("Title: - Alert", argv)
+        self.assertEqual(argv[argv.index("--data-raw") + 1], "- Disk full", argv)
+
 
 class HtmlStyleBlockTest(NotifyTestCase):
     """Gmail strips a <style> block, so mailed HTML must be inline-styled.

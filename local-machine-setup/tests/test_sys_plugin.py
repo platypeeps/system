@@ -307,6 +307,17 @@ class RoutineKind(unittest.TestCase):
         self.assertEqual(sys_row["workflow"]["routine"]["status"],
                          {"active": "done", "paused": "done"})
 
+    def test_the_pack_reads_the_name_and_the_ntfy_channel(self):
+        # pack sd:15772: Settings lists the plugin by `name`, and the pack
+        # hands each operator message to `channels`. A pin that knows
+        # neither key answers with `manifestError`.
+        sys_row = next(row for row in json.loads(self.listing) if row["prefix"] == "sys")
+        self.assertNotIn("manifestError", sys_row, self.listing)
+        self.assertEqual(sys_row.get("name"), "Machines", self.listing)
+        self.assertEqual(sys_row.get("channels"),
+                         [{"id": "ntfy", "label": "A push to the phone through ntfy",
+                           "send": ["notify", "-t", "{title}", "-c", "ntfy", "--", "{body}"]}], self.listing)
+
     def test_a_prompt_with_its_own_headings_is_stored_and_edited_unchanged(self):
         result = subprocess.run([sys.executable, "-I", "-c", ROUND_TRIP, str(PACK), self.listing,
                                  self.home, PROMPT], env=self.env, capture_output=True, text=True,
