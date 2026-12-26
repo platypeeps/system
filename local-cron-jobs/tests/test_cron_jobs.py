@@ -671,6 +671,52 @@ class PromptJobPermissionsTest(unittest.TestCase):
         self.assertIn("run \\`<command>\\` bare in its place", text)
 
 
+class LogsVerbTest(unittest.TestCase):
+    """`logs <job> [lines]` tails one job's log. The name went into a path
+    unchecked, so `logs ../../x` read any `.log` file on the machine, and
+    the night triage's model holds this verb (sd:15853)."""
+
+    def setUp(self):
+        self.fx = Fixture()
+        self.addCleanup(self.fx.destroy)
+        (self.fx.logs / "demo.log").write_text("first\nsecond\nthird\n")
+        (self.fx.logs / ".hidden.log").write_text("a hidden file\n")
+        (self.fx.home / "outside.log").write_text("a file outside the logs folder\n")
+
+    def logs(self, *args):
+        env = {"PATH": self.fx.path(), "HOME": str(self.fx.home), "SYSTEM_TOOLS_CONFIG": str(self.fx.config)}
+        return subprocess.run(["sh", str(self.fx.folder / "cron-jobs.sh"), "logs", *args],
+                              env=env, capture_output=True, text=True, timeout=60)
+
+    def test_a_plain_name_still_tails_its_log(self):
+        result = self.logs("demo")
+        self.assertEqual((result.returncode, result.stdout), (0, "first\nsecond\nthird\n"), result.stderr)
+        result = self.logs("demo", "1")
+        self.assertEqual((result.returncode, result.stdout), (0, "third\n"), result.stderr)
+
+    def test_a_name_that_is_a_path_is_refused(self):
+        # A name that starts `..` is read under the checkout's logs/ folder.
+        outside = os.path.relpath(self.fx.home / "outside", self.fx.folder / "logs")
+        for name in (outside, str(self.fx.home / "outside"), ".hidden", "..", "a/b"):
+            with self.subTest(name=name):
+                result = self.logs(name)
+                self.assertEqual(result.stdout, "", "the verb read a file its name is a path to")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("usage: cron-jobs.sh logs <job> [lines]", result.stderr)
+
+    def test_a_line_count_that_is_no_number_is_refused(self):
+        for lines in ("x", "-f", "1 /etc/hosts", "+1", ""):
+            with self.subTest(lines=lines):
+                result = self.logs("demo", lines) if lines else self.logs("demo", "")
+                if lines == "":
+                    # An empty count is the default, 40.
+                    self.assertEqual((result.returncode, result.stdout), (0, "first\nsecond\nthird\n"))
+                    continue
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("usage: cron-jobs.sh logs <job> [lines]", result.stderr)
+
+
 class PromptJobResultLineTest(unittest.TestCase):
     """JOB_RESULT_OK: a prompt job judged by its reply's last RESULT: line.
 

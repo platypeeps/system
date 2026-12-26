@@ -2977,8 +2977,16 @@ failure_resolved() { # job, failure-timestamp
   [ -n "$last" ] && [ "$last" \> "$ts" ]
 }
 
+# A job's name, never a path: `logs ../../x` read any .log file on the
+# machine, and the night triage's model holds this verb (sd:15853).
 cmd_logs() {
-  local job="$1" lines="${2:-40}"
+  local job="$1" lines="${2:-40}" ok=1
+  case "$job" in */* | .*) ok=0 ;; esac
+  lines="$(decimal "$lines" 999999999)" || ok=0
+  [ "$ok" = 1 ] || {
+    echo "usage: cron-jobs.sh logs <job> [lines]: <job> is a job's name, no path, and [lines] a whole number" >&2
+    return 1
+  }
   tail -n "$lines" "$(job_files_dir "$job")/$job.log"
 }
 
