@@ -462,8 +462,13 @@ keeps the whole queue for the next run: a call past its bound, a hub that
 is down, any other answer. One answer drops a record: the hub's refusal of
 a run it already filed with other text (`this report identity already has
 different evidence`). No later call can pass, and such a record held the
-log's rotation and every later lost report for good. That run's line alone
-goes, named in the log, and the rest of the queue files without it.
+log's rotation and every later lost report for good. That run's line
+goes, named in the log, and the rest of the queue files without it. Its
+lines stay in the log, so while a failed run is pending, that run
+carries them. With none left, a clean run before the refused one goes
+too, named in the log: its slice would show the refused run's failure
+lines under a run that exited 0. Runs after it file from their own
+offset.
 
 `status` lists only failures that are still outstanding. A logged failure is
 dropped once the job's own log records a later `[<job>] <ts> done` line, so a
