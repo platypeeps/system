@@ -2961,14 +2961,10 @@ failure_resolved() { # job, failure-timestamp
   [ -n "$last" ] && [ "$last" \> "$ts" ]
 }
 
-# A job's name, never a path: `logs ../../x` read any .log file on the
-# machine, and the night triage's model holds this verb (sd:15853).
 cmd_logs() {
-  local job="$1" lines="${2:-40}" ok=1
-  case "$job" in */* | .*) ok=0 ;; esac
-  lines="$(decimal "$lines" 999999999)" || ok=0
-  [ "$ok" = 1 ] || {
-    echo "usage: cron-jobs.sh logs <job> [lines]: <job> is a job's name, no path, and [lines] a whole number" >&2
+  local job="$1" lines="${2:-40}"
+  lines="$(decimal "$lines" 999999999)" || {
+    echo "usage: cron-jobs.sh logs <job> [lines]: [lines] is a whole number" >&2
     return 1
   }
   tail -n "$lines" "$(job_files_dir "$job")/$job.log"
@@ -3170,8 +3166,17 @@ requeue_moved_logs() {
 # One usage line for help and the no-arg error, so neither drifts (sd:3541).
 USAGE="usage: cron-jobs.sh list [job]|dirs|install <job>|--all|verify [job]|uninstall <job>|--all|run <job>|exec <job>|status [job]|logs <job> [lines]|watchdog|test"
 
+# A job's name, never a path (sd:15853): `logs ../../x` and `status
+# ../../x` printed any .log file on the machine, and `list ../../x`
+# loaded any .job file, which runs its text. The night triage's model
+# holds these verbs.
+plain_job() { # name, the verb's usage words
+  case "$1" in */* | .*) echo "usage: cron-jobs.sh $2: <job> is a job's name, no path" >&2; return 1 ;; esac
+}
+
 case "${1:-}" in
-  list)      if [ -n "${2:-}" ]; then cmd_list_one "$2"; else cmd_list; fi ;;
+  list)      plain_job "${2:-}" "list [job]" || exit 1
+             if [ -n "${2:-}" ]; then cmd_list_one "$2"; else cmd_list; fi ;;
   dirs)      cmd_dirs ;;
   watchdog)  cmd_watchdog ;;
   install)   [ -n "${2:-}" ] || { echo "usage: cron-jobs.sh install <job>|--all" >&2; exit 1; }
@@ -3183,9 +3188,12 @@ case "${1:-}" in
              [ -n "${2:-}" ] || { echo "usage: cron-jobs.sh reinstall-after-run <job>" >&2; exit 1; }
              cmd_reinstall_after_run "$2" ;;
   run|exec)  [ -n "${2:-}" ] || { echo "usage: cron-jobs.sh $1 <job>" >&2; exit 1; }
+             plain_job "$2" "$1 <job>" || exit 1
              cmd_exec "$2" ;;
-  status)    cmd_status "${2:-}" ;;
+  status)    plain_job "${2:-}" "status [job]" || exit 1
+             cmd_status "${2:-}" ;;
   logs)      [ -n "${2:-}" ] || { echo "usage: cron-jobs.sh logs <job> [lines]" >&2; exit 1; }
+             plain_job "$2" "logs <job> [lines]" || exit 1
              cmd_logs "$2" "${3:-}" ;;
   test)      shift
              [ -n "${SD_ACCEPTANCE_PACK:-}" ] || exec sh "$ROOT/../lib/hand-run.sh" cron-jobs "$@"

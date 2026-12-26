@@ -713,10 +713,31 @@ class LogsVerbTest(unittest.TestCase):
         (self.fx.logs / ".hidden.log").write_text("a hidden file\n")
         (self.fx.home / "outside.log").write_text("a file outside the logs folder\n")
 
-    def logs(self, *args):
+    def verb(self, *args):
         env = {"PATH": self.fx.path(), "HOME": str(self.fx.home), "SYSTEM_TOOLS_CONFIG": str(self.fx.config)}
-        return subprocess.run(["sh", str(self.fx.folder / "cron-jobs.sh"), "logs", *args],
+        return subprocess.run(["sh", str(self.fx.folder / "cron-jobs.sh"), *args],
                               env=env, capture_output=True, text=True, timeout=60)
+
+    def logs(self, *args):
+        return self.verb("logs", *args)
+
+    def test_status_list_and_run_take_a_jobs_name_too(self):
+        """One check for every verb the night triage's model holds.
+        `status ../../x` printed the tail of any `.log` file, and
+        `list ../../../x` loaded any `.job` file, which runs its text."""
+        job = self.fx.home / "outside.job"
+        job.write_text('touch "$HOME/loaded"\nJOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="touch $HOME/ran"\n')
+        names = [os.path.relpath(self.fx.home / "outside", base)
+                 for base in (self.fx.folder / "logs", self.fx.config / "cron-jobs" / "jobs")]
+        for verb, usage in (("status", "status [job]"), ("list", "list [job]"), ("run", "run <job>"),
+                            ("exec", "exec <job>")):
+            for name in (*names, str(self.fx.home / "outside"), ".hidden", "..", "a/b"):
+                with self.subTest(verb=verb, name=name):
+                    result = self.verb(verb, name)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual(result.stderr, f"usage: cron-jobs.sh {usage}: <job> is a job's name, no path\n")
+                    self.assertEqual([p.name for p in self.fx.home.iterdir() if p.name in ("loaded", "ran")], [])
 
     def test_a_plain_name_still_tails_its_log(self):
         result = self.logs("demo")
