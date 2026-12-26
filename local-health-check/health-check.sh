@@ -346,9 +346,10 @@ for plist in "$HOME"/Library/LaunchAgents/"$LABEL_PREFIX".*.plist; do
   # named here. `list <job>` prints the file the lookup picks, then exits 0
   # or 1 as the job loads or not; a path that cannot be read counts as no
   # file, so the job is named twice, not never. A `list` that printed no
-  # file, or ended in any other code (124 at its bound), did not answer:
-  # that is no evidence of a missing file, so the finding names the failed
-  # job and advises no uninstall.
+  # file, or ended in any other code (124 at its bound), did not answer,
+  # whatever path it printed first: that is no evidence either way, so
+  # the finding names the failed job and advises no uninstall. The exit
+  # code is read before the path.
   #
   # Only 0 and 1 are the job's answers. Anything else falls through, which is
   # right for the 3 above and necessary for `bounded`, which returns 124 of
@@ -369,14 +370,13 @@ for plist in "$HOME"/Library/LaunchAgents/"$LABEL_PREFIX".*.plist; do
            cron_said=$(bounded 15 sh "$TOOLS_ROOT/local-cron-jobs/cron-jobs.sh" list \
              "$cron_job" 2>/dev/null) || cron_lrc=$?
            cron_file=$(printf '%s\n' "$cron_said" | sed -n 's/^file: //p' | head -1)
-           [ -n "$cron_file" ] && [ -f "$cron_file" ] && continue
            cron_read="read ~/.local/state/system/cron-jobs/logs/$cron_job.log and the outcome recorded beside it in logs/.$cron_job.runs"
-           if [ -n "$cron_file" ] && [ "$cron_lrc" -le 1 ]; then
-             finding "launchd: $label reports a failed run, and no job file defines it" \
-               "$cron_read; then restore $cron_job.job in the config folder's cron-jobs/jobs/, or remove the agent: cron-jobs.sh uninstall $cron_job"
-           else
+           if [ -z "$cron_file" ] || [ "$cron_lrc" -gt 1 ]; then
              finding "launchd: $label reports a failed run, and the lookup of its job file did not answer" \
                "$cron_read; cron-jobs.sh list $cron_job says whether a job file defines it"
+           elif [ ! -f "$cron_file" ]; then
+             finding "launchd: $label reports a failed run, and no job file defines it" \
+               "$cron_read; then restore $cron_job.job in the config folder's cron-jobs/jobs/, or remove the agent: cron-jobs.sh uninstall $cron_job"
            fi
            continue ;;
       esac ;;

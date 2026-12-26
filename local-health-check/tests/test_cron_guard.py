@@ -42,7 +42,8 @@ RUN_TIMEOUT = 300
 # What the stub `launchctl` reports per label: launchd's spawn counter and its
 # verdict on the last run it spawned.
 LAUNCHD = {"demo": ("5", "0"), "hang": ("5", "0"), "legacy": ("2", "2"),
-           "green": ("5", "1"), "orphan": ("5", "0"), "mute": ("5", "0")}
+           "green": ("5", "1"), "orphan": ("5", "0"), "mute": ("5", "0"),
+           "slow": ("5", "0")}
 
 class CronGuardAgainstFixtures(unittest.TestCase):
     @classmethod
@@ -94,10 +95,15 @@ class CronGuardAgainstFixtures(unittest.TestCase):
         # its bound before it prints the file.
         (folder / "logs" / ".mute.runs").write_text("exit=3\n")
         (jobs / "mute.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        # `slow`: the same, and a `list` that prints the file, then hits
+        # its bound before it says whether the job loads.
+        (folder / "logs" / ".slow.runs").write_text("exit=3\n")
+        (jobs / "slow.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
         wrapper = folder / "cron-jobs.sh"
         wrapper.write_text(
             "#!/bin/sh\n"
             'case "${1:-}:${2:-}" in list:mute) exit 124 ;; esac\n'
+            f'case "${{1:-}}:${{2:-}}" in list:slow) echo "file: {jobs}/slow.job"; exit 124 ;; esac\n'
             'case "${2:-}" in\n'
             "  hang) sleep 600 ;;\n"
             "  legacy) exit 3 ;;\n"
@@ -218,6 +224,18 @@ class CronGuardAgainstFixtures(unittest.TestCase):
         self.assertNotIn("no job file", head)
         self.assertNotIn("uninstall", fix)
         self.assertIn("logs/mute.log", fix)
+
+    def test_a_lookup_that_names_the_file_and_then_hangs_is_no_answer(self):
+        """`list` printed a `file:` line for a file that is there, then
+        ran past its bound (exit 124). The path alone ended the check,
+        whatever the exit code, so the failed job was in no finding
+        here. The exit code is read before the path."""
+        raised = self.about("slow")
+        self.assertEqual(len(raised), 1, self.out)
+        head, fix = raised[0]
+        self.assertIn("the lookup of its job file did not answer", head)
+        self.assertNotIn("uninstall", fix)
+        self.assertIn("logs/slow.log", fix)
 
     def test_a_status_timeout_does_not_manufacture_a_finding(self):
         """`bounded` returns 124 of its own when it kills a hung `status`. A
