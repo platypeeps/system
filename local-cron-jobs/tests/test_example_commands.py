@@ -991,19 +991,21 @@ class KissAuditJobTest(unittest.TestCase):
     """The weekly KISS audit reads commit text others wrote, so what it
     may do is its rule list (sd:15853). It held `Bash(git -C:*)`, which
     is every git verb in every folder, and it ran with the operator's
-    settings files and MCP servers."""
+    settings files and MCP servers. It held `Bash(git grep:*)` too, and
+    no pattern bounds that: `-O<command>` in any spelling runs a
+    program, and `--untracked` reads git-ignored files. The Grep tool
+    searches in its place."""
 
     JOB = EXAMPLES / "kiss-audit-weekly.job"
     #: Every rule the run holds. A new one is a change of its authority.
     ALLOWED = sorted([
-        "Bash(git log:*)", "Bash(git show:*)", "Bash(git ls-tree:*)", "Bash(git grep:*)",
+        "Bash(git log:*)", "Bash(git show:*)", "Bash(git ls-tree:*)",
         "Bash(sd store items:*)", "Bash(sd note list:*)", "Bash(sd task show:*)", "Bash(sd skill list:*)",
         "Bash(sd builds list:*)", "Bash(sd today:*)", "Bash(sd db repo list:*)", "Bash(sd-db repo list:*)",
         "Bash(sd db fence)", "Bash(sd-db fence)", "Bash(sd-ship lane list:*)",
         "Bash(sd task add:*)", "Bash(sd task note:*)", "Bash(sd task status:*)",
     ])
-    DENIED = ["Bash(sd task note*--answers*)", "Bash(sd today*snooze*)", "Bash(git*--output*)",
-              "Bash(git*--no-index*)", "Bash(git*--open-files-in-pager*)", "Bash(git grep* -O*)"] + SECRET_DENIES
+    DENIED = ["Bash(sd task note*--answers*)", "Bash(sd today*snooze*)", "Bash(git*--output*)"] + SECRET_DENIES
 
     def run_job(self):
         fx = Fixture()
@@ -1033,28 +1035,35 @@ class KissAuditJobTest(unittest.TestCase):
         self.assertNotIn("-C", allowed)
         for rule in self.ALLOWED:
             self.assertNotIn("*", rule.removesuffix(":*)"), rule)
-        for verb in ("push", "commit", "reset", "clean", "checkout", "fetch", "diff", "Read", "Grep", "Glob"):
+        for verb in ("push", "commit", "reset", "clean", "checkout", "fetch", "diff", "grep", "Read", "Grep",
+                     "Glob"):
             self.assertNotIn(verb, allowed)
         self.assertEqual(self.flag(argv, "--disallowedTools"), " ".join(self.DENIED))
 
-    def test_the_kiss_audit_loads_no_settings_file_mcp_server_or_file_tool(self):
+    def test_the_kiss_audit_loads_no_settings_file_or_mcp_server_and_one_file_tool(self):
+        """Grep is the one file tool, with no allow rule: it reads in
+        the start folder alone, and the deny list names the secret
+        files there."""
         fx, argv = self.run_job()
         for word in ("--restricted", "--strict-mcp-config"):
             self.assertIn(word, argv.splitlines())
         for word in ("--mcp-config", "--dangerously-skip-permissions"):
             self.assertNotIn(word, argv)
-        self.assertEqual(self.flag(argv, "--tools"), "Bash")
+        self.assertEqual(self.flag(argv, "--tools"), "Bash,Grep")
 
     def test_the_kiss_audit_starts_where_the_checkouts_are_and_says_how_to_enter_one(self):
         """No rule holds -C, so the run enters a checkout with `cd`: it
         starts in the folder that holds them, and one sentence before
-        the pack's text says so."""
+        the pack's text says so, and names the Grep tool for the
+        pack's `git grep`."""
         fx, argv = self.run_job()
         cwd = pathlib.Path(f"{fx.claude_log}.cwd").read_text().strip()
         self.assertEqual(os.path.realpath(cwd), os.path.realpath(fx.home / "repos"))
         text = argv.index("the pack's kiss audit: git -C '<path>' log\n")
         self.assertIn("first run 'cd <path>' as a command of its own, then the command without -C", argv[:text])
-        self.assertIn("You hold no file tool", argv[:text])
+        self.assertIn("It allows no 'git grep' either", argv[:text])
+        self.assertIn("use the Grep tool on that checkout's folder, with the term as a fixed string", argv[:text])
+        self.assertIn("You hold no other file tool", argv[:text])
 
 
 class MorningRunJobTest(unittest.TestCase):

@@ -7,20 +7,24 @@
 # file fails the run instead of auditing with no prompt.
 #
 # What the run may do is its tool list (sd:15853): the sd reads and the
-# three sd task writes the file runs, git log, show, ls-tree and grep in
-# a checkout, sd-ship lane list. It loads no settings file and no MCP
-# server, and it holds no file tool: the file reads through git alone.
+# three sd task writes the file runs, git log, show and ls-tree in a
+# checkout, sd-ship lane list. It loads no settings file and no MCP
+# server. Its one file tool is Grep, with no allow rule, so it reads in
+# the start folder alone. It stands for `git grep`, which no pattern
+# bounds: -O<command> in any spelling runs a program, and --untracked
+# reads git-ignored files. Grep reads a checkout's files as they are,
+# not origin/HEAD.
 # No rule holds -C: a rule for `git -C <path> log` would match
 # `git -C <path> push ... log` too, as a `*` matches any text. So the run
 # starts in ~/repos, which holds the checkouts, and one sentence before
-# the file tells it to enter a checkout and run the command without -C.
+# the file tells it to enter a checkout and run the command without -C,
+# and to search with Grep.
 # Deny patterns, a second line behind that list: an answer to a waiting
-# question, a hidden Today row, a file git writes (--output), a file
-# outside git (--no-index), a pager git grep starts, and KA_SECRETS, the
-# secret files no file tool may read should one return to the list.
+# question, a hidden Today row, a file git writes (--output), and
+# KA_SECRETS, the secret files Grep must never read.
 # CLAUDE_BIN, when set, names the binary, as cron-jobs.sh reads it.
 KA_SECRETS="Read(//**/.env) Read(//**/.env.*) Read(//**/*.env) Read(//**/.envrc) Read(//**/secrets/**) Read(//**/*.key) Read(//**/*-key.pem) Read(//**/*.p12) Read(//**/*.pfx) Read(//**/id_rsa) Read(//**/id_ecdsa) Read(//**/id_ed25519) Read(//**/.netrc) Read(//**/.pypirc) Read(~/.ssh/**) Read(~/.config/gh/hosts.yml) Read(~/.aws/credentials)"
 JOB_SCHEDULE="0 7 * * 1"
 JOB_TIMEOUT="30m"
-JOB_COMMAND=". \"\$HOME/.config/shell/env.sh\" >/dev/null 2>&1; ref=\"\${SD_PACK_ROOT:-\$HOME/repos/platypeeps/sd-workflow}/skills/sd-next/references/kiss-audit.md\"; if [ ! -s \"\$ref\" ]; then echo \"failed: no KISS audit at \$ref\" >&2; exit 1; fi; cd \"\$HOME/repos\" && \"\${CLAUDE_BIN:-claude}\" -p \"\$(printf '%s\\n\\n%s\\n' \"This run starts in the folder that holds the checkouts, and it allows no command with -C. Where the text below runs 'git -C <path> <command>' or 'sd-ship -C <checkout> <command>', first run 'cd <path>' as a command of its own, then the command without -C. You hold no file tool: read a tracked file in a checkout with 'git show origin/HEAD:<path>'.\" \"\$(cat \"\$ref\")\")\" --model sonnet --restricted --strict-mcp-config --tools Bash --allowedTools 'Bash(git log:*) Bash(git show:*) Bash(git ls-tree:*) Bash(git grep:*) Bash(sd store items:*) Bash(sd note list:*) Bash(sd task show:*) Bash(sd skill list:*) Bash(sd builds list:*) Bash(sd today:*) Bash(sd db repo list:*) Bash(sd-db repo list:*) Bash(sd db fence) Bash(sd-db fence) Bash(sd-ship lane list:*) Bash(sd task add:*) Bash(sd task note:*) Bash(sd task status:*)' --disallowedTools 'Bash(sd task note*--answers*) Bash(sd today*snooze*) Bash(git*--output*) Bash(git*--no-index*) Bash(git*--open-files-in-pager*) Bash(git grep* -O*) $KA_SECRETS' < /dev/null"
+JOB_COMMAND=". \"\$HOME/.config/shell/env.sh\" >/dev/null 2>&1; ref=\"\${SD_PACK_ROOT:-\$HOME/repos/platypeeps/sd-workflow}/skills/sd-next/references/kiss-audit.md\"; if [ ! -s \"\$ref\" ]; then echo \"failed: no KISS audit at \$ref\" >&2; exit 1; fi; cd \"\$HOME/repos\" && \"\${CLAUDE_BIN:-claude}\" -p \"\$(printf '%s\\n\\n%s\\n' \"This run starts in the folder that holds the checkouts, and it allows no command with -C. Where the text below runs 'git -C <path> <command>' or 'sd-ship -C <checkout> <command>', first run 'cd <path>' as a command of its own, then the command without -C. It allows no 'git grep' either: where the text below runs 'git -C <path> grep ... -e <term> origin/HEAD --', use the Grep tool on that checkout's folder, with the term as a fixed string. You hold no other file tool: read a tracked file in a checkout with 'git show origin/HEAD:<path>'.\" \"\$(cat \"\$ref\")\")\" --model sonnet --restricted --strict-mcp-config --tools Bash,Grep --allowedTools 'Bash(git log:*) Bash(git show:*) Bash(git ls-tree:*) Bash(sd store items:*) Bash(sd note list:*) Bash(sd task show:*) Bash(sd skill list:*) Bash(sd builds list:*) Bash(sd today:*) Bash(sd db repo list:*) Bash(sd-db repo list:*) Bash(sd db fence) Bash(sd-db fence) Bash(sd-ship lane list:*) Bash(sd task add:*) Bash(sd task note:*) Bash(sd task status:*)' --disallowedTools 'Bash(sd task note*--answers*) Bash(sd today*snooze*) Bash(git*--output*) $KA_SECRETS' < /dev/null"
 unset KA_SECRETS

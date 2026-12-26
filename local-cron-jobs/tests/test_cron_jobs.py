@@ -2448,7 +2448,11 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         tools = command[command.index("--allowedTools"):]
         # No rule holds -C since sd:15853: it reached every git verb.
         self.assertNotIn("git -C", tools)
-        for verb in ("git log", "git ls-tree", "git grep", "sd note list", "sd skill list",
+        # No `git grep` rule either: -O<command> runs a program in every
+        # spelling, so the Grep tool searches in its place.
+        self.assertNotIn("git grep", tools)
+        self.assertIn("--tools Bash,Grep ", command)
+        for verb in ("git log", "git ls-tree", "sd note list", "sd skill list",
                      "sd store items", "sd task add", "sd task note",
                      "sd task show", "sd task status", "sd today",
                      "sd-db repo list", "sd db repo list"):
