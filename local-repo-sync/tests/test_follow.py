@@ -27,6 +27,9 @@ sys.path.insert(0, str(FOLDER / "tests"))
 from test_pinned import DASHBOARD, SERVE  # noqa: E402
 from test_refresh_drain import GATE_NEW_HOLDER_EACH_CALL, HOSTED_RUNNER, DrainFixture  # noqa: E402
 
+#: The grade of a failed follow that moved nothing (sd:6030).
+SAFE = "SD_REPORT_ATTENTION: data safe, one step failed: follow"
+
 
 # For the make stub: record the HEAD each `make -C <dir> setup` ran at, and
 # fail the first call only, as a pack setup that breaks at the hub's pin.
@@ -1085,6 +1088,7 @@ class FollowTest(unittest.TestCase):
 
         self.assertEqual(heads, (f.head(system), f.head(pack)))
         self.assertIn("read-only lock", result.stdout)
+        self.assertIn(f"{SAFE} at the hub's pin, a read-only lock failed\n", result.stdout)
 
     def test_a_move_that_removes_the_lock_helper_still_locks(self):
         """NEW (review of sd:13544). A pin that moves this script's own
@@ -1599,6 +1603,9 @@ class FollowTest(unittest.TestCase):
         result = f.run("follow", expect=1, extra_env={"MAKE_RC": "1"})
 
         self.assertIn("follow-intent stays, so the next run finishes the move", result.stdout)
+        # A rollback that did not finish proves nothing: no `data safe`
+        # line, so the failed job grades as at risk.
+        self.assertNotIn("data safe", result.stdout)
         self.assertEqual(f"system={pinned[0]}\npack={pinned[1]}\n", f.intent.read_text())
         f.run("follow", expect=0)
         self.assertEqual(pinned, (f.head(system), f.head(pack)))
@@ -1646,6 +1653,28 @@ class FollowTest(unittest.TestCase):
 
         self.assertIn("repo-sync.sh follow: refused, nothing moved", result.stderr)
         self.assertEqual(old, (f.head(system), f.head(pack)))
+        self.assertIn(f"{SAFE} refused, nothing moved\n", result.stdout)
+        # Beside the marker of an unfinished follow the drain's refusal
+        # does not say safe either: the checkouts may be split.
+        f.leave_intent(*old)
+        result = f.run("follow", expect=1, extra_env={"REPO_SYNC_DRAIN_WAIT": "abc"})
+        self.assertNotIn("data safe", result.stdout)
+
+    def test_a_marker_it_cannot_write_refuses_and_says_the_data_is_safe(self):
+        """The marker goes down before any move, so a failed write moved
+        nothing. It printed no `data safe` line, and the job read as at
+        risk (sd:15853)."""
+        f = self.fixture()
+        system, pack, old = self.pair(f)
+        f.set_hub_pin(system, f.advance_origin(system), pack=f.advance_origin(pack))
+        f.intent.parent.parent.mkdir(parents=True, exist_ok=True)
+        f.intent.parent.write_text("a file where the marker's folder goes\n")
+
+        result = f.run("follow", expect=1)
+
+        self.assertIn("!!! refused: cannot write", result.stdout)
+        self.assertEqual(old, (f.head(system), f.head(pack)))
+        self.assertIn(f"{SAFE} refused, nothing moved\n", result.stdout)
 
     def test_a_busy_satellite_moves_within_one_bounded_window(self):
         """REGRESSION (sd:3265). New ships and gates keep arriving: a hosted

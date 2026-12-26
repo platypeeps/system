@@ -2335,7 +2335,11 @@ follow() {
     # an update not proven, so it runs the stages again.
     if [ ! -e "$FOLLOW_INTENT" ]; then
       cat "$TMPD/says"
-      [ -z "$f_unlocked" ] || { echo "follow  : at the hub's pin; a read-only lock failed, named above"; return 1; }
+      [ -z "$f_unlocked" ] || {
+        echo "follow  : at the hub's pin; a read-only lock failed, named above"
+        follow_safe "at the hub's pin, a read-only lock failed"
+        return 1
+      }
       return 0
     fi
     echo "follow: at the hub's pin, but a follow's update was not proven ($FOLLOW_INTENT); updating again" >> "$TMPD/says"
@@ -2350,7 +2354,7 @@ follow() {
   [ ! -e "$FOLLOW_INTENT" ] || f_prompt=1
   mkdir -p "${FOLLOW_INTENT%/*}" && printf 'system=%s\npack=%s\n' "$f_sys_sha" "$f_pack_sha" \
     > "$FOLLOW_INTENT.tmp" && mv -f "$FOLLOW_INTENT.tmp" "$FOLLOW_INTENT" \
-    || { flag "!!! refused: cannot write $FOLLOW_INTENT; nothing moved"; return 1; }
+    || { flag "!!! refused: cannot write $FOLLOW_INTENT; nothing moved"; follow_safe "refused, nothing moved"; return 1; }
   : > "$TMPD/moved"
   f_back=1
   while IFS=$US read -r f_name f_sha f_dir <&3; do
