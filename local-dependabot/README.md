@@ -4,7 +4,7 @@ The contract for `dependabot-daily`, the scheduled job that resolves Dependabot
 pull requests across the repo fleet every morning, unattended.
 
 The daily sweep is prompt-driven — `cron-jobs.sh` runs
-`claude -p --dangerously-skip-permissions` and points it at the sd routine
+`claude -p` on the job's own allowlist and points it at the sd routine
 row, `sd store get sys.routine dependabot-daily --field body`, which is the
 whole product. That is deliberate: the
 work needs judgement a shell script cannot supply. Classifying a grouped bump
@@ -23,7 +23,9 @@ acceptance criteria assert edit order and idempotence, which a prompt cannot
 be asserted for. Writing a hold in the first place stays the agent's
 judgement.
 
-The grant is broad, so the instructions are narrow. The routine is written as
+The grant is the routine's own git and gh verbs, with exact git rules for each
+checkout (sd:15877); the job file says how. `sd-ship` and the text of a comment
+stay unbound, so the instructions are narrow too. The routine is written as
 a contract rather than a description for exactly that reason — nobody is
 watching this run.
 

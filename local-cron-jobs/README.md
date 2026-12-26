@@ -296,7 +296,9 @@ for example `JOB_ALLOWED_TOOLS="Read Grep Bash(gh pr view:*)"`.
 `mcp__alpha__<tool>` rule; any other name, or a name in a job with no
 `JOB_ALLOWED_TOOLS`, refuses the run with one line naming the job and the
 server (sd:14045).
-`JOB_DISALLOWED_TOOLS` adds deny rules. `--restricted` loads no skills, so a
+`JOB_DISALLOWED_TOOLS` adds deny rules; end it with `$ST_SECRET_DENIES`
+(`lib/config.sh`), as `--restricted` drops the operator's own Read deny rules
+(sd:15877). `--restricted` loads no skills, so a
 `Skill` rule is refused at load: have the prompt read the skill's file
 instead (sd:14085). So is a rule list that cannot be read (an unclosed
 parenthesis or quote). `watchdog` names such an installed job as `INVALID`

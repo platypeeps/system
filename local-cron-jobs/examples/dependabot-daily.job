@@ -59,25 +59,38 @@
 # calls: a source of lib/bounded.sh or an st_step wrapper is not allowed,
 # as allowing it would allow any command it wraps. A routine step those
 # rules refuse fails that step, and the sweep reports it.
-# Two denies change nothing the routine does (sd:15853), and they bound
-# two things only. `find`: the routine's one call lists checkouts, so
-# `find` runs no program, deletes no file and writes none (-exec,
-# -delete, -fprint). The file tools (Read, Grep, Glob): --restricted
-# drops the operator's own Read deny rules and they reach every checkout,
-# so DEPENDABOT_SECRETS names the secret files they must never read.
-# Not bound: `Bash(git:*)` and `Bash(gh api:*)` stay open. git reads any
-# file (`git diff --no-index`) and runs any command (`git -c
-# alias.<name>='!<command>' <name>`), so this run still reaches a secret
-# file through git. Narrowing them is system sd:15877.
+# Its git and gh grants are the routine's own verbs (sd:15877): the text it
+# reads is a third party's, and `Bash(git:*)` read any file and ran any
+# command. No rule may hold `git -C *`, as a `*` matches any text, another
+# verb included. So each checkout the routine's find lists gets its own
+# rules, built here each time the job loads. A folder name with other than
+# letters, digits and . _ / - gets none: it could write a rule. `gh api` is
+# held to GET, and `gh pr` to six verbs. A folder's rules match the bare
+# path only, so the prompt spells the forms, for the subagents too.
+# The denies are a second line, on what a verb's own options reach: a
+# program find or fetch starts, a file rev-list writes (--output), a second
+# method, another host, a file gh sends. A flag quoted in pieces can pass
+# them. Not bound: `sd-ship`, and the text of a comment on a pull request.
+# The deny list ends with ST_SECRET_DENIES, the secret files no file
+# tool may read (lib/config.sh; cron-jobs.sh sources it, and its `set -u`
+# refuses this job beside an older lib that lacks it).
 DEPENDABOT_SH="${ROOT%/*}/local-dependabot/dependabot.sh"
-DEPENDABOT_SECRETS="Read(//**/.env) Read(//**/.env.*) Read(//**/*.env) Read(//**/.envrc) Read(//**/secrets/**) Read(//**/*.key) Read(//**/*-key.pem) Read(//**/*.p12) Read(//**/*.pfx) Read(//**/id_rsa) Read(//**/id_ecdsa) Read(//**/id_ed25519) Read(//**/.netrc) Read(//**/.pypirc) Read(~/.ssh/**) Read(~/.config/gh/hosts.yml) Read(~/.aws/credentials)"
-JOB_ALLOWED_TOOLS="Read Grep Glob Agent Bash(find:*) Bash(gh repo view:*) Bash(gh pr:*) Bash(gh api:*) Bash(git:*) Bash(sd store get:*) Bash(sd-db repo list:*) Bash(sd db repo list:*) Bash(sd-ship:*) Bash(echo:*) Bash($DEPENDABOT_SH allowed)"
-JOB_DISALLOWED_TOOLS="Write Edit NotebookEdit WebFetch WebSearch Bash(git push --force:*) Bash(git push -f:*) Bash(gh pr merge --admin:*) Bash(find* -exec*) Bash(find* -delete*) Bash(find* -fprint*) $DEPENDABOT_SECRETS"
+DEPENDABOT_GIT=""
+for DEPENDABOT_REPO in "$HOME"/repos/*/.git "$HOME"/repos/*/*/.git; do
+  [ -e "$DEPENDABOT_REPO" ] || continue
+  DEPENDABOT_REPO="${DEPENDABOT_REPO%/.git}"
+  case "$DEPENDABOT_REPO" in *[!A-Za-z0-9._/-]*) continue ;; esac
+  for DEPENDABOT_VERB in "remote get-url origin" "fetch origin:*" "worktree list:*" "worktree prune" "worktree add --track -b:*" "worktree remove --force $HOME/worktrees/dependabot-daily/*" "branch -D dependabot*" "rev-list origin/*" "rev-parse:*"; do
+    DEPENDABOT_GIT="$DEPENDABOT_GIT Bash(git -C $DEPENDABOT_REPO $DEPENDABOT_VERB)"
+  done
+done
+JOB_ALLOWED_TOOLS="Read Grep Glob Agent Bash(find:*) Bash(gh repo view:*) Bash(gh pr list:*) Bash(gh pr view:*) Bash(gh pr checks:*) Bash(gh pr merge:*) Bash(gh pr close:*) Bash(gh pr comment:*) Bash(gh api --method GET:*) Bash(sd store get:*) Bash(sd-db repo list:*) Bash(sd db repo list:*) Bash(sd-ship:*) Bash(echo:*) Bash($DEPENDABOT_SH allowed)$DEPENDABOT_GIT"
+JOB_DISALLOWED_TOOLS="Write Edit NotebookEdit WebFetch WebSearch Bash(find* -exec*) Bash(find* -ok*) Bash(find* -delete*) Bash(find* -fprint*) Bash(find* -fls*) Bash(git*--output*) Bash(git*--upload-pack*) Bash(git*/../*) Bash(gh api*-X*) Bash(gh api*-iX*) Bash(gh api --method GET*--method*) Bash(gh api*--hostname*) Bash(gh api*://*) Bash(gh api*--input*) Bash(gh api*--field*) Bash(gh api*-F*) Bash(gh api*-iF*) Bash(gh pr*--admin*) Bash(gh pr*--body-file*) Bash(gh pr*-F*) $ST_SECRET_DENIES"
 JOB_SCHEDULE="20 6 * * *"
 JOB_DIR="$HOME/repos"
-JOB_PROMPT="You are an unattended scheduled run of the 'dependabot-daily' routine. Run \`sd store get sys.routine dependabot-daily --field body\` and carry out its output exactly as written. If that command fails or prints nothing, merge nothing, and end your reply with the line \`RESULT: failed: <its error>\`. Start every subagent in the foreground, all in one message so they still run in parallel, never in the background: a reply that ends while one runs carries no RESULT line and fails the run. Tell each subagent to wait for every command it starts, sd-ship prepare above all, before it reports: a command left in the background is stopped when the run ends. When the sweep has run, end your reply with the line \`RESULT: swept\`. It is a contract, not a suggestion: the four merge conditions are all required, both repository gates are required, and anything failing one of them is reported rather than merged. Your tools are limited to the allowlist this job names, and nobody is watching, so do not widen any rule to cover a case it does not name. Run each command bare, one per call, with no st_step wrapper and no sourced file: where the routine writes \`st_step <seconds> <command>\` or sources lib/bounded.sh, run \`<command>\` bare in its place, which this job's allowlist overrides; a command longer than the Bash tool's timeout runs in the background and you wait for its exit. Use \`sd db\` or \`sd-db\` from PATH, as the routine writes it, run the allowed list as \`$DEPENDABOT_SH allowed\`, and remove a worktree with \`git worktree remove --force\`. A command the allowlist refuses fails that step: report it, never work around it."
+JOB_PROMPT="You are an unattended scheduled run of the 'dependabot-daily' routine. Run \`sd store get sys.routine dependabot-daily --field body\` and carry out its output exactly as written. If that command fails or prints nothing, merge nothing, and end your reply with the line \`RESULT: failed: <its error>\`. Start every subagent in the foreground, all in one message so they still run in parallel, never in the background: a reply that ends while one runs carries no RESULT line and fails the run. Tell each subagent to wait for every command it starts, sd-ship prepare above all, before it reports: a command left in the background is stopped when the run ends. When the sweep has run, end your reply with the line \`RESULT: swept\`. It is a contract, not a suggestion: the four merge conditions are all required, both repository gates are required, and anything failing one of them is reported rather than merged. Your tools are limited to the allowlist this job names, and nobody is watching, so do not widen any rule to cover a case it does not name. Run each command bare, one per call, with no st_step wrapper and no sourced file: where the routine writes \`st_step <seconds> <command>\` or sources lib/bounded.sh, run \`<command>\` bare in its place, which this job's allowlist overrides; a command longer than the Bash tool's timeout runs in the background and you wait for its exit. Use \`sd db\` or \`sd-db\` from PATH, as the routine writes it, run the allowed list as \`$DEPENDABOT_SH allowed\`, and use these git and gh forms alone, which replace the routine's own. Pass them word for word to every subagent, which does not see this prompt. <checkout> and <dir> are full paths as find prints them, unquoted. git: \`git -C <checkout> remote get-url origin\`, \`git -C <checkout> fetch origin <branch>\`, \`git -C <checkout> worktree list\`, \`git -C <checkout> worktree add --track -b <branch> <dir> origin/<branch>\`, \`git -C <checkout> worktree remove --force <dir>\`, \`git -C <checkout> worktree prune\`, \`git -C <checkout> branch -D <branch>\`, \`git -C <checkout> rev-list origin/<branch>..<branch>\`, \`git -C <checkout> rev-parse <branch>\`, which is also how to read the head of <dir>: never git -C <dir>. gh: \`gh api --method GET <path>\` with the method first, a query inside the quoted path and no field flag, \`gh repo view\`, and \`gh pr\` with list, view, checks, merge, close or comment. Give a comment its text with --body, and leave the words -F, --admin and --body-file out of that text. A command the allowlist refuses fails that step: report it, never work around it."
 # claude -p exits 0 whatever the run concluded: only a sweep that ran passes.
 JOB_RESULT_OK="^RESULT: swept$"
 JOB_MODEL=""
 JOB_CLAUDE_ARGS=""
-unset DEPENDABOT_SH DEPENDABOT_SECRETS
+unset DEPENDABOT_SH DEPENDABOT_GIT DEPENDABOT_REPO DEPENDABOT_VERB

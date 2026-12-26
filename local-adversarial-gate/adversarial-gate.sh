@@ -240,8 +240,11 @@ cmd_run() {
     [ -x "$claude" ] || die "claude CLI not found on PATH or at $claude"
     prompt="$(cmd_render "$@")"
     case "$outfile" in /*) ;; *) outfile="$PWD/$outfile" ;; esac
+    # Here and not at the top: it reads HOME, which the other verbs need not have.
+    . "$ROOT/../lib/config.sh"
     set -- -p --restricted --strict-mcp-config --tools "$DEEP_TOOLS" \
-      --allowedTools "$DEEP_TOOLS" --permission-mode dontAsk \
+      --allowedTools "$DEEP_TOOLS" --disallowedTools "$ST_SECRET_DENIES" \
+      --permission-mode dontAsk \
       --no-session-persistence --disable-slash-commands
     [ -z "$effort" ] || set -- "$@" --effort "$effort"
     [ -z "$model" ] || set -- "$@" --model "$model"

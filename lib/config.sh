@@ -1,6 +1,6 @@
 # shellcheck shell=sh
 # Shared config location for every tool in this repository. Source it; it
-# defines functions and one variable and runs nothing else.
+# defines functions and two variables and runs nothing else.
 #
 #   . "$DIR/../lib/config.sh"
 #   CONF_DIR="$(st_config_dir repo-sync)"
@@ -15,6 +15,13 @@
 # keeps only the committed `.example` files.
 
 SYSTEM_TOOLS_CONFIG="${SYSTEM_TOOLS_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/system}"
+
+# ST_SECRET_DENIES: the secret files no unattended claude run may read, for
+# its --disallowedTools (sd:15877). --restricted drops the operator's own
+# Read deny rules, so each run names them. Never empty and never taken from
+# the environment; each caller's tests pin the list.
+# shellcheck disable=SC2034 # read by the scripts that source this file
+ST_SECRET_DENIES="Read(//**/.env) Read(//**/.env.*) Read(//**/*.env) Read(//**/.envrc) Read(//**/secrets/**) Read(//**/*.key) Read(//**/*-key.pem) Read(//**/*.p12) Read(//**/*.pfx) Read(//**/id_rsa) Read(//**/id_ecdsa) Read(//**/id_ed25519) Read(//**/.netrc) Read(//**/.pypirc) Read(~/.ssh/**) Read(~/.config/gh/hosts.yml) Read(~/.aws/credentials)"
 
 # st_shared <NAME>: the value of a name every tool shares, kept once in
 # <config>/shared.env (SYSTEM_TOOLS_LABEL_PREFIX, OBSIDIAN_VAULT; sd:3990). A

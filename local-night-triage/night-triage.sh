@@ -13,6 +13,7 @@
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$DIR/.." && pwd)"
+. "$ROOT/lib/config.sh"
 . "$ROOT/lib/bounded.sh"
 
 PACK="${SD_PACK_ROOT:-$HOME/repos/platypeeps/sd-workflow}"
@@ -43,10 +44,7 @@ Bash(launchctl print:*) Bash(launchctl list:*) Bash(launchctl kickstart:*) \
 Bash(df:*) Bash(du:*) Bash(ls:*) Bash(pgrep:*) Bash(git status:*) Bash(git log:*)"
 DENY="Write Edit NotebookEdit Bash(sudo:*) Bash(git push:*) Bash(gh:*) Bash(sd-ship:*) Bash(crontab:*) \
 Bash(sd today*snooze*) Bash(git*--output*) \
-Bash(pgrep* -l*) Bash(pgrep* -fl*) Bash(pgrep* -a*) \
-Read(//**/.env) Read(//**/.env.*) Read(//**/*.env) Read(//**/.envrc) Read(//**/secrets/**) Read(//**/*.key) Read(//**/*-key.pem) \
-Read(//**/*.p12) Read(//**/*.pfx) Read(//**/id_rsa) Read(//**/id_ecdsa) Read(//**/id_ed25519) \
-Read(//**/.netrc) Read(//**/.pypirc) Read(~/.ssh/**) Read(~/.config/gh/hosts.yml) Read(~/.aws/credentials)"
+Bash(pgrep* -l*) Bash(pgrep* -fl*) Bash(pgrep* -a*) $ST_SECRET_DENIES"
 
 usage() {
   cat <<'USAGE'

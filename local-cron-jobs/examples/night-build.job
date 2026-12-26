@@ -2,6 +2,20 @@
 # system, the pack and home-assistant, built by sd-slice-builder agents and
 # queued for the hub lanes. Slot from rv-jobs: clear of the 02:05 backups, the
 # 03:00 Claude routines and the 04:30 brew upgrade. Prompt: prompts/night-build.md.
+#
+# Its bound (sd:15887). It writes code, so no tool list fits: auto mode stays,
+# and a classifier rules each command. What holds beside it:
+# - blockWritesOutsideWorkingDirectories: the file tools write under this
+#   checkout and ~/worktrees only. checkout_guard.py refuses this checkout.
+#   The key does not limit a shell command; the classifier does.
+# - No push: the lane pushes. The two patterns also match rtk's form and
+#   `git -C <dir> push`, and so a commit message with ` push` after git -C or
+#   -m: the added prompt says to commit that one with -F.
+# - ST_SECRET_DENIES (lib/config.sh): the secret files no file tool reads.
+# - No MCP server: 30 past runs used only GitHub reads, which gh covers, and
+#   the servers hold mail, chat and GitHub writes. No --restricted: it drops
+#   the operator's hooks, skills and the sd-slice-builder agent.
+# CLAUDE_BIN, when set, names the binary, as cron-jobs.sh reads it.
 JOB_SCHEDULE="10 0 * * *"
 JOB_TIMEOUT="110m"
-JOB_COMMAND=". \"\$HOME/.config/shell/env.sh\" >/dev/null 2>&1; cd \"$ROOT/..\" && claude -p \"\$(cat \"\$HOME/.config/system/cron-jobs/prompts/night-build.md\")\" --model opus --permission-mode auto < /dev/null"
+JOB_COMMAND=". \"\$HOME/.config/shell/env.sh\" >/dev/null 2>&1; mkdir -p \"\$HOME/worktrees\" && cd \"$ROOT/..\" && \"\${CLAUDE_BIN:-claude}\" -p \"\$(cat \"\$HOME/.config/system/cron-jobs/prompts/night-build.md\")\" --model opus --permission-mode auto --strict-mcp-config --settings '{\"permissions\":{\"blockWritesOutsideWorkingDirectories\":true}}' --add-dir \"\$HOME/worktrees\" --append-system-prompt \"This run writes files under \$HOME/worktrees only, holds no MCP server and never pushes; the lane does. Tell each builder: put its pull-request body in \$HOME/worktrees, beside its worktree, read GitHub with gh, and commit a message that holds the word push with git commit -F.\" --disallowedTools 'Bash(*git push*) Bash(*git -* push*) $ST_SECRET_DENIES' < /dev/null"
