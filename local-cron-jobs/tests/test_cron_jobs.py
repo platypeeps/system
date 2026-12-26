@@ -680,6 +680,7 @@ class RunnerStepFailureTest(unittest.TestCase):
     report holds the runner's own fixed lines alone."""
 
     ONE = ["SD_REPORT_ATTENTION: data safe, one step failed: child"]
+    ENDED = "SD_REPORT_ATTENTION: one step ended before it filed a report: child; its lines are in the runner's log"
 
     def parent_of(self, child_job, steps="child"):
         fx = Fixture()
@@ -738,8 +739,8 @@ class RunnerStepFailureTest(unittest.TestCase):
         fx = self.parent_of("true")
         (fx.logs / ".child.flock").mkdir(parents=True)
         marks = self.two_runs(fx)
-        self.assertEqual(marks[0], self.ONE + ["SD_REPORT_ATTENTION: one step ended before it filed a report: "
-                                               "child; its lines are in the runner's log"])
+        # No `data safe` line: no report of the step carries a grade.
+        self.assertEqual(marks[0], [self.ENDED])
         self.assertEqual(marks[1], marks[0])
         self.assertRegex((fx.logs / "parent.log").read_text(), r"(?m)^\[child\] cannot open the lock file ")
 
@@ -760,6 +761,19 @@ class RunnerStepFailureTest(unittest.TestCase):
         self.assertEqual(len(records), 1, "the step's outcome line stands, and no record holds its run")
         offset, run, _, _, code = records[0].read_text().split()
         self.assertEqual((offset, code, records[0].name), ("0", "7", f".child.reporting.{run}"))
+
+    def test_a_step_killed_before_its_outcome_line_is_not_graded_safe(self):
+        """A step whose wrapper is killed mid-run filed no report and
+        sent no push. The runner's `data safe` grade held back the
+        runner's push too, so nothing reached the phone."""
+        fx = self.parent_of("echo the copy differs; kill -9 \\$(ps -o ppid= -p \\$PPID)")
+        result = fx.exec_job("parent")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        log = (fx.logs / "parent.log").read_text()
+        self.assertRegex(log, r"(?m)^\[child\] \S+ starting ")
+        self.assertIn("the copy differs\n", log)
+        self.assertNotRegex(log, r"(?m)^\[child\] \S+ (done|FAILED)")
+        self.assertEqual(re.findall(r"(?m)^SD_REPORT_[A-Z_]+: .*$", log), [self.ENDED])
 
     def test_output_with_no_last_newline_takes_no_wrapper_line_with_it(self):
         """The step's last output had no newline, so the wrapper's

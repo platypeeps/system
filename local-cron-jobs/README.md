@@ -169,8 +169,9 @@ failed step fails the runner with one `data safe, one step failed:
 <step>` line: the step's report carries the step's grade. A step that
 ends before it starts its log (its lock is held, or will not open) files
 no report, so its lines stay in the runner's log, the only cause
-anywhere; a failed one adds `one step ended before it filed a report:
-<step>; its lines are in the runner's log`.
+anywhere; a failed one gives `one step ended before it filed a report:
+<step>; its lines are in the runner's log` and no `data safe` line, so
+the runner's failure reads as at risk and pushes.
 Since sd:13704 the runners are scheduled (02:45 and 05:05, their first
 step's old slots) and their steps are manual, so no step runs twice a
 night. A runner runs the steps machine-setup's cron stage wants on its
