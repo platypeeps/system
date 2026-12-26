@@ -357,19 +357,28 @@ def runner(environ, steps: list[str], run=subprocess.run) -> int:
         if wanted_jobs(environ) is None:
             print(f"no record of this machine's jobs (~/{WANTED}); running {step}, "
                   "which has a job file", flush=True)
-        # `run` reads the job file and needs no plist. The step files its
-        # own report from its own log: its SD_REPORT_ lines stop here, or
-        # this runner files each finding a second time. So do its
-        # wrapper's `[<step>] ` lines: they hold a time, and the runner's
-        # last error line quoted `[<step>] <time> FAILED rc=N`, a new
-        # report each run (sd:15853). A file, not a pipe: a daemon the
-        # step leaves behind would hold a pipe open.
-        own = (b"SD_REPORT_", f"[{step}] ".encode(), f"[.{step}.".encode())
+        # `run` reads the job file and needs no plist. A file, not a pipe:
+        # a daemon the step leaves behind would hold a pipe open.
         with tempfile.TemporaryFile() as out:
             failed = run(["sh", str(HERE / "cron-jobs.sh"), "run", step], stdin=subprocess.DEVNULL,
                          stdout=out, stderr=subprocess.STDOUT).returncode
             out.seek(0)
-            kept = [line for line in out if not line.startswith(own)]
+            kept = list(out)
+        # The step's outcome line says its run reached the trap that files
+        # its own report from its own log. Its SD_REPORT_ lines stop here
+        # then, or this runner files each finding a second time, and so do
+        # its wrapper's `[<step>] ` lines: they hold a time, and the
+        # runner's last error line quoted `[<step>] <time> FAILED rc=N`, a
+        # new report each run (sd:15853). A wrapper line also follows
+        # output with no last newline, so it is cut where it starts.
+        # With no outcome line the step ended before its log (its lock is
+        # held, or will not open) and filed nothing: its lines stay, the
+        # only cause anywhere.
+        mark = f"[{step}] ".encode()
+        if any(re.search(re.escape(mark) + rb"\S+ (done|FAILED rc=\d+)$", line.rstrip(b"\n")) for line in kept):
+            cut = (line if mark not in line else line[:line.index(mark)] for line in kept)
+            kept = [line if line.endswith(b"\n") else line + b"\n" for line in cut
+                    if line and not line.startswith((b"SD_REPORT_", f"[.{step}.".encode()))]
         text = b"".join(kept).decode("utf-8", "replace")
         print(text, end="" if text.endswith("\n") or not text else "\n", flush=True)
         if failed:

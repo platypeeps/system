@@ -171,7 +171,11 @@ class OrderedRunners(unittest.TestCase):
                 'echo "$*" >> "$CALLS"\n'
                 '[ "$2" != "${CHANGE_AFTER:-}" ] || printf \'%s\' "$CHANGE_TEXT" > "$CHANGE_FILE"\n'
                 '[ -z "${SAYS:-}" ] || { echo "$SAYS"; echo "$SAYS" >&2; echo "a line of $2"; }\n'
-                '[ "$2" != "$FAIL" ] || exit 7\n')
+                # The outcome line of a run that reached its trap, as the
+                # real wrapper writes it: the runner reads it as "this
+                # step filed its own report".
+                '[ "$2" != "$FAIL" ] || { echo "[$2] 2026-01-01T00:00:00+0000 FAILED rc=7"; exit 7; }\n'
+                'echo "[$2] 2026-01-01T00:00:00+0000 done"\n')
             jobs = root / "config jobs"
             (jobs / "host name").mkdir(parents=True)
             for step in RUNNERS[name] if defined is None else defined:

@@ -163,7 +163,10 @@ A runner job runs other jobs in order, each through `cron-jobs.sh run`:
 Each step files its own report from its own log; its `SD_REPORT_ATTENTION`
 lines stay out of the runner's log, so no finding is filed twice. Its
 wrapper's `[<step>] <time> ...` lines stay out too: the runner's last
-error line quoted one, time and all, a new report each run. A
+error line quoted one, time and all, a new report each run. A step that
+ends before it starts its log (its lock is held, or will not open) files
+no report, so its lines stay in the runner's log: they are the only cause
+anywhere. A
 failed step fails the runner with one `data safe, one step failed:
 <step>` line: the step's report carries the step's grade.
 Since sd:13704 the runners are scheduled (02:45 and 05:05, their first

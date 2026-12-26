@@ -700,6 +700,50 @@ class RunnerStepFailureTest(unittest.TestCase):
         self.assertRegex((fx.logs / "child.log").read_text(), r"(?m)^\[child\] \S+ FAILED rc=7$")
         self.assertNotIn("[child] ", log.read_text())
 
+    def parent_of(self, child_job):
+        fx = Fixture()
+        self.addCleanup(fx.destroy)
+        fx.write_job("child", f'JOB_SCHEDULE="manual"\nJOB_COMMAND="{child_job}"\n')
+        fx.write_job("parent", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="python3 \\"$ROOT/sd_steps.py\\" runner child"\n')
+        return fx
+
+    def test_a_step_that_ends_before_its_log_leaves_its_cause_with_the_runner(self):
+        """A step that cannot take its lock ends before it starts its
+        log or files a report: the common case is a run that still holds
+        it. Its `[<step>] ` lines are then the only cause anywhere, and
+        the runner dropped them with the lines of a step that reported."""
+        fx = self.parent_of("true")
+        fx.logs.mkdir(parents=True, exist_ok=True)
+        with open(fx.logs / ".child.flock", "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = fx.exec_job("parent")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex((fx.logs / "parent.log").read_text(),
+                         r"(?m)^\[child\] \S+ skipped: previous run still active$")
+        self.assertFalse((fx.logs / "child.log").exists(), "the step started no log")
+        # A lock file it cannot open fails the step, with one line to say why.
+        fx = self.parent_of("true")
+        (fx.logs / ".child.flock").mkdir(parents=True)
+        result = fx.exec_job("parent")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertRegex((fx.logs / "parent.log").read_text(), r"(?m)^\[child\] cannot open the lock file ")
+
+    def test_output_with_no_last_newline_takes_no_wrapper_line_with_it(self):
+        """The step's last output had no newline, so the wrapper's
+        `[<step>] <time> FAILED rc=N` joined it, passed the filter and
+        gave two same failures two different last lines."""
+        fx = self.parent_of("printf 'the child stopped'; exit 7")
+        log, marks = fx.logs / "parent.log", []
+        for _ in range(2):
+            before = log.stat().st_size if log.exists() else 0
+            self.assertEqual(fx.exec_job("parent").returncode, 1)
+            marks.append(re.findall(r"(?m)^SD_REPORT_[A-Z_]+: .*$", log.read_bytes()[before:].decode()))
+            time.sleep(1.1)
+        self.assertEqual(marks[0], ["SD_REPORT_ATTENTION: data safe, one step failed: child",
+                                    "SD_REPORT_ATTENTION: last error line: the child stopped"])
+        self.assertEqual(marks[1], marks[0])
+        self.assertNotIn("[child] ", log.read_text())
+
 
 class LogsVerbTest(unittest.TestCase):
     """`logs <job> [lines]` tails one job's log. The name went into a path
