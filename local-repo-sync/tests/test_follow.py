@@ -1659,6 +1659,8 @@ class FollowTest(unittest.TestCase):
         f.leave_intent(*old)
         result = f.run("follow", expect=1, extra_env={"REPO_SYNC_DRAIN_WAIT": "abc"})
         self.assertNotIn("data safe", result.stdout)
+        self.assertIn(f"follow  : an earlier follow is unfinished ({f.intent}), "
+                      "so this run does not say the data is safe\n", result.stdout)
 
     def test_a_marker_it_cannot_write_refuses_and_says_the_data_is_safe(self):
         """The marker goes down before any move, so a failed write moved
