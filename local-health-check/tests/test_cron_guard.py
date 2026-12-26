@@ -42,7 +42,7 @@ RUN_TIMEOUT = 300
 # What the stub `launchctl` reports per label: launchd's spawn counter and its
 # verdict on the last run it spawned.
 LAUNCHD = {"demo": ("5", "0"), "hang": ("5", "0"), "legacy": ("2", "2"),
-           "green": ("5", "1"), "orphan": ("5", "0")}
+           "green": ("5", "1"), "orphan": ("5", "0"), "mute": ("5", "0")}
 
 class CronGuardAgainstFixtures(unittest.TestCase):
     @classmethod
@@ -90,9 +90,14 @@ class CronGuardAgainstFixtures(unittest.TestCase):
         # `orphan`: the same evidence, a loaded plist, and no job file. The
         # status sweep lists job files, so it cannot see this one.
         (folder / "logs" / ".orphan.runs").write_text("exit=3\n")
+        # `mute`: the same evidence and a job file, and a `list` that hits
+        # its bound before it prints the file.
+        (folder / "logs" / ".mute.runs").write_text("exit=3\n")
+        (jobs / "mute.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
         wrapper = folder / "cron-jobs.sh"
         wrapper.write_text(
             "#!/bin/sh\n"
+            'case "${1:-}:${2:-}" in list:mute) exit 124 ;; esac\n'
             'case "${2:-}" in\n'
             "  hang) sleep 600 ;;\n"
             "  legacy) exit 3 ;;\n"
@@ -200,6 +205,19 @@ class CronGuardAgainstFixtures(unittest.TestCase):
         self.assertIn("logs/orphan.log", fix)
         self.assertIn("logs/.orphan.runs", fix)
         self.assertNotIn("StandardErrorPath", fix)
+
+    def test_a_job_file_lookup_that_does_not_answer_names_no_missing_file(self):
+        """`list` hit its bound (exit 124) for a failed job whose job
+        file is there. No answer is no evidence, and the finding said
+        that no job file defines the job and advised to uninstall its
+        agent. The failed job is still named, with its log."""
+        raised = self.about("mute")
+        self.assertEqual(len(raised), 1, self.out)
+        head, fix = raised[0]
+        self.assertIn("reports a failed run", head)
+        self.assertNotIn("no job file", head)
+        self.assertNotIn("uninstall", fix)
+        self.assertIn("logs/mute.log", fix)
 
     def test_a_status_timeout_does_not_manufacture_a_finding(self):
         """`bounded` returns 124 of its own when it kills a hung `status`. A

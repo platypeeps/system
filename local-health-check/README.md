@@ -57,7 +57,9 @@ nothing is mailed (sd:3454). A clean run prints no such line.
   LaunchAgent: loaded, and last exit code clean. A cron job whose own
   `status` answers (0 or 1) is not judged here: the status sweep names a
   failed one, once. A failed one with no job file is named here, as the
-  sweep lists job files only
+  sweep lists job files only; when the lookup of its job file does not
+  answer, the finding names the failed job and says so, with no advice to
+  uninstall
 - disk0 SMART status
 - memory pressure level, 5-minute load vs core count
 - swap over 8192 MB (`swap.py`), only while `memory_pressure` reports under

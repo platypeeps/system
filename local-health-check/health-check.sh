@@ -343,8 +343,12 @@ for plist in "$HOME"/Library/LaunchAgents/"$LABEL_PREFIX".*.plist; do
   # such job in one line, and the failed run filed its own report. A line
   # here stood a failed job in three places (sd:15853). The sweep lists job
   # files, so a plist whose file is gone is in no sweep line: that one is
-  # named here. `list <job>` prints the file the lookup picks; a path that
-  # cannot be read counts as no file, so the job is named twice, not never.
+  # named here. `list <job>` prints the file the lookup picks, then exits 0
+  # or 1 as the job loads or not; a path that cannot be read counts as no
+  # file, so the job is named twice, not never. A `list` that printed no
+  # file, or ended in any other code (124 at its bound), did not answer:
+  # that is no evidence of a missing file, so the finding names the failed
+  # job and advises no uninstall.
   #
   # Only 0 and 1 are the job's answers. Anything else falls through, which is
   # right for the 3 above and necessary for `bounded`, which returns 124 of
@@ -361,11 +365,19 @@ for plist in "$HOME"/Library/LaunchAgents/"$LABEL_PREFIX".*.plist; do
         "$cron_job" >/dev/null 2>&1 || cron_rc=$?
       case "$cron_rc" in
         0) continue ;;
-        1) cron_file=$(bounded 15 sh "$TOOLS_ROOT/local-cron-jobs/cron-jobs.sh" list \
-             "$cron_job" 2>/dev/null | sed -n 's/^file: //p' | head -1)
+        1) cron_lrc=0
+           cron_said=$(bounded 15 sh "$TOOLS_ROOT/local-cron-jobs/cron-jobs.sh" list \
+             "$cron_job" 2>/dev/null) || cron_lrc=$?
+           cron_file=$(printf '%s\n' "$cron_said" | sed -n 's/^file: //p' | head -1)
            [ -n "$cron_file" ] && [ -f "$cron_file" ] && continue
-           finding "launchd: $label reports a failed run, and no job file defines it" \
-             "read ~/.local/state/system/cron-jobs/logs/$cron_job.log and the outcome recorded beside it in logs/.$cron_job.runs; then restore $cron_job.job in the config folder's cron-jobs/jobs/, or remove the agent: cron-jobs.sh uninstall $cron_job"
+           cron_read="read ~/.local/state/system/cron-jobs/logs/$cron_job.log and the outcome recorded beside it in logs/.$cron_job.runs"
+           if [ -n "$cron_file" ] && [ "$cron_lrc" -le 1 ]; then
+             finding "launchd: $label reports a failed run, and no job file defines it" \
+               "$cron_read; then restore $cron_job.job in the config folder's cron-jobs/jobs/, or remove the agent: cron-jobs.sh uninstall $cron_job"
+           else
+             finding "launchd: $label reports a failed run, and the lookup of its job file did not answer" \
+               "$cron_read; cron-jobs.sh list $cron_job says whether a job file defines it"
+           fi
            continue ;;
       esac ;;
   esac
