@@ -359,13 +359,17 @@ def runner(environ, steps: list[str], run=subprocess.run) -> int:
                   "which has a job file", flush=True)
         # `run` reads the job file and needs no plist. The step files its
         # own report from its own log: its SD_REPORT_ lines stop here, or
-        # this runner files each finding a second time. A file, not a
-        # pipe: a daemon the step leaves behind would hold a pipe open.
+        # this runner files each finding a second time. So do its
+        # wrapper's `[<step>] ` lines: they hold a time, and the runner's
+        # last error line quoted `[<step>] <time> FAILED rc=N`, a new
+        # report each run (sd:15853). A file, not a pipe: a daemon the
+        # step leaves behind would hold a pipe open.
+        own = (b"SD_REPORT_", f"[{step}] ".encode(), f"[.{step}.".encode())
         with tempfile.TemporaryFile() as out:
             failed = run(["sh", str(HERE / "cron-jobs.sh"), "run", step], stdin=subprocess.DEVNULL,
                          stdout=out, stderr=subprocess.STDOUT).returncode
             out.seek(0)
-            kept = [line for line in out if not line.startswith(b"SD_REPORT_")]
+            kept = [line for line in out if not line.startswith(own)]
         text = b"".join(kept).decode("utf-8", "replace")
         print(text, end="" if text.endswith("\n") or not text else "\n", flush=True)
         if failed:

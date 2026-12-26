@@ -671,6 +671,36 @@ class PromptJobPermissionsTest(unittest.TestCase):
         self.assertIn("run \\`<command>\\` bare in its place", text)
 
 
+class RunnerStepFailureTest(unittest.TestCase):
+    """A runner job runs each step through `cron-jobs.sh run <step>`, and
+    the step files its own report. The step wrapper's `[<step>] <time>
+    FAILED rc=N` line reached the runner's log, where the runner's last
+    error line quoted it, time included: each failed run of one step
+    ended in a new report line, so it opened a new report (sd:15853)."""
+
+    def test_two_failed_runs_of_a_step_end_in_the_same_report_lines(self):
+        fx = Fixture()
+        self.addCleanup(fx.destroy)
+        # The step grades its data safe, so no push line follows its FAILED line.
+        fx.write_job("child", 'JOB_SCHEDULE="manual"\n'
+                              "JOB_COMMAND=\"echo 'SD_REPORT_ATTENTION: data safe, one step failed: probe'; "
+                              "echo the child stopped; exit 7\"\n")
+        fx.write_job("parent", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="python3 \\"$ROOT/sd_steps.py\\" runner child"\n')
+        log, marks = fx.logs / "parent.log", []
+        for _ in range(2):
+            before = log.stat().st_size if log.exists() else 0
+            result = fx.exec_job("parent")
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            marks.append(re.findall(r"(?m)^SD_REPORT_[A-Z_]+: .*$", log.read_bytes()[before:].decode()))
+            time.sleep(1.1)  # the wrapper's lines hold a time, to the second
+        self.assertEqual(marks[0], ["SD_REPORT_ATTENTION: data safe, one step failed: child",
+                                    "SD_REPORT_ATTENTION: last error line: the child stopped"])
+        self.assertEqual(marks[1], marks[0])
+        # The wrapper's lines are in the step's own log, which its report reads.
+        self.assertRegex((fx.logs / "child.log").read_text(), r"(?m)^\[child\] \S+ FAILED rc=7$")
+        self.assertNotIn("[child] ", log.read_text())
+
+
 class LogsVerbTest(unittest.TestCase):
     """`logs <job> [lines]` tails one job's log. The name went into a path
     unchecked, so `logs ../../x` read any `.log` file on the machine, and
