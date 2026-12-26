@@ -1979,12 +1979,15 @@ cmd_exec() { # invoked by launchd (and by `run`)
   # Mirror a hand-run into the job log; no-op when launchd already points
   # stdout there.
   local report_offset=0 report_started report_run
-  [ ! -f "$LOG_DIR/$job.log" ] || report_offset="$(wc -c < "$LOG_DIR/$job.log" | tr -d ' ')"
-  local own_offset="$report_offset"
   # Reports earlier runs could not record go first, before this run writes
   # a line, so each slice ends where its run ended (report_unrecorded).
+  # This run's offset is read after the replay: under launchd the replay's
+  # own stderr lands in this log, and a run that then failed with no line
+  # of its own quoted an earlier run's `sd` error as its last error line.
   # A bare offset, from a runner before sd:8808, starts this run's report.
   replay_unrecorded "$job"
+  [ ! -f "$LOG_DIR/$job.log" ] || report_offset="$(wc -c < "$LOG_DIR/$job.log" | tr -d ' ')"
+  local own_offset="$report_offset"
   [ -z "$REPLAY_CARRY" ] || [ "$REPLAY_CARRY" -gt "$report_offset" ] || report_offset="$REPLAY_CARRY"
   report_started="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   report_run="$(date -u '+%Y%m%dT%H%M%SZ')-$$"

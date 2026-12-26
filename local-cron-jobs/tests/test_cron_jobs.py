@@ -5600,6 +5600,28 @@ class RunReportTest(unittest.TestCase):
         self.assertEqual(text.count("dropped the retry record of run"), 1, text)
         self.assertIn(f"dropped the retry record of run {held[0]}: the hub already holds its report", text)
 
+    def test_a_replays_own_error_is_not_this_runs_last_error_line(self):
+        """Under launchd stderr is the job's log, so the replay's own
+        `sd` error lands there. The run's offset was taken before the
+        replay: a run that then failed with no line of its own quoted
+        the earlier run's replay error as its last error line."""
+        lost = self.lose("exit 7")
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="exit 5"\n')
+        log = self.fx.logs / "demo.log"
+        before = log.stat().st_size
+        env = {"PATH": self.fx.path(), "HOME": str(self.fx.home), "SYSTEM_TOOLS_CONFIG": str(self.fx.config),
+               "SD_REPORT_BIN": str(self.sd), "FAKE_SD_LOG": str(self.sd_log), "FAKE_SD_REFUSE_RUN": lost[0]}
+        with log.open("ab") as out:  # the plist's StandardOutPath and StandardErrorPath
+            run = subprocess.run(["sh", str(self.fx.folder / "cron-jobs.sh"), "exec", "demo"],
+                                 env=env, stdout=out, stderr=out, timeout=60)
+        self.assertEqual(run.returncode, 5)
+        said = log.read_bytes()[before:].decode()
+        self.assertIn("sd: this report identity already has different evidence\n", said)
+        self.assertNotIn("last error line", said)
+        # This run's report starts after the replay's lines too.
+        offset = int(self.ingests()[-1][2])
+        self.assertNotIn("different evidence", log.read_bytes()[offset:].decode())
+
     def test_a_queue_the_hub_does_not_answer_in_time_stays(self):
         """A lost queue is a lost report. Only the hub's own refusal drops
         a record: a call past its bound, with this run's own report
