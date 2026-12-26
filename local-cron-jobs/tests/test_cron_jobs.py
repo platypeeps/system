@@ -7111,6 +7111,20 @@ class WatchdogTest(unittest.TestCase):
         self.assertIn("STALE   demo (last finished run 9h ago)", self.watchdog(woke=5 * 3600).stdout)
         self.assertIn("STALE   demo (last finished run 9h ago)", self.watchdog().stdout)
 
+    def test_a_job_stopped_for_days_is_stale_whatever_the_wake_time(self):
+        """A laptop's watchdog runs at wake, so the machine always woke
+        less than the job's short age ago: an hourly job that stopped a
+        week before read `ok` every morning. Before the short ages it
+        read stale after 26 h, and that stays the ceiling."""
+        self.install("demo", 9 * 86400, "15 * * * *")
+        (self.fx.logs / "demo.log").write_text(f"[demo] {self.stamp(7 * 86400)} done\n")
+        self.assertIn("STALE   demo (last finished run 168h ago)", self.watchdog(woke=3600).stdout)
+        # Under 26 h a fresh wake still gives the job its age awake.
+        (self.fx.logs / "demo.log").write_text(f"[demo] {self.stamp(25 * 3600)} done\n")
+        self.assertIn("ok      demo", self.watchdog(woke=3600).stdout)
+        (self.fx.logs / "demo.log").write_text(f"[demo] {self.stamp(27 * 3600)} done\n")
+        self.assertIn("STALE   demo (last finished run 27h ago)", self.watchdog(woke=3600).stdout)
+
     def test_an_unreadable_run_time_is_stale_not_fresh(self):
         self.install("demo", 3600)
         (self.fx.logs / "demo.log").write_text("[demo] 12 done\n")

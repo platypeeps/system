@@ -3102,8 +3102,10 @@ cmd_watchdog() {
     age=$(( now - at ))
     # A machine that slept through the slots owes them only once it has
     # been awake that long: on wake, launchd starts this run and the
-    # missed slots together.
-    if [ "$age" -gt "$max" ] && { [ -z "$short" ] || [ $((now - woke)) -gt "$max" ]; }; then
+    # missed slots together. 26 h stays the ceiling whatever the wake
+    # time: a laptop's watchdog runs at wake, so without it a job that
+    # stopped a week ago read `ok` every morning.
+    if [ "$age" -gt "$max" ] && { [ -z "$short" ] || [ $((now - woke)) -gt "$max" ] || [ "$age" -gt $((26 * 3600)) ]; }; then
       since="$since$job: $ref $(date -r "$at" '+%Y-%m-%d %H:%M')
 "
       echo "STALE   $job ($ref $(( age / 3600 ))h ago)"
