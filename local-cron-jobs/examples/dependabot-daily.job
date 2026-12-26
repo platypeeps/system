@@ -59,11 +59,16 @@
 # calls: a source of lib/bounded.sh or an st_step wrapper is not allowed,
 # as allowing it would allow any command it wraps. A routine step those
 # rules refuse fails that step, and the sweep reports it.
-# Two denies change nothing the routine does (sd:15853). Its one `find`
-# call lists checkouts, so `find` runs no program, deletes no file and
-# writes none (-exec, -delete, -fprint). --restricted drops the operator's
-# own Read deny rules and the file tools reach every checkout, so
-# DEPENDABOT_SECRETS names the secret files they must never read.
+# Two denies change nothing the routine does (sd:15853), and they bound
+# two things only. `find`: the routine's one call lists checkouts, so
+# `find` runs no program, deletes no file and writes none (-exec,
+# -delete, -fprint). The file tools (Read, Grep, Glob): --restricted
+# drops the operator's own Read deny rules and they reach every checkout,
+# so DEPENDABOT_SECRETS names the secret files they must never read.
+# Not bound: `Bash(git:*)` and `Bash(gh api:*)` stay open. git reads any
+# file (`git diff --no-index`) and runs any command (`git -c
+# alias.<name>='!<command>' <name>`), so this run still reaches a secret
+# file through git. Narrowing them is system sd:15877.
 DEPENDABOT_SH="${ROOT%/*}/local-dependabot/dependabot.sh"
 DEPENDABOT_SECRETS="Read(//**/.env) Read(//**/.env.*) Read(//**/*.env) Read(//**/.envrc) Read(//**/secrets/**) Read(//**/*.key) Read(//**/*-key.pem) Read(//**/*.p12) Read(//**/*.pfx) Read(//**/id_rsa) Read(//**/id_ecdsa) Read(//**/id_ed25519) Read(//**/.netrc) Read(//**/.pypirc) Read(~/.ssh/**) Read(~/.config/gh/hosts.yml) Read(~/.aws/credentials)"
 JOB_ALLOWED_TOOLS="Read Grep Glob Agent Bash(find:*) Bash(gh repo view:*) Bash(gh pr:*) Bash(gh api:*) Bash(git:*) Bash(sd store get:*) Bash(sd-db repo list:*) Bash(sd db repo list:*) Bash(sd-ship:*) Bash(echo:*) Bash($DEPENDABOT_SH allowed)"

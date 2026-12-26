@@ -955,14 +955,16 @@ class DependabotDailyJobTest(unittest.TestCase):
     """The daily sweep reads Dependabot PR prose and changelogs others
     wrote, and its file tools reach every checkout (sd:15853).
     --restricted drops the operator's own Read deny rules, so nothing
-    kept them off a checkout's .env, and `find -exec` ran any program."""
+    kept them off a checkout's .env, and `find -exec` ran any program.
+    The denies bound the file tools and `find` alone: `Bash(git:*)` and
+    `Bash(gh api:*)` stay open, and git reads any file (system sd:15877)."""
 
     JOB = EXAMPLES / "dependabot-daily.job"
     FIND = ["Bash(find* -exec*)", "Bash(find* -delete*)", "Bash(find* -fprint*)"]
     DENIED = ["Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch", "Bash(git push --force:*)",
               "Bash(git push -f:*)", "Bash(gh pr merge --admin:*)"] + FIND + SECRET_DENIES
 
-    def test_the_sweep_reads_no_secret_file_and_its_find_only_lists(self):
+    def test_the_file_tools_read_no_secret_file_and_find_only_lists(self):
         fx = Fixture()
         self.addCleanup(fx.destroy)
         (fx.home / "repos").mkdir()
