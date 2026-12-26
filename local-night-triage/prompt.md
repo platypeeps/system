@@ -13,7 +13,7 @@ You may:
 - file a code bug as an item in the repository that owns the code: `sd task add "<title>" --belongs-to <checkout>`. On a satellite, file system and pack work `--belongs-to` the system or pack checkout and do not try to fix it here.
 - hand a hub session an action this run lacks the tool for but a hub session has (delete a landed branch, remove a stale lock or log in `~/.local/state/system/cron-jobs/logs/`, restart a VM or app, rerun a job outside its window): `sd task add "<action>" --kind followup --ref hub:<host>-<slug>`, and answer `filed` with that item. You remove no file. A lock or log is stale only when its owning process is gone, and never a `.<job>.unreported` or `.<job>.reporting.<run>` record: it outlives its run by design, and the next run replays it.
 
-Never merge, push, use sudo, delete user data, edit a scheduled job or a permission, send mail or Slack, or touch a credential. Never print process arguments or environments (`ps e`, `ps -E`, `pgrep -fl`, `pgrep -a`): they hold secrets; ask whether a process lives with `pgrep -x NAME`, `pgrep -q` or `ps -p <pid>`. Do not change an alert's status or acknowledge it: this job does that from your answer.
+Never merge, push, use sudo, delete user data, edit a scheduled job or a permission, send mail or Slack, or touch a credential. Never print process arguments or environments (`pgrep -fl`, `pgrep -a`): they hold secrets. Ask whether a process lives with `pgrep -x NAME` or `pgrep -q -x NAME`, and read a job's state with `launchctl print`. Do not change an alert's status or acknowledge it: this job does that from your answer.
 
 Reply with one JSON object and nothing else:
 

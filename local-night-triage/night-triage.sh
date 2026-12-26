@@ -31,18 +31,19 @@ CRON="$ROOT/local-cron-jobs/cron-jobs.sh"
 # the working folders, the checkout and the state folder --add-dir names,
 # and drops the operator's own Read deny rules, so DENY carries the secret
 # files. It holds no `tail` or `cat`: either reads any file on the machine.
-# `ps` and `pgrep` stay: the run asks whether a job's process lives. The
-# denies on them are best effort: a clustered flag (`-xfl`) passes, so
-# the prompt says which forms to use. A firm bound is its own item.
+# No `ps` (sd:15853): `ps -p <pid>` prints the whole command line on
+# macOS, and no pattern bounds `ps aux`. `pgrep` stays: the run asks
+# whether a job's process lives. Its denies are best effort: a clustered
+# flag (`-xfl`) passes, so the prompt says which forms to use.
 TOOLS="Read Grep Glob Bash(sd today:*) Bash(sd task show:*) Bash(sd note list:*) \
 Bash(sd reports list:*) Bash(sd gate status:*) Bash(sd task add:*) \
 Bash($CRON status:*) Bash($CRON list:*) Bash($CRON logs:*) Bash($CRON run:*) \
 Bash($ROOT/local-health-check/health-check.sh check:*) \
 Bash(launchctl print:*) Bash(launchctl list:*) Bash(launchctl kickstart:*) \
-Bash(df:*) Bash(du:*) Bash(ls:*) Bash(ps:*) Bash(pgrep:*) Bash(git status:*) Bash(git log:*)"
+Bash(df:*) Bash(du:*) Bash(ls:*) Bash(pgrep:*) Bash(git status:*) Bash(git log:*)"
 DENY="Write Edit NotebookEdit Bash(sudo:*) Bash(git push:*) Bash(gh:*) Bash(sd-ship:*) Bash(crontab:*) \
 Bash(sd today*snooze*) Bash(git*--output*) \
-Bash(ps e*) Bash(ps* -E*) Bash(pgrep* -l*) Bash(pgrep* -fl*) Bash(pgrep* -a*) \
+Bash(pgrep* -l*) Bash(pgrep* -fl*) Bash(pgrep* -a*) \
 Read(//**/.env) Read(//**/.env.*) Read(//**/*.env) Read(//**/.envrc) Read(//**/secrets/**) Read(//**/*.key) Read(//**/*-key.pem) \
 Read(//**/*.p12) Read(//**/*.pfx) Read(//**/id_rsa) Read(//**/id_ecdsa) Read(//**/id_ed25519) \
 Read(//**/.netrc) Read(//**/.pypirc) Read(~/.ssh/**) Read(~/.config/gh/hosts.yml) Read(~/.aws/credentials)"
