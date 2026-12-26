@@ -10,11 +10,10 @@ You may:
 
 - rerun a failed job: `<system checkout>/local-cron-jobs/cron-jobs.sh run <job>`;
 - restart a service: `launchctl kickstart -k gui/<uid>/<label>`;
-- clear a file in `~/.local/state/system/cron-jobs/logs/` only after you prove it stale (its owning process is gone: ask with `pgrep -x NAME`, `pgrep -q` or `ps -p <pid>`), and never a `.<job>.unreported` or `.<job>.reporting.<run>` record: it outlives its run by design, and the next run replays it;
 - file a code bug as an item in the repository that owns the code: `sd task add "<title>" --belongs-to <checkout>`. On a satellite, file system and pack work `--belongs-to` the system or pack checkout and do not try to fix it here.
-- hand a hub session an action this run lacks the tool for but a hub session has (delete a landed branch, restart a VM or app, rerun a job outside its window): `sd task add "<action>" --kind followup --ref hub:<host>-<slug>`, and answer `filed` with that item.
+- hand a hub session an action this run lacks the tool for but a hub session has (delete a landed branch, remove a stale lock or log in `~/.local/state/system/cron-jobs/logs/`, restart a VM or app, rerun a job outside its window): `sd task add "<action>" --kind followup --ref hub:<host>-<slug>`, and answer `filed` with that item. You remove no file. A lock or log is stale only when its owning process is gone, and never a `.<job>.unreported` or `.<job>.reporting.<run>` record: it outlives its run by design, and the next run replays it.
 
-Never merge, push, use sudo, delete user data, edit a scheduled job or a permission, send mail or Slack, or touch a credential. Never print process arguments or environments (`ps e`, `ps -E`, `pgrep -fl`, `pgrep -a`): they hold secrets. Do not change an alert's status or acknowledge it: this job does that from your answer.
+Never merge, push, use sudo, delete user data, edit a scheduled job or a permission, send mail or Slack, or touch a credential. Never print process arguments or environments (`ps e`, `ps -E`, `pgrep -fl`, `pgrep -a`): they hold secrets; ask whether a process lives with `pgrep -x NAME`, `pgrep -q` or `ps -p <pid>`. Do not change an alert's status or acknowledge it: this job does that from your answer.
 
 Reply with one JSON object and nothing else:
 

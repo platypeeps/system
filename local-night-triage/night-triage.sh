@@ -19,30 +19,29 @@ PACK="${SD_PACK_ROOT:-$HOME/repos/platypeeps/sd-workflow}"
 SD="$PACK/bin/sd"
 CRON="$ROOT/local-cron-jobs/cron-jobs.sh"
 # Repair and file (operator ruling, sd:8143): read, rerun a job, restart a
-# service, clear a stale cron log or lock, file an item. No merge, push,
-# sudo, scheduled-job or permission edit, mail, Slack or credential tool, and
-# no alert writer: the claim note, the settle note and `sd reports
-# acknowledge` are this script's. tests/test_night_triage.py pins the list.
-# ponytail: `rm -f` is held to the cron logs folder by the rule `logs/*`
-# (`logs/:*` matched no file) and two denies it now rests on: `..` and a
-# second operand after a space. One after a tab passes. The firm bound,
-# a wrapper that proves a file stale, is system sd:15876.
+# service, file an item. No delete, merge, push, sudo, scheduled-job or
+# permission edit, mail, Slack or credential tool, and no alert writer:
+# the claim note, the settle note and `sd reports acknowledge` are this
+# script's. tests/test_night_triage.py pins the list.
+# No `rm` (sd:15853): a live `.<job>.flock` and a queued report sit in the
+# cron logs folder, and a rule cannot tell them from a stale file. The
+# old rule matched no file, so no run ever removed one: a stale file is a
+# finding for a hub session.
 # What it reads (sd:15853): --restricted keeps Read, Grep and Glob inside
 # the working folders, the checkout and the state folder --add-dir names,
 # and drops the operator's own Read deny rules, so DENY carries the secret
 # files. It holds no `tail` or `cat`: either reads any file on the machine.
-# `ps` and `pgrep` stay for the stale-file proof. The denies on them are
-# best effort: a clustered flag (`-xfl`) passes, so the prompt says which
-# forms to use. A firm bound is its own item.
+# `ps` and `pgrep` stay: the run asks whether a job's process lives. The
+# denies on them are best effort: a clustered flag (`-xfl`) passes, so
+# the prompt says which forms to use. A firm bound is its own item.
 TOOLS="Read Grep Glob Bash(sd today:*) Bash(sd task show:*) Bash(sd note list:*) \
 Bash(sd reports list:*) Bash(sd gate status:*) Bash(sd task add:*) \
 Bash($CRON status:*) Bash($CRON list:*) Bash($CRON logs:*) Bash($CRON run:*) \
 Bash($ROOT/local-health-check/health-check.sh check:*) \
 Bash(launchctl print:*) Bash(launchctl list:*) Bash(launchctl kickstart:*) \
-Bash(rm -f $HOME/.local/state/system/cron-jobs/logs/*) \
 Bash(df:*) Bash(du:*) Bash(ls:*) Bash(ps:*) Bash(pgrep:*) Bash(git status:*) Bash(git log:*)"
 DENY="Write Edit NotebookEdit Bash(sudo:*) Bash(git push:*) Bash(gh:*) Bash(sd-ship:*) Bash(crontab:*) \
-Bash(rm*..*) Bash(rm -f * *) Bash(sd today*snooze*) Bash(git*--output*) \
+Bash(sd today*snooze*) Bash(git*--output*) \
 Bash(ps e*) Bash(ps* -E*) Bash(pgrep* -l*) Bash(pgrep* -fl*) Bash(pgrep* -a*) \
 Read(//**/.env) Read(//**/.env.*) Read(//**/*.env) Read(//**/.envrc) Read(//**/secrets/**) Read(//**/*.key) Read(//**/*-key.pem) \
 Read(//**/*.p12) Read(//**/*.pfx) Read(//**/id_rsa) Read(//**/id_ecdsa) Read(//**/id_ed25519) \
@@ -63,7 +62,7 @@ Usage: night-triage.sh <command>
             wakes the day after its wait date, or when the job fails again.
          3. triage: `claude -p` on Sonnet reads the alerts, `sd today`'s
             Operations, this machine, and local status; it may rerun a failed
-            job, restart a service, clear a stale cron file and file bugs with
+            job, restart a service and file bugs with
             `sd task add`; it replies with one answer per alert. 1680 s bound.
          4. settle: each alert gets one note, which releases the claim; a
             fix with evidence for every open followup is then acknowledged

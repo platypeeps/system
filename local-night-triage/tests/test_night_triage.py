@@ -924,9 +924,9 @@ class NightTriage(unittest.TestCase):
 
     def test_the_run_reads_the_checkout_and_the_state_folder_and_no_secret_file(self):
         """Every rule the run holds. `tail` read any file on the machine,
-        `rm -f <logs>/../..` removed any, as did a second operand
-        (`rm -f <logs>/x <any path>`), and nothing denied a secret file
-        inside the working folder."""
+        and nothing denied a secret file inside the working folder. It
+        holds no delete: `rm -f <logs>/*` reached a live `.<job>.flock`
+        and a queued report, and only the prompt's words stood between."""
         home = self.tmp / "home"
         (home / ".local/state/system").mkdir(parents=True)
         args, rules = self.tool_lists(home)
@@ -939,20 +939,16 @@ class NightTriage(unittest.TestCase):
             f"Bash({cron} status:*)", f"Bash({cron} list:*)", f"Bash({cron} logs:*)", f"Bash({cron} run:*)",
             "Bash(<checkout>/local-health-check/health-check.sh check:*)",
             "Bash(launchctl print:*)", "Bash(launchctl list:*)", "Bash(launchctl kickstart:*)",
-            "Bash(rm -f ~/.local/state/system/cron-jobs/logs/*)",
             "Bash(df:*)", "Bash(du:*)", "Bash(ls:*)", "Bash(ps:*)", "Bash(pgrep:*)",
             "Bash(git status:*)", "Bash(git log:*)"])
         self.assertEqual(rules("--disallowedTools"), [
             "Write", "Edit", "NotebookEdit", "Bash(sudo:*)", "Bash(git push:*)", "Bash(gh:*)", "Bash(sd-ship:*)",
-            "Bash(crontab:*)", "Bash(rm*..*)", "Bash(rm -f * *)", "Bash(sd today*snooze*)", "Bash(git*--output*)",
+            "Bash(crontab:*)", "Bash(sd today*snooze*)", "Bash(git*--output*)",
             "Bash(ps e*)", "Bash(ps* -E*)", "Bash(pgrep* -l*)", "Bash(pgrep* -fl*)", "Bash(pgrep* -a*)",
         ] + self.SECRET_DENIES)
-        # `logs/:*)` matched no file: `:*` needs a space or the end
-        # after the prefix, so the run could clear no stale file at all.
-        clear = [rule for rule in rules("--allowedTools") if rule.startswith("Bash(rm ")]
-        self.assertEqual(len(clear), 1, clear)
-        self.assertTrue(clear[0].endswith("/cron-jobs/logs/*)"), clear)
-        self.assertNotIn(":", clear[0])
+        # No rule names `rm`: with no allow rule an unattended run removes
+        # nothing, so no deny is needed for it either.
+        self.assertEqual([rule for rule in rules("--allowedTools") + rules("--disallowedTools") if re.search(r"\brm\b", rule)], [])
 
     def test_a_machine_with_no_state_folder_adds_no_working_folder(self):
         home = self.tmp / "bare-home"
@@ -961,17 +957,21 @@ class NightTriage(unittest.TestCase):
 
     def test_the_prompt_names_the_process_checks_that_print_no_secret(self):
         prompt = (FOLDER / "prompt.md").read_text()
-        self.assertIn("ask with `pgrep -x NAME`, `pgrep -q` or `ps -p <pid>`", prompt)
+        self.assertIn("ask whether a process lives with `pgrep -x NAME`, `pgrep -q` or `ps -p <pid>`", prompt)
         self.assertIn("Never print process arguments or environments (`ps e`, `ps -E`, `pgrep -fl`, `pgrep -a`)",
                       prompt)
         self.assertIn("you hold no `tail` or `cat`", prompt)
 
-    def test_the_prompt_never_clears_a_waiting_report(self):
-        # A `.<job>.unreported` or `.<job>.reporting.<run>` record outlives
-        # the run that wrote it by design: the next run replays it. Its
-        # owning process is gone, so "proven stale" would clear it.
+    def test_the_prompt_names_no_file_removal(self):
+        """The run removes no file: a stale lock or log is a finding it
+        hands to a hub session. A `.<job>.unreported` or
+        `.<job>.reporting.<run>` record is no stale file: it outlives
+        its run by design, and the next run replays it."""
         prompt = (FOLDER / "prompt.md").read_text()
-        self.assertIn("never a `.<job>.unreported` or `.<job>.reporting.<run>`", prompt)
+        for words in ("clear a file", "rm -f", "prove it stale"):
+            self.assertNotIn(words, prompt)
+        self.assertIn("remove a stale lock or log in `~/.local/state/system/cron-jobs/logs/`", prompt)
+        self.assertIn("never a `.<job>.unreported` or `.<job>.reporting.<run>` record", prompt)
 
     def test_the_prompt_names_this_machine_and_its_operations(self):
         self.given({"1": report("node1")}, [{"id": 1, "outcome": "filed", "summary": "s", "item": "sd:7"}])
