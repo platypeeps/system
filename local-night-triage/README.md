@@ -61,7 +61,8 @@ into `<config>/cron-jobs/jobs/`, list `night-triage` in the machine's
    outside those folders is a hub session's to read, so such a repair ends
    as `filed`. It removes no file: a live lock and a queued report sit in
    the cron logs folder, so a stale file there goes to a hub session the
-   same way. It holds no `ps`: `ps -p <pid>` prints a whole command line.
+   same way, with the rule in the item: a job's log goes only when no
+   `.unreported` or `.reporting.*` record names it. It holds no `ps`: `ps -p <pid>` prints a whole command line.
    The denies on `pgrep` are best effort; the prompt names the forms that
    print no arguments or environments (sd:15853).
 4. **Settle.** Each alert gets one note, which releases the claim. The

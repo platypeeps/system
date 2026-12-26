@@ -977,6 +977,12 @@ class NightTriage(unittest.TestCase):
             self.assertNotIn(words, prompt)
         self.assertIn("remove a stale lock or log in `~/.local/state/system/cron-jobs/logs/`", prompt)
         self.assertIn("never a `.<job>.unreported` or `.<job>.reporting.<run>` record", prompt)
+        # A job's log is a queued report's evidence: each record holds
+        # a byte offset into it, so the item says when the log may go.
+        self.assertIn("A job's log `<job>.log` is a queued report's evidence while a `.<job>.unreported` or "
+                      "`.<job>.reporting.*` record is there: each holds a byte offset into it. "
+                      "Write that into the item: remove the log only when no such record names it, "
+                      "or leave it to the rotation.", prompt)
 
     def test_the_prompt_names_this_machine_and_its_operations(self):
         self.given({"1": report("node1")}, [{"id": 1, "outcome": "filed", "summary": "s", "item": "sd:7"}])
