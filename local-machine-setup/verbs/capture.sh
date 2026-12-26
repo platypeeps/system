@@ -72,7 +72,8 @@ manifest_entries() {
 }
 
 write_manifest() { # target, body-file, header-line...
-  wm_target="$1"; wm_body="$2"; shift 2
+  # <body>.declared, when there is one: names another list installs.
+  wm_target="$1"; wm_body="$2"; wm_declared="$2.declared"; shift 2
 
   # A `!name` line is the operator's, not the machine's: capture keeps each
   # one first, and writes no entry it names back as wanted (sd:4853). A
@@ -103,35 +104,31 @@ write_manifest() { # target, body-file, header-line...
   # removals stop and wait for a person. That is what makes an unattended
   # capture safe to commit -- not that it is careful, but that the direction
   # which can destroy something is the direction it will not go.
+  #
+  # An entry $wm_declared names destroys nothing: the list that installs it
+  # is declared configuration too, so a rebuild still has it (sd:15939). The
+  # rule is profile_commit.py's, which asks it again before it commits.
   if [ "$ADDITIVE" -eq 1 ] && [ -f "$wm_target" ]; then
-    # Both sides through the same normaliser, not one raw and one cleaned.
-    # `mas list` right-aligns its IDs, so a 9-digit row arrives with a leading
-    # space that capture's `s/  */ /g` collapses to one rather than removing.
-    # Comparing a stripped manifest against an unstripped body reported 12 of
-    # 18 App Store entries as removals on a machine that had lost none, which
-    # would have held a manifest that was perfectly fine, every night.
-    wm_old="$wm_target.old.$$"; wm_new_e="$wm_target.new.e.$$"
-    wm_gone="$wm_target.gone.$$"
-    manifest_entries "$wm_target" > "$wm_old"
-    manifest_entries "$wm_body" > "$wm_new_e"
-    comm -23 "$wm_old" "$wm_new_e" > "$wm_gone"
-    if [ -s "$wm_gone" ]; then
-      echo "    HELD    $(basename "$wm_target") — $(grep -c . "$wm_gone") entry(s) would be removed:"
-      sed 's/^/              - /' "$wm_gone"
+    wm_gone=$(python3 "$DIR/profile_commit.py" lost "$wm_target" "$wm_body" "$wm_declared") ||
+      die "capture: cannot compare $wm_target with this machine; not written"
+    if [ -n "$wm_gone" ]; then
+      echo "    HELD    $(basename "$wm_target") — $(printf '%s\n' "$wm_gone" | wc -l | tr -d ' ') entry(s) would be removed:"
+      printf '%s\n' "$wm_gone" | sed 's/^/              - /'
       echo "              not written. Re-run without --additive to accept, or"
       echo "              reinstall what went missing."
       ADDITIVE_HELD=$((ADDITIVE_HELD + 1))
-      rm -f "$wm_old" "$wm_new_e" "$wm_gone"
       return 0
     fi
-    rm -f "$wm_old" "$wm_new_e" "$wm_gone"
   fi
 
   # A roster that had entries is never written empty (sd:3106): capture read
   # "manifest: 0 label(s)" on a machine whose agents were all installed, and
   # the next update would have removed every one. An empty roster is a hand edit.
   # The kept `!` lines are no entry here: a body of those alone is empty.
-  if [ -z "$(manifest_entries "$wm_body" | grep -v '^!' || :)" ] \
+  # Not under --additive: the check above held every loss, so a roster empty
+  # here has each entry in $wm_declared.
+  if [ "$ADDITIVE" -eq 0 ] \
+      && [ -z "$(manifest_entries "$wm_body" | grep -v '^!' || :)" ] \
       && [ -n "$(manifest_entries "$wm_target" | grep -v '^!' || :)" ]; then
     echo "    REFUSED $(basename "$wm_target") — capture found no entries where it lists $(manifest_entries "$wm_target" | grep -vc '^!'); not written"
     ADDITIVE_HELD=$((ADDITIVE_HELD + 1))
@@ -158,6 +155,9 @@ write_manifest() { # target, body-file, header-line...
   if [ -n "${MACHINE_SETUP_CAPTURE_LOG:-}" ]; then
     wm_hash=$(git hash-object --no-filters -- "$wm_new" 2>/dev/null) || wm_hash=unknown
     printf '%s\t%s\n' "$wm_hash" "$wm_target" >> "$MACHINE_SETUP_CAPTURE_LOG"
+    # `=<name>` for each name declared elsewhere, for the commit's own check.
+    [ ! -f "$wm_declared" ] ||
+      WM_T="$wm_target" awk '{ print "=" $0 "\t" ENVIRON["WM_T"] }' "$wm_declared" >> "$MACHINE_SETUP_CAPTURE_LOG"
   fi
   mv "$wm_new" "$wm_target"
 }
@@ -243,6 +243,7 @@ cmd_capture() {
     role_cron_jobs | drop_negated "$(profile_entries "$PROFILE" cron)" exact
   } | sort -u > "$tmp/common.cron"
   comm -23 "$tmp/have.cron" "$tmp/common.cron" > "$tmp/out.cron"
+  cp "$tmp/common.cron" "$tmp/out.cron.declared"
 
   if command -v mas >/dev/null 2>&1; then
     # Drop the trailing "(version)" column: it changes on every app update and

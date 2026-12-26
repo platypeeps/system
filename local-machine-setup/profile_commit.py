@@ -7,17 +7,27 @@ profile-autocapture.sh calls it twice, around `capture --apply --additive`:
     profile_commit.py commit <profile-dir> <before> <log>
     profile_commit.py undo   <profile-dir> <before> <log>  (capture failed)
 
+capture itself calls it once per roster it is about to write:
+
+    profile_commit.py lost <roster> <new-body> <declared>
+
+`lost` prints each entry the new body drops and no other list declares:
+what an additive capture holds. `<declared>` is a file of names, one per
+line, or absent; capture gives one for cron alone, the names the host's
+job folder, common.cron and the role install (sd:15939).
+
 `dirty` prints, NUL-separated, every path under the profile folder git
 already sees as changed. `<log>` is MACHINE_SETUP_CAPTURE_LOG as capture
-wrote it: each roster it wrote, with the git blob hash of those bytes.
+wrote it: each roster it wrote, with the git blob hash of those bytes,
+and `=<name>` for each name it was given as declared elsewhere.
 `commit` touches only a path capture wrote, that was not changed before,
 and that still holds the bytes capture wrote (sd:13554). Any other path,
 a person's edit or a file saved while capture ran, it never stages,
 commits, restores or removes. It stages
 those files alone (never `git add -A`), skips the commit when the index
 already held staged changes or a merge is open, and commits a tracked file
-only when every entry HEAD had is still there: the rule capture's own
-additive check applies. It pushes nothing.
+only when no entry HEAD had is lost, by the rule `lost` applies for
+capture. It pushes nothing.
 
 A write of the job's own that it does not commit, for any of those reasons
 or a failed commit, it undoes: back to HEAD, or removed when it was new.
@@ -91,8 +101,18 @@ def entries(data):
     return {line for line in lines if line}
 
 
-def additive(repo, status, path):
-    """None when committing `path` adds only, else why it does not."""
+def lost(old, new, declared):
+    """The entries `old` has that neither `new` nor another list declares.
+
+    Both sides through `entries`, not one raw and one cleaned: `mas list`
+    right-aligns its IDs, and a stripped roster against an unstripped body
+    read 12 of 18 App Store entries as removals on a machine that lost none.
+    """
+    return entries(old) - entries(new) - declared
+
+
+def additive(repo, status, path, declared):
+    """None when committing `path` loses no entry, else why it does not."""
     if status == "??":
         return None
     if status != " M":
@@ -100,9 +120,9 @@ def additive(repo, status, path):
     full = os.path.join(repo, path)
     if os.path.islink(full) or not os.path.isfile(full):
         return "not a regular file"
-    old = entries(git(repo, "show", f"HEAD:{path}").stdout)
+    old = git(repo, "show", f"HEAD:{path}").stdout
     with open(full, "rb") as handle:
-        gone = old - entries(handle.read())
+        gone = lost(old, handle.read(), declared)
     return f"would remove {len(gone)} entry(s)" if gone else None
 
 
@@ -116,33 +136,38 @@ def holds(repo, path, digest):
 
 
 def written(repo, log_file):
-    """{path from the checkout's top: hash} for each roster capture wrote."""
+    """{path from the checkout's top: hash} for each roster capture wrote, and
+    {path: names} for those another list declares."""
     try:
         with open(log_file, "rb") as handle:
             lines = handle.read().decode(errors="surrogateescape").splitlines()
     except OSError as error:
         raise GitFailed(f"cannot read the capture log: {error}") from error
-    out = {}
+    out, declared = {}, {}
     for line in lines:
         digest, sep, full = line.partition("\t")
         if not sep or not full:
             continue
         real = os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full))
         rel = os.path.relpath(real, repo)
-        if not rel.startswith(".." + os.sep) and rel != "..":
+        if rel.startswith(".." + os.sep) or rel == "..":
+            continue
+        if digest.startswith("="):
+            declared.setdefault(rel, set()).add(digest[1:])
+        else:
             out[rel] = digest
-    return out
+    return out, declared
 
 
 def own_writes(profile_dir, before_file, log_file):
-    """(repo, [(status, path, hash)]) for each path this run's capture wrote
-    that was clean before it and still holds what capture wrote."""
+    """(repo, [(status, path, hash, declared names)]) for each path this run's
+    capture wrote that was clean before it and still holds what capture wrote."""
     repo = top(profile_dir)
     if repo is None:
         return None, []
     with open(before_file, "rb") as handle:
         before = set(handle.read().decode(errors="surrogateescape").split("\0")) - {""}
-    ours = written(repo, log_file)
+    ours, declared = written(repo, log_file)
     own = []
     for status, path in changes(profile_dir):
         if path in before:
@@ -152,7 +177,7 @@ def own_writes(profile_dir, before_file, log_file):
         elif not holds(repo, path, ours[path]):
             print(f"profile-autocapture: {path} changed after capture wrote it; left alone.")
         else:
-            own.append((status, path, ours[path]))
+            own.append((status, path, ours[path], declared.get(path, set())))
     return repo, own
 
 
@@ -233,7 +258,7 @@ def commit_own(repo, own):
         return 0
     keep, refused = [], []
     for entry in own:
-        why = additive(repo, entry[0], entry[1])
+        why = additive(repo, entry[0], entry[1], entry[3])
         if why:
             print(f"profile-autocapture: {entry[1]}: {why}; left uncommitted.")
             refused.append(entry)
@@ -266,8 +291,24 @@ def dirty(profile_dir):
     return 0
 
 
+def print_lost(roster, body, declared_file):
+    sides = []
+    for path in (roster, body):
+        with open(path, "rb") as handle:
+            sides.append(handle.read())
+    declared = set()
+    if os.path.exists(declared_file):
+        with open(declared_file, "rb") as handle:
+            declared = entries(handle.read())
+    for entry in sorted(lost(*sides, declared)):
+        sys.stdout.buffer.write(entry.encode(errors="surrogateescape") + b"\n")
+    return 0
+
+
 def main(argv):
     try:
+        if len(argv) == 4 and argv[0] == "lost":
+            return print_lost(*argv[1:])
         if len(argv) == 2 and argv[0] == "dirty":
             return dirty(argv[1])
         if len(argv) == 4 and argv[0] == "commit":
@@ -279,7 +320,8 @@ def main(argv):
         print(f"profile-autocapture: cannot {doing} the rosters: {error}", file=sys.stderr)
         return 1
     print("usage: profile_commit.py dirty <profile-dir>"
-          " | commit|undo <profile-dir> <before-file> <capture-log>",
+          " | commit|undo <profile-dir> <before-file> <capture-log>"
+          " | lost <roster> <new-body> <declared-file>",
           file=sys.stderr)
     return 1
 

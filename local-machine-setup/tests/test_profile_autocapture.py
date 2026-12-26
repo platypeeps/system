@@ -8,7 +8,8 @@ The fixture is a throwaway config folder (standing in for
 $SYSTEM_TOOLS_CONFIG) and a tools folder holding the job beside a stub
 `machine-setup.sh`. The stub appends one roster line and exits with
 STUB_RC, which is all this job depends on: these are tests of what the job
-does with capture's result, not of capture.
+does with capture's result, not of capture. `MovedCronJob` alone runs the
+real capture, as the job and capture must agree on what may leave a roster.
 
 Each case says which kind it is. REGRESSION means it fails against a script
 without the guard it names. PIN means it records a deliberate decision that
@@ -22,7 +23,7 @@ import subprocess
 import tempfile
 import unittest
 
-from tests import fixture_config
+from tests import fixture_config, test_appstore_cron
 
 FOLDER = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = os.environ.get(
@@ -274,6 +275,20 @@ class Commit(Fixture):
         self.assertIn("would remove 1 entry(s)", result.stdout)
         stub.write_text(original)
         self.assert_next_run_commits()
+
+    def test_a_declared_name_counts_for_its_own_roster_alone(self):
+        """REGRESSION (sd:15939): capture wrote a roster less a job another
+        list declares, and this check refused it. The same name logged for
+        another roster is no evidence: that commit is still refused."""
+        stub = self.script.parent / "machine-setup.sh"
+        for roster, commits in (("work.cask", []), ("personal.cron", [ROSTER])):
+            stub.write_text(STUB_MACHINE_SETUP.replace(
+                'echo "captured-entry" >>', 'echo "captured-entry" >').replace(
+                "exit ", f"printf '=seed-entry\\t%s\\n' \"$P/{roster}\" >> \"$MACHINE_SETUP_CAPTURE_LOG\"\nexit "))
+            with self.subTest(declared_for=roster):
+                result = self.run_job()
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.committed(), commits, result.stdout)
 
     def assert_next_run_commits(self):
         """The second run of a pair: the first left nothing it wrote behind,
@@ -713,6 +728,139 @@ exit $rc
         result = self.run_isolated()
         self.assertEqual((self.config / "shared.env").read_text(), "local edit\n")
         self.assertIn("could not bring", result.stderr)
+
+
+class MovedCronJob(test_appstore_cron.StageTest):
+    """The job over the real capture: a cron entry another list declares
+    leaves the roster; one gone everywhere is held (sd:15939)."""
+
+    def setUp(self):
+        super().setUp()
+        (self.stubs / "git").unlink()
+        test_appstore_cron.write_exec(self.stubs / "defaults", "#!/bin/sh\nexit 1\n")
+        (self.profiles / "personal.agent").write_text("# no agents in a capture case\n")
+        self.roster = self.profiles / "personal.cron"
+        for job in ("kept-job", "moved-job"):
+            self.job_file(self.jobs, job)
+            self.install_plist(job)
+        self.roster.write_text("kept-job\nmoved-job\n")
+        self.seed()
+
+    def job_file(self, folder, job):
+        (folder / f"{job}.job").write_text('JOB_SCHEDULE="0 4 * * *"\n')
+
+    def seed(self):
+        """The config folder as it is now, committed."""
+        if not (self.config_root / ".git").exists():
+            git(self.config_root, "init", "-q", "-b", "main")
+            git(self.config_root, "config", "user.name", "fixture")
+            git(self.config_root, "config", "user.email", "fixture@localhost")
+        git(self.config_root, "add", "-A")
+        git(self.config_root, "commit", "-q", "--allow-empty", "-m", "seed")
+
+    def run_job(self, *command):
+        name, *args = command or ["profile-autocapture.sh"]
+        return subprocess.run(
+            ["sh", str(self.folder / name), *args],
+            env={**fixture_config.git_env(), "HOME": str(self.home),
+                 "MACHINE_SETUP_STATE": str(self.state),
+                 "PATH": f"{self.stubs}:/usr/bin:/bin:/usr/sbin:/sbin",
+                 "LANG": "en_US.UTF-8", **fixture_config.env(self.config_root),
+                 "SYSTEM_TOOLS_LABEL_PREFIX": fixture_config.LABEL_PREFIX,
+                 "CRON_JOBS_HOST": test_appstore_cron.HOST, "MAS_LIST": "",
+                 "MAS_LOG": str(self.mas_log)},
+            capture_output=True, text=True, cwd=self.tmp.name,
+            stdin=subprocess.DEVNULL, timeout=120)
+
+    def entries(self, text):
+        return [l for l in text.splitlines() if l and not l.startswith("#")]
+
+    def assert_left_the_roster(self, want):
+        """The first run writes and commits the roster; the second is quiet."""
+        for _ in range(2):
+            result = self.run_job()
+            out = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 0, out)
+            self.assertNotIn("HELD", out)
+            self.assertNotIn("REFUSED", out)
+            self.assertNotIn("SD_REPORT_ATTENTION", out)
+            self.assertEqual(self.entries(self.roster.read_text()), want, out)
+            self.assertEqual(self.entries(git(self.config_root, "show", f"HEAD:{ROSTER}")), want, out)
+            self.assertEqual(git(self.config_root, "status", "--porcelain", "--", ROSTER), "", out)
+
+    def assert_held(self, job):
+        before = self.roster.read_text()
+        result = self.run_job()
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, out)
+        self.assertIn("HELD    personal.cron — 1 entry(s) would be removed:\n"
+                      f"              - {job}\n", result.stdout, out)
+        self.assertRegex(result.stdout, rf"SD_REPORT_ATTENTION: .*: personal\.cron: {job}\n")
+        self.assertEqual(self.roster.read_text(), before, out)
+        self.assertEqual(git(self.config_root, "show", f"HEAD:{ROSTER}"), before, out)
+
+    def test_a_job_moved_to_the_host_folder_is_not_held(self):
+        """REGRESSION (sd:15939): it was held every night, though the cron
+        stage installs it from the host folder."""
+        (self.jobs / "moved-job.job").rename(self.jobs / test_appstore_cron.HOST / "moved-job.job")
+        self.seed()
+        self.assert_left_the_roster(["kept-job"])
+
+    def test_the_rosters_last_jobs_moved_to_the_host_folder_leave_it_empty(self):
+        """REGRESSION: the empty-roster refusal must not take over the hold."""
+        for job in ("kept-job", "moved-job"):
+            (self.jobs / f"{job}.job").rename(self.jobs / test_appstore_cron.HOST / f"{job}.job")
+        self.seed()
+        self.assert_left_the_roster([])
+
+    def test_a_job_the_common_roster_names_is_not_held(self):
+        """REGRESSION: the same for the config folder's common.cron."""
+        with open(self.profiles / "common.cron", "a") as handle:
+            handle.write("moved-job\n")
+        self.seed()
+        self.assert_left_the_roster(["kept-job"])
+
+    def test_a_job_the_repository_names_is_not_held(self):
+        """REGRESSION: the same for the repository's own common.cron."""
+        (self.folder / "examples/profiles/common.cron").write_text("moved-job\n")
+        self.assert_left_the_roster(["kept-job"])
+
+    def test_a_job_gone_everywhere_is_held(self):
+        """PIN: no list installs it any more, so a person rules on it.
+        REGRESSION: the line names that job alone, not one that moved."""
+        (self.jobs / "moved-job.job").rename(self.jobs / test_appstore_cron.HOST / "moved-job.job")
+        self.job_file(self.jobs, "gone-job")
+        self.roster.write_text("gone-job\nkept-job\nmoved-job\n")
+        self.seed()
+        (self.jobs / "gone-job.job").unlink()
+        self.assert_held("gone-job")
+
+    def test_another_kind_that_lost_a_declared_jobs_name_is_held(self):
+        """PIN: the declared names are cron's alone; a cask is not a job."""
+        (self.jobs / "moved-job.job").rename(self.jobs / test_appstore_cron.HOST / "moved-job.job")
+        cask = self.profiles / "personal.cask"
+        cask.write_text("moved-job\n")
+        self.seed()
+        result = self.run_job()
+        self.assertIn("HELD    personal.cask — 1 entry(s) would be removed:\n"
+                      "              - moved-job\n", result.stdout, result.stderr)
+        self.assertNotIn("HELD    personal.cron", result.stdout)
+        self.assertEqual(cask.read_text(), "moved-job\n")
+
+    def test_a_roster_that_cannot_be_compared_is_not_written(self):
+        """PIN: an unreadable roster is unknown, not one that lost nothing."""
+        self.roster.chmod(0)
+        result = self.run_job("machine-setup.sh", "capture", "--apply", "--additive", "--stale-ok")
+        self.roster.chmod(0o644)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("cannot compare", result.stderr)
+        self.assertEqual(self.roster.read_text(), "kept-job\nmoved-job\n")
+
+    def test_a_job_only_uninstalled_is_held(self):
+        """PIN: a job file in the shared folder installs nothing by itself:
+        the roster line is what asks for the job, so losing it is held."""
+        self.plist_path("moved-job").unlink()
+        self.assert_held("moved-job")
 
 
 if __name__ == "__main__":
