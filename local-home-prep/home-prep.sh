@@ -30,10 +30,10 @@ DENIED="$DENIED mcp__${SERVER}__manage_drive_access mcp__${SERVER}__set_drive_fi
 DENIED="$DENIED mcp__${SERVER}__get_drive_shareable_link"
 # --restricted drops the operator's own Read deny rules, and the model reads
 # the repos HOME_PREP_REPOS names, so DENIED names the secret files (sd:15853).
-DENIED="$DENIED Read(//**/.env) Read(//**/.env.*) Read(//**/secrets/**) Read(//**/*.key) Read(//**/*-key.pem)"
-DENIED="$DENIED Read(//**/*.p12) Read(//**/*.pfx) Read(//**/id_rsa) Read(//**/id_ecdsa) Read(//**/id_ed25519)"
-DENIED="$DENIED Read(//**/.netrc) Read(//**/.pypirc) Read(~/.ssh/**) Read(~/.config/gh/hosts.yml)"
-DENIED="$DENIED Read(~/.aws/credentials)"
+DENIED="$DENIED Read(//**/.env) Read(//**/.env.*) Read(//**/*.env) Read(//**/.envrc) Read(//**/secrets/**)"
+DENIED="$DENIED Read(//**/*.key) Read(//**/*-key.pem) Read(//**/*.p12) Read(//**/*.pfx) Read(//**/id_rsa)"
+DENIED="$DENIED Read(//**/id_ecdsa) Read(//**/id_ed25519) Read(//**/.netrc) Read(//**/.pypirc) Read(~/.ssh/**)"
+DENIED="$DENIED Read(~/.config/gh/hosts.yml) Read(~/.aws/credentials)"
 
 usage() {
   cat <<'USAGE'

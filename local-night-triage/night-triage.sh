@@ -43,7 +43,7 @@ Bash(df:*) Bash(du:*) Bash(ls:*) Bash(ps:*) Bash(pgrep:*) Bash(git status:*) Bas
 DENY="Write Edit NotebookEdit Bash(sudo:*) Bash(git push:*) Bash(gh:*) Bash(sd-ship:*) Bash(crontab:*) \
 Bash(rm*..*) Bash(sd today*snooze*) Bash(git*--output*) \
 Bash(ps e*) Bash(ps* -E*) Bash(pgrep* -l*) Bash(pgrep* -fl*) Bash(pgrep* -a*) \
-Read(//**/.env) Read(//**/.env.*) Read(//**/secrets/**) Read(//**/*.key) Read(//**/*-key.pem) \
+Read(//**/.env) Read(//**/.env.*) Read(//**/*.env) Read(//**/.envrc) Read(//**/secrets/**) Read(//**/*.key) Read(//**/*-key.pem) \
 Read(//**/*.p12) Read(//**/*.pfx) Read(//**/id_rsa) Read(//**/id_ecdsa) Read(//**/id_ed25519) \
 Read(//**/.netrc) Read(//**/.pypirc) Read(~/.ssh/**) Read(~/.config/gh/hosts.yml) Read(~/.aws/credentials)"
 

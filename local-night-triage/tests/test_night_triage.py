@@ -906,7 +906,8 @@ class NightTriage(unittest.TestCase):
 
     #: The secret files no file tool may read: --restricted drops the
     #: operator's own Read deny rules, so the job carries them (sd:15853).
-    SECRET_DENIES = ["Read(//**/.env)", "Read(//**/.env.*)", "Read(//**/secrets/**)", "Read(//**/*.key)",
+    SECRET_DENIES = ["Read(//**/.env)", "Read(//**/.env.*)", "Read(//**/*.env)", "Read(//**/.envrc)",
+                     "Read(//**/secrets/**)", "Read(//**/*.key)",
                      "Read(//**/*-key.pem)", "Read(//**/*.p12)", "Read(//**/*.pfx)", "Read(//**/id_rsa)",
                      "Read(//**/id_ecdsa)", "Read(//**/id_ed25519)", "Read(//**/.netrc)", "Read(//**/.pypirc)",
                      "Read(~/.ssh/**)", "Read(~/.config/gh/hosts.yml)", "Read(~/.aws/credentials)"]

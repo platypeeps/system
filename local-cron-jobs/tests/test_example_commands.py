@@ -944,7 +944,8 @@ MORNING_TEXTS = ("sd-next/references/triage.md", "sd-next/references/health.md",
 #: The secret files no unattended run's file tool may read (sd:15853): with
 #: --restricted the operator's own Read deny rules are gone, so each job
 #: that starts claude carries them.
-SECRET_DENIES = ["Read(//**/.env)", "Read(//**/.env.*)", "Read(//**/secrets/**)", "Read(//**/*.key)",
+SECRET_DENIES = ["Read(//**/.env)", "Read(//**/.env.*)", "Read(//**/*.env)", "Read(//**/.envrc)",
+                 "Read(//**/secrets/**)", "Read(//**/*.key)",
                  "Read(//**/*-key.pem)", "Read(//**/*.p12)", "Read(//**/*.pfx)", "Read(//**/id_rsa)",
                  "Read(//**/id_ecdsa)", "Read(//**/id_ed25519)", "Read(//**/.netrc)", "Read(//**/.pypirc)",
                  "Read(~/.ssh/**)", "Read(~/.config/gh/hosts.yml)", "Read(~/.aws/credentials)"]

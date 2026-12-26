@@ -65,7 +65,7 @@
 # own Read deny rules and the file tools reach every checkout, so
 # DEPENDABOT_SECRETS names the secret files they must never read.
 DEPENDABOT_SH="${ROOT%/*}/local-dependabot/dependabot.sh"
-DEPENDABOT_SECRETS="Read(//**/.env) Read(//**/.env.*) Read(//**/secrets/**) Read(//**/*.key) Read(//**/*-key.pem) Read(//**/*.p12) Read(//**/*.pfx) Read(//**/id_rsa) Read(//**/id_ecdsa) Read(//**/id_ed25519) Read(//**/.netrc) Read(//**/.pypirc) Read(~/.ssh/**) Read(~/.config/gh/hosts.yml) Read(~/.aws/credentials)"
+DEPENDABOT_SECRETS="Read(//**/.env) Read(//**/.env.*) Read(//**/*.env) Read(//**/.envrc) Read(//**/secrets/**) Read(//**/*.key) Read(//**/*-key.pem) Read(//**/*.p12) Read(//**/*.pfx) Read(//**/id_rsa) Read(//**/id_ecdsa) Read(//**/id_ed25519) Read(//**/.netrc) Read(//**/.pypirc) Read(~/.ssh/**) Read(~/.config/gh/hosts.yml) Read(~/.aws/credentials)"
 JOB_ALLOWED_TOOLS="Read Grep Glob Agent Bash(find:*) Bash(gh repo view:*) Bash(gh pr:*) Bash(gh api:*) Bash(git:*) Bash(sd store get:*) Bash(sd-db repo list:*) Bash(sd db repo list:*) Bash(sd-ship:*) Bash(echo:*) Bash($DEPENDABOT_SH allowed)"
 JOB_DISALLOWED_TOOLS="Write Edit NotebookEdit WebFetch WebSearch Bash(git push --force:*) Bash(git push -f:*) Bash(gh pr merge --admin:*) Bash(find* -exec*) Bash(find* -delete*) Bash(find* -fprint*) $DEPENDABOT_SECRETS"
 JOB_SCHEDULE="20 6 * * *"
