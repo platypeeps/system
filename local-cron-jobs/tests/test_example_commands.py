@@ -13,6 +13,7 @@ set only in the fixture's env.sh.
 """
 
 import fnmatch
+import json
 import os
 import pathlib
 import re
@@ -1084,6 +1085,62 @@ class DependabotDailyJobTest(unittest.TestCase):
         for words in ("gh api --method GET <path>", "git -C <checkout> rev-parse <branch>", "never git -C <dir>",
                       "word for word to every subagent", "worktree add --track -b <branch> <dir> origin/<branch>"):
             self.assertIn(words, prompt)
+
+
+class NightBuildJobTest(unittest.TestCase):
+    """The night build writes code in auto mode, so no tool list fits it.
+    It ran with no bound of its own at all (sd:15887)."""
+
+    JOB = EXAMPLES / "night-build.job"
+    PUSH = ["Bash(*git push*)", "Bash(*git -* push*)"]
+
+    def run_job(self):
+        fx = Fixture()
+        self.addCleanup(fx.destroy)
+        prompt = fx.home / ".config/system/cron-jobs/prompts/night-build.md"
+        prompt.parent.mkdir(parents=True)
+        prompt.write_text("the night build's text\n")
+        fx.write_job(self.JOB.stem, self.JOB.read_text())
+        result = fx.exec_job(self.JOB.stem)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return fx, fx.claude_argv()
+
+    def test_auto_mode_stays_with_a_folder_bound_and_no_mcp_server(self):
+        fx, argv = self.run_job()
+
+        def flag(name):
+            return argv[argv.index(name) + 1]
+        self.assertEqual(flag("-p"), "the night build's text")
+        self.assertEqual(flag("--permission-mode"), "auto")
+        self.assertEqual(json.loads(flag("--settings")),
+                         {"permissions": {"blockWritesOutsideWorkingDirectories": True}})
+        self.assertEqual(flag("--add-dir"), f"{fx.home}/worktrees")
+        self.assertTrue((fx.home / "worktrees").is_dir())
+        # One folder, not a list that runs on: the next word is a flag.
+        self.assertTrue(argv[argv.index("--add-dir") + 2].startswith("--"))
+        self.assertIn("--strict-mcp-config", argv)
+        # Its builders need the operator's agent, hooks and skills.
+        for word in ("--restricted", "--mcp-config", "--dangerously-skip-permissions"):
+            self.assertNotIn(word, argv)
+        self.assertIn(f"{fx.home}/worktrees", flag("--append-system-prompt"))
+
+    def test_it_reads_no_secret_file_and_pushes_nothing(self):
+        argv = self.run_job()[1]
+        denied = re.findall(r"Bash\([^)]*\)|\S+", argv[argv.index("--disallowedTools") + 1])
+        self.assertEqual(denied, self.PUSH + SECRET_DENIES)
+        patterns = [rule[len("Bash("):-1] for rule in self.PUSH]
+
+        def refused(command):
+            return any(fnmatch.fnmatchcase(command, pattern) for pattern in patterns)
+        for command in ("git push", "git push origin main", "git -C /x push", "git -C /x push origin main",
+                        "git -c push.default=current push", "git --no-pager push", "rtk git push origin x",
+                        "rtk proxy git -C /x push", "/usr/bin/git push", "bash -c 'git push'"):
+            self.assertTrue(refused(command), command)
+        for command in ("git -C /x fetch -q origin", "git -C /x worktree add -b night-1 /y origin/main",
+                        "git commit -m 'fix: hold the push rule'", "git -C /x commit -F /y/message",
+                        "git merge --no-ff -m 'chore: merge origin/main' origin/main",
+                        "sd-ship -C /y lane enqueue --item 7 --title 'fix: x' --body-file /z --deliver"):
+            self.assertFalse(refused(command), command)
 
 
 class KissAuditJobTest(unittest.TestCase):
