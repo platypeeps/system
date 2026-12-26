@@ -41,6 +41,7 @@ Exit 0 when it committed, had nothing to commit, or skipped by rule;
 """
 
 import os
+import pathlib
 import subprocess
 import sys
 
@@ -292,15 +293,9 @@ def dirty(profile_dir):
 
 
 def print_lost(roster, body, declared_file):
-    sides = []
-    for path in (roster, body):
-        with open(path, "rb") as handle:
-            sides.append(handle.read())
-    declared = set()
-    if os.path.exists(declared_file):
-        with open(declared_file, "rb") as handle:
-            declared = entries(handle.read())
-    for entry in sorted(lost(*sides, declared)):
+    declared_path = pathlib.Path(declared_file)
+    declared = entries(declared_path.read_bytes()) if declared_path.exists() else set()
+    for entry in sorted(lost(pathlib.Path(roster).read_bytes(), pathlib.Path(body).read_bytes(), declared)):
         sys.stdout.buffer.write(entry.encode(errors="surrogateescape") + b"\n")
     return 0
 
