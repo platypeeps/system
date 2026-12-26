@@ -216,8 +216,9 @@ a session"; a question for the operator is filed and waits on the
 dashboard. The reply is the run's report; it asks for attention only when
 a row waits, through two fixed lines, so the same wait folds into the
 open report. The command judges the reply itself, as `JOB_RESULT_OK`
-reads `JOB_PROMPT` jobs only: a reply with no `RESULT:` line, or a
-`claude` that exits non-zero, fails the run. Install it on the hub alone: copy it into the hub's
+reads `JOB_PROMPT` jobs only: a `claude` that exits non-zero fails the
+run, and so does a reply whose last `RESULT:` line is not the pack's
+`RESULT: filed <n>, built <n>, asked <n>`, numbers and all. Install it on the hub alone: copy it into the hub's
 `<config>/cron-jobs/jobs/<host>/`, then run
 `cron-jobs.sh install morning-run`. It runs at 09:40, after
 night-triage's 55-minute bound, with a 75-minute limit.

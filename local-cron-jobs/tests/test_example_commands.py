@@ -1116,12 +1116,17 @@ class MorningRunJobTest(unittest.TestCase):
         """`claude -p` exits 0 whatever the run concluded, and
         JOB_RESULT_OK reads JOB_PROMPT jobs only: a run that ended on
         "Writing the report now." counted as a clean morning run."""
-        failed = "failed: claude exited {}, or its reply holds no RESULT: line"
+        failed = ("failed: claude exited {}, or the reply's last RESULT: line is not "
+                  "'RESULT: filed <n>, built <n>, asked <n>'")
         for reply, code, env, line in (
                 ("the tables\nRESULT: filed 2, built 3, asked 1", 0, {}, None),
                 ("Writing the report now.", 1, {}, failed.format(0)),
                 ("", 1, {}, failed.format(0)),
                 ("the result: nothing, RESULT: mid-line", 1, {}, failed.format(0)),
+                # Any `RESULT: ` line passed, so a run that said it failed was a clean run.
+                ("the tables\nRESULT: failed: sd answers nothing", 1, {}, failed.format(0)),
+                ("RESULT: filed 2, built 3, asked 1\nthen it broke\nRESULT: failed", 1, {}, failed.format(0)),
+                ("RESULT: filed some, built 3, asked 1", 1, {}, failed.format(0)),
                 ("RESULT: filed 0, built 0, asked 0", 1, {"FAKE_CLAUDE_EXIT": "7"}, failed.format(7))):
             with self.subTest(reply=reply, env=env):
                 fx, result, _ = self.run_job(reply, **env)
