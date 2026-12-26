@@ -181,15 +181,17 @@ send_ntfy() {
     return 2
   fi
   server="${NTFY_SERVER:-https://ntfy.sh}"
+  # --data-raw, not -d: -d reads a message that starts with @ as the
+  # name of a file to post (sd:15947 review).
   if [ -n "${NTFY_TOKEN:-}" ]; then
     curl -fsS -o /dev/null \
       -H "Authorization: Bearer $NTFY_TOKEN" \
       -H "Title: $TITLE" -H "Priority: $PRIORITY" \
-      -d "$MESSAGE" "$server/$NTFY_TOPIC"
+      --data-raw "$MESSAGE" "$server/$NTFY_TOPIC"
   else
     curl -fsS -o /dev/null \
       -H "Title: $TITLE" -H "Priority: $PRIORITY" \
-      -d "$MESSAGE" "$server/$NTFY_TOPIC"
+      --data-raw "$MESSAGE" "$server/$NTFY_TOPIC"
   fi
 }
 

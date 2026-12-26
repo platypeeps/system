@@ -270,6 +270,19 @@ esac
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("https://ntfy.example.test/", self.fx.read(self.fx.curl_log))
 
+    def test_a_body_naming_a_file_is_sent_as_text_not_read(self):
+        """curl's -d reads `@path` as a file to send, so a message that
+        began with `@` posted that file's content to ntfy (sd:15947
+        review). --data-raw sends the text; with and without a token."""
+        body = "@/srv/example.test/notes"
+        for token in (TOKEN, ""):
+            self.fx.curl_log.unlink(missing_ok=True)
+            r = self.fx.run(["-c", "ntfy", body], env={"NTFY_TOKEN": token})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            argv = self.fx.read(self.fx.curl_log).rstrip("\n").split("\t")
+            self.assertEqual(argv[argv.index(body) - 1], "--data-raw", argv)
+            self.assertFalse({"-d", "--data", "--data-ascii", "--data-binary"} & set(argv), argv)
+
 class HtmlStyleBlockTest(NotifyTestCase):
     """Gmail strips a <style> block, so mailed HTML must be inline-styled.
 
