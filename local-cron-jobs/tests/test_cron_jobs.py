@@ -775,6 +775,24 @@ class RunnerStepFailureTest(unittest.TestCase):
         self.assertNotRegex(log, r"(?m)^\[child\] \S+ (done|FAILED)")
         self.assertEqual(re.findall(r"(?m)^SD_REPORT_[A-Z_]+: .*$", log), [self.ENDED])
 
+    def test_a_safe_grade_waits_for_every_failed_step(self):
+        """`cron-jobs.sh` reads any `data safe` line of a run as the run's
+        grade and holds the push. Two steps failed: one filed its own
+        report, one filed none. The runner printed the line for the
+        first, so the second reached no phone."""
+        for steps in ("child later", "later child"):
+            with self.subTest(steps=steps):
+                fx = self.parent_of("true", steps=steps)
+                fx.write_job("later", 'JOB_SCHEDULE="manual"\nJOB_COMMAND="echo the copy differs; exit 7"\n')
+                # `child` cannot open its lock file: it files no report.
+                (fx.logs / ".child.flock").mkdir(parents=True)
+                result = fx.exec_job("parent")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                log = (fx.logs / "parent.log").read_text()
+                self.assertEqual(re.findall(r"(?m)^SD_REPORT_[A-Z_]+: .*$", log), [self.ENDED])
+                # The step that reported did so from its own log.
+                self.assertRegex((fx.logs / "later.log").read_text(), r"(?m)^\[later\] \S+ FAILED rc=7$")
+
     def test_output_with_no_last_newline_takes_no_wrapper_line_with_it(self):
         """The step's last output had no newline, so the wrapper's
         `[<step>] <time> FAILED rc=N` joined it and passed the filter."""

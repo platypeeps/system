@@ -346,6 +346,7 @@ def runner(environ, steps: list[str], run=subprocess.run) -> int:
               + f'; set JOB_SCHEDULE="{MANUAL}" there to run them in order', flush=True)
         return 0
     rc = 0
+    safe = []  # the failed steps that filed their own report; None once one filed none
     for step in steps:
         go, kept_now = plan(environ, step, run, lambda line: print(line, flush=True))
         if kept_now:
@@ -385,17 +386,21 @@ def runner(environ, steps: list[str], run=subprocess.run) -> int:
         text = b"".join(kept).decode("utf-8", "replace")
         print(text, end="" if text.endswith("\n") or not text else "\n", flush=True)
         if failed:
-            # The runner's own grade: it touched no data. The step's
-            # report carries the step's grade and its push. A step that
-            # filed none (its wrapper was killed mid-run) sent no push
-            # either, so the runner prints no data-safe line: its own
-            # failure then reads as at risk, and pushes.
-            if reported:
-                print(f"SD_REPORT_ATTENTION: data safe, one step failed: {step}", flush=True)
-            else:
+            if not reported:
+                safe = None
                 print(f"SD_REPORT_ATTENTION: one step ended before it filed a report: {step}; "
                       "its lines are in the runner's log", flush=True)
+            elif safe is not None:
+                safe.append(step)
             rc = 1
+    # The runner's own grade: it touched no data. A step's report carries
+    # the step's grade and its push. A step that filed none (its lock
+    # would not open, its wrapper was killed mid-run) sent no push either,
+    # and cron-jobs.sh reads any data-safe line of a run as the run's
+    # grade. So the lines wait for the last step, and one step with no
+    # report leaves none: the runner's failure reads as at risk, and pushes.
+    for step in safe or ():
+        print(f"SD_REPORT_ATTENTION: data safe, one step failed: {step}", flush=True)
     return rc
 
 
