@@ -939,7 +939,7 @@ class NightTriage(unittest.TestCase):
             f"Bash({cron} status:*)", f"Bash({cron} list:*)", f"Bash({cron} logs:*)", f"Bash({cron} run:*)",
             "Bash(<checkout>/local-health-check/health-check.sh check:*)",
             "Bash(launchctl print:*)", "Bash(launchctl list:*)", "Bash(launchctl kickstart:*)",
-            "Bash(rm -f ~/.local/state/system/cron-jobs/logs/:*)",
+            "Bash(rm -f ~/.local/state/system/cron-jobs/logs/*)",
             "Bash(df:*)", "Bash(du:*)", "Bash(ls:*)", "Bash(ps:*)", "Bash(pgrep:*)",
             "Bash(git status:*)", "Bash(git log:*)"])
         self.assertEqual(rules("--disallowedTools"), [
@@ -947,6 +947,12 @@ class NightTriage(unittest.TestCase):
             "Bash(crontab:*)", "Bash(rm*..*)", "Bash(rm -f * *)", "Bash(sd today*snooze*)", "Bash(git*--output*)",
             "Bash(ps e*)", "Bash(ps* -E*)", "Bash(pgrep* -l*)", "Bash(pgrep* -fl*)", "Bash(pgrep* -a*)",
         ] + self.SECRET_DENIES)
+        # `logs/:*)` matched no file: `:*` needs a space or the end
+        # after the prefix, so the run could clear no stale file at all.
+        clear = [rule for rule in rules("--allowedTools") if rule.startswith("Bash(rm ")]
+        self.assertEqual(len(clear), 1, clear)
+        self.assertTrue(clear[0].endswith("/cron-jobs/logs/*)"), clear)
+        self.assertNotIn(":", clear[0])
 
     def test_a_machine_with_no_state_folder_adds_no_working_folder(self):
         home = self.tmp / "bare-home"

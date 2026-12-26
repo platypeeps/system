@@ -23,10 +23,10 @@ CRON="$ROOT/local-cron-jobs/cron-jobs.sh"
 # sudo, scheduled-job or permission edit, mail, Slack or credential tool, and
 # no alert writer: the claim note, the settle note and `sd reports
 # acknowledge` are this script's. tests/test_night_triage.py pins the list.
-# ponytail: `rm -f` is held to the cron logs folder by prefix, a deny of
-# `..` and a deny of a second operand after a space; one after a tab
-# passes. The firm bound, a wrapper that proves a file stale, is system
-# sd:15876.
+# ponytail: `rm -f` is held to the cron logs folder by the rule `logs/*`
+# (`logs/:*` matched no file) and two denies it now rests on: `..` and a
+# second operand after a space. One after a tab passes. The firm bound,
+# a wrapper that proves a file stale, is system sd:15876.
 # What it reads (sd:15853): --restricted keeps Read, Grep and Glob inside
 # the working folders, the checkout and the state folder --add-dir names,
 # and drops the operator's own Read deny rules, so DENY carries the secret
@@ -39,7 +39,7 @@ Bash(sd reports list:*) Bash(sd gate status:*) Bash(sd task add:*) \
 Bash($CRON status:*) Bash($CRON list:*) Bash($CRON logs:*) Bash($CRON run:*) \
 Bash($ROOT/local-health-check/health-check.sh check:*) \
 Bash(launchctl print:*) Bash(launchctl list:*) Bash(launchctl kickstart:*) \
-Bash(rm -f $HOME/.local/state/system/cron-jobs/logs/:*) \
+Bash(rm -f $HOME/.local/state/system/cron-jobs/logs/*) \
 Bash(df:*) Bash(du:*) Bash(ls:*) Bash(ps:*) Bash(pgrep:*) Bash(git status:*) Bash(git log:*)"
 DENY="Write Edit NotebookEdit Bash(sudo:*) Bash(git push:*) Bash(gh:*) Bash(sd-ship:*) Bash(crontab:*) \
 Bash(rm*..*) Bash(rm -f * *) Bash(sd today*snooze*) Bash(git*--output*) \
