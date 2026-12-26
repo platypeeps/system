@@ -1036,27 +1036,21 @@ file_run_report() { # job, log offset, run identity, start, end, exit
   fi
 }
 
-# Files the pending runs' reports as one, under the lock. A slice runs to
-# the log's end (ingest takes no end offset), so the oldest run's slice
-# holds every pending run's lines, and filed one by one a clean run took
-# the failure lines of the runs after it (sd:15853). The one report is
-# that oldest slice under the newest failed run, else the newest run: a
-# failure keeps its exit code and grade, and no clean run files one.
-# A report that fails keeps every line for the next run, with one
-# exception: a run the hub refuses because it already filed it with other
-# text (REPORT_REFUSED). No later call can pass, so that record held the
-# log's rotation and every later lost report for good. Its line goes,
-# named in the log, and the rest files again without it. Its lines stay
-# in the log, so a clean run before it cannot file: its slice holds
-# them, and the hub would show a failure under a run that exited 0.
-# While a failed run is pending it carries them. With none left, each
-# clean run before the refused one goes too, named in the log, and the
-# runs after it file from their own offset.
+# Files each pending run's report, oldest first, under the lock. The first
+# that fails stops the replay and keeps itself and every later line, with
+# one exception: a run the hub refuses because it already filed it with
+# other text (REPORT_REFUSED). No later call can pass, so that record held
+# the log's rotation and every later lost report for good (sd:15853). That
+# one line goes, named in the log, and the rest files on.
+# Each run files under its own id. The hub grades a failed run by the
+# marks after that run's own start line, and it answers a run id it
+# already holds with the old result: one report for the whole queue hid
+# an older run's finding.
+# shortcut: no end offset, so a run that waited files the later runs' lines too; give ingest an end (pack sd:15878)
 # A bare offset, from a runner before sd:8808, leaves the file in
 # REPLAY_CARRY.
 replay_unrecorded() { # job
   local pending="$LOG_DIR/.$1.unreported" offset run started ended code left="" bare="" used=""
-  local low p_run p_started p_ended p_code rest floor
   REPLAY_CARRY=""
   # A run killed while it filed its report left its line in its own
   # file. Run ids sort by time, so the glob's order is the runs'; the
@@ -1088,6 +1082,15 @@ replay_unrecorded() { # job
       echo "[$1] dropped a malformed retry record: $offset $run $started $ended $code" >&2
       used=1; continue
     fi
+    if [ -z "$left" ]; then
+      if record_run_report "$1" "$run" "$started" "$ended" "$code" "$offset"; then
+        used=1; continue
+      fi
+      if [ -n "$REPORT_REFUSED" ]; then
+        echo "[$1] dropped the retry record of run $run: the hub already holds its report, with other text" >&2
+        used=1; continue
+      fi
+    fi
     left="$left$offset $run $started $ended $code
 "
   done < "$pending"
@@ -1097,46 +1100,6 @@ replay_unrecorded() { # job
     echo "[$1] dropped a torn retry record: $offset $run $started $ended $code" >&2
     used=1
   fi
-  floor=""
-  while [ -n "$left" ]; do
-    low="" p_run="" p_started="" p_ended="" p_code="" rest=""
-    while read -r offset run started ended code; do
-      [ -n "$low" ] && [ "$low" -le "$offset" ] || low="$offset"
-      if [ "$code" -ne 0 ] || [ "${p_code:-0}" -eq 0 ]; then
-        p_run="$run" p_started="$started" p_ended="$ended" p_code="$code"
-      fi
-    done <<QUEUE
-$(printf '%s' "$left")
-QUEUE
-    if record_run_report "$1" "$p_run" "$p_started" "$p_ended" "$p_code" "$low"; then
-      left="" used=1
-      break
-    fi
-    [ -n "$REPORT_REFUSED" ] || break
-    while read -r offset run started ended code; do
-      # The highest refused offset: a slice from below it holds refused lines.
-      if [ "$run" = "$p_run" ]; then [ "${floor:-0}" -ge "$offset" ] || floor="$offset"
-      else rest="$rest$offset $run $started $ended $code
-"; fi
-    done <<QUEUE
-$(printf '%s' "$left")
-QUEUE
-    echo "[$1] dropped the retry record of run $p_run: the hub already holds its report, with other text" >&2
-    left="$rest" used=1
-    # No failed run left to carry the refused run's lines: see above.
-    if [ -n "$left" ] && [ -n "$floor" ] && ! printf '%s' "$left" | awk '$5 != 0 { bad = 1 } END { exit !bad }'; then
-      rest=""
-      while read -r offset run started ended code; do
-        if [ "$offset" -lt "$floor" ]; then
-          echo "[$1] dropped the retry record of clean run $run: its slice holds the lines of a run the hub refused" >&2
-        else rest="$rest$offset $run $started $ended $code
-"; fi
-      done <<QUEUE
-$(printf '%s' "$left")
-QUEUE
-      left="$rest"
-    fi
-  done
   # Rewrite only when a line was filed or skipped as malformed, through a
   # temp file renamed over the record: a failed write keeps the old record
   # whole, and its filed runs replay again, which ingest folds by run id.

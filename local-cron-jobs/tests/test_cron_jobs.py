@@ -4892,7 +4892,7 @@ class EveryRunLeavesAnOutcomeTest(unittest.TestCase):
 
 # The fake `sd`: one line per call, its arguments, then it exits with
 # FAKE_SD_EXIT (0 when unset); FAKE_SD_FAIL_RUN fails that run id alone. FAKE_SD_SLEEP, when set, makes it hang first.
-# FAKE_SD_REFUSE_RUN answers those run ids as the hub does a run it filed with other text; FAKE_SD_SLOW_RUN hangs on it.
+# FAKE_SD_REFUSE_RUN answers that run id as the hub does a run it filed with other text; FAKE_SD_SLOW_RUN hangs on it.
 # FAKE_SD_PIDS, when set, gets its pid, so a case can end a call it orphaned.
 FAKE_SD = """#!/bin/sh
 [ -z "$FAKE_SD_PIDS" ] || echo $$ >> "$FAKE_SD_PIDS"
@@ -4900,10 +4900,8 @@ printf '%s\\n' "$*" >> "$FAKE_SD_LOG"
 [ -z "$FAKE_SD_SLEEP" ] || sleep "$FAKE_SD_SLEEP"
 case " $* " in *" --run-id $FAKE_SD_FAIL_RUN "*) [ -z "$FAKE_SD_FAIL_RUN" ] || exit 3 ;; esac
 case " $* " in *" --run-id $FAKE_SD_SLOW_RUN "*) [ -z "$FAKE_SD_SLOW_RUN" ] || sleep 30 ;; esac
-for refused in $FAKE_SD_REFUSE_RUN; do
-  case " $* " in *" --run-id $refused "*)
-    echo "sd: this report identity already has different evidence" >&2; exit 1 ;; esac
-done
+case " $* " in *" --run-id $FAKE_SD_REFUSE_RUN "*) [ -z "$FAKE_SD_REFUSE_RUN" ] ||
+  { echo "sd: this report identity already has different evidence" >&2; exit 1; } ;; esac
 exit "${FAKE_SD_EXIT:-0}"
 """
 
@@ -5134,10 +5132,8 @@ class RunReportTest(unittest.TestCase):
         self.sd_log.unlink()
         self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
         self.assertEqual(self.exec_job().returncode, 0)
-        # Both records reached the queue: one report from the older
-        # record's offset, under the newest failed run (sd:15853).
-        self.assertEqual(self.ingests()[0], (newer, "5", "0"), self.ingests())
-        self.assertEqual(len(self.ingests()), 2)
+        runs = [(r, rc) for r, rc, _ in self.ingests()]
+        self.assertEqual(runs[:2], [("20260101T000000Z-1", "7"), (newer, "5")], runs)
         self.assertEqual(sorted(p.name for p in logs.glob(".demo.report*")), [])
 
     def test_a_torn_queue_record_is_refused_not_completed(self):
@@ -5460,28 +5456,22 @@ class RunReportTest(unittest.TestCase):
         self.exec_job(FAKE_SD_EXIT="3")
         return self.ingests()[-1]
 
-    def test_lost_reports_file_as_one_report_under_the_failed_run(self):
-        """A replayed slice runs to the log's end, so a clean run whose
-        report was lost took the failure lines of the runs after it: 12
-        alerts in a week had exit code 0 and only `last error line:`
-        findings. The queue now files once: the oldest slice, which holds
-        every lost run's lines, under the newest failed run."""
+    def test_lost_reports_file_one_by_one_oldest_first(self):
+        """Each lost run files under its own run id, from its own offset.
+        The hub grades a failed run by the marks after its own start line
+        and answers a run id it already holds with the old result, so one
+        report for the whole queue hid an older run's finding (sd:15853).
+        The cost stays: a slice has no end, so the clean run's report holds
+        the failed run's lines too (pack sd:15878)."""
         clean, failed, later = self.lose("true"), self.lose("exit 7"), self.lose("true")
         self.assertEqual((clean[1], failed[1], later[1]), ("0", "7", "0"))
         self.sd_log.unlink()
         self.assertEqual(self.exec_job().returncode, 0)
-        replayed, own = self.ingests()
-        self.assertEqual(replayed, (failed[0], "7", clean[2]))
+        *replayed, own = self.ingests()
+        self.assertEqual(replayed, [clean, failed, later])
         self.assertEqual(own[1], "0")
         self.assertGreater(int(own[2]), int(later[2]))
         self.assertFalse((self.fx.logs / ".demo.unreported").exists())
-
-    def test_lost_clean_reports_file_as_one_report_under_the_newest(self):
-        first, second = self.lose("true"), self.lose("true")
-        self.sd_log.unlink()
-        self.exec_job()
-        self.assertEqual(self.ingests()[0], (second[0], "0", first[2]))
-        self.assertEqual(len(self.ingests()), 2)
 
     def test_a_run_the_hub_already_holds_leaves_the_queue(self):
         """The hub filed a run's report but the runner did not hear so,
@@ -5500,63 +5490,18 @@ class RunReportTest(unittest.TestCase):
                          rf"\[demo\] dropped the retry record of run {lost[0]}: the hub already holds its report")
 
     def test_a_run_the_hub_already_holds_does_not_take_the_others_with_it(self):
-        # One report stands for the queue, so a refusal of its identity
-        # must not lose the run an outage kept back.
-        outage, held = self.lose("exit 5"), self.lose("exit 7")
+        # Only the refused line goes: the runs after it file on, each from
+        # its own offset, and a clean one before it filed already.
+        clean, held, outage = self.lose("true"), self.lose("exit 7"), self.lose("exit 5")
         self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
         self.sd_log.unlink()
-        self.exec_job(FAKE_SD_REFUSE_RUN=held[0])
-        self.assertEqual(self.ingests()[:2], [(held[0], "7", outage[2]), (outage[0], "5", outage[2])])
-        self.assertEqual(len(self.ingests()), 3)
-        self.assertFalse((self.fx.logs / ".demo.unreported").exists())
-
-    def test_a_refused_failure_leaves_no_clean_run_to_file_its_lines(self):
-        """Pending: a clean run, a failed run the hub already holds, a
-        clean run. The refusal dropped the failed run's record and left
-        its lines in the log, so the rest filed the oldest slice, those
-        lines in it, under a run that exited 0. A clean run before the
-        refused one cannot leave them out: its record goes, named in
-        the log. A run after it files from its own offset."""
-        clean, failed, later = self.lose("true"), self.lose("exit 7"), self.lose("true")
-        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
-        self.sd_log.unlink()
-        result = self.exec_job(FAKE_SD_REFUSE_RUN=failed[0])
-        self.assertEqual(result.returncode, 0)
-        refused, after, own = self.ingests()
-        self.assertEqual(refused, (failed[0], "7", clean[2]))
-        self.assertEqual(after, (later[0], "0", later[2]))
-        self.assertEqual(own[1], "0")
-        self.assertGreater(int(own[2]), int(later[2]))
-        self.assertFalse((self.fx.logs / ".demo.unreported").exists())
-        self.assertRegex((self.fx.logs / "demo.log").read_text() + result.stderr,
-                         rf"\[demo\] dropped the retry record of clean run {clean[0]}: its slice holds the lines of "
-                         "a run the hub refused")
-
-    def test_two_refused_failures_leave_no_clean_run_below_the_later_one(self):
-        # The later refused run's lines are in every slice that starts below
-        # it, so a clean run between the two goes as well.
-        first, held, between, later = (self.lose("true"), self.lose("exit 5"), self.lose("true"),
-                                       self.lose("exit 7"))
-        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
-        self.sd_log.unlink()
-        result = self.exec_job(FAKE_SD_REFUSE_RUN=f"{held[0]} {later[0]}")
-        self.assertEqual([(run, code) for run, code, _ in self.ingests()[:2]], [(later[0], "7"), (held[0], "5")])
-        self.assertEqual(len(self.ingests()), 3, self.ingests())
+        result = self.exec_job(FAKE_SD_REFUSE_RUN=held[0])
+        self.assertEqual(self.ingests()[:3], [clean, held, outage])
+        self.assertEqual(len(self.ingests()), 4)
         self.assertFalse((self.fx.logs / ".demo.unreported").exists())
         text = (self.fx.logs / "demo.log").read_text() + result.stderr
-        for run in (first[0], between[0]):
-            self.assertIn(f"dropped the retry record of clean run {run}: its slice holds the lines of a run", text)
-
-    def test_a_refused_failure_with_only_a_clean_run_before_it_files_no_clean_report(self):
-        clean, failed = self.lose("true"), self.lose("exit 7")
-        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
-        self.sd_log.unlink()
-        self.exec_job(FAKE_SD_REFUSE_RUN=failed[0])
-        self.assertEqual(len(self.ingests()), 2, self.ingests())
-        refused, own = self.ingests()
-        self.assertEqual(refused, (failed[0], "7", clean[2]))
-        self.assertGreater(int(own[2]), int(failed[2]))
-        self.assertFalse((self.fx.logs / ".demo.unreported").exists())
+        self.assertEqual(text.count("dropped the retry record of run"), 1, text)
+        self.assertIn(f"dropped the retry record of run {held[0]}: the hub already holds its report", text)
 
     def test_a_queue_the_hub_does_not_answer_in_time_stays(self):
         """A lost queue is a lost report. Only the hub's own refusal drops
@@ -5589,9 +5534,8 @@ class RunReportTest(unittest.TestCase):
         self.assertEqual([line.split()[1] for line in pending], [first[0], second[0]])
         self.sd_log.unlink()
         self.exec_job()
-        # One report for both: the first run's slice under the second run.
-        self.assertEqual(self.ingests()[0], (second[0], "7", first[2]))
-        self.assertEqual(len(self.ingests()), 2)
+        self.assertEqual(self.ingests()[:2], [first, second])
+        self.assertEqual(len(self.ingests()), 3)
         self.assertFalse((self.fx.logs / ".demo.unreported").exists())
 
     def test_a_replay_that_files_nothing_leaves_the_record_untouched(self):
@@ -5618,12 +5562,10 @@ class RunReportTest(unittest.TestCase):
         self.exec_job(FAKE_SD_EXIT="3")
         self.exec_job(FAKE_SD_EXIT="3")
         pending = self.fx.logs / ".demo.unreported"
-        # A malformed line asks for the rewrite; the hub takes nothing.
-        pending.write_bytes(b"7 not-a-run a b 1\n" + pending.read_bytes())
         before = pending.read_bytes()
+        second = self.ingests()[2][0]
         (self.fx.logs / ".demo.unreported.tmp").mkdir()
-        result = self.exec_job(FAKE_SD_EXIT="3")
-        self.assertIn("dropped a malformed retry record", result.stderr + (self.fx.logs / "demo.log").read_text())
+        self.exec_job(FAKE_SD_FAIL_RUN=second)
         self.assertTrue(pending.read_bytes().startswith(before), pending.read_text())
 
     def test_a_legacy_offset_s_log_range_is_reported(self):
@@ -5752,10 +5694,8 @@ class PausedRoutineTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(self.ran.exists())
         calls = self.calls()
-        # One report for both: the failed run's, from the oldest offset.
         self.assertIn("reports ingest demo --run-id 20260101T000000Z-1 ", calls)
-        self.assertIn(" --exit-code 3 --offset 0 ", calls)
-        self.assertEqual(calls.count("reports ingest "), 1, calls)
+        self.assertIn("reports ingest demo --run-id 20260102T000000Z-2 ", calls)
         self.assertFalse((logs / ".demo.unreported").exists())
         self.assertFalse((logs / ".demo.reporting.20260102T000000Z-2").exists())
 
