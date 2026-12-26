@@ -1187,6 +1187,22 @@ class FollowTest(unittest.TestCase):
         self.assertEqual(old, (f.head(system), f.head(pack)))
         self.assertIn(f"{safe} failed, each checkout is back at its old sha\n", back.stdout)
 
+    def test_a_refused_follow_beside_an_unfinished_move_does_not_say_safe(self):
+        """The marker of an earlier follow means its move, or its way
+        back, was not proven: the checkouts may be split. A run that
+        refuses before it looks at them graded that "data safe ...
+        nothing moved", and the grade stops the at-risk push."""
+        f = self.fixture()
+        system, pack, old = self.pair(f)
+        f.set_hub_pin(system, f.advance_origin(system), pack=f.advance_origin(pack))
+        f.leave_intent(*old)
+        f.wrap_git("before", "*'/a/system '*' fetch'*hub-pin*", 'echo "fatal: unreachable" >&2; exit 128')
+        refused = f.run("follow", expect=1)
+        self.assertNotIn("data safe", refused.stdout)
+        self.assertIn("follow  : refused, nothing moved\n", refused.stdout)
+        self.assertIn("an earlier follow is unfinished", refused.stdout)
+        self.assertTrue(f.intent.exists())
+
     def test_a_pack_sha_it_cannot_fetch_refuses_and_moves_nothing(self):
         """NEW (round 1). The pack sha is fetched before any move: one the
         pack origin does not have leaves system unmoved too."""

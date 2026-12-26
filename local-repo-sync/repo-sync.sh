@@ -2261,8 +2261,18 @@ follow_plugins() {
 # line the report grades by: without it the failed job reads "data at
 # risk" and pushes (sd:6030). No sha or count in it, so a repeat folds
 # into the open report (sd:15853).
+# A run that refuses has not looked at the checkouts. With the marker
+# of an earlier follow left, that follow's move or its way back was not
+# proven: they may be split, so the run does not say safe.
 follow_safe() { # what happened
-  case "$1" in refused*) echo "follow  : $1" ;; esac
+  case "$1" in
+    refused*)
+      echo "follow  : $1"
+      if [ -e "$FOLLOW_INTENT" ]; then
+        echo "follow  : an earlier follow is unfinished ($FOLLOW_INTENT), so this run does not say the data is safe"
+        return 0
+      fi ;;
+  esac
   echo "SD_REPORT_ATTENTION: data safe, one step failed: follow $1"
 }
 
