@@ -7073,9 +7073,10 @@ class WatchdogTest(unittest.TestCase):
     def test_a_job_with_slots_through_the_day_is_stale_within_hours(self):
         """Every job with no day field had 26 h, so a 5-minute or hourly
         job that stopped stayed `ok` for up to two days of 10:00 reads.
-        The age is now the longest wait between two slots, the job's
-        limit (a run may last that long while later slots skip) and an
-        hour: 4 h for an hourly job with the default 2 h limit."""
+        The age is now the widest gap between two hours that hold a
+        slot, the job's limit (a run may last that long while later
+        slots skip) and an hour: 4 h for an hourly job with the default
+        2 h limit. The gap counts hours, so a 5-minute job has 1 h."""
         for schedule, limit, fresh, stale in (
                 ("15 * * * *", "", 3, 5),         # 1 h + 2 h + 1 h
                 ("*/5 * * * *", "5m", 1, 3),      # 1 h + 5 m + 1 h
