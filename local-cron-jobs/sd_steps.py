@@ -364,8 +364,9 @@ def runner(environ, steps: list[str], run=subprocess.run) -> int:
                          stdout=out, stderr=subprocess.STDOUT).returncode
             out.seek(0)
             kept = list(out)
-        # The step's outcome line says its run reached the trap that files
-        # its own report from its own log. Its SD_REPORT_ lines stop here
+        # The step's outcome line says a retry record or a report holds
+        # its run: cron-jobs.sh saves the record before it prints the line,
+        # and files the report from the step's own log. Its SD_REPORT_ lines stop here
         # then, or this runner files each finding a second time, and so do
         # its wrapper's `[<step>] ` lines: they hold a time, and the
         # runner's last error line quoted `[<step>] <time> FAILED rc=N`, a

@@ -343,7 +343,7 @@ job_file() {
 DEFAULT_JOB_TIMEOUT=2h
 # Seconds launchd's ExitTimeOut leaves past the grace for the EXIT trap's
 # outcome and retry record. The report and push may run past it: the
-# record is on disk before they start (file_run_report).
+# record is on disk before they start (save_run_record).
 EXIT_REPORT_ROOM=30
 
 # A whole number as plain decimal, or fail: digits only, at most MAX.
@@ -1019,24 +1019,30 @@ queue_append() { # file, newline-terminated text
   ) > "$tmp" && mv -f "$tmp" "$1" || { rm -f "$tmp"; return 1; }
 }
 
-# Files this run's report. The retry record goes to
-# .<job>.reporting.<run> first, so launchd's KILL during the report's
-# bound leaves it for the next run's replay; .unreported takes it only
-# once the report fails, and stays untouched by a report that lands.
-# One file per run: an older record the replay could not move never
-# shares a name with this run's.
-file_run_report() { # job, log offset, run identity, start, end, exit
-  local inflight="$LOG_DIR/.$1.reporting.$3" own=""
+# This run's retry record, .<job>.reporting.<run>, saved before the run
+# prints its outcome line. A runner reads that line as "a record or a
+# report holds this step's run" and drops the step's lines (sd_steps.py):
+# printed first, a step that stopped before its record lost its finding
+# (sd:15853). launchd's KILL during the report's bound leaves the record
+# for the next run's replay too. One file per run: an older record the
+# replay could not move never shares a name with this run's.
+save_run_record() { # job, log offset, run identity, start, end, exit
+  local inflight="$LOG_DIR/.$1.reporting.$3"
   if printf '%s %s %s %s %s\n' "$2" "$3" "$4" "$5" "$6" > "$inflight.tmp" \
       && mv -f "$inflight.tmp" "$inflight"; then
-    own=1
     drop_carry "$1"
   else
     rm -f "$inflight.tmp"
   fi
+}
+
+# Files this run's report, whose retry record save_run_record wrote.
+# .unreported takes the record only once the report fails, and stays
+# untouched by a report that lands.
+file_run_report() { # job, log offset, run identity, start, end, exit
   if record_run_report "$1" "$3" "$4" "$5" "$6" "$2" \
       || report_unrecorded "$1" "$2" "$3" "$4" "$5" "$6"; then
-    [ -z "$own" ] || rm -f "$inflight"
+    rm -f "$LOG_DIR/.$1.reporting.$3"
     drop_carry "$1"
   fi
 }
@@ -1448,7 +1454,7 @@ stop_workload() { # job
 LOCK_RELEASE='use Fcntl ":flock"; for my $fd (8, 9) { open(my $fh, ">&=", $fd) or next; flock($fh, LOCK_UN) }'
 
 exec_exit() {
-  local code=$? owed="$EXEC_JOB" keep_lock=""
+  local code=$? owed="$EXEC_JOB" keep_lock="" ended=""
   if [ -n "$EXEC_JOB" ]; then
     # A run that still owes an outcome here did not reach the end of
     # `cmd_exec`, so it failed whatever the shell's status happens to be. The
@@ -1466,6 +1472,8 @@ exec_exit() {
       echo "SD_REPORT_ATTENTION: $INTERRUPTED"
     fi
     prestart_safe "job setup"
+    ended="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    save_run_record "$owed" "$EXEC_OFFSET" "$EXEC_RUN" "$EXEC_STARTED" "$ended" "$code"
     echo "[$EXEC_JOB] $(date '+%Y-%m-%dT%H:%M:%S%z') FAILED rc=$code"
     notify_failure "$EXEC_JOB" "$code" || true
     record_outcome "$EXEC_JOB" "$code"
@@ -1474,8 +1482,6 @@ exec_exit() {
   stop_tee
   [ -z "$owed" ] || error_mark "$owed" "$EXEC_OWN_OFFSET" "$code"
   # The report, once: the normal end clears EXEC_JOB before it files its own.
-  local ended
-  ended="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   [ -z "$owed" ] || file_run_report "$owed" "$EXEC_OFFSET" "$EXEC_RUN" "$EXEC_STARTED" "$ended" "$code"
   [ -z "$owed" ] || push_at_risk "$owed" "$code" "$EXEC_OWN_OFFSET" \
     "${EXEC_IN_JOB:+$INTERRUPTED; }" || true
@@ -2178,13 +2184,18 @@ if attrs:
     rc=1
   fi
 
+  # The retry record first: the outcome line below says one holds this run.
+  local report_ended
+  report_ended="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   if [ "$rc" -ne 0 ]; then
     # No agent, or one whose quarantine did not clear: none started.
     prestart_safe "agent check"
+    save_run_record "$job" "$report_offset" "$report_run" "$report_started" "$report_ended" "$rc"
     echo "[$job] $(date '+%Y-%m-%dT%H:%M:%S%z') FAILED rc=$rc"
     breaker_record "$job" "$rc"
   else
     breaker_record "$job" "$rc"
+    save_run_record "$job" "$report_offset" "$report_run" "$report_started" "$report_ended" "$rc"
     echo "[$job] $(date '+%Y-%m-%dT%H:%M:%S%z') done"
   fi
   # The exit code this run reached, written down by the run that reached it.
@@ -2194,8 +2205,6 @@ if attrs:
   EXEC_JOB=""
   stop_tee
   [ "$rc" -eq 0 ] || error_mark "$job" "$own_offset" "$rc"
-  local report_ended
-  report_ended="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   # A bare offset this run carried goes only once its report is filed or
   # saved as a full line, which holds that offset (drop_carry).
   file_run_report "$job" "$report_offset" "$report_run" "$report_started" "$report_ended" "$rc"

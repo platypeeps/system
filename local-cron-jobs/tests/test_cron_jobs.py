@@ -743,6 +743,24 @@ class RunnerStepFailureTest(unittest.TestCase):
         self.assertEqual(marks[1], marks[0])
         self.assertRegex((fx.logs / "parent.log").read_text(), r"(?m)^\[child\] cannot open the lock file ")
 
+    def test_a_step_killed_after_its_outcome_line_left_its_record(self):
+        """The runner reads a step's outcome line as "a record or a
+        report holds this run" and drops the step's lines. The line was
+        printed before the retry record was saved: a step that stopped
+        between the two lost its finding, and the runner's `data safe`
+        grade was all that was left of a failed backup."""
+        fx = self.parent_of("echo 'verify failed: the copy differs'; exit 7")
+        # The last-error helper runs between the outcome line and the
+        # report: this one kills the step's wrapper there.
+        (fx.folder / "last_error.py").write_text("import os, signal\nos.kill(os.getppid(), signal.SIGKILL)\n")
+        result = fx.exec_job("parent")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertRegex((fx.logs / "child.log").read_text(), r"(?m)^\[child\] \S+ FAILED rc=7$")
+        records = sorted(fx.logs.glob(".child.reporting.*"))
+        self.assertEqual(len(records), 1, "the step's outcome line stands, and no record holds its run")
+        offset, run, _, _, code = records[0].read_text().split()
+        self.assertEqual((offset, code, records[0].name), ("0", "7", f".child.reporting.{run}"))
+
     def test_output_with_no_last_newline_takes_no_wrapper_line_with_it(self):
         """The step's last output had no newline, so the wrapper's
         `[<step>] <time> FAILED rc=N` joined it and passed the filter."""
