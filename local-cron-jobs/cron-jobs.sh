@@ -3189,8 +3189,13 @@ USAGE="usage: cron-jobs.sh list [job]|dirs|install <job>|--all|verify [job]|unin
 # ../../x` printed any .log file on the machine, and `list ../../x`
 # loaded any .job file, which runs its text. The night triage's model
 # holds these verbs.
+# A space or a wildcard too: `status` splits its argument on spaces, so
+# `x .hidden` passed as one string and then named a dot file.
 plain_job() { # name, the verb's usage words
-  case "$1" in */* | .*) echo "usage: cron-jobs.sh $2: <job> is a job's name, no path" >&2; return 1 ;; esac
+  case "$1" in
+    */* | .* | *[[:space:]]* | *\** | *\?* | *\[*)
+      echo "usage: cron-jobs.sh $2: <job> is one job's name: no path, space or wildcard" >&2; return 1 ;;
+  esac
 }
 
 case "${1:-}" in

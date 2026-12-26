@@ -820,8 +820,22 @@ class LogsVerbTest(unittest.TestCase):
                     result = self.verb(verb, name)
                     self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                     self.assertEqual(result.stdout, "")
-                    self.assertEqual(result.stderr, f"usage: cron-jobs.sh {usage}: <job> is a job's name, no path\n")
+                    self.assertEqual(result.stderr, f"usage: cron-jobs.sh {usage}: <job> is one job's name: "
+                                                    "no path, space or wildcard\n")
                     self.assertEqual([p.name for p in self.fx.home.iterdir() if p.name in ("loaded", "ran")], [])
+
+    def test_a_name_with_a_space_or_a_wildcard_is_refused(self):
+        """`status` splits its argument on spaces: `status "x .hidden"`
+        passed the check as one string and then read `.hidden.log`, and
+        `status "*"` expanded in the folder the caller stood in."""
+        for verb, usage in (("status", "status [job]"), ("list", "list [job]"), ("run", "run <job>"),
+                            ("exec", "exec <job>"), ("logs", "logs <job> [lines]")):
+            for name in ("x .hidden", "x\t.hidden", "x\n.hidden", "*", "x .*", "dem?", "[d]emo"):
+                with self.subTest(verb=verb, name=name):
+                    result = self.verb(verb, name)
+                    self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+                    self.assertEqual(result.stderr, f"usage: cron-jobs.sh {usage}: <job> is one job's name: "
+                                                    "no path, space or wildcard\n")
 
     def test_a_plain_name_still_tails_its_log(self):
         result = self.logs("demo")
