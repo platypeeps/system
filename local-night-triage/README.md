@@ -47,14 +47,24 @@ into `<config>/cron-jobs/jobs/`, list `night-triage` in the machine's
 3. **Triage.** `claude -p` on Sonnet reads the alerts, the Operations, this
    machine section of `sd today`, and local status. A failed `sd today`
    fails the run. Operator ruling "Repair
-   and file": it may rerun a failed job, restart a service, clear a cron log
-   file it proves stale, and file a code bug with `sd task add` in the owning
+   and file": it may rerun a failed job, restart a service, and file a code
+   bug with `sd task add` in the owning
    repository (`--belongs-to` the system or pack checkout on a satellite).
    A delete, restart or rerun a hub session can do but this run cannot
    goes to a `--kind followup --ref hub:<host>-<slug>` item, answered
    `filed`; `operator` is left for what needs the person (sd:8969).
    It holds no merge, push, sudo, scheduled-job, permission, mail, Slack or
    credential tool, and no alert writer. It replies with one answer per alert.
+   Its file tools read the system checkout and `~/.local/state/system`
+   only (`--restricted`, `--add-dir`), and a deny list keeps them off
+   secret files (`.env`, key files, `secrets/`). It holds no `tail`: a log
+   outside those folders is a hub session's to read, so such a repair ends
+   as `filed`. It removes no file: a live lock and a queued report sit in
+   the cron logs folder, so a stale file there goes to a hub session the
+   same way, with the rule in the item: a job's log goes only when no
+   `.unreported` or `.reporting.*` record names it. It holds no `ps`: `ps -p <pid>` prints a whole command line.
+   The denies on `pgrep` are best effort; the prompt names the forms that
+   print no arguments or environments (sd:15853).
 4. **Settle.** Each alert gets one note, which releases the claim. The
    note carries `--if-revision` of the state judged, and the acknowledge
    `--if-revision` of the state the note left: a writer in between

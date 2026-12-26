@@ -70,7 +70,7 @@ def unit(name):
     adds suffixes (`.tmp`, a run id, a new kind), so no parse can tell
     `a.b`'s `.a.b.unreported` from a kind of `a`'s; `a`, `a.b` and each
     file of either are one unit, kept or moved whole (sd:14065 review).
-    A shared file is a unit no job holds: `failures` and `watchdog-stale`.
+    A shared file is a unit no job holds: `failures`.
     """
     return name[1:].split(".", 1)[0] if name.startswith(".") else name.split(".", 1)[0]
 

@@ -370,6 +370,13 @@ def main(argv):
             print(f"repo-sync.sh follow: skipped, nothing moved: {refusal}; the next run tries again")
             return 0
         print(f"repo-sync.sh {verb}: refused, nothing moved: {refusal}", file=sys.stderr)
+        # follow's grade, as its own refusals print it (follow_safe in
+        # repo-sync.sh): not beside the marker of an unfinished follow.
+        marker = state_home(env) / "repo-sync" / "follow-intent"
+        if verb == "follow" and marker.exists():
+            print(f"follow  : an earlier follow is unfinished ({marker}), so this run does not say the data is safe")
+        elif verb == "follow":
+            print("SD_REPORT_ATTENTION: data safe, one step failed: follow refused, nothing moved")
         if refusal.manual:
             print(MANUAL, file=sys.stderr)
         return 1

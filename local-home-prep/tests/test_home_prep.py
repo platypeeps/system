@@ -237,6 +237,27 @@ class HomePrep(unittest.TestCase):
         servers = json.loads(flag["--mcp-config"])["mcpServers"]
         self.assertEqual(list(servers), ["workspace-mcp"])
 
+    #: The secret files no file tool may read: --restricted drops the
+    #: operator's own Read deny rules, so the job carries them (sd:15853).
+    SECRET_DENIES = ["Read(//**/.env)", "Read(//**/.env.*)", "Read(//**/*.env)", "Read(//**/.envrc)",
+                     "Read(//**/secrets/**)", "Read(//**/*.key)",
+                     "Read(//**/*-key.pem)", "Read(//**/*.p12)", "Read(//**/*.pfx)", "Read(//**/id_rsa)",
+                     "Read(//**/id_ecdsa)", "Read(//**/id_ed25519)", "Read(//**/.netrc)", "Read(//**/.pypirc)",
+                     "Read(~/.ssh/**)", "Read(~/.config/gh/hosts.yml)", "Read(~/.aws/credentials)"]
+
+    def test_the_model_reads_no_secret_file(self):
+        """The model reads the repos HOME_PREP_REPOS names with its file
+        tools, and nothing kept them off a secret file there."""
+        chore = self.add("Fill the softener with salt", "--no-repo")
+        result_ = self.run_job(reply=result(prepped(chore)))
+        self.assertEqual(result_.returncode, 0, result_.stdout + result_.stderr)
+        args = self.claude_args()
+        self.assertEqual(args[args.index("--disallowedTools") + 1].split(), [
+            "Write", "Edit", "NotebookEdit", "mcp__workspace-mcp__send_gmail_message",
+            "mcp__workspace-mcp__modify_gmail_message_labels", "mcp__workspace-mcp__manage_drive_access",
+            "mcp__workspace-mcp__set_drive_file_permissions", "mcp__workspace-mcp__get_drive_shareable_link",
+        ] + self.SECRET_DENIES)
+
     def test_the_prompt_names_the_one_bash_command_the_run_holds(self):
         """dontAsk denies any other Bash call, and a denial is an attention line in the job's report."""
         chore = self.add("Fill the softener with salt", "--no-repo")

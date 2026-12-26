@@ -47,8 +47,9 @@ usage: health-check.sh run|check|test
 
 checks:
   - app crash reports (.ips) from the last day, one count per process, no
-    JetsamEvent and no abort a timeout sent, kernel panics from the last
-    week (~/Library and /Library DiagnosticReports)
+    JetsamEvent and no abort a timeout sent; a process with one report is
+    a note; kernel panics from the last week (~/Library and /Library
+    DiagnosticReports)
   - launchd: every loaded $SYSTEM_TOOLS_LABEL_PREFIX.* (default
     local.system-tools.*) job/agent whose last exit was nonzero
   - disk0 SMART status, NVMe wear/media errors via smartctl if installed
@@ -281,11 +282,17 @@ if [ -s "$TMPD/panics" ]; then
     "$(sed 's|.*/||; s/^/kernel panic report(s) in the last 7 days: /' "$TMPD/panics")"
 fi
 if [ -s "$TMPD/crashes" ]; then
+  # A process that crashed again within the day is the finding. One report
+  # of a process is nothing to act on, and each night's other one-off
+  # changed the report's reason: a note, which the job log keeps (sd:15853).
   # The whole name: a process name can hold spaces.
-  apps=$(sort "$TMPD/crashes" | uniq -c | sort -rn | awk '{ n = $1; sub(/^ *[0-9]+ /, ""); printf "%s(%s) ", $0, n }')
-  finding "app crash report(s) in the last day: $apps" \
-    "read the report in Console.app > Crash Reports; if one app repeats, update or reinstall it" \
-    "$(sort -u "$TMPD/crashes" | sed 's/^/app crash report(s) in the last day: /')"
+  sort "$TMPD/crashes" | uniq -c | sort -rn | sed 's/^ *//' > "$TMPD/crash-counts"
+  apps=$(awk '$1 > 1 { n = $1; sub(/^[0-9]+ /, ""); printf "%s(%s) ", $0, n }' "$TMPD/crash-counts")
+  once=$(awk '$1 == 1 { sub(/^[0-9]+ /, ""); printf "%s(1) ", $0 }' "$TMPD/crash-counts")
+  [ -z "$apps" ] || finding "app crash report(s) in the last day: $apps" \
+    "read the report in Console.app > Crash Reports; update or reinstall the app" \
+    "$(awk '$1 > 1 { sub(/^[0-9]+ /, ""); print "app crash report(s) in the last day: " $0 }' "$TMPD/crash-counts")"
+  [ -z "$once" ] || info "app crash report(s) in the last day, one of a process: $once"
 fi
 # An upstream codex defect nothing here can fix: a note with the names and
 # counts, no finding, so it raises no nightly alert (sd:12006).
@@ -327,16 +334,22 @@ for plist in "$HOME"/Library/LaunchAgents/"$LABEL_PREFIX".*.plist; do
   # it. All three keep launchd's evidence, which is the only evidence left for
   # them.
   #
-  # A record that says FAILURE is the fourth case, and testing for success
-  # dropped it. `status` has three returns -- 0 healthy, 1 broken, 3 nothing
-  # installed -- and `&& continue` collapsed 1 and 3 into one fall-through.
-  # A job run by hand that failed records `exit=3` while launchd's last
-  # SPAWNED run exited 0, so the fall-through read `last exit code = 0`,
-  # raised nothing, and the recorded failure was gone: positive evidence of
-  # failure discarded in favour of a counter that never saw the run, which is
-  # the defect class sd:1201 exists to close. A 1 is the job's own answer and
-  # needs no second opinion, so it is a finding here and the launchd
-  # fall-through is skipped.
+  # A record that says FAILURE is the fourth case. `status` has three
+  # returns -- 0 healthy, 1 broken, 3 nothing installed. A job run by hand
+  # that failed records `exit=3` while launchd's last SPAWNED run exited 0.
+  # A 1 is the job's own answer and needs no second opinion, so the launchd
+  # fall-through is skipped. It is no finding here when the job has a job
+  # file: the status sweep below asks the same `status` and names every
+  # such job in one line, and the failed run filed its own report. A line
+  # here stood a failed job in three places (sd:15853). The sweep lists job
+  # files, so a plist whose file is gone is in no sweep line: that one is
+  # named here. `list <job>` prints the file the lookup picks, then exits 0
+  # or 1 as the job loads or not; a path that cannot be read counts as no
+  # file, so the job is named twice, not never. A `list` that printed no
+  # file, or ended in any other code (124 at its bound), did not answer,
+  # whatever path it printed first: that is no evidence either way, so
+  # the finding names the failed job and advises no uninstall. The exit
+  # code is read before the path.
   #
   # Only 0 and 1 are the job's answers. Anything else falls through, which is
   # right for the 3 above and necessary for `bounded`, which returns 124 of
@@ -353,8 +366,18 @@ for plist in "$HOME"/Library/LaunchAgents/"$LABEL_PREFIX".*.plist; do
         "$cron_job" >/dev/null 2>&1 || cron_rc=$?
       case "$cron_rc" in
         0) continue ;;
-        1) finding "launchd: $label reports a failed run that nothing has superseded" \
-             "read ~/.local/state/system/cron-jobs/logs/$cron_job.log and the outcome recorded beside it in logs/.$cron_job.runs; re-run the job by hand to clear it (where launchd prints no coalition, the next passing scheduled run clears it)"
+        1) cron_lrc=0
+           cron_said=$(bounded 15 sh "$TOOLS_ROOT/local-cron-jobs/cron-jobs.sh" list \
+             "$cron_job" 2>/dev/null) || cron_lrc=$?
+           cron_file=$(printf '%s\n' "$cron_said" | sed -n 's/^file: //p' | head -1)
+           cron_read="read ~/.local/state/system/cron-jobs/logs/$cron_job.log and the outcome recorded beside it in logs/.$cron_job.runs"
+           if [ -z "$cron_file" ] || [ "$cron_lrc" -gt 1 ]; then
+             finding "launchd: $label reports a failed run, and the lookup of its job file did not answer" \
+               "$cron_read; cron-jobs.sh list $cron_job says whether a job file defines it"
+           elif [ ! -f "$cron_file" ]; then
+             finding "launchd: $label reports a failed run, and no job file defines it" \
+               "$cron_read; then restore $cron_job.job in the config folder's cron-jobs/jobs/, or remove the agent: cron-jobs.sh uninstall $cron_job"
+           fi
            continue ;;
       esac ;;
   esac

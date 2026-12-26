@@ -18,6 +18,10 @@ PACK="${SD_PACK_ROOT:-$HOME/repos/platypeeps/sd-workflow}"
 QUEUE=nightly
 # Read-only tools only: the model holds no write tool and no `sd` writer.
 TOOLS='Read Grep Glob Bash(sd today:*) Bash(sd task show:*) Bash(sd gate status:*) Bash(df:*) Bash(du:*) Bash(ls:*)'
+# --restricted drops the operator's Read deny rules, so DENY names the secret files, and `sd today snooze`, a write (sd:15853).
+DENY="Write Edit NotebookEdit Bash(sd today*snooze*) Read(//**/.env) Read(//**/.env.*) Read(//**/*.env) Read(//**/.envrc) \
+Read(//**/secrets/**) Read(//**/*.key) Read(//**/*-key.pem) Read(//**/*.p12) Read(//**/*.pfx) Read(//**/id_rsa) Read(//**/id_ecdsa) \
+Read(//**/id_ed25519) Read(//**/.netrc) Read(//**/.pypirc) Read(~/.ssh/**) Read(~/.config/gh/hosts.yml) Read(~/.aws/credentials)"
 
 usage() {
   cat <<'USAGE'
@@ -117,7 +121,7 @@ run() {
       rc=0
       (cd "$ROOT" && st_step 300 "${CLAUDE_BIN:-claude}" -p --model sonnet \
         --restricted --strict-mcp-config --tools 'Read,Grep,Glob,Bash' --add-dir "$@" \
-        --allowedTools "$TOOLS" --disallowedTools 'Write Edit NotebookEdit' < "$tmp/prompt" > "$tmp/reply") || rc=$?
+        --allowedTools "$TOOLS" --disallowedTools "$DENY" < "$tmp/prompt" > "$tmp/reply") || rc=$?
       [ "$rc" -eq 124 ] && [ "$try" -lt 3 ] || break
       echo "nightly-review: the model hung; trying once more" >&2
     done

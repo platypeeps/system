@@ -904,12 +904,85 @@ class NightTriage(unittest.TestCase):
         self.assertEqual(args[args.index("--model") + 1], "sonnet")
         self.assertIn("Write Edit", args[args.index("--disallowedTools") + 1])
 
-    def test_the_prompt_never_clears_a_waiting_report(self):
-        # A `.<job>.unreported` or `.<job>.reporting.<run>` record outlives
-        # the run that wrote it by design: the next run replays it. Its
-        # owning process is gone, so "proven stale" would clear it.
+    #: The secret files no file tool may read: --restricted drops the
+    #: operator's own Read deny rules, so the job carries them (sd:15853).
+    SECRET_DENIES = ["Read(//**/.env)", "Read(//**/.env.*)", "Read(//**/*.env)", "Read(//**/.envrc)",
+                     "Read(//**/secrets/**)", "Read(//**/*.key)",
+                     "Read(//**/*-key.pem)", "Read(//**/*.p12)", "Read(//**/*.pfx)", "Read(//**/id_rsa)",
+                     "Read(//**/id_ecdsa)", "Read(//**/id_ed25519)", "Read(//**/.netrc)", "Read(//**/.pypirc)",
+                     "Read(~/.ssh/**)", "Read(~/.config/gh/hosts.yml)", "Read(~/.aws/credentials)"]
+
+    def tool_lists(self, home):
+        self.given({}, [])
+        self.assertEqual(self.run_job(HOME=str(home)).returncode, 0)
+        args = (self.tmp / "args").read_text().splitlines()
+
+        def rules(name):
+            text = args[args.index(name) + 1].replace(str(self.folder.parent), "<checkout>").replace(str(home), "~")
+            return re.findall(r"Bash\([^)]*\)|\S+", text)
+        return args, rules
+
+    def test_the_run_reads_the_checkout_and_the_state_folder_and_no_secret_file(self):
+        """Every rule the run holds. `tail` read any file on the machine,
+        and nothing denied a secret file inside the working folder. It
+        holds no delete: `rm -f <logs>/*` reached a live `.<job>.flock`
+        and a queued report, and only the prompt's words stood between."""
+        home = self.tmp / "home"
+        (home / ".local/state/system").mkdir(parents=True)
+        args, rules = self.tool_lists(home)
+        self.assertEqual(args[args.index("--tools") + 1], "Read,Grep,Glob,Bash")
+        self.assertEqual(args[args.index("--add-dir") + 1], f"{home}/.local/state/system")
+        cron = "<checkout>/local-cron-jobs/cron-jobs.sh"
+        self.assertEqual(rules("--allowedTools"), [
+            "Read", "Grep", "Glob", "Bash(sd today:*)", "Bash(sd task show:*)", "Bash(sd note list:*)",
+            "Bash(sd reports list:*)", "Bash(sd gate status:*)", "Bash(sd task add:*)",
+            f"Bash({cron} status:*)", f"Bash({cron} list:*)", f"Bash({cron} logs:*)", f"Bash({cron} run:*)",
+            "Bash(<checkout>/local-health-check/health-check.sh check:*)",
+            "Bash(launchctl print:*)", "Bash(launchctl list:*)", "Bash(launchctl kickstart:*)",
+            "Bash(df:*)", "Bash(du:*)", "Bash(ls:*)", "Bash(pgrep:*)",
+            "Bash(git status:*)", "Bash(git log:*)"])
+        self.assertEqual(rules("--disallowedTools"), [
+            "Write", "Edit", "NotebookEdit", "Bash(sudo:*)", "Bash(git push:*)", "Bash(gh:*)", "Bash(sd-ship:*)",
+            "Bash(crontab:*)", "Bash(sd today*snooze*)", "Bash(git*--output*)",
+            "Bash(pgrep* -l*)", "Bash(pgrep* -fl*)", "Bash(pgrep* -a*)",
+        ] + self.SECRET_DENIES)
+        # No rule names `rm`: with no allow rule an unattended run removes
+        # nothing, so no deny is needed for it either.
+        self.assertEqual([rule for rule in rules("--allowedTools") + rules("--disallowedTools") if re.search(r"\brm\b", rule)], [])
+        # No `ps` either: `ps -p <pid>` prints the whole command line on
+        # macOS, and no pattern bounds `ps aux` or `ps -ef`.
+        self.assertEqual([rule for rule in rules("--allowedTools") + rules("--disallowedTools") if re.search(r"\bps\b", rule)], [])
+
+    def test_a_machine_with_no_state_folder_adds_no_working_folder(self):
+        home = self.tmp / "bare-home"
+        home.mkdir()
+        self.assertNotIn("--add-dir", self.tool_lists(home)[0])
+
+    def test_the_prompt_names_the_process_checks_that_print_no_secret(self):
         prompt = (FOLDER / "prompt.md").read_text()
-        self.assertIn("never a `.<job>.unreported` or `.<job>.reporting.<run>`", prompt)
+        self.assertIn("Never print process arguments or environments (`pgrep -fl`, `pgrep -a`): they hold secrets.",
+                      prompt)
+        self.assertIn("Ask whether a process lives with `pgrep -x NAME` or `pgrep -q -x NAME`, "
+                      "and read a job's state with `launchctl print`.", prompt)
+        self.assertIsNone(re.search(r"\bps\b", prompt), "the run holds no `ps`: it prints whole command lines")
+        self.assertIn("you hold no `tail` or `cat`", prompt)
+
+    def test_the_prompt_names_no_file_removal(self):
+        """The run removes no file: a stale lock or log is a finding it
+        hands to a hub session. A `.<job>.unreported` or
+        `.<job>.reporting.<run>` record is no stale file: it outlives
+        its run by design, and the next run replays it."""
+        prompt = (FOLDER / "prompt.md").read_text()
+        for words in ("clear a file", "rm -f", "prove it stale"):
+            self.assertNotIn(words, prompt)
+        self.assertIn("remove a stale lock or log in `~/.local/state/system/cron-jobs/logs/`", prompt)
+        self.assertIn("never a `.<job>.unreported` or `.<job>.reporting.<run>` record", prompt)
+        # A job's log is a queued report's evidence: each record holds
+        # a byte offset into it, so the item says when the log may go.
+        self.assertIn("A job's log `<job>.log` is a queued report's evidence while a `.<job>.unreported` or "
+                      "`.<job>.reporting.*` record is there: each holds a byte offset into it. "
+                      "Write that into the item: remove the log only when no such record names it, "
+                      "or leave it to the rotation.", prompt)
 
     def test_the_prompt_names_this_machine_and_its_operations(self):
         self.given({"1": report("node1")}, [{"id": 1, "outcome": "filed", "summary": "s", "item": "sd:7"}])

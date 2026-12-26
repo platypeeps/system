@@ -2257,6 +2257,27 @@ follow_plugins() {
      "$(st_state_dir repo-sync)/plugin-failures.json" "$SSH_CAUSE" < /dev/null)
 }
 
+# A follow that moved nothing, or put each checkout back, says so in the
+# line the report grades by: without it the failed job reads "data at
+# risk" and pushes (sd:6030). No sha or count in it, so a repeat folds
+# into the open report (sd:15853).
+# A run that refuses has not looked at the checkouts. With the marker
+# of an earlier follow left, that follow's move or its way back was not
+# proven: they may be split, so the run does not say safe. A rollback
+# beside such a marker puts them back at a pair whose update never ran.
+follow_safe() { # what happened, [1: an earlier follow's marker stood before this run wrote its own]
+  case "$1" in
+    refused*)
+      echo "follow  : $1"
+      [ ! -e "$FOLLOW_INTENT" ] || set -- "$1" 1 ;;
+  esac
+  if [ "${2:-}" = 1 ]; then
+    echo "follow  : an earlier follow is unfinished ($FOLLOW_INTENT), so this run does not say the data is safe"
+    return 0
+  fi
+  echo "SD_REPORT_ATTENTION: data safe, one step failed: follow $1"
+}
+
 follow() {
   if ! is_satellite; then
     f_plugins=0
@@ -2280,7 +2301,7 @@ follow() {
       return 0
     fi
     flag "!!! refused: cannot fetch the hub-pin tag in $f_sys: $(grep -v '^\[step ' "$TMPD/err" | tail -1)"
-    echo "follow  : refused, nothing moved"
+    follow_safe "refused, nothing moved"
     return 1
   fi
   f_tag=$(git -C "$f_sys" rev-parse FETCH_HEAD)
@@ -2288,7 +2309,7 @@ follow() {
   f_pack_sha=$(git -C "$f_sys" cat-file tag "$f_tag" 2>/dev/null | sed -n 's/^pack=//p' | head -1)
   if ! printf '%s\n' "$f_pack_sha" | grep -Eq '^[0-9a-f]{40}([0-9a-f]{24})?$'; then
     flag "!!! refused: the hub-pin tag carries no pack=<sha> line, so the pair is unknown"
-    echo "follow  : refused, nothing moved"
+    follow_safe "refused, nothing moved"
     return 1
   fi
   : > "$TMPD/moves"
@@ -2308,7 +2329,7 @@ follow() {
   fi
   if [ "$f_failed" -gt 0 ]; then
     cat "$TMPD/says"
-    echo "follow  : refused, nothing moved"
+    follow_safe "refused, nothing moved"
     return 1
   fi
   if [ ! -s "$TMPD/moves" ]; then
@@ -2316,7 +2337,11 @@ follow() {
     # an update not proven, so it runs the stages again.
     if [ ! -e "$FOLLOW_INTENT" ]; then
       cat "$TMPD/says"
-      [ -z "$f_unlocked" ] || { echo "follow  : at the hub's pin; a read-only lock failed, named above"; return 1; }
+      [ -z "$f_unlocked" ] || {
+        echo "follow  : at the hub's pin; a read-only lock failed, named above"
+        follow_safe "at the hub's pin, a read-only lock failed"
+        return 1
+      }
       return 0
     fi
     echo "follow: at the hub's pin, but a follow's update was not proven ($FOLLOW_INTENT); updating again" >> "$TMPD/says"
@@ -2329,9 +2354,10 @@ follow() {
   # shared.md change and stopped before its refresh: refresh again.
   f_prompt=0
   [ ! -e "$FOLLOW_INTENT" ] || f_prompt=1
+  f_earlier=$f_prompt # read before this run writes its own marker; the rollback's grade needs it
   mkdir -p "${FOLLOW_INTENT%/*}" && printf 'system=%s\npack=%s\n' "$f_sys_sha" "$f_pack_sha" \
     > "$FOLLOW_INTENT.tmp" && mv -f "$FOLLOW_INTENT.tmp" "$FOLLOW_INTENT" \
-    || { flag "!!! refused: cannot write $FOLLOW_INTENT; nothing moved"; return 1; }
+    || { flag "!!! refused: cannot write $FOLLOW_INTENT; nothing moved"; follow_safe "refused, nothing moved"; return 1; }
   : > "$TMPD/moved"
   f_back=1
   while IFS=$US read -r f_name f_sha f_dir <&3; do
@@ -2441,6 +2467,7 @@ follow() {
   # proves no update, and only that proof deletes it.
   if [ "$f_back" = 1 ]; then
     echo "follow  : failed; each checkout it moved is back at its old sha, so a migrate note above does not apply; the next run retries"
+    follow_safe "failed, each checkout is back at its old sha" "$f_earlier"
   else
     echo "follow  : failed; $FOLLOW_INTENT stays, so the next run finishes the move and sets up again"
   fi
@@ -3636,10 +3663,14 @@ case "$1" in
           echo "failed: $(head -1 "$fs" | sed 's/^=== //') [$(cksum < "$fs" | cut -d' ' -f1)]"
         done
         # A checkout further behind is the same finding: its counts are left out.
-        # An action's line is left out too (sd:4914).
+        # An action's line is left out too (sd:4914). A LOCAL or DONE branch
+        # line holds the branch and its commit, so each new commit or branch
+        # opened a new report: one fixed line a checkout, the list is in the
+        # report above (sd:15853).
         awk -v acted="$HYG_TMP/acted" 'BEGIN { while ((getline l < acted) > 0) done[l] = 1 }
              /^=== /{ h = substr($0, 5); next } /^  note: /||/^$/{ next } /^---/{ h = ""; next }
              $0 in done { next }
+             h != "" && /^  (LOCAL|DONE) +branch / { print "hygiene: " h ": branches wait to land or go; the report lists them"; next }
              h != "" { sub(/is [0-9]+ commit\(s\) behind/, "is behind"); sub(/\([0-9]+ local commit\(s\)\)/, "(local commits)")
                        print "hygiene: " h ": " $0 }' "$HYG_OUT"
       } | awk -v p="SD_REPORT_ATTENTION: repo-sync on $(hostname -s): " 'NF && !seen[$0]++ { print p $0 }'

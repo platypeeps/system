@@ -25,7 +25,10 @@ usage: sd_steps.py shadow-sync|skill-intake|runner STEP...|calendars STEP...|hel
                 a `!name` line in this machine's <profile>.cron drops is
                 skipped and named on every run, record or none. A failed
                 step does not stop the next; the runner exits 1 when any
-                failed. While a step it would run keeps a calendar of
+                failed, with one `SD_REPORT_ATTENTION: data safe, one step
+                failed: <step>` line each. A step's own SD_REPORT_ lines
+                stay out of the runner's log: the step's report files
+                them. While a step it would run keeps a calendar of
                 its own (not "manual") with its plist installed, the
                 runner runs no step and prints one SD_REPORT_ATTENTION
                 line naming each such file; the steps' calendars run.
@@ -46,6 +49,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -342,6 +346,7 @@ def runner(environ, steps: list[str], run=subprocess.run) -> int:
               + f'; set JOB_SCHEDULE="{MANUAL}" there to run them in order', flush=True)
         return 0
     rc = 0
+    safe = []  # the failed steps that filed their own report; None once one filed none
     for step in steps:
         go, kept_now = plan(environ, step, run, lambda line: print(line, flush=True))
         if kept_now:
@@ -353,9 +358,49 @@ def runner(environ, steps: list[str], run=subprocess.run) -> int:
         if wanted_jobs(environ) is None:
             print(f"no record of this machine's jobs (~/{WANTED}); running {step}, "
                   "which has a job file", flush=True)
-        # `run` reads the job file and needs no plist.
-        if run(["sh", str(HERE / "cron-jobs.sh"), "run", step], stdin=subprocess.DEVNULL).returncode:
+        # `run` reads the job file and needs no plist. A file, not a pipe:
+        # a daemon the step leaves behind would hold a pipe open.
+        with tempfile.TemporaryFile() as out:
+            failed = run(["sh", str(HERE / "cron-jobs.sh"), "run", step], stdin=subprocess.DEVNULL,
+                         stdout=out, stderr=subprocess.STDOUT).returncode
+            out.seek(0)
+            kept = list(out)
+        # The step's outcome line says a retry record or a report holds
+        # its run: cron-jobs.sh saves the record before it prints the line,
+        # and files the report from the step's own log. Its SD_REPORT_ lines stop here
+        # then, or this runner files each finding a second time, and so do
+        # its wrapper's `[<step>] ` lines: they hold a time, and the
+        # runner's last error line quoted `[<step>] <time> FAILED rc=N`, a
+        # new report each run (sd:15853). A wrapper line also follows
+        # output with no last newline, so it is cut where it starts.
+        # With no outcome line the step ended before its log (its lock is
+        # held, or will not open) and filed nothing: its lines stay, the
+        # only cause anywhere, and a failed one gets a second fixed line.
+        mark = f"[{step}] ".encode()
+        reported = any(re.search(re.escape(mark) + rb"\S+ (done|FAILED rc=\d+)$", line.rstrip(b"\n"))
+                       for line in kept)
+        if reported:
+            cut = (line if mark not in line else line[:line.index(mark)] for line in kept)
+            kept = [line if line.endswith(b"\n") else line + b"\n" for line in cut
+                    if line and not line.startswith((b"SD_REPORT_", f"[.{step}.".encode()))]
+        text = b"".join(kept).decode("utf-8", "replace")
+        print(text, end="" if text.endswith("\n") or not text else "\n", flush=True)
+        if failed:
+            if not reported:
+                safe = None
+                print(f"SD_REPORT_ATTENTION: one step ended before it filed a report: {step}; "
+                      "its lines are in the runner's log", flush=True)
+            elif safe is not None:
+                safe.append(step)
             rc = 1
+    # The runner's own grade: it touched no data. A step's report carries
+    # the step's grade and its push. A step that filed none (its lock
+    # would not open, its wrapper was killed mid-run) sent no push either,
+    # and cron-jobs.sh reads any data-safe line of a run as the run's
+    # grade. So the lines wait for the last step, and one step with no
+    # report leaves none: the runner's failure reads as at risk, and pushes.
+    for step in safe or ():
+        print(f"SD_REPORT_ATTENTION: data safe, one step failed: {step}", flush=True)
     return rc
 
 

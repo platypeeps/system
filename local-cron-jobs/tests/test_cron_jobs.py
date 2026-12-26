@@ -671,6 +671,219 @@ class PromptJobPermissionsTest(unittest.TestCase):
         self.assertIn("run \\`<command>\\` bare in its place", text)
 
 
+class RunnerStepFailureTest(unittest.TestCase):
+    """A runner job runs each step through `cron-jobs.sh run <step>`, and
+    the step files its own report. The runner's report must fold, and it
+    did not while any step output could become its `last error line`:
+    the step wrapper's `[<step>] <time> FAILED rc=N`, an `st_step` line
+    with its clock time, a later step's findings (sd:15853). A runner's
+    report holds the runner's own fixed lines alone."""
+
+    ONE = ["SD_REPORT_ATTENTION: data safe, one step failed: child"]
+    ENDED = "SD_REPORT_ATTENTION: one step ended before it filed a report: child; its lines are in the runner's log"
+
+    def parent_of(self, child_job, steps="child"):
+        fx = Fixture()
+        self.addCleanup(fx.destroy)
+        fx.write_job("child", f'JOB_SCHEDULE="manual"\nJOB_COMMAND="{child_job}"\n')
+        fx.write_job("parent", 'JOB_SCHEDULE="0 3 * * *"\n'
+                               f'JOB_COMMAND="python3 \\"$ROOT/sd_steps.py\\" runner {steps}"\n')
+        return fx
+
+    def two_runs(self, fx):
+        log, marks = fx.logs / "parent.log", []
+        for _ in range(2):
+            before = log.stat().st_size if log.exists() else 0
+            result = fx.exec_job("parent")
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            marks.append(re.findall(r"(?m)^SD_REPORT_[A-Z_]+: .*$", log.read_bytes()[before:].decode()))
+            time.sleep(1.1)  # the lines with a time hold it to the second
+        return marks
+
+    def test_two_failed_runs_of_a_step_end_in_the_same_report_lines(self):
+        # The step grades its data safe, so no push line follows its FAILED
+        # line. Its output differs each run, and holds an `st_step` line.
+        fx = self.parent_of("echo 'SD_REPORT_ATTENTION: data safe, one step failed: probe'; "
+                            "echo the child stopped at \\$(date +%s); "
+                            "echo [step \\$(date +%H:%M:%S)] make exited 2; exit 7", steps="child later")
+        # The step after the failed one runs, and prints a finding of its own.
+        fx.write_job("later", 'JOB_SCHEDULE="manual"\n'
+                              "JOB_COMMAND=\"echo '- local-cron-jobs: FAIL — 2 job(s) whose last run failed'\"\n")
+        marks = self.two_runs(fx)
+        self.assertEqual(marks, [self.ONE, self.ONE])
+        log = (fx.logs / "parent.log").read_text()
+        self.assertEqual(len(set(re.findall(r"(?m)^the child stopped at \d+$", log))), 2, log)
+        self.assertRegex(log, r"(?m)^\[step \d\d:\d\d:\d\d\] make exited 2$")
+        self.assertIn("- local-cron-jobs: FAIL", log)
+        # The wrapper's lines are in the step's own log, which its report reads.
+        self.assertRegex((fx.logs / "child.log").read_text(), r"(?m)^\[child\] \S+ FAILED rc=7$")
+        self.assertNotIn("[child] ", log)
+
+    def test_a_step_that_ends_before_its_log_leaves_its_cause_with_the_runner(self):
+        """A step that cannot take its lock ends before it starts its
+        log or files a report: the common case is a run that still holds
+        it. Its `[<step>] ` lines are then the only cause anywhere, and
+        the runner dropped them with the lines of a step that reported."""
+        fx = self.parent_of("true")
+        fx.logs.mkdir(parents=True, exist_ok=True)
+        with open(fx.logs / ".child.flock", "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = fx.exec_job("parent")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        log = (fx.logs / "parent.log").read_text()
+        self.assertRegex(log, r"(?m)^\[child\] \S+ skipped: previous run still active$")
+        self.assertNotIn("SD_REPORT_", log)
+        self.assertFalse((fx.logs / "child.log").exists(), "the step started no log")
+        # A lock file it cannot open fails the step. No report of the step
+        # says why, so a second fixed line sends the reader to this log.
+        fx = self.parent_of("true")
+        (fx.logs / ".child.flock").mkdir(parents=True)
+        marks = self.two_runs(fx)
+        # No `data safe` line: no report of the step carries a grade.
+        self.assertEqual(marks[0], [self.ENDED])
+        self.assertEqual(marks[1], marks[0])
+        self.assertRegex((fx.logs / "parent.log").read_text(), r"(?m)^\[child\] cannot open the lock file ")
+
+    def test_a_step_killed_after_its_outcome_line_left_its_record(self):
+        """The runner reads a step's outcome line as "a record or a
+        report holds this run" and drops the step's lines. The line was
+        printed before the retry record was saved: a step that stopped
+        between the two lost its finding, and the runner's `data safe`
+        grade was all that was left of a failed backup."""
+        fx = self.parent_of("echo 'verify failed: the copy differs'; exit 7")
+        # The last-error helper runs between the outcome line and the
+        # report: this one kills the step's wrapper there.
+        (fx.folder / "last_error.py").write_text("import os, signal\nos.kill(os.getppid(), signal.SIGKILL)\n")
+        result = fx.exec_job("parent")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertRegex((fx.logs / "child.log").read_text(), r"(?m)^\[child\] \S+ FAILED rc=7$")
+        records = sorted(fx.logs.glob(".child.reporting.*"))
+        self.assertEqual(len(records), 1, "the step's outcome line stands, and no record holds its run")
+        offset, run, _, _, code = records[0].read_text().split()
+        self.assertEqual((offset, code, records[0].name), ("0", "7", f".child.reporting.{run}"))
+
+    def test_a_step_killed_before_its_outcome_line_is_not_graded_safe(self):
+        """A step whose wrapper is killed mid-run filed no report and
+        sent no push. The runner's `data safe` grade held back the
+        runner's push too, so nothing reached the phone."""
+        fx = self.parent_of("echo the copy differs; kill -9 \\$(ps -o ppid= -p \\$PPID)")
+        result = fx.exec_job("parent")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        log = (fx.logs / "parent.log").read_text()
+        self.assertRegex(log, r"(?m)^\[child\] \S+ starting ")
+        self.assertIn("the copy differs\n", log)
+        self.assertNotRegex(log, r"(?m)^\[child\] \S+ (done|FAILED)")
+        self.assertEqual(re.findall(r"(?m)^SD_REPORT_[A-Z_]+: .*$", log), [self.ENDED])
+
+    def test_a_safe_grade_waits_for_every_failed_step(self):
+        """`cron-jobs.sh` reads any `data safe` line of a run as the run's
+        grade and holds the push. Two steps failed: one filed its own
+        report, one filed none. The runner printed the line for the
+        first, so the second reached no phone."""
+        for steps in ("child later", "later child"):
+            with self.subTest(steps=steps):
+                fx = self.parent_of("true", steps=steps)
+                fx.write_job("later", 'JOB_SCHEDULE="manual"\nJOB_COMMAND="echo the copy differs; exit 7"\n')
+                # `child` cannot open its lock file: it files no report.
+                (fx.logs / ".child.flock").mkdir(parents=True)
+                result = fx.exec_job("parent")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                log = (fx.logs / "parent.log").read_text()
+                self.assertEqual(re.findall(r"(?m)^SD_REPORT_[A-Z_]+: .*$", log), [self.ENDED])
+                # The step that reported did so from its own log.
+                self.assertRegex((fx.logs / "later.log").read_text(), r"(?m)^\[later\] \S+ FAILED rc=7$")
+
+    def test_output_with_no_last_newline_takes_no_wrapper_line_with_it(self):
+        """The step's last output had no newline, so the wrapper's
+        `[<step>] <time> FAILED rc=N` joined it and passed the filter."""
+        fx = self.parent_of("printf 'the child stopped'; exit 7")
+        self.assertEqual(self.two_runs(fx), [self.ONE, self.ONE])
+        log = (fx.logs / "parent.log").read_text()
+        self.assertIn("the child stopped\n", log)
+        self.assertNotIn("[child] ", log)
+
+
+class LogsVerbTest(unittest.TestCase):
+    """`logs <job> [lines]` tails one job's log. The name went into a path
+    unchecked, so `logs ../../x` read any `.log` file on the machine, and
+    the night triage's model holds this verb (sd:15853)."""
+
+    def setUp(self):
+        self.fx = Fixture()
+        self.addCleanup(self.fx.destroy)
+        (self.fx.logs / "demo.log").write_text("first\nsecond\nthird\n")
+        (self.fx.logs / ".hidden.log").write_text("a hidden file\n")
+        (self.fx.home / "outside.log").write_text("a file outside the logs folder\n")
+
+    def verb(self, *args):
+        env = {"PATH": self.fx.path(), "HOME": str(self.fx.home), "SYSTEM_TOOLS_CONFIG": str(self.fx.config)}
+        return subprocess.run(["sh", str(self.fx.folder / "cron-jobs.sh"), *args],
+                              env=env, capture_output=True, text=True, timeout=60)
+
+    def logs(self, *args):
+        return self.verb("logs", *args)
+
+    def test_status_list_and_run_take_a_jobs_name_too(self):
+        """One check for every verb the night triage's model holds.
+        `status ../../x` printed the tail of any `.log` file, and
+        `list ../../../x` loaded any `.job` file, which runs its text."""
+        job = self.fx.home / "outside.job"
+        job.write_text('touch "$HOME/loaded"\nJOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="touch $HOME/ran"\n')
+        names = [os.path.relpath(self.fx.home / "outside", base)
+                 for base in (self.fx.folder / "logs", self.fx.config / "cron-jobs" / "jobs")]
+        for verb, usage in (("status", "status [job]"), ("list", "list [job]"), ("run", "run <job>"),
+                            ("exec", "exec <job>")):
+            for name in (*names, str(self.fx.home / "outside"), ".hidden", "..", "a/b"):
+                with self.subTest(verb=verb, name=name):
+                    result = self.verb(verb, name)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual(result.stderr, f"usage: cron-jobs.sh {usage}: <job> is one job's name: "
+                                                    "no path, space or wildcard\n")
+                    self.assertEqual([p.name for p in self.fx.home.iterdir() if p.name in ("loaded", "ran")], [])
+
+    def test_a_name_with_a_space_or_a_wildcard_is_refused(self):
+        """`status` splits its argument on spaces: `status "x .hidden"`
+        passed the check as one string and then read `.hidden.log`, and
+        `status "*"` expanded in the folder the caller stood in."""
+        for verb, usage in (("status", "status [job]"), ("list", "list [job]"), ("run", "run <job>"),
+                            ("exec", "exec <job>"), ("logs", "logs <job> [lines]")):
+            for name in ("x .hidden", "x\t.hidden", "x\n.hidden", "*", "x .*", "dem?", "[d]emo"):
+                with self.subTest(verb=verb, name=name):
+                    result = self.verb(verb, name)
+                    self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+                    self.assertEqual(result.stderr, f"usage: cron-jobs.sh {usage}: <job> is one job's name: "
+                                                    "no path, space or wildcard\n")
+
+    def test_a_plain_name_still_tails_its_log(self):
+        result = self.logs("demo")
+        self.assertEqual((result.returncode, result.stdout), (0, "first\nsecond\nthird\n"), result.stderr)
+        result = self.logs("demo", "1")
+        self.assertEqual((result.returncode, result.stdout), (0, "third\n"), result.stderr)
+
+    def test_a_name_that_is_a_path_is_refused(self):
+        # A name that starts `..` is read under the checkout's logs/ folder.
+        outside = os.path.relpath(self.fx.home / "outside", self.fx.folder / "logs")
+        for name in (outside, str(self.fx.home / "outside"), ".hidden", "..", "a/b"):
+            with self.subTest(name=name):
+                result = self.logs(name)
+                self.assertEqual(result.stdout, "", "the verb read a file its name is a path to")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("usage: cron-jobs.sh logs <job> [lines]", result.stderr)
+
+    def test_a_line_count_that_is_no_number_is_refused(self):
+        for lines in ("x", "-f", "1 /etc/hosts", "+1", ""):
+            with self.subTest(lines=lines):
+                result = self.logs("demo", lines) if lines else self.logs("demo", "")
+                if lines == "":
+                    # An empty count is the default, 40.
+                    self.assertEqual((result.returncode, result.stdout), (0, "first\nsecond\nthird\n"))
+                    continue
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("usage: cron-jobs.sh logs <job> [lines]", result.stderr)
+
+
 class PromptJobResultLineTest(unittest.TestCase):
     """JOB_RESULT_OK: a prompt job judged by its reply's last RESULT: line.
 
@@ -2370,7 +2583,13 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         # list is pinned here. `sd task show` reads the grill item's body
         # for step 5 (sd:12083 review).
         tools = command[command.index("--allowedTools"):]
-        for verb in ("git -C", "sd note list", "sd skill list",
+        # No rule holds -C since sd:15853: it reached every git verb.
+        self.assertNotIn("git -C", tools)
+        # No `git grep` rule either: -O<command> runs a program in every
+        # spelling, so the Grep tool searches in its place.
+        self.assertNotIn("git grep", tools)
+        self.assertIn("--tools Bash,Grep ", command)
+        for verb in ("git log", "git ls-tree", "sd note list", "sd skill list",
                      "sd store items", "sd task add", "sd task note",
                      "sd task show", "sd task status", "sd today",
                      "sd-db repo list", "sd db repo list"):
@@ -2394,7 +2613,7 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
             for new in re.findall(r"Bash\(sd db ([^)]*)\)", text):
                 with self.subTest(job=job.name, grant=new):
                     self.assertIn(f"Bash(sd-db {new})", text)
-        self.assertEqual(granting, ["dependabot-daily.job", "kiss-audit-weekly.job"])
+        self.assertEqual(granting, ["dependabot-daily.job", "kiss-audit-weekly.job", "morning-run.job"])
 
     def test_the_lane_run_example_outwaits_the_lane_unwind(self):
         # pack sd:9392 row 6: a lane run's TERM unwind (GROUP_CLEANUP_SECONDS,
@@ -4389,6 +4608,22 @@ class HostJobsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.installed(), [])
 
+    def test_the_every_spelling_is_no_word_for_all(self):
+        # --every was --all's older spelling, dropped once no caller was
+        # left (sd:15853). It is read as a job's name and names none:
+        # install and verify refuse it, and uninstall removes nothing.
+        self.fx.write_job("shared", self.JOB.format("true"))
+        result = self.run_script("install", "--every")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("no such job '--every'", result.stdout + result.stderr)
+        self.assertEqual(self.installed(), [])
+        self.assertEqual(self.run_script("install", "shared").returncode, 0)
+        verify = self.run_script("verify", "--every")
+        self.assertEqual(verify.returncode, 1, verify.stdout)
+        self.assertIn("missing --every", verify.stdout + verify.stderr)
+        self.run_script("uninstall", "--every")
+        self.assertEqual(self.installed(), [f"{LABEL_PREFIX}.cron.shared.plist"])
+
     def test_a_recorded_profile_refuses_install_all_and_verify_all(self):
         # REGRESSION (sd:3186). --all read every shared job, not the set the
         # machine-setup profile names, so a satellite loaded every hub job.
@@ -4399,7 +4634,7 @@ class HostJobsTest(unittest.TestCase):
         state = self.fx.home / ".config" / "machine-setup"
         state.mkdir(parents=True, exist_ok=True)
         (state / "profile").write_text("satellite\n")
-        for args in (("install", "--all"), ("install", "--every"), ("verify", "--all"), ("verify",)):
+        for args in (("install", "--all"), ("verify", "--all"), ("verify",)):
             result = self.run_script(*args)
             self.assertEqual(result.returncode, 1, args)
             self.assertIn("machine-setup.sh update cron", result.stderr, args)
@@ -4814,12 +5049,16 @@ class EveryRunLeavesAnOutcomeTest(unittest.TestCase):
 
 # The fake `sd`: one line per call, its arguments, then it exits with
 # FAKE_SD_EXIT (0 when unset); FAKE_SD_FAIL_RUN fails that run id alone. FAKE_SD_SLEEP, when set, makes it hang first.
+# FAKE_SD_REFUSE_RUN answers that run id as the hub does a run it filed with other text; FAKE_SD_SLOW_RUN hangs on it.
 # FAKE_SD_PIDS, when set, gets its pid, so a case can end a call it orphaned.
 FAKE_SD = """#!/bin/sh
 [ -z "$FAKE_SD_PIDS" ] || echo $$ >> "$FAKE_SD_PIDS"
 printf '%s\\n' "$*" >> "$FAKE_SD_LOG"
 [ -z "$FAKE_SD_SLEEP" ] || sleep "$FAKE_SD_SLEEP"
 case " $* " in *" --run-id $FAKE_SD_FAIL_RUN "*) [ -z "$FAKE_SD_FAIL_RUN" ] || exit 3 ;; esac
+case " $* " in *" --run-id $FAKE_SD_SLOW_RUN "*) [ -z "$FAKE_SD_SLOW_RUN" ] || sleep 30 ;; esac
+case " $* " in *" --run-id $FAKE_SD_REFUSE_RUN "*) [ -z "$FAKE_SD_REFUSE_RUN" ] ||
+  { echo "sd: this report identity already has different evidence" >&2; exit 1; } ;; esac
 exit "${FAKE_SD_EXIT:-0}"
 """
 
@@ -5368,16 +5607,117 @@ class RunReportTest(unittest.TestCase):
         self.assertGreater(int(rest[1][2]), int(lost_offset))
         self.assertFalse((self.fx.logs / ".demo.unreported").exists())
 
+    def lose(self, command):
+        """One run of `command` whose report the hub does not take."""
+        self.fx.write_job("demo", f'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="{command}"\n')
+        self.exec_job(FAKE_SD_EXIT="3")
+        return self.ingests()[-1]
+
+    def test_lost_reports_file_one_by_one_oldest_first(self):
+        """Each lost run files under its own run id, from its own offset.
+        The hub grades a failed run by the marks after its own start line
+        and answers a run id it already holds with the old result, so one
+        report for the whole queue hid an older run's finding (sd:15853).
+        The cost stays: a slice has no end, so the clean run's report holds
+        the failed run's lines too (pack sd:15878)."""
+        clean, failed, later = self.lose("true"), self.lose("exit 7"), self.lose("true")
+        self.assertEqual((clean[1], failed[1], later[1]), ("0", "7", "0"))
+        self.sd_log.unlink()
+        self.assertEqual(self.exec_job().returncode, 0)
+        *replayed, own = self.ingests()
+        self.assertEqual(replayed, [clean, failed, later])
+        self.assertEqual(own[1], "0")
+        self.assertGreater(int(own[2]), int(later[2]))
+        self.assertFalse((self.fx.logs / ".demo.unreported").exists())
+
+    def test_a_run_the_hub_already_holds_leaves_the_queue(self):
+        """The hub filed a run's report but the runner did not hear so,
+        and its replay reads other text: the hub refuses that identity on
+        every run. The record then held the log's rotation, and every
+        later lost report's place, for good (sd:15853). The hub's own
+        refusal drops that record, named in the log, and no other."""
+        lost = self.lose("exit 7")
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        self.sd_log.unlink()
+        result = self.exec_job(FAKE_SD_REFUSE_RUN=lost[0])
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual([run == lost[0] for run, _, _ in self.ingests()], [True, False])
+        self.assertFalse((self.fx.logs / ".demo.unreported").exists())
+        # In the job's log itself: a hand run attaches the log after the
+        # replay, and a runner drops a step's `[<step>] ` lines.
+        self.assertRegex((self.fx.logs / "demo.log").read_text(),
+                         rf"(?m)^\[demo\] dropped the retry record of run {lost[0]}: the hub already holds its report")
+        self.assertNotIn("dropped the retry record", result.stdout + result.stderr)
+
+    def test_a_run_the_hub_already_holds_does_not_take_the_others_with_it(self):
+        # Only the refused line goes: the runs after it file on, each from
+        # its own offset, and a clean one before it filed already.
+        clean, held, outage = self.lose("true"), self.lose("exit 7"), self.lose("exit 5")
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        self.sd_log.unlink()
+        result = self.exec_job(FAKE_SD_REFUSE_RUN=held[0])
+        self.assertEqual(self.ingests()[:3], [clean, held, outage])
+        self.assertEqual(len(self.ingests()), 4)
+        self.assertFalse((self.fx.logs / ".demo.unreported").exists())
+        self.assertEqual(result.returncode, 0)
+        text = (self.fx.logs / "demo.log").read_text()
+        self.assertEqual(text.count("dropped the retry record of run"), 1, text)
+        self.assertIn(f"dropped the retry record of run {held[0]}: the hub already holds its report", text)
+
+    def test_a_replays_own_error_is_not_this_runs_last_error_line(self):
+        """Under launchd stderr is the job's log, so the replay's own
+        `sd` error lands there. The run's offset was taken before the
+        replay: a run that then failed with no line of its own quoted
+        the earlier run's replay error as its last error line."""
+        lost = self.lose("exit 7")
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="exit 5"\n')
+        log = self.fx.logs / "demo.log"
+        before = log.stat().st_size
+        env = {"PATH": self.fx.path(), "HOME": str(self.fx.home), "SYSTEM_TOOLS_CONFIG": str(self.fx.config),
+               "SD_REPORT_BIN": str(self.sd), "FAKE_SD_LOG": str(self.sd_log), "FAKE_SD_REFUSE_RUN": lost[0]}
+        with log.open("ab") as out:  # the plist's StandardOutPath and StandardErrorPath
+            run = subprocess.run(["sh", str(self.fx.folder / "cron-jobs.sh"), "exec", "demo"],
+                                 env=env, stdout=out, stderr=out, timeout=60)
+        self.assertEqual(run.returncode, 5)
+        said = log.read_bytes()[before:].decode()
+        self.assertIn("sd: this report identity already has different evidence\n", said)
+        self.assertNotIn("last error line", said)
+        # This run's report starts after the replay's lines too.
+        offset = int(self.ingests()[-1][2])
+        self.assertNotIn("different evidence", log.read_bytes()[offset:].decode())
+
+    def test_a_queue_the_hub_does_not_answer_in_time_stays(self):
+        """A lost queue is a lost report. Only the hub's own refusal drops
+        a record: a call past its bound, with this run's own report
+        taken, keeps the queue for the next run (sd:15853 review)."""
+        lost = self.lose("exit 7")
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        self.sd_log.unlink()
+        result = self.exec_job(FAKE_SD_SLOW_RUN=lost[0], CRON_JOBS_REPORT_TIMEOUT="2")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn(False, [run == lost[0] for run, _, _ in self.ingests()], "this run's report was filed")
+        pending = self.fx.logs / ".demo.unreported"
+        self.assertTrue(pending.exists(), (self.fx.logs / "demo.log").read_text() + result.stderr)
+        self.assertEqual(pending.read_text().split()[1], lost[0])
+
+    def test_a_queue_stays_while_the_hub_takes_no_report_at_all(self):
+        # An outage is no refusal: with nothing filed, nothing is dropped.
+        lost = self.lose("exit 7")
+        again = self.lose("exit 7")
+        runs = [line.split()[1] for line in (self.fx.logs / ".demo.unreported").read_text().splitlines()]
+        self.assertEqual(runs, [lost[0], again[0]])
+
     def test_a_replay_that_fails_keeps_every_pending_run(self):
         self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="exit 7"\n')
         self.exec_job(FAKE_SD_EXIT="3")
         self.exec_job(FAKE_SD_EXIT="3")
         pending = (self.fx.logs / ".demo.unreported").read_text().splitlines()
         self.assertEqual(len(pending), 2, pending)
-        first, second = (self.ingests()[i][0] for i in (0, 2))
+        first, second = (self.ingests()[i] for i in (0, 2))
+        self.assertEqual([line.split()[1] for line in pending], [first[0], second[0]])
         self.sd_log.unlink()
         self.exec_job()
-        self.assertEqual([run for run, _, _ in self.ingests()][:2], [first, second])
+        self.assertEqual(self.ingests()[:2], [first, second])
         self.assertEqual(len(self.ingests()), 3)
         self.assertFalse((self.fx.logs / ".demo.unreported").exists())
 
@@ -5392,7 +5732,9 @@ class RunReportTest(unittest.TestCase):
         before = pending.read_bytes()
         os.utime(pending, (1_000_000, 1_000_000))
         self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        # A failure with no refusal in it (an outage, an error): asked once.
         self.exec_job(FAKE_SD_FAIL_RUN=lost)
+        self.assertEqual([run == lost for run, _, _ in self.ingests()], [True, True, False])
         self.assertEqual(pending.read_bytes(), before)
         self.assertEqual(pending.stat().st_mtime, 1_000_000)
 
@@ -6701,18 +7043,25 @@ class WatchdogTest(unittest.TestCase):
         self.agents = self.fx.home / "Library" / "LaunchAgents"
         self.agents.mkdir(parents=True)
 
-    def install(self, job, installed_ago):
-        self.fx.write_job(job, 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+    def install(self, job, installed_ago, schedule="0 3 * * *", limit=""):
+        self.fx.write_job(job, f'JOB_SCHEDULE="{schedule}"\nJOB_COMMAND="true"\n'
+                          + (f'JOB_TIMEOUT="{limit}"\n' if limit else ""))
         plist = self.agents / f"local.system-tools.cron.{job}.plist"
         plist.write_text("<plist/>\n")
         then = time.time() - installed_ago
         os.utime(plist, (then, then))
 
-    def watchdog(self, day="", now=""):
+    def watchdog(self, day="", now="", woke=0):
         # FAKE_DAY stands for the run's date, which the reason must not carry;
-        # FAKE_NOW for the clock the ages are measured from.
+        # FAKE_NOW for the clock the ages are measured from. `woke` is how
+        # long ago, in seconds, the machine booted or woke; 0 is never.
         stub = self.fx.tmp / "day-bin" / "date"
         stub.parent.mkdir(exist_ok=True)
+        at = int(time.time()) - woke if woke else 0
+        sysctl = stub.parent / "sysctl"
+        sysctl.write_text("#!/bin/sh\nshift\nfor key in \"$@\"; do "
+                          f"echo '{{ sec = {at}, usec = 661834 }} Wed Sep 16 08:16:22 2026'; done\n")
+        sysctl.chmod(0o755)
         stub.write_text('#!/bin/sh\n[ -n "$FAKE_DAY" ] && [ "$1" = "+%Y-%m-%d" ] && { echo "$FAKE_DAY"; exit 0; }\n'
                         '[ -n "$FAKE_NOW" ] && [ "$1" = "+%s" ] && { echo "$FAKE_NOW"; exit 0; }\n'
                         'exec /bin/date "$@"\n')
@@ -6923,6 +7272,62 @@ class WatchdogTest(unittest.TestCase):
         self.assertEqual(later, first)
         self.assertEqual(len({" ".join(r) for r in (first, unreadable, finished, finished_again)}), 4,
                          (first, unreadable, finished, finished_again))
+
+    def test_a_job_with_slots_through_the_day_is_stale_within_hours(self):
+        """Every job with no day field had 26 h, so a 5-minute or hourly
+        job that stopped stayed `ok` for up to two days of 10:00 reads.
+        The age is now the widest gap between two hours that hold a
+        slot, the job's limit (a run may last that long while later
+        slots skip) and an hour: 4 h for an hourly job with the default
+        2 h limit. The gap counts hours, so a 5-minute job has 1 h."""
+        for schedule, limit, fresh, stale in (
+                ("15 * * * *", "", 3, 5),         # 1 h + 2 h + 1 h
+                ("*/5 * * * *", "5m", 1, 3),      # 1 h + 5 m + 1 h
+                ("0 */4 * * *", "", 6, 8),        # 4 h + 2 h + 1 h
+                ("30 4,16 * * *", "", 14, 16),    # 12 h + 2 h + 1 h
+                ("30 16,04 * * *", "1h", 13, 15),  # 12 h + 1 h + 1 h
+        ):
+            for hours, word in ((fresh, "ok      demo"), (stale, f"STALE   demo (last finished run {stale}h ago)")):
+                with self.subTest(schedule=schedule, hours=hours):
+                    self.install("demo", 5 * 86400, schedule, limit)
+                    (self.fx.logs / "demo.log").write_text(f"[demo] {self.stamp(hours * 3600 + 60)} done\n")
+                    self.assertIn(word, self.watchdog().stdout)
+
+    def test_a_daily_job_and_one_with_no_limit_keep_26_hours(self):
+        # One slot a day is the old case. With JOB_TIMEOUT=0 a run may
+        # last any time, so only the old age is safe to claim.
+        for schedule, limit in (("0 3 * * *", ""), ("15 * * * *", "0")):
+            with self.subTest(schedule=schedule):
+                self.install("demo", 5 * 86400, schedule, limit)
+                (self.fx.logs / "demo.log").write_text(f"[demo] {self.stamp(25 * 3600)} done\n")
+                self.assertIn("ok      demo", self.watchdog().stdout)
+                (self.fx.logs / "demo.log").write_text(f"[demo] {self.stamp(27 * 3600)} done\n")
+                self.assertIn("STALE   demo (last finished run 27h ago)", self.watchdog().stdout)
+
+    def test_a_machine_that_just_woke_is_given_the_same_age_awake(self):
+        """A laptop asleep overnight runs the watchdog and its missed
+        slots together on wake: the hourly job's last run is hours old
+        and it is not stale yet. Only time awake past the age is."""
+        self.install("demo", 5 * 86400, "15 * * * *")
+        (self.fx.logs / "demo.log").write_text(f"[demo] {self.stamp(9 * 3600)} done\n")
+        self.assertIn("ok      demo", self.watchdog(woke=600).stdout)
+        self.assertIn("ok      demo", self.watchdog(woke=3 * 3600).stdout)
+        self.assertIn("STALE   demo (last finished run 9h ago)", self.watchdog(woke=5 * 3600).stdout)
+        self.assertIn("STALE   demo (last finished run 9h ago)", self.watchdog().stdout)
+
+    def test_a_job_stopped_for_days_is_stale_whatever_the_wake_time(self):
+        """A laptop's watchdog runs at wake, so the machine always woke
+        less than the job's short age ago: an hourly job that stopped a
+        week before read `ok` every morning. Before the short ages it
+        read stale after 26 h, and that stays the ceiling."""
+        self.install("demo", 9 * 86400, "15 * * * *")
+        (self.fx.logs / "demo.log").write_text(f"[demo] {self.stamp(7 * 86400)} done\n")
+        self.assertIn("STALE   demo (last finished run 168h ago)", self.watchdog(woke=3600).stdout)
+        # Under 26 h a fresh wake still gives the job its age awake.
+        (self.fx.logs / "demo.log").write_text(f"[demo] {self.stamp(25 * 3600)} done\n")
+        self.assertIn("ok      demo", self.watchdog(woke=3600).stdout)
+        (self.fx.logs / "demo.log").write_text(f"[demo] {self.stamp(27 * 3600)} done\n")
+        self.assertIn("STALE   demo (last finished run 27h ago)", self.watchdog(woke=3600).stdout)
 
     def test_an_unreadable_run_time_is_stale_not_fresh(self):
         self.install("demo", 3600)

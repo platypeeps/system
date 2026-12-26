@@ -160,6 +160,18 @@ health-check-nightly is manual: its runner runs it (below).
 
 A runner job runs other jobs in order, each through `cron-jobs.sh run`:
 `runner-maintenance-nightly` and `runner-backup-nightly` (sd:13527).
+Each step files its own report from its own log; its `SD_REPORT_ATTENTION`
+lines stay out of the runner's log, so no finding is filed twice, and so
+do its wrapper's `[<step>] <time> ...` lines. A runner's report holds no
+`last error line`: its log holds its steps' output, with clock times and
+other jobs' findings, and a quoted line opened a new report each run. A
+failed step fails the runner with one `data safe, one step failed:
+<step>` line: the step's report carries the step's grade. A step that
+ends before it starts its log (its lock is held, or will not open) files
+no report, so its lines stay in the runner's log, the only cause
+anywhere; a failed one gives `one step ended before it filed a report:
+<step>; its lines are in the runner's log` and no `data safe` line, so
+the runner's failure reads as at risk and pushes.
 Since sd:13704 the runners are scheduled (02:45 and 05:05, their first
 step's old slots) and their steps are manual, so no step runs twice a
 night. A runner runs the steps machine-setup's cron stage wants on its
@@ -187,6 +199,37 @@ scheduled itself or run by a wanted runner with a calendar. A step that
 is neither (its runner waits, a `!runner-…` line drops it, or its copy
 is manual) gets back the calendar it had before the runners, the
 example's `# BASE_SCHEDULE=` line, with a `DIFFERS <step>` line why.
+
+`morning-run` is one unattended Claude run for the hub (sd:15853; the
+command pack's design record of 2026-12-25 for the session automations,
+section 5, pack sd:15859).
+Like `kiss-audit-weekly`, it feeds the pack's own texts to `claude -p` as
+the prompt: `skills/sd-next/references/triage.md`, for each repository
+whose lane the hub hosts, then `health.md`, with the
+`decide-ask-record.md` both follow. Its tool list sets what it may do:
+`sd` reads, `sd task status|note|edit|add`, `sd builds build|cancel`,
+`git log`, `git show` and `health-check.sh check`. It holds no file tool:
+it reads a tracked file with `git show`, so no untracked `.env` in a
+checkout reaches it. It holds no push, lane, review, delete, mail or
+Slack tool and loads no MCP server or settings file. Deny patterns stand
+behind the list: an answer to a waiting question (`sd task note` with
+`--answers`), a hidden Today row, a file `git` writes (`--output`) and
+the secret files a file tool must never read. The pattern on `--answers`
+is a second line: the firm guard is the pack's `SD_NOTE_KINDS`, which the
+job exports from `MR_NOTE_KINDS` (`comment,question,decision`). A pack
+that reads an answering note as the kind `answer` refuses it under that
+list; with an older pack the pattern is the guard. A step
+that needs a tool it lacks gets a note on its item and a row under "needs
+a session"; a question for the operator is filed and waits on the
+dashboard. The reply is the run's report; it asks for attention only when
+a row waits, through two fixed lines, so the same wait folds into the
+open report. The command judges the reply itself, as `JOB_RESULT_OK`
+reads `JOB_PROMPT` jobs only: a `claude` that exits non-zero fails the
+run, and so does a reply whose last `RESULT:` line is not the pack's
+`RESULT: filed <n>, built <n>, asked <n>`, numbers and all. Install it on the hub alone: copy it into the hub's
+`<config>/cron-jobs/jobs/<host>/`, then run
+`cron-jobs.sh install morning-run`. It runs at 09:40, after
+night-triage's 55-minute bound, with a 75-minute limit.
 
 A copy does not follow later fixes to its example. A PR that changes an
 example names, in its body, the commit that ports the change to the
@@ -416,8 +459,21 @@ it never folds into an acknowledged report.
 A report that does not reach the database (no `sd`, the hub down, a database
 error) is not lost: the wrapper posts a macOS notification, pushes to
 [ntfy.sh](https://ntfy.sh) when `NTFY_TOPIC` is set in `notify.conf`, and the
-job's next report starts where the lost one did, so it carries the findings a
-producer will not print again (sd:3537).
+job's next run files it first, so the findings a producer will not print
+again are kept (sd:3537). Several lost reports of one job file one by one,
+oldest first, each under its own run id from its own offset. The hub grades
+a failed run by the lines after that run's own start, and it answers a run
+id it already holds with the old result, so one report for the whole queue
+hid an older run's finding (sd:15853). A slice has no end, so a run that
+waited files the later runs' lines too: a clean run that waited beside a
+failed one files one report too many, until `sd reports ingest` takes an
+end offset (pack sd:15878). The first report that fails stops the replay
+and keeps itself and every later line for the next run: a call past its
+bound, a hub that is down, any other answer. One answer drops a record:
+the hub's refusal of a run it already filed with other text (`this report
+identity already has different evidence`). No later call can pass, and such
+a record held the log's rotation and every later lost report for good.
+That one line goes, named in the log, and the rest of the queue files on.
 
 `status` lists only failures that are still outstanding. A logged failure is
 dropped once the job's own log records a later `[<job>] <ts> done` line, so a

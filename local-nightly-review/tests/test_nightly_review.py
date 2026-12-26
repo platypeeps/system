@@ -9,6 +9,7 @@ first on PATH. Nothing reaches the real model, launchd or the live database.
 import fcntl
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -205,6 +206,24 @@ class NightlyReview(unittest.TestCase):
             # REGRESSION sd:3638 review: git log and git show write a file through --output=<path>.
             self.assertNotIn(writer, tools)
         self.assertIn("Write", args[args.index("--disallowedTools") + 1])
+
+    #: The secret files no file tool may read: --restricted drops the
+    #: operator's own Read deny rules, so the job carries them (sd:15853).
+    SECRET_DENIES = ["Read(//**/.env)", "Read(//**/.env.*)", "Read(//**/*.env)", "Read(//**/.envrc)",
+                     "Read(//**/secrets/**)", "Read(//**/*.key)",
+                     "Read(//**/*-key.pem)", "Read(//**/*.p12)", "Read(//**/*.pfx)", "Read(//**/id_rsa)",
+                     "Read(//**/id_ecdsa)", "Read(//**/id_ed25519)", "Read(//**/.netrc)", "Read(//**/.pypirc)",
+                     "Read(~/.ssh/**)", "Read(~/.config/gh/hosts.yml)", "Read(~/.aws/credentials)"]
+
+    def test_the_model_reads_no_secret_file(self):
+        """The model's file tools reach the checkout, the job logs and
+        every session log, and nothing kept them off a secret file there.
+        The `sd today` rule also reached `sd today snooze`, a write."""
+        result = self.run_job()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        args = self.args.read_text().splitlines()
+        self.assertEqual(re.findall(r"Bash\([^)]*\)|\S+", args[args.index("--disallowedTools") + 1]),
+                         ["Write", "Edit", "NotebookEdit", "Bash(sd today*snooze*)"] + self.SECRET_DENIES)
 
     def test_the_model_inherits_no_permission_or_mcp_server(self):
         # REGRESSION sd:3638 review: --allowedTools only adds grants; inherited Bash or MCP grants still applied.

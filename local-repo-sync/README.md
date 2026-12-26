@@ -539,7 +539,10 @@ and not listed, a checkout that needs a rename, or a hygiene report that
 listed or failed anything prints `SD_REPORT_ATTENTION:` lines at
 the end, one per kind and one per finding: each failed repo, each reconcile
 entry and each listed or failed hygiene line, so a night with fewer findings
-folds into the open report (pack sd:4658). Hygiene's actions (pruned refs and
+folds into the open report (pack sd:4658). A checkout's LOCAL and DONE
+branch lines share one fixed line, `branches wait to land or go; the report
+lists them`: each line holds a branch and its commit, so a new commit or
+branch opened a new report (sd:15853). Hygiene's actions (pruned refs and
 worktrees, deleted landed branches, old lane files) are routine: the job log
 names each one, and they report nothing (sd:4914). The run's report reaches Reports and Today; nothing is mailed
 (sd:3454). Since #200 it exits 1 when half or more of

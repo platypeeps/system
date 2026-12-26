@@ -27,6 +27,9 @@ sys.path.insert(0, str(FOLDER / "tests"))
 from test_pinned import DASHBOARD, SERVE  # noqa: E402
 from test_refresh_drain import GATE_NEW_HOLDER_EACH_CALL, HOSTED_RUNNER, DrainFixture  # noqa: E402
 
+#: The grade of a failed follow that moved nothing (sd:6030).
+SAFE = "SD_REPORT_ATTENTION: data safe, one step failed: follow"
+
 
 # For the make stub: record the HEAD each `make -C <dir> setup` ran at, and
 # fail the first call only, as a pack setup that breaks at the hub's pin.
@@ -1085,6 +1088,7 @@ class FollowTest(unittest.TestCase):
 
         self.assertEqual(heads, (f.head(system), f.head(pack)))
         self.assertIn("read-only lock", result.stdout)
+        self.assertIn(f"{SAFE} at the hub's pin, a read-only lock failed\n", result.stdout)
 
     def test_a_move_that_removes_the_lock_helper_still_locks(self):
         """NEW (review of sd:13544). A pin that moves this script's own
@@ -1165,6 +1169,43 @@ class FollowTest(unittest.TestCase):
         self.assertIn(f"cannot fetch the hub-pin tag in {system}: fatal: unreachable", result.stdout)
         self.assertIn("nothing moved", result.stdout)
         self.assertEqual(old, (f.head(system), f.head(pack)))
+
+    def test_a_follow_that_moved_nothing_says_the_data_is_safe(self):
+        """A failed job with no `data safe` line is titled "data at risk"
+        and pushes to the phone (sd:6030). Follow knows better in two
+        cases and said so only in prose: it refused before a move, or it
+        put each checkout back (sd:15853). The line holds no sha or count,
+        so a repeat folds into the open report."""
+        safe = "SD_REPORT_ATTENTION: data safe, one step failed: follow"
+        f = self.fixture()
+        system, pack, old = self.pair(f)
+        f.set_hub_pin(system, f.advance_origin(system), pack=f.advance_origin(pack))
+        f.wrap_git("before", "*'/a/system '*' fetch'*hub-pin*", 'echo "fatal: unreachable" >&2; exit 128')
+        refused = f.run("follow", expect=1)
+        self.assertIn(f"{safe} refused, nothing moved\n", refused.stdout)
+
+        f = self.fixture()
+        system, pack, old = self.pair(f)
+        f.set_hub_pin(system, f.advance_origin(system), pack=f.advance_origin(pack))
+        back = f.run("follow", expect=1, extra_env={"MAKE_HOOK": FAIL_FIRST_SETUP})
+        self.assertEqual(old, (f.head(system), f.head(pack)))
+        self.assertIn(f"{safe} failed, each checkout is back at its old sha\n", back.stdout)
+
+    def test_a_refused_follow_beside_an_unfinished_move_does_not_say_safe(self):
+        """The marker of an earlier follow means its move, or its way
+        back, was not proven: the checkouts may be split. A run that
+        refuses before it looks at them graded that "data safe ...
+        nothing moved", and the grade stops the at-risk push."""
+        f = self.fixture()
+        system, pack, old = self.pair(f)
+        f.set_hub_pin(system, f.advance_origin(system), pack=f.advance_origin(pack))
+        f.leave_intent(*old)
+        f.wrap_git("before", "*'/a/system '*' fetch'*hub-pin*", 'echo "fatal: unreachable" >&2; exit 128')
+        refused = f.run("follow", expect=1)
+        self.assertNotIn("data safe", refused.stdout)
+        self.assertIn("follow  : refused, nothing moved\n", refused.stdout)
+        self.assertIn("an earlier follow is unfinished", refused.stdout)
+        self.assertTrue(f.intent.exists())
 
     def test_a_pack_sha_it_cannot_fetch_refuses_and_moves_nothing(self):
         """NEW (round 1). The pack sha is fetched before any move: one the
@@ -1562,6 +1603,9 @@ class FollowTest(unittest.TestCase):
         result = f.run("follow", expect=1, extra_env={"MAKE_RC": "1"})
 
         self.assertIn("follow-intent stays, so the next run finishes the move", result.stdout)
+        # A rollback that did not finish proves nothing: no `data safe`
+        # line, so the failed job grades as at risk.
+        self.assertNotIn("data safe", result.stdout)
         self.assertEqual(f"system={pinned[0]}\npack={pinned[1]}\n", f.intent.read_text())
         f.run("follow", expect=0)
         self.assertEqual(pinned, (f.head(system), f.head(pack)))
@@ -1609,6 +1653,30 @@ class FollowTest(unittest.TestCase):
 
         self.assertIn("repo-sync.sh follow: refused, nothing moved", result.stderr)
         self.assertEqual(old, (f.head(system), f.head(pack)))
+        self.assertIn(f"{SAFE} refused, nothing moved\n", result.stdout)
+        # Beside the marker of an unfinished follow the drain's refusal
+        # does not say safe either: the checkouts may be split.
+        f.leave_intent(*old)
+        result = f.run("follow", expect=1, extra_env={"REPO_SYNC_DRAIN_WAIT": "abc"})
+        self.assertNotIn("data safe", result.stdout)
+        self.assertIn(f"follow  : an earlier follow is unfinished ({f.intent}), "
+                      "so this run does not say the data is safe\n", result.stdout)
+
+    def test_a_marker_it_cannot_write_refuses_and_says_the_data_is_safe(self):
+        """The marker goes down before any move, so a failed write moved
+        nothing. It printed no `data safe` line, and the job read as at
+        risk (sd:15853)."""
+        f = self.fixture()
+        system, pack, old = self.pair(f)
+        f.set_hub_pin(system, f.advance_origin(system), pack=f.advance_origin(pack))
+        f.intent.parent.parent.mkdir(parents=True, exist_ok=True)
+        f.intent.parent.write_text("a file where the marker's folder goes\n")
+
+        result = f.run("follow", expect=1)
+
+        self.assertIn("!!! refused: cannot write", result.stdout)
+        self.assertEqual(old, (f.head(system), f.head(pack)))
+        self.assertIn(f"{SAFE} refused, nothing moved\n", result.stdout)
 
     def test_a_busy_satellite_moves_within_one_bounded_window(self):
         """REGRESSION (sd:3265). New ships and gates keep arriving: a hosted
@@ -1930,11 +1998,16 @@ class FollowUpdateTest(unittest.TestCase):
         system, pack, old, pinned = self.moved_pair(f)
         f.leave_intent(*old)
 
-        f.run("follow", expect=1, extra_env={"MAKE_HOOK": FAIL_FIRST_SETUP})
+        result = f.run("follow", expect=1, extra_env={"MAKE_HOOK": FAIL_FIRST_SETUP})
 
         self.assertEqual(old, (f.head(system), f.head(pack)))
         self.assertEqual([], f.update_calls())
         self.assertTrue(f.intent.exists())
+        # Back at a pair whose update never ran: the rollback keeps the
+        # earlier marker's grade, so the failed job reads as at risk.
+        self.assertNotIn("data safe", result.stdout)
+        self.assertIn(f"follow  : an earlier follow is unfinished ({f.intent}), "
+                      "so this run does not say the data is safe\n", result.stdout)
 
         f.set_hub_pin(system, old[0], pack=old[1])
         f.run("follow", expect=0)

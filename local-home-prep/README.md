@@ -33,7 +33,9 @@ repos. Run `preview`, then one `run` by hand, and read the notes. Then copy
    `--allowedTools` does not name. It may read the items and their repos, read
    Gmail, Drive and a spreadsheet's values, make Gmail drafts and make a Google
    Doc. Send, label, share and permission tools are also named in
-   `--disallowedTools`.
+   `--disallowedTools`, and so are the secret files (`.env`, key files,
+   `secrets/`): `--restricted` drops the operator's own Read deny rules
+   (sd:15853). A refused read is a denied tool, as the table below says.
 3. **Apply.** `home_prep.py apply` judges the run by the result object
    `--output-format json` prints, not by the exit code. Then it writes one note
    per item the reply names. The job never moves an item's status.
@@ -54,6 +56,7 @@ A failed read is unknown, never "nothing due".
 | Select | Nothing | Nothing due, or all prepped | Exit 0, no model run | `test_nothing_due_runs_no_model` |
 | Prep | Gmail drafts, Drive docs | `claude -p` fails or times out | No note; exit non-zero; the rerun asks again, and the prompt has the model reuse a draft it made | `test_a_failed_model_run_writes_no_note_and_fails` |
 | Apply | Nothing | Exit 0 with an error subtype, `is_error`, no result object, or no JSON reply | No note; exit 1 | `test_the_result_object_judges_the_run_not_the_exit_code` |
+| Prep | Nothing | The model reads a secret-named file in a repo: `.env`, a key file, or an example such as `.env.example`, which the pattern holds too | The read is refused and the run goes on; Apply reports the denied `Read` as the next rows say, so a prep that reads an example file costs one attention line | `test_the_model_reads_no_secret_file` |
 | Apply | Notes | The model was denied a tool, every item prepped | Exit 0 and one `SD_REPORT_ATTENTION` line naming the tools, so Reports and Today show it | `test_a_permission_denial_with_every_item_prepped_is_an_attention_line` |
 | Apply | The other notes | The model was denied a tool, an item has no prep | The rest are noted; exit 1 naming the item and the tools | `test_a_permission_denial_with_an_item_missing_still_fails_and_names_both` |
 | Apply | Notes | The model was denied a tool, an item's note is a summary alone | The notes are written; exit 1 naming the item and the tools, as the denial may be why nothing was prepared | `test_a_denial_that_left_an_item_with_nothing_prepared_still_fails` |

@@ -343,7 +343,7 @@ job_file() {
 DEFAULT_JOB_TIMEOUT=2h
 # Seconds launchd's ExitTimeOut leaves past the grace for the EXIT trap's
 # outcome and retry record. The report and push may run past it: the
-# record is on disk before they start (file_run_report).
+# record is on disk before they start (save_run_record).
 EXIT_REPORT_ROOM=30
 
 # A whole number as plain decimal, or fail: digits only, at most MAX.
@@ -783,8 +783,13 @@ breaker_record() { # job, exit code; logs the failure unless the breaker is open
 # said `job exited 1` and no more (sd:14613). Appended after stop_tee, so
 # the run's output is all in the log; last_error.py prints nothing on a
 # failure of its own, and the run's exit code stays its own.
+# Not for a runner job (sd_steps.py runner): its log holds its steps'
+# output, with clock times and other jobs' findings, so a quoted line
+# opened a new report each run. Each step files its own report; the
+# runner's holds its own fixed lines alone (sd:15853).
 error_mark() { # job, log offset of this run's own output, exit code
   [ -f "$ROOT/last_error.py" ] || return 0
+  case "${JOB_COMMAND:-}" in *sd_steps.py*" runner "*) return 0 ;; esac
   python3 -I "$ROOT/last_error.py" "$1" "$LOG_DIR/$1.log" "$2" "$3" \
     >> "$LOG_DIR/$1.log" 2>/dev/null 8>&- 9>&- || true
 }
@@ -938,16 +943,34 @@ stop_tee() {
 # database call held the next slots off for as long as it hung. A timeout or
 # failure is logged, returns 1 and leaves the job's exit code alone.
 # CRON_JOBS_REPORT_TIMEOUT is the bound in seconds (default 60).
+# REPORT_REFUSED is 1 after a call the hub answered with its refusal of a
+# run it already filed with other text: the one failure no later call can
+# pass. Its exit code is 1, as for a hub that is down, so the words are
+# the answer (the pack's reporting.py). A bound that expired, any other
+# answer and words that have changed are a failure, which keeps the run.
+REPORT_REFUSED=""
 record_run_report() { # job, run identity, start, end, exit, log offset
-  local report_sd
+  local report_sd said rc=0
+  REPORT_REFUSED=""
   report_sd="${SD_REPORT_BIN:-$(command -v sd 2>/dev/null || true)}"
-  if [ -z "$report_sd" ] || ! st_bounded "${CRON_JOBS_REPORT_TIMEOUT:-60}" \
+  said="$(mktemp 2>/dev/null || echo /dev/stderr)"
+  if [ -z "$report_sd" ]; then
+    rc=1
+  else
+    st_bounded "${CRON_JOBS_REPORT_TIMEOUT:-60}" \
       "$report_sd" reports ingest "$1" --run-id "$2" \
       --started "$3" --ended "$4" --exit-code "$5" --offset "$6" \
-      --log "$LOG_DIR/$1.log" --json >/dev/null; then
-    echo "[$1] report was not recorded in the workflow database; source remains in $LOG_DIR/$1.log (offset $6, run $2)" >&2
-    return 1
+      --log "$LOG_DIR/$1.log" --json >/dev/null 2>"$said" || rc=$?
   fi
+  if [ "$said" != /dev/stderr ]; then
+    cat "$said" >&2
+    [ "$rc" -eq 0 ] || [ "$rc" -eq 124 ] ||
+      ! grep -q 'this report identity already has different evidence' "$said" || REPORT_REFUSED=1
+    rm -f "$said"
+  fi
+  [ "$rc" -ne 0 ] || return 0
+  echo "[$1] report was not recorded in the workflow database; source remains in $LOG_DIR/$1.log (offset $6, run $2)" >&2
+  return 1
 }
 
 # A report that did not reach the database carries findings nothing else
@@ -996,33 +1019,47 @@ queue_append() { # file, newline-terminated text
   ) > "$tmp" && mv -f "$tmp" "$1" || { rm -f "$tmp"; return 1; }
 }
 
-# Files this run's report. The retry record goes to
-# .<job>.reporting.<run> first, so launchd's KILL during the report's
-# bound leaves it for the next run's replay; .unreported takes it only
-# once the report fails, and stays untouched by a report that lands.
-# One file per run: an older record the replay could not move never
-# shares a name with this run's.
-file_run_report() { # job, log offset, run identity, start, end, exit
-  local inflight="$LOG_DIR/.$1.reporting.$3" own=""
+# This run's retry record, .<job>.reporting.<run>, saved before the run
+# prints its outcome line. A runner reads that line as "a record or a
+# report holds this step's run" and drops the step's lines (sd_steps.py):
+# printed first, a step that stopped before its record lost its finding
+# (sd:15853). launchd's KILL during the report's bound leaves the record
+# for the next run's replay too. One file per run: an older record the
+# replay could not move never shares a name with this run's.
+save_run_record() { # job, log offset, run identity, start, end, exit
+  local inflight="$LOG_DIR/.$1.reporting.$3"
   if printf '%s %s %s %s %s\n' "$2" "$3" "$4" "$5" "$6" > "$inflight.tmp" \
       && mv -f "$inflight.tmp" "$inflight"; then
-    own=1
     drop_carry "$1"
   else
     rm -f "$inflight.tmp"
   fi
+}
+
+# Files this run's report, whose retry record save_run_record wrote.
+# .unreported takes the record only once the report fails, and stays
+# untouched by a report that lands.
+file_run_report() { # job, log offset, run identity, start, end, exit
   if record_run_report "$1" "$3" "$4" "$5" "$6" "$2" \
       || report_unrecorded "$1" "$2" "$3" "$4" "$5" "$6"; then
-    [ -z "$own" ] || rm -f "$inflight"
+    rm -f "$LOG_DIR/.$1.reporting.$3"
     drop_carry "$1"
   fi
 }
 
 # Files each pending run's report, oldest first, under the lock. The first
-# that fails stops the replay and keeps itself and every later line. A
-# slice runs to the log's end, so an older one also holds the newer runs'
-# lines; ponytail: no end offset, add one if ingest ever takes it. A bare
-# offset, from a runner before sd:8808, leaves the file in REPLAY_CARRY.
+# that fails stops the replay and keeps itself and every later line, with
+# one exception: a run the hub refuses because it already filed it with
+# other text (REPORT_REFUSED). No later call can pass, so that record held
+# the log's rotation and every later lost report for good (sd:15853). That
+# one line goes, named in the log, and the rest files on.
+# Each run files under its own id. The hub grades a failed run by the
+# marks after that run's own start line, and it answers a run id it
+# already holds with the old result: one report for the whole queue hid
+# an older run's finding.
+# shortcut: no end offset, so a run that waited files the later runs' lines too; give ingest an end (pack sd:15878)
+# A bare offset, from a runner before sd:8808, leaves the file in
+# REPLAY_CARRY.
 replay_unrecorded() { # job
   local pending="$LOG_DIR/.$1.unreported" offset run started ended code left="" bare="" used=""
   REPLAY_CARRY=""
@@ -1056,8 +1093,16 @@ replay_unrecorded() { # job
       echo "[$1] dropped a malformed retry record: $offset $run $started $ended $code" >&2
       used=1; continue
     fi
-    if [ -z "$left" ] && record_run_report "$1" "$run" "$started" "$ended" "$code" "$offset"; then
-      used=1; continue
+    if [ -z "$left" ]; then
+      if record_run_report "$1" "$run" "$started" "$ended" "$code" "$offset"; then
+        used=1; continue
+      fi
+      if [ -n "$REPORT_REFUSED" ]; then
+        # To the log itself, not stderr: a hand run attaches the log
+        # after this replay, and a runner drops a step's `[<step>] ` lines.
+        echo "[$1] dropped the retry record of run $run: the hub already holds its report, with other text" >> "$LOG_DIR/$1.log"
+        used=1; continue
+      fi
     fi
     left="$left$offset $run $started $ended $code
 "
@@ -1409,7 +1454,7 @@ stop_workload() { # job
 LOCK_RELEASE='use Fcntl ":flock"; for my $fd (8, 9) { open(my $fh, ">&=", $fd) or next; flock($fh, LOCK_UN) }'
 
 exec_exit() {
-  local code=$? owed="$EXEC_JOB" keep_lock=""
+  local code=$? owed="$EXEC_JOB" keep_lock="" ended=""
   if [ -n "$EXEC_JOB" ]; then
     # A run that still owes an outcome here did not reach the end of
     # `cmd_exec`, so it failed whatever the shell's status happens to be. The
@@ -1427,6 +1472,8 @@ exec_exit() {
       echo "SD_REPORT_ATTENTION: $INTERRUPTED"
     fi
     prestart_safe "job setup"
+    ended="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    save_run_record "$owed" "$EXEC_OFFSET" "$EXEC_RUN" "$EXEC_STARTED" "$ended" "$code"
     echo "[$EXEC_JOB] $(date '+%Y-%m-%dT%H:%M:%S%z') FAILED rc=$code"
     notify_failure "$EXEC_JOB" "$code" || true
     record_outcome "$EXEC_JOB" "$code"
@@ -1435,8 +1482,6 @@ exec_exit() {
   stop_tee
   [ -z "$owed" ] || error_mark "$owed" "$EXEC_OWN_OFFSET" "$code"
   # The report, once: the normal end clears EXEC_JOB before it files its own.
-  local ended
-  ended="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   [ -z "$owed" ] || file_run_report "$owed" "$EXEC_OFFSET" "$EXEC_RUN" "$EXEC_STARTED" "$ended" "$code"
   [ -z "$owed" ] || push_at_risk "$owed" "$code" "$EXEC_OWN_OFFSET" \
     "${EXEC_IN_JOB:+$INTERRUPTED; }" || true
@@ -1940,12 +1985,15 @@ cmd_exec() { # invoked by launchd (and by `run`)
   # Mirror a hand-run into the job log; no-op when launchd already points
   # stdout there.
   local report_offset=0 report_started report_run
-  [ ! -f "$LOG_DIR/$job.log" ] || report_offset="$(wc -c < "$LOG_DIR/$job.log" | tr -d ' ')"
-  local own_offset="$report_offset"
   # Reports earlier runs could not record go first, before this run writes
   # a line, so each slice ends where its run ended (report_unrecorded).
+  # This run's offset is read after the replay: under launchd the replay's
+  # own stderr lands in this log, and a run that then failed with no line
+  # of its own quoted an earlier run's `sd` error as its last error line.
   # A bare offset, from a runner before sd:8808, starts this run's report.
   replay_unrecorded "$job"
+  [ ! -f "$LOG_DIR/$job.log" ] || report_offset="$(wc -c < "$LOG_DIR/$job.log" | tr -d ' ')"
+  local own_offset="$report_offset"
   [ -z "$REPLAY_CARRY" ] || [ "$REPLAY_CARRY" -gt "$report_offset" ] || report_offset="$REPLAY_CARRY"
   report_started="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   report_run="$(date -u '+%Y%m%dT%H%M%SZ')-$$"
@@ -2136,13 +2184,18 @@ if attrs:
     rc=1
   fi
 
+  # The retry record first: the outcome line below says one holds this run.
+  local report_ended
+  report_ended="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   if [ "$rc" -ne 0 ]; then
     # No agent, or one whose quarantine did not clear: none started.
     prestart_safe "agent check"
+    save_run_record "$job" "$report_offset" "$report_run" "$report_started" "$report_ended" "$rc"
     echo "[$job] $(date '+%Y-%m-%dT%H:%M:%S%z') FAILED rc=$rc"
     breaker_record "$job" "$rc"
   else
     breaker_record "$job" "$rc"
+    save_run_record "$job" "$report_offset" "$report_run" "$report_started" "$report_ended" "$rc"
     echo "[$job] $(date '+%Y-%m-%dT%H:%M:%S%z') done"
   fi
   # The exit code this run reached, written down by the run that reached it.
@@ -2152,8 +2205,6 @@ if attrs:
   EXEC_JOB=""
   stop_tee
   [ "$rc" -eq 0 ] || error_mark "$job" "$own_offset" "$rc"
-  local report_ended
-  report_ended="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   # A bare offset this run carried goes only once its report is filed or
   # saved as a full line, which holds that offset (drop_carry).
   file_run_report "$job" "$report_offset" "$report_run" "$report_started" "$report_ended" "$rc"
@@ -2931,6 +2982,10 @@ failure_resolved() { # job, failure-timestamp
 
 cmd_logs() {
   local job="$1" lines="${2:-40}"
+  lines="$(decimal "$lines" 999999999)" || {
+    echo "usage: cron-jobs.sh logs <job> [lines]: [lines] is a whole number" >&2
+    return 1
+  }
   tail -n "$lines" "$(job_files_dir "$job")/$job.log"
 }
 
@@ -2954,11 +3009,40 @@ cmd_logs() {
 # stopped again, opens its own report and closes the older one on this host,
 # with the exceptions the README names (pack sd:4641). The host stays in each
 # line, as every host files under one job name.
+# The widest gap between two hours that hold a slot, in seconds, from a
+# job's hour field alone: 1 h for `*`, N h for `*/N`, the widest gap of
+# a list. The minute field is not read, so a job with several slots in
+# an hour has a gap of one hour. Fails for one slot a day and for a
+# field it cannot read.
+slot_gap() { # hour field
+  local hours h first="" prev="" gap=0
+  hours="$(expand_field "$1" 24 0)" || return 1
+  [ -n "$hours" ] || { echo 3600; return 0; }
+  for h in $(printf '%s\n' "$hours" | tr ',' '\n' | sort -n -u); do
+    h="${h#"${h%%[!0]*}"}"; h="${h:-0}"
+    [ -n "$first" ] || first="$h"
+    [ -z "$prev" ] || [ $((h - prev)) -le "$gap" ] || gap=$((h - prev))
+    prev="$h"
+  done
+  [ "$prev" != "$first" ] || return 1
+  [ $((first + 24 - prev)) -le "$gap" ] || gap=$((first + 24 - prev))
+  echo $((gap * 3600))
+}
+
+# When this machine last booted or woke, as an epoch; 0 when neither reads.
+awake_since() {
+  local at latest=0
+  for at in $(sysctl -n kern.waketime kern.boottime 2>/dev/null \
+      | sed -n 's/.*[^u]sec = *\([0-9][0-9]*\).*/\1/p'); do
+    [ "${#at}" -gt 12 ] || [ "$at" -le "$latest" ] || latest="$at"
+  done
+  echo "$latest"
+}
+
 cmd_watchdog() {
-  local job dom dow max age ref now stale last at reason since=""
+  local job dom dow max age ref now last at reason since="" gap short woke
   now=$(date +%s)
-  stale="$LOG_DIR/.watchdog-stale"
-  : > "$stale"
+  woke="$(awake_since)"
   for job in $(all_jobs); do
     [ -f "$(plist_for "$job")" ] || continue  # not installed on this machine
     [ "$job" = "watchdog-daily" ] && continue # its own log is this run
@@ -2966,7 +3050,6 @@ cmd_watchdog() {
     # named, not allowed to end the run before the others report (sd:14085).
     if reason="$(job_loads "$job" 2>&1)"; then :; else
       reason="$(printf '%s\n' "$reason" | sed -n '1s|^ERROR: [^ ]*\.job: ||p;1q')"
-      echo "- $job: job definition does not load" >> "$stale"
       since="$since$job: job definition does not load
 "
       echo "INVALID $job (${reason:-see cron-jobs.sh list $job})"
@@ -2976,7 +3059,6 @@ cmd_watchdog() {
     # A prompt job that neither names its tools nor opts in runs with every
     # permission skipped: flag it until it migrates (sd:13576).
     if [ -n "$JOB_PROMPT" ] && [ -z "$JOB_ALLOWED_TOOLS" ] && [ -z "$JOB_UNRESTRICTED" ]; then
-      echo "- $job: prompt job runs unrestricted; set JOB_ALLOWED_TOOLS, or JOB_UNRESTRICTED=1 to opt in" >> "$stale"
       since="$since$job: unrestricted prompt job, no JOB_ALLOWED_TOOLS
 "
       echo "UNRESTRICTED $job"
@@ -2988,9 +3070,23 @@ cmd_watchdog() {
     set -- $JOB_SCHEDULE
     set +f
     dom="$3"; dow="$5"
+    short=""
     if [ "$dow" != "*" ]; then max=$((8 * 86400))
     elif [ "$dom" != "*" ]; then max=$((32 * 86400))
-    else max=$((26 * 3600)); fi
+    else
+      max=$((26 * 3600))
+      # Several slots a day: 26 h let a 5-minute or hourly job that
+      # stopped read `ok` for up to two days of 10:00 runs. Its age is
+      # the widest gap between two hours that hold a slot, its limit (a
+      # run may last that long while later slots skip) and an hour for a
+      # late start: 4 h for an hourly job with the default limit, and
+      # 2 h 5 m for a 5-minute job with a 5-minute limit, as the gap
+      # counts hours. No limit keeps 26 h: such a run may last any time.
+      if gap="$(slot_gap "$2")" && [ "$JOB_TIMEOUT_SECONDS" -gt 0 ] \
+          && [ $((gap + JOB_TIMEOUT_SECONDS + 3600)) -lt "$max" ]; then
+        max=$((gap + JOB_TIMEOUT_SECONDS + 3600)) short=1
+      fi
+    fi
     # A paused routine's skip is a tick: launchd still fires it (sd:12279).
   last=$(last_log_line "$job" '(done|FAILED rc=[0-9]+|skipped: paused)' | awk '{print $2}')
     if [ -z "$last" ]; then
@@ -3000,15 +3096,18 @@ cmd_watchdog() {
       ref="last finished run"
     else
       # An unreadable time is unknown, not fresh: name it.
-      echo "- $job: cannot read the time of its last run ($last)" >> "$stale"
       echo "STALE   $job (cannot read the time of its last run: $last)"
       since="$since$job: cannot read $last
 "
       continue
     fi
     age=$(( now - at ))
-    if [ "$age" -gt "$max" ]; then
-      echo "- $job: $ref $(( age / 3600 ))h ago (cadence allows $(( max / 3600 ))h)" >> "$stale"
+    # A machine that slept through the slots owes them only once it has
+    # been awake that long: on wake, launchd starts this run and the
+    # missed slots together. 26 h stays the ceiling whatever the wake
+    # time: a laptop's watchdog runs at wake, so without it a job that
+    # stopped a week ago read `ok` every morning.
+    if [ "$age" -gt "$max" ] && { [ -z "$short" ] || [ $((now - woke)) -gt "$max" ] || [ "$age" -gt $((26 * 3600)) ]; }; then
       since="$since$job: $ref $(date -r "$at" '+%Y-%m-%d %H:%M')
 "
       echo "STALE   $job ($ref $(( age / 3600 ))h ago)"
@@ -3016,7 +3115,7 @@ cmd_watchdog() {
       echo "ok      $job"
     fi
   done
-  if [ ! -s "$stale" ]; then
+  if [ -z "$since" ]; then
     echo "watchdog: all installed jobs alive"
     return 0
   fi
@@ -3038,11 +3137,11 @@ profile_recorded() {
 
 each_or_one() { # cmd, target
   local cmd="$1" target="$2" j
-  if [ "$target" = "--all" ] || [ "$target" = "--every" ]; then
+  if [ "$target" = "--all" ]; then
     # --all is every job in the job folders: the shared jobs folder plus this
     # host's folder (and any extra directory); other hosts' folders are never
-    # read. --every is its older spelling, kept working. install and verify
-    # refuse it where a profile names the set; uninstall still clears all.
+    # read. install and verify refuse it where a profile names the set;
+    # uninstall still clears all.
     if [ "$cmd" != cmd_uninstall ] && profile_recorded; then
       echo "cron-jobs.sh: ${cmd#cmd_} --all ignores this machine's profile, so it is refused here (sd:3186)" >&2
       echo "  run: local-machine-setup/machine-setup.sh update cron   (a dry run; add --apply to change)" >&2
@@ -3086,8 +3185,22 @@ requeue_moved_logs() {
 # One usage line for help and the no-arg error, so neither drifts (sd:3541).
 USAGE="usage: cron-jobs.sh list [job]|dirs|install <job>|--all|verify [job]|uninstall <job>|--all|run <job>|exec <job>|status [job]|logs <job> [lines]|watchdog|test"
 
+# A job's name, never a path (sd:15853): `logs ../../x` and `status
+# ../../x` printed any .log file on the machine, and `list ../../x`
+# loaded any .job file, which runs its text. The night triage's model
+# holds these verbs.
+# A space or a wildcard too: `status` splits its argument on spaces, so
+# `x .hidden` passed as one string and then named a dot file.
+plain_job() { # name, the verb's usage words
+  case "$1" in
+    */* | .* | *[[:space:]]* | *\** | *\?* | *\[*)
+      echo "usage: cron-jobs.sh $2: <job> is one job's name: no path, space or wildcard" >&2; return 1 ;;
+  esac
+}
+
 case "${1:-}" in
-  list)      if [ -n "${2:-}" ]; then cmd_list_one "$2"; else cmd_list; fi ;;
+  list)      plain_job "${2:-}" "list [job]" || exit 1
+             if [ -n "${2:-}" ]; then cmd_list_one "$2"; else cmd_list; fi ;;
   dirs)      cmd_dirs ;;
   watchdog)  cmd_watchdog ;;
   install)   [ -n "${2:-}" ] || { echo "usage: cron-jobs.sh install <job>|--all" >&2; exit 1; }
@@ -3099,9 +3212,12 @@ case "${1:-}" in
              [ -n "${2:-}" ] || { echo "usage: cron-jobs.sh reinstall-after-run <job>" >&2; exit 1; }
              cmd_reinstall_after_run "$2" ;;
   run|exec)  [ -n "${2:-}" ] || { echo "usage: cron-jobs.sh $1 <job>" >&2; exit 1; }
+             plain_job "$2" "$1 <job>" || exit 1
              cmd_exec "$2" ;;
-  status)    cmd_status "${2:-}" ;;
+  status)    plain_job "${2:-}" "status [job]" || exit 1
+             cmd_status "${2:-}" ;;
   logs)      [ -n "${2:-}" ] || { echo "usage: cron-jobs.sh logs <job> [lines]" >&2; exit 1; }
+             plain_job "$2" "logs <job> [lines]" || exit 1
              cmd_logs "$2" "${3:-}" ;;
   test)      shift
              [ -n "${SD_ACCEPTANCE_PACK:-}" ] || exec sh "$ROOT/../lib/hand-run.sh" cron-jobs "$@"
@@ -3182,8 +3298,12 @@ case "${1:-}" in
                decide -- and a marker from an earlier boot is debris.
   logs         tail a job's log (default 40 lines)
   watchdog     flag installed jobs with no finished run within their cadence
-               (daily/weekly/monthly from the schedule); a stale job prints an
-               SD_REPORT_ATTENTION line, so its report reaches Reports and Today
+               (daily/weekly/monthly from the schedule; a job with slots
+               in several hours of a day: the widest gap between two such
+               hours, one hour at least, its limit and an hour, counted
+               only while the machine is awake, 26 h at most); a stale job
+               prints an SD_REPORT_ATTENTION line, so its report reaches
+               Reports and Today
   exec         internal: what the LaunchAgent invokes
   reinstall-after-run
                internal: what the reinstall helper invokes; waits up to

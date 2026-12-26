@@ -12,6 +12,7 @@ run through `cron-jobs.sh exec` the way launchd runs it, with SD_PACK_ROOT
 set only in the fixture's env.sh.
 """
 
+import fnmatch
 import os
 import pathlib
 import re
@@ -52,10 +53,15 @@ class PackRootFromEnvShTest(unittest.TestCase):
                     program.parent.mkdir(parents=True, exist_ok=True)
                     program.write_text(RECORDER)
                     program.chmod(0o755)
-                # kiss-audit feeds this pack file to claude as its prompt.
+                # kiss-audit feeds this pack file to claude as its prompt,
+                # the morning run its three.
                 prompt = pack / "skills/sd-next/references/kiss-audit.md"
                 prompt.parent.mkdir(parents=True, exist_ok=True)
                 prompt.write_text("pack kiss audit, 'quoted' `x` $(no)\n")
+                for name in MORNING_TEXTS:
+                    (pack / "skills" / name).parent.mkdir(parents=True, exist_ok=True)
+                    (pack / "skills" / name).write_text(f"custom pack {name}\n")
+                (fx.home / "repos").mkdir()
                 # The working folders the examples name beside the checkout.
                 for sibling in ("local-agent-meter",):
                     (fx.tmp / sibling).mkdir(exist_ok=True)
@@ -63,9 +69,17 @@ class PackRootFromEnvShTest(unittest.TestCase):
                 env_sh.parent.mkdir(parents=True)
                 env_sh.write_text(f'export SD_PACK_ROOT="{pack}"\nexport PACK_MARKER="{marker}"\n')
                 fx.write_job(job.stem, job.read_text())
-                result = fx.exec_job(job.stem)
+                # The morning run fails a reply with no RESULT: line.
+                said = {"FAKE_CLAUDE_SAY": "RESULT: filed 0, built 0, asked 0"} if job.stem == "morning-run" else None
+                result = fx.exec_job(job.stem, said)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 ran = marker.read_text().splitlines() if marker.exists() else []
+                if job.stem == "morning-run":
+                    argv = pathlib.Path(f"{fx.claude_log}.argv").read_text()
+                    for name in MORNING_TEXTS:
+                        self.assertIn(f"custom pack {name}\n", argv)
+                    self.assertEqual(ran, [])
+                    continue
                 if job.stem == "kiss-audit-weekly":
                     # It runs claude, not a pack program, on the pack's file.
                     argv = pathlib.Path(f"{fx.claude_log}.argv").read_text()
@@ -909,6 +923,344 @@ class HourlyBackupJobTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(calls, ["sd db backup --destination /Volumes/change-me-backup-disk/Backup Local/sd-backups"
                                  " --require-mount /Volumes/change-me-backup-disk --keep 24 --no-row-prune"])
+
+
+class ReportRefusalWordsTest(unittest.TestCase):
+    def test_the_pinned_pack_refuses_in_the_words_the_runner_reads(self):
+        """`sd reports ingest` exits 1 for its refusal and for a hub that
+        is down, so the runner reads the refusal's words before it drops
+        a queued run (sd:15853). A pack that changes them leaves every
+        such record in its queue again: this fails first."""
+        words = "this report identity already has different evidence"
+        self.assertIn(words, (FOLDER / "cron-jobs.sh").read_text())
+        self.assertIn(words, (PINNED_PACK / "lib" / "sd_db" / "reporting.py").read_text())
+
+
+#: The pack texts the morning run feeds to claude, under the pack's skills/.
+MORNING_TEXTS = ("sd-next/references/triage.md", "sd-next/references/health.md",
+                 "_shared/references/decide-ask-record.md")
+
+
+#: The secret files no unattended run's file tool may read (sd:15853): with
+#: --restricted the operator's own Read deny rules are gone, so each job
+#: that starts claude carries them.
+SECRET_DENIES = ["Read(//**/.env)", "Read(//**/.env.*)", "Read(//**/*.env)", "Read(//**/.envrc)",
+                 "Read(//**/secrets/**)", "Read(//**/*.key)",
+                 "Read(//**/*-key.pem)", "Read(//**/*.p12)", "Read(//**/*.pfx)", "Read(//**/id_rsa)",
+                 "Read(//**/id_ecdsa)", "Read(//**/id_ed25519)", "Read(//**/.netrc)", "Read(//**/.pypirc)",
+                 "Read(~/.ssh/**)", "Read(~/.config/gh/hosts.yml)", "Read(~/.aws/credentials)"]
+
+
+class DependabotDailyJobTest(unittest.TestCase):
+    """The daily sweep reads Dependabot PR prose and changelogs others
+    wrote, and its file tools reach every checkout (sd:15853).
+    --restricted drops the operator's own Read deny rules, so nothing
+    kept them off a checkout's .env, and `find -exec` ran any program.
+    The denies bound the file tools and `find` alone: `Bash(git:*)` and
+    `Bash(gh api:*)` stay open, and git reads any file (system sd:15877)."""
+
+    JOB = EXAMPLES / "dependabot-daily.job"
+    FIND = ["Bash(find* -exec*)", "Bash(find* -delete*)", "Bash(find* -fprint*)"]
+    DENIED = ["Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch", "Bash(git push --force:*)",
+              "Bash(git push -f:*)", "Bash(gh pr merge --admin:*)"] + FIND + SECRET_DENIES
+
+    def test_the_file_tools_read_no_secret_file_and_find_only_lists(self):
+        fx = Fixture()
+        self.addCleanup(fx.destroy)
+        (fx.home / "repos").mkdir()
+        fx.write_job(self.JOB.stem, self.JOB.read_text())
+        result = fx.exec_job(self.JOB.stem, {"FAKE_CLAUDE_SAY": "RESULT: swept"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        argv = fx.claude_argv()
+        self.assertEqual(re.findall(r"Bash\([^)]*\)|\S+", argv[argv.index("--disallowedTools") + 1]), self.DENIED)
+        self.assertIn("Bash(find:*)", argv[argv.index("--allowedTools") + 1])
+
+    def test_the_find_denies_leave_the_routines_one_call_alone(self):
+        """A `*` in a rule matches any text, so fnmatch stands in for it.
+        The routine's one find call lists checkouts; no deny may hold
+        it, or the sweep finds no repository."""
+        patterns = [rule[len("Bash("):-1] for rule in self.FIND]
+
+        def denied(command):
+            return any(fnmatch.fnmatchcase(command, pattern) for pattern in patterns)
+        self.assertFalse(denied('find "$HOME/repos" -mindepth 2 -maxdepth 3 -name .git'))
+        for command in ("find . -name x -exec rm {} ;", "find . -execdir sh -c x ;", "find . -name x -delete",
+                        "find . -fprint out", "find . -fprintf out %p"):
+            self.assertTrue(denied(command), command)
+
+
+class KissAuditJobTest(unittest.TestCase):
+    """The weekly KISS audit reads commit text others wrote, so what it
+    may do is its rule list (sd:15853). It held `Bash(git -C:*)`, which
+    is every git verb in every folder, and it ran with the operator's
+    settings files and MCP servers. It held `Bash(git grep:*)` too, and
+    no pattern bounds that: `-O<command>` in any spelling runs a
+    program, and `--untracked` reads git-ignored files. The Grep tool
+    searches in its place."""
+
+    JOB = EXAMPLES / "kiss-audit-weekly.job"
+    #: Every rule the run holds. A new one is a change of its authority.
+    ALLOWED = sorted([
+        "Bash(git log:*)", "Bash(git show:*)", "Bash(git ls-tree:*)",
+        "Bash(sd store items:*)", "Bash(sd note list:*)", "Bash(sd task show:*)", "Bash(sd skill list:*)",
+        "Bash(sd builds list:*)", "Bash(sd today:*)", "Bash(sd db repo list:*)", "Bash(sd-db repo list:*)",
+        "Bash(sd db fence)", "Bash(sd-db fence)", "Bash(sd-ship lane list:*)",
+        "Bash(sd task add:*)", "Bash(sd task note:*)", "Bash(sd task status:*)",
+    ])
+    DENIED = ["Bash(sd task note*--answers*)", "Bash(sd today*snooze*)", "Bash(git*--output*)"] + SECRET_DENIES
+
+    def run_job(self):
+        fx = Fixture()
+        self.addCleanup(fx.destroy)
+        text = fx.tmp / "pack/skills/sd-next/references/kiss-audit.md"
+        text.parent.mkdir(parents=True)
+        text.write_text("the pack's kiss audit: git -C '<path>' log\n")
+        env_sh = fx.home / ".config" / "shell" / "env.sh"
+        env_sh.parent.mkdir(parents=True)
+        env_sh.write_text(f'export SD_PACK_ROOT="{fx.tmp / "pack"}"\n')
+        (fx.home / "repos").mkdir()
+        fx.write_job(self.JOB.stem, self.JOB.read_text())
+        result = fx.exec_job(self.JOB.stem, {"FAKE_CLAUDE_RUN": 'pwd > "$FAKE_CLAUDE_LOG.cwd"'})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return fx, pathlib.Path(f"{fx.claude_log}.argv").read_text()
+
+    def flag(self, argv, name):
+        lines = argv.splitlines()
+        return lines[lines.index(name) + 1]
+
+    def test_the_kiss_audit_holds_no_rule_that_reaches_a_git_write(self):
+        fx, argv = self.run_job()
+        allowed = self.flag(argv, "--allowedTools")
+        self.assertEqual(sorted(re.findall(r"Bash\([^)]*\)|\S+", allowed)), self.ALLOWED)
+        # `Bash(git -C:*)` matched `git -C <dir> push`, and a rule with a
+        # `*` inside it matches `git -C <dir> push ... log` as well.
+        self.assertNotIn("-C", allowed)
+        for rule in self.ALLOWED:
+            self.assertNotIn("*", rule.removesuffix(":*)"), rule)
+        for verb in ("push", "commit", "reset", "clean", "checkout", "fetch", "diff", "grep", "Read", "Grep",
+                     "Glob"):
+            self.assertNotIn(verb, allowed)
+        self.assertEqual(self.flag(argv, "--disallowedTools"), " ".join(self.DENIED))
+
+    def test_the_kiss_audit_loads_no_settings_file_or_mcp_server_and_one_file_tool(self):
+        """Grep is the one file tool, with no allow rule: it reads in
+        the start folder alone, and the deny list names the secret
+        files there."""
+        fx, argv = self.run_job()
+        for word in ("--restricted", "--strict-mcp-config"):
+            self.assertIn(word, argv.splitlines())
+        for word in ("--mcp-config", "--dangerously-skip-permissions"):
+            self.assertNotIn(word, argv)
+        self.assertEqual(self.flag(argv, "--tools"), "Bash,Grep")
+
+    def test_the_kiss_audit_writes_comment_and_question_notes_only(self):
+        """The audit's text writes question notes and one comment. The
+        deny pattern on `--answers` is a second line: `--ans=0` passes
+        it. The firm guard is the pack's SD_NOTE_KINDS, which reads the
+        parsed line and reads an answer as a decision, so no spelling
+        of the flag closes a waiting question."""
+        fx, _ = self.run_job()
+        self.assertEqual(fx.claude_env().get("SD_NOTE_KINDS"), "comment,question")
+
+    def test_the_kiss_audit_starts_where_the_checkouts_are_and_says_how_to_enter_one(self):
+        """No rule holds -C, so the run enters a checkout with `cd`: it
+        starts in the folder that holds them, and one sentence before
+        the pack's text says so, and names the Grep tool for the
+        pack's `git grep`."""
+        fx, argv = self.run_job()
+        cwd = pathlib.Path(f"{fx.claude_log}.cwd").read_text().strip()
+        self.assertEqual(os.path.realpath(cwd), os.path.realpath(fx.home / "repos"))
+        text = argv.index("the pack's kiss audit: git -C '<path>' log\n")
+        self.assertIn("first run 'cd <path>' as a command of its own, then the command without -C", argv[:text])
+        # The start folder is the bound: `cd` into a managed checkout
+        # outside it is refused (a real run, sd:15853), and no rule is
+        # added for it. The frame says what the run does then.
+        self.assertIn("If 'cd' into a checkout is refused, it stands outside the folder this run may enter: "
+                      "skip that repository, name it in your last message as not audited, and go on.", argv[:text])
+        self.assertIn("It allows no 'git grep' either", argv[:text])
+        self.assertIn("use the Grep tool on that checkout's folder, with the term as a fixed string", argv[:text])
+        self.assertIn("You hold no other file tool", argv[:text])
+
+
+class MorningRunJobTest(unittest.TestCase):
+    """The morning run (sd:15853; the pack's session-automations design,
+    section 5): one unattended run of the pack's triage and machine health
+    texts on the hub. The job file is the whole of it, so its tool list,
+    its prompt and its slot are pinned here."""
+
+    JOB = EXAMPLES / "morning-run.job"
+    HEALTH = "<checkout>/local-health-check/health-check.sh"
+    #: Every rule the run holds. A new one is a change of its authority.
+    ALLOWED = sorted([
+        "Bash(sd today:*)", "Bash(sd task show:*)", "Bash(sd note list:*)", "Bash(sd store items:*)",
+        "Bash(sd reports list:*)", "Bash(sd builds list:*)", "Bash(sd builds pickup)", "Bash(sd gate status:*)",
+        "Bash(sd db repo list:*)", "Bash(sd-db repo list:*)",
+        "Bash(sd task status:*)", "Bash(sd task note:*)", "Bash(sd task edit:*)", "Bash(sd task add:*)",
+        "Bash(sd builds build:*)", "Bash(sd builds cancel:*)",
+        "Bash(git log:*)", "Bash(git show:*)",
+        f"Bash({HEALTH} check:*)",
+    ])
+    #: A second line behind that list: no answer to a waiting question, no
+    #: hidden Today row, no file written by git, no secret file read.
+    DENIED = ["Bash(sd task note*--answers*)", "Bash(sd today*snooze*)", "Bash(git*--output*)"] + SECRET_DENIES
+
+    def run_job(self, reply="RESULT: filed 0, built 0, asked 0", without=None, job=None, **env):
+        fx = Fixture()
+        self.addCleanup(fx.destroy)
+        pack = fx.tmp / "pack"
+        for name in MORNING_TEXTS:
+            (pack / "skills" / name).parent.mkdir(parents=True, exist_ok=True)
+            (pack / "skills" / name).write_text("" if name == without else f"the pack's {name}, 'quoted' `x` $(no)\n")
+        env_sh = fx.home / ".config" / "shell" / "env.sh"
+        env_sh.parent.mkdir(parents=True)
+        env_sh.write_text(f'export SD_PACK_ROOT="{pack}"\n')
+        (fx.home / "repos").mkdir()
+        fx.write_job(self.JOB.stem, job or self.JOB.read_text())
+        result = fx.exec_job(self.JOB.stem, dict(env, FAKE_CLAUDE_SAY=reply))
+        argv = pathlib.Path(f"{fx.claude_log}.argv")
+        return fx, result, argv.read_text() if argv.exists() else None
+
+    def test_the_run_may_write_the_note_kinds_the_pack_names(self):
+        """The deny pattern on `--answers` is a second line: `--ans=0`
+        and quotes inside the flag pass it. The firm guard is the pack's
+        SD_NOTE_KINDS, which reads the parsed line, and the pack names
+        its value. A pack that reads an answering note as the kind
+        `answer` refuses it under this list; an older pack reads it as
+        a decision, which the list holds, so there the pattern guards."""
+        text = self.JOB.read_text()
+        self.assertEqual(re.findall(r"^MR_NOTE_KINDS=.*$", text, re.M), ['MR_NOTE_KINDS="comment,question,decision"'])
+        fx, result, _ = self.run_job()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(fx.claude_env().get("SD_NOTE_KINDS"), "comment,question,decision")
+        # An emptied value exports nothing: a pack without the guard reads no limit.
+        fx, result, _ = self.run_job(job=re.sub(r'(?m)^MR_NOTE_KINDS=.*$', 'MR_NOTE_KINDS=""', text))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("SD_NOTE_KINDS", fx.claude_env())
+
+    def test_a_reply_with_no_result_line_fails_the_run(self):
+        """`claude -p` exits 0 whatever the run concluded, and
+        JOB_RESULT_OK reads JOB_PROMPT jobs only: a run that ended on
+        "Writing the report now." counted as a clean morning run."""
+        failed = ("failed: claude exited {}, or the reply's last RESULT: line is not "
+                  "'RESULT: filed <n>, built <n>, asked <n>'")
+        for reply, code, env, line in (
+                ("the tables\nRESULT: filed 2, built 3, asked 1", 0, {}, None),
+                ("Writing the report now.", 1, {}, failed.format(0)),
+                ("", 1, {}, failed.format(0)),
+                ("the result: nothing, RESULT: mid-line", 1, {}, failed.format(0)),
+                # Any `RESULT: ` line passed, so a run that said it failed was a clean run.
+                ("the tables\nRESULT: failed: sd answers nothing", 1, {}, failed.format(0)),
+                ("RESULT: filed 2, built 3, asked 1\nthen it broke\nRESULT: failed", 1, {}, failed.format(0)),
+                ("RESULT: filed some, built 3, asked 1", 1, {}, failed.format(0)),
+                ("RESULT: filed 0, built 0, asked 0", 1, {"FAKE_CLAUDE_EXIT": "7"}, failed.format(7))):
+            with self.subTest(reply=reply, env=env):
+                fx, result, _ = self.run_job(reply, **env)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                log = (fx.logs / "morning-run.log").read_text().splitlines()
+                # The reply reaches the log either way: it is the report.
+                for said in reply.splitlines():
+                    self.assertIn(said, log)
+                self.assertEqual([entry for entry in log if entry.startswith("failed:")], [line] if line else [])
+
+    def flag(self, fx, argv, name):
+        lines = argv.splitlines()
+        return lines[lines.index(name) + 1].replace(str(fx.folder.parent), "<checkout>")
+
+    def test_the_morning_job_allows_no_push_merge_delete_or_send(self):
+        fx, result, argv = self.run_job()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # Unlisted is refused, and no settings file or MCP server adds a tool.
+        self.assertEqual(self.flag(fx, argv, "--permission-mode"), "dontAsk")
+        for word in ("--restricted", "--strict-mcp-config"):
+            self.assertIn(word, argv.splitlines())
+        for word in ("--mcp-config", "--dangerously-skip-permissions"):
+            self.assertNotIn(word, argv)
+        self.assertEqual(self.flag(fx, argv, "--tools"), "Bash")
+        allowed = self.flag(fx, argv, "--allowedTools")
+        self.assertEqual(sorted(re.findall(r"Bash\([^)]*\)|\S+", allowed)), self.ALLOWED)
+        for name in ("push", "merge", "sd-ship", "gh ", "rm ", "sudo", "curl", "fetch", "mail", "slack",
+                     "notion", "drive", "mcp__", "write", "edit", "acknowledge", "kickstart"):
+            self.assertNotIn(name, allowed.replace(self.HEALTH, "").replace("sd task edit", "").lower())
+        # A `*` inside a rule would let one grant reach another command.
+        for rule in self.ALLOWED:
+            self.assertNotIn("*", rule.removesuffix(":*)"), rule)
+        self.assertEqual(self.flag(fx, argv, "--disallowedTools"), " ".join(self.DENIED))
+
+    def test_it_holds_no_file_tool_and_reads_no_file_outside_git(self):
+        """--restricted keeps a file tool inside the working folder, and
+        that folder holds every checkout with its .env files. The texts
+        name no file read but `git show`, which prints tracked content
+        only, so the run holds no file tool at all. `git diff` is out
+        too: it prints any file once a path is outside the worktree."""
+        fx, result, argv = self.run_job()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.flag(fx, argv, "--tools"), "Bash")
+        allowed = self.flag(fx, argv, "--allowedTools")
+        for name in ("Read", "Grep", "Glob", "git diff", "git status", "git grep", "cat", "tail", "head"):
+            self.assertNotIn(name, allowed)
+        self.assertIn("You hold no file tool: read a tracked file in a checkout with "
+                      "'git show origin/main:<path>'", argv)
+        self.assertEqual(self.flag(fx, argv, "--disallowedTools").split()[-len(SECRET_DENIES):], SECRET_DENIES)
+
+    def test_the_prompt_skips_a_fresh_claim(self):
+        argv = self.run_job()[2]
+        for words in ("skip an alert another run claimed under 24 hours ago",
+                      "latest note is a claim ('claimed ...' or '<who> claims it') under 24 hours old",
+                      "latest 'night-triage on' note is under 24 hours old and starts 'claims it', 'filed as' or "
+                      "'waits until'"):
+            self.assertIn(words, argv)
+
+    def test_the_packs_three_texts_are_the_prompt(self):
+        """The file is the prompt, as for kiss-audit: a copy in the job
+        drifts from the text the typed run reads (sd:12083)."""
+        argv = self.run_job()[2]
+        places = [argv.index(f"the pack's {name}, 'quoted' `x` $(no)\n") for name in MORNING_TEXTS]
+        self.assertEqual(places, sorted(places))
+        self.assertIn("No operator is present", argv[:places[0]])
+        self.assertIn("for each repository whose lane this machine hosts", argv[:places[0]])
+        # The start folder is the bound: `cd` into a managed checkout
+        # outside it is refused (a real run, sd:15853), and no rule is
+        # added for it. The frame says what the run does then.
+        self.assertIn("If 'cd' into a checkout is refused, it stands outside the folder this run may enter: "
+                      "list its repository in the table 'needs a session' with the next action "
+                      "'triage it in a session', and go on with the next one.", argv[:places[0]])
+        for name in MORNING_TEXTS:
+            self.assertTrue((PINNED_PACK / "skills" / name).stat().st_size, f"the pinned pack has no {name}")
+
+    def test_a_missing_text_fails_the_run_and_starts_no_claude(self):
+        for name in MORNING_TEXTS:
+            with self.subTest(text=name):
+                fx, result, argv = self.run_job(without=name)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIsNone(argv)
+                self.assertIn(f"failed: no morning run text at {fx.tmp}/pack/skills/{name}",
+                              (fx.logs / "morning-run.log").read_text())
+
+    def test_it_asks_for_attention_only_when_a_row_waits(self):
+        """Two fixed lines: a count or an item in one would open a new
+        report each morning; the same wait folds into the open one."""
+        argv = self.run_job()[2]
+        self.assertEqual(re.findall(r"SD_REPORT_ATTENTION: [^.]*\.", argv),
+                         ["SD_REPORT_ATTENTION: morning run: rows need a session.",
+                          "SD_REPORT_ATTENTION: morning run: questions wait for the operator."])
+        self.assertIn("Print neither line for an empty table", argv)
+        waits = "SD_REPORT_ATTENTION: morning run: questions wait for the operator"
+        for reply, asks in ((f"| item | question |\n{waits}\nRESULT: filed 1, built 0, asked 1", [waits]),
+                            ("no row waits\nRESULT: filed 0, built 2, asked 0", [])):
+            with self.subTest(reply=reply):
+                fx, result, _ = self.run_job(reply)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                log = (fx.logs / "morning-run.log").read_text().splitlines()
+                self.assertEqual([line for line in log if line.startswith("SD_REPORT_")], asks)
+
+    def test_it_runs_at_09_40_after_night_triages_bound(self):
+        text = self.JOB.read_text()
+        self.assertIn('JOB_SCHEDULE="40 9 * * *"', text)
+        self.assertIn('JOB_TIMEOUT="75m"', text)
+        night = (EXAMPLES / "night-triage.job").read_text()
+        self.assertIn('JOB_SCHEDULE="40 8 * * *"', night)
+        self.assertIn('JOB_TIMEOUT="55m"', night)
+        self.assertLessEqual(8 * 60 + 40 + 55, 9 * 60 + 40)
 
 
 class NightlyReviewJobTest(unittest.TestCase):

@@ -170,7 +170,12 @@ class OrderedRunners(unittest.TestCase):
                 'if [ "$1" = dirs ]; then echo "$JOBS/host name"; echo "$JOBS"; exit "$DIRS_RC"; fi\n'
                 'echo "$*" >> "$CALLS"\n'
                 '[ "$2" != "${CHANGE_AFTER:-}" ] || printf \'%s\' "$CHANGE_TEXT" > "$CHANGE_FILE"\n'
-                '[ "$2" != "$FAIL" ] || exit 7\n')
+                '[ -z "${SAYS:-}" ] || { echo "$SAYS"; echo "$SAYS" >&2; echo "a line of $2"; }\n'
+                # The outcome line of a run that reached its trap, as the
+                # real wrapper writes it: the runner reads it as "this
+                # step filed its own report".
+                '[ "$2" != "$FAIL" ] || { echo "[$2] 2026-01-01T00:00:00+0000 FAILED rc=7"; exit 7; }\n'
+                'echo "[$2] 2026-01-01T00:00:00+0000 done"\n')
             jobs = root / "config jobs"
             (jobs / "host name").mkdir(parents=True)
             for step in RUNNERS[name] if defined is None else defined:
@@ -226,6 +231,24 @@ class OrderedRunners(unittest.TestCase):
                 rc, calls, out = self.run_runner(name, fail=steps[0])
                 self.assertEqual(calls, [f"run {step}" for step in steps])
                 self.assertEqual(rc, 1, out)
+
+    def test_a_step_finding_is_filed_once_by_the_step(self) -> None:
+        """A step files its own report from its own log. Its
+        SD_REPORT_ATTENTION lines also reached the runner's log, so the
+        runner filed each finding a second time: 16 of 16 runner alerts
+        in a week. The runner keeps a step's other lines, and names a
+        failed step in one line that grades the runner's own data safe:
+        the step's report carries the step's grade."""
+        name = "runner-maintenance-nightly"
+        steps = RUNNERS[name]
+        rc, calls, out = self.run_runner(
+            name, fail=steps[1], env={"SAYS": "SD_REPORT_ATTENTION: a finding of the step"})
+        self.assertEqual(calls, [f"run {step}" for step in steps])
+        self.assertEqual(rc, 1, out)
+        self.assertEqual([line for line in out.splitlines() if "SD_REPORT_" in line],
+                         [f"SD_REPORT_ATTENTION: data safe, one step failed: {steps[1]}"])
+        for step in steps:
+            self.assertIn(f"a line of {step}", out)
 
     def test_a_step_this_machine_does_not_run_is_skipped(self) -> None:
         """Review of sd:13704: a promoted standby wants no mirror-sync-nas

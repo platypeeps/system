@@ -761,9 +761,12 @@ print(json.dumps(row if table == "builds" else {{"item": row}}))
             self.assertIn(f"{item} is open)", result.stdout)
         self.assertIn("LOCAL    branch build/sd-32 ", result.stdout)
 
-        found = findings(f.run("nightly", extra_env={"REPO_SYNC_SD_DB": str(f.tmp / "none.db")}))
-        self.assertEqual([x.split("branch ")[1].split()[0] for x in found if "branch " in x],
-                         ["build/sd-32"], found)
+        night = f.run("nightly", extra_env={"REPO_SYNC_SD_DB": str(f.tmp / "none.db")})
+        self.assertEqual(re.findall(r"LOCAL    branch (\S+) ", night.stdout), ["build/sd-32"])
+        # The attention line names no branch (sd:15853): one fixed line.
+        found = findings(night)
+        self.assertEqual(len([x for x in found if "branches wait to land or go" in x]), 1, found)
+        self.assertFalse([x for x in found if "build/" in x or "fix/" in x], found)
 
     def test_after_one_unanswered_ask_the_run_asks_no_more(self):
         # sd:15468: each ask may wait on an unreachable hub; the branches
@@ -2168,7 +2171,8 @@ class NightlyHygieneTest(unittest.TestCase):
         self.assertEqual(found[0], "hygiene report", result.stdout)
         self.assertTrue(found[1:] and all(f.startswith("hygiene: ") for f in found[1:]), found)
         self.assertIn(real(wt), result.stdout)
-        self.assertTrue([x for x in found if "LOCAL" in x and "local-only" in x], found)
+        self.assertIn("LOCAL    branch local-only ", result.stdout)
+        self.assertTrue([x for x in found if "branches wait to land or go" in x], found)
         self.assertFalse([x for x in found if "pruned" in x], found)
         self.assertFalse(f.notify_log.exists(), f.notify_log.read_text() if f.notify_log.exists() else "")
 
@@ -2239,9 +2243,11 @@ class NightlyHygieneTest(unittest.TestCase):
         other = f.repo("a/other")
         f.git(other, "branch", "fresh-too")
         noted = f.run("nightly", expect=0, extra_env=env)
-        f.git(repo, "checkout", "-q", "-b", "wip2")
-        f.commit(repo, "wip2", "y\n", "unpushed too")
-        f.git(repo, "checkout", "-q", "main")
+        # In the other checkout: a second branch in `repo` joins its one
+        # line (sd:15853).
+        f.git(other, "checkout", "-q", "-b", "wip2")
+        f.commit(other, "wip2", "y\n", "unpushed too")
+        f.git(other, "checkout", "-q", "main")
         listed = attention(f.run("nightly", expect=0, extra_env=env))
         self.assertIn("note: kept branch fresh ", noted.stdout)
         self.assertIn("note: kept branch fresh-too ", noted.stdout)
@@ -2273,6 +2279,27 @@ class NightlyHygieneTest(unittest.TestCase):
         first = night(1)
         self.assertTrue([line for line in first if ": hygiene: " in line and "behind" in line], first)
         self.assertEqual(night(2), first)
+
+    def test_nightly_names_waiting_branches_in_one_line_that_does_not_move(self):
+        """A LOCAL or DONE branch line holds the branch and its commit, so
+        each new commit or branch changed the report's reason and opened a
+        new report: 30 in a week from one job (sd:15853). The attention
+        line is one fixed line per checkout; the report lists the branches."""
+        f = self.fixture()
+        repo = f.repo()
+
+        def night(branch):
+            f.git(repo, "switch", "-q", "-c", branch)
+            f.commit(repo, f"{branch}.txt", "local\n", f"work on {branch}")
+            f.git(repo, "switch", "-q", "main")
+            result = f.run("nightly", expect=0)
+            self.assertIn(f"LOCAL    branch {branch} ", result.stdout)
+            return attention(result)
+
+        first = night("one")
+        self.assertEqual(len([line for line in first if ": hygiene: " in line]), 1, first)
+        self.assertIn("branches wait to land or go; the report lists them", first[-1])
+        self.assertEqual(night("two"), first)
 
     def test_nightly_is_silent_when_hygiene_finds_nothing(self):
         """NEW. Criterion 8, second half: a clean fleet reports nothing."""

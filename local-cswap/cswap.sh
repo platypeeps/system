@@ -111,7 +111,9 @@ CSWAP_AUTO_ARGS="${CSWAP_AUTO_ARGS:-}"
 
 # A failed step: one stderr line, one data-safe report line, exit 1. No
 # account moves on a failure, so no data is at risk; the step names stay
-# fixed so a repeating failure folds into one open report.
+# fixed so a repeating failure folds into one open report. The stderr
+# line is the report's basis too (local-cron-jobs/last_error.py): keep
+# counts, times and pids out of it.
 fail() { # step, message
   echo "cswap sync: $2" >&2
   echo "SD_REPORT_ATTENTION: data safe, one step failed: cswap sync $1"
@@ -1093,7 +1095,11 @@ refused_build() {
   { mkdir -p "${REFUSALS%/*}" && printf '%s %s\n' "$runs" "$first" >"$REFUSALS"; } 2>/dev/null ||
     fail read "$now, and $REFUSALS cannot be written; nothing switched"
   if ((runs >= REFUSAL_LIMIT && epoch - first >= REFUSAL_WINDOW)); then
-    fail read "$runs runs in a row could not read the hub's account, each one a refused sd_db build, an unreachable hub or a read past its bound; this run: $now; check repo-sync.sh follow, Tailscale and the hub; nothing switched"
+    # The count goes to stdout, in words the runner does not read as an
+    # error: its last error line is the report's basis, and a count in
+    # it opened one report a run (30 in a week) where one folds.
+    echo "run $runs in a row with no read of the hub's account"
+    fail read "$REFUSAL_LIMIT or more runs in a row could not read the hub's account, each one a refused sd_db build, an unreachable hub or a read past its bound; this run: $now; check repo-sync.sh follow, Tailscale and the hub; nothing switched"
   fi
   echo "$skip (run $runs of $REFUSAL_LIMIT); nothing switched"
 }
