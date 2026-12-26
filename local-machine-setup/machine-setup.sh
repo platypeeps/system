@@ -672,7 +672,7 @@ for a in "$@"; do
                    --additive writes roster entries that appeared and refuses
                    to write one away, exiting 3 if a removal was held; a
                    cron job this host's job folder or a common roster now
-                   declares is no removal. Skips
+                   declares, in a committed file, is no removal. Skips
                    the stages that copy file content, where additive has no
                    meaning. This is what makes an unattended capture safe to
                    write: see profile-autocapture.sh
@@ -834,7 +834,7 @@ environment:
                           beyond <prefix>.* (space-separated)
   MACHINE_SETUP_CAPTURE_LOG  capture: a file to append each roster it writes
                           to, with the bytes' git blob hash and the names
-                          another list declares (profile-autocapture.sh)
+                          other files declare (profile-autocapture.sh)
   MACHINE_SETUP_SSH_KEYS  doctor: ssh identity files under ~, any one of which
                           counts (space-separated); unset means not checked
   MACHINE_SETUP_PLACEHOLDER_EXPECTED  doctor: folders whose .env may keep

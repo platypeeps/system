@@ -18,10 +18,12 @@ could be undone by accident.
 
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from tests import fixture_config, test_appstore_cron
 
@@ -67,6 +69,27 @@ HELD_TWO = """    HELD    personal.cask — 2 entry(s) would be removed:
               not written. Re-run without --additive to accept, or"""
 
 
+def poisoned_profiles(case):
+    """A second profile folder, committed in its own checkout, exported as
+    MACHINE_SETUP_PROFILE_DIR; returns a check that nothing touched it."""
+    folder = pathlib.Path(tempfile.mkdtemp(prefix="profile-autocapture-poison-"))
+    case.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+    (folder / "personal.cron").write_text("operator-job\n")
+    git(folder, "init", "-q", "-b", "main")
+    git(folder, "add", "-A")
+    git(folder, "-c", "user.name=fixture", "-c", "user.email=fixture@localhost",
+        "commit", "-qm", "seed")
+    head = git(folder, "rev-parse", "HEAD")
+    patch = mock.patch.dict(os.environ, {"MACHINE_SETUP_PROFILE_DIR": str(folder)})
+    patch.start()
+    case.addCleanup(patch.stop)
+
+    def untouched():
+        case.assertEqual(git(folder, "rev-parse", "HEAD"), head)
+        case.assertEqual(git(folder, "status", "--porcelain", "--ignored"), "")
+    return untouched
+
+
 def git(cwd, *args):
     return subprocess.run(
         ["git", *args], cwd=cwd, capture_output=True, text=True, check=True,
@@ -105,6 +128,8 @@ class Fixture(unittest.TestCase):
             text=True,
             env={**fixture_config.git_env(), "SYSTEM_TOOLS_CONFIG": str(self.config),
                  "MACHINE_SETUP_STATE": str(pathlib.Path(self.tmp) / "state"),
+                 # Empty reads as unset: never the caller's own profiles.
+                 "MACHINE_SETUP_PROFILE_DIR": "",
                  **(env or {})},
         )
 
@@ -236,6 +261,15 @@ class Commit(Fixture):
         self.assertEqual(git(self.config, "status", "--porcelain", "--", SCOPE), "")
         self.assertEqual(git(self.bare, "rev-parse", "main").strip(), self.head)
 
+    def test_an_exported_profile_folder_is_not_used(self):
+        """REGRESSION: the job read the caller's MACHINE_SETUP_PROFILE_DIR,
+        so a case could update and commit the operator's checkout."""
+        untouched = poisoned_profiles(self)
+        result = self.run_job()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.committed(), [ROSTER])
+        untouched()
+
     def test_a_held_removal_still_commits_the_additions(self):
         """PIN: a held removal keeps the entries it did add."""
         result = self.run_job(env={"STUB_RC": "3", "STUB_OUT": HELD_CASK})
@@ -276,16 +310,25 @@ class Commit(Fixture):
         stub.write_text(original)
         self.assert_next_run_commits()
 
-    def test_a_declared_name_counts_for_its_own_roster_alone(self):
+    def test_a_declared_name_counts_only_for_its_roster_and_once_committed(self):
         """REGRESSION (sd:15939): capture wrote a roster less a job another
         list declares, and this check refused it. The same name logged for
-        another roster is no evidence: that commit is still refused."""
+        another roster, or declared in a file no commit holds, is no
+        evidence: that commit is still refused."""
+        for name in ("tracked", "untracked"):
+            (self.config / name).write_text("seed-entry\n")
+        git(self.config, "add", "tracked")
+        git(self.config, "commit", "-qm", "declare")
+        self.head = git(self.config, "rev-parse", "HEAD").strip()
         stub = self.script.parent / "machine-setup.sh"
-        for roster, commits in (("work.cask", []), ("personal.cron", [ROSTER])):
+        for source, roster, commits in (("tracked", "work.cask", []),
+                                        ("untracked", "personal.cron", []),
+                                        ("tracked", "personal.cron", [ROSTER])):
+            log = (f"printf '=seed-entry\\t%s\\t%s\\n' \"$SYSTEM_TOOLS_CONFIG/{source}\""
+                   f" \"$P/{roster}\" >> \"$MACHINE_SETUP_CAPTURE_LOG\"\nexit ")
             stub.write_text(STUB_MACHINE_SETUP.replace(
-                'echo "captured-entry" >>', 'echo "captured-entry" >').replace(
-                "exit ", f"printf '=seed-entry\\t%s\\n' \"$P/{roster}\" >> \"$MACHINE_SETUP_CAPTURE_LOG\"\nexit "))
-            with self.subTest(declared_for=roster):
+                'echo "captured-entry" >>', 'echo "captured-entry" >').replace("exit ", log))
+            with self.subTest(source=source, roster=roster):
                 result = self.run_job()
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(self.committed(), commits, result.stdout)
@@ -732,7 +775,8 @@ exit $rc
 
 class MovedCronJob(test_appstore_cron.StageTest):
     """The job over the real capture: a cron entry another list declares
-    leaves the roster; one gone everywhere is held (sd:15939)."""
+    leaves the roster once that list is committed; one gone everywhere is
+    held (sd:15939)."""
 
     def setUp(self):
         super().setUp()
@@ -744,28 +788,38 @@ class MovedCronJob(test_appstore_cron.StageTest):
             self.job_file(self.jobs, job)
             self.install_plist(job)
         self.roster.write_text("kept-job\nmoved-job\n")
+        self.tools = self.folder.parent
+        # The three files that can declare moved-job in place of the roster.
+        self.host_file = self.jobs / test_appstore_cron.HOST / "moved-job.job"
+        self.common_file = self.profiles / "common.cron"
+        self.repo_file = self.folder / "examples/profiles/common.cron"
         self.seed()
+        self.seed(self.tools)
 
     def job_file(self, folder, job):
         (folder / f"{job}.job").write_text('JOB_SCHEDULE="0 4 * * *"\n')
 
-    def seed(self):
-        """The config folder as it is now, committed."""
-        if not (self.config_root / ".git").exists():
-            git(self.config_root, "init", "-q", "-b", "main")
-            git(self.config_root, "config", "user.name", "fixture")
-            git(self.config_root, "config", "user.email", "fixture@localhost")
-        git(self.config_root, "add", "-A")
-        git(self.config_root, "commit", "-q", "--allow-empty", "-m", "seed")
+    def seed(self, root=None):
+        """The checkout as it is now, committed; the config folder's by default."""
+        root = root or self.config_root
+        if not (root / ".git").exists():
+            git(root, "init", "-q", "-b", "main")
+            git(root, "config", "user.name", "fixture")
+            git(root, "config", "user.email", "fixture@localhost")
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "--allow-empty", "-m", "seed")
 
     def run_job(self, *command):
+        """The job, or the command given. Its environment is this list alone:
+        an exported MACHINE_SETUP_* would reach the operator's own folders."""
         name, *args = command or ["profile-autocapture.sh"]
         return subprocess.run(
             ["sh", str(self.folder / name), *args],
-            env={**fixture_config.git_env(), "HOME": str(self.home),
-                 "MACHINE_SETUP_STATE": str(self.state),
+            env={**fixture_config.GIT_ISOLATION, "HOME": str(self.home),
+                 "TMPDIR": self.tmp.name, "MACHINE_SETUP_STATE": str(self.state),
                  "PATH": f"{self.stubs}:/usr/bin:/bin:/usr/sbin:/sbin",
                  "LANG": "en_US.UTF-8", **fixture_config.env(self.config_root),
+                 "MACHINE_SETUP_PROFILE_DIR": str(self.profiles),
                  "SYSTEM_TOOLS_LABEL_PREFIX": fixture_config.LABEL_PREFIX,
                  "CRON_JOBS_HOST": test_appstore_cron.HOST, "MAS_LIST": "",
                  "MAS_LOG": str(self.mas_log)},
@@ -788,14 +842,30 @@ class MovedCronJob(test_appstore_cron.StageTest):
             self.assertEqual(self.entries(git(self.config_root, "show", f"HEAD:{ROSTER}")), want, out)
             self.assertEqual(git(self.config_root, "status", "--porcelain", "--", ROSTER), "", out)
 
-    def assert_held(self, job):
+    def assert_uncommitted_is_held(self, source, root, tracked):
+        """`source` declares moved-job, but no commit holds it so: a rebuild
+        from HEAD would lose the job. Held with the reason; committing the
+        file, as the line says, ends it."""
+        before = 'JOB_SCHEDULE="0 5 * * *"\n' if source is self.host_file else "# none\n"
+        after = 'JOB_SCHEDULE="0 4 * * *"\n' if source is self.host_file else "moved-job\n"
+        source.unlink(missing_ok=True)
+        if tracked:
+            source.write_text(before)
+        self.seed(root)
+        source.write_text(after)
+        self.assert_held("moved-job", f" — declared in {source}, which is not committed")
+        self.seed(root)
+        self.assert_left_the_roster(["kept-job"])
+
+    def assert_held(self, job, why=""):
         before = self.roster.read_text()
         result = self.run_job()
         out = result.stdout + result.stderr
         self.assertEqual(result.returncode, 0, out)
         self.assertIn("HELD    personal.cron — 1 entry(s) would be removed:\n"
-                      f"              - {job}\n", result.stdout, out)
-        self.assertRegex(result.stdout, rf"SD_REPORT_ATTENTION: .*: personal\.cron: {job}\n")
+                      f"              - {job}{why}\n", result.stdout, out)
+        self.assertRegex(result.stdout,
+                         rf"SD_REPORT_ATTENTION: .*: personal\.cron: {re.escape(job + why)}\n")
         self.assertEqual(self.roster.read_text(), before, out)
         self.assertEqual(git(self.config_root, "show", f"HEAD:{ROSTER}"), before, out)
 
@@ -822,8 +892,67 @@ class MovedCronJob(test_appstore_cron.StageTest):
 
     def test_a_job_the_repository_names_is_not_held(self):
         """REGRESSION: the same for the repository's own common.cron."""
-        (self.folder / "examples/profiles/common.cron").write_text("moved-job\n")
+        self.repo_file.write_text("moved-job\n")
+        self.seed(self.tools)
         self.assert_left_the_roster(["kept-job"])
+
+    def test_a_modified_host_job_file_is_no_proof(self):
+        """REGRESSION: the job committed the removal, though no commit held
+        what replaced the line, and a rebuild from HEAD lost the job."""
+        self.assert_uncommitted_is_held(self.host_file, self.config_root, tracked=True)
+
+    def test_an_untracked_host_job_file_is_no_proof(self):
+        """REGRESSION: the same."""
+        self.assert_uncommitted_is_held(self.host_file, self.config_root, tracked=False)
+
+    def test_a_modified_common_roster_is_no_proof(self):
+        """REGRESSION: the same for the config folder's common.cron."""
+        self.assert_uncommitted_is_held(self.common_file, self.config_root, tracked=True)
+
+    def test_an_untracked_common_roster_is_no_proof(self):
+        """REGRESSION: the same."""
+        self.assert_uncommitted_is_held(self.common_file, self.config_root, tracked=False)
+
+    def test_a_modified_repository_roster_is_no_proof(self):
+        """REGRESSION: the same for the repository's own common.cron."""
+        self.assert_uncommitted_is_held(self.repo_file, self.tools, tracked=True)
+
+    def test_an_untracked_repository_roster_is_no_proof(self):
+        """REGRESSION: the same."""
+        self.assert_uncommitted_is_held(self.repo_file, self.tools, tracked=False)
+
+    def test_a_git_that_cannot_answer_is_no_proof(self):
+        """PIN: a failed look at HEAD stops capture; it is not a yes."""
+        (self.jobs / "moved-job.job").rename(self.host_file)
+        self.seed()
+        test_appstore_cron.write_exec(self.stubs / "git", f"""#!/bin/sh
+case " $* " in *" ls-tree "*) exit 1 ;; esac
+exec "{shutil.which("git")}" "$@"
+""")
+        result = self.run_job()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("cannot compare", result.stderr)
+        self.assertEqual(self.roster.read_text(), "kept-job\nmoved-job\n")
+
+    def test_a_config_folder_in_no_checkout_has_no_commit_to_lose_from(self):
+        """PIN: there the disk is all there is, for the roster as well."""
+        (self.jobs / "moved-job.job").rename(self.host_file)
+        shutil.rmtree(self.config_root / ".git")
+        result = self.run_job()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("HELD", result.stdout)
+        self.assertEqual(self.entries(self.roster.read_text()), ["kept-job"])
+
+    def test_an_exported_profile_folder_is_not_used(self):
+        """REGRESSION: with MACHINE_SETUP_PROFILE_DIR exported, these cases
+        ran the real capture on the operator's own profiles."""
+        untouched = poisoned_profiles(self)
+        (self.jobs / "moved-job.job").rename(self.host_file)
+        self.seed()
+        self.assert_left_the_roster(["kept-job"])
+        result = self.run_job("machine-setup.sh", "capture", "--apply", "--additive", "--stale-ok")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        untouched()
 
     def test_a_job_gone_everywhere_is_held(self):
         """PIN: no list installs it any more, so a person rules on it.

@@ -11,15 +11,16 @@ capture itself calls it once per roster it is about to write:
 
     profile_commit.py lost <roster> <new-body> <declared>
 
-`lost` prints each entry the new body drops and no other list declares:
-what an additive capture holds. `<declared>` is a file of names, one per
-line, or absent; capture gives one for cron alone, the names the host's
-job folder, common.cron and the role install (sd:15939).
+`lost` prints each entry the new body drops and no committed file declares
+instead: what an additive capture holds. `<declared>` is a file of
+`<name><tab><declaring file>` lines, or absent; capture gives one for cron
+alone, from this host's job folder and both common.cron files (sd:15939).
 
 `dirty` prints, NUL-separated, every path under the profile folder git
 already sees as changed. `<log>` is MACHINE_SETUP_CAPTURE_LOG as capture
 wrote it: each roster it wrote, with the git blob hash of those bytes,
-and `=<name>` for each name it was given as declared elsewhere.
+and `=<name>`, the declaring file and the roster for each name it was
+given as declared elsewhere.
 `commit` touches only a path capture wrote, that was not changed before,
 and that still holds the bytes capture wrote (sd:13554). Any other path,
 a person's edit or a file saved while capture ran, it never stages,
@@ -102,14 +103,42 @@ def entries(data):
     return {line for line in lines if line}
 
 
-def lost(old, new, declared):
-    """The entries `old` has that neither `new` nor another list declares.
+def in_checkout(path):
+    """Is `path` in a git checkout? Read from the disk, not asked of git: a
+    git that fails would read as "no"."""
+    return any((parent / ".git").exists() for parent in pathlib.Path(os.path.realpath(path)).parents)
+
+
+def committed(path):
+    """True when HEAD holds the file at `path` as it is on disk."""
+    folder, name = os.path.split(path)
+    folder = os.path.realpath(folder)
+    if not in_checkout(os.path.join(folder, name)):
+        return False
+    listed = git(folder, "ls-tree", "-z", "HEAD", "--", name).stdout.decode(errors="surrogateescape")
+    done = git(folder, "hash-object", "--", name, check=False)
+    return bool(listed) and done.returncode == 0 and listed.split("\t")[0].split()[2] == done.stdout.decode().strip()
+
+
+def lost(roster, old, new, declared):
+    """{entry: files declaring it} for each entry of `old` that `new` drops
+    with no proof it is declared elsewhere.
+
+    `declared` is {name: files}. A file is proof only when HEAD holds it as
+    it is on disk: one a person has yet to commit leaves a rebuild from HEAD
+    without the entry (sd:15939). A roster in no checkout has no HEAD to
+    lose the entry from, so there any declaring file will do.
 
     Both sides through `entries`, not one raw and one cleaned: `mas list`
     right-aligns its IDs, and a stripped roster against an unstripped body
     read 12 of 18 App Store entries as removals on a machine that lost none.
     """
-    return entries(old) - entries(new) - declared
+    out = {}
+    for name in entries(old) - entries(new):
+        files = declared.get(name, [])
+        if not ([path for path in files if committed(path)] if in_checkout(roster) else files):
+            out[name] = files
+    return out
 
 
 def additive(repo, status, path, declared):
@@ -123,7 +152,7 @@ def additive(repo, status, path, declared):
         return "not a regular file"
     old = git(repo, "show", f"HEAD:{path}").stdout
     with open(full, "rb") as handle:
-        gone = lost(old, handle.read(), declared)
+        gone = lost(full, old, handle.read(), declared)
     return f"would remove {len(gone)} entry(s)" if gone else None
 
 
@@ -138,7 +167,7 @@ def holds(repo, path, digest):
 
 def written(repo, log_file):
     """{path from the checkout's top: hash} for each roster capture wrote, and
-    {path: names} for those another list declares."""
+    {path: {name: declaring files}} as capture was given them."""
     try:
         with open(log_file, "rb") as handle:
             lines = handle.read().decode(errors="surrogateescape").splitlines()
@@ -147,21 +176,24 @@ def written(repo, log_file):
     out, declared = {}, {}
     for line in lines:
         digest, sep, full = line.partition("\t")
+        source = None
+        if digest.startswith("="):
+            source, sep, full = full.partition("\t")
         if not sep or not full:
             continue
         real = os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full))
         rel = os.path.relpath(real, repo)
         if rel.startswith(".." + os.sep) or rel == "..":
             continue
-        if digest.startswith("="):
-            declared.setdefault(rel, set()).add(digest[1:])
+        if source is not None:
+            declared.setdefault(rel, {}).setdefault(digest[1:], []).append(source)
         else:
             out[rel] = digest
     return out, declared
 
 
 def own_writes(profile_dir, before_file, log_file):
-    """(repo, [(status, path, hash, declared names)]) for each path this run's
+    """(repo, [(status, path, hash, declared)]) for each path this run's
     capture wrote that was clean before it and still holds what capture wrote."""
     repo = top(profile_dir)
     if repo is None:
@@ -178,7 +210,7 @@ def own_writes(profile_dir, before_file, log_file):
         elif not holds(repo, path, ours[path]):
             print(f"profile-autocapture: {path} changed after capture wrote it; left alone.")
         else:
-            own.append((status, path, ours[path], declared.get(path, set())))
+            own.append((status, path, ours[path], declared.get(path, {})))
     return repo, own
 
 
@@ -293,10 +325,15 @@ def dirty(profile_dir):
 
 
 def print_lost(roster, body, declared_file):
-    declared_path = pathlib.Path(declared_file)
-    declared = entries(declared_path.read_bytes()) if declared_path.exists() else set()
-    for entry in sorted(lost(pathlib.Path(roster).read_bytes(), pathlib.Path(body).read_bytes(), declared)):
-        sys.stdout.buffer.write(entry.encode(errors="surrogateescape") + b"\n")
+    declared = {}
+    if os.path.exists(declared_file):
+        for line in pathlib.Path(declared_file).read_bytes().decode(errors="surrogateescape").splitlines():
+            name, _, path = line.partition("\t")
+            declared.setdefault(name, []).append(path)
+    held = lost(roster, pathlib.Path(roster).read_bytes(), pathlib.Path(body).read_bytes(), declared)
+    for name, files in sorted(held.items()):
+        why = f" \u2014 declared in {files[0]}, which is not committed" if files else ""
+        sys.stdout.buffer.write((name + why + "\n").encode(errors="surrogateescape"))
     return 0
 
 
@@ -311,7 +348,7 @@ def main(argv):
         if len(argv) == 4 and argv[0] == "undo":
             return undo(*argv[1:])
     except GitFailed as error:
-        doing = {"dirty": "list", "undo": "undo"}.get(argv[0], "commit")
+        doing = {"dirty": "list", "undo": "undo", "lost": "compare"}.get(argv[0], "commit")
         print(f"profile-autocapture: cannot {doing} the rosters: {error}", file=sys.stderr)
         return 1
     print("usage: profile_commit.py dirty <profile-dir>"

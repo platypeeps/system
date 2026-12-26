@@ -685,8 +685,11 @@ that appeared and **refuses to write one away**: a removal is named on stdout,
 the manifest is left alone, and the run exits `3`. A cron job that leaves
 `<profile>.cron` because this host's job folder, the config folder's
 `common.cron` or the repository's now declares it is no removal: a rebuild
-still installs it, so the roster is written without it (sd:15939). A job in
-none of those is held. It also skips the stages that
+still installs it, so the roster is written without it (sd:15939). The
+declaring file must be committed as it is on disk, or a rebuild from `HEAD`
+would lose the job: until then the entry is held, and its line names the file
+to commit. A config folder in no checkout has no `HEAD`, so there the file on
+disk is enough. A job in none of those is held. It also skips the stages that
 copy file *content* — dotfiles, macOS defaults, iTerm2, and the launch-agent
 plist copy — where "additive" has no meaning; a file is replaced or it is not.
 So additive mode is rosters only, by construction. It skips the Spotlight
@@ -712,8 +715,8 @@ made before it captures nothing and exits `1`.
 
 The job commits or undoes a file only when capture wrote it this run, it
 was clean before, and it still holds the bytes capture wrote: capture
-names each roster it writes, with the git blob hash and the names another
-list declares, in the file `MACHINE_SETUP_CAPTURE_LOG` names (sd:13554). A file someone saves or edits
+names each roster it writes, with the git blob hash and the names other
+files declare, in the file `MACHINE_SETUP_CAPTURE_LOG` names (sd:13554). A file someone saves or edits
 while capture runs is never committed, restored or removed.
 
 Capture's exit `3` means a removal was held. The roster keeps the entry,
