@@ -1072,6 +1072,11 @@ class KissAuditJobTest(unittest.TestCase):
         self.assertEqual(os.path.realpath(cwd), os.path.realpath(fx.home / "repos"))
         text = argv.index("the pack's kiss audit: git -C '<path>' log\n")
         self.assertIn("first run 'cd <path>' as a command of its own, then the command without -C", argv[:text])
+        # The start folder is the bound: `cd` into a managed checkout
+        # outside it is refused (a real run, sd:15853), and no rule is
+        # added for it. The frame says what the run does then.
+        self.assertIn("If 'cd' into a checkout is refused, it stands outside the folder this run may enter: "
+                      "skip that repository, name it in your last message as not audited, and go on.", argv[:text])
         self.assertIn("It allows no 'git grep' either", argv[:text])
         self.assertIn("use the Grep tool on that checkout's folder, with the term as a fixed string", argv[:text])
         self.assertIn("You hold no other file tool", argv[:text])
@@ -1213,6 +1218,12 @@ class MorningRunJobTest(unittest.TestCase):
         self.assertEqual(places, sorted(places))
         self.assertIn("No operator is present", argv[:places[0]])
         self.assertIn("for each repository whose lane this machine hosts", argv[:places[0]])
+        # The start folder is the bound: `cd` into a managed checkout
+        # outside it is refused (a real run, sd:15853), and no rule is
+        # added for it. The frame says what the run does then.
+        self.assertIn("If 'cd' into a checkout is refused, it stands outside the folder this run may enter: "
+                      "list its repository in the table 'needs a session' with the next action "
+                      "'triage it in a session', and go on with the next one.", argv[:places[0]])
         for name in MORNING_TEXTS:
             self.assertTrue((PINNED_PACK / "skills" / name).stat().st_size, f"the pinned pack has no {name}")
 
