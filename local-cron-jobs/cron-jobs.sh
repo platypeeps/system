@@ -1087,7 +1087,9 @@ replay_unrecorded() { # job
         used=1; continue
       fi
       if [ -n "$REPORT_REFUSED" ]; then
-        echo "[$1] dropped the retry record of run $run: the hub already holds its report, with other text" >&2
+        # To the log itself, not stderr: a hand run attaches the log
+        # after this replay, and a runner drops a step's `[<step>] ` lines.
+        echo "[$1] dropped the retry record of run $run: the hub already holds its report, with other text" >> "$LOG_DIR/$1.log"
         used=1; continue
       fi
     fi

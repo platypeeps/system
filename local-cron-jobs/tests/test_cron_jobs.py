@@ -5571,8 +5571,11 @@ class RunReportTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertEqual([run == lost[0] for run, _, _ in self.ingests()], [True, False])
         self.assertFalse((self.fx.logs / ".demo.unreported").exists())
-        self.assertRegex((self.fx.logs / "demo.log").read_text() + result.stderr,
-                         rf"\[demo\] dropped the retry record of run {lost[0]}: the hub already holds its report")
+        # In the job's log itself: a hand run attaches the log after the
+        # replay, and a runner drops a step's `[<step>] ` lines.
+        self.assertRegex((self.fx.logs / "demo.log").read_text(),
+                         rf"(?m)^\[demo\] dropped the retry record of run {lost[0]}: the hub already holds its report")
+        self.assertNotIn("dropped the retry record", result.stdout + result.stderr)
 
     def test_a_run_the_hub_already_holds_does_not_take_the_others_with_it(self):
         # Only the refused line goes: the runs after it file on, each from
@@ -5584,7 +5587,8 @@ class RunReportTest(unittest.TestCase):
         self.assertEqual(self.ingests()[:3], [clean, held, outage])
         self.assertEqual(len(self.ingests()), 4)
         self.assertFalse((self.fx.logs / ".demo.unreported").exists())
-        text = (self.fx.logs / "demo.log").read_text() + result.stderr
+        self.assertEqual(result.returncode, 0)
+        text = (self.fx.logs / "demo.log").read_text()
         self.assertEqual(text.count("dropped the retry record of run"), 1, text)
         self.assertIn(f"dropped the retry record of run {held[0]}: the hub already holds its report", text)
 
