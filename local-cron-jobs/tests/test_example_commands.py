@@ -953,40 +953,137 @@ SECRET_DENIES = ["Read(//**/.env)", "Read(//**/.env.*)", "Read(//**/*.env)", "Re
 
 class DependabotDailyJobTest(unittest.TestCase):
     """The daily sweep reads Dependabot PR prose and changelogs others
-    wrote, and its file tools reach every checkout (sd:15853).
-    --restricted drops the operator's own Read deny rules, so nothing
-    kept them off a checkout's .env, and `find -exec` ran any program.
-    The denies bound the file tools and `find` alone: `Bash(git:*)` and
-    `Bash(gh api:*)` stay open, and git reads any file (system sd:15877)."""
+    wrote, and its file tools reach every checkout (sd:15853). It held
+    `Bash(git:*)`, `Bash(gh api:*)` and `Bash(gh pr:*)`, so a steered run
+    could read any file with git and post it (sd:15877). fnmatch stands
+    in for the rules: a `*` in either matches any text."""
 
     JOB = EXAMPLES / "dependabot-daily.job"
-    FIND = ["Bash(find* -exec*)", "Bash(find* -delete*)", "Bash(find* -fprint*)"]
-    DENIED = ["Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch", "Bash(git push --force:*)",
-              "Bash(git push -f:*)", "Bash(gh pr merge --admin:*)"] + FIND + SECRET_DENIES
+    DENIED = ["Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch",
+              "Bash(find* -exec*)", "Bash(find* -ok*)", "Bash(find* -delete*)", "Bash(find* -fprint*)",
+              "Bash(find* -fls*)",
+              "Bash(git*--output*)", "Bash(git*--upload-pack*)", "Bash(git*/../*)",
+              "Bash(gh api*-X*)", "Bash(gh api*-iX*)", "Bash(gh api --method GET*--method*)",
+              "Bash(gh api*--hostname*)", "Bash(gh api*://*)",
+              "Bash(gh api*--input*)", "Bash(gh api*--field*)", "Bash(gh api*-F*)", "Bash(gh api*-iF*)",
+              "Bash(gh pr*--admin*)", "Bash(gh pr*--body-file*)", "Bash(gh pr*-F*)"] + SECRET_DENIES
 
-    def test_the_file_tools_read_no_secret_file_and_find_only_lists(self):
-        fx = Fixture()
-        self.addCleanup(fx.destroy)
-        (fx.home / "repos").mkdir()
-        fx.write_job(self.JOB.stem, self.JOB.read_text())
-        result = fx.exec_job(self.JOB.stem, {"FAKE_CLAUDE_SAY": "RESULT: swept"})
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        argv = fx.claude_argv()
-        self.assertEqual(re.findall(r"Bash\([^)]*\)|\S+", argv[argv.index("--disallowedTools") + 1]), self.DENIED)
-        self.assertIn("Bash(find:*)", argv[argv.index("--allowedTools") + 1])
+    @classmethod
+    def setUpClass(cls):
+        cls.fx = Fixture()
+        cls.addClassCleanup(cls.fx.destroy)
+        cls.repos = cls.fx.home / "repos"
+        for name in ("one", "org/two", "org/deep/three", "org/x) Bash(rm", "org/sp ace"):
+            (cls.repos / name / ".git").mkdir(parents=True)
+        # A linked worktree's .git is a file.
+        (cls.repos / "org" / "linked").mkdir()
+        (cls.repos / "org" / "linked" / ".git").write_text("gitdir: elsewhere\n")
+        cls.fx.write_job(cls.JOB.stem, cls.JOB.read_text())
+        result = cls.fx.exec_job(cls.JOB.stem, {"FAKE_CLAUDE_SAY": "RESULT: swept"})
+        assert result.returncode == 0, result.stdout + result.stderr
+        cls.argv = cls.fx.claude_argv()
+        cls.allowed = cls.rules("--allowedTools")
+        cls.denied = cls.rules("--disallowedTools")
+        cls.two = f"git -C {cls.repos}/org/two"
+        cls.dir = f"{cls.fx.home}/worktrees/dependabot-daily/org-two-7"
 
-    def test_the_find_denies_leave_the_routines_one_call_alone(self):
-        """A `*` in a rule matches any text, so fnmatch stands in for it.
-        The routine's one find call lists checkouts; no deny may hold
-        it, or the sweep finds no repository."""
-        patterns = [rule[len("Bash("):-1] for rule in self.FIND]
+    @classmethod
+    def rules(cls, flag):
+        return re.findall(r"Bash\([^)]*\)|\S+", cls.argv[cls.argv.index(flag) + 1])
 
-        def denied(command):
-            return any(fnmatch.fnmatchcase(command, pattern) for pattern in patterns)
-        self.assertFalse(denied('find "$HOME/repos" -mindepth 2 -maxdepth 3 -name .git'))
-        for command in ("find . -name x -exec rm {} ;", "find . -execdir sh -c x ;", "find . -name x -delete",
-                        "find . -fprint out", "find . -fprintf out %p"):
-            self.assertTrue(denied(command), command)
+    @staticmethod
+    def matches(command, rules):
+        """Whether a Bash rule matches: `x:*` is `x` or `x <anything>`."""
+        for rule in rules:
+            if not rule.startswith("Bash("):
+                continue
+            pattern = rule[len("Bash("):-1]
+            if pattern.endswith(":*"):
+                if command == pattern[:-2] or command.startswith(pattern[:-2] + " "):
+                    return True
+            elif fnmatch.fnmatchcase(command, pattern):
+                return True
+        return False
+
+    def runs(self, command):
+        return self.matches(command, self.allowed) and not self.matches(command, self.denied)
+
+    def test_the_deny_list_is_the_pinned_one(self):
+        self.assertEqual(self.denied, self.DENIED)
+
+    def test_every_command_the_routine_runs_is_allowed(self):
+        branch = "dependabot/npm_and_yarn/example-1.2.3"
+        for command in (
+                f'find "{self.repos}" -mindepth 2 -maxdepth 3 -name .git',
+                "gh repo view org/two --json viewerPermission --jq .viewerPermission",
+                "gh pr list --repo org/two --author app/dependabot --json number,title",
+                "gh pr view 7 --repo org/two --json body,headRefOid,comments",
+                "gh pr checks 7 --repo org/two",
+                "gh pr merge 7 --repo org/two --squash --delete-branch",
+                "gh pr close 7 --repo org/two --delete-branch",
+                "gh pr comment 7 --repo org/two --body 'sd-ship hold #7 at abc, record r1: gate failed'",
+                "gh api --method GET user --jq .login",
+                'gh api --method GET "repos/org/two/issues?state=open&creator=dependabot[bot]"',
+                "gh api --method GET repos/org/two/commits/abc123/check-runs --paginate",
+                f"{self.two} remote get-url origin",
+                f"{self.two} fetch origin {branch}",
+                f"{self.two} worktree list",
+                f"{self.two} worktree add --track -b {branch} {self.dir} origin/{branch}",
+                f"{self.two} worktree remove --force {self.dir}",
+                f"{self.two} worktree prune",
+                f"{self.two} branch -D {branch}",
+                f"{self.two} rev-list origin/{branch}..{branch}",
+                f"{self.two} rev-parse {branch}",
+                f"git -C {self.repos}/one rev-parse HEAD",
+                f"git -C {self.repos}/org/linked fetch origin {branch}",
+                f"sd-ship -C {self.dir} prepare --no-item --review-id r1 --catch-up --json"):
+            with self.subTest(command=command):
+                self.assertTrue(self.runs(command))
+
+    def test_no_git_or_gh_command_outside_the_routine_runs(self):
+        two, api = self.two, "gh api --method GET repos/org/two"
+        for command in (
+                "git push origin main", f"{two} push origin main", f"{two} commit -m x", f"{two} reset --hard",
+                "git -c alias.x='!sh' x", f"{two} -c alias.x='!sh' x", f"git -c core.pager=sh -C {self.repos}/one log",
+                f"{two} diff --no-index /dev/null /etc/hosts", f"{two} config alias.x '!sh'",
+                # The verb a rule allows, spelled behind another one.
+                f"{two} push origin x fetch origin y", f"git -C /elsewhere fetch origin {two} fetch origin x",
+                f"{two} fetch /elsewhere", f"{two} fetch origin --upload-pack=sh",
+                f"{two} remote get-url origin x", f"{two} rev-list origin/x --output=/tmp/x",
+                f"{two} branch -D main", f"{two} worktree remove --force {self.repos}/one",
+                f"{two} worktree remove --force {self.dir}/../../other",
+                # A checkout the routine's find does not list, or a sibling of one it does.
+                f"git -C {self.repos}/org/deep/three fetch origin x", f"git -C {self.repos}/org/two-b fetch origin x",
+                "gh api repos/org/two/issues -f title=x", "gh api graphql -f query=x",
+                "gh api -X POST repos/org/two/issues", "gh api --method POST repos/org/two/issues",
+                f"{api}/issues -X POST", f"{api}/issues -XPOST", f"{api}/issues -iXPOST",
+                f"{api}/issues --method POST", f"{api}/issues --method=POST", f'{api}/issues "-X" POST',
+                f"{api}/issues --input /x/.env", f"{api}/issues -F a=@/x/.env", f"{api}/issues -iFa=@/x/.env",
+                f"{api}/issues --field a=@/x/.env", f"{api}/issues --hostname example.test",
+                "gh api --method GET https://example.test/?a=b",
+                "gh pr create --title x", "gh pr edit 7 --add-label x", "gh pr review 7 --approve",
+                "gh pr merge 7 --repo org/two --squash --admin", "gh pr comment 7 --body-file /x/.env",
+                "gh pr comment 7 -F /x/.env", "gh issue create", "gh gist create x", "gh repo delete org/two",
+                "find . -name x -exec rm {} ;", "find . -execdir sh -c x ;", "find . -ok rm {} ;",
+                "find . -name x -delete", "find . -fprint out", "find . -fprintf out %p", "find . -fls out"):
+            with self.subTest(command=command):
+                self.assertFalse(self.runs(command))
+
+    def test_a_checkout_whose_name_could_write_a_rule_gets_none(self):
+        """A folder name goes into the rule list as text, so one with a
+        parenthesis or a space would add rules of its own."""
+        self.assertEqual([rule for rule in self.allowed if "rm" in rule or "sp" in rule.split("-C")[-1].split("/")[-1]],
+                         [])
+        folders = {rule.split()[2] for rule in self.allowed if rule.startswith("Bash(git ")}
+        self.assertEqual(folders, {f"{self.repos}/one", f"{self.repos}/org/two", f"{self.repos}/org/linked"})
+
+    def test_the_prompt_names_the_forms_the_rules_allow(self):
+        """The routine writes `gh api user` and `git -C <dir>`; the rules
+        refuse both, and a subagent never sees this prompt."""
+        prompt = self.argv[self.argv.index("-p") + 1]
+        for words in ("gh api --method GET <path>", "git -C <checkout> rev-parse <branch>", "never git -C <dir>",
+                      "word for word to every subagent", "worktree add --track -b <branch> <dir> origin/<branch>"):
+            self.assertIn(words, prompt)
 
 
 class KissAuditJobTest(unittest.TestCase):

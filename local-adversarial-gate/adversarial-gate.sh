@@ -60,6 +60,7 @@ done
 ROOT="$(cd "$(dirname "$SELF")" && pwd)"
 CORE="$ROOT/core.md"
 LENS_DIR="$ROOT/lenses"
+. "$ROOT/../lib/config.sh"
 . "$ROOT/../lib/bounded.sh"
 RANKER="$ROOT/rank.py"
 # The sibling entrypoint by path from our own resolved directory, never by
@@ -241,7 +242,8 @@ cmd_run() {
     prompt="$(cmd_render "$@")"
     case "$outfile" in /*) ;; *) outfile="$PWD/$outfile" ;; esac
     set -- -p --restricted --strict-mcp-config --tools "$DEEP_TOOLS" \
-      --allowedTools "$DEEP_TOOLS" --permission-mode dontAsk \
+      --allowedTools "$DEEP_TOOLS" --disallowedTools "$ST_SECRET_DENIES" \
+      --permission-mode dontAsk \
       --no-session-persistence --disable-slash-commands
     [ -z "$effort" ] || set -- "$@" --effort "$effort"
     [ -z "$model" ] || set -- "$@" --model "$model"

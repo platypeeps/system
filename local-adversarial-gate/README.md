@@ -72,7 +72,8 @@ operator approves into a task or rejects.
 checkout instead of `codex exec` (sd:5100). claude prints its answer on stdout, which lands in
 `--out`. It is read-only by its argv: `--tools` and `--allowedTools` name only `DEEP_TOOLS`
 (Read, Grep, Glob and Agent, whose sub-agents get the same set), `--permission-mode dontAsk`
-denies anything else, `--restricted` ignores user and project settings, and
+denies anything else, `--disallowedTools` keeps the file tools off the secret files
+`ST_SECRET_DENIES` in `lib/config.sh` lists, `--restricted` ignores user and project settings, and
 `--strict-mcp-config` loads no MCP server. `tests/test_deep.py` fails a tool outside that
 read-only list. `CLAUDE_BIN` names the binary, else `claude` on PATH, else `~/.local/bin/claude`;
 `~/.config/shell/env.sh`, when present, is sourced in claude's own shell for its token, by
