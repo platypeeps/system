@@ -56,7 +56,8 @@ nothing is mailed (sd:3454). A clean run prints no such line.
 - every `$SYSTEM_TOOLS_LABEL_PREFIX.*` (default `local.system-tools.*`)
   LaunchAgent: loaded, and last exit code clean. A cron job whose own
   `status` answers (0 or 1) is not judged here: the status sweep names a
-  failed one, once
+  failed one, once. A failed one with no job file is named here, as the
+  sweep lists job files only
 - disk0 SMART status
 - memory pressure level, 5-minute load vs core count
 - swap over 8192 MB (`swap.py`), only while `memory_pressure` reports under

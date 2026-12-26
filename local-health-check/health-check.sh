@@ -338,10 +338,13 @@ for plist in "$HOME"/Library/LaunchAgents/"$LABEL_PREFIX".*.plist; do
   # returns -- 0 healthy, 1 broken, 3 nothing installed. A job run by hand
   # that failed records `exit=3` while launchd's last SPAWNED run exited 0.
   # A 1 is the job's own answer and needs no second opinion, so the launchd
-  # fall-through is skipped. It is no finding here: the status sweep below
-  # asks the same `status` and names every such job in one line, and the
-  # failed run filed its own report. A line here stood a failed job in
-  # three places (sd:15853).
+  # fall-through is skipped. It is no finding here when the job has a job
+  # file: the status sweep below asks the same `status` and names every
+  # such job in one line, and the failed run filed its own report. A line
+  # here stood a failed job in three places (sd:15853). The sweep lists job
+  # files, so a plist whose file is gone is in no sweep line: that one is
+  # named here. `list <job>` prints the file the lookup picks; a path that
+  # cannot be read counts as no file, so the job is named twice, not never.
   #
   # Only 0 and 1 are the job's answers. Anything else falls through, which is
   # right for the 3 above and necessary for `bounded`, which returns 124 of
@@ -357,7 +360,13 @@ for plist in "$HOME"/Library/LaunchAgents/"$LABEL_PREFIX".*.plist; do
       bounded 15 sh "$TOOLS_ROOT/local-cron-jobs/cron-jobs.sh" status \
         "$cron_job" >/dev/null 2>&1 || cron_rc=$?
       case "$cron_rc" in
-        0|1) continue ;;
+        0) continue ;;
+        1) cron_file=$(bounded 15 sh "$TOOLS_ROOT/local-cron-jobs/cron-jobs.sh" list \
+             "$cron_job" 2>/dev/null | sed -n 's/^file: //p' | head -1)
+           [ -n "$cron_file" ] && [ -f "$cron_file" ] && continue
+           finding "launchd: $label reports a failed run, and no job file defines it" \
+             "read ~/.local/state/system/cron-jobs/logs/$cron_job.log and the outcome recorded beside it in logs/.$cron_job.runs; then restore $cron_job.job in the config folder's cron-jobs/jobs/, or remove the agent: cron-jobs.sh uninstall $cron_job"
+           continue ;;
       esac ;;
   esac
   code=$(echo "$out" | sed -n 's/.*last exit code = \([0-9-]*\).*/\1/p' | head -1)

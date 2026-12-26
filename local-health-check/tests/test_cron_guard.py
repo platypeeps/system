@@ -42,7 +42,7 @@ RUN_TIMEOUT = 300
 # What the stub `launchctl` reports per label: launchd's spawn counter and its
 # verdict on the last run it spawned.
 LAUNCHD = {"demo": ("5", "0"), "hang": ("5", "0"), "legacy": ("2", "2"),
-           "green": ("5", "1")}
+           "green": ("5", "1"), "orphan": ("5", "0")}
 
 class CronGuardAgainstFixtures(unittest.TestCase):
     @classmethod
@@ -87,6 +87,9 @@ class CronGuardAgainstFixtures(unittest.TestCase):
         jobs = cls.home / ".config" / "system" / "cron-jobs" / "jobs"
         jobs.mkdir(parents=True)
         (jobs / "demo.job").write_text('JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        # `orphan`: the same evidence, a loaded plist, and no job file. The
+        # status sweep lists job files, so it cannot see this one.
+        (folder / "logs" / ".orphan.runs").write_text("exit=3\n")
         wrapper = folder / "cron-jobs.sh"
         wrapper.write_text(
             "#!/bin/sh\n"
@@ -179,6 +182,24 @@ class CronGuardAgainstFixtures(unittest.TestCase):
         self.assertEqual(len(named), 1, self.out)
         self.assertIn("whose last run failed: demo", named[0])
         self.assertEqual(self.about("demo"), [], self.out)
+
+    def test_a_recorded_failure_of_a_job_with_no_job_file_is_a_finding(self):
+        """A loaded plist whose job file is gone, with a record that says a
+        completed run exited 3. The status sweep lists job files, so it
+        names no such job: the launchd section is the one place left, and
+        skipping every failed job there left this one named nowhere."""
+        named = [h for h, _ in self.findings() if h.startswith("local-cron-jobs: FAIL")]
+        self.assertEqual(len(named), 1, self.out)
+        self.assertNotIn("orphan", named[0])
+        raised = self.about("orphan")
+        self.assertEqual(len(raised), 1, f"a failed job with no job file is in no finding:\n{self.out}")
+        head, fix = raised[0]
+        self.assertIn("reports a failed run", head)
+        self.assertIn("no job file", head)
+        # The remedy points at what raised it, not at the plist.
+        self.assertIn("logs/orphan.log", fix)
+        self.assertIn("logs/.orphan.runs", fix)
+        self.assertNotIn("StandardErrorPath", fix)
 
     def test_a_status_timeout_does_not_manufacture_a_finding(self):
         """`bounded` returns 124 of its own when it kills a hung `status`. A
