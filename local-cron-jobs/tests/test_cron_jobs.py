@@ -1713,6 +1713,19 @@ class StatusExitCodeTest(unittest.TestCase):
         self.log([("2026-09-19T08:07:32-0600", "FAILED rc=1")])
         self.assertEqual(self.status("demo").returncode, 3)
 
+    def test_a_live_run_of_a_job_with_no_plist_is_named(self):
+        """sd:16007: a runner runs its steps with no plist of their own, and
+        `status` named no live run, so night triage could read one as none."""
+        self.log([("2026-09-19T08:07:32-0600", "starting (cwd: /tmp)")])
+        with (self.fx.logs / ".demo.flock").open("ab") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            done = self.status("demo")
+        self.assertIn("  a run is in progress; it has not recorded an outcome yet", done.stdout.splitlines())
+        self.assertEqual(done.returncode, 3, done.stdout)
+        done = self.status("demo")
+        self.assertNotIn("in progress", done.stdout)
+        self.assertEqual(done.returncode, 3, done.stdout)
+
     def test_a_retired_jobs_last_failure_is_not_outstanding(self):
         # sd:3212. A job retired after a failed run never logs `done` again,
         # so its failure stayed under "recent failures" for good. No plist

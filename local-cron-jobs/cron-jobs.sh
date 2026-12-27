@@ -2914,6 +2914,9 @@ cmd_status() {
              "process is gone (killed, or the machine lost power)"
         abandoned_jobs="$abandoned_jobs $job"
       fi
+    # A runner's step has no plist, and its run holds the same lock (sd:16007).
+    elif lock_is_live "$(job_files_dir "$job")/.$job.flock"; then
+      echo "  a run is in progress; it has not recorded an outcome yet"
     fi
     if is_loaded "$job"; then
       # These are launchd's own counters, and they count only what launchd
