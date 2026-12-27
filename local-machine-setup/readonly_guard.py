@@ -677,7 +677,8 @@ class Walk(walker.Shell):
             meant = {name} & AWS_KNOWN or {o for o in AWS_KNOWN if len(name) > 2 and o.startswith(name)}
             if meant == {"--profile"}:
                 value = walker.word(value, is_dynamic(token)) if eq else rest.pop(0) if rest else ""
-                (named if name == "--profile" else short).append(value)
+                if value or is_dynamic(value):  # the CLI reads an empty one as none
+                    (named if name == "--profile" else short).append(value)
             elif len(meant) == 1 and meant <= AWS_VALUE:
                 del rest[:not eq]
             elif len(words) < 2 and not (len(meant) == 1 and meant <= AWS_FLAGS):
@@ -723,8 +724,9 @@ class Walk(walker.Shell):
         """Every profile the environment may give this aws run (rule 5); a
         computed word stands for one the guard cannot tell."""
         text, found = self.protected["command"], []
+        reset = AWS_ENV_RESET.search(text)
         for name in AWS_NAMES:
-            if name in self.aws_prefix:  # the run's own prefix: certain
+            if name in self.aws_prefix and not reset:  # the run's own prefix: certain, unless env drops it
                 value = self.aws_prefix[name]
                 if value or is_dynamic(value):
                     return found + [value]
@@ -732,7 +734,6 @@ class Walk(walker.Shell):
             # Named with no value, or set inside a word (`x=AWS_PROFILE=y; env $x`): untold.
             if self.protected["aws_untold"] or re.search(rf"{name}(?!=)|[^\s;&|(]{name}=", text):
                 return [walker.word("", True)]
-            reset = AWS_ENV_RESET.search(text)
             opened = re.match(rf"\s*export\s+{name}=([\w.@:/+-]+)\s*(?:;|&&|\n)", text)
             if opened and text.count(name) == 1 and not reset:
                 return found + [opened.group(1)]

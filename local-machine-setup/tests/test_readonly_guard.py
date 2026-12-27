@@ -810,7 +810,10 @@ class Aws(Base):
         self.table([(f"AWS_PROFILE={HOBBY} {remove}", "allow"),
                     (f"env AWS_PROFILE={HOBBY} {remove}", "allow"),
                     (f"(AWS_PROFILE={HOBBY}); {remove}", "ask"),
-                    (f"echo $(export AWS_PROFILE={HOBBY}); {remove}", "ask")], {"AWS_PROFILE": WORK})
+                    (f"echo $(export AWS_PROFILE={HOBBY}); {remove}", "ask"),
+                    # The CLI reads an empty --profile as none, so the session's holds.
+                    ("aws --profile= s3 rm s3://b/k", "ask"), ("aws --profile '' s3 rm s3://b/k", "ask"),
+                    (f"aws --profile '' {secret[4:]}", "ask")], {"AWS_PROFILE": WORK})
         # `default` is listed, and no profile is set.
         self.write_targets({"aws_profiles": ["default"]})
         self.table([(f"AWS_PROFILE={HOBBY}; {secret}", "ask"),
@@ -819,6 +822,9 @@ class Aws(Base):
                     (f"(export AWS_PROFILE={HOBBY}); {secret}", "ask"),
                     (f"AWS_PROFILE= {secret}", "ask"),
                     (f"AWS_PROFILE={HOBBY} {secret}", "allow"),
+                    # env drops the prefix again.
+                    (f"AWS_PROFILE={HOBBY} env -u AWS_PROFILE {remove}", "ask"),
+                    (f"AWS_PROFILE={HOBBY} env -i {secret}", "ask"),
                     (f"export AWS_PROFILE={HOBBY}; {secret}", "allow")])
         # Nothing hands the session's profile to an aws that env or sudo starts bare.
         self.table([(f"env -i {remove}", "ask"), (f"sudo {remove}", "ask"), (remove, "allow")],
