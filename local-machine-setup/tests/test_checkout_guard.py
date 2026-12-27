@@ -340,36 +340,6 @@ class CheckoutGuard(unittest.TestCase):
                 self.assertDenied(self.bash(command), self.system)
         self.assertEqual(self.bash(f"git -C {self.system} log --oneline -3"), "allow")
 
-    def test_merge_base_reads_whatever_commit_a_loop_names(self):
-        """sd:15818, second instance: `git merge-base` takes no option
-        that writes, so a commit the reader cannot know, as a loop over
-        `$( )` gives it, is no write. Any other read verb keeps the
-        refusal, as `--output` may hide in the word; so does an unknown
-        word before the verb, which may be `-c`."""
-        root = self.system
-        for command in (f'for s in $(git -C {root} rev-list -3 HEAD); do '
-                        f'git -C {root} merge-base --is-ancestor "$s" origin/main && echo "$s merged"; done',
-                        f"for s in $(cat list); do git -C {root} merge-base --is-ancestor $s origin/main; done",
-                        f"read X; git -C {root} merge-base HEAD $X"):
-            with self.subTest(command=command):
-                self.assertEqual(self.bash(command), "allow")
-        for command in (f"read X; git -C {root} log -1 $X",
-                        f"read X; git -C {root} $X merge-base HEAD origin/main",
-                        f"read X; git -C {root} -$X merge-base merge-base HEAD",
-                        f"read X; git -C {root} -c core.pager=$X merge-base HEAD origin/main",
-                        f"read X; git -C {root} merge-base HEAD $X > {root}/out.txt",
-                        # merge-base may be an option's value, and the verb another word
-                        f"git -C {root} --namespace merge-base log -1 --output=README.md",
-                        f"git -C {root} --shallow-file merge-base log -1 --output=README.md",
-                        f"git -C {root} --namespace {{ns,log}} -S merge-base -1 --output=README.md",
-                        f"git -C {root} --{{no-advice,namespace}} merge-base log -1 --output=README.md",
-                        f'X=""; git -C {root} --namespace $X merge-base log -1 --output=README.md',
-                        f"read X; git -C {root} --namespace merge-base log -1 $X",
-                        f"read X; git -C {root} -C {{.,merge-base}} log $X",
-                        f"read X; git -C {root} merge $X"):
-            with self.subTest(command=command):
-                self.assertDenied(self.bash(command), root)
-
     def test_a_read_verb_given_config_is_denied(self):
         """sd:13168: `-c` sets core.pager, diff.external and more keys that
         run a command, so a read verb given one writes all the same."""

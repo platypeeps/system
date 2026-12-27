@@ -26,8 +26,7 @@ agents write, so a copy of this file run from one protects nothing there.
   `export -n` touches is unknown, and so is every name after a bare
   `readonly`. A quoted or escaped operator is plain text. Fetch,
   worktree, branch, `stash list|show` and every read pass, but one
-  given `--output`, `-c`, `--config-env` or a word the reader cannot know;
-  `merge-base` takes such a word after the verb, where it is a commit.
+  given `--output`, `-c`, `--config-env` or a word the reader cannot know.
 - A change that may not happen keeps the old state beside the new one: a
   command after `&&` or `||`, in an `if`, loop or `case` body, a pipeline
   stage, a `&` job, and every change itself, since `unset`, `set --`,
@@ -786,7 +785,7 @@ def unwrap(words):
 
 
 def git_target(words, cwd, variables, spend):
-    """(folders, verb, the verb's index) for a git command; -C folders stack as git stacks them.
+    """(folders, verb) for a git command; -C folders stack as git stacks them.
 
     `stash list` and `stash show` read, so their verb is the pair, which
     GIT_WRITES does not hold; bare `stash` and every other form write
@@ -809,7 +808,7 @@ def git_target(words, cwd, variables, spend):
     verb = words[i] if i < len(words) else ""
     if verb == "stash" and words[i + 1:i + 2] in (["list"], ["show"]):
         verb = f"stash {words[i + 1]}"
-    return folders, "-c" if configured else verb, i
+    return folders, "-c" if configured else verb
 
 
 def assigned(words, variables, spend):
@@ -1376,18 +1375,12 @@ class Reader:
             # every name, set before or not, may hold anything after it
             out.add(world.moved(None, ())._replace(changes=(("*", frozenset([UNKNOWN])),)))
         elif name == "git":
-            folders, verb, at = git_target(command, world.cwd, variables, self.spend)
+            folders, verb = git_target(command, world.cwd, variables, self.spend)
             # a read verb takes diff and log options, and `--output` writes a
             # file (`--outp` and shorter are ambiguous with --output-indicator-*,
-            # so git refuses them); a word the reader cannot know may be it.
-            # `merge-base` takes no option that writes: a word the reader
-            # cannot know is a commit there (sd:15818). Only behind plain -C
-            # folders, as merge-base may be another option's value.
-            before = [word.translate(LITERAL) for word in command[1:at]]
-            commits = verb == "merge-base" and set(before[::2]) <= {"-C"} and all(
-                re.fullmatch(r"[\w./~@+ -]+", folder) for folder in before[1::2])
+            # so git refuses them); a word the reader cannot know may be it
             writes = verb in GIT_WRITES or any(
-                UNKNOWN in piece and not commits or piece.translate(LITERAL).split("=")[0] == "--output"
+                UNKNOWN in piece or piece.translate(LITERAL).split("=")[0] == "--output"
                 for word in command[1:] for piece in fields(word, variables, None, self.spend))
             for folder in folders if writes else ():
                 if folder is None:
