@@ -1003,6 +1003,80 @@ class Aws(Base):
             (f"aws --profile {WORK} s3 ls && aws --profile {HOBBY} s3 cp a s3://bucket/a", "allow"),
             (f"aws --profile {WORK} ssm get-parameter --name /app--with", "allow")])
 
+    def test_literal_backticks_in_an_option_of_aws_compute_nothing(self):
+        """sd:16002: JMESPath and log queries write literals in backticks."""
+        read = f"aws --profile {WORK} ssm get-parameters --names /x"
+        ticks = "'Parameters[?Type==`String`]'"
+        self.table([
+            (f"{read} --query {ticks}", "allow"), (f"{read} --query={ticks}", "allow"),
+            (f"aws --profile {HOBBY} ec2 run-instances --query {ticks}", "allow"),
+            (f"aws --profile {HOBBY} logs start-query --query-string 'fields `a b`'", "allow"),
+            # The value alone is literal: a write, a secret or a live backtick asks.
+            (f"aws --profile {WORK} ec2 run-instances --query {ticks}", "ask"),
+            (f"{read} --with-decryption --query {ticks}", "ask"),
+            (f'{read} --query "Parameters[?Type==`cat f`]"', "ask"),
+            (f"{read} --query {ticks} `cat f`", "ask"),
+            (f"{read} --query {ticks} $FLAGS", "ask"),
+            # Text another command, a shell or a comment holds is no value of aws.
+            (f"eval 'export `cat f`'; aws s3 rm s3://b/k --query {ticks}", "ask"),
+            (f"eval --query 'export `cat f`'; aws s3 rm s3://b/k --query {ticks}", "ask"),
+            (f"# --query '\nexport `cat f` #'\naws s3 rm s3://b/k --query {ticks}", "ask"),
+            (f"eval {read} --query {ticks}", "ask"),
+            ("eval : aws --x 'a;export `cat f`'; aws s3 rm s3://b/k", "ask"),
+            (f'sh -c "{read} --query {ticks}"', "ask")])
+
+    def test_braces_are_judged_in_the_shell_that_expands_them(self):
+        """sd:16002: the quoted query inside a wrapper's string read as a brace expansion."""
+        read = f"aws --profile {WORK} ssm get-parameters --names /x"
+        self.table([
+            (f"sh -c \"{read} --query 'Parameters[].{{n:Name,v:Version}}'\"", "allow"),
+            (f"rtk proxy bash -lc \"{read} --query 'Parameters[].{{n:Name,v:Version}}'\"", "allow"),
+            (f"sh -c \"aws --profile {WORK} ec2 run-instances --query 'x.{{a:A,b:B}}'\"", "ask"),
+            (f"sh -c \"{read} --with-decryption --query 'x.{{a:A,b:B}}'\"", "ask"),
+            (f"sh -c \"{read} {{--with-decryption,--no-cli-pager}}\"", "ask"),
+            (f"sh -c \"{read} \\' {{--with-decryption,--no-cli-pager}} \\'\"", "ask"),
+            (f"sh -c \"{read} # '\n{read} {{--with-decryption,--no-cli-pager}} #'\"", "ask"),
+            # eval joins its words and strips the quotes, so the braces expand.
+            (f"eval {read} '{{--with-decryption,--no-cli-pager}}'", "ask"),
+            (f"eval eval \"{read} '{{--with-decryption,--no-cli-pager}}'\"", "ask"),
+            (f"eval eval \"env '{{A=b,AWS_''PROFILE={WORK}}}' aws s3 rm s3://b/k\"", "ask"),
+            (f"a\\ws{read[3:]} {{--with-decryption,--no-cli-pager}}; kubectl version", "ask"),
+            # What eval sets stays for the next command; a brace of another program computes nothing.
+            (f"eval eval \": aws ';export AWS_{{PROFILE={WORK},X=y}}'\"; aws s3 rm s3://b/k", "ask"),
+            (f"eval 'export AWS_{{PROFILE={WORK},X=y}}'; aws s3 rm s3://b/k", "ask"),
+            (f"sh -c 'mkdir -p {{a,b}}'; aws --profile {HOBBY} s3 rm s3://b/k", "allow")])
+
+    def test_a_read_in_backticks_passes(self):
+        """sd:16002: the closing backtick ends the operation as a space does."""
+        self.table([
+            (f"ids=`aws --profile {WORK} ec2 describe-instances`", "allow"),
+            (f"echo `aws --profile {WORK} s3 ls` done", "allow"),
+            (f"ids=`aws --profile {WORK} ec2 terminate-instances`", "ask"),
+            (f"x=`aws --profile {WORK} secretsmanager get-secret-value`", "ask"),
+            (f"ids=`aws --profile {WORK} s3 ls`; aws --profile {WORK} ec2 describe-instances --instance-ids $ids", "allow"),
+            # A read that prints nothing leaves the next word as the command, which the walker does not read.
+            (f"`aws s3 ls` eval 'aws --profile {WORK} s3 rm s3://b/k'", "ask"),
+            (f"ids=`aws s3 ls`; $ids sh -c 'aws --profile {WORK} ssm get-parameter --name /x --with-decryption'", "ask"),
+            (f"ids=`aws s3 ls`; trap 'aws --profile {WORK} s3 rm s3://b/k' EXIT", "ask"),
+            # An opening one computes the rest of the operation.
+            (f"aws --profile {WORK} secretsmanager get-`cat f` --secret-id x", "ask"),
+            (f"aws --profile {WORK} ec2 describe-instances`cat f`", "ask")])
+
+    def test_unset_as_an_argument_of_git_config_drops_no_profile(self):
+        """sd:16002: `git config unset` changes no variable of the shell."""
+        remove = "aws s3 rm s3://bucket/key"
+        lines = [f"git config unset user.email; {remove}", f"git -C /tmp config unset user.email; {remove}",
+                 f"rtk git config unset user.email && {remove}"]
+        self.table([(line, "allow") for line in lines] + [
+            (f"git config unset user.email; aws --profile {WORK} s3 ls", "allow"),
+            (f"git config unset user.email; unset -m 'AWS_*'; {remove}", "ask"),
+            (f"config=1; repeat config unset -m 'AWS_*'; {remove}", "ask"),
+            (f"git config unset AWS_PROFILE; {remove}", "ask"),
+            (f"builtin unset -m 'AWS_*'; {remove}", "ask")], {"AWS_PROFILE": HOBBY})
+        self.table([(line, "ask") for line in lines], {"AWS_PROFILE": WORK})
+        # A word that holds the name keeps asking, the safe side.
+        self.table([("aws s3 rm s3://bucket/MY_AWS_PROFILE_BACKUP", "ask")])
+
 
 class AwsUnlisted(Base):
     def test_a_machine_that_lists_no_profile_judges_no_aws_line(self):

@@ -1488,6 +1488,16 @@ exec_exit() {
   [ -n "$keep_lock" ] || perl -e "$LOCK_RELEASE" 2>/dev/null || true
 }
 
+# launchd's own fields for a job, one `name = value` a line. launchd prints
+# them one tab in; an argument or an environment value sits in a block, and
+# may itself read `state = ` or `runs = ` (sd:16004).
+launchd_fields() { # job
+  launchctl print "$DOMAIN/$(label_for "$1")" 2>/dev/null | awk '
+    /^\t[^\t].* = [{]$/ { block = 1 }
+    /^\t[}]$/ { block = 0 }
+    !block && /^\t(state|job state|last exit code|runs) = / { print substr($0, 2) }'
+}
+
 # launchd's own spawn counter for a job, or "" when launchd does not hold the
 # label at all. It counts a run from the moment launchd spawns it, so a run
 # reading this sees itself counted -- which is the whole reason the comparison
@@ -1495,8 +1505,7 @@ exec_exit() {
 # kickstarted three times wrote `runs = 1`, `runs = 2`, `runs = 3` from inside
 # its own three runs.
 launchd_runs() { # job
-  launchctl print "$DOMAIN/$(label_for "$1")" 2>/dev/null \
-    | grep -E '^[[:space:]]*runs = ' | head -1 | sed 's/.*= *//'
+  launchd_fields "$1" | sed -n 's/^runs = *//p'
 }
 
 # launchd's verdict on the last run it spawned of this label, verbatim. It is
@@ -1507,8 +1516,7 @@ launchd_runs() { # job
 # after `bootout` plus `bootstrap` reset the counter of a label that had
 # already exited 7. Empty when launchd does not hold the label at all.
 launchd_last_exit() { # job
-  launchctl print "$DOMAIN/$(label_for "$1")" 2>/dev/null \
-    | grep -E '^[[:space:]]*last exit code = ' | head -1 | sed 's/.*= *//'
+  launchd_fields "$1" | sed -n 's/^last exit code = *//p'
 }
 
 # Does launchd report a failed run? Only a plain zero and launchd's own
@@ -1590,11 +1598,9 @@ launchd_never_spawned() { # job
 
 # Is launchd running this job at this moment? `state = running` is that field;
 # `job state = running|exited` a few lines further down is a different one, and
-# the anchor separates them without a second pass -- `job ` is not whitespace,
-# so the pattern cannot match the longer name.
+# the anchor separates them.
 launchd_is_running() { # job
-  [ "$(launchctl print "$DOMAIN/$(label_for "$1")" 2>/dev/null \
-       | grep -E '^[[:space:]]*state = ' | head -1 | sed 's/.*= *//')" = "running" ]
+  [ "$(launchd_fields "$1" | sed -n 's/^state = *//p')" = "running" ]
 }
 
 # The record a completed run writes beside its log: the outcome of that run,
@@ -2908,6 +2914,9 @@ cmd_status() {
              "process is gone (killed, or the machine lost power)"
         abandoned_jobs="$abandoned_jobs $job"
       fi
+    # A runner's step has no plist, and its run holds the same lock (sd:16007).
+    elif lock_is_live "$(job_files_dir "$job")/.$job.flock"; then
+      echo "  a run is in progress; it has not recorded an outcome yet"
     fi
     if is_loaded "$job"; then
       # These are launchd's own counters, and they count only what launchd
@@ -2921,8 +2930,7 @@ cmd_status() {
       # launchd and the log, and the log below already records every run
       # through either path.
       echo "  --- launchd, scheduled runs only (a hand-run does not count) ---"
-      launchctl print "$DOMAIN/$(label_for "$job")" 2>/dev/null \
-        | grep -E "state =|last exit code =|runs =" | sed 's/^[[:space:]]*/  /'
+      launchd_fields "$job" | sed 's/^/  /'
     else
       echo "  not loaded"
     fi

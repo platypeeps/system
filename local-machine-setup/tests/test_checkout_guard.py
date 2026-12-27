@@ -340,6 +340,52 @@ class CheckoutGuard(unittest.TestCase):
                 self.assertDenied(self.bash(command), self.system)
         self.assertEqual(self.bash(f"git -C {self.system} log --oneline -3"), "allow")
 
+    def test_a_folder_a_git_option_names_is_a_target(self):
+        """sd:16003: `--git-dir` and `--work-tree` name what git writes, in
+        either form and before a later `-C`, which moves a relative one; an
+        option that takes the next word does not hide the verb."""
+        lane, work = self.system, self.worktree
+        for command in (f"git --git-dir={lane}/.git -C {work} commit -m x",
+                        f"git --git-dir {lane}/.git -C {work} commit -m x",
+                        f"git --work-tree={lane} -C {work} reset --hard",
+                        f"git --work-tree {lane} -C {work} reset --hard",
+                        f"git --git-dir=.git -C {work} -C {lane} commit -m x",
+                        f"git --work-tree=../../repos/system -C {work} reset --hard",
+                        f'D={lane}; git --git-dir="$D/.git" -C {work} commit -m x',
+                        f"git -C {lane} --namespace ns reset --hard",
+                        f"git -C {lane} --namespace=ns reset --hard",
+                        f"git -C {lane} --attr-source HEAD reset --hard",
+                        f"git -C {lane} --shallow-file f reset --hard",
+                        f"git -C {lane} --git-dir {work}/.git reset --hard"):
+            with self.subTest(command=command):
+                self.assertDenied(self.bash(command), lane)
+        for command in (f"git -C {work} --git-dir .git --work-tree . reset",
+                        f"git --git-dir=.git --work-tree=. -C {work} reset",
+                        f"git --git-dir={lane}/.git -C {work} log -1",
+                        f"git -C {work} --namespace {lane} commit -m x"):
+            with self.subTest(command=command):
+                self.assertEqual(self.bash(command, cwd=lane), "allow")
+
+    def test_an_output_path_is_judged_like_a_write(self):
+        """sd:16003: `--output` writes the path it names, from the folder git
+        runs in, wherever the repository is."""
+        lane, work = self.system, self.worktree
+        for command in (f"git -C {work} log --output={lane}/x",
+                        f"git -C {work} log --output {lane}/x",
+                        f"git -C {work} diff --output=../../repos/system/x",
+                        f"O=--output={lane}/x; git -C {work} log $O",
+                        f'O="--output {lane}/x"; git -C {work} log $O',
+                        f"E=; git -C {work} log --output $E {lane}/x"):
+            with self.subTest(command=command):
+                self.assertDenied(self.bash(command), lane)
+        for command in (f"git -C {lane} log --output={work}/x",
+                        f"git -C {lane} log --output=docs/dashboard/x",
+                        f"git -C {work} log --output=x"):
+            with self.subTest(command=command):
+                self.assertEqual(self.bash(command, cwd=lane), "allow")
+        self.assertIn("cannot read this command",
+                      self.bash(f"read X; git -C {work} log --output=$X", cwd=lane))
+
     def test_a_read_verb_given_config_is_denied(self):
         """sd:13168: `-c` sets core.pager, diff.external and more keys that
         run a command, so a read verb given one writes all the same."""

@@ -1713,6 +1713,19 @@ class StatusExitCodeTest(unittest.TestCase):
         self.log([("2026-09-19T08:07:32-0600", "FAILED rc=1")])
         self.assertEqual(self.status("demo").returncode, 3)
 
+    def test_a_live_run_of_a_job_with_no_plist_is_named(self):
+        """sd:16007: a runner runs its steps with no plist of their own, and
+        `status` named no live run, so night triage could read one as none."""
+        self.log([("2026-09-19T08:07:32-0600", "starting (cwd: /tmp)")])
+        with (self.fx.logs / ".demo.flock").open("ab") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            done = self.status("demo")
+        self.assertIn("  a run is in progress; it has not recorded an outcome yet", done.stdout.splitlines())
+        self.assertEqual(done.returncode, 3, done.stdout)
+        done = self.status("demo")
+        self.assertNotIn("in progress", done.stdout)
+        self.assertEqual(done.returncode, 3, done.stdout)
+
     def test_a_retired_jobs_last_failure_is_not_outstanding(self):
         # sd:3212. A job retired after a failed run never logs `done` again,
         # so its failure stayed under "recent failures" for good. No plist
@@ -7849,6 +7862,27 @@ class AbandonedRunTest(UnfinishedRunTest.__base__):
             self.assertIn(field, done.stdout.splitlines())
         for word in ("IN-ARGUMENTS", "IN-ENVIRONMENT", "arguments", "environment", "API_TOKEN"):
             self.assertNotIn(word, done.stdout + done.stderr)
+
+    def test_status_reads_no_field_from_an_argument_or_an_environment_value(self):
+        """sd:16004: the filter took a field name anywhere on the line, so an
+        argument or a value that spells one was printed, and read as launchd's."""
+        front = self.fx.tmp / "front"
+        front.mkdir()
+        (front / "launchctl").write_text(
+            "#!/bin/sh\n"
+            "[ \"$1\" != print ] || printf '\\targuments = {\\n\\t\\tstate = x\\n\\t\\truns = 9\\n"
+            "\\t\\t--note=runs = 9\\n\\t}\\n\\tenvironment = {\\n\\t\\tNOTE => state = x\\n"
+            "\\t\\tMORE => a\\n\\tlast exit code = 9\\n\\t}\\n'\n"
+            f'exec "{self.bin}/launchctl" "$@"\n')
+        (front / "launchctl").chmod(0o755)
+        env = stub_env(self.fx, self.bin, 4, state="running", last_exit=0)
+        env["PATH"] = f"{front}:{env['PATH']}"
+        done = subprocess.run(["sh", str(self.fx.folder / "cron-jobs.sh"), "status", "demo"],
+                              env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual([line for line in done.stdout.splitlines() if " = " in line],
+                         ["  state = running", "  runs = 4", "  last exit code = 0", "  job state = exited"])
+        self.assertIn("a run is in progress", done.stdout)
 
     def test_a_hand_run_whose_files_wait_in_the_checkout_is_in_progress(self):
         """Review of sd:14065, class "a reader of a kept job's files reads
