@@ -2848,9 +2848,21 @@ hyg_busy() {
 # file of the same name may be anyone's data. Any other line stays, so an
 # .env or a local database still keeps a worktree; so does a quoted path,
 # which this cannot read.
-hyg_not_build() {
-  awk '!/^!! .*\/$/ { print; next }
-    { p = substr($0, 4); sub(/\/$/, "", p); n = split(p, s, "/")
+# So does what the repository of main checkout $1 declares its runs make
+# (sd:15899): a path of its `generated` declaration, or anything at or
+# under a folder it names with a trailing slash, as the gate's .ci/. A
+# pattern with a wildcard is not read here and excuses nothing.
+hyg_not_build() { # main checkout
+  hyg_sd_query "select j.value from repo, json_each(repo.declarations, '\$.generated.paths') j
+    where repo.path in ($(hyg_repo_keys "$1"))" > "$HYG_TMP/generated"
+  awk -v list="$HYG_TMP/generated" '
+    BEGIN { while ((getline g < list) > 0) if (g != "" && g !~ /[*?[]/) made[g] = 1 }
+    !/^!! / { print; next }
+    { p = substr($0, 4)
+      if (p in made) next
+      for (g in made) if (g ~ /\/$/ && index(p, g) == 1) next
+      if (p !~ /\/$/) { print; next }
+      sub(/\/$/, "", p); n = split(p, s, "/")
       if (s[n] ~ /^(__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|node_modules|target)$/) next
       print }'
 }
@@ -2928,22 +2940,27 @@ hyg_lane() {
 # item (sd:9376). The repo column holds `~/<path>` under the home, else
 # the absolute path (the pack's paths.key), so each form is tried.
 hyg_item_state() {
-  h_keys=$(
-    h_real=$(cd "$2" 2>/dev/null && pwd -P) || h_real=$2
-    for h_k in "$2" "$h_real"; do
-      printf '%s\n' "$h_k"
-      # shellcheck disable=SC2088  # writing a literal ~/ key on purpose
-      case "$h_k" in ("$HOME"/*) printf '~/%s\n' "${h_k#"$HOME"/}" ;; esac
-    done | awk '!seen[$0]++ { gsub(/\047/, "\047\047"); printf "%s\047%s\047", (NR > 1 ? ", " : ""), $0 }')
-  hyg_sd_query "select status from item where id = $1 and repo in ($h_keys)"
+  hyg_sd_query "select status from item where id = $1 and repo in ($(hyg_repo_keys "$2"))"
 }
 
-# Runs one read-only query on the sd database; prints nothing without one.
+# The keys a repo column may hold for checkout $1, as a quoted SQL list.
+hyg_repo_keys() {
+  h_real=$(cd "$1" 2>/dev/null && pwd -P) || h_real=$1
+  for h_k in "$1" "$h_real"; do
+    printf '%s\n' "$h_k"
+    # shellcheck disable=SC2088  # writing a literal ~/ key on purpose
+    case "$h_k" in ("$HOME"/*) printf '~/%s\n' "${h_k#"$HOME"/}" ;; esac
+  done | awk '!seen[$0]++ { gsub(/\047/, "\047\047"); printf "%s\047%s\047", (NR > 1 ? ", " : ""), $0 }'
+}
+
+# Runs one read-only query on the sd database; prints nothing without one,
+# and nothing of a query that failed: half an answer is no answer.
 hyg_sd_query() {
   h_db="${REPO_SYNC_SD_DB:-$HOME/.local/share/sd/sd.db}"
   [ -f "$h_db" ] || return 0
   command -v sqlite3 >/dev/null 2>&1 || return 0
-  sqlite3 -readonly "$h_db" "$1" 2>/dev/null || true
+  h_rows=$(sqlite3 -readonly "$h_db" "$1" 2>/dev/null) || return 0
+  [ -z "$h_rows" ] || printf '%s\n' "$h_rows"
 }
 
 # The build a branch build/sd-<n> or build/sd-<n>-<suffix> (a rebase
@@ -3302,7 +3319,7 @@ hyg_repo() {
           h_why="worktree $w_path is locked: $w_reason"
         elif [ ! -d "$w_path" ]; then
           h_why="worktree $w_path is registered but missing"
-        elif [ -n "$({ git -C "$w_path" status --porcelain --ignored=matching 2>/dev/null || echo unreadable; } | hyg_not_build)" ]; then
+        elif [ -n "$({ git -C "$w_path" status --porcelain --ignored=matching 2>/dev/null || echo unreadable; } | hyg_not_build "$d")" ]; then
           # Ignored files count, build output aside: an .env or a local
           # database is not rebuildable, and `worktree remove` would take it
           # with the tree.
