@@ -36,7 +36,11 @@ guard fails closed on text:
 4. A runner (xargs, find, parallel, watch) has its inner command walked, its
    placeholders computed; an interpreter (python -c, node -e, source) or an
    array expansion beside a guarded program is refused.
-5. aws is judged on every profile its line names with `--profile`, else on
+5. aws options are matched as the CLI matches them: a prefix of one option
+   the guard knows is that option, and a prefix of two before the operation
+   is an operation the guard cannot place. aws is judged on every profile
+   its line names with `--profile` (a short form adds its profile and
+   hides no other, as the operation may own that option), else on
    AWS_PROFILE, AWS_DEFAULT_PROFILE or `default`, as the aws process sees
    them and not as the shell holds them: a bare assignment is exported or
    not, and a subshell's ends with it. The run's own prefix
@@ -106,6 +110,9 @@ AWS_NAMES = ("AWS_PROFILE", "AWS_DEFAULT_PROFILE")
 AWS_ENV_RESET = re.compile(r"\benv\s+-|\bsudo\b")
 AWS_FLAGS = {"--debug", "--no-verify-ssl", "--no-paginate", "--no-sign-request",
              "--no-cli-pager", "--cli-auto-prompt", "--no-cli-auto-prompt", "--version"}
+AWS_KNOWN = AWS_VALUE | AWS_FLAGS | {"--profile"}
+# ssm options that decrypt a parameter, or name a file that may ask for it.
+AWS_DECRYPTS = ("--with-decryption", "--cli-input-json", "--cli-input-yaml")
 CLIENT = re.compile(r"\b(curl|wget|https?|xhs?|psql|mysql|mongosh|mongo|redis-cli)\b")
 HTTP = re.compile(r"\b(curl|wget|https?|xhs?)\b")
 # Database clients and the port each reaches by default.
@@ -647,18 +654,21 @@ class Walk(walker.Shell):
         listed = self.protected["aws_profiles"]
         if not listed:
             return
-        named, words, odd, rest = [], [], False, list(args)
+        named, short, words, odd, rest = [], [], [], False, list(args)
         while rest:
             token = rest.pop(0)
             name, eq, value = token.partition("=")
             if not token.startswith("-"):
                 words.append(token)
-            elif len(name) > 2 and "--profile".startswith(name):  # an abbreviation too
-                named.append(walker.word(value, is_dynamic(token)) if eq
-                             else rest.pop(0) if rest else "")
-            elif name in AWS_VALUE:
+                continue
+            # The CLI takes a prefix of one option for it (`--prof`, `--reg`).
+            meant = {name} & AWS_KNOWN or {o for o in AWS_KNOWN if len(name) > 2 and o.startswith(name)}
+            if meant == {"--profile"}:
+                value = walker.word(value, is_dynamic(token)) if eq else rest.pop(0) if rest else ""
+                (named if name == "--profile" else short).append(value)
+            elif len(meant) == 1 and meant <= AWS_VALUE:
                 del rest[:not eq]
-            elif len(words) < 2 and name not in AWS_FLAGS:
+            elif len(words) < 2 and not (len(meant) == 1 and meant <= AWS_FLAGS):
                 odd = True  # it may take the next word, so the operation is another
         if len(words) < 2 and not any(map(is_dynamic, words)):
             return  # `aws`, `aws help`, `aws --version`: no operation runs
@@ -666,12 +676,14 @@ class Walk(walker.Shell):
         odd = odd or is_dynamic(service) or is_dynamic(operation)
         secret = AWS_SECRET.search(operation) or (
             service == "ssm" and operation.startswith("get-parameter") and any(
-                is_dynamic(a) or a.startswith(("--with-decryption", "--cli-input-"))
+                is_dynamic(a) or len(a) > 2 and any(
+                    o.startswith(a.partition("=")[0]) for o in AWS_DECRYPTS)
                 for a in args))
         if not odd and not secret and (
                 AWS_READ.fullmatch(operation) or operation in AWS_SERVICE_READS.get(service, ())):
             return  # a read passes on every profile
-        profiles = named or self.aws_env_profiles()
+        # A short form may be an option of the operation, so it hides no other profile.
+        profiles = short + (named or self.aws_env_profiles())
         if any(map(is_dynamic, profiles)):
             self.refuse("the guard cannot tell which profile `aws` uses; name a --profile", "aws")
             return

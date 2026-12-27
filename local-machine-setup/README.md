@@ -118,6 +118,8 @@ filter-log-events`, `dynamodb scan` and `query`, `sso login` and
 `logout`); any other operation asks, and so does a read whose name says
 it prints a secret (`get-secret-value`, a password, a token, credentials,
 an API key) or an ssm parameter read with `--with-decryption` (sd:15961).
+An option counts by any prefix the CLI takes for it (`--with-decr`,
+`--prof`).
 The profile is each one `--profile` names, else `AWS_PROFILE`,
 `AWS_DEFAULT_PROFILE` or `default`; a read passes on every profile. Those
 names count as the aws process sees them: the run's own prefix

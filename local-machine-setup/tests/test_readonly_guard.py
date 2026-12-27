@@ -820,6 +820,37 @@ class Aws(Base):
         self.table([(f"env -i {remove}", "ask"), (f"sudo {remove}", "ask"), (remove, "allow")],
                    {"AWS_PROFILE": HOBBY})
 
+    def test_an_abbreviated_option_is_read_as_the_cli_reads_it(self):
+        """Review of sd:15961: the AWS CLI takes an unambiguous prefix of a
+        long option, so `--with-decr` decrypted where only the whole
+        flag asked. A prefix of two options the guard knows asks."""
+        get = f"aws --profile {WORK} ssm get-parameter --name /x"
+        self.table([(f"{get} --with-decr", "ask"), (f"{get} --with-d", "ask"), (f"{get} --w", "ask"),
+                    (f"{get} --with-decryption", "ask"),
+                    (f"{get} --cli-input-j file://x.json", "ask"),
+                    (f"{get} --cli-inp=file://x.json", "ask"),
+                    (f"{get} --cli-input-yaml=file://x.yaml", "ask"),
+                    (f"{get} --c file://x", "ask"),
+                    (f"{get} --no-with-decryption", "allow"), (f"{get} --no-with-decr", "allow"),
+                    (f"{get} --out json", "allow"),
+                    # --profile itself, with a space and with `=`.
+                    (f"aws --prof {WORK} s3 rm s3://b/k", "ask"),
+                    (f"aws --prof={WORK} s3 rm s3://b/k", "ask"),
+                    (f"aws s3 rm s3://b/k --pro {WORK}", "ask"),
+                    (f"aws s3 rm s3://b/k --p={WORK}", "ask"),
+                    (f"aws --prof {HOBBY} s3 rm s3://b/k", "allow"),
+                    (f"aws --profile {HOBBY} s3 rm s3://b/k --prof {WORK}", "ask"),
+                    # An option before the operation takes its value as the whole one does.
+                    (f"aws --profile {WORK} --reg us-east-1 ec2 describe-instances", "allow"),
+                    (f"aws --profile {WORK} --reg=us-east-1 --no-pag ec2 describe-instances", "allow"),
+                    (f"aws --profile {WORK} --reg describe-instances ec2 terminate-instances", "ask"),
+                    (f"aws --profile {WORK} --c off ec2 describe-instances", "ask"),
+                    (f"aws --profile {WORK} --no- ec2 describe-instances", "ask")])
+        # A short form the CLI may read another way does not hide the session's profile.
+        self.table([(f"aws s3 rm s3://b/k --p {HOBBY}", "ask"),
+                    (f"aws --prof={HOBBY} s3 rm s3://b/k", "ask"),
+                    (f"aws --profile {HOBBY} s3 rm s3://b/k", "allow")], {"AWS_PROFILE": WORK})
+
     def test_a_read_on_a_listed_profile_passes(self):
         self.table([(f"aws --profile {WORK} {rest}".rstrip(), "allow") for rest in (
             "ec2 describe-instances --instance-ids i-1", "s3 ls s3://bucket/", "sts get-caller-identity",
