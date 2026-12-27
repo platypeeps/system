@@ -212,16 +212,21 @@ echo "Swapouts:                                 9." """)
         self.assertEqual(heads, ["log faults jumped: 60001 in 24h (baseline 30000); "
                                  "top: Some App(60001)"])
 
-    def test_the_last_five_nights_are_kept(self):
+    def test_the_last_five_nights_are_kept_beside_today(self):
         nights = [f"2026-01-0{n} {n}00\n" for n in range(1, 7)]
         _, counts = self.night(7, "".join(nights) + "not a count\n")
-        self.assertRegex(counts, r"\A" + "".join(nights[2:]) + r"\S+ 7\n\Z")
+        self.assertRegex(counts, r"\A" + "".join(nights[1:]) + r"\S+ 7\n\Z")
 
     def test_a_second_run_on_one_day_replaces_the_first(self):
-        """It is compared with the nights before, not with itself."""
-        _, counts = self.night(60001, "2026-01-01 100\n")
+        """It is compared with the same five nights before, not with itself.
+        Without the oldest of these the median is 60000, and no jump."""
+        stored = "".join(f"2026-01-0{n} {count}\n" for n, count in
+                         enumerate((20000, 20000, 30000, 90000, 90000), 1))
+        first, counts = self.night(60001, stored)
+        self.assertEqual(first, ["log faults jumped: 60001 in 24h (baseline 30000); "
+                                 "top: Some App(60001)"])
         heads, again = self.night(60001, counts)
-        self.assertEqual(len(heads), 1, heads)
+        self.assertEqual(heads, first)
         self.assertEqual(again, counts)
 
     def test_a_count_that_does_not_finish_keeps_the_baseline(self):

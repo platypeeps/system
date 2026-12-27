@@ -461,7 +461,9 @@ fi
 # Reading the day of log takes minutes, so a hand `check` leaves it to `run`
 # (sd:15255). A read that fails or hits the bound leaves the counts alone.
 # Each line is `<date> <count>`; one from before sd:16041 is a bare count. A
-# second run on one day replaces its line, so a day never counts twice.
+# second run on one day replaces its line, so a day never counts twice. The
+# file holds today beside the five nights before, so that run judges by the
+# same five.
 today=$(date +%Y-%m-%d); rc=0
 nights=$(awk -v d="$today" '/^([0-9-]+ )?[0-9]+$/ && $1 != d' "$STATE/fault-count" 2>/dev/null | tail -5)
 prev=$(printf '%s\n' "$nights" | awk 'NF { print $NF }' | sort -n |
@@ -491,7 +493,7 @@ elif [ "$faults" -gt $(( prev * 2 )) ] && [ "$faults" -gt 50000 ]; then
 fi
 if [ "$REPORT" -eq 1 ] && [ "$rc" -eq 0 ]; then
   # Renamed into place: a run cut short here keeps the earlier nights.
-  printf '%s\n' "$nights" "$today $faults" | awk NF | tail -5 > "$STATE/fault-count.new"
+  printf '%s\n' "$nights" "$today $faults" | awk NF > "$STATE/fault-count.new"
   mv "$STATE/fault-count.new" "$STATE/fault-count"
 fi
 
