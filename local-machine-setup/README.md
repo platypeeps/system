@@ -126,7 +126,9 @@ names count as the aws process sees them: the run's own prefix
 (`AWS_PROFILE=x aws`), a plain `export` that opens the line and the
 session's value are certain; past those, every value the line gives the
 name is judged beside the session's, and an `unset`, a sourced file or
-another mention without a value asks. The
+another mention without a value asks. On a line that computes a word (`$x`,
+`$(...)`, a backtick) only a read passes, with its service and operation
+written out; a write asks there on any profile. The
 guard does not read a profile a wrapper sets (`aws-vault`), keys in the
 environment, or a secret a plain read prints under another name (a
 function's environment, user data). Add the key only once this machine's

@@ -112,9 +112,16 @@ AWS_FLAGS = {"--debug", "--no-verify-ssl", "--no-paginate", "--no-sign-request",
              "--no-cli-pager", "--cli-auto-prompt", "--no-cli-auto-prompt", "--version"}
 AWS_KNOWN = AWS_VALUE | AWS_FLAGS | {"--profile"}
 # ssm options that decrypt a parameter, or name a file that may ask for it.
-# A profile as the line spells it, wherever it stands: in a variable's value, or for another shell.
-AWS_SPELLED = re.compile(r"(AWS_PROFILE=|AWS_DEFAULT_PROFILE=|--pr?o?f?i?l?e?[=\s])[\s\"'\\]*([^\s\"'\\;&|()]*)")
 AWS_DECRYPTS = ("--with-decryption", "--cli-input-json", "--cli-input-yaml")
+# A word the shell computes: the walker keeps one word per variable and the last value the line gave it, so what
+# aws gets is untold. `$?` and its like hold a number.
+AWS_COMPUTED = re.compile(r"`|\$[\w{('\"@*]")
+# An aws run whose service and operation the line spells: only an option's value before them may be computed, as one
+# word in double quotes.
+AWS_PLAIN = re.compile(
+    r"aws(?:\s+(?:--version|help)|(?:\s+(?:(?:%s)(?:=|\s+)(?:\"[^\"]*\"|'[^']*'|[^\s\"'$`;&|()]+)|%s))*"
+    r"\s+[a-z][\w-]*\s+[a-z][\w-]*)(?=[\s;&|)\"'`]|$)"
+    % ("|".join(sorted(AWS_VALUE | {"--profile"})), "|".join(sorted(AWS_FLAGS))))
 CLIENT = re.compile(r"\b(curl|wget|https?|xhs?|psql|mysql|mongosh|mongo|redis-cli)\b")
 HTTP = re.compile(r"\b(curl|wget|https?|xhs?)\b")
 # Database clients and the port each reaches by default.
@@ -672,24 +679,26 @@ class Walk(walker.Shell):
                 del rest[:not eq]
             elif len(words) < 2 and not (len(meant) == 1 and meant <= AWS_FLAGS):
                 odd = True  # it may take the next word, so the operation is another
-        if len(words) < 2 and not any(map(is_dynamic, words)):
+        line = self.protected["command"]
+        computed = AWS_COMPUTED.search(line)
+        plain = not computed or all(AWS_PLAIN.match(line, run.start()) for run in AWS.finditer(line))
+        if plain and len(words) < 2 and not any(map(is_dynamic, words)):
             return  # `aws`, `aws help`, `aws --version`: no operation runs
         service, operation = (words + [""])[:2]
         odd = odd or is_dynamic(service) or is_dynamic(operation)
         secret = AWS_SECRET.search(operation) or (
-            service == "ssm" and operation.startswith("get-parameter") and any(
+            service == "ssm" and operation.startswith("get-parameter") and (computed or any(
                 is_dynamic(a) or len(a) > 2 and any(
                     o.startswith(a.partition("=")[0]) for o in AWS_DECRYPTS)
-                for a in [*args, *re.findall(r"--\w[\w-]*", self.protected["command"])]))
-        if not odd and not secret and (
+                for a in args)))
+        if plain and not odd and not secret and (
                 AWS_READ.fullmatch(operation) or operation in AWS_SERVICE_READS.get(service, ())):
             return  # a read passes on every profile
         # A short form may be an option of the operation, so it hides no other profile.
-        # The walker keeps one value and one word per variable, so a variable's profile is untold.
-        spelled = AWS_SPELLED.findall(self.protected["command"])
-        profiles = short + (named or self.aws_env_profiles()) + [p for at, p in spelled if at.startswith("--") and p]
-        if any(map(is_dynamic, profiles)) or any(re.search("[$`]", p) for _, p in spelled):
-            self.refuse("the guard cannot tell which profile `aws` uses; name a --profile", "aws")
+        profiles = short + (named or self.aws_env_profiles())
+        if computed or any(map(is_dynamic, profiles)):
+            self.refuse("the guard cannot tell which profile and options `aws` gets; write them out, with no "
+                        "computed word on the line", "aws")
             return
         found = [label(p, [g for g in listed if fnmatch.fnmatchcase(p, g)],
                        self.protected["command"], PROFILE_UNSHOWN) for p in profiles]

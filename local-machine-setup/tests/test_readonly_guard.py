@@ -803,7 +803,6 @@ class Aws(Base):
             (f"export AWS_PROFILE={HOBBY}; printf -vAWS_PROFILE %s {WORK}; {secret}", "ask"),
             # The run's own prefix, and an export that opens the line, are certain.
             (f"AWS_PROFILE={WORK}; AWS_PROFILE={HOBBY} {remove}", "allow"),
-            (f"x=$(AWS_PROFILE={HOBBY} {secret})", "allow"),
             (f"export AWS_PROFILE={HOBBY}; {remove}", "allow"),
             (f"export AWS_PROFILE={HOBBY} && {remove}", "allow"),
             (f"export AWS_PROFILE={HOBBY}; . ./env.sh; aws --profile {HOBBY} s3 rm s3://b/k", "allow")])
@@ -919,7 +918,7 @@ class Aws(Base):
             ("ls local-aws-setup ~/.aws", "allow"),
             ("python3 -m unittest discover -s local-aws-setup/tests", "allow")])
 
-    def test_what_a_variable_gives_aws_is_read_in_the_line_or_unknown(self):
+    def test_a_line_with_a_computed_word_runs_a_plain_read_or_asks(self):
         """The lane's review: the guard kept one word per variable and the last value the line gave it. A subshell's
         value stood for the shell's own, and the options a variable held were not options."""
         secret = "secretsmanager get-secret-value --secret-id x"
@@ -931,11 +930,31 @@ class Aws(Base):
             (f'FLAGS="--with-decryption --output json"; aws --profile {WORK} ssm get-parameter --name /x $FLAGS', "ask"),
             (f'O="--profile {WORK}"; aws {secret} $O', "ask"),
             (f'O="--output json --profile={WORK}"; aws {secret} $O', "ask"),
+            (f'F=--profile; P={WORK}; (P={HOBBY}); aws $F "$P" {secret}', "ask"),
+            (f'P={WORK}; (P={HOBBY}); aws "--profile" "$P" {secret}', "ask"),
+            (f'P=cme-dev; (P=x); aws --profile a"$P" {secret}', "ask"),
+            (f'O="--profile {WORK} s3 rm"; aws $O s3://b/k', "ask"),
+            (f'O=--profile; P={WORK}; OPT="$O $P"; aws {secret} $OPT', "ask"),
+            (f'A=--; B=with-decryption; F="$A$B --output json"; aws --profile {WORK} ssm get-parameter --name /x $F', "ask"),
+            (f"O=rm; (O=ls); aws --profile {WORK} s3 $O s3://b/k", "ask"),
+            (f"R='us-east-1 s3 rm'; aws --profile {WORK} --region $R list-x list-y", "ask"),
+            # So a write with a computed word asks on any profile.
+            (f"x=$(AWS_PROFILE={HOBBY} aws {secret})", "ask"),
+            (f"F=/tmp/x; aws --profile {HOBBY} s3 cp $F s3://bucket/x", "ask"),
             # What the line does say still passes.
             (f"aws --profile {HOBBY} {secret}", "allow"),
-            (f"F=/tmp/x; aws --profile {HOBBY} s3 cp $F s3://bucket/x", "allow"),
+            (f"aws --profile {HOBBY} s3 rm s3://bucket/x; echo $?", "allow"),
             (f'P={WORK}; aws --profile "$P" ec2 describe-instances', "allow"),
+            (f'aws --profile {WORK} --region "$R" --no-cli-pager ec2 describe-instances --instance-ids $IDS', "allow"),
+            (f"for b in $(aws --profile {WORK} s3 ls); do aws --profile {WORK} s3api head-bucket --bucket $b; done", "allow"),
+            ('aws --version; echo "$HOME"', "allow"),
             (f"aws --profile {WORK} ssm get-parameter --name /x", "allow")])
+        self.table([(f"aws --profile {WORK} ssm get-parameter --name /x $FLAGS", "ask"),
+                    (f"aws {secret} $FLAGS", "ask")], {"FLAGS": f"--with-decryption --profile {WORK}"})
+        # Each command is judged on its own words (sd:16000).
+        self.table([
+            (f"aws --profile {WORK} s3 ls && aws --profile {HOBBY} s3 cp a s3://bucket/a", "allow"),
+            (f"aws --profile {WORK} ssm get-parameter --name /app--with", "allow")])
 
 
 class AwsUnlisted(Base):

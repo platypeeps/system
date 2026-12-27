@@ -80,8 +80,9 @@ for line in open(sys.argv[2]):
     path, held = json.loads(line)
     if f"'{{path}}'" not in query:
         continue
-    if "select json(declarations) from repo" in query:
-        print(held if isinstance(held, str) else json.dumps(held))
+    if "declarations" in query and "from repo" in query and "json_each" not in query:
+        held = {{}} if held is None and "coalesce" in query else held
+        print("" if held is None else held if isinstance(held, str) else json.dumps(held))
     elif "json_each(repo.declarations, '$.generated.paths')" in query:
         paths = held["generated"]["paths"]
         for value in paths.values() if isinstance(paths, dict) else paths:
@@ -1231,13 +1232,15 @@ exit 1
         self.assertTrue(wt.exists(), result.stdout)
         self.assertIn("note: generated declaration not read", result.stdout)
         # Two rows name the checkout and disagree: an old one's dist/ may be handwritten here (the lane's review).
-        for older, stays in (([".ci/", "dist/"], True), ([".ci/"], False)):
+        # A row that declares nothing disagrees too, first or last.
+        mine = {"generated": {"paths": [".ci/"]}}
+        for one, two, stays in ((mine, {"generated": {"paths": [".ci/", "dist/"]}}, True), (mine, mine, False),
+                                ({}, mine, True), (mine, {}, True), (None, mine, True), (mine, None, True)):
             f = self.fixture()
             repo = f.repo()
             self.ignore_build_output(f, repo, "/.ci/\ndist/\n")
             wt = self.gate_worktree(f, repo, "gate-kept")
-            env = self.declared_db(f, [(real(repo), {"generated": {"paths": [".ci/"]}}),
-                                       (real(repo), {"generated": {"paths": older}})])
+            env = self.declared_db(f, [(real(repo), one), (real(repo), two)])
             result = f.run("hygiene", "--apply", expect=0, extra_env=env)
             self.assertEqual(wt.exists(), stays, result.stdout)
             self.assertEqual("note: generated declaration not read" in result.stdout, stays, result.stdout)
