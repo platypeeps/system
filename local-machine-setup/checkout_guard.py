@@ -819,7 +819,7 @@ def git_target(words, cwd, variables, spend):
     caller checks the words for it. Config given by `-c` or `--config-env`
     may set a key that runs a command (core.pager, diff.external,
     core.fsmonitor), so its verb is "-c", a write (sd:13168)."""
-    i, folders, configured, named = 1, [cwd], False, []
+    i, folders, configured = 1, [cwd], False
     while i < len(words) and words[i].startswith("-"):
         if words[i] == "-C" and i + 1 < len(words):
             folders = [full for folder in folders for full in resolve(words[i + 1], folder,
@@ -828,18 +828,13 @@ def git_target(words, cwd, variables, spend):
         elif words[i] in ("-c", "--config-env") and i + 1 < len(words):
             configured = True
             i += 2
-        elif words[i] in ("--git-dir", "--work-tree", "--namespace", "--attr-source", "--shallow-file"):
-            # its value is the next word, not the verb; it may name the checkout, whatever -C follows
-            named += [cwd, *(full for folder in folders for full in resolve(words[i + 1], folder, variables, spend))
-                      ] if i + 1 < len(words) else []
-            i += 2
         else:
             configured |= words[i].startswith("--config-env=")
             i += 1
     verb = words[i] if i < len(words) else ""
     if verb == "stash" and words[i + 1:i + 2] in (["list"], ["show"]):
         verb = f"stash {words[i + 1]}"
-    return folders + named, "-c" if configured else verb, i
+    return folders, "-c" if configured else verb, i
 
 
 def assigned(words, variables, spend):
