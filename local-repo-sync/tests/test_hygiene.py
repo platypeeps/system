@@ -72,6 +72,7 @@ done < "$2"
 #: repository, as SQL does. It answers the query before the declaration
 #: was checked too, a row per value as sqlite printed them, so a test of a
 #: malformed declaration fails on that query. Another query gets nothing.
+#: A declaration given as a string is the row's raw text.
 SQLITE_DECLARED_STUB = f"""#!{sys.executable}
 import json, sys
 query = sys.argv[3]
@@ -80,7 +81,7 @@ for line in open(sys.argv[2]):
     if f"'{{path}}'" not in query:
         continue
     if "select json(declarations) from repo" in query:
-        print(json.dumps(held))
+        print(held if isinstance(held, str) else json.dumps(held))
     elif "json_each(repo.declarations, '$.generated.paths')" in query:
         paths = held["generated"]["paths"]
         for value in paths.values() if isinstance(paths, dict) else paths:
@@ -1228,6 +1229,15 @@ exit 1
                                    (real(repo), {"generated": {"paths": ["../x"]}})])
         result = f.run("hygiene", "--apply", expect=0, extra_env=env)
         self.assertTrue(wt.exists(), result.stdout)
+        self.assertIn("note: generated declaration not read", result.stdout)
+        # A repeated key: SQLite reads its first value and Python its last, so neither is believed.
+        f = self.fixture()
+        repo = f.repo()
+        self.ignore_build_output(f, repo, "/.ci/\n.env\n")
+        wt = self.gate_worktree(f, repo, "gate-kept", (".env",))
+        env = self.declared_db(f, [(real(repo), '{"generated":{"paths":[".ci/"],"paths":[".ci/",".env"]}}')])
+        result = f.run("hygiene", "--apply", expect=0, extra_env=env)
+        self.assertTrue((wt / ".env").exists(), result.stdout)
         self.assertIn("note: generated declaration not read", result.stdout)
 
     def test_a_handwritten_dist_folder_keeps_the_worktree(self):

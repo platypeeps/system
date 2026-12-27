@@ -2867,9 +2867,11 @@ hyg_generated() { # main checkout
   [ -n "$h_rows" ] || return 0
   printf '%s\n' "$h_rows" | python3 -I -c '
 import json, re, sys
+def once(pairs):  # a repeated key: SQLite and Python read different values
+    return dict(pairs) if len(dict(pairs)) == len(pairs) else sys.exit(1)
 paths = []
 for line in filter(str.strip, sys.stdin):
-    held = json.loads(line)
+    held = json.loads(line, object_pairs_hook=once)
     if "generated" in held:
         made = held["generated"]["paths"]
         if not isinstance(made, list) or not all(
