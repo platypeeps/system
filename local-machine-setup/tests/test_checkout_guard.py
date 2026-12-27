@@ -497,6 +497,57 @@ class CheckoutGuard(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(self.bash(command, cwd=self.system), "allow")
 
+    def test_an_option_value_is_no_path(self):
+        """sd:16100: `700` in `mkdir -m 700 /tmp/x` is a mode, not a folder."""
+        for command in ("mkdir -m 700 /tmp/zz1",
+                        "mkdir -p -m 0700 /tmp/zz1",
+                        "mkdir -pm 700 /tmp/zz1 2>/dev/null",
+                        "mkdir -m 'u=rwx,go=' /tmp/zz1",
+                        "touch -t 202601010000 /tmp/a",
+                        "touch -r README.md /tmp/a",
+                        'touch -cd "2026-01-01 00:00:00" /tmp/a',
+                        "truncate -s 0 /tmp/a",
+                        "truncate -c -s 0 /tmp/a > /dev/null"):
+            with self.subTest(command=command):
+                self.assertEqual(self.bash(command, cwd=self.system, fixed=True), "allow")
+
+    def test_a_path_beside_an_option_value_is_judged(self):
+        """sd:16100: only a plain word that surely is the value is skipped."""
+        for command in ("mkdir -m 700 sub",
+                        "mkdir -m700 sub",
+                        "mkdir -p sub -m 700",
+                        "mkdir /tmp/zz1 -m sub",  # past an operand, BSD reads no option
+                        "mkdir -- -m sub",
+                        "touch -t 202601010000 /tmp/a sub",
+                        "touch -acm sub",
+                        "truncate -s 0 sub",
+                        "truncate -s0 sub",
+                        "rm -r sub",
+                        "tee -a sub",
+                        'M="700 sub"; mkdir -m $M /tmp/zz1',  # the value may split
+                        "mkdir -m {700,sub} /tmp/zz1",
+                        "touch -r READ* /tmp/a"):
+            with self.subTest(command=command):
+                self.assertDenied(self.bash(command, cwd=self.system), self.system)
+        for command in ("touch -r <(true) sub", "touch -r $(echo a sub) /tmp/a"):
+            with self.subTest(command=command):
+                self.assertTrue(self.bash(command, cwd=self.system).startswith("deny: "))
+
+    def test_digits_apart_from_a_redirect_are_an_argument(self):
+        """sd:16100: only digits that touch the operator name a descriptor."""
+        for command in ("mkdir -m 700 > /tmp/zz.log sub",
+                        "touch -t 202601010000 2>/dev/null >&2 sub",
+                        "touch 5 > /tmp/zz.log",
+                        "touch 5 \\\n > /tmp/zz.log",
+                        "touch '5'> /tmp/zz.log",
+                        "touch 5&> /tmp/zz.log"):
+            with self.subTest(command=command):
+                self.assertDenied(self.bash(command, cwd=self.system), self.system)
+        for command in ("touch /tmp/a 2>/dev/null", "touch /tmp/a 2>&1 >/dev/null",
+                        "touch /tmp/a 3</dev/null"):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide("Bash", cwd=self.system, command=command), "allow")
+
     def test_a_quoted_operator_is_text(self):
         """sd:6083: shlex drops the quotes, so `">"` read as a redirect."""
         for command in ('printf "%s\\n" ">" README.md',
@@ -1414,7 +1465,10 @@ class CheckoutGuard(unittest.TestCase):
                   "if true; then exit 0; fi > nope/y", f"export D={work} < nope",
                   # sd:15818: a `>` in arithmetic, which may set a name
                   "echo $((3 > 2))", "echo $((D=3>2))", "D=$((3 >> 1))", 'touch "${D%?}y"',
-                  "echo $((echo a > y) )", "echo $(( $(touch z) > 2 ))"]
+                  "echo $((echo a > y) )", "echo $(( $(touch z) > 2 ))",
+                  # sd:16100: option values, and digits beside a redirect
+                  "mkdir -m 700 d1", "mkdir -m $F d1", "touch -r README.md y", "touch -r <(:) y",
+                  f"touch -t 202601010000 > {work}/o y", "touch 5 > /dev/null", "touch y 3</dev/null"]
 
         def gen(depth):
             kind = min(rng.randrange(14 if depth < 3 else 1), 11)  # case weighs three
