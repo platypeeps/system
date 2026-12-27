@@ -441,8 +441,8 @@ class Walk(walker.Shell):
                 if k < at:
                     self.aws_prefix[name] = value
         told = [w for w in words if not ASSIGN.fullmatch(w)]
-        run = list(itertools.dropwhile(lambda w: os.path.basename(w) in ("builtin", "command"), told))
-        if run[:1] == ["unset"] and any(a in AWS_NAMES or not re.fullmatch(r"-[fv]|\w+", a) for a in run[1:]):
+        run = list(itertools.dropwhile(lambda w: w != "unset", told))  # behind any zsh modifier
+        if any(a in AWS_NAMES or not re.fullmatch(r"-[fv]|\w+", a) for a in run[1:]):
             self.protected["aws_untold"] = True  # it may drop a profile, by name or by a pattern
         if head in ("source", "."):
             self.protected["aws_untold"] = True  # the file may export a profile

@@ -851,6 +851,7 @@ class Aws(Base):
                     (f"zsh -c 'unset -m \"AWS_*\"; {remove}'", "ask"), (f"unset -m 'AWS_*'; {remove}", "ask"),
                     (f"u\"\"nset -m 'AWS_*'; {remove}", "ask"), (f"command un\\set -m 'AWS_*'; {remove}", "ask"),
                     (f"unset 'AWS_'PROFILE; {remove}", "ask"),
+                    (f"noglob u\"\"nset -m AWS_*; {remove}", "ask"), (f"repeat 1 unset -m 'AWS_*'; {remove}", "ask"),
                     (f"unset OTHER; {remove}", "allow"), ("aws s3 rm s3://bucket/unset-key", "allow"),
                     (f"'env' -i sh -c '{remove}'", "ask"), (f"sudo {remove}", "ask"), (remove, "allow")],
                    {"AWS_PROFILE": HOBBY})
