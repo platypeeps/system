@@ -723,8 +723,9 @@ exec /bin/mv "$@"
         self.bloated_disk()
         write_stub(self.stubs, "sleep", f'#!/bin/sh\nmkdir -p "{self.mount}/sd-tests-1-example"\n')
         lines = self.run_stage("--apply", **self.BLOATED)
-        self.assertIn(self.held, lines)
-        self.assertEqual(self.mutations(), [])
+        # Busy, not a finding: a test run that starts in the grace holds
+        # no file yet, and each hourly run could open an alert (sd:15884).
+        self.assert_skipped(lines, "a consumer made its folder during the grace")
         self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
 
     def test_a_refused_detach_fails_and_restores_the_mark(self):
