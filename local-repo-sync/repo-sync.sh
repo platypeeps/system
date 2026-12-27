@@ -2854,6 +2854,34 @@ hyg_busy() {
     "$HYG_TMP/inuse"
 }
 
+# Writes $HYG_TMP/generated: the paths the repository of main checkout $1
+# declares its runs make, one a line (`sd db repo declare <path>
+# generated`). Only a list of plain relative paths is a declaration. An
+# entry that is no string, or holds a newline, a "..", a leading "/", a
+# backslash or a wildcard, may name what no run makes, and a worktree goes
+# with what the list names: one such entry leaves no declaration at all,
+# and a note.
+hyg_generated() { # main checkout
+  : > "$HYG_TMP/generated"
+  h_rows=$(hyg_sd_query "select json(declarations) from repo where path in ($(hyg_repo_keys "$1"))")
+  [ -n "$h_rows" ] || return 0
+  printf '%s\n' "$h_rows" | python3 -I -c '
+import json, re, sys
+paths = []
+for line in filter(str.strip, sys.stdin):
+    held = json.loads(line)
+    if "generated" in held:
+        made = held["generated"]["paths"]
+        if not isinstance(made, list) or not all(
+                isinstance(p, str) and p and not re.search(r"[\x00-\x1f*?[\\]|^/|(^|/)\.\.(/|$)", p)
+                for p in made):
+            sys.exit(1)
+        paths += made
+print("\n".join(paths))' > "$HYG_TMP/generated" 2> /dev/null && return 0
+  : > "$HYG_TMP/generated"
+  hyg_note "generated declaration not read: it is no list of plain relative paths, so ignored files keep each worktree"
+}
+
 # Drops the ignored entries of `git status --porcelain --ignored=matching`
 # (each ignored path itself, not a folder holding only ignored files) that are
 # build output: it rebuilds, and `worktree remove` takes it with the tree.
@@ -2861,15 +2889,12 @@ hyg_busy() {
 # file of the same name may be anyone's data. Any other line stays, so an
 # .env or a local database still keeps a worktree; so does a quoted path,
 # which this cannot read.
-# So does what the repository of main checkout $1 declares its runs make
-# (sd:15899): a path of its `generated` declaration, or anything at or
-# under a folder it names with a trailing slash, as the gate's .ci/. A
-# pattern with a wildcard is not read here and excuses nothing.
-hyg_not_build() { # main checkout
-  hyg_sd_query "select j.value from repo, json_each(repo.declarations, '\$.generated.paths') j
-    where repo.path in ($(hyg_repo_keys "$1"))" > "$HYG_TMP/generated"
+# So does what the repository declares its runs make (sd:15899), read by
+# hyg_generated: a path it names, or anything at or under a folder it
+# names with a trailing slash, as the gate's .ci/.
+hyg_not_build() {
   awk -v list="$HYG_TMP/generated" '
-    BEGIN { while ((getline g < list) > 0) if (g != "" && g !~ /[*?[]/) made[g] = 1 }
+    BEGIN { while ((getline g < list) > 0) if (g != "") made[g] = 1 }
     !/^!! / { print; next }
     { p = substr($0, 4)
       if (p in made) next
@@ -3148,6 +3173,7 @@ hyg_repo() {
   d=$1
   h_repo_name=$2
   echo "=== $2 ($d)"
+  hyg_generated "$d"
 
   # 3.3: remote-tracking refs for deleted remote branches. The lines are
   # matched by text, so both calls run in the C locale: a translated git
@@ -3332,7 +3358,7 @@ hyg_repo() {
           h_why="worktree $w_path is locked: $w_reason"
         elif [ ! -d "$w_path" ]; then
           h_why="worktree $w_path is registered but missing"
-        elif [ -n "$({ git -C "$w_path" status --porcelain --ignored=matching 2>/dev/null || echo unreadable; } | hyg_not_build "$d")" ]; then
+        elif [ -n "$({ git -C "$w_path" status --porcelain --ignored=matching 2>/dev/null || echo unreadable; } | hyg_not_build)" ]; then
           # Ignored files count, build output aside: an .env or a local
           # database is not rebuildable, and `worktree remove` would take it
           # with the tree.

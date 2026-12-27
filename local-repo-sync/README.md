@@ -489,7 +489,9 @@ safe classes:
   directories (`target/`, `node_modules/`, Python caches; a regular file
   of that name still counts; `dist/` is not build output, since some repos
   keep handwritten files there) and what the repository declares its
-  runs make (`sd db repo declare <path> generated`, as the gate's `.ci/`),
+  runs make (`sd db repo declare <path> generated`, as the gate's `.ci/`;
+  a declaration that is no list of plain relative paths is not read at
+  all, with a note),
   and no process has its cwd or an open file inside it; the build output
   goes with it;
 - delete lane logs and scratch under the bulk storage root

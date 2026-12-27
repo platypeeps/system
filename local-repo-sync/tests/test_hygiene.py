@@ -67,14 +67,24 @@ done < "$2"
 """
 
 #: A sqlite3 stub for the `generated` declaration query (sd:15899): the
-#: database file holds `<repo path><tab><declared path>` lines, and a line
-#: answers only a query whose `repo.path in (...)` list names its
-#: repository, as SQL does. Another query gets nothing.
-SQLITE_DECLARED_STUB = """#!/bin/sh
-case "$3" in *"json_each(repo.declarations, '$.generated.paths')"*) ;; *) exit 0 ;; esac
-while IFS='\t' read -r repo made; do
-  case "$3" in *"'$repo'"*) printf '%s\\n' "$made" ;; esac
-done < "$2"
+#: database file holds one JSON `[repo path, declarations]` a line, and a
+#: line answers only a query whose `path in (...)` list names its
+#: repository, as SQL does. It answers the query before the declaration
+#: was checked too, a row per value as sqlite printed them, so a test of a
+#: malformed declaration fails on that query. Another query gets nothing.
+SQLITE_DECLARED_STUB = f"""#!{sys.executable}
+import json, sys
+query = sys.argv[3]
+for line in open(sys.argv[2]):
+    path, held = json.loads(line)
+    if f"'{{path}}'" not in query:
+        continue
+    if "select json(declarations) from repo" in query:
+        print(json.dumps(held))
+    elif "json_each(repo.declarations, '$.generated.paths')" in query:
+        paths = held["generated"]["paths"]
+        for value in paths.values() if isinstance(paths, dict) else paths:
+            print(value)
 """
 
 
@@ -1118,8 +1128,7 @@ exit 1
         (f.bin / "sqlite3").write_text(SQLITE_DECLARED_STUB)
         (f.bin / "sqlite3").chmod(0o755)
         db = f.tmp / "sd-declared.db"
-        db.write_text("".join(f"{path}\t{made}\n" for path, held in rows
-                              for made in held["generated"]["paths"]))
+        db.write_text("".join(json.dumps([str(path), held]) + "\n" for path, held in rows))
         return {"REPO_SYNC_SD_DB": str(db)}
 
     def gate_worktree(self, f, repo, name, extra=()):
@@ -1181,6 +1190,45 @@ exit 1
         (f.bin / "sqlite3").write_text("#!/bin/sh\necho .ci/\nexit 1\n")
         result = f.run("hygiene", "--apply", expect=0, extra_env=env)
         self.assertIn("KEEP     branch gate-kept", result.stdout)
+
+    def test_a_malformed_generated_declaration_is_no_declaration(self):
+        """NEW (review of sd:15899). The query took any JSON value and
+        split it into paths: an entry with a newline, or an object in
+        place of the list, named `.env` beside `.ci/`, the worktree
+        read as clean and went with its `.env`. Only a list of plain
+        relative paths is a declaration; one bad entry beside a good
+        one leaves none, with a note, and the worktree stays."""
+        cases = (("an entry with a newline", [".ci/\n.env"]),
+                 ("an object for the list", {"a": ".ci/", "b": ".env"}),
+                 ("an entry with ..", [".ci/", ".env", "../outside/"]),
+                 ("an absolute entry", [".ci/", ".env", "/etc/"]),
+                 ("a wildcard entry", [".ci/", ".env", "*.log"]),
+                 ("an entry that is no string", [".ci/", ".env", 7]),
+                 ("a string for the list", ".ci/"))
+        for name, paths in cases:
+            with self.subTest(name):
+                f = self.fixture()
+                repo = f.repo()
+                self.ignore_build_output(f, repo, "/.ci/\n.env\n")
+                wt = self.gate_worktree(f, repo, "gate-kept", (".env",))
+                env = self.declared_db(f, [(real(repo), {"generated": {"paths": paths}})])
+
+                result = f.run("hygiene", "--apply", expect=0, extra_env=env)
+
+                self.assertEqual((wt / ".env").read_text(), "operator data\n", result.stdout)
+                self.assertIn("KEEP     branch gate-kept", result.stdout)
+                self.assertEqual(result.stdout.count("note: generated declaration not read"), 1,
+                                 result.stdout)
+        # A bad row beside a good one of the same repository: none is read.
+        f = self.fixture()
+        repo = f.repo()
+        self.ignore_build_output(f, repo, "/.ci/\n")
+        wt = self.gate_worktree(f, repo, "gate-kept")
+        env = self.declared_db(f, [(real(repo), {"generated": {"paths": [".ci/"]}}),
+                                   (real(repo), {"generated": {"paths": ["../x"]}})])
+        result = f.run("hygiene", "--apply", expect=0, extra_env=env)
+        self.assertTrue(wt.exists(), result.stdout)
+        self.assertIn("note: generated declaration not read", result.stdout)
 
     def test_a_handwritten_dist_folder_keeps_the_worktree(self):
         """NEW (sd:8805). dist/ is not build output everywhere:
