@@ -70,6 +70,7 @@ Exit 0 with no output = allow.
 
 import fnmatch
 import ipaddress
+import itertools
 import json
 import os
 import re
@@ -108,6 +109,8 @@ AWS_VALUE = {"--region", "--output", "--endpoint-url", "--query", "--ca-bundle",
 # it without the session's environment.
 AWS_NAMES = ("AWS_PROFILE", "AWS_DEFAULT_PROFILE")
 AWS_ENV_RESET = re.compile(r"\benv\s+-|\bsudo\b")
+# With no option, these hand their environment to aws as it is; any other word may change it.
+AWS_KEEPS_ENV = {"builtin", "command", "env", "exec", "nice", "nohup", "proxy", "rtk", "time"}
 AWS_FLAGS = {"--debug", "--no-verify-ssl", "--no-paginate", "--no-sign-request",
              "--no-cli-pager", "--cli-auto-prompt", "--no-cli-auto-prompt", "--version"}
 AWS_KNOWN = AWS_VALUE | AWS_FLAGS | {"--profile"}
@@ -343,6 +346,7 @@ class Walk(walker.Shell):
         self.inner = False  # a runner or interpreter runs a guarded program
         self.added = False  # ... and may add words the line does not show
         self.refusals = []  # every refusal: one ask must show each write (sd:14740)
+        self.aws_direct = True  # nothing before aws may change its environment
         self.aws_prefix = None  # the profile names the simple command being read sets
 
     def refuse(self, what, reach=""):
@@ -404,6 +408,9 @@ class Walk(walker.Shell):
     def simple(self, words):
         # A wrapper (`env NAME=x aws`) hands its command back here: one prefix for both.
         outer, self.aws_prefix = self.aws_prefix is None, self.aws_prefix or {}
+        if outer:
+            before = itertools.takewhile(lambda w: os.path.basename(w) != "aws", words)
+            self.aws_direct = all(ASSIGN.fullmatch(w) or os.path.basename(w) in AWS_KEEPS_ENV for w in before)
         try:
             self.simple_command(words)
         finally:
@@ -677,8 +684,7 @@ class Walk(walker.Shell):
             meant = {name} & AWS_KNOWN or {o for o in AWS_KNOWN if len(name) > 2 and o.startswith(name)}
             if meant == {"--profile"}:
                 value = walker.word(value, is_dynamic(token)) if eq else rest.pop(0) if rest else ""
-                if value or is_dynamic(value):  # the CLI reads an empty one as none
-                    (named if name == "--profile" else short).append(value)
+                (named if name == "--profile" else short).append(value)
             elif len(meant) == 1 and meant <= AWS_VALUE:
                 del rest[:not eq]
             elif len(words) < 2 and not (len(meant) == 1 and meant <= AWS_FLAGS):
@@ -701,7 +707,9 @@ class Walk(walker.Shell):
                 AWS_READ.fullmatch(operation) or operation in AWS_SERVICE_READS.get(service, ())):
             return  # a read passes on every profile
         # A short form may be an option of the operation, so it hides no other profile.
-        profiles = short + (named or self.aws_env_profiles())
+        # The CLI reads an empty value as none, and the last value holds.
+        given = [p for p in short + named if p or is_dynamic(p)]
+        profiles = given + ([] if named and len(given) == len(short + named) else self.aws_env_profiles())
         if computed or any(map(is_dynamic, profiles)):
             self.refuse("the guard cannot tell which profile and options `aws` gets; write them out, with no "
                         "computed word on the line", "aws")
@@ -724,9 +732,9 @@ class Walk(walker.Shell):
         """Every profile the environment may give this aws run (rule 5); a
         computed word stands for one the guard cannot tell."""
         text, found = self.protected["command"], []
-        reset = AWS_ENV_RESET.search(text)
+        reset = not self.aws_direct or AWS_ENV_RESET.search(text)
         for name in AWS_NAMES:
-            if name in self.aws_prefix and not reset:  # the run's own prefix: certain, unless env drops it
+            if name in self.aws_prefix and not reset:  # the run's own prefix: certain, unless a wrapper drops it
                 value = self.aws_prefix[name]
                 if value or is_dynamic(value):
                     return found + [value]

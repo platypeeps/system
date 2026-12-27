@@ -813,7 +813,11 @@ class Aws(Base):
                     (f"echo $(export AWS_PROFILE={HOBBY}); {remove}", "ask"),
                     # The CLI reads an empty --profile as none, so the session's holds.
                     ("aws --profile= s3 rm s3://b/k", "ask"), ("aws --profile '' s3 rm s3://b/k", "ask"),
-                    (f"aws --profile '' {secret[4:]}", "ask")], {"AWS_PROFILE": WORK})
+                    (f"aws --profile '' {secret[4:]}", "ask"),
+                    (f"aws --profile={HOBBY} --profile= s3 rm s3://b/k", "ask"),
+                    (f"aws --profile={HOBBY} --prof= s3 rm s3://b/k", "ask"),
+                    (f"AWS_PROFILE={HOBBY} rtk {remove}", "allow"),
+                    (f"AWS_PROFILE={HOBBY} rtk proxy {remove}", "allow")], {"AWS_PROFILE": WORK})
         # `default` is listed, and no profile is set.
         self.write_targets({"aws_profiles": ["default"]})
         self.table([(f"AWS_PROFILE={HOBBY}; {secret}", "ask"),
@@ -825,9 +829,16 @@ class Aws(Base):
                     # env drops the prefix again.
                     (f"AWS_PROFILE={HOBBY} env -u AWS_PROFILE {remove}", "ask"),
                     (f"AWS_PROFILE={HOBBY} env -i {secret}", "ask"),
+                    (f"AWS_PROFILE={HOBBY} 'env' -u AWS_PROFILE {remove}", "ask"),
+                    (f"AWS_PROFILE={HOBBY} env '-i' {secret}", "ask"),
+                    (f"AWS_PROFILE={HOBBY} env \\\n-i {remove}", "ask"),
+                    (f"AWS_PROFILE={HOBBY} exec -c {remove}", "ask"),
+                    (f"AWS_PROFILE={HOBBY} env '-i' sh -c '{remove}'", "ask"),
+                    (f"export AWS_PROFILE={HOBBY}; env '-i' {remove}", "ask"),
+                    (f"AWS_PROFILE={HOBBY} command {remove}", "allow"),
                     (f"export AWS_PROFILE={HOBBY}; {secret}", "allow")])
         # Nothing hands the session's profile to an aws that env or sudo starts bare.
-        self.table([(f"env -i {remove}", "ask"), (f"sudo {remove}", "ask"), (remove, "allow")],
+        self.table([(f"env -i {remove}", "ask"), (f"env '-i' {remove}", "ask"), (f"sudo {remove}", "ask"), (remove, "allow")],
                    {"AWS_PROFILE": HOBBY})
 
     def test_an_abbreviated_option_is_read_as_the_cli_reads_it(self):
