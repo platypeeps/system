@@ -234,6 +234,15 @@ class BrewDoctorTest(unittest.TestCase):
         self.assertEqual(self.drop_keg(head + blocked), head + blocked)
         self.assertEqual(self.lib_call("st_unlinked_kegs", head + blocked), "")
 
+    def test_a_capitalized_keg_or_a_blank_line_ends_no_list(self):
+        head = "Warning: Some kegs in your Cellar are not linked.\n\n"
+        run = "Run `brew link` on these:\n"
+        blocked = ("`brew link` cannot be run on these while their conflicts are linked:\n"
+                   "  example-keg (conflicts with other-keg)\n")
+        self.assertEqual(self.lib_call("st_unlinked_kegs", head + run + "  Other-Keg\n  rust\n"), "Other-Keg\nrust\n")
+        self.assertEqual(self.drop_keg(head + run + "  rust\n  Other-Keg\n"), head + run + "  Other-Keg\n")
+        self.assertEqual(self.drop_keg(head + run + "  rust\n\n" + blocked), head + blocked)
+
     def test_rust_on_purpose_leaves_other_unlinked_kegs_reported(self):
         recheck = ("Warning: Some kegs in your Cellar are not linked.\n"
                    "Run `brew link` on these:\n  rust\n  other-keg\n\n")
