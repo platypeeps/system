@@ -149,7 +149,8 @@ FAIL_ON_DRIFT=0
 # this run; empty, never inherited, until then (sd:13879 ruling #137010).
 PY_FW_APP=
 # Additive capture. Writes a manifest entry that appeared; refuses to write
-# one away. The asymmetry is the point -- see write_manifest.
+# one away unless another list declares it. The asymmetry is the point -- see
+# write_manifest.
 ADDITIVE=0
 ADDITIVE_HELD=0
 # capture only: write even though the checkout is behind its upstream.
@@ -669,7 +670,9 @@ for a in "$@"; do
   capture          write this machine's current state back into its profile,
                    so a change made on one machine reaches the others
                    --additive writes roster entries that appeared and refuses
-                   to write one away, exiting 3 if a removal was held. Skips
+                   to write one away, exiting 3 if a removal was held; a
+                   cron job this host's job folder or a common roster now
+                   declares, in a committed file, is no removal. Skips
                    the stages that copy file content, where additive has no
                    meaning. This is what makes an unattended capture safe to
                    write: see profile-autocapture.sh
@@ -830,7 +833,8 @@ environment:
   MACHINE_SETUP_AGENT_GLOBS  extra LaunchAgent label globs capture owns,
                           beyond <prefix>.* (space-separated)
   MACHINE_SETUP_CAPTURE_LOG  capture: a file to append each roster it writes
-                          to, with the bytes' git blob hash (profile-autocapture.sh)
+                          to, with the bytes' git blob hash and the names
+                          other files declare (profile-autocapture.sh)
   MACHINE_SETUP_SSH_KEYS  doctor: ssh identity files under ~, any one of which
                           counts (space-separated); unset means not checked
   MACHINE_SETUP_PLACEHOLDER_EXPECTED  doctor: folders whose .env may keep

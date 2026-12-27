@@ -11,7 +11,7 @@
 # is simply not there.
 #
 # So this runs `capture --additive`, which writes additions and refuses
-# removals. When the config folder is a git checkout, profile_commit.py then
+# removals, but for a cron job another committed file now declares. When the config folder is a git checkout, profile_commit.py then
 # commits the roster files capture added to, and only those; it pushes
 # nothing (sd:13556). Exit 0 when it wrote, had nothing to do, or held a
 # removal; any other exit is a failed capture.

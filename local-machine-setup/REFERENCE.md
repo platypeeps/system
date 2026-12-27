@@ -682,7 +682,15 @@ delete eighteen App Store entries from every other machine's profile.
 
 `capture --additive` makes the two cases different. It writes a roster entry
 that appeared and **refuses to write one away**: a removal is named on stdout,
-the manifest is left alone, and the run exits `3`. It also skips the stages that
+the manifest is left alone, and the run exits `3`. A cron job that leaves
+`<profile>.cron` because this host's job folder, the config folder's
+`common.cron` or the repository's now declares it is no removal: a rebuild
+still installs it, so the roster is written without it (sd:15939). The
+declaring file must be committed as it is on disk and that committed file must
+name the job, or a rebuild from `HEAD` would lose it: until then the entry is
+held, and its line names the file and what is wrong with it. Both are read
+again before the commit. A config folder in no checkout has no `HEAD`, so there
+the file on disk has to name the job. A job in none of those is held. It also skips the stages that
 copy file *content* — dotfiles, macOS defaults, iTerm2, and the launch-agent
 plist copy — where "additive" has no meaning; a file is replaced or it is not.
 So additive mode is rosters only, by construction. It skips the Spotlight
@@ -698,9 +706,9 @@ It runs `capture --apply --additive` against the profile directory
 capture's code. When the config folder is a git checkout, `profile_commit.py`
 then commits the roster files that capture changed (sd:13556). It stages those
 files alone, never `git add -A`. It skips a file edited before the run, a file
-that lost an entry `HEAD` had, and the whole commit when the index already
-holds staged changes or a merge is open. It pushes nothing. A failed commit
-exits `1`. A roster write the job does not commit, for any of those reasons,
+that lost an entry `HEAD` had, by the same rule, and the whole commit when the
+index already holds staged changes or a merge is open. It pushes nothing. A
+failed commit exits `1`. A roster write the job does not commit, for any of those reasons,
 a failed commit or a failed capture, it undoes: back to `HEAD`'s copy, or
 removed when new. Left in place, the next run would read it as a person's
 edit and never commit that roster again. A run that cannot list the edits
@@ -708,8 +716,8 @@ made before it captures nothing and exits `1`.
 
 The job commits or undoes a file only when capture wrote it this run, it
 was clean before, and it still holds the bytes capture wrote: capture
-names each roster it writes, with the git blob hash, in the file
-`MACHINE_SETUP_CAPTURE_LOG` names (sd:13554). A file someone saves or edits
+names each roster it writes, with the git blob hash and the names other
+files declare, in the file `MACHINE_SETUP_CAPTURE_LOG` names (sd:13554). A file someone saves or edits
 while capture runs is never committed, restored or removed.
 
 Capture's exit `3` means a removal was held. The roster keeps the entry,

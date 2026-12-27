@@ -7,17 +7,28 @@ profile-autocapture.sh calls it twice, around `capture --apply --additive`:
     profile_commit.py commit <profile-dir> <before> <log>
     profile_commit.py undo   <profile-dir> <before> <log>  (capture failed)
 
+capture itself calls it once per roster it is about to write:
+
+    profile_commit.py lost <roster> <new-body> <declared>
+
+`lost` prints each entry the new body drops and no committed file names
+instead: what an additive capture holds. `<declared>` is a file of
+`<name><tab><declaring file>` lines, or absent; capture gives one for cron
+alone, from this host's job folder and both common.cron files (sd:15939).
+
 `dirty` prints, NUL-separated, every path under the profile folder git
 already sees as changed. `<log>` is MACHINE_SETUP_CAPTURE_LOG as capture
-wrote it: each roster it wrote, with the git blob hash of those bytes.
+wrote it: each roster it wrote, with the git blob hash of those bytes,
+and `=<name>`, the declaring file and the roster for each name it was
+given as declared elsewhere.
 `commit` touches only a path capture wrote, that was not changed before,
 and that still holds the bytes capture wrote (sd:13554). Any other path,
 a person's edit or a file saved while capture ran, it never stages,
 commits, restores or removes. It stages
 those files alone (never `git add -A`), skips the commit when the index
 already held staged changes or a merge is open, and commits a tracked file
-only when every entry HEAD had is still there: the rule capture's own
-additive check applies. It pushes nothing.
+only when no entry HEAD had is lost, by the rule `lost` applies for
+capture. It pushes nothing.
 
 A write of the job's own that it does not commit, for any of those reasons
 or a failed commit, it undoes: back to HEAD, or removed when it was new.
@@ -31,6 +42,7 @@ Exit 0 when it committed, had nothing to commit, or skipped by rule;
 """
 
 import os
+import pathlib
 import subprocess
 import sys
 
@@ -91,8 +103,74 @@ def entries(data):
     return {line for line in lines if line}
 
 
-def additive(repo, status, path):
-    """None when committing `path` adds only, else why it does not."""
+def in_checkout(path):
+    """Is `path` in a git checkout? Read from the disk, not asked of git: a
+    git that fails would read as "no"."""
+    return any((parent / ".git").exists() for parent in pathlib.Path(os.path.realpath(path)).parents)
+
+
+def head_copy(path):
+    """What HEAD holds for the file at `path`, or None when that is not the
+    file on disk. A git call that fails raises: it is no answer."""
+    folder, name = os.path.split(path)
+    if not in_checkout(path):
+        return None
+    listed = git(folder, "ls-tree", "-z", "HEAD", "--", name).stdout.decode(errors="surrogateescape")
+    if not listed:
+        return None
+    blob = listed.split("\t")[0].split()[2]
+    if git(folder, "hash-object", "--", name).stdout.decode().strip() != blob:
+        return None
+    return git(folder, "cat-file", "blob", blob).stdout
+
+
+def unproven(path, job, in_git):
+    """Why the file at `path` does not prove `job` is declared, or None."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return "which is gone"
+    except OSError as error:
+        raise GitFailed(f"cannot look at a declaring file: {error}") from error
+    data = head_copy(path) if in_git else pathlib.Path(path).read_bytes()
+    if data is None:
+        return "which is not committed"
+    # A job file declares the job it is named for, as job_names_in reads it.
+    base = os.path.basename(path)
+    if job in ({base[:-len(".job")]} if base.endswith(".job") else entries(data)):
+        return None
+    return "whose committed copy does not name it" if in_git else "which no longer names it"
+
+
+def lost(roster, old, new, declared):
+    """One line for each entry of `old` that `new` drops with no proof it is
+    declared elsewhere: the entry, and the file said to declare it.
+
+    `declared` is {name: files} as capture found them, which may be stale by
+    now, so each file is read again here. The rule: the file is committed as
+    it is on disk, and that committed file names the job. Anything less
+    leaves a rebuild from HEAD without the entry (sd:15939). A roster in no
+    checkout has no HEAD to lose the entry from, so there the file on disk
+    has to name the job.
+
+    Both sides through `entries`, not one raw and one cleaned: `mas list`
+    right-aligns its IDs, and a stripped roster against an unstripped body
+    read 12 of 18 App Store entries as removals on a machine that lost none.
+    """
+    in_git = in_checkout(roster)
+    out = []
+    for name in sorted(entries(old) - entries(new)):
+        files = declared.get(name, [])
+        why = [unproven(path, name, in_git) for path in files]
+        if not files:
+            out.append(name)
+        elif None not in why:
+            out.append(f"{name} \u2014 declared in {files[0]}, {why[0]}")
+    return out
+
+
+def additive(repo, status, path, declared):
+    """None when committing `path` loses no entry, else why it does not."""
     if status == "??":
         return None
     if status != " M":
@@ -100,10 +178,10 @@ def additive(repo, status, path):
     full = os.path.join(repo, path)
     if os.path.islink(full) or not os.path.isfile(full):
         return "not a regular file"
-    old = entries(git(repo, "show", f"HEAD:{path}").stdout)
+    old = git(repo, "show", f"HEAD:{path}").stdout
     with open(full, "rb") as handle:
-        gone = old - entries(handle.read())
-    return f"would remove {len(gone)} entry(s)" if gone else None
+        gone = lost(full, old, handle.read(), declared)
+    return f"would remove {len(gone)} entry(s): {', '.join(gone)}" if gone else None
 
 
 def holds(repo, path, digest):
@@ -116,33 +194,41 @@ def holds(repo, path, digest):
 
 
 def written(repo, log_file):
-    """{path from the checkout's top: hash} for each roster capture wrote."""
+    """{path from the checkout's top: hash} for each roster capture wrote, and
+    {path: {name: declaring files}} as capture was given them."""
     try:
         with open(log_file, "rb") as handle:
             lines = handle.read().decode(errors="surrogateescape").splitlines()
     except OSError as error:
         raise GitFailed(f"cannot read the capture log: {error}") from error
-    out = {}
+    out, declared = {}, {}
     for line in lines:
         digest, sep, full = line.partition("\t")
+        source = None
+        if digest.startswith("="):
+            source, sep, full = full.partition("\t")
         if not sep or not full:
             continue
         real = os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full))
         rel = os.path.relpath(real, repo)
-        if not rel.startswith(".." + os.sep) and rel != "..":
+        if rel.startswith(".." + os.sep) or rel == "..":
+            continue
+        if source is not None:
+            declared.setdefault(rel, {}).setdefault(digest[1:], []).append(source)
+        else:
             out[rel] = digest
-    return out
+    return out, declared
 
 
 def own_writes(profile_dir, before_file, log_file):
-    """(repo, [(status, path, hash)]) for each path this run's capture wrote
-    that was clean before it and still holds what capture wrote."""
+    """(repo, [(status, path, hash, declared)]) for each path this run's
+    capture wrote that was clean before it and still holds what capture wrote."""
     repo = top(profile_dir)
     if repo is None:
         return None, []
     with open(before_file, "rb") as handle:
         before = set(handle.read().decode(errors="surrogateescape").split("\0")) - {""}
-    ours = written(repo, log_file)
+    ours, declared = written(repo, log_file)
     own = []
     for status, path in changes(profile_dir):
         if path in before:
@@ -152,7 +238,7 @@ def own_writes(profile_dir, before_file, log_file):
         elif not holds(repo, path, ours[path]):
             print(f"profile-autocapture: {path} changed after capture wrote it; left alone.")
         else:
-            own.append((status, path, ours[path]))
+            own.append((status, path, ours[path], declared.get(path, {})))
     return repo, own
 
 
@@ -233,7 +319,7 @@ def commit_own(repo, own):
         return 0
     keep, refused = [], []
     for entry in own:
-        why = additive(repo, entry[0], entry[1])
+        why = additive(repo, entry[0], entry[1], entry[3])
         if why:
             print(f"profile-autocapture: {entry[1]}: {why}; left uncommitted.")
             refused.append(entry)
@@ -266,8 +352,21 @@ def dirty(profile_dir):
     return 0
 
 
+def print_lost(roster, body, declared_file):
+    declared = {}
+    if os.path.exists(declared_file):
+        for line in pathlib.Path(declared_file).read_bytes().decode(errors="surrogateescape").splitlines():
+            name, _, path = line.partition("\t")
+            declared.setdefault(name, []).append(path)
+    for line in lost(roster, pathlib.Path(roster).read_bytes(), pathlib.Path(body).read_bytes(), declared):
+        sys.stdout.buffer.write((line + "\n").encode(errors="surrogateescape"))
+    return 0
+
+
 def main(argv):
     try:
+        if len(argv) == 4 and argv[0] == "lost":
+            return print_lost(*argv[1:])
         if len(argv) == 2 and argv[0] == "dirty":
             return dirty(argv[1])
         if len(argv) == 4 and argv[0] == "commit":
@@ -275,11 +374,12 @@ def main(argv):
         if len(argv) == 4 and argv[0] == "undo":
             return undo(*argv[1:])
     except GitFailed as error:
-        doing = {"dirty": "list", "undo": "undo"}.get(argv[0], "commit")
+        doing = {"dirty": "list", "undo": "undo", "lost": "compare"}.get(argv[0], "commit")
         print(f"profile-autocapture: cannot {doing} the rosters: {error}", file=sys.stderr)
         return 1
     print("usage: profile_commit.py dirty <profile-dir>"
-          " | commit|undo <profile-dir> <before-file> <capture-log>",
+          " | commit|undo <profile-dir> <before-file> <capture-log>"
+          " | lost <roster> <new-body> <declared-file>",
           file=sys.stderr)
     return 1
 

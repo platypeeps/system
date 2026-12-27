@@ -98,7 +98,8 @@ class DependencyExtras(unittest.TestCase):
         log.write_text("")
         result = self.run_verb("capture", "--apply", "--additive",
                                extra={"MACHINE_SETUP_CAPTURE_LOG": str(log)})
-        rows = [line.split("\t") for line in log.read_text().splitlines()]
+        # A `=` line names a job another file declares, not a roster (sd:15939).
+        rows = [line.split("\t") for line in log.read_text().splitlines() if not line.startswith("=")]
         named = {pathlib.Path(path).name: digest for digest, path in rows}
         roster = self.profiles / "personal.brew"
         self.assertIn("personal.brew", named, result.stdout + result.stderr)
