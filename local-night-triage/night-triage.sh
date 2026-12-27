@@ -65,7 +65,7 @@ Usage: night-triage.sh <command>
             wakes the day after its wait date, or when the job fails again.
          3. triage: `claude -p` on Sonnet reads the alerts, `sd today`'s
             Operations, this machine, and local status; it may rerun a failed
-            job, restart a service and file bugs with
+            job (no long nightly one), restart a service and file bugs with
             `sd task add`; it replies with one answer per alert. 1680 s bound.
          4. settle: each alert gets one note, which releases the claim; a
             fix with evidence for every open followup is then acknowledged
