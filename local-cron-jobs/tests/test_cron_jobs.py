@@ -766,7 +766,20 @@ class RunnerStepFailureTest(unittest.TestCase):
         """A step whose wrapper is killed mid-run filed no report and
         sent no push. The runner's `data safe` grade held back the
         runner's push too, so nothing reached the phone."""
-        fx = self.parent_of("echo the copy differs; kill -9 \\$(ps -o ppid= -p \\$PPID)")
+        # The runner reads the step's output file the moment the wrapper
+        # dies, and tee may not have copied the line yet: at load 11 it
+        # had not (sd:15981). So the step kills only once its line is in
+        # that file, the wrapper's saved stdout (fd 3 of start_tee), and
+        # tee starts late here, as on a loaded machine.
+        fx = self.parent_of("true")
+        landed = fx.home / "landed.py"
+        landed.write_text("import os, time\nwhile b'the copy differs' not in os.pread(3, 65536, 0):\n"
+                          "    time.sleep(0.01)\n")
+        fx.write_job("child", 'JOB_SCHEDULE="manual"\n' f'JOB_COMMAND="echo the copy differs; python3 {landed}; '
+                              'kill -9 \\$(ps -o ppid= -p \\$PPID)"\n')
+        slow_tee = fx.quiet / "tee"
+        slow_tee.write_text(f'#!/bin/sh\nsleep 0.5\nexec {shutil.which("tee")} "$@"\n')
+        slow_tee.chmod(0o755)
         result = fx.exec_job("parent")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         log = (fx.logs / "parent.log").read_text()
