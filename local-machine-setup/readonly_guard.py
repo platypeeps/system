@@ -108,7 +108,7 @@ AWS_VALUE = {"--region", "--output", "--endpoint-url", "--query", "--ca-bundle",
 # The names aws takes its profile from, in the CLI's order, and what starts
 # it without the session's environment.
 AWS_NAMES = ("AWS_PROFILE", "AWS_DEFAULT_PROFILE")
-AWS_ENV_RESET = re.compile(r"\benv\s+-|\bsudo\b|\bunset\b")
+AWS_ENV_RESET = re.compile(r"\benv\s+-|\bsudo\b")
 # With no option, these hand their environment to aws as it is; any other word may change it.
 AWS_KEEPS_ENV = re.compile(r"builtin|command|env|exec|nice|nohup|proxy|rtk|time|timeout|[\d.]+[smhd]?")
 AWS_FLAGS = {"--debug", "--no-verify-ssl", "--no-paginate", "--no-sign-request",
@@ -440,6 +440,10 @@ class Walk(walker.Shell):
                 self.protected["aws_words"].append((name, value))
                 if k < at:
                     self.aws_prefix[name] = value
+        told = [w for w in words if not ASSIGN.fullmatch(w)]
+        run = list(itertools.dropwhile(lambda w: os.path.basename(w) in ("builtin", "command"), told))
+        if run[:1] == ["unset"] and any(a in AWS_NAMES or not re.fullmatch(r"-[fv]|\w+", a) for a in run[1:]):
+            self.protected["aws_untold"] = True  # it may drop a profile, by name or by a pattern
         if head in ("source", "."):
             self.protected["aws_untold"] = True  # the file may export a profile
         guarded = self.guarded(" ".join(words))

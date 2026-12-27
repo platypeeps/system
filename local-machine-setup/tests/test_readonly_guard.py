@@ -849,6 +849,9 @@ class Aws(Base):
         # Nothing hands the session's profile to an aws that env or sudo starts bare.
         self.table([(f"env -i {remove}", "ask"), (f"env '-i' {remove}", "ask"),
                     (f"zsh -c 'unset -m \"AWS_*\"; {remove}'", "ask"), (f"unset -m 'AWS_*'; {remove}", "ask"),
+                    (f"u\"\"nset -m 'AWS_*'; {remove}", "ask"), (f"command un\\set -m 'AWS_*'; {remove}", "ask"),
+                    (f"unset 'AWS_'PROFILE; {remove}", "ask"),
+                    (f"unset OTHER; {remove}", "allow"), ("aws s3 rm s3://bucket/unset-key", "allow"),
                     (f"'env' -i sh -c '{remove}'", "ask"), (f"sudo {remove}", "ask"), (remove, "allow")],
                    {"AWS_PROFILE": HOBBY})
 
