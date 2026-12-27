@@ -2201,15 +2201,28 @@ follow_hub() {
   echo "follow: running the refresh make post-merge deferred ($REFRESH_DEFERRED)"
   ssh_preflight || true
   h_rc=0
-  GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes" \
+  # tee keeps the refresh's lines for the grade below. Its exit code comes
+  # by file: a pipeline answers with tee's.
+  { GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes" \
     REPO_SYNC_LANES_ONLY=1 REPO_SYNC_DEFER_BUSY=1 REPO_SYNC_DRAIN_WAIT="${REPO_SYNC_DRAIN_WAIT:-60}" \
-    sh "$DIR/repo-sync.sh" refresh "$h_sys" "$h_pack" < /dev/null || h_rc=$?
+    sh "$DIR/repo-sync.sh" refresh "$h_sys" "$h_pack" < /dev/null || echo "$?" > "$TMPD/hub.rc"; } \
+    | tee "$TMPD/hub.out"
+  [ ! -s "$TMPD/hub.rc" ] || h_rc=$(cat "$TMPD/hub.rc")
   if [ "$h_rc" -ne 0 ]; then
     deferral_age
+    # A checkout back_to could not put back leaves system and the pack
+    # split: that is not data safe, and the line names it (sd:15895). No
+    # sha in it, so a repeat folds into the open report. Lines that do
+    # not read prove nothing, so they say safe neither.
     # A refresh intent record left means services stopped on a restore
     # that did not finish: that pages, so no data-safe line.
-    [ -e "$REFRESH_INTENT" ] ||
+    if ! h_split=$(sed -n 's/^!!! failed: cannot put \(.*\) back at [0-9a-f]*; by hand: .*/\1/p' "$TMPD/hub.out" 2> /dev/null); then
+      echo "follow: the deferred refresh's lines were not read, so this run does not say the data is safe"
+    elif [ -n "$h_split" ]; then
+      echo "SD_REPORT_ATTENTION: deferred refresh could not put $(printf '%s' "$h_split" | tr '\n' ' ') back; system and the pack may be split, and the line above names the hand command; $REFRESH_DEFERRED stays and the next run refreshes again"
+    elif [ ! -e "$REFRESH_INTENT" ]; then
       echo "SD_REPORT_ATTENTION: data safe, one step failed: deferred refresh exited $h_rc; $REFRESH_DEFERRED stays and the next run refreshes again"
+    fi
     return "$h_rc"
   fi
   # Exit 0 with the marker rewritten: a busy lane deferred it again, or a
@@ -2841,6 +2854,38 @@ hyg_busy() {
     "$HYG_TMP/inuse"
 }
 
+# Writes $HYG_TMP/generated: the paths the repository of main checkout $1
+# declares its runs make, one a line (`sd db repo declare <path>
+# generated`). Only a list of plain relative paths is a declaration. An
+# entry that is no string, or holds a newline, a "..", a leading "/", a
+# backslash or a wildcard, may name what no run makes, and a worktree goes
+# with what the list names: one such entry leaves no declaration at all,
+# and a note.
+hyg_generated() { # main checkout
+  : > "$HYG_TMP/generated"
+  # As hex, one row a line: SQLite's json() repairs text that is no JSON.
+  h_rows=$(hyg_sd_query "select 'x' || hex(coalesce(declarations, '{}')) from repo where path in ($(hyg_repo_keys "$1"))")
+  [ -n "$h_rows" ] || return 0
+  printf '%s\n' "$h_rows" | python3 -I -c '
+import json, re, sys
+def once(pairs):  # a repeated key: SQLite and Python read different values
+    return dict(pairs) if len(dict(pairs)) == len(pairs) else sys.exit(1)
+lists = []
+for line in filter(str.strip, sys.stdin):
+    held = json.loads(bytes.fromhex(line[1:]).decode(), object_pairs_hook=once, parse_constant=sys.exit)
+    made = held["generated"]["paths"] if "generated" in held else []
+    if not isinstance(made, list) or not all(
+            isinstance(p, str) and p and not re.search(r"[\x00-\x1f\x22*?[\\]|^/|(^|/)\.\.(/|$)", p)
+            for p in made):
+        sys.exit(1)
+    lists.append(sorted(made))
+if any(made != lists[0] for made in lists):  # two rows of one checkout disagree; one that declares nothing does too
+    sys.exit(1)
+print("\n".join(lists[0] if lists else []))' > "$HYG_TMP/generated" 2> /dev/null && return 0
+  : > "$HYG_TMP/generated"
+  hyg_note "generated declaration not read: it is no list of plain relative paths, or two rows disagree, so ignored files keep each worktree"
+}
+
 # Drops the ignored entries of `git status --porcelain --ignored=matching`
 # (each ignored path itself, not a folder holding only ignored files) that are
 # build output: it rebuilds, and `worktree remove` takes it with the tree.
@@ -2848,9 +2893,18 @@ hyg_busy() {
 # file of the same name may be anyone's data. Any other line stays, so an
 # .env or a local database still keeps a worktree; so does a quoted path,
 # which this cannot read.
+# So does what the repository declares its runs make (sd:15899), read by
+# hyg_generated: a path it names, or anything at or under a folder it
+# names with a trailing slash, as the gate's .ci/.
 hyg_not_build() {
-  awk '!/^!! .*\/$/ { print; next }
-    { p = substr($0, 4); sub(/\/$/, "", p); n = split(p, s, "/")
+  awk -v list="$HYG_TMP/generated" '
+    BEGIN { while ((getline g < list) > 0) if (g != "") made[g] = 1 }
+    !/^!! / { print; next }
+    { p = substr($0, 4)
+      if (p in made) next
+      for (g in made) if (g ~ /\/$/ && index(p, g) == 1) next
+      if (p !~ /\/$/) { print; next }
+      sub(/\/$/, "", p); n = split(p, s, "/")
       if (s[n] ~ /^(__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|node_modules|target)$/) next
       print }'
 }
@@ -2928,22 +2982,27 @@ hyg_lane() {
 # item (sd:9376). The repo column holds `~/<path>` under the home, else
 # the absolute path (the pack's paths.key), so each form is tried.
 hyg_item_state() {
-  h_keys=$(
-    h_real=$(cd "$2" 2>/dev/null && pwd -P) || h_real=$2
-    for h_k in "$2" "$h_real"; do
-      printf '%s\n' "$h_k"
-      # shellcheck disable=SC2088  # writing a literal ~/ key on purpose
-      case "$h_k" in ("$HOME"/*) printf '~/%s\n' "${h_k#"$HOME"/}" ;; esac
-    done | awk '!seen[$0]++ { gsub(/\047/, "\047\047"); printf "%s\047%s\047", (NR > 1 ? ", " : ""), $0 }')
-  hyg_sd_query "select status from item where id = $1 and repo in ($h_keys)"
+  hyg_sd_query "select status from item where id = $1 and repo in ($(hyg_repo_keys "$2"))"
 }
 
-# Runs one read-only query on the sd database; prints nothing without one.
+# The keys a repo column may hold for checkout $1, as a quoted SQL list.
+hyg_repo_keys() {
+  h_real=$(cd "$1" 2>/dev/null && pwd -P) || h_real=$1
+  for h_k in "$1" "$h_real"; do
+    printf '%s\n' "$h_k"
+    # shellcheck disable=SC2088  # writing a literal ~/ key on purpose
+    case "$h_k" in ("$HOME"/*) printf '~/%s\n' "${h_k#"$HOME"/}" ;; esac
+  done | awk '!seen[$0]++ { gsub(/\047/, "\047\047"); printf "%s\047%s\047", (NR > 1 ? ", " : ""), $0 }'
+}
+
+# Runs one read-only query on the sd database; prints nothing without one,
+# and nothing of a query that failed: half an answer is no answer.
 hyg_sd_query() {
   h_db="${REPO_SYNC_SD_DB:-$HOME/.local/share/sd/sd.db}"
   [ -f "$h_db" ] || return 0
   command -v sqlite3 >/dev/null 2>&1 || return 0
-  sqlite3 -readonly "$h_db" "$1" 2>/dev/null || true
+  h_rows=$(sqlite3 -readonly "$h_db" "$1" 2>/dev/null) || return 0
+  [ -z "$h_rows" ] || printf '%s\n' "$h_rows"
 }
 
 # The build a branch build/sd-<n> or build/sd-<n>-<suffix> (a rebase
@@ -3118,6 +3177,7 @@ hyg_repo() {
   d=$1
   h_repo_name=$2
   echo "=== $2 ($d)"
+  hyg_generated "$d"
 
   # 3.3: remote-tracking refs for deleted remote branches. The lines are
   # matched by text, so both calls run in the C locale: a translated git
