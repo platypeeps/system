@@ -30,11 +30,12 @@ LIB = FOLDER.parent / "lib"
 
 # Records its pid, then waits for the signal. The test signals the shell, then
 # this pid: a signal to the whole group would also kill the pipeline's other
-# commands, whose exit 143 would pass for the trap's.
+# commands, whose exit 143 would pass for the trap's. Builtins only before the
+# exec: a shell that waits on a child, as on `mv`, drops an INT sent to it when
+# that child exits normally, and then hangs in the sleep (sd:16046).
 HANG_STUB = """#!/bin/sh
 [ ! -e "$HANG_STARTED" ] || exit 0
-echo $$ > "$HANG_STARTED.tmp"
-mv "$HANG_STARTED.tmp" "$HANG_STARTED"
+echo $$ > "$HANG_STARTED"
 exec sleep 60
 """
 
@@ -148,10 +149,13 @@ class RunHygiene(unittest.TestCase):
             preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
         self.addCleanup(lambda: process.poll() is None and os.killpg(process.pid, signal.SIGKILL))
         deadline = time.monotonic() + 30
-        while not self.started.exists() and time.monotonic() < deadline:
+        # The file is there, empty, before the pid is.
+        pid = ""
+        while not pid.endswith("\n") and time.monotonic() < deadline:
             time.sleep(0.1)
-        self.assertTrue(self.started.exists(), f"{stub} never started")
-        stub_pid = int(self.started.read_text())
+            pid = self.started.read_text() if self.started.exists() else ""
+        self.assertTrue(pid.endswith("\n"), f"{stub} never started")
+        stub_pid = int(pid)
         os.kill(process.pid, signum)
         # The same signal ends the stub: bash runs an INT trap only when the
         # command it waits on died of INT too.
@@ -171,6 +175,17 @@ class RunHygiene(unittest.TestCase):
         rc, out = self.term_during("brew", "capture", "--apply")
         self.assertEqual(rc, 143, out)
         self.assertEqual({p.name: p.read_text() for p in self.profiles.iterdir()}, before)
+
+    def test_the_hang_stub_waits_on_no_child(self):
+        # With only `sleep` on PATH, a stub that runs any other command fails.
+        write_exec(self.stubs / "brew", HANG_STUB)
+        write_exec(self.base / "only-sleep/sleep", "#!/bin/sh\n")
+        stub = subprocess.Popen([str(self.stubs / "brew")],
+                                env=self.env(PATH=str(self.base / "only-sleep")),
+                                stderr=subprocess.PIPE, text=True)
+        _, stderr = stub.communicate(timeout=30)
+        self.assertEqual((stub.returncode, stderr), (0, ""))
+        self.assertEqual(self.started.read_text(), f"{stub.pid}\n")
 
     def test_an_int_ends_status_too(self):
         rc, out = self.signal_during(signal.SIGINT, "brew", "status")
