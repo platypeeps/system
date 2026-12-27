@@ -15,6 +15,7 @@ import os
 import pathlib
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -66,29 +67,14 @@ while read -r t i v r; do
 done < "$2"
 """
 
-#: A sqlite3 stub for the `generated` declaration query (sd:15899): the
-#: database file holds one JSON `[repo path, declarations]` a line, and a
-#: line answers only a query whose `path in (...)` list names its
-#: repository, as SQL does. It answers the query before the declaration
-#: was checked too, a row per value as sqlite printed them, so a test of a
-#: malformed declaration fails on that query. Another query gets nothing.
-#: A declaration given as a string is the row's raw text.
+#: sqlite3 for the `generated` declaration query (sd:15899): it runs the
+#: query itself on the database file, so SQLite's own reading of a value
+#: is under test. A query on a table the file lacks fails, as there.
 SQLITE_DECLARED_STUB = f"""#!{sys.executable}
-import json, sys
-query = sys.argv[3]
-for line in open(sys.argv[2]):
-    path, held = json.loads(line)
-    if f"'{{path}}'" not in query:
-        continue
-    if "declarations" in query and "from repo" in query and "json_each" not in query:
-        held = {{}} if held is None and "coalesce" in query else held
-        print("" if held is None else held if isinstance(held, str) else json.dumps(held))
-    elif "json_each(repo.declarations, '$.generated.paths')" in query:
-        paths = held["generated"]["paths"]
-        for value in paths.values() if isinstance(paths, dict) else paths:
-            print(value)
+import sqlite3, sys
+for row in sqlite3.connect(sys.argv[2]).execute(sys.argv[3]):
+    print("|".join("" if value is None else str(value) for value in row))
 """
-
 
 
 class HygieneFixture(Fixture):
@@ -1125,12 +1111,16 @@ exit 1
         self.assertIn("KEEP     branch env-and-build", result.stdout)
 
     def declared_db(self, f, rows):
-        """An sd database whose `repo` rows are (path, declarations), as
-        SQLITE_DECLARED_STUB reads it."""
+        """An sd database whose `repo` rows are (path, declarations); a
+        declaration given as a string is the row's raw text."""
         (f.bin / "sqlite3").write_text(SQLITE_DECLARED_STUB)
         (f.bin / "sqlite3").chmod(0o755)
         db = f.tmp / "sd-declared.db"
-        db.write_text("".join(json.dumps([str(path), held]) + "\n" for path, held in rows))
+        with sqlite3.connect(db) as con:
+            con.execute("create table repo (path text, declarations text)")
+            con.executemany("insert into repo values (?, ?)", [
+                (str(path), held if held is None or isinstance(held, str) else json.dumps(held)) for path, held in rows])
+        con.close()
         return {"REPO_SYNC_SD_DB": str(db)}
 
     def gate_worktree(self, f, repo, name, extra=()):
@@ -1247,14 +1237,17 @@ exit 1
             self.assertEqual(wt.exists(), stays, result.stdout)
             self.assertEqual("note: generated declaration not read" in result.stdout, stays, result.stdout)
         # A repeated key: SQLite reads its first value and Python its last, so neither is believed.
-        f = self.fixture()
-        repo = f.repo()
-        self.ignore_build_output(f, repo, "/.ci/\n.env\n")
-        wt = self.gate_worktree(f, repo, "gate-kept", (".env",))
-        env = self.declared_db(f, [(real(repo), '{"generated":{"paths":[".ci/"],"paths":[".ci/",".env"]}}')])
-        result = f.run("hygiene", "--apply", expect=0, extra_env=env)
-        self.assertTrue((wt / ".env").exists(), result.stdout)
-        self.assertIn("note: generated declaration not read", result.stdout)
+        # A backslash before a real newline: SQLite's json() drops both, and `.e` and `nv` read as `.env`.
+        for raw in ('{"generated":{"paths":[".ci/"],"paths":[".ci/",".env"]}}',
+                    '{"generated":{"paths":[".ci/",".e\\\nnv"]}}'):
+            f = self.fixture()
+            repo = f.repo()
+            self.ignore_build_output(f, repo, "/.ci/\n.env\n")
+            wt = self.gate_worktree(f, repo, "gate-kept", (".env",))
+            env = self.declared_db(f, [(real(repo), raw)])
+            result = f.run("hygiene", "--apply", expect=0, extra_env=env)
+            self.assertTrue((wt / ".env").exists(), result.stdout)
+            self.assertIn("note: generated declaration not read", result.stdout)
 
     def test_a_handwritten_dist_folder_keeps_the_worktree(self):
         """NEW (sd:8805). dist/ is not build output everywhere:

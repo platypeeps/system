@@ -2863,7 +2863,8 @@ hyg_busy() {
 # and a note.
 hyg_generated() { # main checkout
   : > "$HYG_TMP/generated"
-  h_rows=$(hyg_sd_query "select json(coalesce(declarations, '{}')) from repo where path in ($(hyg_repo_keys "$1"))")
+  # As hex, one row a line: SQLite's json() repairs text that is no JSON.
+  h_rows=$(hyg_sd_query "select 'x' || hex(coalesce(declarations, '{}')) from repo where path in ($(hyg_repo_keys "$1"))")
   [ -n "$h_rows" ] || return 0
   printf '%s\n' "$h_rows" | python3 -I -c '
 import json, re, sys
@@ -2871,7 +2872,7 @@ def once(pairs):  # a repeated key: SQLite and Python read different values
     return dict(pairs) if len(dict(pairs)) == len(pairs) else sys.exit(1)
 lists = []
 for line in filter(str.strip, sys.stdin):
-    held = json.loads(line, object_pairs_hook=once)
+    held = json.loads(bytes.fromhex(line[1:]), object_pairs_hook=once)
     made = held["generated"]["paths"] if "generated" in held else []
     if not isinstance(made, list) or not all(
             isinstance(p, str) and p and not re.search(r"[\x00-\x1f\x22*?[\\]|^/|(^|/)\.\.(/|$)", p)
