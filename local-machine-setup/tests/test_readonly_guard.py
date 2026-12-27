@@ -46,7 +46,7 @@ class Base(unittest.TestCase):
     def run_guard(self, payload, env=None):
         # The guard reads these; the host's own values must not decide a case.
         base = {k: v for k, v in os.environ.items()
-                if not k.startswith(("PG", "MYSQL", "KUBECONFIG", "HELM_"))
+                if not k.startswith(("PG", "MYSQL", "KUBECONFIG", "HELM_", "AWS_"))
                 and not k.lower().endswith("_proxy")}
         base.update(SYSTEM_TOOLS_CONFIG=str(self.config), HOME=str(self.base),
                     KUBECONFIG=str(self.kubeconfig))
@@ -738,6 +738,280 @@ class EveryTargetIsNamed(Base):
                 self.check(command, [label for _, labels in parts for label in labels])
 
 
+WORK, PROD, HOBBY = "acme-dev", "acme-prod-*", "hobby"
+
+
+class Aws(Base):
+    """sd:15961: on a listed profile an AWS write or a secret read asks; a read passes."""
+    targets = dict(Base.targets, aws_profiles=[WORK, PROD])
+
+    def test_a_write_on_a_listed_profile_asks_and_names_it(self):
+        self.assertEqual(self.bash(f"aws --profile {WORK} ec2 terminate-instances --instance-ids i-1"),
+                         "ask")
+        self.assertIn("`aws ec2 terminate-instances`", self.reason)
+        self.assertIn(f"({WORK})", self.reason)
+        self.table([
+            ("aws ec2 run-instances --profile acme-prod-east --image-id ami-1", "ask"),
+            (f"aws --profile={WORK} s3 rm s3://bucket/key", "ask"),
+            (f"AWS_PROFILE={WORK} aws s3 cp a s3://bucket/a", "ask"),
+            (f"export AWS_PROFILE={WORK}; aws sqs send-message --queue-url u --message-body b", "ask"),
+            (f"env AWS_PROFILE={WORK} aws lambda invoke --function-name f out.json", "ask"),
+            (f"AWS_DEFAULT_PROFILE={WORK} aws sns publish --topic-arn a --message m", "ask"),
+            (f"rtk proxy aws --profile {WORK} iam create-user --user-name u", "ask"),
+            (f"/opt/homebrew/bin/aws --profile {WORK} kms decrypt --ciphertext-blob fileb://x", "ask"),
+            (f"timeout 60 aws --profile {WORK} cloudformation delete-stack --stack-name s", "ask"),
+            (f"echo $(aws --profile {WORK} ec2 stop-instances --instance-ids i-1)", "ask"),
+            (f"sh -c 'aws --profile {WORK} ec2 reboot-instances --instance-ids i-1'", "ask"),
+            (f"echo i-1 | xargs aws --profile {WORK} ec2 terminate-instances --instance-ids", "ask"),
+            (f"aws --profile {WORK} logs start-query --log-group-name g --query-string q", "ask"),
+            (f"aws --profile {WORK} dynamodb execute-statement --statement s", "ask"),
+            # Every profile the line names is judged: the guard does not pick one.
+            (f"aws --profile {HOBBY} ec2 terminate-instances --profile {WORK}", "ask"),
+            (f"aws --profile {WORK} ec2 terminate-instances --profile {HOBBY}", "ask")])
+
+    def test_the_profile_of_the_environment_is_judged_and_not_printed(self):
+        line = "aws ec2 terminate-instances --instance-ids i-1"
+        self.assertEqual(self.bash(line, {"AWS_PROFILE": "acme-prod-east"}), "ask")
+        self.assertNotIn("acme-prod-east", self.reason)
+        self.assertIn(f"a profile the command does not show [listed as {PROD}]", self.reason)
+        self.assertEqual(self.bash(line, {"AWS_DEFAULT_PROFILE": WORK}), "ask")
+        # A flag beats the environment, and AWS_PROFILE beats AWS_DEFAULT_PROFILE.
+        self.assertEqual(self.bash(f"aws --profile {HOBBY} ec2 terminate-instances", {"AWS_PROFILE": WORK}),
+                         "allow")
+        self.assertEqual(self.bash(line, {"AWS_PROFILE": HOBBY, "AWS_DEFAULT_PROFILE": WORK}), "allow")
+        self.assertEqual(self.bash(f"AWS_PROFILE={WORK} {line}", {"AWS_PROFILE": HOBBY}), "ask")
+
+    def test_only_what_the_aws_process_sees_names_its_profile(self):
+        """Review of sd:15961: the walker's environment keeps a bare
+        assignment and what a subshell set, which the aws process never
+        sees, so a secret read on a listed profile passed. The guard
+        takes the run's own prefix, a plain export that opens the line,
+        or the inherited value; any other mention makes every profile
+        the line names a candidate, or leaves the profile untold."""
+        secret, remove = "aws secretsmanager get-secret-value --secret-id x", "aws s3 rm s3://bucket/key"
+        self.table([
+            (f"export AWS_PROFILE={WORK}; (AWS_PROFILE={HOBBY}); {secret}", "ask"),
+            (f"export AWS_PROFILE={WORK}; (export AWS_PROFILE={HOBBY}); {remove}", "ask"),
+            (f"AWS_PROFILE={HOBBY}; AWS_PROFILE={WORK} {remove}", "ask"),
+            (f"export AWS_PROFILE={WORK}; unset AWS_PROFILE; {remove}", "ask"),
+            (f"export AWS_PROFILE={HOBBY}; . ./env.sh; {remove}", "ask"),
+            (f'X={HOBBY}; AWS_PROFILE=$X {remove}', "ask"),
+            # An assignment held in another variable sets the profile once it is expanded.
+            (f'setting=AWS_PROFILE={WORK}; env "$setting" {secret}', "ask"),
+            (f'setting="AWS_PROFILE={WORK}"; export "$setting"; {secret}', "ask"),
+            # An option may hold the name, so the name inside a longer word asks.
+            (f"export AWS_PROFILE={HOBBY}; printf -vAWS_PROFILE %s {WORK}; {secret}", "ask"),
+            # The run's own prefix, and an export that opens the line, are certain.
+            (f"AWS_PROFILE={WORK}; AWS_PROFILE={HOBBY} {remove}", "allow"),
+            (f"export AWS_PROFILE={HOBBY}; {remove}", "allow"),
+            (f"export AWS_PROFILE={HOBBY} && {remove}", "allow"),
+            (f"export AWS_PROFILE={HOBBY}; . ./env.sh; aws --profile {HOBBY} s3 rm s3://b/k", "allow")])
+        # The session exports a listed profile.
+        self.table([(f"AWS_PROFILE={HOBBY} {remove}", "allow"),
+                    (f"env AWS_PROFILE={HOBBY} {remove}", "allow"),
+                    (f"(AWS_PROFILE={HOBBY}); {remove}", "ask"),
+                    (f"echo $(export AWS_PROFILE={HOBBY}); {remove}", "ask"),
+                    # The CLI reads an empty --profile as none, so the session's holds.
+                    ("aws --profile= s3 rm s3://b/k", "ask"), ("aws --profile '' s3 rm s3://b/k", "ask"),
+                    (f"aws --profile '' {secret[4:]}", "ask"),
+                    (f"aws --profile={HOBBY} --profile= s3 rm s3://b/k", "ask"),
+                    (f"aws --profile={HOBBY} --prof= s3 rm s3://b/k", "ask"),
+                    (f"AWS_PROFILE={HOBBY} rtk {remove}", "allow"),
+                    (f"AWS_PROFILE={HOBBY} rtk proxy {remove}", "allow")], {"AWS_PROFILE": WORK})
+        # `default` is listed, and no profile is set.
+        self.write_targets({"aws_profiles": ["default"]})
+        self.table([(f"AWS_PROFILE={HOBBY}; {secret}", "ask"),
+                    (f"export AWS_PROFILE={HOBBY}; unset AWS_PROFILE; {secret}", "ask"),
+                    (f"echo $(export AWS_PROFILE={HOBBY}); {secret}", "ask"),
+                    (f"(export AWS_PROFILE={HOBBY}); {secret}", "ask"),
+                    (f"AWS_PROFILE= {secret}", "ask"),
+                    (f"AWS_PROFILE={HOBBY} {secret}", "allow"),
+                    # env drops the prefix again.
+                    (f"AWS_PROFILE={HOBBY} env -u AWS_PROFILE {remove}", "ask"),
+                    (f"AWS_PROFILE={HOBBY} env -i {secret}", "ask"),
+                    (f"AWS_PROFILE={HOBBY} 'env' -u AWS_PROFILE {remove}", "ask"),
+                    (f"AWS_PROFILE={HOBBY} env '-i' {secret}", "ask"),
+                    (f"AWS_PROFILE={HOBBY} env \\\n-i {remove}", "ask"),
+                    (f"AWS_PROFILE={HOBBY} exec -c {remove}", "ask"),
+                    (f"AWS_PROFILE={HOBBY} env '-i' sh -c '{remove}'", "ask"),
+                    (f"export AWS_PROFILE={HOBBY}; env '-i' {remove}", "ask"),
+                    (f"AWS_PROFILE={HOBBY} DIR=/opt/aws env '-i' {remove}", "ask"),
+                    (f"AWS_PROFILE={HOBBY} DIR=/opt/aws exec -c {remove}", "ask"),
+                    (f"export AWS_PROFILE={HOBBY}; env '-i' sh -c '{remove}'", "ask"),
+                    (f"export AWS_PROFILE={HOBBY}; exec -c sh -c '{remove}'", "ask"),
+                    (f"export AWS_PROFILE={HOBBY}; exec -c sh -c 'a\\ws s3 rm s3://b/k' # aws", "ask"),
+                    (f"export AWS_PROFILE={HOBBY}; env '-i' sh -c 'a\"\"ws s3 rm s3://b/k' # aws", "ask"),
+                    (f"AWS_PROFILE={HOBBY} command {remove}", "allow"),
+                    (f"command -v aws && AWS_PROFILE={HOBBY} {remove}", "allow"),
+                    (f"AWS_PROFILE={HOBBY} DIR=/opt/aws {remove}", "allow"),
+                    (f"cd /tmp && AWS_PROFILE={HOBBY} timeout 30 {remove}", "allow"),
+                    (f"export AWS_PROFILE={HOBBY}; {secret}", "allow")])
+        # Nothing hands the session's profile to an aws that env or sudo starts bare.
+        self.table([(f"env -i {remove}", "ask"), (f"env '-i' {remove}", "ask"),
+                    (f"zsh -c 'unset -m \"AWS_*\"; {remove}'", "ask"), (f"unset -m 'AWS_*'; {remove}", "ask"),
+                    (f"u\"\"nset -m 'AWS_*'; {remove}", "ask"), (f"command un\\set -m 'AWS_*'; {remove}", "ask"),
+                    (f"unset 'AWS_'PROFILE; {remove}", "ask"),
+                    (f"noglob u\"\"nset -m AWS_*; {remove}", "ask"), (f"repeat 1 unset -m 'AWS_*'; {remove}", "ask"),
+                    (f"unset OTHER; {remove}", "allow"), ("aws s3 rm s3://bucket/unset-key", "allow"),
+                    (f"'env' -i sh -c '{remove}'", "ask"), (f"sudo {remove}", "ask"), (remove, "allow")],
+                   {"AWS_PROFILE": HOBBY})
+
+    def test_an_abbreviated_option_is_read_as_the_cli_reads_it(self):
+        """Review of sd:15961: the AWS CLI takes an unambiguous prefix of a
+        long option, so `--with-decr` decrypted where only the whole
+        flag asked. A prefix of two options the guard knows asks."""
+        get = f"aws --profile {WORK} ssm get-parameter --name /x"
+        self.table([(f"{get} --with-decr", "ask"), (f"{get} --with-d", "ask"), (f"{get} --w", "ask"),
+                    (f"{get} --with-decryption", "ask"),
+                    (f"{get} --cli-input-j file://x.json", "ask"),
+                    (f"{get} --cli-inp=file://x.json", "ask"),
+                    (f"{get} --cli-input-yaml=file://x.yaml", "ask"),
+                    (f"{get} --c file://x", "ask"),
+                    (f"{get} --no-with-decryption", "allow"), (f"{get} --no-with-decr", "allow"),
+                    (f"{get} --out json", "allow"),
+                    # --profile itself, with a space and with `=`.
+                    (f"aws --prof {WORK} s3 rm s3://b/k", "ask"),
+                    (f"aws --prof={WORK} s3 rm s3://b/k", "ask"),
+                    (f"aws s3 rm s3://b/k --pro {WORK}", "ask"),
+                    (f"aws s3 rm s3://b/k --p={WORK}", "ask"),
+                    (f"aws --prof {HOBBY} s3 rm s3://b/k", "allow"),
+                    (f"aws --profile {HOBBY} s3 rm s3://b/k --prof {WORK}", "ask"),
+                    # An option before the operation takes its value as the whole one does.
+                    (f"aws --profile {WORK} --reg us-east-1 ec2 describe-instances", "allow"),
+                    (f"aws --profile {WORK} --reg=us-east-1 --no-pag ec2 describe-instances", "allow"),
+                    (f"aws --profile {WORK} --reg describe-instances ec2 terminate-instances", "ask"),
+                    (f"aws --profile {WORK} --c off ec2 describe-instances", "ask"),
+                    (f"aws --profile {WORK} --no- ec2 describe-instances", "ask")])
+        # A short form the CLI may read another way does not hide the session's profile.
+        self.table([(f"aws s3 rm s3://b/k --p {HOBBY}", "ask"),
+                    (f"aws --prof={HOBBY} s3 rm s3://b/k", "ask"),
+                    (f"aws --profile {HOBBY} s3 rm s3://b/k", "allow")], {"AWS_PROFILE": WORK})
+
+    def test_a_read_on_a_listed_profile_passes(self):
+        self.table([(f"aws --profile {WORK} {rest}".rstrip(), "allow") for rest in (
+            "ec2 describe-instances --instance-ids i-1", "s3 ls s3://bucket/", "sts get-caller-identity",
+            "logs tail /group --since 1h", "logs filter-log-events --log-group-name g",
+            "dynamodb scan --table-name t", "dynamodb batch-get-item --request-items file://x.json",
+            "ec2 wait instance-running --instance-ids i-1", "ec2 help", "", "--version",
+            "--region us-east-1 --output json ec2 describe-instances --query 'Reservations[].Instances[]'",
+            "ec2 --no-paginate describe-vpcs", "s3api head-object --bucket b --key k",
+            "cloudtrail lookup-events", "sso login", "ssm get-parameter --name /x",
+            "ssm describe-parameters", "secretsmanager list-secrets",
+            "secretsmanager describe-secret --secret-id x", 'ec2 describe-instances --instance-ids "$ID"')]
+            + [("aws ec2 --region us-east-1 describe-vpcs --profile acme-prod-east", "allow"),
+               # A read passes on every profile, so one the guard cannot tell passes too.
+               ('aws --profile "$P" ec2 describe-instances', "allow")])
+
+    def test_a_secret_read_on_a_listed_profile_asks(self):
+        self.assertEqual(self.bash(f"aws --profile {WORK} secretsmanager get-secret-value --secret-id x"),
+                         "ask")
+        self.assertIn("may read a secret", self.reason)
+        self.table([(f"aws --profile {WORK} {rest}", "ask") for rest in (
+            "secretsmanager batch-get-secret-value --secret-id-list x",
+            "ssm get-parameter --name /x --with-decryption",
+            "ssm get-parameters-by-path --path / --cli-input-json file://x.json",
+            'ssm get-parameter --name "$NAME"', "ecr get-login-password", "sts get-session-token",
+            "eks get-token --cluster-name c", "ec2 get-password-data --instance-id i-1",
+            "apigateway get-api-keys --include-values", "sso get-role-credentials --role-name r",
+            "redshift get-cluster-credentials --db-user u", "configure export-credentials")])
+
+    def test_another_profile_is_not_judged(self):
+        self.table([(f"aws --profile {HOBBY} ec2 terminate-instances --instance-ids i-1", "allow"),
+                    ("aws ec2 terminate-instances --instance-ids i-1", "allow"),
+                    (f"AWS_PROFILE={HOBBY} aws s3 rm s3://bucket/key", "allow"),
+                    (f"aws --profile {HOBBY} secretsmanager get-secret-value --secret-id x", "allow"),
+                    ("aws --profile acme-development ec2 terminate-instances", "allow"),
+                    # The kubeconfig rule still reads `aws` (sd:14690).
+                    ("aws eks update-kubeconfig --name c && kubectl delete pod x", "ask"),
+                    (f"aws --profile {HOBBY} s3 rm s3://b/k && kubectl get pods", "allow")])
+        self.write_targets({"aws_profiles": ["default"]})
+        self.table([("aws ec2 terminate-instances --instance-ids i-1", "ask"),
+                    ("aws ec2 describe-instances", "allow"),
+                    (f"aws --profile {HOBBY} ec2 terminate-instances", "allow"),
+                    ("kubectl delete pod x", "allow")])
+
+    def test_a_profile_or_operation_the_guard_cannot_tell_asks(self):
+        self.assertEqual(self.bash('aws --profile "$P" ec2 terminate-instances --instance-ids i-1'), "ask")
+        self.assertIn(f"any read-only profile ({WORK}, {PROD})", self.reason)
+        self.table([
+            ("AWS_PROFILE=$P aws s3 rm s3://bucket/key", "ask"),
+            (f"aws --profile {WORK} $SVC describe-instances", "ask"),
+            (f'aws --profile {WORK} ec2 "$OP"', "ask"),
+            # An option the guard does not know may take the next word as its value.
+            (f"aws ec2 --quer describe-instances terminate-instances --profile {WORK}", "ask"),
+            (f"aws --prof {WORK} ec2 terminate-instances", "ask"),
+            ('sh -c "aws $ARGS"', "ask"),
+            ('aws "${ARGS[@]}"', "ask"),
+            ("python3 -c \"import os; os.system('aws ec2 terminate-instances')\"", "ask"),
+            (f"cat <<'X' | sh\naws --profile {WORK} ec2 terminate-instances\nX", "ask"),
+            # The word in a name or in prose runs nothing.
+            ("git commit -m 'fix the aws wrapper'", "allow"),
+            ("git commit -F - <<'X'\nfix the aws wrapper\nX", "allow"),
+            ("ls local-aws-setup ~/.aws", "allow"),
+            ("python3 -m unittest discover -s local-aws-setup/tests", "allow")])
+
+    def test_a_line_with_a_computed_word_runs_a_plain_read_or_asks(self):
+        """The lane's review: the guard kept one word per variable and the last value the line gave it. A subshell's
+        value stood for the shell's own, and the options a variable held were not options."""
+        secret = "secretsmanager get-secret-value --secret-id x"
+        self.table([
+            (f'P={WORK}; (P={HOBBY}); aws --profile "$P" {secret}', "ask"),
+            (f"P={WORK}; (P={HOBBY}); aws --profile=${{P}} {secret}", "ask"),
+            (f"P={WORK}; (P={HOBBY}); AWS_PROFILE=$P aws {secret}", "ask"),
+            (f'P={WORK}; (P={HOBBY}); sh -c "aws --profile $P {secret}"', "ask"),
+            (f'FLAGS="--with-decryption --output json"; aws --profile {WORK} ssm get-parameter --name /x $FLAGS', "ask"),
+            (f'O="--profile {WORK}"; aws {secret} $O', "ask"),
+            (f'O="--output json --profile={WORK}"; aws {secret} $O', "ask"),
+            (f'F=--profile; P={WORK}; (P={HOBBY}); aws $F "$P" {secret}', "ask"),
+            (f'P={WORK}; (P={HOBBY}); aws "--profile" "$P" {secret}', "ask"),
+            (f'P=cme-dev; (P=x); aws --profile a"$P" {secret}', "ask"),
+            (f'O="--profile {WORK} s3 rm"; aws $O s3://b/k', "ask"),
+            (f'O=--profile; P={WORK}; OPT="$O $P"; aws {secret} $OPT', "ask"),
+            (f'A=--; B=with-decryption; F="$A$B --output json"; aws --profile {WORK} ssm get-parameter --name /x $F', "ask"),
+            (f"O=rm; (O=ls); aws --profile {WORK} s3 $O s3://b/k", "ask"),
+            (f"R='us-east-1 s3 rm'; aws --profile {WORK} --region $R list-x list-y", "ask"),
+            # So a write with a computed word asks on any profile.
+            (f"x=$(AWS_PROFILE={HOBBY} aws {secret})", "ask"),
+            (f"F=/tmp/x; aws --profile {HOBBY} s3 cp $F s3://bucket/x", "ask"),
+            # What the line does say still passes.
+            (f"aws --profile {HOBBY} {secret}", "allow"),
+            (f"aws --profile {HOBBY} s3 rm s3://bucket/x; echo $?", "allow"),
+            (f'P={WORK}; aws --profile "$P" ec2 describe-instances', "allow"),
+            (f'aws --profile {WORK} --region "$R" --no-cli-pager ec2 describe-instances --instance-ids $IDS', "allow"),
+            (f"for b in $(aws --profile {WORK} s3 ls); do aws --profile {WORK} s3api head-bucket --bucket $b; done", "allow"),
+            ('aws --version; echo "$HOME"', "allow"),
+            (f"aws --profile {WORK} ssm get-parameter --name /x", "allow")])
+        self.table([(f"aws --profile {WORK} ssm get-parameter --name /x $FLAGS", "ask"),
+                    (f"aws {secret} $FLAGS", "ask")], {"FLAGS": f"--with-decryption --profile {WORK}"})
+        # The lane's third review: braces, the words a runner adds, and a quote that does not end the operation.
+        self.table([
+            (f"aws --profile {WORK} ssm get-parameter --name /x {{--with-decryption,--no-cli-pager}}", "ask"),
+            (f"echo --profile={WORK} | xargs -I{{}} aws {{}} s3 rm s3://b/k", "ask"),
+            (f"echo --profile={WORK} | xargs -I{{}} aws {{}} {secret}", "ask"),
+            (f"echo --profile={WORK} | xargs -I{{}} aws {{}} ssm get-parameter --name /x --with-decryption", "ask"),
+            (f"echo --profile {WORK} s3 rm s3://b/k | xargs aws", "ask"),
+            (f"echo --with-decryption | xargs aws --profile {WORK} ssm get-parameter --name /x", "ask"),
+            (f'find . -name "--profile={WORK}" -exec aws {{}} s3 rm s3://b/k \\;', "ask"),
+            (f'P=secret-value; (P=other); aws --profile {WORK} secretsmanager get-"$P" --secret-id x', "ask"),
+            (f'P="secret-value --secret-id x"; (P=other); aws --profile {WORK} secretsmanager get-""$P', "ask"),
+            (f"aws --profile {WORK} s3 ls | xargs -I{{}} aws --profile {WORK} s3 ls {{}}", "allow"),
+            (f"aws --profile {WORK} ssm get-parameters --names /x --query 'Parameters[].{{n:Name,v:Version}}'", "allow"),
+            (f'P={WORK}; sh -c "aws --profile {WORK} s3 ls"; echo "$P"', "allow"),
+            ('aws --profile "$P" sns list-subscriptions-by-topic --topic-arn arn:aws:sns:us-east-1:123456789012:a', "allow")])
+        # Each command is judged on its own words (sd:16000).
+        self.table([
+            (f"aws --profile {WORK} s3 ls && aws --profile {HOBBY} s3 cp a s3://bucket/a", "allow"),
+            (f"aws --profile {WORK} ssm get-parameter --name /app--with", "allow")])
+
+
+class AwsUnlisted(Base):
+    def test_a_machine_that_lists_no_profile_judges_no_aws_line(self):
+        self.table([(f"aws --profile {WORK} ec2 terminate-instances --instance-ids i-1", "allow"),
+                    ('aws --profile "$P" ec2 terminate-instances', "allow"),
+                    ('sh -c "aws $ARGS"', "allow"),
+                    ("python3 -c \"import os; os.system('aws ec2 terminate-instances')\"", "allow")])
+
+
 class NoOverlay(Base):
     targets = None
 
@@ -778,11 +1052,27 @@ class Overlay(Base):
             with self.subTest(data=data):
                 with self.assertRaises(ValueError):
                     readonly_guard.validate(data)
+        for data in ({"aws_profiles": [""]}, {"aws_profiles": "acme-dev"}, {"aws_profiles": [1]}):
+            with self.subTest(data=data):
+                with self.assertRaises(ValueError):
+                    readonly_guard.validate(data)
         self.assertEqual(readonly_guard.validate({"ports": [1, 65535], "hosts": ["Ä.example.test"]}),
-                         {"kube_contexts": [], "hosts": ["ä.example.test"], "ports": [1, 65535]})
+                         {"kube_contexts": [], "hosts": ["ä.example.test"], "ports": [1, 65535],
+                          "aws_profiles": []})
         for text in ("1e309", "[" * 5000 + "]" * 5000):
             self.write_targets(text)
             self.assertEqual(self.bash("kubectl get pods"), "ask")
+
+    def test_the_example_holds_every_key_and_no_real_profile(self):
+        import readonly_guard
+        example = json.loads((HERE / "readonly-targets.json.example").read_text())
+        # The file's own keys: validate fills a missing one with an empty list.
+        self.assertEqual(sorted(example), sorted(readonly_guard.KEYS))
+        readonly_guard.validate(example)
+        for key in readonly_guard.KEYS:
+            self.assertTrue(example[key], key)
+        for name in example["aws_profiles"]:
+            self.assertTrue(name.startswith("change-me"), name)
 
     def test_a_walker_crash_refuses(self):
         import readonly_guard

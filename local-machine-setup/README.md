@@ -89,7 +89,8 @@ file, an empty one too, as for every tool's `.env`. The obsidian stage reads
 Claude Code's Bash tool, keeps agent commands against the targets in
 `readonly-targets.json` to reads; copy
 `readonly-targets.json.example` and list kube context names or globs,
-host globs and local ports. On such a target kubectl runs only its read
+host globs, local ports and AWS CLI profile names or globs
+(`aws_profiles`). On such a target kubectl runs only its read
 verbs and reads no secret, helm runs only list, status, get and history
 (`get` of values, notes or metadata), curl, wget and httpie send only GET or HEAD,
 through no proxy or route to such a target, and database clients do not
@@ -110,6 +111,29 @@ listed target the command may reach; where the guard cannot tell the
 target, it lists every listed context, or every listed host and port.
 A context or host that a glob lists shows by its own name when the
 command holds it; a name from the environment is never printed.
+On a listed profile `aws` runs only an operation whose name says it reads
+(`describe-`, `list-`, `get-`, `head-`, `batch-get-`, `lookup-`,
+`search-`, `wait`, `help`, and `s3 ls`, `logs tail`, `logs
+filter-log-events`, `dynamodb scan` and `query`, `sso login` and
+`logout`); any other operation asks, and so does a read whose name says
+it prints a secret (`get-secret-value`, a password, a token, credentials,
+an API key) or an ssm parameter read with `--with-decryption` (sd:15961).
+An option counts by any prefix the CLI takes for it (`--with-decr`,
+`--prof`).
+The profile is each one `--profile` names, else `AWS_PROFILE`,
+`AWS_DEFAULT_PROFILE` or `default`; a read passes on every profile. Those
+names count as the aws process sees them: the run's own prefix
+(`AWS_PROFILE=x aws`), a plain `export` that opens the line and the
+session's value are certain; past those, every value the line gives the
+name is judged beside the session's, and an `unset`, a sourced file or
+another mention without a value asks. On a line that computes a word (`$x`,
+`$(...)`, a backtick) only a read passes, with its service and operation
+written out; a write asks there on any profile. The
+guard does not read a profile a wrapper sets (`aws-vault`), keys in the
+environment, or a secret a plain read prints under another name (a
+function's environment, user data). Add the key only once this machine's
+checkout holds the guard that reads it: an older guard asks on every
+guarded command while the file holds a key it does not know.
 A machine without the file is not guarded. Not covered: MCP tools,
 codex and opencode (no hook), and scripts or Makefiles the command runs.
 It catches an agent's mistakes; it is not a security boundary: a
