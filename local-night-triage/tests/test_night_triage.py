@@ -938,7 +938,7 @@ class NightTriage(unittest.TestCase):
             "Bash(sd reports list:*)", "Bash(sd gate status:*)", "Bash(sd task add:*)",
             f"Bash({cron} status:*)", f"Bash({cron} list:*)", f"Bash({cron} logs:*)", f"Bash({cron} run:*)",
             "Bash(<checkout>/local-health-check/health-check.sh check:*)",
-            "Bash(launchctl print:*)", "Bash(launchctl list:*)", "Bash(launchctl kickstart:*)",
+            "Bash(launchctl list)", "Bash(launchctl kickstart:*)",
             "Bash(df:*)", "Bash(du:*)", "Bash(ls:*)",
             "Bash(git status:*)", "Bash(git log:*)"])
         self.assertEqual(rules("--disallowedTools"), [
@@ -969,6 +969,14 @@ class NightTriage(unittest.TestCase):
                       prompt)
         self.assertEqual(re.findall(r"\b(?:ps|pgrep)\b", prompt), ["ps", "pgrep"],
                          "the prompt names `ps` and `pgrep` once, as tools the run does not hold")
+        # sd:15896: `launchctl print` and `launchctl list <label>` show a
+        # service's arguments, and `print` its environment. The run reads
+        # a job's launchd state through `status`, and bare `list` gives
+        # each service's pid and last exit status.
+        self.assertIn("You hold no `launchctl print` either", prompt)
+        self.assertEqual(prompt.count("launchctl print"), 1, "named once, as a tool the run does not hold")
+        self.assertIn("`cron-jobs.sh status <job>` prints launchd's state, last exit code and run count", prompt)
+        self.assertIn("`launchctl list`, with no label, prints each service's pid and last exit status", prompt)
         self.assertIn("you hold no `tail` or `cat`", prompt)
 
     def test_the_prompt_names_no_file_removal(self):

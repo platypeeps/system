@@ -64,7 +64,10 @@ into `<config>/cron-jobs/jobs/`, list `night-triage` in the machine's
    same way, with the rule in the item: a job's log goes only when no
    `.unreported` or `.reporting.*` record names it. It holds no `ps` or `pgrep`: each prints a whole command line
    (sd:15853, sd:15876). `cron-jobs.sh status <job>` tests the job's lock
-   and says whether its run lives.
+   and says whether its run lives. It holds no `launchctl print`, and
+   `launchctl list` with no label only (sd:15896): `print` shows a
+   service's arguments and environment. `status` prints a job's launchd
+   state, last exit code and run count.
 4. **Settle.** Each alert gets one note, which releases the claim. The
    note carries `--if-revision` of the state judged, and the acknowledge
    `--if-revision` of the state the note left: a writer in between

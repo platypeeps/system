@@ -7825,6 +7825,31 @@ class AbandonedRunTest(UnfinishedRunTest.__base__):
         self.assertNotIn("abandoned", done.stdout)
         self.assertIn("hand run is in progress", done.stdout)
 
+    def test_status_prints_launchds_state_and_no_argument_or_environment(self):
+        """PIN (sd:15896). The night triage run reads a job's launchd
+        state through `status`, not `launchctl print`, which shows the
+        service's arguments and environment to the model."""
+        front = self.fx.tmp / "front"
+        front.mkdir()
+        (front / "launchctl").write_text(
+            "#!/bin/sh\n"
+            "[ \"$1\" != print ] || printf '\\targuments = {\\n\\t\\t/bin/sh\\n\\t\\t--token=IN-ARGUMENTS\\n\\t}\\n"
+            "\\tenvironment = {\\n\\t\\tAPI_TOKEN => IN-ENVIRONMENT\\n\\t}\\n'\n"
+            f'exec "{self.bin}/launchctl" "$@"\n')
+        (front / "launchctl").chmod(0o755)
+        env = stub_env(self.fx, self.bin, 4, state="running", last_exit=0)
+        env["PATH"] = f"{front}:{env['PATH']}"
+        raw = subprocess.run(["launchctl", "print", "gui/501/x.cron.demo"], env=env, capture_output=True, text=True)
+        self.assertIn("IN-ARGUMENTS", raw.stdout, "the stub prints what launchd prints")
+        self.assertIn("IN-ENVIRONMENT", raw.stdout)
+        done = subprocess.run(["sh", str(self.fx.folder / "cron-jobs.sh"), "status", "demo"],
+                              env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for field in ("  state = running", "  last exit code = 0", "  runs = 4"):
+            self.assertIn(field, done.stdout.splitlines())
+        for word in ("IN-ARGUMENTS", "IN-ENVIRONMENT", "arguments", "environment", "API_TOKEN"):
+            self.assertNotIn(word, done.stdout + done.stderr)
+
     def test_a_hand_run_whose_files_wait_in_the_checkout_is_in_progress(self):
         """Review of sd:14065, class "a reader of a kept job's files reads
         LOG_DIR": a hand run that holds its lock in the checkout's logs/
