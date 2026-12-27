@@ -24,9 +24,11 @@ agents write, so a copy of this file run from one protects nothing there.
   name and follows both (sd:14132). And `NAME=value`, alone or after `export`, sets `$NAME` for later
   commands; a name `readonly`, `declare`, `typeset`, `local` or
   `export -n` touches is unknown, and so is every name after a bare
-  `readonly`. A quoted or escaped operator is plain text. Fetch,
+  `readonly`. A quoted or escaped operator is plain text, and so is a
+  `>` inside a `$(( ))` bash reads as arithmetic (sd:15818). Fetch,
   worktree, branch, `stash list|show` and every read pass, but one
-  given `--output`, `-c`, `--config-env` or a word the reader cannot know.
+  given `--output`, `-c`, `--config-env` or a word the reader cannot know;
+  `merge-base` takes such a word after the verb, where it is a commit.
 - A change that may not happen keeps the old state beside the new one: a
   command after `&&` or `||`, in an `if`, loop or `case` body, a pipeline
   stage, a `&` job, and every change itself, since `unset`, `set --`,
@@ -496,16 +498,21 @@ def shield(command):
     return scan(command, 0)[0]
 
 
-def scan(command, i, nest=(), closer=False):
+def scan(command, i, nest=(), closer=False, arith=False):
     """(shielded text, index) for COMMAND from I; with CLOSER, up to and past the
     `)` that closes a `$(`.
 
     NEST holds the open `(`, and the `((`, `$[` and `${` forms, in which `<<`
     is a shift or text, not a here-document. CASES holds the NEST depth of
     each open `case`, where a `)` ends a pattern.
+
+    ARITH, for the text after a `$((`: when bash reads it as arithmetic
+    (`paired`), a `>` in it compares or shifts and opens no file, so it
+    hides from the lexer (sd:15818). A `$( )` inside keeps its own.
     """
     out, quote, depth, opened, bodies = [], None, 0, 0, []
     nest, cases, boundary = list(nest), [], True
+    start, shut, greater = i, None, []
     while i < len(command):
         char = command[i]
         if quote != "'" and (command.startswith("$(", i) or char == "`"):
@@ -603,17 +610,36 @@ def scan(command, i, nest=(), closer=False):
             if char == ")" and cases and cases[-1] == len(nest):
                 pass  # a `case` pattern ends
             elif char == ")" and not nest and closer:
+                if arith and shut == i - 1 and paired(command[start:shut]):
+                    for at in greater:
+                        out[at] = hide(">")
                 return "".join(out), i + 1
             elif nest and char == CLOSE[nest[-1]]:
                 nest.pop()
+                shut = i if shut is None and not nest else shut  # where the first `(` closed
             elif char == "(":
                 nest.append("a(" if command[i + 1:i + 2] == "(" or nest[-1:] == ["a("] else "(")
             elif char in "[{" and (out[-1:] == ["$"] or nest[-1:] in (["a["], ["{"])):
                 nest.append("a[" if char == "[" else "{")
+            if char == ">":
+                greater.append(len(out))
             out.append(";" if char == "\n" else char)
         boundary = quote is None and (char.isspace() or char in ";&|(")
         i += 1
     return "".join(out), i
+
+
+def paired(body):
+    """True when bash reads `$((BODY))` as arithmetic, not as a `$( )` of
+    subshells: its parentheses pair up in order (chk_arithsub in bash's
+    subst.c). bash skips quoted text there; a quote, backslash or
+    backquote here reads as not paired, which keeps the refusal."""
+    depth = 0
+    for char in body:
+        depth += (char == "(") - (char == ")")
+        if depth < 0 or char in "'\"\\`":
+            return False
+    return depth == 0
 
 
 def escape(match):
@@ -640,7 +666,7 @@ def substitution(command, i, quote):
                       command[i + 1:end])
         return "$(" + scan(body, 0)[0] + ")", end + 1
     if command.startswith("$((", i):
-        text, end = scan(command, i + 3, ["a("], True)
+        text, end = scan(command, i + 3, ["a("], True, True)
         return "$((" + text + ")", end
     text, end = scan(command, i + 2, (), True)
     return "$(" + text + ")", end
@@ -785,7 +811,7 @@ def unwrap(words):
 
 
 def git_target(words, cwd, variables, spend):
-    """(folders, verb) for a git command; -C folders stack as git stacks them.
+    """(folders, verb, the verb's index) for a git command; -C folders stack as git stacks them.
 
     `stash list` and `stash show` read, so their verb is the pair, which
     GIT_WRITES does not hold; bare `stash` and every other form write
@@ -808,7 +834,7 @@ def git_target(words, cwd, variables, spend):
     verb = words[i] if i < len(words) else ""
     if verb == "stash" and words[i + 1:i + 2] in (["list"], ["show"]):
         verb = f"stash {words[i + 1]}"
-    return folders, "-c" if configured else verb
+    return folders, "-c" if configured else verb, i
 
 
 def assigned(words, variables, spend):
@@ -1375,13 +1401,16 @@ class Reader:
             # every name, set before or not, may hold anything after it
             out.add(world.moved(None, ())._replace(changes=(("*", frozenset([UNKNOWN])),)))
         elif name == "git":
-            folders, verb = git_target(command, world.cwd, variables, self.spend)
+            folders, verb, at = git_target(command, world.cwd, variables, self.spend)
             # a read verb takes diff and log options, and `--output` writes a
             # file (`--outp` and shorter are ambiguous with --output-indicator-*,
-            # so git refuses them); a word the reader cannot know may be it
+            # so git refuses them); a word the reader cannot know may be it.
+            # `merge-base` takes no option that writes: past that verb, spelled
+            # plainly, a word is a commit whatever it holds (sd:15818)
+            read = command[1:at + 1] if verb == "merge-base" else command[1:]
             writes = verb in GIT_WRITES or any(
                 UNKNOWN in piece or piece.translate(LITERAL).split("=")[0] == "--output"
-                for word in command[1:] for piece in fields(word, variables, None, self.spend))
+                for word in read for piece in fields(word, variables, None, self.spend))
             for folder in folders if writes else ():
                 if folder is None:
                     self.spend.note("git writes in a folder it cannot know")
