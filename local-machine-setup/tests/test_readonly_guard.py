@@ -46,7 +46,7 @@ class Base(unittest.TestCase):
     def run_guard(self, payload, env=None):
         # The guard reads these; the host's own values must not decide a case.
         base = {k: v for k, v in os.environ.items()
-                if not k.startswith(("PG", "MYSQL", "KUBECONFIG", "HELM_"))
+                if not k.startswith(("PG", "MYSQL", "KUBECONFIG", "HELM_", "AWS_"))
                 and not k.lower().endswith("_proxy")}
         base.update(SYSTEM_TOOLS_CONFIG=str(self.config), HOME=str(self.base),
                     KUBECONFIG=str(self.kubeconfig))
@@ -738,6 +738,121 @@ class EveryTargetIsNamed(Base):
                 self.check(command, [label for _, labels in parts for label in labels])
 
 
+WORK, PROD, HOBBY = "acme-dev", "acme-prod-*", "hobby"
+
+
+class Aws(Base):
+    """sd:15961: on a listed profile an AWS write or a secret read asks; a read passes."""
+    targets = dict(Base.targets, aws_profiles=[WORK, PROD])
+
+    def test_a_write_on_a_listed_profile_asks_and_names_it(self):
+        self.assertEqual(self.bash(f"aws --profile {WORK} ec2 terminate-instances --instance-ids i-1"),
+                         "ask")
+        self.assertIn("`aws ec2 terminate-instances`", self.reason)
+        self.assertIn(f"({WORK})", self.reason)
+        self.table([
+            ("aws ec2 run-instances --profile acme-prod-east --image-id ami-1", "ask"),
+            (f"aws --profile={WORK} s3 rm s3://bucket/key", "ask"),
+            (f"AWS_PROFILE={WORK} aws s3 cp a s3://bucket/a", "ask"),
+            (f"export AWS_PROFILE={WORK}; aws sqs send-message --queue-url u --message-body b", "ask"),
+            (f"env AWS_PROFILE={WORK} aws lambda invoke --function-name f out.json", "ask"),
+            (f"AWS_DEFAULT_PROFILE={WORK} aws sns publish --topic-arn a --message m", "ask"),
+            (f"rtk proxy aws --profile {WORK} iam create-user --user-name u", "ask"),
+            (f"/opt/homebrew/bin/aws --profile {WORK} kms decrypt --ciphertext-blob fileb://x", "ask"),
+            (f"timeout 60 aws --profile {WORK} cloudformation delete-stack --stack-name s", "ask"),
+            (f"echo $(aws --profile {WORK} ec2 stop-instances --instance-ids i-1)", "ask"),
+            (f"sh -c 'aws --profile {WORK} ec2 reboot-instances --instance-ids i-1'", "ask"),
+            (f"echo i-1 | xargs aws --profile {WORK} ec2 terminate-instances --instance-ids", "ask"),
+            (f"aws --profile {WORK} logs start-query --log-group-name g --query-string q", "ask"),
+            (f"aws --profile {WORK} dynamodb execute-statement --statement s", "ask"),
+            # Every profile the line names is judged: the guard does not pick one.
+            (f"aws --profile {HOBBY} ec2 terminate-instances --profile {WORK}", "ask"),
+            (f"aws --profile {WORK} ec2 terminate-instances --profile {HOBBY}", "ask")])
+
+    def test_the_profile_of_the_environment_is_judged_and_not_printed(self):
+        line = "aws ec2 terminate-instances --instance-ids i-1"
+        self.assertEqual(self.bash(line, {"AWS_PROFILE": "acme-prod-east"}), "ask")
+        self.assertNotIn("acme-prod-east", self.reason)
+        self.assertIn(f"a profile the command does not show [listed as {PROD}]", self.reason)
+        self.assertEqual(self.bash(line, {"AWS_DEFAULT_PROFILE": WORK}), "ask")
+        # A flag beats the environment, and AWS_PROFILE beats AWS_DEFAULT_PROFILE.
+        self.assertEqual(self.bash(f"aws --profile {HOBBY} ec2 terminate-instances", {"AWS_PROFILE": WORK}),
+                         "allow")
+        self.assertEqual(self.bash(line, {"AWS_PROFILE": HOBBY, "AWS_DEFAULT_PROFILE": WORK}), "allow")
+        self.assertEqual(self.bash(f"AWS_PROFILE={WORK} {line}", {"AWS_PROFILE": HOBBY}), "ask")
+
+    def test_a_read_on_a_listed_profile_passes(self):
+        self.table([(f"aws --profile {WORK} {rest}".rstrip(), "allow") for rest in (
+            "ec2 describe-instances --instance-ids i-1", "s3 ls s3://bucket/", "sts get-caller-identity",
+            "logs tail /group --since 1h", "logs filter-log-events --log-group-name g",
+            "dynamodb scan --table-name t", "dynamodb batch-get-item --request-items file://x.json",
+            "ec2 wait instance-running --instance-ids i-1", "ec2 help", "", "--version",
+            "--region us-east-1 --output json ec2 describe-instances --query 'Reservations[].Instances[]'",
+            "ec2 --no-paginate describe-vpcs", "s3api head-object --bucket b --key k",
+            "cloudtrail lookup-events", "sso login", "ssm get-parameter --name /x",
+            "ssm describe-parameters", "secretsmanager list-secrets",
+            "secretsmanager describe-secret --secret-id x", 'ec2 describe-instances --instance-ids "$ID"')]
+            + [("aws ec2 --region us-east-1 describe-vpcs --profile acme-prod-east", "allow"),
+               # A read passes on every profile, so one the guard cannot tell passes too.
+               ('aws --profile "$P" ec2 describe-instances', "allow")])
+
+    def test_a_secret_read_on_a_listed_profile_asks(self):
+        self.assertEqual(self.bash(f"aws --profile {WORK} secretsmanager get-secret-value --secret-id x"),
+                         "ask")
+        self.assertIn("may read a secret", self.reason)
+        self.table([(f"aws --profile {WORK} {rest}", "ask") for rest in (
+            "secretsmanager batch-get-secret-value --secret-id-list x",
+            "ssm get-parameter --name /x --with-decryption",
+            "ssm get-parameters-by-path --path / --cli-input-json file://x.json",
+            'ssm get-parameter --name "$NAME"', "ecr get-login-password", "sts get-session-token",
+            "eks get-token --cluster-name c", "ec2 get-password-data --instance-id i-1",
+            "apigateway get-api-keys --include-values", "sso get-role-credentials --role-name r",
+            "redshift get-cluster-credentials --db-user u", "configure export-credentials")])
+
+    def test_another_profile_is_not_judged(self):
+        self.table([(f"aws --profile {HOBBY} ec2 terminate-instances --instance-ids i-1", "allow"),
+                    ("aws ec2 terminate-instances --instance-ids i-1", "allow"),
+                    (f"AWS_PROFILE={HOBBY} aws s3 rm s3://bucket/key", "allow"),
+                    (f"aws --profile {HOBBY} secretsmanager get-secret-value --secret-id x", "allow"),
+                    ("aws --profile acme-development ec2 terminate-instances", "allow"),
+                    # The kubeconfig rule still reads `aws` (sd:14690).
+                    ("aws eks update-kubeconfig --name c && kubectl delete pod x", "ask"),
+                    (f"aws --profile {HOBBY} s3 rm s3://b/k && kubectl get pods", "allow")])
+        self.write_targets({"aws_profiles": ["default"]})
+        self.table([("aws ec2 terminate-instances --instance-ids i-1", "ask"),
+                    ("aws ec2 describe-instances", "allow"),
+                    (f"aws --profile {HOBBY} ec2 terminate-instances", "allow"),
+                    ("kubectl delete pod x", "allow")])
+
+    def test_a_profile_or_operation_the_guard_cannot_tell_asks(self):
+        self.assertEqual(self.bash('aws --profile "$P" ec2 terminate-instances --instance-ids i-1'), "ask")
+        self.assertIn(f"any read-only profile ({WORK}, {PROD})", self.reason)
+        self.table([
+            ("AWS_PROFILE=$P aws s3 rm s3://bucket/key", "ask"),
+            (f"aws --profile {WORK} $SVC describe-instances", "ask"),
+            (f'aws --profile {WORK} ec2 "$OP"', "ask"),
+            # An option the guard does not know may take the next word as its value.
+            (f"aws ec2 --quer describe-instances terminate-instances --profile {WORK}", "ask"),
+            (f"aws --prof {WORK} ec2 terminate-instances", "ask"),
+            ('sh -c "aws $ARGS"', "ask"),
+            ('aws "${ARGS[@]}"', "ask"),
+            ("python3 -c \"import os; os.system('aws ec2 terminate-instances')\"", "ask"),
+            (f"cat <<'X' | sh\naws --profile {WORK} ec2 terminate-instances\nX", "ask"),
+            # The word in a name or in prose runs nothing.
+            ("git commit -m 'fix the aws wrapper'", "allow"),
+            ("git commit -F - <<'X'\nfix the aws wrapper\nX", "allow"),
+            ("ls local-aws-setup ~/.aws", "allow"),
+            ("python3 -m unittest discover -s local-aws-setup/tests", "allow")])
+
+
+class AwsUnlisted(Base):
+    def test_a_machine_that_lists_no_profile_judges_no_aws_line(self):
+        self.table([(f"aws --profile {WORK} ec2 terminate-instances --instance-ids i-1", "allow"),
+                    ('aws --profile "$P" ec2 terminate-instances', "allow"),
+                    ('sh -c "aws $ARGS"', "allow"),
+                    ("python3 -c \"import os; os.system('aws ec2 terminate-instances')\"", "allow")])
+
+
 class NoOverlay(Base):
     targets = None
 
@@ -778,8 +893,21 @@ class Overlay(Base):
             with self.subTest(data=data):
                 with self.assertRaises(ValueError):
                     readonly_guard.validate(data)
+        for data in ({"aws_profiles": [""]}, {"aws_profiles": "acme-dev"}, {"aws_profiles": [1]}):
+            with self.subTest(data=data):
+                with self.assertRaises(ValueError):
+                    readonly_guard.validate(data)
         self.assertEqual(readonly_guard.validate({"ports": [1, 65535], "hosts": ["Ä.example.test"]}),
-                         {"kube_contexts": [], "hosts": ["ä.example.test"], "ports": [1, 65535]})
+                         {"kube_contexts": [], "hosts": ["ä.example.test"], "ports": [1, 65535],
+                          "aws_profiles": []})
+
+    def test_the_example_holds_every_key_and_no_real_profile(self):
+        import readonly_guard
+        example = readonly_guard.validate(json.loads((HERE / "readonly-targets.json.example").read_text()))
+        self.assertEqual(sorted(example), sorted(readonly_guard.KEYS))
+        self.assertTrue(example["aws_profiles"])
+        for name in example["aws_profiles"]:
+            self.assertTrue(name.startswith("change-me"), name)
         for text in ("1e309", "[" * 5000 + "]" * 5000):
             self.write_targets(text)
             self.assertEqual(self.bash("kubectl get pods"), "ask")

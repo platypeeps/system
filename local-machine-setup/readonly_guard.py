@@ -2,8 +2,9 @@
 """PreToolUse guard: agent commands against read-only targets only read (sd:14690).
 
 The targets come from `<config>/machine-setup/readonly-targets.json` alone:
-kube context names or globs (`kube_contexts`), host globs (`hosts`) and local
-ports (`ports`); `readonly-targets.json.example` beside this file shows the
+kube context names or globs (`kube_contexts`), host globs (`hosts`), local
+ports (`ports`) and AWS CLI profile names or globs (`aws_profiles`,
+sd:15961); `readonly-targets.json.example` beside this file shows the
 shape. A machine without the file is not guarded.
 
 A Bash command is walked with aaif_guard's shell lexer and walker, so
@@ -13,7 +14,11 @@ are read the same way. On a read-only target:
 - kubectl runs only its read verbs, and never reads a secret;
 - helm runs only list, status, get and history;
 - curl, wget and httpie send only GET or HEAD, with no body;
-- psql, mysql, mongosh and redis-cli do not run.
+- psql, mysql, mongosh and redis-cli do not run;
+- aws runs only an operation whose name says it reads (`describe-`, `list-`,
+  `get-`, `head-`, `batch-get-`, `lookup-`, `search-`, `wait`, `help` and
+  `AWS_SERVICE_READS`), and none whose name says it prints a secret
+  (`AWS_SECRET`) or that decrypts an ssm parameter.
 
 A shape the parser does not model must not read as another target, so the
 guard fails closed on text:
@@ -31,6 +36,12 @@ guard fails closed on text:
 4. A runner (xargs, find, parallel, watch) has its inner command walked, its
    placeholders computed; an interpreter (python -c, node -e, source) or an
    array expansion beside a guarded program is refused.
+5. aws is judged on every profile its line names with `--profile`, else on
+   AWS_PROFILE, AWS_DEFAULT_PROFILE or `default`. A read passes on every
+   profile, so only another operation needs the profile: a computed one, an
+   operation the guard cannot place, or a line it cannot read is refused
+   while a profile is listed. The word `aws` counts only where a profile is
+   listed, and only as a word of its own (`local-aws-setup` is none).
 
 MCP tools, codex and opencode are not guarded.
 
@@ -62,12 +73,27 @@ import aaif_guard as walker  # the one shell lexer and walker
 from aaif_guard import is_dynamic, options
 import system_tools_config  # on sys.path through aaif_guard
 
-KEYS = ("kube_contexts", "hosts", "ports")
+KEYS = ("kube_contexts", "hosts", "ports", "aws_profiles")
 OK = "Ask the operator's explicit OK for this one action."
 OVERLAY = "readonly-targets.json"
 # A command that may reach a target: the gate before any parsing.
 GUARDED = re.compile(r"\b(kubectl|helm|curl|wget|https?|xhs?|psql|mysql|mongosh|mongo|redis-cli)\b")
 KUBE = re.compile(r"\b(kubectl|helm)\b")
+# The program's own name: `local-aws-setup` and `~/.aws` run nothing.
+AWS = re.compile(r"(?<![\w.-])aws(?![\w./-])")
+# aws operations that read, by the CLI's naming, and more per service. Left
+# out on purpose: `logs start-query` and athena bill a scan, `s3 cp` may upload.
+AWS_READ = re.compile(r"(?:describe|list|get|head|batch-get|lookup|search)-.+|wait|help")
+AWS_SERVICE_READS = {"s3": {"ls"}, "logs": {"tail", "filter-log-events"},
+                     "dynamodb": {"scan", "query"}, "sso": {"login", "logout"}}
+# A read that prints a secret, by its name: get-secret-value, get-login-password,
+# get-session-token, get-role-credentials, get-api-keys, export-credentials.
+AWS_SECRET = re.compile(r"secret-value|password|credential|token|api-key|access-details")
+# aws options before the operation: those that take a value, and those that take none.
+AWS_VALUE = {"--region", "--output", "--endpoint-url", "--query", "--ca-bundle", "--color",
+             "--cli-read-timeout", "--cli-connect-timeout", "--cli-binary-format"}
+AWS_FLAGS = {"--debug", "--no-verify-ssl", "--no-paginate", "--no-sign-request",
+             "--no-cli-pager", "--cli-auto-prompt", "--no-cli-auto-prompt", "--version"}
 CLIENT = re.compile(r"\b(curl|wget|https?|xhs?|psql|mysql|mongosh|mongo|redis-cli)\b")
 HTTP = re.compile(r"\b(curl|wget|https?|xhs?)\b")
 # Database clients and the port each reaches by default.
@@ -157,8 +183,9 @@ CLUSTER_UNTOLD = "a cluster the guard cannot tell"
 # whose reason holds one lists every target of that kind (sd:14740).
 CONTEXT_UNSHOWN = "a context the command does not show"
 HOST_UNSHOWN = "a host the command does not show"
+PROFILE_UNSHOWN = "a profile the command does not show"
 VAGUE = {UNREADABLE: "net", ROUTE_COMPUTED: "net", ANY_PORT: "net", CLUSTER_UNTOLD: "kube",
-         CONTEXT_UNSHOWN: "kube", HOST_UNSHOWN: "net"}
+         CONTEXT_UNSHOWN: "kube", HOST_UNSHOWN: "net", PROFILE_UNSHOWN: "aws"}
 # A context name a kubeconfig may hold and a message may print.
 NAME_SAFE = re.compile(r"[\w.@:/+=-]{1,128}")
 # One host of a list: `[v6]`, `[v6]:port`, `host:port` or `host`.
@@ -195,7 +222,7 @@ def ask(reason):
 
 
 def validate(data):
-    """The three lists of the overlay; ValueError for any other shape."""
+    """The lists of the overlay, one per key; ValueError for any other shape."""
     if not isinstance(data, dict):
         raise ValueError("not a JSON object")
     extra = sorted(set(data) - set(KEYS))
@@ -318,7 +345,12 @@ class Walk(walker.Shell):
             found[name] = lambda args, env, name=name: self.db_runs.add(name)
         for name in KUBE_SETTERS:
             found[name] = lambda args, env, name=name: self.kube_setter(name, args)
+        found["aws"] = self.aws  # a kubeconfig setter too
         return found
+
+    def guarded(self, text):
+        """TEXT names a program the guard reads; aws only where a profile is listed."""
+        return bool(GUARDED.search(text) or (self.protected["aws_profiles"] and AWS.search(text)))
 
     def shown(self, value):
         """VALUE when the command holds it literally, else a placeholder.
@@ -348,7 +380,7 @@ class Walk(walker.Shell):
                     walker.word(value, is_dynamic(full)) if value else None)
                 if not head:  # unexported, unless the variable already was
                     self.protected["loose_kube"] = True
-        guarded = bool(GUARDED.search(" ".join(words)))
+        guarded = self.guarded(" ".join(words))
         if self.fed and (head in walker.SHELLS or CODE.fullmatch(head)):
             self.unknown = True  # it runs code it reads from a pipe or a here-document
             self.added = self.added or guarded
@@ -358,11 +390,11 @@ class Walk(walker.Shell):
             self.runner(head, words, start)
             return
         if CODE.fullmatch(head):  # a script's own file name runs nothing (sd:15500)
-            guarded = bool(GUARDED.search(" ".join(w for w in words if not self.script(w))))
+            guarded = self.guarded(" ".join(w for w in words if not self.script(w)))
         if guarded and (CODE.fullmatch(head) or head in ("source", ".")):
             self.inner = True
-            self.refuse(f"`{head}` runs code that names kubectl, helm, or an HTTP or "
-                        "database client, which the guard does not read", "kube net")
+            self.refuse(f"`{head}` runs code that names kubectl, helm, aws, or an HTTP or "
+                        "database client, which the guard does not read", "kube net aws")
             return
         if guarded and (head in walker.SHELLS or head == "eval"):
             self.inner = True  # its string is walked; computed, it is refused in main
@@ -383,7 +415,7 @@ class Walk(walker.Shell):
                    or CODE.fullmatch(os.path.basename(words[k]))), None)
         if at is None:
             self.refuse(f"`{head}` runs a guarded program the guard cannot find in its words",
-                        "kube net")
+                        "kube net aws")
             return
         replace = "{}" if head in ("find", "parallel") else None
         options = words[start + 1:at]
@@ -575,6 +607,55 @@ class Walk(walker.Shell):
                 if part.split("/")[0].split(".")[0] in SECRET:
                     return True
         return False
+
+    # --- aws ------------------------------------------------------------------
+    def aws(self, args, env):
+        self.kube_setter("aws", args)
+        listed = self.protected["aws_profiles"]
+        if not listed:
+            return
+        named, words, odd, rest = [], [], False, list(args)
+        while rest:
+            token = rest.pop(0)
+            name, eq, value = token.partition("=")
+            if not token.startswith("-"):
+                words.append(token)
+            elif len(name) > 2 and "--profile".startswith(name):  # an abbreviation too
+                named.append(walker.word(value, is_dynamic(token)) if eq
+                             else rest.pop(0) if rest else "")
+            elif name in AWS_VALUE:
+                del rest[:not eq]
+            elif len(words) < 2 and name not in AWS_FLAGS:
+                odd = True  # it may take the next word, so the operation is another
+        if len(words) < 2 and not any(map(is_dynamic, words)):
+            return  # `aws`, `aws help`, `aws --version`: no operation runs
+        service, operation = (words + [""])[:2]
+        odd = odd or is_dynamic(service) or is_dynamic(operation)
+        secret = AWS_SECRET.search(operation) or (
+            service == "ssm" and operation.startswith("get-parameter") and any(
+                is_dynamic(a) or a.startswith(("--with-decryption", "--cli-input-"))
+                for a in args))
+        if not odd and not secret and (
+                AWS_READ.fullmatch(operation) or operation in AWS_SERVICE_READS.get(service, ())):
+            return  # a read passes on every profile
+        profiles = named or [env.get("AWS_PROFILE") or env.get("AWS_DEFAULT_PROFILE") or "default"]
+        if any(map(is_dynamic, profiles)):
+            self.refuse("the guard cannot tell which profile `aws` uses (it is computed); "
+                        "name a --profile", "aws")
+            return
+        found = [label(p, [g for g in listed if fnmatch.fnmatchcase(p, g)],
+                       self.protected["command"], PROFILE_UNSHOWN) for p in profiles]
+        target = ", ".join(dict.fromkeys(f for f in found if f))
+        ran = f"`aws {self.shown(service)} {self.shown(operation)}`"
+        if not target:
+            return
+        if odd:
+            self.refuse(f"the guard cannot tell which operation `aws` runs on a read-only "
+                        f"profile ({target})")
+        elif secret:
+            self.refuse(f"{ran} may read a secret on a read-only profile ({target})")
+        else:
+            self.refuse(f"{ran} is no read the guard knows, on a read-only profile ({target})")
 
     # --- HTTP clients ---------------------------------------------------------
     def curl(self, args, env):
@@ -807,7 +888,7 @@ def main():
     except (ValueError, AttributeError):
         sys.exit(0)
     if payload.get("tool_name") != "Bash" or not isinstance(command, str) \
-            or not GUARDED.search(command):
+            or not (GUARDED.search(command) or AWS.search(command)):
         sys.exit(0)
     targets = load_targets()
     if not targets or not any(targets.values()):
@@ -832,13 +913,15 @@ def main():
             if sign:
                 shell.refuse(f"an HTTP client beside the read-only target {named} carries "
                              f"{sign}; send a plain GET or HEAD")
-    if GUARDED.search(command) and ARRAY.search(command):
-        shell.refuse("an array expansion may hide what kubectl, helm, or an HTTP or "
-                     "database client runs", "kube net")
-    if shell.unknown and shell.inner and GUARDED.search(command):
+    if shell.guarded(command) and ARRAY.search(command):
+        shell.refuse("an array expansion may hide what kubectl, helm, aws, or an HTTP or "
+                     "database client runs", "kube net aws")
+    if shell.unknown and shell.inner and shell.guarded(command):
         shell.refuse("a runner or interpreter runs a guarded program from text the guard "
-                     "cannot read", "kube net")
+                     "cannot read", "kube net aws")
     if shell.unknown:
+        if targets["aws_profiles"] and AWS.search(command):
+            shell.refuse("the guard cannot read this command fully, and it runs aws", "aws")
         if targets["kube_contexts"] and KUBE.search(command):
             shell.refuse("the guard cannot read this command fully, and it runs kubectl "
                          "or helm", "kube")
@@ -853,7 +936,8 @@ def main():
     vague = shell.protected["vague"]
     kinds = [("context", targets["kube_contexts"] if "kube" in vague else []),
              ("host or port", (targets["hosts"] + [f"local port {p}" for p in targets["ports"]])
-              if "net" in vague else [])]
+              if "net" in vague else []),
+             ("profile", targets["aws_profiles"] if "aws" in vague else [])]
     may = " and ".join(f"any read-only {kind} ({', '.join(names)})"
                        for kind, names in kinds if names)
     ask(f"Read-only target: {'; '.join(shell.refusals)}. "
