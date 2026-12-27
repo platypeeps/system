@@ -73,6 +73,11 @@ tmpdisk_lock() {
   return 1
 }
 
+# Writes the ready mark new: through a link, `>` empties the link's target.
+tmpdisk_mark() { # mount
+  rm -f "$1/.tmpdisk-ready" && : > "$1/.tmpdisk-ready"
+}
+
 # Writes the markers, mounts again so FSEvents and Spotlight read them,
 # then marks the volume ready. A busy volume fails
 # the unmount and stays as it was; the next run tries again.
@@ -85,7 +90,7 @@ tmpdisk_remount() { # mount, APFS volume device
   for td_marker in $TMPDISK_MARKERS; do
     [ -f "$1/$td_marker" ] || { note_failure "diskutil mount $2 did not mount it at $1" 1; return 1; }
   done
-  : > "$1/.tmpdisk-ready" || { note_failure "mark $1 ready" 1; return 1; }
+  tmpdisk_mark "$1" || { note_failure "mark $1 ready" 1; return 1; }
 }
 
 tmpdisk_create() { # mount, sectors
@@ -161,7 +166,7 @@ tmpdisk_untrap() {
 
 # Gives the root its write bits and the ready mark back.
 tmpdisk_reopen() { # mount
-  chmod ug+w "$1" && touch "$1/.tmpdisk-ready" || { note_failure "mark $1 ready again" 1; return 1; }
+  chmod ug+w "$1" && tmpdisk_mark "$1" || { note_failure "mark $1 ready again" 1; return 1; }
 }
 
 # Names who holds the disk, one line; empty when lsof names none. Read

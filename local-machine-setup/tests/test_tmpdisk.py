@@ -628,6 +628,14 @@ exec /bin/mv "$@"
         (self.mount / ".tmpdisk-ready").symlink_to(kept)
         self.run_stage("--apply", **self.BLOATED)
         self.assertEqual(kept.read_text(), "operator data\n")
+        self.assertFalse((self.mount / ".tmpdisk-ready").is_symlink())
+        # The mount-again path writes the mark too.
+        (self.mount / ".tmpdisk-ready").unlink()
+        (self.mount / ".tmpdisk-ready").symlink_to(kept)
+        (self.mount / ".metadata_never_index").unlink()
+        self.run_stage("--apply")
+        self.assertEqual(kept.read_text(), "operator data\n")
+        self.assertTrue((self.mount / ".tmpdisk-ready").is_file())
 
     # Review of build 4239: a handle anywhere on the disk made every entry
     # "in use". Only a holder of that entry counts; the markers' and the
