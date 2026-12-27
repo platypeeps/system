@@ -37,11 +37,19 @@ guard fails closed on text:
    placeholders computed; an interpreter (python -c, node -e, source) or an
    array expansion beside a guarded program is refused.
 5. aws is judged on every profile its line names with `--profile`, else on
-   AWS_PROFILE, AWS_DEFAULT_PROFILE or `default`. A read passes on every
-   profile, so only another operation needs the profile: a computed one, an
-   operation the guard cannot place, or a line it cannot read is refused
-   while a profile is listed. The word `aws` counts only where a profile is
-   listed, and only as a word of its own (`local-aws-setup` is none).
+   AWS_PROFILE, AWS_DEFAULT_PROFILE or `default`, as the aws process sees
+   them and not as the shell holds them: a bare assignment is exported or
+   not, and a subshell's ends with it. The run's own prefix
+   (`AWS_PROFILE=x aws`), a plain export that opens the line, and the
+   inherited value of a name the line leaves alone are certain. Past
+   those, every value the line gives the name is a candidate beside the
+   inherited one and the next name's, and a mention that gives it no value
+   (`unset`, `read`, `$AWS_PROFILE`) or a sourced file leaves the profile
+   untold. A read passes on every profile, so only another operation
+   needs the profile: an untold or computed one, an operation the guard
+   cannot place, or a line it cannot read is refused while a profile is
+   listed. The word `aws` counts only where a profile is listed, and only
+   as a word of its own (`local-aws-setup` is none).
 
 MCP tools, codex and opencode are not guarded.
 
@@ -92,6 +100,10 @@ AWS_SECRET = re.compile(r"secret-value|password|credential|token|api-key|access-
 # aws options before the operation: those that take a value, and those that take none.
 AWS_VALUE = {"--region", "--output", "--endpoint-url", "--query", "--ca-bundle", "--color",
              "--cli-read-timeout", "--cli-connect-timeout", "--cli-binary-format"}
+# The names aws takes its profile from, in the CLI's order, and what starts
+# it without the session's environment.
+AWS_NAMES = ("AWS_PROFILE", "AWS_DEFAULT_PROFILE")
+AWS_ENV_RESET = re.compile(r"\benv\s+-|\bsudo\b")
 AWS_FLAGS = {"--debug", "--no-verify-ssl", "--no-paginate", "--no-sign-request",
              "--no-cli-pager", "--cli-auto-prompt", "--no-cli-auto-prompt", "--version"}
 CLIENT = re.compile(r"\b(curl|wget|https?|xhs?|psql|mysql|mongosh|mongo|redis-cli)\b")
@@ -312,6 +324,7 @@ class Walk(walker.Shell):
         self.inner = False  # a runner or interpreter runs a guarded program
         self.added = False  # ... and may add words the line does not show
         self.refusals = []  # every refusal: one ask must show each write (sd:14740)
+        self.aws_prefix = None  # the profile names the simple command being read sets
 
     def refuse(self, what, reach=""):
         """Record a refusal; REACH names the kinds of target it cannot name."""
@@ -370,6 +383,15 @@ class Walk(walker.Shell):
         return False  # interpreters are judged in `simple`
 
     def simple(self, words):
+        # A wrapper (`env NAME=x aws`) hands its command back here: one prefix for both.
+        outer, self.aws_prefix = self.aws_prefix is None, self.aws_prefix or {}
+        try:
+            self.simple_command(words)
+        finally:
+            if outer:
+                self.aws_prefix = None
+
+    def simple_command(self, words):
         start = next((k for k, w in enumerate(words) if not ASSIGN.fullmatch(w)), len(words))
         head = os.path.basename(words[start]) if start < len(words) else ""
         for item in words:
@@ -380,6 +402,17 @@ class Walk(walker.Shell):
                     walker.word(value, is_dynamic(full)) if value else None)
                 if not head:  # unexported, unless the variable already was
                     self.protected["loose_kube"] = True
+        # Read unexpanded: the walker's environment is the shell's, not a process's.
+        at = next((k for k, w in enumerate(words) if os.path.basename(w) == "aws"), len(words))
+        for k, item in enumerate(words):
+            name, eq, value = item.partition("=")
+            if eq and name in AWS_NAMES:
+                value = walker.word(value, is_dynamic(item))
+                self.protected["aws_words"].append((name, value))
+                if k < at:
+                    self.aws_prefix[name] = value
+        if head in ("source", "."):
+            self.protected["aws_untold"] = True  # the file may export a profile
         guarded = self.guarded(" ".join(words))
         if self.fed and (head in walker.SHELLS or CODE.fullmatch(head)):
             self.unknown = True  # it runs code it reads from a pipe or a here-document
@@ -638,10 +671,9 @@ class Walk(walker.Shell):
         if not odd and not secret and (
                 AWS_READ.fullmatch(operation) or operation in AWS_SERVICE_READS.get(service, ())):
             return  # a read passes on every profile
-        profiles = named or [env.get("AWS_PROFILE") or env.get("AWS_DEFAULT_PROFILE") or "default"]
+        profiles = named or self.aws_env_profiles()
         if any(map(is_dynamic, profiles)):
-            self.refuse("the guard cannot tell which profile `aws` uses (it is computed); "
-                        "name a --profile", "aws")
+            self.refuse("the guard cannot tell which profile `aws` uses; name a --profile", "aws")
             return
         found = [label(p, [g for g in listed if fnmatch.fnmatchcase(p, g)],
                        self.protected["command"], PROFILE_UNSHOWN) for p in profiles]
@@ -656,6 +688,30 @@ class Walk(walker.Shell):
             self.refuse(f"{ran} may read a secret on a read-only profile ({target})")
         else:
             self.refuse(f"{ran} is no read the guard knows, on a read-only profile ({target})")
+
+    def aws_env_profiles(self):
+        """Every profile the environment may give this aws run (rule 5); a
+        computed word stands for one the guard cannot tell."""
+        text, found = self.protected["command"], []
+        for name in AWS_NAMES:
+            if name in self.aws_prefix:  # the run's own prefix: certain
+                value = self.aws_prefix[name]
+                if value or is_dynamic(value):
+                    return found + [value]
+                continue  # set empty, which aws reads as not set
+            if self.protected["aws_untold"] or re.search(name + "(?!=)", text):
+                return [walker.word("", True)]
+            reset = AWS_ENV_RESET.search(text)
+            opened = re.match(rf"\s*export\s+{name}=([\w.@:/+-]+)\s*(?:;|&&|\n)", text)
+            if opened and text.count(name) == 1 and not reset:
+                return found + [opened.group(1)]
+            found += [v for n, v in self.protected["aws_words"] if n == name and (v or is_dynamic(v))]
+            inherited = os.environ.get(name)
+            if inherited:
+                found.append(inherited)
+                if not reset and name + "=" not in text:
+                    return found
+        return found + ["default"]
 
     # --- HTTP clients ---------------------------------------------------------
     def curl(self, args, env):
@@ -869,7 +925,8 @@ def database_reason(command, runs, targets):
 def walk(command, cwd, targets):
     # The command rides along for `shown`; nested walkers share the dict.
     shell = Walk(cwd, os.environ, dict(targets, command=command, kube_words=[],
-                                       loose_kube=False, vague=set()))
+                                       loose_kube=False, vague=set(), aws_words=[],
+                                       aws_untold=False))
     try:
         return shell.run(command)
     except (RecursionError, walker.Unknown):

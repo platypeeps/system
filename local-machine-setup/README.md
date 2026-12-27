@@ -119,7 +119,12 @@ filter-log-events`, `dynamodb scan` and `query`, `sso login` and
 it prints a secret (`get-secret-value`, a password, a token, credentials,
 an API key) or an ssm parameter read with `--with-decryption` (sd:15961).
 The profile is each one `--profile` names, else `AWS_PROFILE`,
-`AWS_DEFAULT_PROFILE` or `default`; a read passes on every profile. The
+`AWS_DEFAULT_PROFILE` or `default`; a read passes on every profile. Those
+names count as the aws process sees them: the run's own prefix
+(`AWS_PROFILE=x aws`), a plain `export` that opens the line and the
+session's value are certain; past those, every value the line gives the
+name is judged beside the session's, and an `unset`, a sourced file or
+another mention without a value asks. The
 guard does not read a profile a wrapper sets (`aws-vault`), keys in the
 environment, or a secret a plain read prints under another name (a
 function's environment, user data). Add the key only once this machine's

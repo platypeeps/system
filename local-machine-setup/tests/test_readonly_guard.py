@@ -781,6 +781,45 @@ class Aws(Base):
         self.assertEqual(self.bash(line, {"AWS_PROFILE": HOBBY, "AWS_DEFAULT_PROFILE": WORK}), "allow")
         self.assertEqual(self.bash(f"AWS_PROFILE={WORK} {line}", {"AWS_PROFILE": HOBBY}), "ask")
 
+    def test_only_what_the_aws_process_sees_names_its_profile(self):
+        """Review of sd:15961: the walker's environment keeps a bare
+        assignment and what a subshell set, which the aws process never
+        sees, so a secret read on a listed profile passed. The guard
+        takes the run's own prefix, a plain export that opens the line,
+        or the inherited value; any other mention makes every profile
+        the line names a candidate, or leaves the profile untold."""
+        secret, remove = "aws secretsmanager get-secret-value --secret-id x", "aws s3 rm s3://bucket/key"
+        self.table([
+            (f"export AWS_PROFILE={WORK}; (AWS_PROFILE={HOBBY}); {secret}", "ask"),
+            (f"export AWS_PROFILE={WORK}; (export AWS_PROFILE={HOBBY}); {remove}", "ask"),
+            (f"AWS_PROFILE={HOBBY}; AWS_PROFILE={WORK} {remove}", "ask"),
+            (f"export AWS_PROFILE={WORK}; unset AWS_PROFILE; {remove}", "ask"),
+            (f"export AWS_PROFILE={HOBBY}; . ./env.sh; {remove}", "ask"),
+            (f'X={HOBBY}; AWS_PROFILE=$X {remove}', "ask"),
+            # The run's own prefix, and an export that opens the line, are certain.
+            (f"AWS_PROFILE={WORK}; AWS_PROFILE={HOBBY} {remove}", "allow"),
+            (f"x=$(AWS_PROFILE={HOBBY} {secret})", "allow"),
+            (f"export AWS_PROFILE={HOBBY}; {remove}", "allow"),
+            (f"export AWS_PROFILE={HOBBY} && {remove}", "allow"),
+            (f"export AWS_PROFILE={HOBBY}; . ./env.sh; aws --profile {HOBBY} s3 rm s3://b/k", "allow")])
+        # The session exports a listed profile.
+        self.table([(f"AWS_PROFILE={HOBBY} {remove}", "allow"),
+                    (f"env AWS_PROFILE={HOBBY} {remove}", "allow"),
+                    (f"(AWS_PROFILE={HOBBY}); {remove}", "ask"),
+                    (f"echo $(export AWS_PROFILE={HOBBY}); {remove}", "ask")], {"AWS_PROFILE": WORK})
+        # `default` is listed, and no profile is set.
+        self.write_targets({"aws_profiles": ["default"]})
+        self.table([(f"AWS_PROFILE={HOBBY}; {secret}", "ask"),
+                    (f"export AWS_PROFILE={HOBBY}; unset AWS_PROFILE; {secret}", "ask"),
+                    (f"echo $(export AWS_PROFILE={HOBBY}); {secret}", "ask"),
+                    (f"(export AWS_PROFILE={HOBBY}); {secret}", "ask"),
+                    (f"AWS_PROFILE= {secret}", "ask"),
+                    (f"AWS_PROFILE={HOBBY} {secret}", "allow"),
+                    (f"export AWS_PROFILE={HOBBY}; {secret}", "allow")])
+        # Nothing hands the session's profile to an aws that env or sudo starts bare.
+        self.table([(f"env -i {remove}", "ask"), (f"sudo {remove}", "ask"), (remove, "allow")],
+                   {"AWS_PROFILE": HOBBY})
+
     def test_a_read_on_a_listed_profile_passes(self):
         self.table([(f"aws --profile {WORK} {rest}".rstrip(), "allow") for rest in (
             "ec2 describe-instances --instance-ids i-1", "s3 ls s3://bucket/", "sts get-caller-identity",
