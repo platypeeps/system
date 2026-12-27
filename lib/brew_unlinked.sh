@@ -21,7 +21,7 @@ ST_UNLINKED_HEAD='^Warning: (You have unlinked kegs|Some kegs in your Cellar are
 st_unlinked_kegs() {
     awk -v head="$ST_UNLINKED_HEAD" '/^Warning:/ { inblk = $0 ~ head; inlist = 0; next }
       inblk && /^Run `brew link` on these:/ { inlist = 1; next }
-      inlist && /^  [a-z0-9]/ { sub(/^ +/, ""); sub(/ +$/, ""); print; next }
+      inlist && /^  [A-Za-z0-9]/ { sub(/^ +/, ""); sub(/ +$/, ""); print; next }
       { inlist = 0 }' "$1"
 }
 
@@ -59,7 +59,8 @@ st_warning_lines() {
 # KEG's line in the unlinked kegs warning, and less the warning when it lists
 # no other keg. A second list, of kegs whose conflicts are linked, stays
 # (sd:15567). KEG matches a whole line, never a part of one. The warning
-# ends with its list, read as st_unlinked_kegs reads it. A dropped warning
+# ends at the first line after its list that is no keg, blank line or second
+# list, so no other keg drops with KEG (sd:16074). A dropped warning
 # takes the text after its list, to the next warning, with it, as
 # st_drop_platform_warning does: Homebrew's support-tier footer after it
 # read as part of the warning before it (sd:10734).
@@ -70,14 +71,14 @@ st_drop_unlinked_keg() {
                          buf = ""; inblk = inlist = 0 }
       /^Warning:/ { flush(); drop = 0; inblk = $0 ~ head; keep = 0 }
       inblk && /^`brew link` cannot be run on these/ {
-        if (!keep) sub(/Run `brew link` on these:\n$/, "", buf)
+        if (!keep) sub(/Run `brew link` on these:\n+$/, "", buf)
         keep = 1; buf = buf $0 "\n"; next }
-      inlist && !/^  [a-z0-9]/ { flush() }
+      inlist && !/^$/ && (!/^  [^ ]/ || /:\/\//) { flush() }
       drop { next }
       !inblk { print; next }
       /^Run `brew link` on these:/ { inlist = 1 }
       inlist && $0 == k { next }
-      inlist && /^  [a-z0-9]/ { keep = 1 }
+      inlist && /^  [^ ]/ { keep = 1 }
       { buf = buf $0 "\n" }
       END { flush() }' "$@"
 }

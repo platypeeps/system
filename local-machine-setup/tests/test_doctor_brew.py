@@ -63,6 +63,17 @@ class BrewDoctorLine(Case):
                       "other-keg, third (conflicts with fourth) — run: brew doctor\n", out)
         self.assertNotIn("same name", out)
 
+    def test_dropping_rust_hides_no_other_keg(self):
+        """A capitalized keg, or a blank line before the second list, ended
+        the first list, and the warning dropped with rust."""
+        blocked = ("`brew link` cannot be run on these while their conflicts are linked:\n"
+                   "  third (conflicts with fourth)\n")
+        for rest, name in (("  Other-Keg\n", "Other-Keg"), ("\n" + blocked, "third (conflicts with fourth)")):
+            with self.subTest(name=name):
+                out = self.doctor(UNLINKED + rest, 1)
+                self.assertIn(f"  WARN    brew doctor: Some kegs in your Cellar are not linked: {name} — run", out)
+                self.assertNotIn("brew doctor clean", out)
+
     def test_each_warning_left_gets_a_line_with_its_first_names(self):
         paths = "".join(f"  /opt/example/{n}\n" for n in range(7))
         out = self.doctor("Warning: Some installed formulae are deprecated or disabled.\n"
