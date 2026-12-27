@@ -471,10 +471,9 @@ again are kept (sd:3537). Several lost reports of one job file one by one,
 oldest first, each under its own run id from its own offset. The hub grades
 a failed run by the lines after that run's own start, and it answers a run
 id it already holds with the old result, so one report for the whole queue
-hid an older run's finding (sd:15853). A slice has no end, so a run that
-waited files the later runs' lines too: a clean run that waited beside a
-failed one files one report too many, until `sd reports ingest` takes an
-end offset (pack sd:15878). The first report that fails stops the replay
+hid an older run's finding (sd:15853). A replayed slice stops where the next
+pending run, or the run that replays it, starts (`--end`, sd:16040), so a
+run that waited files only its own lines. The first report that fails stops the replay
 and keeps itself and every later line for the next run: a call past its
 bound, a hub that is down, any other answer. One answer drops a record:
 the hub's refusal of a run it already filed with other text (`this report

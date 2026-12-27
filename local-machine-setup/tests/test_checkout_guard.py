@@ -386,6 +386,84 @@ class CheckoutGuard(unittest.TestCase):
         self.assertIn("cannot read this command",
                       self.bash(f"read X; git -C {work} log --output=$X", cwd=lane))
 
+    def test_a_comparison_in_an_arithmetic_expansion_opens_no_file(self):
+        """sd:15818: the reader took the `>` of `$(( 3 > 2 ))` as a redirect
+        to a file named 2, and refused the line in a lane checkout."""
+        lane = self.system
+        for command in ("echo $(( 3 > 2 ))", "echo $((3>2))", "echo $(( 8 >> 1 ))",
+                        "n=5; if [ $(( n > 2 )) -eq 1 ]; then echo big; fi",
+                        "x=$(( (1 > 0) ? 2 : 3 )); echo $x", "echo $(( ((1+2)*3) > ${n} ))",
+                        "echo $(( $(wc -l < README.md) > 2 ))", "echo $(( $n > 2 && 1 ))",
+                        "echo $((3 > 2)) > /tmp/sd-15818.log"):
+            with self.subTest(command=command):
+                self.assertEqual(self.bash(command, cwd=lane, fixed=True), "allow")
+        # 13554b17 read no `$((` in double quotes and no `sh -c` script; the guard after it did.
+        for command in ('echo "$(( 3 >= 2 ))"', "sh -c 'echo $((3 > 2))'"):
+            with self.subTest(command=command):
+                self.assertEqual(self.bash(command, cwd=lane), "allow")
+        # A real redirect, and each `$((` bash runs as commands, still write.
+        for command in ("echo $(( 3 > 2 )) > out.txt",
+                        "echo $(( 3 > 2 )); echo hi > out.txt",
+                        "echo $(( $(echo 3 > out.txt) > 2 ))",
+                        "echo $((echo a > out.txt); (echo b))",
+                        "echo $((echo a > out) )",
+                        "echo $((echo a) > out)",
+                        "echo $( (echo a > out))",
+                        "echo $(( $(case x in x) echo 1 > out & esac)))",
+                        "echo $(( $(true | case x in x) echo 1 > out & esac)))",
+                        "echo $(( ')' > 2 )) > out.txt",
+                        "echo $(( 3 > 2 )) $( (echo a > out.txt))",
+                        "(( 3 > 2 )) > out.txt",
+                        "sh -c 'echo $((3 > 2)) > out.txt'"):
+            with self.subTest(command=command):
+                self.assertDenied(self.bash(command, cwd=lane), lane)
+
+    def test_a_variable_beside_a_comparison_is_unknown(self):
+        """sd:15818: arithmetic sets names (`D=3>2`), and a name's own value
+        may set more, so where a comparison holds a name no variable is
+        known: a path built from one is refused near a root."""
+        for command in ('D=/tmp/x; echo $((D=3>2)); echo hi > "${D%?}README.md"',
+                        "D=/tmp/x; n='D=3'; echo $((n > 2)); echo hi > \"${D%?}README.md\"",
+                        "echo $((HOME=3>2)); echo hi > ~/README.md",
+                        "D=/tmp; a=($((D=3>2))); cd $D; touch x",
+                        "for i in $((D=3>2)); do touch $D; done",
+                        # a value may hold a subscript, which runs its `$( )`
+                        "n='a[$(touch README.md)]'; echo $((n > 2))",
+                        "x='a['; n=$x'$(touch README.md)]'; echo $((n > 2))",
+                        "n='a[`touch README.md`]'; echo $((n > 2))"):
+            with self.subTest(command=command):
+                self.assertTrue(self.bash(command, cwd=self.system).startswith("deny: "), command)
+        # Outside a root the line reads as before, and a plain number names nothing.
+        for command, cwd, fixed in (('D=/tmp/x; echo $((n > 2)); echo hi > "$D"', self.worktree, False),
+                                    ('D=/tmp/x; echo $((3 > 2)); echo hi > "$D"', self.system, True)):
+            with self.subTest(command=command):
+                self.assertEqual(self.bash(command, cwd=cwd, fixed=fixed), "allow")
+
+    def test_merge_base_reads_whatever_commit_a_loop_names(self):
+        """sd:15818, second instance: `git merge-base` takes no option that
+        writes, so a commit the reader cannot know, as a loop over `$( )`
+        gives it, is no write. Any other read verb keeps the refusal, as
+        `--output` may hide in the word; so does an unknown word before
+        the verb, which may be `-c`."""
+        root = self.system
+        for command in (f'for s in $(git -C {root} rev-list -3 HEAD); do '
+                        f'git -C {root} merge-base --is-ancestor "$s" origin/main && echo "$s merged"; done',
+                        f"for s in $(cat list); do git -C {root} merge-base --is-ancestor $s origin/main; done",
+                        f"read X; git -C {root} merge-base HEAD $X"):
+            with self.subTest(command=command):
+                self.assertEqual(self.bash(command), "allow")
+        for command in (f"read X; git -C {root} log -1 $X",
+                        f"read X; git -C {root} $X merge-base HEAD origin/main",
+                        f"read X; git -C {root} -$X merge-base merge-base HEAD",
+                        f"read X; git -C {root} -c core.pager=$X merge-base HEAD origin/main",
+                        f"read X; git -C {root} merge-base HEAD $X > {root}/out.txt",
+                        f"read X; git -C {root} --namespace merge-base log -1 $X",
+                        f"read X; git -C {root} --{{no-advice,namespace}} merge-base log -1 $X",
+                        f"read X; git -C {root} -C {{.,merge-base}} log $X",
+                        f"read X; git -C {root} merge $X"):
+            with self.subTest(command=command):
+                self.assertDenied(self.bash(command), root)
+
     def test_a_read_verb_given_config_is_denied(self):
         """sd:13168: `-c` sets core.pager, diff.external and more keys that
         run a command, so a read verb given one writes all the same."""
@@ -1333,7 +1411,10 @@ class CheckoutGuard(unittest.TestCase):
                   f"cd {work}/d1 <<<$(rm -rf {work}/d1)",
                   # sd:14138: a redirection that fails runs no `exit`
                   "exit 0 < nope", "{ exit 0; } < nope", "(exit 0) 3< nope",
-                  "if true; then exit 0; fi > nope/y", f"export D={work} < nope"]
+                  "if true; then exit 0; fi > nope/y", f"export D={work} < nope",
+                  # sd:15818: a `>` in arithmetic, which may set a name
+                  "echo $((3 > 2))", "echo $((D=3>2))", "D=$((3 >> 1))", 'touch "${D%?}y"',
+                  "echo $((echo a > y) )", "echo $(( $(touch z) > 2 ))"]
 
         def gen(depth):
             kind = min(rng.randrange(14 if depth < 3 else 1), 11)  # case weighs three

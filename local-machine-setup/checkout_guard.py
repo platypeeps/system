@@ -27,7 +27,9 @@ agents write, so a copy of this file run from one protects nothing there.
   `readonly`. A quoted or escaped operator is plain text. Fetch,
   worktree, branch, `stash list|show` and every read pass, but one
   given `-c`, `--config-env` or a word the reader cannot know, or an
-  `--output` path inside a root.
+  `--output` path inside a root; `merge-base` takes such a word after the
+  verb, where it is a commit. A `>` in a plain `$(( ))` compares or shifts
+  (compared(), sd:15818).
 - A change that may not happen keeps the old state beside the new one: a
   command after `&&` or `||`, in an `if`, loop or `case` body, a pipeline
   stage, a `&` job, and every change itself, since `unset`, `set --`,
@@ -145,6 +147,14 @@ CLOSERS = {"}", "fi", "done", "esac"}  # each ends a compound, which may carry a
 OPENS = {"/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr"}  # a redirect to one works
 RESERVED = KEYWORDS | {"in", "function", "time", "[[", "]]"}  # quoted, each is a command
 COMPOUND = {"{", "if", "while", "until", "for", "select", "case"}  # `time` or `coproc` may lead
+# the body of a `$(( ))` every shell reads as arithmetic: its parentheses pair
+# up, and it holds no quote, backslash, comment or newline; a `$( )` in it is
+# one plain command with no redirect out (sd:15818)
+SUM = r"[\w \t+\-*/%<>=!&|^~?:,]|\$(?=\w)|\$\{\w+\}|\$\([\w \t./+%:,=@|<$-]*\)"
+SUMS = rf"(?:{SUM}|\((?:{SUM}|\((?:{SUM})*\))*\))*"
+ARITHMETIC = re.compile(rf"(?<![\\$])\$\(\({SUMS}\)\)", re.ASCII)
+SUBSCRIPT = re.compile(r"[^\s;&|(!\[]\[")  # `a[`, but no `[ .. ]` or `[[ .. ]]` test
+RUNS = re.compile(r"\$\(|[`\\]")
 BUDGET = 1024  # commands times worlds the reader may run; more reads as unsplittable
 
 
@@ -175,11 +185,12 @@ class Budget:
     """The steps left: each command, world and expanded word spends some.
 
     It also keeps, for the whole read, the first thing the reader could not
-    know, and whether a world's folder was ever in a root (NEAR).
+    know, and whether a world's folder was ever in a root (NEAR). BLIND: no
+    variable is known, as arithmetic may set any (compared()).
     """
 
-    def __init__(self):
-        self.left, self.unknown, self.near = BUDGET, None, False
+    def __init__(self, blind=False):
+        self.left, self.unknown, self.near, self.blind = BUDGET, None, False, blind
 
     def note(self, reason):
         self.unknown = self.unknown or reason
@@ -212,6 +223,7 @@ def expand(text, variables, spend):
     written, so its path stays under the folder. The product of the values
     is spent before it is made.
     """
+    variables = {"*": {UNKNOWN}} if spend.blind else variables
     matches = list(VARIABLE.finditer(text))
     names = sorted({name for match in matches for name in referenced(match)})
     choices = [sorted(variables.get(name, variables.get("*", {None})), key=str) for name in names]
@@ -1403,7 +1415,12 @@ class Reader:
                     for path in [value] if equals else pieces[n + 1:]:
                         for folder in worked:
                             self.check(path, world._replace(cwd=folder))
-            writes = verb in GIT_WRITES or any(UNKNOWN in piece for piece in pieces)
+            # `merge-base` has no option that writes: behind plain -C folders,
+            # a word the reader cannot know is a commit (sd:15818)
+            before = command[1:command.index("merge-base")] if verb == "merge-base" else [""]
+            commits = set(before[::2]) <= {"-C"} and all(
+                re.fullmatch(r"[\w./~@+ -]+", folder) for folder in before[1::2])
+            writes = verb in GIT_WRITES or not commits and any(UNKNOWN in piece for piece in pieces)
             for folder in folders if writes else ():
                 if folder is None:
                     self.spend.note("git writes in a folder it cannot know")
@@ -1471,14 +1488,50 @@ class Reader:
         return [(folder, (world.cwd,) + stack) for folder in folders]
 
 
+def compared(command):
+    """(COMMAND with each plain `$(( ))` that holds a `>` cut to the `$( )` in
+    it, whether one of those holds a name). A name's value may be an
+    expression that sets any other; one that may run a command (`a[$(..)]`)
+    leaves COMMAND as it is."""
+    names = False
+
+    def cut(match):
+        nonlocal names
+        text = match[0]
+        if ">" not in text or "case" in text:  # a `)` in a `case` closes nothing
+            return text
+        names = names or bool(re.search(r"[A-Za-z_$]", text[1:]))
+        return "$(: " + " ".join(re.findall(r"\$\([^()]*\)", text[3:])) + ")"
+
+    plain = ARITHMETIC.sub(cut, command)
+    if names and any((at := SUBSCRIPT.search(part)) and RUNS.search(part, at.end())
+                     for part in command.split("]")):
+        return command, False
+    return plain, names
+
+
 def bash_root(command, cwd, protected):
+    """The root COMMAND writes in, or None. A `>` in arithmetic counts as a
+    redirect only when COMMAND without it is refused too, so that reading
+    allows more and refuses nothing new (sd:15818)."""
+    plain, names = compared(command)
+    if plain != command:
+        try:
+            if judged(plain, cwd, protected, names) is None:
+                return None
+        except Unreadable:
+            pass
+    return judged(command, cwd, protected)
+
+
+def judged(command, cwd, protected, blind=False):
     """The root COMMAND writes in, or None.
 
     What the reader cannot know refuses only near a root: when a world's
     folder was in one, or the text names one. Elsewhere it passes (operator
     ruling on sd:6083).
     """
-    spend = Budget()
+    spend = Budget(blind)
     spend.near = inside(os.path.realpath(cwd), protected) is not None
     try:
         Reader(command, protected, spend).run(
