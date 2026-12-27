@@ -112,6 +112,8 @@ AWS_FLAGS = {"--debug", "--no-verify-ssl", "--no-paginate", "--no-sign-request",
              "--no-cli-pager", "--cli-auto-prompt", "--no-cli-auto-prompt", "--version"}
 AWS_KNOWN = AWS_VALUE | AWS_FLAGS | {"--profile"}
 # ssm options that decrypt a parameter, or name a file that may ask for it.
+# A profile as the line spells it, wherever it stands: in a variable's value, or for another shell.
+AWS_SPELLED = re.compile(r"(AWS_PROFILE=|AWS_DEFAULT_PROFILE=|--pr?o?f?i?l?e?[=\s])[\s\"'\\]*([^\s\"'\\;&|()]*)")
 AWS_DECRYPTS = ("--with-decryption", "--cli-input-json", "--cli-input-yaml")
 CLIENT = re.compile(r"\b(curl|wget|https?|xhs?|psql|mysql|mongosh|mongo|redis-cli)\b")
 HTTP = re.compile(r"\b(curl|wget|https?|xhs?)\b")
@@ -678,13 +680,15 @@ class Walk(walker.Shell):
             service == "ssm" and operation.startswith("get-parameter") and any(
                 is_dynamic(a) or len(a) > 2 and any(
                     o.startswith(a.partition("=")[0]) for o in AWS_DECRYPTS)
-                for a in args))
+                for a in [*args, *re.findall(r"--\w[\w-]*", self.protected["command"])]))
         if not odd and not secret and (
                 AWS_READ.fullmatch(operation) or operation in AWS_SERVICE_READS.get(service, ())):
             return  # a read passes on every profile
         # A short form may be an option of the operation, so it hides no other profile.
-        profiles = short + (named or self.aws_env_profiles())
-        if any(map(is_dynamic, profiles)):
+        # The walker keeps one value and one word per variable, so a variable's profile is untold.
+        spelled = AWS_SPELLED.findall(self.protected["command"])
+        profiles = short + (named or self.aws_env_profiles()) + [p for at, p in spelled if at.startswith("--") and p]
+        if any(map(is_dynamic, profiles)) or any(re.search("[$`]", p) for _, p in spelled):
             self.refuse("the guard cannot tell which profile `aws` uses; name a --profile", "aws")
             return
         found = [label(p, [g for g in listed if fnmatch.fnmatchcase(p, g)],

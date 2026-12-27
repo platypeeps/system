@@ -1230,6 +1230,17 @@ exit 1
         result = f.run("hygiene", "--apply", expect=0, extra_env=env)
         self.assertTrue(wt.exists(), result.stdout)
         self.assertIn("note: generated declaration not read", result.stdout)
+        # Two rows name the checkout and disagree: an old one's dist/ may be handwritten here (the lane's review).
+        for older, stays in (([".ci/", "dist/"], True), ([".ci/"], False)):
+            f = self.fixture()
+            repo = f.repo()
+            self.ignore_build_output(f, repo, "/.ci/\ndist/\n")
+            wt = self.gate_worktree(f, repo, "gate-kept")
+            env = self.declared_db(f, [(real(repo), {"generated": {"paths": [".ci/"]}}),
+                                       (real(repo), {"generated": {"paths": older}})])
+            result = f.run("hygiene", "--apply", expect=0, extra_env=env)
+            self.assertEqual(wt.exists(), stays, result.stdout)
+            self.assertEqual("note: generated declaration not read" in result.stdout, stays, result.stdout)
         # A repeated key: SQLite reads its first value and Python its last, so neither is believed.
         f = self.fixture()
         repo = f.repo()

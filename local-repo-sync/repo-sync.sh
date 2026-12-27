@@ -2869,7 +2869,7 @@ hyg_generated() { # main checkout
 import json, re, sys
 def once(pairs):  # a repeated key: SQLite and Python read different values
     return dict(pairs) if len(dict(pairs)) == len(pairs) else sys.exit(1)
-paths = []
+lists = []
 for line in filter(str.strip, sys.stdin):
     held = json.loads(line, object_pairs_hook=once)
     if "generated" in held:
@@ -2878,10 +2878,12 @@ for line in filter(str.strip, sys.stdin):
                 isinstance(p, str) and p and not re.search(r"[\x00-\x1f*?[\\]|^/|(^|/)\.\.(/|$)", p)
                 for p in made):
             sys.exit(1)
-        paths += made
-print("\n".join(paths))' > "$HYG_TMP/generated" 2> /dev/null && return 0
+        lists.append(sorted(made))
+if any(made != lists[0] for made in lists):  # two rows of one checkout disagree
+    sys.exit(1)
+print("\n".join(lists[0] if lists else []))' > "$HYG_TMP/generated" 2> /dev/null && return 0
   : > "$HYG_TMP/generated"
-  hyg_note "generated declaration not read: it is no list of plain relative paths, so ignored files keep each worktree"
+  hyg_note "generated declaration not read: it is no list of plain relative paths, or two rows disagree, so ignored files keep each worktree"
 }
 
 # Drops the ignored entries of `git status --porcelain --ignored=matching`

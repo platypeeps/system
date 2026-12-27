@@ -919,6 +919,24 @@ class Aws(Base):
             ("ls local-aws-setup ~/.aws", "allow"),
             ("python3 -m unittest discover -s local-aws-setup/tests", "allow")])
 
+    def test_what_a_variable_gives_aws_is_read_in_the_line_or_unknown(self):
+        """The lane's review: the guard kept one word per variable and the last value the line gave it. A subshell's
+        value stood for the shell's own, and the options a variable held were not options."""
+        secret = "secretsmanager get-secret-value --secret-id x"
+        self.table([
+            (f'P={WORK}; (P={HOBBY}); aws --profile "$P" {secret}', "ask"),
+            (f"P={WORK}; (P={HOBBY}); aws --profile=${{P}} {secret}", "ask"),
+            (f"P={WORK}; (P={HOBBY}); AWS_PROFILE=$P aws {secret}", "ask"),
+            (f'P={WORK}; (P={HOBBY}); sh -c "aws --profile $P {secret}"', "ask"),
+            (f'FLAGS="--with-decryption --output json"; aws --profile {WORK} ssm get-parameter --name /x $FLAGS', "ask"),
+            (f'O="--profile {WORK}"; aws {secret} $O', "ask"),
+            (f'O="--output json --profile={WORK}"; aws {secret} $O', "ask"),
+            # What the line does say still passes.
+            (f"aws --profile {HOBBY} {secret}", "allow"),
+            (f"F=/tmp/x; aws --profile {HOBBY} s3 cp $F s3://bucket/x", "allow"),
+            (f'P={WORK}; aws --profile "$P" ec2 describe-instances', "allow"),
+            (f"aws --profile {WORK} ssm get-parameter --name /x", "allow")])
+
 
 class AwsUnlisted(Base):
     def test_a_machine_that_lists_no_profile_judges_no_aws_line(self):
