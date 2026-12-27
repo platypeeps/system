@@ -1238,7 +1238,9 @@ exit 1
             self.assertEqual("note: generated declaration not read" in result.stdout, stays, result.stdout)
         # A repeated key: SQLite reads its first value and Python its last, so neither is believed.
         # A backslash before a real newline: SQLite's json() drops both, and `.e` and `nv` read as `.env`.
+        # NaN is Python's alone: a text that is no JSON declares nothing.
         for raw in ('{"generated":{"paths":[".ci/"],"paths":[".ci/",".env"]}}',
+                    '{"generated":{"paths":[".ci/",".env"]},"other":NaN}',
                     '{"generated":{"paths":[".ci/",".e\\\nnv"]}}'):
             f = self.fixture()
             repo = f.repo()
