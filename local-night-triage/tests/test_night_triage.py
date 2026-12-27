@@ -939,19 +939,22 @@ class NightTriage(unittest.TestCase):
             f"Bash({cron} status:*)", f"Bash({cron} list:*)", f"Bash({cron} logs:*)", f"Bash({cron} run:*)",
             "Bash(<checkout>/local-health-check/health-check.sh check:*)",
             "Bash(launchctl print:*)", "Bash(launchctl list:*)", "Bash(launchctl kickstart:*)",
-            "Bash(df:*)", "Bash(du:*)", "Bash(ls:*)", "Bash(pgrep:*)",
+            "Bash(df:*)", "Bash(du:*)", "Bash(ls:*)",
             "Bash(git status:*)", "Bash(git log:*)"])
         self.assertEqual(rules("--disallowedTools"), [
             "Write", "Edit", "NotebookEdit", "Bash(sudo:*)", "Bash(git push:*)", "Bash(gh:*)", "Bash(sd-ship:*)",
             "Bash(crontab:*)", "Bash(sd today*snooze*)", "Bash(git*--output*)",
-            "Bash(pgrep* -l*)", "Bash(pgrep* -fl*)", "Bash(pgrep* -a*)",
         ] + self.SECRET_DENIES)
         # No rule names `rm`: with no allow rule an unattended run removes
         # nothing, so no deny is needed for it either.
         self.assertEqual([rule for rule in rules("--allowedTools") + rules("--disallowedTools") if re.search(r"\brm\b", rule)], [])
         # No `ps` either: `ps -p <pid>` prints the whole command line on
-        # macOS, and no pattern bounds `ps aux` or `ps -ef`.
-        self.assertEqual([rule for rule in rules("--allowedTools") + rules("--disallowedTools") if re.search(r"\bps\b", rule)], [])
+        # macOS, and no pattern bounds `ps aux` or `ps -ef`. No `pgrep`
+        # (sd:15876): a clustered flag (`-xfl`) passed its denies and
+        # printed arguments. The `status` rule above answers whether a
+        # job's run lives, from the job's lock.
+        self.assertEqual([rule for rule in rules("--allowedTools") + rules("--disallowedTools")
+                          if re.search(r"\b(ps|pgrep)\b", rule)], [])
 
     def test_a_machine_with_no_state_folder_adds_no_working_folder(self):
         home = self.tmp / "bare-home"
@@ -960,11 +963,12 @@ class NightTriage(unittest.TestCase):
 
     def test_the_prompt_names_the_process_checks_that_print_no_secret(self):
         prompt = (FOLDER / "prompt.md").read_text()
-        self.assertIn("Never print process arguments or environments (`pgrep -fl`, `pgrep -a`): they hold secrets.",
+        self.assertIn("You hold no `ps` or `pgrep`: each prints process arguments or environments, "
+                      "which hold secrets.", prompt)
+        self.assertIn("Ask whether a job's run lives with `cron-jobs.sh status <job>`: it tests the job's lock",
                       prompt)
-        self.assertIn("Ask whether a process lives with `pgrep -x NAME` or `pgrep -q -x NAME`, "
-                      "and read a job's state with `launchctl print`.", prompt)
-        self.assertIsNone(re.search(r"\bps\b", prompt), "the run holds no `ps`: it prints whole command lines")
+        self.assertEqual(re.findall(r"\b(?:ps|pgrep)\b", prompt), ["ps", "pgrep"],
+                         "the prompt names `ps` and `pgrep` once, as tools the run does not hold")
         self.assertIn("you hold no `tail` or `cat`", prompt)
 
     def test_the_prompt_names_no_file_removal(self):

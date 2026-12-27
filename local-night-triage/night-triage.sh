@@ -33,18 +33,18 @@ CRON="$ROOT/local-cron-jobs/cron-jobs.sh"
 # and drops the operator's own Read deny rules, so DENY carries the secret
 # files. It holds no `tail` or `cat`: either reads any file on the machine.
 # No `ps` (sd:15853): `ps -p <pid>` prints the whole command line on
-# macOS, and no pattern bounds `ps aux`. `pgrep` stays: the run asks
-# whether a job's process lives. Its denies are best effort: a clustered
-# flag (`-xfl`) passes, so the prompt says which forms to use.
+# macOS, and no pattern bounds `ps aux`. No `pgrep` (sd:15876): a
+# clustered flag (`-xfl`) passed its denies and printed arguments. The
+# run asks whether a job's run lives with `cron-jobs.sh status <job>`,
+# which tests the job's lock and names a run in progress or abandoned.
 TOOLS="Read Grep Glob Bash(sd today:*) Bash(sd task show:*) Bash(sd note list:*) \
 Bash(sd reports list:*) Bash(sd gate status:*) Bash(sd task add:*) \
 Bash($CRON status:*) Bash($CRON list:*) Bash($CRON logs:*) Bash($CRON run:*) \
 Bash($ROOT/local-health-check/health-check.sh check:*) \
 Bash(launchctl print:*) Bash(launchctl list:*) Bash(launchctl kickstart:*) \
-Bash(df:*) Bash(du:*) Bash(ls:*) Bash(pgrep:*) Bash(git status:*) Bash(git log:*)"
+Bash(df:*) Bash(du:*) Bash(ls:*) Bash(git status:*) Bash(git log:*)"
 DENY="Write Edit NotebookEdit Bash(sudo:*) Bash(git push:*) Bash(gh:*) Bash(sd-ship:*) Bash(crontab:*) \
-Bash(sd today*snooze*) Bash(git*--output*) \
-Bash(pgrep* -l*) Bash(pgrep* -fl*) Bash(pgrep* -a*) $ST_SECRET_DENIES"
+Bash(sd today*snooze*) Bash(git*--output*) $ST_SECRET_DENIES"
 
 usage() {
   cat <<'USAGE'
