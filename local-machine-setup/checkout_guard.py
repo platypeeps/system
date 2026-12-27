@@ -828,6 +828,8 @@ def git_target(words, cwd, variables, spend):
         elif words[i] in ("-c", "--config-env") and i + 1 < len(words):
             configured = True
             i += 2
+        elif words[i] in ("--git-dir", "--work-tree", "--namespace", "--attr-source"):
+            i += 2  # its value is the next word, not the verb
         else:
             configured |= words[i].startswith("--config-env=")
             i += 1
