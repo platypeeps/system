@@ -1254,6 +1254,14 @@ class MorningRunJobTest(unittest.TestCase):
         "Bash(sd builds build:*)", "Bash(sd builds cancel:*)",
         "Bash(git log:*)", "Bash(git show:*)",
         f"Bash({HEALTH} check:*)",
+        # sd:15955: four reads the texts and the frame lead to, refused in
+        # the first run. Each writes nothing: `config get` prints one
+        # declared key, `db fence` takes no argument, bare `db status`
+        # opens this home's store read-only, and `lane list` reads the
+        # queue on a read-only connection.
+        "Bash(sd config get:*)", "Bash(sd db fence)", "Bash(sd-db fence)",
+        "Bash(sd db status)", "Bash(sd-db status)",
+        "Bash(sd-ship lane list)",
     ])
     #: A second line behind that list: no answer to a waiting question, no
     #: hidden Today row, no file written by git, no secret file read.
@@ -1333,9 +1341,13 @@ class MorningRunJobTest(unittest.TestCase):
         self.assertEqual(self.flag(fx, argv, "--tools"), "Bash")
         allowed = self.flag(fx, argv, "--allowedTools")
         self.assertEqual(sorted(re.findall(r"Bash\([^)]*\)|\S+", allowed)), self.ALLOWED)
+        # The one sd-ship verb is the queue read, as an exact rule.
+        self.assertEqual(re.findall(r"Bash\(sd-ship[^)]*\)", allowed), ["Bash(sd-ship lane list)"])
         for name in ("push", "merge", "sd-ship", "gh ", "rm ", "sudo", "curl", "fetch", "mail", "slack",
-                     "notion", "drive", "mcp__", "write", "edit", "acknowledge", "kickstart"):
-            self.assertNotIn(name, allowed.replace(self.HEALTH, "").replace("sd task edit", "").lower())
+                     "notion", "drive", "mcp__", "write", "edit", "acknowledge", "kickstart", "config set",
+                     "config unset", "retry", "enqueue", "adjudicate"):
+            self.assertNotIn(name, allowed.replace("Bash(sd-ship lane list)", "")
+                             .replace(self.HEALTH, "").replace("sd task edit", "").lower())
         # A `*` inside a rule would let one grant reach another command.
         for rule in self.ALLOWED:
             self.assertNotIn("*", rule.removesuffix(":*)"), rule)
@@ -1356,6 +1368,18 @@ class MorningRunJobTest(unittest.TestCase):
         self.assertIn("You hold no file tool: read a tracked file in a checkout with "
                       "'git show origin/main:<path>'", argv)
         self.assertEqual(self.flag(fx, argv, "--disallowedTools").split()[-len(SECRET_DENIES):], SECRET_DENIES)
+
+    def test_the_frame_names_the_forms_the_run_may_use(self):
+        """sd:15955: the texts name `sd-ship -C <checkout> lane list`,
+        which no exact rule matches, and write a note of several lines
+        as `$'...'`, which the run's shell check refuses. The frame
+        names the form of each that the run holds."""
+        argv = self.run_job()[2]
+        for words in ("where a text names 'sd-ship -C <checkout> lane list', enter the checkout and run "
+                      "'sd-ship lane list' there; no other sd-ship verb is yours",
+                      "This run refuses the $'...' quoting the texts show: write a note of more than one line "
+                      "in plain single quotes with the line breaks typed in it"):
+            self.assertIn(words, argv)
 
     def test_the_prompt_skips_a_fresh_claim(self):
         argv = self.run_job()[2]
