@@ -970,17 +970,20 @@ class Overlay(Base):
         self.assertEqual(readonly_guard.validate({"ports": [1, 65535], "hosts": ["Ä.example.test"]}),
                          {"kube_contexts": [], "hosts": ["ä.example.test"], "ports": [1, 65535],
                           "aws_profiles": []})
-
-    def test_the_example_holds_every_key_and_no_real_profile(self):
-        import readonly_guard
-        example = readonly_guard.validate(json.loads((HERE / "readonly-targets.json.example").read_text()))
-        self.assertEqual(sorted(example), sorted(readonly_guard.KEYS))
-        self.assertTrue(example["aws_profiles"])
-        for name in example["aws_profiles"]:
-            self.assertTrue(name.startswith("change-me"), name)
         for text in ("1e309", "[" * 5000 + "]" * 5000):
             self.write_targets(text)
             self.assertEqual(self.bash("kubectl get pods"), "ask")
+
+    def test_the_example_holds_every_key_and_no_real_profile(self):
+        import readonly_guard
+        example = json.loads((HERE / "readonly-targets.json.example").read_text())
+        # The file's own keys: validate fills a missing one with an empty list.
+        self.assertEqual(sorted(example), sorted(readonly_guard.KEYS))
+        readonly_guard.validate(example)
+        for key in readonly_guard.KEYS:
+            self.assertTrue(example[key], key)
+        for name in example["aws_profiles"]:
+            self.assertTrue(name.startswith("change-me"), name)
 
     def test_a_walker_crash_refuses(self):
         import readonly_guard
