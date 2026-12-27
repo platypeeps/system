@@ -7,8 +7,8 @@
 #
 # local-brew-doctor links the unlinked kegs; local-repo-sync names an unlinked
 # python when the pack's make setup fails (sd:4864). local-brew-doctor and
-# machine-setup's doctor drop the Intel platform warning. One parser each, so
-# they agree.
+# machine-setup's doctor drop the Intel platform warning and a rust unlinked
+# beside rustup. One parser each, so they agree.
 
 # The warning's heading: Homebrew reworded it on 2026-12-22, and a machine that
 # has not updated prints the older one (sd:15567).
@@ -32,6 +32,27 @@ st_unlinked_kegs() {
 # warning exit with no warning.
 st_drop_platform_warning() {
     awk '/^Warning:/ { skip = /^Warning: You are using macOS on Intel x86_64\./ } !skip' "$@"
+}
+
+# st_drop_same_name_warnings [FILE]: print doctor output FILE, or stdin, less
+# the two warnings that a tap shares names with core: a tap in use is meant
+# to be there, and nothing clears them while it is (sd:16074).
+st_drop_same_name_warnings() {
+    awk '/^Warning:/ { skip = /^Warning: The following (formulae|casks) have the same name as core / } !skip' "$@"
+}
+
+# st_warning_lines [FILE]: print one line per warning in doctor output FILE,
+# or stdin: its first line and up to five names it lists. A name is an
+# indented single word, or a keg with its conflicts; a command or URL is not.
+st_warning_lines() {
+    awk '
+      function flush() { if (w != "") print w (n ? ": " names : "") (n > 5 ? ", ..." : "") }
+      /^Warning:/ { flush(); w = $0; sub(/^Warning: */, "", w); sub(/[.:]$/, "", w)
+                    if (w == "") w = "unnamed warning"
+                    names = ""; n = 0; next }
+      /^  [^ ]+( \(conflicts with .*\))?$/ && !/:\/\// {
+        if (++n <= 5) names = names (n > 1 ? ", " : "") substr($0, 3) }
+      END { flush() }' "$@"
 }
 
 # st_drop_unlinked_keg KEG [FILE]: print doctor output FILE, or stdin, less
