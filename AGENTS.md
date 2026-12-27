@@ -129,6 +129,7 @@ These files load when you touch matching paths.
 | --- | --- |
 | Services, ports, launchd plists, wrappers | `.claude/rules/services.md` |
 | `local-machine-setup` stages that remediate | `.claude/rules/machine-setup.md` |
+| What `readonly_guard` and `checkout_guard` must stop | `.claude/rules/shell-guards.md` |
 | `local-bin-links` and the research kit | `.claude/rules/bin-links.md` |
 | macOS TCC under launchd | `.claude/rules/macos-tcc.md` |
 | The 02:xx cron slot needs a scheduled wake | `.claude/rules/cron-wake.md` |
