@@ -1229,6 +1229,122 @@ class CronJobRefreshFromExample(Case):
         self.assertEqual(self.copy.read_text(), self.current)
         self.assertEqual(len(self.backups()), 1, out)
 
+    def config_git(self, *args):
+        return subprocess.run([REAL_GIT, "-C", str(self.config), *args], env=fixture_config.git_env(),
+                              check=True, capture_output=True, text=True).stdout
+
+    def dirty(self):
+        """The changes git sees but the jobs this stage seeds, which stay
+        untracked (sd:11815)."""
+        return self.config_git("status", "--porcelain", "--untracked-files=no")
+
+    def config_repository(self, text):
+        """The config folder as a clone whose one job copy holds `text`,
+        committed and pushed; returns the pushed commit."""
+        remote = self.base / "config.git"
+        self.copy.write_text(text)
+        (self.config / "machine-setup/.gitignore").write_text("backups/\n")
+        subprocess.run([REAL_GIT, "init", "-q", "--bare", "-b", "main", str(remote)],
+                       env=fixture_config.git_env(), check=True)
+        self.config_git("init", "-q", "-b", "main")
+        for name, value in (("user.name", "operator"), ("user.email", "operator@example.test"),
+                            ("commit.gpgsign", "false")):
+            self.config_git("config", name, value)
+        self.config_git("remote", "add", "origin", str(remote))
+        self.config_git("add", "-A")
+        self.config_git("commit", "-qm", "config")
+        self.config_git("push", "-qu", "origin", "main")
+        return self.config_git("rev-parse", "HEAD").strip()
+
+    def root_lines(self):
+        """What the repos stage says of the config root, applied or not."""
+        out = ""
+        for flags in ((), ("--apply",)):
+            result = self.run_script("update", "repos", *flags)
+            out += result.stdout + result.stderr
+        return [line for line in out.splitlines() if "config root" in line]
+
+    def test_a_replaced_copy_is_committed_alone_and_is_no_drift(self):
+        """sd:16025: the replaced copy stayed uncommitted, and the same run
+        named it as config of the operator's at risk."""
+        pushed = self.config_repository(self.old)
+        name = str(self.copy.relative_to(self.config))
+        result = self.run_script("update", "cron", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.copy.read_text(), self.current)
+        self.assertEqual(self.dirty(), "", result.stdout)
+        self.assertEqual(self.config_git("log", "--format=%P", "--name-only", f"{pushed}..HEAD").split(),
+                         [pushed, name])
+        self.assertEqual(self.config_git("rev-parse", "origin/main").strip(), pushed, "it pushes nothing")
+        lines = self.root_lines()
+        self.assertEqual(len(lines), 2, lines)
+        for line in lines:
+            self.assertIn("1 unpushed commit(s) of replaced job copies alone", line)
+            self.assertNotIn("DIFFERS", line)
+        # The next run finds nothing to do.
+        head = self.config_git("rev-parse", "HEAD")
+        self.run_script("update", "cron", "--apply")
+        self.assertEqual(self.config_git("rev-parse", "HEAD"), head)
+        # A commit of the operator's beside it is at risk as before.
+        (self.config / "mine.txt").write_text("mine\n")
+        self.config_git("add", "mine.txt")
+        self.config_git("commit", "-qm", "mine")
+        for line in self.root_lines():
+            self.assertIn("DIFFERS", line)
+            self.assertIn("2 unpushed commit(s); push them", line)
+
+    def test_a_replaced_copy_behind_the_remote_is_differs(self):
+        """A root both ahead and behind takes no pull, so it is no quiet line."""
+        pushed = self.config_repository(self.old)
+        self.run_script("update", "cron", "--apply")
+        other = self.config_git("commit-tree", "-p", pushed, "-m", "elsewhere", f"{pushed}^{{tree}}").strip()
+        self.config_git("push", "-q", "origin", f"{other}:main")
+        self.config_git("update-ref", "refs/remotes/origin/main", pushed)
+        lines = self.root_lines()
+        self.assertIn("DIFFERS", lines[-1], lines)
+
+    def test_a_staged_change_of_the_operators_stays_out_of_the_commit(self):
+        pushed = self.config_repository(self.old)
+        (self.config / "mine.txt").write_text("mine\n")
+        self.config_git("add", "mine.txt")
+        self.run_script("update", "cron", "--apply")
+        self.assertEqual(self.config_git("diff", "--name-only", pushed, "HEAD").split(),
+                         [str(self.copy.relative_to(self.config))])
+        self.assertEqual(self.dirty(), "A  mine.txt\n")
+
+    def test_only_an_older_example_under_the_copy_is_committed_over(self):
+        """An edited copy is neither replaced nor committed; one the operator
+        put back to an old example, uncommitted, is replaced and stays theirs
+        to commit; and one a stopped run left replaced is committed."""
+        edited = self.old.replace('JOB_SCHEDULE="5 * * * *"', 'JOB_SCHEDULE="9 * * * *"')
+        name = str(self.copy.relative_to(self.config))
+        for held, disk, after, commits, status in (
+                (edited, edited, edited, 0, ""),
+                (self.old, edited, edited, 0, f" M {name}\n"),
+                (edited, self.old, self.current, 0, f" M {name}\n"),
+                (self.old, self.current, self.current, 1, "")):
+            with self.subTest(held=held == self.old, disk=disk == self.old):
+                shutil.rmtree(self.config / ".git", ignore_errors=True)
+                shutil.rmtree(self.base / "config.git", ignore_errors=True)
+                pushed = self.config_repository(held)
+                self.copy.write_text(disk)
+                out = self.run_script("update", "cron", "--apply").stdout
+                self.assertEqual(self.copy.read_text(), after, out)
+                self.assertEqual(self.dirty(), status, out)
+                self.assertEqual(self.config_git("rev-list", "--count", f"{pushed}..HEAD").strip(), str(commits), out)
+
+    def test_a_commit_git_refuses_is_a_failure_and_is_retried(self):
+        self.config_repository(self.old)
+        hook = self.config / ".git/hooks/pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        write_exec(hook, "#!/bin/sh\nexit 1\n")
+        result = self.run_script("update", "cron", "--apply")
+        self.assertIn("  FAILED  git -C", result.stdout)
+        self.assertNotEqual(self.dirty(), "")
+        hook.unlink()
+        self.run_script("update", "cron", "--apply")
+        self.assertEqual(self.dirty(), "")
+
     def test_a_dry_run_reports_the_older_copy_and_writes_nothing(self):
         self.copy.write_text(self.old)
         result = self.run_script("update", "cron")

@@ -123,6 +123,9 @@ edit has git history. Secrets stay out of it: the repository's
   and leaves what differs uncommitted. `status` prints `MISSING` until then.
 - `status` prints `DIFFERS` for uncommitted or unpushed config; commit
   and push it there. A host's own jobs go in `cron-jobs/jobs/<host>/`.
+- `--apply` commits a job copy it replaces, that file alone, and pushes
+  nothing. Such unpushed commits are a `--` line, no drift, until the root
+  is also behind `origin/main` (sd:16025).
 - A file that holds `origin/main`'s bytes and exec bit is `STALE`, not
   `DIFFERS`. When nothing else is uncommitted, `--apply` stages it and
   fast-forwards, so the file stays in place, mode and xattrs too

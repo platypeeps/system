@@ -524,7 +524,8 @@ leak_guards() {
 # holds is written, and what differs then shows as uncommitted. A fresh
 # machine clones it by hand first: the profiles this script reads live there.
 # Uncommitted or unpushed config is DIFFERS, an attention line in status, so
-# an edit lands in git. repo-sync never lists the clone: it is no ~/repos path.
+# an edit lands in git; a commit of cron_copy_commit's own is none (sd:16025).
+# repo-sync never lists the clone: it is no ~/repos path.
 # --apply also pulls a clean root on main that is only behind origin/main.
 # cc_copy ROOT PATH: PATH holds origin/main's bytes and exec bit, so
 # staging it gives the index origin/main's entry and the fast-forward
@@ -609,10 +610,28 @@ cc_is_seed() {
 # holds its example's bytes, as the cron stage seeds it, now or as an
 # older version had them (cron_copy_from_example).
 cc_example_bytes() {
-  case $1 in cron-jobs/jobs/*/* | \"*) return 1 ;; cron-jobs/jobs/?*.job) ;; *) return 1 ;; esac
+  case $1 in cron-jobs/jobs/*/*) return 1 ;; esac
+  cc_example_copy "$1"
+}
+# The same for a copy in this or another host's folder too.
+cc_example_copy() {
+  case $1 in \"*) return 1 ;; cron-jobs/jobs/?*.job) ;; *) return 1 ;; esac
   [ -f "$cc_root/$1" ] && [ ! -L "$cc_root/$1" ] || return 1
-  cmp -s "$ROOT/local-cron-jobs/examples/${1#cron-jobs/jobs/}" "$cc_root/$1" \
+  cmp -s "$ROOT/local-cron-jobs/examples/$(basename "$1")" "$cc_root/$1" \
     || cron_copy_from_example "$cc_root/$1" "$(basename "$1" .job)"
+}
+
+# cc_ahead_is_copies: every path the unpushed commits touch holds its
+# example's bytes, as cron_copy_commit leaves them (sd:16025). The examples
+# hold those lines, so nothing of the operator's waits for a push.
+cc_ahead_is_copies() {
+  cac_paths=$(git -c core.quotepath=off -C "$cc_root" log -m --format= --name-only '@{u}..HEAD' 2>/dev/null) || return 1
+  [ -n "$cac_paths" ] || return 1
+  while IFS= read -r cac_p; do
+    [ -z "$cac_p" ] || cc_example_copy "$cac_p" || return 1
+  done <<CAC_EOF
+$cac_paths
+CAC_EOF
 }
 
 # cc_is_held REL: an untracked seed (cc_example_bytes) whose path
@@ -809,7 +828,19 @@ config_clone() {
   done
   cc_open=$((cc_n - cc_copies - cc_seeds - cc_held))
   [ "$cc_open" -le 0 ] || echo "  DIFFERS config root $cc_root has $cc_open uncommitted change(s); commit them there"
-  [ "$cc_ahead" -eq 0 ] || echo "  DIFFERS config root $cc_root has $cc_ahead unpushed commit(s); push them"
+  if [ "$cc_ahead" -gt 0 ]; then
+    # Behind as well, the root takes no pull until someone pushes.
+    cc_quiet=
+    if cc_ahead_is_copies; then
+      [ "$APPLY" -ne 1 ] || cc_fetch || :
+      [ "$(git -C "$cc_root" rev-list --count 'HEAD..@{u}' 2>/dev/null)" != 0 ] || cc_quiet=1
+    fi
+    if [ -n "$cc_quiet" ]; then
+      echo "  --      config root $cc_root has $cc_ahead unpushed commit(s) of replaced job copies alone; they go with your next push"
+    else
+      echo "  DIFFERS config root $cc_root has $cc_ahead unpushed commit(s); push them"
+    fi
+  fi
   if [ "$((cc_n - cc_seeds))$cc_ahead" = 00 ]; then
     if [ "$cc_seeds" -eq 0 ]; then
       echo "  ok      config root $cc_root committed"

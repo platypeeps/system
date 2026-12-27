@@ -232,14 +232,17 @@ EOF
 # when its lines but comments and schedule are not the example's.
 cron_copy_refresh() { # job file, job, [keep: no untouched copy is replaced]
   ccr_ex="$ROOT/local-cron-jobs/examples/$2.job"
-  ! cmp -s "$ccr_ex" "$1" || return 0
+  if cmp -s "$ccr_ex" "$1"; then
+    cron_copy_commit "$1" "$2"  # one an interrupted run replaced
+    return 0
+  fi
   ccr_rc=0
   cron_copy_from_example "$1" "$2" || ccr_rc=$?
   if [ "$ccr_rc" = 0 ]; then
     # A step of a waiting runner keeps its calendar (runner_hold).
     [ -z "${3:-}" ] || return 0
     echo "  STALE   $1 — an untouched copy of an older local-cron-jobs/examples/$2.job; the example replaces it (backup kept)"
-    run_ok backup_file "$1" && cron_copy_put "$2" "$1"
+    run_ok backup_file "$1" && cron_copy_put "$2" "$1" && cron_copy_commit "$1" "$2"
     return 0
   fi
   if [ "$ccr_rc" = 1 ]; then
@@ -256,6 +259,32 @@ cron_copy_refresh() { # job file, job, [keep: no untouched copy is replaced]
     ccr_why="git cannot tell an older copy from a local edit, and its body is not the example's"
   fi
   echo "  DIFFERS $1 — $ccr_why; to take local-cron-jobs/examples/$2.job: install -m 644 $ccr_ex $1"
+}
+
+# Commit, alone and unpushed, a job copy this stage replaced in the config
+# repository: left there, the same run's status named it uncommitted config
+# of the operator's (sd:16025). Only a copy that is an example's bytes over
+# a committed older example's, with nothing of it staged, so no line of the
+# operator's enters the commit; any other stays, as DIFFERS of config_clone.
+# --only leaves what they staged elsewhere staged. A detached HEAD may be a
+# rebase of theirs.
+cron_copy_commit() { # job file, job
+  ccm_dir=$(dirname "$1") ccm_name=$(basename "$1")
+  [ -e "$SYSTEM_TOOLS_CONFIG/.git" ] && [ ! -L "$1" ] || return 0
+  ccm_top=$(git -C "$ccm_dir" rev-parse --show-toplevel 2>/dev/null) || return 0
+  [ "$ccm_top" = "$(cd "$SYSTEM_TOOLS_CONFIG" && pwd -P)" ] || return 0
+  git -C "$ccm_dir" symbolic-ref -q HEAD >/dev/null || return 0
+  case $(git -C "$ccm_dir" status --porcelain -- "$ccm_name" 2>/dev/null) in " M "*) ;; *) return 0 ;; esac
+  cmp -s "$ROOT/local-cron-jobs/examples/$2.job" "$1" || cron_copy_from_example "$1" "$2" || return 0
+  ccm_was=$(mktemp) || return 0
+  ccm_rc=0
+  { git -C "$ccm_dir" show "HEAD:./$ccm_name" > "$ccm_was" 2>/dev/null &&
+    cron_copy_from_example "$ccm_was" "$2"; } || ccm_rc=$?
+  rm -f "$ccm_was"
+  [ "$ccm_rc" = 0 ] || return 0
+  run_ok bound_step 120 git -C "$ccm_dir" commit -q --only \
+    -m "machine-setup: replace an older copy of the example job $2" -- "$ccm_name" || return 0
+  [ "$APPLY" -ne 1 ] || echo "  --      $1 committed in the config repository; not pushed"
 }
 
 # Write a job's example into its config copy. A step no runner runs here
@@ -489,7 +518,7 @@ stage_cron() {
             # the calendar back below (sd:14220).
             elif printf '%s\n' $norun_steps | grep -qxF -- "$j" && cron_copy_restored "$cf" &&
                 cron_copy_unrestored "$cf" | cmp -s - "$ROOT/local-cron-jobs/examples/$j.job"; then
-              :
+              cron_copy_commit "$cf" "$j"
             else
               cron_copy_refresh "$cf" "$j"
             fi ;;
