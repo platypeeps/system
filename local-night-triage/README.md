@@ -53,6 +53,9 @@ into `<config>/cron-jobs/jobs/`, list `night-triage` in the machine's
    A delete, restart or rerun a hub session can do but this run cannot
    goes to a `--kind followup --ref hub:<host>-<slug>` item, answered
    `filed`; `operator` is left for what needs the person (sd:8969).
+   So does a rerun of a long nightly job (`prompt.md` names them), and the
+   run never sleeps: one that waited on two such jobs hit its bound and
+   settled nothing (sd:16054).
    It holds no merge, push, sudo, scheduled-job, permission, mail, Slack or
    credential tool, and no alert writer. It replies with one answer per alert.
    Its file tools read the system checkout and `~/.local/state/system`
