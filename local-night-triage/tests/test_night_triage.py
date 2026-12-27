@@ -321,7 +321,10 @@ class NightTriage(unittest.TestCase):
         prompt = (FOLDER / "prompt.md").read_text()
         self.assertIn("Never rerun `runner-maintenance-nightly`, `machine-setup-update-nightly`, `repo-sync-nightly` "
                       "or `health-check-nightly`", prompt)
-        self.assertIn("hand the rerun to a hub session as above and answer `filed`", prompt)
+        # Only a rerun goes to the hub: a login or a decision stays the
+        # operator's, and a rerun before it would fail again.
+        self.assertIn("When only the rerun is left, hand it to a hub session as above and answer `filed`; "
+                      "a cause that needs the person (a login, a decision) is still `operator`.", prompt)
         self.assertIn("rerun a long nightly job or one outside its window", prompt)
         self.assertIn("Never `sleep`, and never wait for a job that is still running", prompt)
 
