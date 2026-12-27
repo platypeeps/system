@@ -2872,7 +2872,7 @@ def once(pairs):  # a repeated key: SQLite and Python read different values
     return dict(pairs) if len(dict(pairs)) == len(pairs) else sys.exit(1)
 lists = []
 for line in filter(str.strip, sys.stdin):
-    held = json.loads(bytes.fromhex(line[1:]), object_pairs_hook=once, parse_constant=sys.exit)
+    held = json.loads(bytes.fromhex(line[1:]).decode(), object_pairs_hook=once, parse_constant=sys.exit)
     made = held["generated"]["paths"] if "generated" in held else []
     if not isinstance(made, list) or not all(
             isinstance(p, str) and p and not re.search(r"[\x00-\x1f\x22*?[\\]|^/|(^|/)\.\.(/|$)", p)

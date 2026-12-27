@@ -1241,6 +1241,7 @@ exit 1
         # NaN is Python's alone: a text that is no JSON declares nothing.
         for raw in ('{"generated":{"paths":[".ci/"],"paths":[".ci/",".env"]}}',
                     '{"generated":{"paths":[".ci/",".env"]},"other":NaN}',
+                    '{"generated":{"paths":[".ci/",".env"]}}'.encode("utf-16-le").decode(),
                     '{"generated":{"paths":[".ci/",".e\\\nnv"]}}'):
             f = self.fixture()
             repo = f.repo()
