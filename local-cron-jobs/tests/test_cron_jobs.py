@@ -92,6 +92,8 @@ class Fixture:
         shutil.copy(FOLDER / "sd_steps.py", self.folder / "sd_steps.py")
         shutil.copy(FOLDER / "mcp_servers.py", self.folder / "mcp_servers.py")
         shutil.copy(FOLDER / "last_error.py", self.folder / "last_error.py")
+        if (FOLDER / "folder_ready.py").exists():
+            shutil.copy(FOLDER / "folder_ready.py", self.folder / "folder_ready.py")
         (self.tmp / "lib").mkdir()
         shutil.copy(LIB_CONFIG, self.tmp / "lib" / "config.sh")
         shutil.copy(LIB_BOUNDED, self.tmp / "lib" / "bounded.sh")
@@ -5087,6 +5089,104 @@ case " $* " in *" --run-id $FAKE_SD_REFUSE_RUN "*) [ -z "$FAKE_SD_REFUSE_RUN" ] 
   { echo "sd: this report identity already has different evidence" >&2; exit 1; } ;; esac
 exit "${FAKE_SD_EXIT:-0}"
 """
+
+
+# Every python of a run loads this. A read of the working folder's name fails
+# with EINTR while the folder is STALL_DIR and tries are left in STALL_LEFT;
+# STALL_HANG makes it wait instead. importlib reads posix.getcwd. The runner's
+# own `python3 -c` hides its failure (otel_settings), so it uses up no try.
+STALLED_FOLDER = """
+import errno, os, posix, sys, time
+real = posix.getcwd
+def getcwd():
+    here = real()
+    if here == os.environ["STALL_DIR"] and sys.orig_argv[1] != "-c":
+        if os.environ.get("STALL_HANG"):
+            time.sleep(60)
+        with open(os.environ["STALL_LEFT"], "r+") as tries:
+            left = int(tries.read())
+            if left:
+                tries.seek(0)
+                tries.truncate()
+                tries.write(str(left - 1))
+                raise InterruptedError(errno.EINTR, os.strerror(errno.EINTR))
+    return here
+os.getcwd = posix.getcwd = getcwd
+"""
+
+
+class StalledFolderTest(unittest.TestCase):
+    """sd:16059: macOS ends the first reads of a job's folder with EINTR."""
+
+    def setUp(self):
+        self.fx = Fixture()
+        self.addCleanup(self.fx.destroy)
+        site = self.fx.tmp / "site"
+        site.mkdir()
+        (site / "sitecustomize.py").write_text(STALLED_FOLDER)
+        self.vault = self.fx.tmp / "a vault"
+        (self.vault / "steps").mkdir(parents=True)
+        # The recorded runs died on getcwd, which python's import makes for a
+        # script named by a relative path; called outright, as versions differ.
+        (self.vault / "steps" / "step.py").write_text(
+            "import os\nos.getcwd()\nopen('runs', 'a').write('ran\\n')\n")
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="python3 steps/step.py"\n'
+                                  f'JOB_DIR="{self.vault}"\n')
+        self.left = self.fx.tmp / "left"
+        self.env = {"PYTHONPATH": str(site), "PYTHONDONTWRITEBYTECODE": "1",
+                    "STALL_DIR": os.path.realpath(self.vault), "STALL_LEFT": str(self.left)}
+
+    def run_job(self, left, **env):
+        self.left.write_text(str(left))
+        result = self.fx.exec_job("demo", {**self.env, **env})
+        runs = self.vault / "runs"
+        return result, runs.read_text() if runs.exists() else "", (self.fx.logs / "demo.log").read_text()
+
+    def short_bound(self):
+        script = self.fx.folder / "cron-jobs.sh"
+        text = script.read_text()
+        self.assertEqual(text.count("\nFOLDER_BOUND=300\n"), 1, "cron-jobs.sh sets no FOLDER_BOUND")
+        script.write_text(text.replace("\nFOLDER_BOUND=300\n", "\nFOLDER_BOUND=3\n"))
+
+    def test_a_folder_that_answers_the_third_read_runs_the_job_once(self):
+        result, runs, log = self.run_job(2)
+        self.assertEqual((result.returncode, runs), (0, "ran\n"), log)
+        self.assertEqual(log.count("Interrupted system call; trying again"), 1, log)
+
+    def test_a_folder_that_never_answers_fails_inside_the_bound_and_names_it(self):
+        self.short_bound()
+        for name, left, env in (("EINTR", 10**9, {}), ("hang", 0, {"STALL_HANG": "1"})):
+            with self.subTest(name):
+                (self.fx.logs / "demo.log").unlink(missing_ok=True)
+                result, runs, log = self.run_job(left, **env)
+                self.assertEqual((result.returncode, runs), (1, ""), log)
+                cause = f"cannot read JOB_DIR {self.vault}: no answer in 3s"
+                self.assertIn(f"\n{cause}", log)
+                self.assertIn(f"SD_REPORT_ATTENTION: last error line: {cause}", log)
+                self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: job setup", log)
+
+    def test_a_signal_to_the_runner_ends_the_wait(self):
+        self.left.write_text("0")
+        runner = subprocess.Popen(
+            ["sh", str(self.fx.folder / "cron-jobs.sh"), "exec", "demo"], stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env={**self.env, "STALL_HANG": "1", "PATH": self.fx.path(), "HOME": str(self.fx.home),
+                 "SYSTEM_TOOLS_CONFIG": str(self.fx.config), "SD_REPORT_BIN": "/usr/bin/true"})
+        try:
+            deadline = time.monotonic() + 20
+            while not any("/folder_ready.py" in command and "perl" not in command
+                          for _, command in self.fx.processes()):
+                self.assertLess(time.monotonic(), deadline, "the wait never started")
+                time.sleep(0.05)
+            runner.terminate()
+            self.assertNotEqual(runner.wait(timeout=20), 0)
+        finally:
+            runner.kill()
+            runner.wait()
+        log = (self.fx.logs / "demo.log").read_text()
+        self.assertIn("SD_REPORT_ATTENTION: interrupted by a signal to the runner", log)
+        self.assertFalse((self.vault / "runs").exists())
+        self.assertEqual([c for _, c in self.fx.processes() if "/folder_ready.py" in c], [])
 
 
 class RunReportTest(unittest.TestCase):
