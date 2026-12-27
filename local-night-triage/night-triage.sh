@@ -37,11 +37,15 @@ CRON="$ROOT/local-cron-jobs/cron-jobs.sh"
 # clustered flag (`-xfl`) passed its denies and printed arguments. The
 # run asks whether a job's run lives with `cron-jobs.sh status <job>`,
 # which tests the job's lock and names a run in progress or abandoned.
+# No `launchctl print`, and `launchctl list` bare only (sd:15896): `print`
+# shows a service's arguments and environment, `list <label>` its
+# arguments. `status` prints launchd's state, last exit code and run
+# count of a job; bare `list` each service's pid and last exit status.
 TOOLS="Read Grep Glob Bash(sd today:*) Bash(sd task show:*) Bash(sd note list:*) \
 Bash(sd reports list:*) Bash(sd gate status:*) Bash(sd task add:*) \
 Bash($CRON status:*) Bash($CRON list:*) Bash($CRON logs:*) Bash($CRON run:*) \
 Bash($ROOT/local-health-check/health-check.sh check:*) \
-Bash(launchctl print:*) Bash(launchctl list:*) Bash(launchctl kickstart:*) \
+Bash(launchctl list) Bash(launchctl kickstart:*) \
 Bash(df:*) Bash(du:*) Bash(ls:*) Bash(git status:*) Bash(git log:*)"
 DENY="Write Edit NotebookEdit Bash(sudo:*) Bash(git push:*) Bash(gh:*) Bash(sd-ship:*) Bash(crontab:*) \
 Bash(sd today*snooze*) Bash(git*--output*) $ST_SECRET_DENIES"
