@@ -5643,9 +5643,7 @@ class RunReportTest(unittest.TestCase):
         """Each lost run files under its own run id, from its own offset.
         The hub grades a failed run by the marks after its own start line
         and answers a run id it already holds with the old result, so one
-        report for the whole queue hid an older run's finding (sd:15853).
-        The cost stays: a slice has no end, so the clean run's report holds
-        the failed run's lines too (pack sd:15878)."""
+        report for the whole queue hid an older run's finding (sd:15853)."""
         clean, failed, later = self.lose("true"), self.lose("exit 7"), self.lose("true")
         self.assertEqual((clean[1], failed[1], later[1]), ("0", "7", "0"))
         self.sd_log.unlink()
@@ -5655,6 +5653,64 @@ class RunReportTest(unittest.TestCase):
         self.assertEqual(own[1], "0")
         self.assertGreater(int(own[2]), int(later[2]))
         self.assertFalse((self.fx.logs / ".demo.unreported").exists())
+
+    def slices(self):
+        """(run id, the log bytes its report reads, whether it named an end)."""
+        log, out = (self.fx.logs / "demo.log").read_bytes(), []
+        for line in self.reports():
+            run, start, end = re.search(r"--run-id (\S+) .*--offset (\d+) (?:--end (\d+) )?--log ", line).groups()
+            out.append((run, log[int(start):int(end) if end else None].decode(), bool(end)))
+        return out
+
+    def test_a_replayed_run_files_only_its_own_lines(self):
+        """sd:16040. A replayed report read its log from the run's offset to
+        the log's end, so a clean run that waited beside a failed one filed
+        the failed run's lines too. It now stops where the next pending run,
+        or this run, starts. This run's own report names no end."""
+        lost = [self.lose(f"echo SD_REPORT_ATTENTION: mark-{name}")[0] for name in "abc"]
+        self.sd_log.unlink()
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="echo mark-own"\n')
+        self.assertEqual(self.exec_job().returncode, 0)
+        slices = self.slices()
+        self.assertEqual([run for run, _, _ in slices[:3]], lost)
+        self.assertEqual([re.findall(r"mark-\w+", text) for _, text, _ in slices],
+                         [["mark-a"], ["mark-b"], ["mark-c"], ["mark-own"]])
+        for _, text, _ in slices:
+            self.assertRegex(text, r"(?m)^\[demo\] \S+ done$", "the run's outcome line is in its slice")
+        self.assertEqual([ended for _, _, ended in slices], [True, True, True, False])
+
+    def replay_ends(self, records, log="x" * 100):
+        """The (run number, offset, end) the replay of RECORDS passes."""
+        logs = self.fx.logs
+        (logs / "demo.log").write_text(log)
+        (logs / ".demo.unreported").write_text(records)
+        self.sd_log.unlink(missing_ok=True)
+        self.fx.write_job("demo", 'JOB_SCHEDULE="0 3 * * *"\nJOB_COMMAND="true"\n')
+        self.assertEqual(self.exec_job().returncode, 0)
+        self.assertFalse((logs / ".demo.unreported").exists())
+        return [re.search(r"--run-id \S+Z-(\d+) .*--offset (\d+) (?:--end (\d+) )?--log", line).groups()
+                for line in self.reports()[:-1]]
+
+    def test_an_end_that_could_cut_a_run_is_not_passed(self):
+        """sd:16040. A slice too long files a line too many; one too short
+        loses a finding, and an end past the log is refused on every
+        replay, which would hold the queue for good."""
+        def record(offset, run):
+            return f"{offset} 20260101T00000{run}Z-{run} a b 7\n"
+        for name, records, want in (
+                ("next run", record(0, 1) + record(40, 2), [("1", "0", "40"), ("2", "40", "100")]),
+                # a run that carried a bare offset starts before the one ahead of it
+                ("goes back", record(60, 1) + record(20, 2), [("1", "60", None), ("2", "20", "100")]),
+                ("same start", record(20, 1) + record(20, 2), [("1", "20", None), ("2", "20", "100")]),
+                # a kill between the queue and the in-flight record leaves both
+                ("same run twice", record(0, 1) * 2 + record(40, 2),
+                 [("1", "0", "40"), ("1", "0", "40"), ("2", "40", "100")]),
+                ("malformed between", record(0, 1) + "9 20260101T000009Z-9\n" + record(40, 2),
+                 [("1", "0", "40"), ("2", "40", "100")]),
+                # a log someone emptied
+                ("log cut short", record(0, 1) + record(400, 2), [("1", "0", None), ("2", "400", None)])):
+            with self.subTest(name):
+                self.assertEqual(self.replay_ends(records), want)
 
     def test_a_run_the_hub_already_holds_leaves_the_queue(self):
         """The hub filed a run's report but the runner did not hear so,

@@ -949,7 +949,9 @@ stop_tee() {
 # the answer (the pack's reporting.py). A bound that expired, any other
 # answer and words that have changed are a failure, which keeps the run.
 REPORT_REFUSED=""
-record_run_report() { # job, run identity, start, end, exit, log offset
+# LOG END, which only a replay passes, is the byte the run's own lines stop
+# at; without it the report reads to the log's end (sd:16040).
+record_run_report() { # job, run identity, start, end, exit, log offset, [log end]
   local report_sd said rc=0
   REPORT_REFUSED=""
   report_sd="${SD_REPORT_BIN:-$(command -v sd 2>/dev/null || true)}"
@@ -960,7 +962,7 @@ record_run_report() { # job, run identity, start, end, exit, log offset
     st_bounded "${CRON_JOBS_REPORT_TIMEOUT:-60}" \
       "$report_sd" reports ingest "$1" --run-id "$2" \
       --started "$3" --ended "$4" --exit-code "$5" --offset "$6" \
-      --log "$LOG_DIR/$1.log" --json >/dev/null 2>"$said" || rc=$?
+      ${7:+--end "$7"} --log "$LOG_DIR/$1.log" --json >/dev/null 2>"$said" || rc=$?
   fi
   if [ "$said" != /dev/stderr ]; then
     cat "$said" >&2
@@ -1057,11 +1059,16 @@ file_run_report() { # job, log offset, run identity, start, end, exit
 # marks after that run's own start line, and it answers a run id it
 # already holds with the old result: one report for the whole queue hid
 # an older run's finding.
-# shortcut: no end offset, so a run that waited files the later runs' lines too; give ingest an end (pack sd:15878)
+# A run's slice ends where the next pending run starts, the last one's at
+# the log's size before this run (sd:16040). An end that is not past the
+# run's own offset (a later record that took a bare offset), or is past the
+# log (one someone emptied), is not passed: the slice then runs to the
+# log's end. Too long a slice files a line too many, too short a one loses
+# a finding, and the hub refuses an end past the log on every replay.
 # A bare offset, from a runner before sd:8808, leaves the file in
 # REPLAY_CARRY.
 replay_unrecorded() { # job
-  local pending="$LOG_DIR/.$1.unreported" offset run started ended code left="" bare="" used=""
+  local pending="$LOG_DIR/.$1.unreported" offset run started ended code left="" bare="" used="" size end
   REPLAY_CARRY=""
   # A run killed while it filed its report left its line in its own
   # file. Run ids sort by time, so the glob's order is the runs'; the
@@ -1083,6 +1090,7 @@ replay_unrecorded() { # job
 " && rm -f "$inflight" || break
   done
   [ -s "$pending" ] || { rm -f "$pending"; return 0; }
+  size="$(wc -c 2>/dev/null < "$LOG_DIR/$1.log" | tr -d ' ')" || size=""
   while read -r offset run started ended code; do
     case "$offset" in ''|*[!0-9]*) used=1; continue ;; esac
     [ -n "$run" ] || { REPLAY_CARRY="$offset"; bare="$bare$offset
@@ -1094,7 +1102,10 @@ replay_unrecorded() { # job
       used=1; continue
     fi
     if [ -z "$left" ]; then
-      if record_run_report "$1" "$run" "$started" "$ended" "$code" "$offset"; then
+      end="$(awk -v run="$run" '$2 == run { seen = 1; next } seen && NF == 5 { print $1; exit }' "$pending")" || end=""
+      end="${end:-$size}"
+      { [ "$end" -gt "$offset" ] && [ "$end" -le "$size" ]; } 2>/dev/null || end=""
+      if record_run_report "$1" "$run" "$started" "$ended" "$code" "$offset" "$end"; then
         used=1; continue
       fi
       if [ -n "$REPORT_REFUSED" ]; then
