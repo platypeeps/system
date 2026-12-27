@@ -2874,7 +2874,7 @@ for line in filter(str.strip, sys.stdin):
     held = json.loads(line, object_pairs_hook=once)
     made = held["generated"]["paths"] if "generated" in held else []
     if not isinstance(made, list) or not all(
-            isinstance(p, str) and p and not re.search(r"[\x00-\x1f*?[\\]|^/|(^|/)\.\.(/|$)", p)
+            isinstance(p, str) and p and not re.search(r"[\x00-\x1f\x22*?[\\]|^/|(^|/)\.\.(/|$)", p)
             for p in made):
         sys.exit(1)
     lists.append(sorted(made))

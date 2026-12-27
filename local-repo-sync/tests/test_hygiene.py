@@ -1205,6 +1205,8 @@ exit 1
                  ("an entry with ..", [".ci/", ".env", "../outside/"]),
                  ("an absolute entry", [".ci/", ".env", "/etc/"]),
                  ("a wildcard entry", [".ci/", ".env", "*.log"]),
+                 # git prints `my notes` in quotes: the entry would name another file.
+                 ("an entry with a quote", [".ci/", ".env", '"my notes"']),
                  ("an entry that is no string", [".ci/", ".env", 7]),
                  ("a string for the list", ".ci/"))
         for name, paths in cases:
