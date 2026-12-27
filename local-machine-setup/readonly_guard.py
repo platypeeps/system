@@ -118,15 +118,15 @@ AWS_KNOWN = AWS_VALUE | AWS_FLAGS | {"--profile"}
 AWS_DECRYPTS = ("--with-decryption", "--cli-input-json", "--cli-input-yaml")
 # A word the shell computes: the walker keeps one word per variable and the last value the line gave it, so what
 # aws gets is untold. `$?` and its like hold a number.
-AWS_COMPUTED = re.compile(r"`|\$[\w{('\"@*]")
-# A brace outside quotes makes words too; a quote that holds an aws command is a shell's own line, so it stays.
+AWS_COMPUTED = re.compile(r"\$[\w{('\"@*]")
+# A brace outside quotes makes words too (`live_braces`).
 AWS_BRACES = re.compile(r"\{[^{}]*(?:,|\.\.)")
 QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
 # An aws run whose service and operation the line spells: only an option's value before them may be computed, as one
 # word in double quotes.
 AWS_PLAIN = re.compile(
     r"aws(?:\s+(?:--version|help)|(?:\s+(?:(?:%s)(?:=|\s+)(?:\"[^\"]*\"|'[^']*'|[^\s\"'$`;&|()]+)|%s))*"
-    r"\s+[a-z][\w-]*\s+[a-z][\w-]*)[\"']?(?=[\s;&|)]|$)"
+    r"\s+([a-z][\w-]*)\s+([a-z][\w-]*))[\"']?(?=[\s;&|)`]|$)"
     % ("|".join(sorted(AWS_VALUE | {"--profile"})), "|".join(sorted(AWS_FLAGS))))
 CLIENT = re.compile(r"\b(curl|wget|https?|xhs?|psql|mysql|mongosh|mongo|redis-cli)\b")
 HTTP = re.compile(r"\b(curl|wget|https?|xhs?)\b")
@@ -330,6 +330,65 @@ def loopback(host):
         or mapped.is_unspecified
 
 
+def live_braces(line):
+    """LINE holds a brace expansion outside its quotes.
+
+    A quote that holds an aws command is a shell's own line, so it stays,
+    without its inner single quotes (sd:16002). An escape, a comment or a
+    here-document in it may pair those another way: then it stays whole.
+    """
+    def own(quote):
+        quote = quote[0]
+        if not AWS.search(quote):
+            return ""
+        return quote if re.search(r"[\\#<]", quote) else re.sub(
+            r"'[^']*'", lambda q: q[0] if AWS.search(q[0]) else "", quote)
+
+    return bool(AWS_BRACES.search(QUOTED.sub(own, line)))
+
+
+def live_backtick(line):
+    """LINE holds a backtick that is no literal in an aws option's value.
+
+    The lexer tells the literal ones, so each other backtick, one in a
+    comment, a here-document or another command's words too, counts as live.
+    """
+    try:
+        tokens = walker.lex(line)
+    except walker.Unknown:
+        return True
+    literal, runs, before = 0, False, ""
+    for token in tokens:
+        if isinstance(token, walker.Op):
+            runs = False
+        elif runs and not is_dynamic(token) and not AWS.search(token) and (
+                re.match(r"--[\w-]+=", token) or re.fullmatch(r"--[\w-]+", before)):
+            literal += token.count("`")
+        runs = runs or os.path.basename(token) == "aws"
+        before = token
+    return literal != line.count("`")
+
+
+def aws_reads(service, operation):
+    """The operation reads, by its name; it may still print a secret."""
+    return bool(AWS_READ.fullmatch(operation) or operation in AWS_SERVICE_READS.get(service, ()))
+
+
+def spelled(line):
+    """Each aws run on LINE spells its operation (AWS_PLAIN).
+
+    One that ends at a backtick may print nothing, and the next word is then
+    the command (`` `aws s3 ls` eval ... ``), which the walker does not
+    read. So beside it every run is a read that prints no secret (sd:16002).
+    """
+    runs = [AWS_PLAIN.match(line, found.start()) for found in AWS.finditer(line)]
+    if not all(runs) or not any(line.startswith("`", run.end()) for run in runs):
+        return all(runs)
+    named = [run.groups() for run in runs if run[1]]
+    return all(aws_reads(*pair) and not AWS_SECRET.search(pair[1])
+               and not pair[1].startswith("get-parameter") for pair in named)
+
+
 class Walk(walker.Shell):
     """aaif_guard's walker, reading the programs that reach a target.
 
@@ -358,6 +417,15 @@ class Walk(walker.Shell):
         self.protected["vague"] |= set(reach.split()) | {
             kind for label, kind in VAGUE.items() if label in what}
         super().refuse(what)
+
+    def run(self, command):
+        # eval and `sh -c` read their string anew, so what a quote held before may be live
+        # there. It stays noted: eval changes the shell the next command runs in.
+        # A nested string that runs no aws and sets no variable changes nothing aws gets.
+        reaches = command == self.protected["command"] or "=" in command or AWS.search(command)
+        if reaches and (live_braces(command) or live_backtick(command)):
+            self.protected["aws_live"] = True
+        return super().run(command)
 
     def nested(self, command, env):
         inner = super().nested(command, env)
@@ -442,7 +510,9 @@ class Walk(walker.Shell):
                     self.aws_prefix[name] = value
         told = [w for w in words if not ASSIGN.fullmatch(w)]
         run = list(itertools.dropwhile(lambda w: w != "unset", told))  # behind any zsh modifier
-        if any(a in AWS_NAMES or not re.fullmatch(r"-[fv]|\w+", a) for a in run[1:]):
+        at = len(told) - len(run)
+        setting = told[at - 1:at] == ["config"] and "git" in told[:at]  # `git config unset` (sd:16002)
+        if not setting and any(a in AWS_NAMES or not re.fullmatch(r"-[fv]|\w+", a) for a in run[1:]):
             self.protected["aws_untold"] = True  # it may drop a profile, by name or by a pattern
         if head in ("source", "."):
             self.protected["aws_untold"] = True  # the file may export a profile
@@ -697,10 +767,9 @@ class Walk(walker.Shell):
             elif len(words) < 2 and not (len(meant) == 1 and meant <= AWS_FLAGS):
                 odd = True  # it may take the next word, so the operation is another
         line = self.protected["command"]
-        bare = QUOTED.sub(lambda q: q[0] if AWS.search(q[0]) else "", line)
         # A runner (xargs, find) adds words the line does not show.
-        computed = AWS_COMPUTED.search(line) or AWS_BRACES.search(bare) or any(map(is_dynamic, args))
-        plain = not computed or all(AWS_PLAIN.match(line, run.start()) for run in AWS.finditer(line))
+        computed = AWS_COMPUTED.search(line) or self.protected["aws_live"] or any(map(is_dynamic, args))
+        plain = not computed or spelled(line)
         if plain and len(words) < 2 and not any(map(is_dynamic, words)):
             return  # `aws`, `aws help`, `aws --version`: no operation runs
         service, operation = (words + [""])[:2]
@@ -710,8 +779,7 @@ class Walk(walker.Shell):
                 is_dynamic(a) or len(a) > 2 and any(
                     o.startswith(a.partition("=")[0]) for o in AWS_DECRYPTS)
                 for a in args)))
-        if plain and not odd and not secret and (
-                AWS_READ.fullmatch(operation) or operation in AWS_SERVICE_READS.get(service, ())):
+        if plain and not odd and not secret and aws_reads(service, operation):
             return  # a read passes on every profile
         # A short form may be an option of the operation, so it hides no other profile.
         # The CLI reads an empty value as none, and the last value holds.
@@ -973,7 +1041,8 @@ def walk(command, cwd, targets):
     # The command rides along for `shown`; nested walkers share the dict.
     shell = Walk(cwd, os.environ, dict(targets, command=command, kube_words=[],
                                        loose_kube=False, vague=set(), aws_words=[],
-                                       aws_untold=False, aws_wrapped=False))
+                                       aws_untold=False, aws_wrapped=False,
+                                       aws_live=False))
     try:
         return shell.run(command)
     except (RecursionError, walker.Unknown):

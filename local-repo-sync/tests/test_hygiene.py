@@ -1206,6 +1206,18 @@ exit 1
                 self.assertIn("KEEP     branch gate-kept", result.stdout)
                 self.assertEqual(result.stdout.count("note: generated declaration not read"), 1,
                                  result.stdout)
+        # sd:16004: a value that is no object declares nothing readable, and says so.
+        for raw in ([], ["generated"], "[]", '"text"'):
+            with self.subTest(declarations=raw):
+                f = self.fixture()
+                repo = f.repo()
+                self.ignore_build_output(f, repo, "/.ci/\n")
+                wt = self.gate_worktree(f, repo, "gate-kept")
+                env = self.declared_db(f, [(real(repo), raw)])
+                result = f.run("hygiene", "--apply", expect=0, extra_env=env)
+                self.assertTrue(wt.exists(), result.stdout)
+                self.assertEqual(result.stdout.count("note: generated declaration not read"), 1,
+                                 result.stdout)
         # A bad row beside a good one of the same repository: none is read.
         f = self.fixture()
         repo = f.repo()
