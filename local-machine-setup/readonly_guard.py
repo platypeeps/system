@@ -407,14 +407,16 @@ class Walk(walker.Shell):
     def simple(self, words):
         # A wrapper (`env NAME=x aws`) hands its command back here: one prefix for both.
         outer, self.aws_prefix = self.aws_prefix is None, self.aws_prefix or {}
-        # Kept for the whole line: a nested shell runs in the environment its wrapper left.
-        told = [w for w in words if not ASSIGN.fullmatch(w)]
-        before = itertools.takewhile(lambda w: os.path.basename(w) != "aws", told)
-        if AWS.search(" ".join(words)) and not all(AWS_KEEPS_ENV.fullmatch(os.path.basename(w)) for w in before):
+        # A nested shell runs inside this call, in the environment its wrapper left.
+        wrapped = self.protected["aws_wrapped"]
+        told = [os.path.basename(w) for w in words if not ASSIGN.fullmatch(w)]
+        before = itertools.takewhile(lambda w: w != "aws" and w not in walker.SHELLS, told)
+        if not all(map(AWS_KEEPS_ENV.fullmatch, before)):
             self.protected["aws_wrapped"] = True
         try:
             self.simple_command(words)
         finally:
+            self.protected["aws_wrapped"] = wrapped
             if outer:
                 self.aws_prefix = None
 

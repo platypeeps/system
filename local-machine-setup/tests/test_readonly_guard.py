@@ -839,7 +839,10 @@ class Aws(Base):
                     (f"AWS_PROFILE={HOBBY} DIR=/opt/aws exec -c {remove}", "ask"),
                     (f"export AWS_PROFILE={HOBBY}; env '-i' sh -c '{remove}'", "ask"),
                     (f"export AWS_PROFILE={HOBBY}; exec -c sh -c '{remove}'", "ask"),
+                    (f"export AWS_PROFILE={HOBBY}; exec -c sh -c 'a\\ws s3 rm s3://b/k' # aws", "ask"),
+                    (f"export AWS_PROFILE={HOBBY}; env '-i' sh -c 'a\"\"ws s3 rm s3://b/k' # aws", "ask"),
                     (f"AWS_PROFILE={HOBBY} command {remove}", "allow"),
+                    (f"command -v aws && AWS_PROFILE={HOBBY} {remove}", "allow"),
                     (f"AWS_PROFILE={HOBBY} DIR=/opt/aws {remove}", "allow"),
                     (f"cd /tmp && AWS_PROFILE={HOBBY} timeout 30 {remove}", "allow"),
                     (f"export AWS_PROFILE={HOBBY}; {secret}", "allow")])
