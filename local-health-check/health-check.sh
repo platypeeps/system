@@ -56,7 +56,7 @@ checks:
   - memory pressure level, and swap over 8192 MB while under 50% of memory
     is free or pages come back from swap
   - unified-log fault volume: flagged when it more than doubles against
-    the stored baseline (the raw count is meaningless noise on macOS);
+    the median of the last 5 nights (the raw count is noise on macOS);
     `run` only, bounded at 10 minutes
   - new files in /Library/LaunchDaemons, /Library/LaunchAgents and
     ~/Library/LaunchAgents since the stored baseline (catches software
@@ -72,7 +72,7 @@ checks:
     tool joins by adding the sentence to its help. The report's notes carry
     `status sweep: N tool(s) declared, M checked`.
 
-state (fault baseline, launchd baseline) lives in ~/.config/health-check;
+state (fault counts, launchd baseline) lives in ~/.config/health-check;
 the first run seeds it and reports "baseline seeded" instead of findings.
 
 environment:
@@ -455,10 +455,19 @@ fi
 # --- unified-log fault volume ---------------------------------------------
 
 # Absolute fault counts are meaningless on macOS (a healthy day logs six
-# figures), so only a big jump against the stored baseline is a finding.
+# figures), so only a big jump against the median of the last nights is a
+# finding: against the last night alone, one quiet day made the next usual
+# one a jump (sd:16041).
 # Reading the day of log takes minutes, so a hand `check` leaves it to `run`
-# (sd:15255). A read that fails or hits the bound leaves the baseline alone.
-prev=$(cat "$STATE/fault-count" 2>/dev/null || echo ""); rc=0
+# (sd:15255). A read that fails or hits the bound leaves the counts alone.
+# Each line is `<date> <count>`; one from before sd:16041 is a bare count. A
+# second run on one day replaces its line, so a day never counts twice. The
+# file holds today beside the five nights before, so that run judges by the
+# same five.
+today=$(date +%Y-%m-%d); rc=0
+nights=$(awk -v d="$today" '/^([0-9-]+ )?[0-9]+$/ && $1 != d' "$STATE/fault-count" 2>/dev/null | tail -5)
+prev=$(printf '%s\n' "$nights" | awk 'NF { print $NF }' | sort -n |
+  awk '{ n[NR] = $1 } END { if (NR) printf "%d", (n[int((NR + 1) / 2)] + n[int(NR / 2) + 1]) / 2 }')
 if [ "$REPORT" -eq 1 ]; then
   st_bounded 600 log show --last 24h --predicate 'messageType == fault' --style compact \
     > "$TMPD/faults" || rc=$?
@@ -482,7 +491,11 @@ elif [ "$faults" -gt $(( prev * 2 )) ] && [ "$faults" -gt 50000 ]; then
     "the top process is misbehaving — check for an update, or restart it and watch tomorrow's count" \
     "log faults jumped; top: $(printf '%s' "$top" | sed 's/([0-9]*) /\n/g' | sort | tr '\n' ' ')"
 fi
-[ "$REPORT" -eq 0 ] || [ "$rc" -ne 0 ] || echo "$faults" > "$STATE/fault-count"
+if [ "$REPORT" -eq 1 ] && [ "$rc" -eq 0 ]; then
+  # Renamed into place: a run cut short here keeps the earlier nights.
+  printf '%s\n' "$nights" "$today $faults" | awk NF > "$STATE/fault-count.new"
+  mv "$STATE/fault-count.new" "$STATE/fault-count"
+fi
 
 # --- persistence baseline ---------------------------------------------------
 

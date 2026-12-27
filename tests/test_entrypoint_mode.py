@@ -213,6 +213,28 @@ class UsageOnAnEmptyMachine(unittest.TestCase):
                      if code != 0 or not out.strip()}
             self.assertEqual({}, wrong, f"convention 1: `{form}` prints usage to stdout and exits 0")
 
+    def test_help_reads_no_secret(self):
+        """A secret store that hangs hung `help` too, and the health sweep, which
+        asks help first, reported the tool as timed out (sd:16043)."""
+        tmp = self.sandbox.cwd
+        for name in ("op", "security"):
+            (tmp / "stubs" / name).write_text(f'#!/bin/sh\necho "$*" >> "{tmp}/reads"\nexit 1\n')
+            (tmp / "stubs" / name).chmod(0o755)
+        for path in self.paths:
+            tool = path.split("/")[0].removeprefix("local-")
+            (tmp / "config" / tool).mkdir(parents=True)
+            for name in (".env", f"{tool}.env"):
+                (tmp / "config" / tool / name).write_text(f"KEV_MODEL=@secret:{tool}\n")
+        (tmp / "config/shared.env").write_text("SECRETS_BACKEND=keychain\n")
+        self.sandbox.run("local-jev/jev.sh", "enabled")
+        reads = tmp / "reads"
+        self.assertIn("system-tools/jev ", reads.read_text(), "the stub store was never asked")
+        for form in ("help", "-h", "--help"):
+            reads.write_text("")
+            self.answers(self.paths, form)
+            asked = sorted(set(re.findall(r"system-tools/(\S+)", reads.read_text())))
+            self.assertEqual([], asked, f"`{form}` read these tools' secrets")
+
 
 class StatusOnAnEmptyMachine(unittest.TestCase):
     def test_every_status_has_nothing_to_check(self):
