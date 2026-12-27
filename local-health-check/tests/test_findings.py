@@ -172,12 +172,12 @@ echo "Swapouts:                                 9." """)
         self.assertEqual(self.check("swap", HEALTH_CHECK_SWAP_WAIT="soon"),
                          ["swap check did not run"])
 
-    def faults(self, verb, body):
-        """The fault lines of a `verb` run on a baseline of 100, and the
-        baseline it leaves, with `log` running `body`."""
+    def faults(self, verb, body, stored="100\n"):
+        """The fault lines of a `verb` run on the `stored` counts, and the
+        counts it leaves, with `log` running `body`."""
         (self.tmp / "state").mkdir(exist_ok=True)
         baseline = self.tmp / "state/fault-count"
-        baseline.write_text("100\n")
+        baseline.write_text(stored)
         self.stub("log", f': > "{self.tmp}/log-ran"\n{body}')
         return self.check("log fault", verb), baseline.read_text()
 
@@ -187,12 +187,47 @@ echo "Swapouts:                                 9." """)
                          (["log faults not counted: only `run` reads the 24 h log"], "100\n"))
         self.assertFalse((self.tmp / "log-ran").exists())
 
-    def test_the_nightly_run_counts_against_the_baseline(self):
+    def night(self, count, stored):
+        """A nightly run that counts `count` faults."""
         line = "2026-01-01 00:00:00.000 F  Some App[1a:2b] text"
-        heads, baseline = self.faults("run", f"yes '{line}' | head -50001")
+        return self.faults("run", f"yes '{line}' | head -{count}", stored)
+
+    def test_the_nightly_run_counts_against_the_baseline(self):
+        """A file from before sd:16041 holds one count and no date."""
+        heads, counts = self.night(50001, "100\n")
         self.assertEqual(heads, ["log faults jumped: 50001 in 24h (baseline 100); "
                                  "top: Some App(50001)"])
-        self.assertEqual(baseline, "50001\n")
+        self.assertRegex(counts, r"\A100\n\d{4}-\d\d-\d\d 50001\n\Z")
+
+    def test_a_usual_night_after_a_quiet_one_is_no_jump(self):
+        """One quiet day made the next usual one a jump (sd:16041)."""
+        for stored in ("2026-01-01 60000\n2026-01-02 90000\n2026-01-03 20000\n",
+                       "2026-01-02 60000\n2026-01-03 20000\n"):
+            with self.subTest(stored=stored):
+                self.assertEqual(self.night(55000, stored)[0], [])
+
+    def test_a_count_above_double_the_median_is_a_jump(self):
+        """One loud night does not hide it either."""
+        heads, _ = self.night(60001, "2026-01-01 30000\n2026-01-02 900000\n2026-01-03 20000\n")
+        self.assertEqual(heads, ["log faults jumped: 60001 in 24h (baseline 30000); "
+                                 "top: Some App(60001)"])
+
+    def test_the_last_five_nights_are_kept_beside_today(self):
+        nights = [f"2026-01-0{n} {n}00\n" for n in range(1, 7)]
+        _, counts = self.night(7, "".join(nights) + "not a count\n")
+        self.assertRegex(counts, r"\A" + "".join(nights[1:]) + r"\S+ 7\n\Z")
+
+    def test_a_second_run_on_one_day_replaces_the_first(self):
+        """It is compared with the same five nights before, not with itself.
+        Without the oldest of these the median is 60000, and no jump."""
+        stored = "".join(f"2026-01-0{n} {count}\n" for n, count in
+                         enumerate((20000, 20000, 30000, 90000, 90000), 1))
+        first, counts = self.night(60001, stored)
+        self.assertEqual(first, ["log faults jumped: 60001 in 24h (baseline 30000); "
+                                 "top: Some App(60001)"])
+        heads, again = self.night(60001, counts)
+        self.assertEqual(heads, first)
+        self.assertEqual(again, counts)
 
     def test_a_count_that_does_not_finish_keeps_the_baseline(self):
         """124 is st_bounded's code at its bound; a part of the day is no count."""

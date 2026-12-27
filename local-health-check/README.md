@@ -66,10 +66,11 @@ nothing is mailed (sd:3454). A clean run prints no such line.
   50% free, `Swapins` grow over 30 seconds, or one of the two cannot be
   read; pages parked in swap that nothing reads back cost nothing (sd:15205)
 - unified-log fault volume — flagged only when it more than doubles the
-  stored baseline (absolute counts are six-figure noise on a healthy Mac);
+  median of the last 5 nights (absolute counts are six-figure noise on a
+  healthy Mac), so one quiet night makes no jump of the next (sd:16041);
   only `run` counts, as the read of 24 h of log takes minutes (sd:15255).
   A read that fails or passes its 10-minute bound is a finding and leaves
-  the baseline as it was
+  the stored counts as they were
 - new entries in /Library/LaunchDaemons, /Library/LaunchAgents and
   ~/Library/LaunchAgents since the baseline: persistence added behind your
   back gets flagged once, then joins the baseline
@@ -80,7 +81,7 @@ nothing is mailed (sd:3454). A clean run prints no such line.
   first output line, any other code or no answer inside 30 seconds is a
   finding naming the code or the bound
 
-State (fault + persistence baselines) lives in `~/.config/health-check`;
+State (fault counts, persistence baseline) lives in `~/.config/health-check`;
 first run seeds it and says so instead of alerting.
 
 ## The status sweep

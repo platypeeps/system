@@ -1,6 +1,6 @@
 # shellcheck shell=sh
 # Shared config location for every tool in this repository. Source it; it
-# defines functions and two variables and runs nothing else.
+# defines functions and three variables and runs nothing else.
 #
 #   . "$DIR/../lib/config.sh"
 #   CONF_DIR="$(st_config_dir repo-sync)"
@@ -15,6 +15,11 @@
 # keeps only the committed `.example` files.
 
 SYSTEM_TOOLS_CONFIG="${SYSTEM_TOOLS_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/system}"
+
+# ST_HELP: set when the script that sources this file was asked for help.
+# st_secret then gives an empty value and asks no store: help needs none, and
+# a store that hangs hung it, so the health sweep reported the tool (sd:16043).
+case "${1:-}" in -h | --help | help) ST_HELP=1 ;; *) ST_HELP= ;; esac
 
 # ST_SECRET_DENIES: the secret files no unattended claude run may read, for
 # its --disallowedTools (sd:15877). --restricted drops the operator's own
@@ -284,8 +289,9 @@ _st_resolve_refs() {
 # 1 for no value, with [var] (the variable it was for) and both remedies on
 # stderr. The value goes to stdout only: xtrace is off for the read, so a
 # caller's `set -x` shows neither a value nor the service account token,
-# and comes back after.
+# and comes back after. A help call gets an empty value (ST_HELP above).
 st_secret() {
+    [ -z "$ST_HELP" ] || return 0
     case $- in *x*) _st_sx=1 ;; *) _st_sx= ;; esac
     set +x
     _st_src=0
