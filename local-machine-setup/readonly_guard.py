@@ -110,7 +110,7 @@ AWS_VALUE = {"--region", "--output", "--endpoint-url", "--query", "--ca-bundle",
 AWS_NAMES = ("AWS_PROFILE", "AWS_DEFAULT_PROFILE")
 AWS_ENV_RESET = re.compile(r"\benv\s+-|\bsudo\b")
 # With no option, these hand their environment to aws as it is; any other word may change it.
-AWS_KEEPS_ENV = {"builtin", "command", "env", "exec", "nice", "nohup", "proxy", "rtk", "time"}
+AWS_KEEPS_ENV = re.compile(r"builtin|command|env|exec|nice|nohup|proxy|rtk|time|timeout|[\d.]+[smhd]?")
 AWS_FLAGS = {"--debug", "--no-verify-ssl", "--no-paginate", "--no-sign-request",
              "--no-cli-pager", "--cli-auto-prompt", "--no-cli-auto-prompt", "--version"}
 AWS_KNOWN = AWS_VALUE | AWS_FLAGS | {"--profile"}
@@ -346,7 +346,6 @@ class Walk(walker.Shell):
         self.inner = False  # a runner or interpreter runs a guarded program
         self.added = False  # ... and may add words the line does not show
         self.refusals = []  # every refusal: one ask must show each write (sd:14740)
-        self.aws_direct = True  # nothing before aws may change its environment
         self.aws_prefix = None  # the profile names the simple command being read sets
 
     def refuse(self, what, reach=""):
@@ -408,9 +407,11 @@ class Walk(walker.Shell):
     def simple(self, words):
         # A wrapper (`env NAME=x aws`) hands its command back here: one prefix for both.
         outer, self.aws_prefix = self.aws_prefix is None, self.aws_prefix or {}
-        if outer:
-            before = itertools.takewhile(lambda w: os.path.basename(w) != "aws", words)
-            self.aws_direct = all(ASSIGN.fullmatch(w) or os.path.basename(w) in AWS_KEEPS_ENV for w in before)
+        # Kept for the whole line: a nested shell runs in the environment its wrapper left.
+        told = [w for w in words if not ASSIGN.fullmatch(w)]
+        before = itertools.takewhile(lambda w: os.path.basename(w) != "aws", told)
+        if AWS.search(" ".join(words)) and not all(AWS_KEEPS_ENV.fullmatch(os.path.basename(w)) for w in before):
+            self.protected["aws_wrapped"] = True
         try:
             self.simple_command(words)
         finally:
@@ -429,7 +430,7 @@ class Walk(walker.Shell):
                 if not head:  # unexported, unless the variable already was
                     self.protected["loose_kube"] = True
         # Read unexpanded: the walker's environment is the shell's, not a process's.
-        at = next((k for k, w in enumerate(words) if os.path.basename(w) == "aws"), len(words))
+        at = next((k for k, w in enumerate(words) if os.path.basename(w) == "aws" and not ASSIGN.fullmatch(w)), len(words))
         for k, item in enumerate(words):
             name, eq, value = item.partition("=")
             if eq and name in AWS_NAMES:
@@ -732,7 +733,7 @@ class Walk(walker.Shell):
         """Every profile the environment may give this aws run (rule 5); a
         computed word stands for one the guard cannot tell."""
         text, found = self.protected["command"], []
-        reset = not self.aws_direct or AWS_ENV_RESET.search(text)
+        reset = self.protected["aws_wrapped"] or AWS_ENV_RESET.search(text)
         for name in AWS_NAMES:
             if name in self.aws_prefix and not reset:  # the run's own prefix: certain, unless a wrapper drops it
                 value = self.aws_prefix[name]
@@ -966,7 +967,7 @@ def walk(command, cwd, targets):
     # The command rides along for `shown`; nested walkers share the dict.
     shell = Walk(cwd, os.environ, dict(targets, command=command, kube_words=[],
                                        loose_kube=False, vague=set(), aws_words=[],
-                                       aws_untold=False))
+                                       aws_untold=False, aws_wrapped=False))
     try:
         return shell.run(command)
     except (RecursionError, walker.Unknown):

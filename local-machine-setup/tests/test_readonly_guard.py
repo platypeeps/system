@@ -835,10 +835,17 @@ class Aws(Base):
                     (f"AWS_PROFILE={HOBBY} exec -c {remove}", "ask"),
                     (f"AWS_PROFILE={HOBBY} env '-i' sh -c '{remove}'", "ask"),
                     (f"export AWS_PROFILE={HOBBY}; env '-i' {remove}", "ask"),
+                    (f"AWS_PROFILE={HOBBY} DIR=/opt/aws env '-i' {remove}", "ask"),
+                    (f"AWS_PROFILE={HOBBY} DIR=/opt/aws exec -c {remove}", "ask"),
+                    (f"export AWS_PROFILE={HOBBY}; env '-i' sh -c '{remove}'", "ask"),
+                    (f"export AWS_PROFILE={HOBBY}; exec -c sh -c '{remove}'", "ask"),
                     (f"AWS_PROFILE={HOBBY} command {remove}", "allow"),
+                    (f"AWS_PROFILE={HOBBY} DIR=/opt/aws {remove}", "allow"),
+                    (f"cd /tmp && AWS_PROFILE={HOBBY} timeout 30 {remove}", "allow"),
                     (f"export AWS_PROFILE={HOBBY}; {secret}", "allow")])
         # Nothing hands the session's profile to an aws that env or sudo starts bare.
-        self.table([(f"env -i {remove}", "ask"), (f"env '-i' {remove}", "ask"), (f"sudo {remove}", "ask"), (remove, "allow")],
+        self.table([(f"env -i {remove}", "ask"), (f"env '-i' {remove}", "ask"),
+                    (f"'env' -i sh -c '{remove}'", "ask"), (f"sudo {remove}", "ask"), (remove, "allow")],
                    {"AWS_PROFILE": HOBBY})
 
     def test_an_abbreviated_option_is_read_as_the_cli_reads_it(self):
