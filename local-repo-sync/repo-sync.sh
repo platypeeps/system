@@ -2863,25 +2863,26 @@ hyg_busy() {
 # and a note.
 hyg_generated() { # main checkout
   : > "$HYG_TMP/generated"
-  h_rows=$(hyg_sd_query "select json(declarations) from repo where path in ($(hyg_repo_keys "$1"))")
+  h_rows=$(hyg_sd_query "select json(coalesce(declarations, '{}')) from repo where path in ($(hyg_repo_keys "$1"))")
   [ -n "$h_rows" ] || return 0
   printf '%s\n' "$h_rows" | python3 -I -c '
 import json, re, sys
 def once(pairs):  # a repeated key: SQLite and Python read different values
     return dict(pairs) if len(dict(pairs)) == len(pairs) else sys.exit(1)
-paths = []
+lists = []
 for line in filter(str.strip, sys.stdin):
     held = json.loads(line, object_pairs_hook=once)
-    if "generated" in held:
-        made = held["generated"]["paths"]
-        if not isinstance(made, list) or not all(
-                isinstance(p, str) and p and not re.search(r"[\x00-\x1f*?[\\]|^/|(^|/)\.\.(/|$)", p)
-                for p in made):
-            sys.exit(1)
-        paths += made
-print("\n".join(paths))' > "$HYG_TMP/generated" 2> /dev/null && return 0
+    made = held["generated"]["paths"] if "generated" in held else []
+    if not isinstance(made, list) or not all(
+            isinstance(p, str) and p and not re.search(r"[\x00-\x1f*?[\\]|^/|(^|/)\.\.(/|$)", p)
+            for p in made):
+        sys.exit(1)
+    lists.append(sorted(made))
+if any(made != lists[0] for made in lists):  # two rows of one checkout disagree; one that declares nothing does too
+    sys.exit(1)
+print("\n".join(lists[0] if lists else []))' > "$HYG_TMP/generated" 2> /dev/null && return 0
   : > "$HYG_TMP/generated"
-  hyg_note "generated declaration not read: it is no list of plain relative paths, so ignored files keep each worktree"
+  hyg_note "generated declaration not read: it is no list of plain relative paths, or two rows disagree, so ignored files keep each worktree"
 }
 
 # Drops the ignored entries of `git status --porcelain --ignored=matching`
