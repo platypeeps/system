@@ -29,12 +29,15 @@ import subprocess
 import tempfile
 import unittest
 
+import profile_commit
 from tests import fixture_config
 
 HERE = pathlib.Path(__file__).resolve().parent
 FOLDER = HERE.parent
 ROOT = FOLDER.parent
 HOST = "fixturehost"
+# The subject profile-autocapture commits with, so a reworded one fails here.
+CAPTURED = profile_commit.MESSAGE
 
 # The repository folders these cases read: the script itself, lib/, the
 # folders the envs stage seeds (ENVS) and the job examples the cron stage
@@ -1256,7 +1259,7 @@ class CronJobRefreshFromExample(Case):
         self.config_git("push", "-qu", "origin", "main")
         return self.config_git("rev-parse", "HEAD").strip()
 
-    def config_commit(self, files):
+    def config_commit(self, files, message="config"):
         """One commit of `files`, path to text; None removes the path."""
         for path, text in files.items():
             if text is None:
@@ -1265,7 +1268,7 @@ class CronJobRefreshFromExample(Case):
                 path.parent.mkdir(exist_ok=True)
                 path.write_text(text)
             self.config_git("add", "-A", "--", str(path))
-        self.config_git("commit", "-q", "--allow-empty", "-m", "config")
+        self.config_git("commit", "-q", "--allow-empty", "-m", message)
 
     def root_lines(self):
         """What the repos stage says of the config root, applied or not."""
@@ -1290,7 +1293,7 @@ class CronJobRefreshFromExample(Case):
         lines = self.root_lines()
         self.assertEqual(len(lines), 2, lines)
         for line in lines:
-            self.assertIn("1 unpushed commit(s) of replaced job copies alone", line)
+            self.assertIn("1 unpushed commit(s) of replaced job copies or captured rosters alone", line)
             self.assertNotIn("DIFFERS", line)
         # The next run finds nothing to do.
         head = self.config_git("rev-parse", "HEAD")
@@ -1327,7 +1330,7 @@ class CronJobRefreshFromExample(Case):
                 for step in after if isinstance(after, list) else [after]:
                     self.config_commit(step)
                 line = self.root_lines()[0]
-                self.assertEqual("of replaced job copies alone" in line, quiet, line)
+                self.assertEqual("of replaced job copies or captured rosters alone" in line, quiet, line)
                 self.assertEqual("DIFFERS" in line, not quiet, line)
         self.config_git("reset", "-q", "--hard", base)
         self.config_git("push", "-qf", "origin", "main")
@@ -1335,6 +1338,56 @@ class CronJobRefreshFromExample(Case):
         self.copy.chmod(0o755)
         self.config_git("commit", "-qam", "mode")
         self.assertIn("DIFFERS", self.root_lines()[0])
+
+    def test_only_the_capture_jobs_own_commit_is_no_drift(self):
+        """sd:16050: profile-autocapture commits a roster and pushes nothing,
+        and that commit alone read as drift until someone pushed it."""
+        base = self.config_repository(self.old)
+        roster = self.profiles / "personal.cron"
+        added = {roster: f"{OTHER_JOB}\nadded-by-hand\n"}
+        new = {self.profiles / "personal.cask": "added-by-hand\n"}
+        mine = {self.config / "mine.txt": "mine\n"}
+        for name, commits, quiet in (
+                ("one capture", [(added, CAPTURED)], True),
+                ("a capture of a new roster", [(new, CAPTURED)], True),
+                ("a capture and a replaced copy", [(added, CAPTURED), ({self.copy: self.current}, "config")], True),
+                ("a capture, then one by hand", [(added, CAPTURED), (mine, "config")], False),
+                ("one by hand, then a capture", [(mine, "config"), (added, CAPTURED)], False),
+                ("a roster by hand", [(added, "config")], False),
+                ("a longer subject", [(added, f"{CAPTURED} and more")], False),
+                ("the subject in the body", [(added, f"config\n\n{CAPTURED}")], False),
+                ("another file too", [({**added, **mine}, CAPTURED)], False),
+                ("a common file", [({self.profiles / "common.brew": "added\n"}, CAPTURED)], False),
+                ("a file in a folder", [({self.profiles / "personal.d/x": "added\n"}, CAPTURED)], False),
+                ("a roster removed", [({roster: None}, CAPTURED)], False)):
+            with self.subTest(name):
+                self.config_git("reset", "-q", "--hard", base)
+                for files, message in commits:
+                    self.config_commit(files, message)
+                lines = self.root_lines()
+                self.assertEqual(len(lines), 2, lines)
+                for line in lines:
+                    self.assertIn(f"{len(commits)} unpushed commit(s)", line)
+                    self.assertEqual("captured rosters alone" in line, quiet, line)
+                    self.assertEqual("DIFFERS" in line, not quiet, line)
+
+        self.config_git("reset", "-q", "--hard", base)
+        roster.chmod(0o755)
+        self.config_git("commit", "-qam", CAPTURED)
+        self.assertIn("DIFFERS", self.root_lines()[0])
+
+    def test_status_counts_no_drift_for_a_captured_roster(self):
+        self.config_repository(self.old)
+
+        def drift():
+            out = self.run_script("status").stdout
+            return int(re.search(r"(?m)^drift +: (\d+) item", out)[1])
+
+        before = drift()
+        self.config_commit({self.profiles / "personal.cask": "added-by-hand\n"}, CAPTURED)
+        self.assertEqual(drift(), before)
+        self.config_commit({self.config / "mine.txt": "mine\n"})
+        self.assertEqual(drift(), before + 1)
 
     def test_a_replaced_copy_behind_the_remote_is_differs(self):
         """A root both ahead and behind takes no pull, so it is no quiet line."""
