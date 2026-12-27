@@ -828,8 +828,6 @@ def git_target(words, cwd, variables, spend):
         elif words[i] in ("-c", "--config-env") and i + 1 < len(words):
             configured = True
             i += 2
-        elif words[i] in ("--git-dir", "--work-tree", "--namespace", "--attr-source"):
-            i += 2  # its value is the next word, not the verb
         else:
             configured |= words[i].startswith("--config-env=")
             i += 1
@@ -1407,12 +1405,15 @@ class Reader:
             # a read verb takes diff and log options, and `--output` writes a
             # file (`--outp` and shorter are ambiguous with --output-indicator-*,
             # so git refuses them); a word the reader cannot know may be it.
-            # `merge-base` takes no option that writes: past that verb, spelled
-            # plainly, a word is a commit whatever it holds (sd:15818)
-            read = command[1:at + 1] if verb == "merge-base" else command[1:]
+            # `merge-base` takes no option that writes: a word the reader
+            # cannot know is a commit there (sd:15818). Only behind plain -C
+            # folders, as merge-base may be another option's value.
+            before = [word.translate(LITERAL) for word in command[1:at]]
+            commits = verb == "merge-base" and set(before[::2]) <= {"-C"} and all(
+                re.fullmatch(r"[\w./~@+ -]+", folder) for folder in before[1::2])
             writes = verb in GIT_WRITES or any(
-                UNKNOWN in piece or piece.translate(LITERAL).split("=")[0] == "--output"
-                for word in read for piece in fields(word, variables, None, self.spend))
+                UNKNOWN in piece and not commits or piece.translate(LITERAL).split("=")[0] == "--output"
+                for word in command[1:] for piece in fields(word, variables, None, self.spend))
             for folder in folders if writes else ():
                 if folder is None:
                     self.spend.note("git writes in a folder it cannot know")

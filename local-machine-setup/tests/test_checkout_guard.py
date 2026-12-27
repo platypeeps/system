@@ -384,9 +384,14 @@ class CheckoutGuard(unittest.TestCase):
                         f"read X; git -C {root} -$X merge-base merge-base HEAD",
                         f"read X; git -C {root} -c core.pager=$X merge-base HEAD origin/main",
                         f"read X; git -C {root} merge-base HEAD $X > {root}/out.txt",
-                        # the option's value is not the verb
+                        # merge-base may be an option's value, and the verb another word
                         f"git -C {root} --namespace merge-base log -1 --output=README.md",
-                        f"git -C {root} --namespace log commit -m x",
+                        f"git -C {root} --shallow-file merge-base log -1 --output=README.md",
+                        f"git -C {root} --namespace {{ns,log}} -S merge-base -1 --output=README.md",
+                        f"git -C {root} --{{no-advice,namespace}} merge-base log -1 --output=README.md",
+                        f'X=""; git -C {root} --namespace $X merge-base log -1 --output=README.md',
+                        f"read X; git -C {root} --namespace merge-base log -1 $X",
+                        f"read X; git -C {root} -C {{.,merge-base}} log $X",
                         f"read X; git -C {root} merge $X"):
             with self.subTest(command=command):
                 self.assertDenied(self.bash(command), root)
