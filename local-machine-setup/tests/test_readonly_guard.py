@@ -796,6 +796,12 @@ class Aws(Base):
             (f"export AWS_PROFILE={WORK}; unset AWS_PROFILE; {remove}", "ask"),
             (f"export AWS_PROFILE={HOBBY}; . ./env.sh; {remove}", "ask"),
             (f'X={HOBBY}; AWS_PROFILE=$X {remove}', "ask"),
+            # An assignment held in another variable sets the profile once it is expanded.
+            (f'setting=AWS_PROFILE={WORK}; env "$setting" {secret}', "ask"),
+            (f'setting="AWS_PROFILE={WORK}"; export "$setting"; {secret}', "ask"),
+            (f'settings=(AWS_PROFILE={WORK}); env "${{settings[@]}}" {secret}', "ask"),
+            # A longer name that holds the variable's name is another variable.
+            (f"echo MY_AWS_PROFILE_SUFFIX; {secret}", "allow"),
             # The run's own prefix, and an export that opens the line, are certain.
             (f"AWS_PROFILE={WORK}; AWS_PROFILE={HOBBY} {remove}", "allow"),
             (f"x=$(AWS_PROFILE={HOBBY} {secret})", "allow"),
