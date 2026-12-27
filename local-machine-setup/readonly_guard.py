@@ -108,7 +108,7 @@ AWS_VALUE = {"--region", "--output", "--endpoint-url", "--query", "--ca-bundle",
 # The names aws takes its profile from, in the CLI's order, and what starts
 # it without the session's environment.
 AWS_NAMES = ("AWS_PROFILE", "AWS_DEFAULT_PROFILE")
-AWS_ENV_RESET = re.compile(r"\benv\s+-|\bsudo\b")
+AWS_ENV_RESET = re.compile(r"\benv\s+-|\bsudo\b|\bunset\b")
 # With no option, these hand their environment to aws as it is; any other word may change it.
 AWS_KEEPS_ENV = re.compile(r"builtin|command|env|exec|nice|nohup|proxy|rtk|time|timeout|[\d.]+[smhd]?")
 AWS_FLAGS = {"--debug", "--no-verify-ssl", "--no-paginate", "--no-sign-request",
@@ -410,7 +410,7 @@ class Walk(walker.Shell):
         # A nested shell runs inside this call, in the environment its wrapper left.
         wrapped = self.protected["aws_wrapped"]
         told = [os.path.basename(w) for w in words if not ASSIGN.fullmatch(w)]
-        before = itertools.takewhile(lambda w: w != "aws" and w not in walker.SHELLS, told)
+        before = itertools.takewhile(lambda w: w != "aws", told)
         if not all(map(AWS_KEEPS_ENV.fullmatch, before)):
             self.protected["aws_wrapped"] = True
         try:

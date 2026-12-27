@@ -848,6 +848,7 @@ class Aws(Base):
                     (f"export AWS_PROFILE={HOBBY}; {secret}", "allow")])
         # Nothing hands the session's profile to an aws that env or sudo starts bare.
         self.table([(f"env -i {remove}", "ask"), (f"env '-i' {remove}", "ask"),
+                    (f"zsh -c 'unset -m \"AWS_*\"; {remove}'", "ask"), (f"unset -m 'AWS_*'; {remove}", "ask"),
                     (f"'env' -i sh -c '{remove}'", "ask"), (f"sudo {remove}", "ask"), (remove, "allow")],
                    {"AWS_PROFILE": HOBBY})
 
