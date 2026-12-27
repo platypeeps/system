@@ -1084,15 +1084,15 @@ class NightTriage(unittest.TestCase):
         # sd:15466: one hub timeout at 08:51 failed the whole run.
         down = "sd: the sd hub at hub.example.test:8769 is unreachable: at 192.0.2.1: timed out"
         night_triage, sd, log = self.flaky_sd(2, down)
-        with mock.patch.object(night_triage.time, "sleep") as sleep:
+        with mock.patch.object(night_triage, "time") as clock:
             self.assertEqual(night_triage.sd(sd, "reports", "list"), "[]\n")
         self.assertEqual(len(log.read_text().splitlines()), 3)
-        self.assertEqual([c.args[0] for c in sleep.call_args_list], list(night_triage.HUB_WAITS[:2]))
+        self.assertEqual([c.args[0] for c in clock.sleep.call_args_list], list(night_triage.HUB_WAITS[:2]))
 
     def test_a_hub_down_past_every_wait_fails_and_says_how_long(self):
         down = "sd: the sd hub at hub.example.test:8769 is unreachable: timed out"
         night_triage, sd, log = self.flaky_sd(99, down)
-        with mock.patch.object(night_triage.time, "sleep"), self.assertRaises(RuntimeError) as raised:
+        with mock.patch.object(night_triage, "time"), self.assertRaises(RuntimeError) as raised:
             night_triage.sd(sd, "task", "show", "1", "--json")
         self.assertEqual(len(log.read_text().splitlines()), len(night_triage.HUB_WAITS) + 1)
         self.assertIn("is unreachable", str(raised.exception))
@@ -1104,24 +1104,25 @@ class NightTriage(unittest.TestCase):
         # past the step's bound and, unbounded after a failure, the job's.
         down = "sd: the sd hub at hub.example.test:8769 is unreachable: timed out"
         night_triage, sd, log = self.flaky_sd(99, down)
-        with mock.patch.object(night_triage.time, "sleep") as sleep:
+        # The module's own clock: `subprocess` may poll a child that just ended with time.sleep(0.001).
+        with mock.patch.object(night_triage, "time") as clock:
             for item in ("1", "2"):
                 with self.assertRaises(RuntimeError):
                     night_triage.sd(sd, "task", "show", item, "--json")
-        self.assertEqual([c.args[0] for c in sleep.call_args_list], list(night_triage.HUB_WAITS))
+        self.assertEqual([c.args[0] for c in clock.sleep.call_args_list], list(night_triage.HUB_WAITS))
         self.assertEqual(len(log.read_text().splitlines()), len(night_triage.HUB_WAITS) + 2)
 
     def test_a_write_or_another_error_is_never_asked_again(self):
         # A session that ended mid-request may have landed the note.
         down = "sd: the sd hub at hub.example.test:8769 is unreachable: session ended"
         night_triage, sd, log = self.flaky_sd(1, down)
-        with mock.patch.object(night_triage.time, "sleep") as sleep, self.assertRaises(RuntimeError):
+        with mock.patch.object(night_triage, "time") as clock, self.assertRaises(RuntimeError):
             night_triage.sd(sd, "task", "note", "1", "a note")
         night_triage, sd, log = self.flaky_sd(99, "sd: database unavailable")
-        with mock.patch.object(night_triage.time, "sleep"), self.assertRaises(RuntimeError):
+        with mock.patch.object(night_triage, "time"), self.assertRaises(RuntimeError):
             night_triage.sd(sd, "reports", "list")
         self.assertEqual(len(log.read_text().splitlines()), 2)
-        sleep.assert_not_called()
+        clock.sleep.assert_not_called()
 
     def test_the_hub_down_line_is_the_pinned_pack_s(self):
         source = (pinned_pack() / "lib/sd_db/remote.py").read_text()
