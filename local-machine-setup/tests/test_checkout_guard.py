@@ -340,32 +340,6 @@ class CheckoutGuard(unittest.TestCase):
                 self.assertDenied(self.bash(command), self.system)
         self.assertEqual(self.bash(f"git -C {self.system} log --oneline -3"), "allow")
 
-    def test_a_comparison_in_an_arithmetic_expansion_opens_no_file(self):
-        """sd:15818: the reader took the `>` of `$(( 3 > 2 ))` as a
-        redirect to a file named 2 and refused the line in a lane
-        checkout. bash reads `$((` as arithmetic when its `))` stands
-        together and the parentheses between pair up."""
-        for command in ("echo $(( 3 > 2 ))", "echo $((3>2))",
-                        "n=5; if [ $(( n > 2 )) -eq 1 ]; then echo big; fi",
-                        "x=$(( (1 > 0) ? 2 : 3 )); echo $x", "echo $(( 8 >> 1 ))"):
-            with self.subTest(command=command):
-                self.assertEqual(self.bash(command, cwd=self.system, fixed=True), "allow")
-        # 13554b17 did not read a `$((` in double quotes; the guard after it did.
-        self.assertEqual(self.bash('echo "$(( 3 >= 2 ))"', cwd=self.system), "allow")
-        # A real redirect, and each `$((` bash runs as commands, still write.
-        for command in ("echo $(( 3 > 2 )) > out.txt",
-                        "echo $(( 3 > 2 )); echo hi > out.txt",
-                        "echo $(( $(echo 3 > out.txt) > 2 ))",
-                        "echo $((echo a > out.txt); (echo b))",
-                        "echo $((echo a > out.txt) )",
-                        "echo $( (echo a > out.txt))",
-                        "echo $(( $(case x in x) echo 1;; esac) > out ))",
-                        "echo $(( ')' > 2 )) > out.txt",
-                        "echo $(( 3 > 2 )) $( (echo a > out.txt))",
-                        "(( 3 > 2 )) > out.txt"):
-            with self.subTest(command=command):
-                self.assertDenied(self.bash(command, cwd=self.system), self.system)
-
     def test_merge_base_reads_whatever_commit_a_loop_names(self):
         """sd:15818, second instance: `git merge-base` takes no option
         that writes, so a commit the reader cannot know, as a loop over

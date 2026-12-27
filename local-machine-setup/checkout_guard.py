@@ -24,8 +24,7 @@ agents write, so a copy of this file run from one protects nothing there.
   name and follows both (sd:14132). And `NAME=value`, alone or after `export`, sets `$NAME` for later
   commands; a name `readonly`, `declare`, `typeset`, `local` or
   `export -n` touches is unknown, and so is every name after a bare
-  `readonly`. A quoted or escaped operator is plain text, and so is a
-  `>` inside a `$(( ))` bash reads as arithmetic (sd:15818). Fetch,
+  `readonly`. A quoted or escaped operator is plain text. Fetch,
   worktree, branch, `stash list|show` and every read pass, but one
   given `--output`, `-c`, `--config-env` or a word the reader cannot know;
   `merge-base` takes such a word after the verb, where it is a commit.
@@ -498,21 +497,16 @@ def shield(command):
     return scan(command, 0)[0]
 
 
-def scan(command, i, nest=(), closer=False, arith=False):
+def scan(command, i, nest=(), closer=False):
     """(shielded text, index) for COMMAND from I; with CLOSER, up to and past the
     `)` that closes a `$(`.
 
     NEST holds the open `(`, and the `((`, `$[` and `${` forms, in which `<<`
     is a shift or text, not a here-document. CASES holds the NEST depth of
     each open `case`, where a `)` ends a pattern.
-
-    ARITH, for the text after a `$((`: when bash reads it as arithmetic
-    (`paired`), a `>` in it compares or shifts and opens no file, so it
-    hides from the lexer (sd:15818). A `$( )` inside keeps its own.
     """
     out, quote, depth, opened, bodies = [], None, 0, 0, []
     nest, cases, boundary = list(nest), [], True
-    start, shut, greater = i, None, []
     while i < len(command):
         char = command[i]
         if quote != "'" and (command.startswith("$(", i) or char == "`"):
@@ -610,36 +604,17 @@ def scan(command, i, nest=(), closer=False, arith=False):
             if char == ")" and cases and cases[-1] == len(nest):
                 pass  # a `case` pattern ends
             elif char == ")" and not nest and closer:
-                if arith and shut == i - 1 and paired(command[start:shut]):
-                    for at in greater:
-                        out[at] = hide(">")
                 return "".join(out), i + 1
             elif nest and char == CLOSE[nest[-1]]:
                 nest.pop()
-                shut = i if shut is None and not nest else shut  # where the first `(` closed
             elif char == "(":
                 nest.append("a(" if command[i + 1:i + 2] == "(" or nest[-1:] == ["a("] else "(")
             elif char in "[{" and (out[-1:] == ["$"] or nest[-1:] in (["a["], ["{"])):
                 nest.append("a[" if char == "[" else "{")
-            if char == ">":
-                greater.append(len(out))
             out.append(";" if char == "\n" else char)
         boundary = quote is None and (char.isspace() or char in ";&|(")
         i += 1
     return "".join(out), i
-
-
-def paired(body):
-    """True when bash reads `$((BODY))` as arithmetic, not as a `$( )` of
-    subshells: its parentheses pair up in order (chk_arithsub in bash's
-    subst.c). bash skips quoted text there; a quote, backslash or
-    backquote here reads as not paired, which keeps the refusal."""
-    depth = 0
-    for char in body:
-        depth += (char == "(") - (char == ")")
-        if depth < 0 or char in "'\"\\`":
-            return False
-    return depth == 0
 
 
 def escape(match):
@@ -666,7 +641,7 @@ def substitution(command, i, quote):
                       command[i + 1:end])
         return "$(" + scan(body, 0)[0] + ")", end + 1
     if command.startswith("$((", i):
-        text, end = scan(command, i + 3, ["a("], True, True)
+        text, end = scan(command, i + 3, ["a("], True)
         return "$((" + text + ")", end
     text, end = scan(command, i + 2, (), True)
     return "$(" + text + ")", end
