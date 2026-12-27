@@ -366,13 +366,17 @@ def main(argv):
     except Refused as refusal:
         if verb == "refresh" and refusal.busy and env.get("REPO_SYNC_DEFER_BUSY") == "1":
             return defer(env, refusal)
+        marker = state_home(env) / "repo-sync" / "follow-intent"
         if verb == "follow" and refusal.busy:
             print(f"repo-sync.sh follow: skipped, nothing moved: {refusal}; the next run tries again")
+            # A note, not a failure: busy ticks said nothing of the move
+            # an earlier follow left unfinished (sd:15895).
+            if marker.exists():
+                print(f"follow  : an earlier follow is unfinished ({marker}); this run did not finish it")
             return 0
         print(f"repo-sync.sh {verb}: refused, nothing moved: {refusal}", file=sys.stderr)
         # follow's grade, as its own refusals print it (follow_safe in
         # repo-sync.sh): not beside the marker of an unfinished follow.
-        marker = state_home(env) / "repo-sync" / "follow-intent"
         if verb == "follow" and marker.exists():
             print(f"follow  : an earlier follow is unfinished ({marker}), so this run does not say the data is safe")
         elif verb == "follow":

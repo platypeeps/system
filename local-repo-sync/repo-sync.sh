@@ -2201,15 +2201,28 @@ follow_hub() {
   echo "follow: running the refresh make post-merge deferred ($REFRESH_DEFERRED)"
   ssh_preflight || true
   h_rc=0
-  GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes" \
+  # tee keeps the refresh's lines for the grade below. Its exit code comes
+  # by file: a pipeline answers with tee's.
+  { GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes" \
     REPO_SYNC_LANES_ONLY=1 REPO_SYNC_DEFER_BUSY=1 REPO_SYNC_DRAIN_WAIT="${REPO_SYNC_DRAIN_WAIT:-60}" \
-    sh "$DIR/repo-sync.sh" refresh "$h_sys" "$h_pack" < /dev/null || h_rc=$?
+    sh "$DIR/repo-sync.sh" refresh "$h_sys" "$h_pack" < /dev/null || echo "$?" > "$TMPD/hub.rc"; } \
+    | tee "$TMPD/hub.out"
+  [ ! -s "$TMPD/hub.rc" ] || h_rc=$(cat "$TMPD/hub.rc")
   if [ "$h_rc" -ne 0 ]; then
     deferral_age
+    # A checkout back_to could not put back leaves system and the pack
+    # split: that is not data safe, and the line names it (sd:15895). No
+    # sha in it, so a repeat folds into the open report. Lines that do
+    # not read prove nothing, so they say safe neither.
     # A refresh intent record left means services stopped on a restore
     # that did not finish: that pages, so no data-safe line.
-    [ -e "$REFRESH_INTENT" ] ||
+    if ! h_split=$(sed -n 's/^!!! failed: cannot put \(.*\) back at [0-9a-f]*; by hand: .*/\1/p' "$TMPD/hub.out" 2> /dev/null); then
+      echo "follow: the deferred refresh's lines were not read, so this run does not say the data is safe"
+    elif [ -n "$h_split" ]; then
+      echo "SD_REPORT_ATTENTION: deferred refresh could not put $(printf '%s' "$h_split" | tr '\n' ' ') back; system and the pack may be split, and the line above names the hand command; $REFRESH_DEFERRED stays and the next run refreshes again"
+    elif [ ! -e "$REFRESH_INTENT" ]; then
       echo "SD_REPORT_ATTENTION: data safe, one step failed: deferred refresh exited $h_rc; $REFRESH_DEFERRED stays and the next run refreshes again"
+    fi
     return "$h_rc"
   fi
   # Exit 0 with the marker rewritten: a busy lane deferred it again, or a
