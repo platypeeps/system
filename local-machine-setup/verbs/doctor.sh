@@ -443,22 +443,29 @@ cmd_doctor() {
   fi
 
   if command -v brew >/dev/null 2>&1; then
-    # brew doctor exits 1 on a warning; Homebrew's Intel one is no finding,
-    # so a run that warns of nothing else is clean (sd:4943). Any other exit,
-    # a timeout among them, is no answer.
-    bd_rc=0
+    # brew doctor exits 1 on a warning. Three are no finding: Homebrew's
+    # Intel one (sd:4943), a name a tap shares with core, and the rust the
+    # brew stage unlinks beside rustup (sd:16074). Each other one gets a line.
+    # Any other exit, a timeout among them, is no answer.
+    bd_rc=0 bd_left=
     bd_out=$(bound_step 600 brew doctor 2>&1) || bd_rc=$?
     if [ "$bd_rc" -eq 1 ] && printf '%s\n' "$bd_out" | grep -q '^Warning:'; then
-      command -v st_drop_platform_warning >/dev/null 2>&1 || . "$ROOT/lib/brew_unlinked.sh"
-      if bd_out=$(printf '%s\n' "$bd_out" | st_drop_platform_warning) \
-          && ! printf '%s\n' "$bd_out" | grep -q '^Warning:'; then
-        bd_rc=0
+      . "$ROOT/lib/brew_unlinked.sh"
+      bd_rc=0
+      bd_out=$(printf '%s\n' "$bd_out" | st_drop_platform_warning) || bd_rc=$?
+      bd_out=$(printf '%s\n' "$bd_out" | st_drop_same_name_warnings) || bd_rc=$?
+      if printf '%s\n' "$bd_out" | st_unlinked_kegs - | grep -qx rust &&
+         bound_step 60 brew list --formula rustup >/dev/null 2>&1; then
+        bd_out=$(printf '%s\n' "$bd_out" | st_drop_unlinked_keg rust) || bd_rc=$?
       fi
+      bd_left=$(printf '%s\n' "$bd_out" | st_warning_lines) || bd_rc=$?
     fi
-    if [ "$bd_rc" -eq 0 ]; then
-      echo "  ok      brew doctor clean"
+    if [ "$bd_rc" -ne 0 ]; then
+      echo "  WARN    brew doctor failed (exit $bd_rc) — run: brew doctor"
+    elif [ -n "$bd_left" ]; then
+      printf '%s\n' "$bd_left" | sed 's/^/  WARN    brew doctor: /; s/$/ — run: brew doctor/'
     else
-      echo "  WARN    brew doctor has warnings — run: brew doctor"
+      echo "  ok      brew doctor clean"
     fi
   else
     echo "  FAIL    brew missing — https://brew.sh"
