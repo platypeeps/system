@@ -161,7 +161,7 @@ tmpdisk_untrap() {
 
 # Gives the root its write bits and the ready mark back.
 tmpdisk_reopen() { # mount
-  chmod ug+w "$1" && : > "$1/.tmpdisk-ready" || { note_failure "mark $1 ready again" 1; return 1; }
+  chmod ug+w "$1" && touch "$1/.tmpdisk-ready" || { note_failure "mark $1 ready again" 1; return 1; }
 }
 
 # Names who holds the disk, one line; empty when lsof names none. Read

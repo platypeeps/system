@@ -619,6 +619,16 @@ exec /bin/mv "$@"
             "FAKE_LSOF": f"p77\ncpython3\nf1\nn{self.mount}/sd-tests-7-example/x\n"}, **self.BLOATED)
         self.assert_skipped(lines, "in use by python3 (pid 77, 1 handles) in sd-tests-7-example")
 
+    def test_a_mark_that_is_a_link_leaves_its_target_as_it_was(self):
+        self.bloated_disk()
+        (self.mount / "sd-tests-7-example").mkdir()
+        kept = self.fake / "kept"
+        kept.write_text("operator data\n")
+        (self.mount / ".tmpdisk-ready").unlink()
+        (self.mount / ".tmpdisk-ready").symlink_to(kept)
+        self.run_stage("--apply", **self.BLOATED)
+        self.assertEqual(kept.read_text(), "operator data\n")
+
     # Review of build 4239: a handle anywhere on the disk made every entry
     # "in use". Only a holder of that entry counts; the markers' and the
     # root's holders (fseventsd, mds, a shell's cwd) prove nothing.
