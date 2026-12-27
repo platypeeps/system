@@ -616,32 +616,45 @@ cc_example_bytes() {
     || cron_copy_from_example "$cc_root/$1" "$(basename "$1" .job)"
 }
 
-# cc_ahead_is_copies: each change of each unpushed commit replaces one
-# version of an example job by another, as cron_copy_commit does
-# (sd:16025). The examples hold those lines, so nothing of the operator's
-# waits for a push. A job added, moved, removed or given another mode is
-# the operator's choice of where it runs, whatever bytes it holds.
-cc_ahead_is_copies() {
-  cac_changes=$(git -c core.quotepath=off -C "$cc_root" log -m --raw --no-renames --no-abbrev \
-    --format= '@{u}..HEAD' 2>/dev/null) || return 1
-  [ -n "$cac_changes" ] || return 1
-  cac_blob=$(mktemp) || return 1
-  cac_rc=0
-  # One line a change: `:100644 100644 <old blob> <new blob> M<TAB><path>`.
-  while read -r cac_was cac_mode cac_old cac_new cac_kind cac_path; do
-    [ -n "$cac_was" ] || continue
-    case $cac_path in cron-jobs/jobs/?*.job) ;; *) cac_rc=1 ;; esac
-    [ "$cac_kind$cac_was" = "M:$cac_mode" ] || cac_rc=1
-    for cac_id in "$cac_old" "$cac_new"; do
-      [ "$cac_rc" = 0 ] || break 2
-      { git -C "$cc_root" cat-file blob "$cac_id" > "$cac_blob" 2>/dev/null &&
-        cron_copy_from_example "$cac_blob" "$(basename "$cac_path" .job)"; } || cac_rc=1
+# cc_ahead_is_ours: a job here made each change of each unpushed commit, so
+# nothing of the operator's waits for a push. Two kinds count:
+# - one version of an example job replaced by another, as cron_copy_commit
+#   does (sd:16025); the examples hold those lines. A job added, moved,
+#   removed or given another mode is the operator's choice of where it
+#   runs, whatever bytes it holds.
+# - a roster of this profile written or added by a commit with
+#   profile_commit.py's MESSAGE: the next capture writes it again (sd:16050).
+cc_ahead_is_ours() {
+  # A commit is `= <subject>`, then one line a change:
+  # `:100644 100644 <old blob> <new blob> M<TAB><path>`.
+  cao_log=$(git -c core.quotepath=off -C "$cc_root" log -m --raw --no-renames --no-abbrev \
+    --format='= %s' '@{u}..HEAD' 2>/dev/null) || return 1
+  printf '%s\n' "$cao_log" | grep -q '^:' || return 1
+  cao_blob=$(mktemp) || return 1
+  cao_rc=0
+  cao_subject=
+  while read -r cao_was cao_rest; do
+    case $cao_was in '') continue ;; =) cao_subject=$cao_rest; continue ;; esac
+    read -r cao_mode cao_old cao_new cao_kind cao_path <<CAO_CHANGE
+$cao_rest
+CAO_CHANGE
+    case "$cao_was $cao_mode $cao_kind $cao_path" in
+      */profiles/*/*) ;;
+      ":100644 100644 M machine-setup/profiles/$PROFILE."?* | ":000000 100644 A machine-setup/profiles/$PROFILE."?*)
+        [ "$cao_subject" != "profile-autocapture: record additive roster changes" ] || continue ;;
+    esac
+    case $cao_path in cron-jobs/jobs/?*.job) ;; *) cao_rc=1 ;; esac
+    [ "$cao_kind$cao_was" = "M:$cao_mode" ] || cao_rc=1
+    for cao_id in "$cao_old" "$cao_new"; do
+      [ "$cao_rc" = 0 ] || break 2
+      { git -C "$cc_root" cat-file blob "$cao_id" > "$cao_blob" 2>/dev/null &&
+        cron_copy_from_example "$cao_blob" "$(basename "$cao_path" .job)"; } || cao_rc=1
     done
-  done <<CAC_EOF
-$cac_changes
-CAC_EOF
-  rm -f "$cac_blob"
-  return "$cac_rc"
+  done <<CAO_EOF
+$cao_log
+CAO_EOF
+  rm -f "$cao_blob"
+  return "$cao_rc"
 }
 
 # cc_is_held REL: an untracked seed (cc_example_bytes) whose path
@@ -841,12 +854,12 @@ config_clone() {
   if [ "$cc_ahead" -gt 0 ]; then
     # Behind as well, the root takes no pull until someone pushes.
     cc_quiet=
-    if cc_ahead_is_copies; then
+    if cc_ahead_is_ours; then
       [ "$APPLY" -ne 1 ] || cc_fetch || :
       [ "$(git -C "$cc_root" rev-list --count 'HEAD..@{u}' 2>/dev/null)" != 0 ] || cc_quiet=1
     fi
     if [ -n "$cc_quiet" ]; then
-      echo "  --      config root $cc_root has $cc_ahead unpushed commit(s) of replaced job copies alone; they go with your next push"
+      echo "  --      config root $cc_root has $cc_ahead unpushed commit(s) of replaced job copies or captured rosters alone; they go with your next push"
     else
       echo "  DIFFERS config root $cc_root has $cc_ahead unpushed commit(s); push them"
     fi
