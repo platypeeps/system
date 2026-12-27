@@ -5165,7 +5165,8 @@ class StalledFolderTest(unittest.TestCase):
                 self.assertIn(f"SD_REPORT_ATTENTION: last error line: {cause}", log)
                 self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: job setup", log)
 
-    def test_a_signal_to_the_runner_ends_the_wait(self):
+    def signalled(self, send):
+        """The log of a run whose wait hangs until send(runner, bound's pid)."""
         self.left.write_text("0")
         runner = subprocess.Popen(
             ["sh", str(self.fx.folder / "cron-jobs.sh"), "exec", "demo"], stdout=subprocess.DEVNULL,
@@ -5174,19 +5175,30 @@ class StalledFolderTest(unittest.TestCase):
                  "SYSTEM_TOOLS_CONFIG": str(self.fx.config), "SD_REPORT_BIN": "/usr/bin/true"})
         try:
             deadline = time.monotonic() + 20
-            while not any("/folder_ready.py" in command and "perl" not in command
-                          for _, command in self.fx.processes()):
+            while True:
+                waits = [(pid, command.startswith("perl")) for pid, command in self.fx.processes()
+                         if "/folder_ready.py" in command]
+                if {bound for _, bound in waits} == {True, False}:
+                    break
                 self.assertLess(time.monotonic(), deadline, "the wait never started")
                 time.sleep(0.05)
-            runner.terminate()
+            send(runner, next(pid for pid, bound in waits if bound))
             self.assertNotEqual(runner.wait(timeout=20), 0)
         finally:
             runner.kill()
             runner.wait()
-        log = (self.fx.logs / "demo.log").read_text()
-        self.assertIn("SD_REPORT_ATTENTION: interrupted by a signal to the runner", log)
-        self.assertFalse((self.vault / "runs").exists())
+        self.assertFalse((self.vault / "runs").exists(), "the job ran")
         self.assertEqual([c for _, c in self.fx.processes() if "/folder_ready.py" in c], [])
+        return (self.fx.logs / "demo.log").read_text()
+
+    def test_a_signal_to_the_runner_ends_the_wait(self):
+        log = self.signalled(lambda runner, bound: runner.terminate())
+        self.assertIn("SD_REPORT_ATTENTION: interrupted by a signal to the runner", log)
+
+    def test_an_interrupt_of_the_wait_starts_no_job(self):
+        """^C on a hand run reaches the bound, which exits 130; the shell goes on."""
+        log = self.signalled(lambda runner, bound: os.kill(bound, signal.SIGINT))
+        self.assertIn("FAILED rc=130", log)
 
 
 class RunReportTest(unittest.TestCase):

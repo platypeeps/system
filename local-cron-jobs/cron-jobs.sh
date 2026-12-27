@@ -2058,9 +2058,9 @@ cmd_exec() { # invoked by launchd (and by `run`)
   # macOS can hold each read under a protected folder and end it with
   # EINTR, and the job died on its first one (sd:16059). folder_ready.py
   # repeats a read of the folder until it answers, so the job still runs
-  # once. Only the bound's own 124 fails the run: a helper that could not
-  # run at all leaves the job as it was. EXEC_IN_JOB: a signal to the
-  # runner ends this wait as it ends a job.
+  # once. The bound's own 124 fails the run, and so does a signal (^C on a
+  # hand run); a helper that could not run at all leaves the job as it was.
+  # EXEC_IN_JOB: a signal to the runner ends this wait as it ends a job.
   local ready=0
   EXEC_IN_JOB=1
   st_bounded "$FOLDER_BOUND" python3 "$ROOT/folder_ready.py" "${JOB_DIR:-$HOME}" || ready=$?
@@ -2069,6 +2069,7 @@ cmd_exec() { # invoked by launchd (and by `run`)
     echo "cannot read JOB_DIR ${JOB_DIR:-$HOME}: no answer in ${FOLDER_BOUND}s (macOS holds the read or ends it with 'Interrupted system call'); the job did not start" >&2
     exit 1
   fi
+  [ "$ready" -le 128 ] || exit "$ready"
 
   cd "${JOB_DIR:-$HOME}" || {
     echo "[$job] JOB_DIR is not a usable directory: ${JOB_DIR:-$HOME}" >&2
