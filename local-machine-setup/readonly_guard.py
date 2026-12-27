@@ -711,20 +711,18 @@ class Walk(walker.Shell):
                 if value or is_dynamic(value):
                     return found + [value]
                 continue  # set empty, which aws reads as not set
-            uses = len(re.findall(rf"(?<!\w){name}(?!\w)", text))
-            # Named without a value, or an assignment another variable holds: untold.
-            if self.protected["aws_untold"] or re.search(
-                    rf"(?<!\w){name}(?![\w=])|=\(?[\"']?{name}=", text):
+            # Named with no value, or set inside a word (`x=AWS_PROFILE=y; env $x`): untold.
+            if self.protected["aws_untold"] or re.search(rf"{name}(?!=)|[^\s;&|(]{name}=", text):
                 return [walker.word("", True)]
             reset = AWS_ENV_RESET.search(text)
             opened = re.match(rf"\s*export\s+{name}=([\w.@:/+-]+)\s*(?:;|&&|\n)", text)
-            if opened and uses == 1 and not reset:
+            if opened and text.count(name) == 1 and not reset:
                 return found + [opened.group(1)]
             found += [v for n, v in self.protected["aws_words"] if n == name and (v or is_dynamic(v))]
             inherited = os.environ.get(name)
             if inherited:
                 found.append(inherited)
-                if not reset and not uses:
+                if not reset and name + "=" not in text:
                     return found
         return found + ["default"]
 
