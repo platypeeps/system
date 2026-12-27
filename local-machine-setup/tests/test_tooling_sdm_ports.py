@@ -41,7 +41,8 @@ a1.prod.example-web                          connected       https://a1.prod.exa
 prod-only-name
 prod.bad-port                                connected       127.0.0.1:99999   rawtcp
 """
-TARGETS = {"kube_contexts": ["*.prod.*"], "hosts": ["*.prod.example.test"], "ports": [10342, 11111]}
+TARGETS = {"kube_contexts": ["*.prod.*"], "hosts": ["*.prod.example.test"], "ports": [10342, 11111],
+           "aws_profiles": ["acme-*"]}
 
 
 class ParseTest(unittest.TestCase):

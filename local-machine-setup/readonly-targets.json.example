@@ -1,5 +1,6 @@
 {
   "kube_contexts": ["ro-cluster.example.test", "*-prod.example.test"],
   "hosts": ["*.ro.example.test"],
-  "ports": [10199]
+  "ports": [10199],
+  "aws_profiles": ["change-me-dev", "change-me-prod-*"]
 }
