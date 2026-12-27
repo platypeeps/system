@@ -73,6 +73,11 @@ tmpdisk_lock() {
   return 1
 }
 
+# Writes the ready mark new: through a link, `>` empties the link's target.
+tmpdisk_mark() { # mount
+  rm -f "$1/.tmpdisk-ready" && : > "$1/.tmpdisk-ready"
+}
+
 # Writes the markers, mounts again so FSEvents and Spotlight read them,
 # then marks the volume ready. A busy volume fails
 # the unmount and stays as it was; the next run tries again.
@@ -85,7 +90,7 @@ tmpdisk_remount() { # mount, APFS volume device
   for td_marker in $TMPDISK_MARKERS; do
     [ -f "$1/$td_marker" ] || { note_failure "diskutil mount $2 did not mount it at $1" 1; return 1; }
   done
-  : > "$1/.tmpdisk-ready" || { note_failure "mark $1 ready" 1; return 1; }
+  tmpdisk_mark "$1" || { note_failure "mark $1 ready" 1; return 1; }
 }
 
 tmpdisk_create() { # mount, sectors
@@ -161,7 +166,7 @@ tmpdisk_untrap() {
 
 # Gives the root its write bits and the ready mark back.
 tmpdisk_reopen() { # mount
-  chmod ug+w "$1" && : > "$1/.tmpdisk-ready" || { note_failure "mark $1 ready again" 1; return 1; }
+  chmod ug+w "$1" && tmpdisk_mark "$1" || { note_failure "mark $1 ready again" 1; return 1; }
 }
 
 # Names who holds the disk, one line; empty when lsof names none. Read
@@ -180,7 +185,8 @@ tmpdisk_unreclaimed() { # what
   echo "SD_REPORT_ATTENTION: sd-tmp reclaim on $(hostname -s): did not run: $1"
 }
 
-# Entries on the disk after the mark went: when a process holds a file
+# Entries on the disk before the mark goes, or after its root closed:
+# when a process holds a file
 # under each one, they are consumers, such as a test run, and a SKIP; an
 # entry no process holds is left behind, and drift, whatever else is
 # open on the disk: a holder of the root or the markers proves nothing
@@ -215,6 +221,12 @@ tmpdisk_recycle() { # mount, device, sectors
     echo "  SKIP    $1: ${td_busy:-the busy check failed}; the next run reclaims it"
     return 0
   fi
+  # Looked at before the mark goes, so an entry seen after the grace
+  # was made in it.
+  if tmpdisk_in_use "$1"; then
+    tmpdisk_entry "$1" "$1 holds an entry the stage did not write; the next run makes it again"
+    return
+  fi
   td_traps=$(trap)
   td_stop_mnt=$1
   trap 'tmpdisk_reopen "$td_stop_mnt"; rm -f "$TMPDISK_LOCK"; exit 129' HUP
@@ -223,9 +235,13 @@ tmpdisk_recycle() { # mount, device, sectors
   rm -f "$1/.tmpdisk-ready" || { note_failure "remove $1/.tmpdisk-ready" 1; tmpdisk_untrap; return 1; }
   sleep "$TMPDISK_GRACE"
   tmpdisk_untrap
+  # A consumer that read the mark made its folder in the grace: busy, as
+  # a running gate is, though it holds no file yet. As a finding, each
+  # hourly run that met a test start opened an alert (sd:15884).
   if tmpdisk_in_use "$1"; then
-    tmpdisk_entry "$1" "$1 holds an entry the stage did not write; the next run makes it again"
-    return
+    tmpdisk_reopen "$1" || return 1
+    echo "  SKIP    $1: a consumer made its folder during the grace; the next run reclaims it"
+    return 0
   fi
   # Unmarked and closed from here: a stop leaves a disk the next run's
   # remount opens and marks again.

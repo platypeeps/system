@@ -766,7 +766,20 @@ class RunnerStepFailureTest(unittest.TestCase):
         """A step whose wrapper is killed mid-run filed no report and
         sent no push. The runner's `data safe` grade held back the
         runner's push too, so nothing reached the phone."""
-        fx = self.parent_of("echo the copy differs; kill -9 \\$(ps -o ppid= -p \\$PPID)")
+        # The runner reads the step's output file the moment the wrapper
+        # dies, and tee may not have copied the line yet: at load 11 it
+        # had not (sd:15981). So the step kills only once its line is in
+        # that file, the wrapper's saved stdout (fd 3 of start_tee), and
+        # tee starts late here, as on a loaded machine.
+        fx = self.parent_of("true")
+        landed = fx.home / "landed.py"
+        landed.write_text("import os, time\nwhile b'the copy differs' not in os.pread(3, 65536, 0):\n"
+                          "    time.sleep(0.01)\n")
+        fx.write_job("child", 'JOB_SCHEDULE="manual"\n' f'JOB_COMMAND="echo the copy differs; python3 {landed}; '
+                              'kill -9 \\$(ps -o ppid= -p \\$PPID)"\n')
+        slow_tee = fx.quiet / "tee"
+        slow_tee.write_text(f'#!/bin/sh\nsleep 0.5\nexec {shutil.which("tee")} "$@"\n')
+        slow_tee.chmod(0o755)
         result = fx.exec_job("parent")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         log = (fx.logs / "parent.log").read_text()
@@ -7811,6 +7824,31 @@ class AbandonedRunTest(UnfinishedRunTest.__base__):
         self.assertEqual(done.returncode, 0, done.stdout)
         self.assertNotIn("abandoned", done.stdout)
         self.assertIn("hand run is in progress", done.stdout)
+
+    def test_status_prints_launchds_state_and_no_argument_or_environment(self):
+        """PIN (sd:15896). The night triage run reads a job's launchd
+        state through `status`, not `launchctl print`, which shows the
+        service's arguments and environment to the model."""
+        front = self.fx.tmp / "front"
+        front.mkdir()
+        (front / "launchctl").write_text(
+            "#!/bin/sh\n"
+            "[ \"$1\" != print ] || printf '\\targuments = {\\n\\t\\t/bin/sh\\n\\t\\t--token=IN-ARGUMENTS\\n\\t}\\n"
+            "\\tenvironment = {\\n\\t\\tAPI_TOKEN => IN-ENVIRONMENT\\n\\t}\\n'\n"
+            f'exec "{self.bin}/launchctl" "$@"\n')
+        (front / "launchctl").chmod(0o755)
+        env = stub_env(self.fx, self.bin, 4, state="running", last_exit=0)
+        env["PATH"] = f"{front}:{env['PATH']}"
+        raw = subprocess.run(["launchctl", "print", "gui/501/x.cron.demo"], env=env, capture_output=True, text=True)
+        self.assertIn("IN-ARGUMENTS", raw.stdout, "the stub prints what launchd prints")
+        self.assertIn("IN-ENVIRONMENT", raw.stdout)
+        done = subprocess.run(["sh", str(self.fx.folder / "cron-jobs.sh"), "status", "demo"],
+                              env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for field in ("  state = running", "  last exit code = 0", "  runs = 4"):
+            self.assertIn(field, done.stdout.splitlines())
+        for word in ("IN-ARGUMENTS", "IN-ENVIRONMENT", "arguments", "environment", "API_TOKEN"):
+            self.assertNotIn(word, done.stdout + done.stderr)
 
     def test_a_hand_run_whose_files_wait_in_the_checkout_is_in_progress(self):
         """Review of sd:14065, class "a reader of a kept job's files reads

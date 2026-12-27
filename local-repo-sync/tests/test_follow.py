@@ -853,6 +853,10 @@ class HubDeferTest(unittest.TestCase):
         result = f.run("follow", expect=1)
 
         self.assertIn(f"cannot put {system} back", result.stdout)
+        # The pair is split, which is not `data safe`: the line names the
+        # checkout, with no sha, so a repeat folds into one report (sd:15895).
+        self.assertNotIn("data safe", result.stdout)
+        self.assertIn(f"SD_REPORT_ATTENTION: deferred refresh could not put {system} back; ", result.stdout)
         self.assertEqual([news[0], befores[1]], [f.head(system), f.head(pack)])
         self.assertIsNone(f.hub_pin(system))
         self.assertTrue(self.marker(f).exists())
@@ -1441,11 +1445,15 @@ class FollowTest(unittest.TestCase):
         f.leave_intent(*old)
         proc = f.hold(f.lane("busy-repo"), 30)
 
-        f.run("follow", expect=0, extra_env={"REPO_SYNC_DRAIN_WAIT": "1"})
+        result = f.run("follow", expect=0, extra_env={"REPO_SYNC_DRAIN_WAIT": "1"})
 
         proc.kill(), proc.wait(), proc.stdout.close()
         self.assertTrue(f.intent.exists())
         self.assertEqual([], f.make_calls())
+        # Each busy tick said only `skipped`, and nothing of the move an
+        # earlier follow left unfinished (sd:15895). A note, not a failure.
+        self.assertIn(f"an earlier follow is unfinished ({f.intent})", result.stdout)
+        self.assertNotIn("SD_REPORT_", result.stdout)
         f.run("follow", expect=0)
         self.assertEqual([f"-C {pack} setup"], f.make_calls())
         self.assertFalse(f.intent.exists())
