@@ -1256,6 +1256,17 @@ class CronJobRefreshFromExample(Case):
         self.config_git("push", "-qu", "origin", "main")
         return self.config_git("rev-parse", "HEAD").strip()
 
+    def config_commit(self, files):
+        """One commit of `files`, path to text; None removes the path."""
+        for path, text in files.items():
+            if text is None:
+                path.unlink()
+            else:
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(text)
+            self.config_git("add", "-A", "--", str(path))
+        self.config_git("commit", "-q", "--allow-empty", "-m", "config")
+
     def root_lines(self):
         """What the repos stage says of the config root, applied or not."""
         out = ""
@@ -1292,6 +1303,38 @@ class CronJobRefreshFromExample(Case):
         for line in self.root_lines():
             self.assertIn("DIFFERS", line)
             self.assertIn("2 unpushed commit(s); push them", line)
+
+    def test_only_a_commit_that_replaces_an_older_example_is_no_drift(self):
+        """Review of sd:16025: the final bytes alone hid a job the operator
+        placed on a host, a choice no example holds."""
+        base = self.config_repository(self.old)
+        host = self.jobs / "host-1" / self.copy.name
+        host.parent.mkdir()
+        edited = self.old + "# edited by the operator\n"
+        for name, before, after, quiet in (
+                ("added to a host", {}, {host: self.current}, False),
+                ("added to every machine", {self.copy: None}, {self.copy: self.current}, False),
+                ("removed", {}, {self.copy: None}, False),
+                ("moved to a host", {}, {self.copy: None, host: self.old}, False),
+                ("edited, then back", {}, [{self.copy: edited}, {self.copy: self.current}], False),
+                ("an edited one given up", {self.copy: edited}, {self.copy: self.current}, False),
+                ("replaced, here and on a host", {host: self.old},
+                 [{self.copy: self.current}, {host: self.current}], True)):
+            with self.subTest(name):
+                self.config_git("reset", "-q", "--hard", base)
+                self.config_commit(before)
+                self.config_git("push", "-qf", "origin", "main")
+                for step in after if isinstance(after, list) else [after]:
+                    self.config_commit(step)
+                line = self.root_lines()[0]
+                self.assertEqual("of replaced job copies alone" in line, quiet, line)
+                self.assertEqual("DIFFERS" in line, not quiet, line)
+        self.config_git("reset", "-q", "--hard", base)
+        self.config_git("push", "-qf", "origin", "main")
+        self.copy.write_text(self.current)
+        self.copy.chmod(0o755)
+        self.config_git("commit", "-qam", "mode")
+        self.assertIn("DIFFERS", self.root_lines()[0])
 
     def test_a_replaced_copy_behind_the_remote_is_differs(self):
         """A root both ahead and behind takes no pull, so it is no quiet line."""

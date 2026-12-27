@@ -610,28 +610,38 @@ cc_is_seed() {
 # holds its example's bytes, as the cron stage seeds it, now or as an
 # older version had them (cron_copy_from_example).
 cc_example_bytes() {
-  case $1 in cron-jobs/jobs/*/*) return 1 ;; esac
-  cc_example_copy "$1"
-}
-# The same for a copy in this or another host's folder too.
-cc_example_copy() {
-  case $1 in \"*) return 1 ;; cron-jobs/jobs/?*.job) ;; *) return 1 ;; esac
+  case $1 in cron-jobs/jobs/*/* | \"*) return 1 ;; cron-jobs/jobs/?*.job) ;; *) return 1 ;; esac
   [ -f "$cc_root/$1" ] && [ ! -L "$cc_root/$1" ] || return 1
-  cmp -s "$ROOT/local-cron-jobs/examples/$(basename "$1")" "$cc_root/$1" \
+  cmp -s "$ROOT/local-cron-jobs/examples/${1#cron-jobs/jobs/}" "$cc_root/$1" \
     || cron_copy_from_example "$cc_root/$1" "$(basename "$1" .job)"
 }
 
-# cc_ahead_is_copies: every path the unpushed commits touch holds its
-# example's bytes, as cron_copy_commit leaves them (sd:16025). The examples
-# hold those lines, so nothing of the operator's waits for a push.
+# cc_ahead_is_copies: each change of each unpushed commit replaces one
+# version of an example job by another, as cron_copy_commit does
+# (sd:16025). The examples hold those lines, so nothing of the operator's
+# waits for a push. A job added, moved, removed or given another mode is
+# the operator's choice of where it runs, whatever bytes it holds.
 cc_ahead_is_copies() {
-  cac_paths=$(git -c core.quotepath=off -C "$cc_root" log -m --format= --name-only '@{u}..HEAD' 2>/dev/null) || return 1
-  [ -n "$cac_paths" ] || return 1
-  while IFS= read -r cac_p; do
-    [ -z "$cac_p" ] || cc_example_copy "$cac_p" || return 1
+  cac_changes=$(git -c core.quotepath=off -C "$cc_root" log -m --raw --no-renames --no-abbrev \
+    --format= '@{u}..HEAD' 2>/dev/null) || return 1
+  [ -n "$cac_changes" ] || return 1
+  cac_blob=$(mktemp) || return 1
+  cac_rc=0
+  # One line a change: `:100644 100644 <old blob> <new blob> M<TAB><path>`.
+  while read -r cac_was cac_mode cac_old cac_new cac_kind cac_path; do
+    [ -n "$cac_was" ] || continue
+    case $cac_path in cron-jobs/jobs/?*.job) ;; *) cac_rc=1 ;; esac
+    [ "$cac_kind$cac_was" = "M:$cac_mode" ] || cac_rc=1
+    for cac_id in "$cac_old" "$cac_new"; do
+      [ "$cac_rc" = 0 ] || break 2
+      { git -C "$cc_root" cat-file blob "$cac_id" > "$cac_blob" 2>/dev/null &&
+        cron_copy_from_example "$cac_blob" "$(basename "$cac_path" .job)"; } || cac_rc=1
+    done
   done <<CAC_EOF
-$cac_paths
+$cac_changes
 CAC_EOF
+  rm -f "$cac_blob"
+  return "$cac_rc"
 }
 
 # cc_is_held REL: an untracked seed (cc_example_bytes) whose path
