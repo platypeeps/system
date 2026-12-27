@@ -390,6 +390,10 @@ class CheckoutGuard(unittest.TestCase):
                         f"git -C {root} --shallow-file /dev/null reset --hard",
                         f"git -C {root} --git-dir .git --work-tree . checkout -- README.md",
                         f"git --namespace ns -C {root} log -1 --output=README.md",
+                        # a later -C leaves the checkout such an option names, or the start folder
+                        f"cd {root}; git --git-dir {root}/.git -C /tmp log -1 --output={root}/README.md",
+                        f"cd /tmp; git --git-dir {root}/.git --work-tree {root} -C /tmp reset --hard",
+                        f"read rev; git -C /tmp --work-tree {root} -C /tmp reset --hard $rev",
                         # merge-base may be an option's value, and the verb another word
                         f"git -C {root} --namespace merge-base log -1 --output=README.md",
                         f"git -C {root} --shallow-file merge-base log -1 --output=README.md",
