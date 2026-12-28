@@ -172,6 +172,29 @@ echo "Swapouts:                                 9." """)
         self.assertEqual(self.check("swap", HEALTH_CHECK_SWAP_WAIT="soon"),
                          ["swap check did not run"])
 
+    def test_only_the_nightly_run_moves_the_launchd_baseline(self):
+        """A hand check took the new agent into the baseline, so the nightly
+        run never reported it (sd:16112)."""
+        baseline = self.tmp / "state/launchd-baseline"
+        self.assertEqual(self.check("launchd persistence baseline"),
+                         ["launchd persistence baseline missing: `run` seeds it"])
+        self.assertFalse(baseline.exists())
+        self.assertEqual(len(self.check("launchd persistence baseline seeded", "run")), 1)
+        agents = self.tmp / "home/Library/LaunchAgents"
+        agents.mkdir()
+        (agents / "net.example.new.plist").write_text("<plist/>\n")
+        # The sweep comes after the comparison: a run cut short there has
+        # printed no report, so the baseline must not hold the agent yet.
+        tool = self.tmp / "tools/local-probe"
+        tool.mkdir()
+        (tool / "probe.sh").write_text(f'cp "{baseline}" "{self.tmp}/seen"\n')
+        for verb, count in (("check", 1), ("check", 1), ("run", 1), ("run", 0)):
+            heads = self.check("new launch daemon", verb)
+            self.assertEqual(len(heads), count, (verb, heads))
+            if count:
+                self.assertIn("net.example.new.plist", heads[0])
+                self.assertNotIn("net.example.new", (self.tmp / "seen").read_text())
+
     def faults(self, verb, body, stored="100\n"):
         """The fault lines of a `verb` run on the `stored` counts, and the
         counts it leaves, with `log` running `body`."""

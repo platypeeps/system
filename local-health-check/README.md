@@ -73,7 +73,8 @@ nothing is mailed (sd:3454). A clean run prints no such line.
   the stored counts as they were
 - new entries in /Library/LaunchDaemons, /Library/LaunchAgents and
   ~/Library/LaunchAgents since the baseline: persistence added behind your
-  back gets flagged once, then joins the baseline
+  back gets flagged by one `run`, then joins the baseline; a `check` flags it
+  too and leaves the baseline alone (sd:16112)
 - default gateway ping and DNS resolution
 - the `status` verb of every sibling tool that declares convention 6 (see
   below): exit 0 and 3 are silent, but a 0 whose first line starts
@@ -82,7 +83,8 @@ nothing is mailed (sd:3454). A clean run prints no such line.
   finding naming the code or the bound
 
 State (fault counts, persistence baseline) lives in `~/.config/health-check`;
-first run seeds it and says so instead of alerting.
+only `run` writes it, and the first one seeds it and says so instead of
+alerting.
 
 ## The status sweep
 
