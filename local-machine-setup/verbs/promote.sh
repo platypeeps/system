@@ -132,7 +132,7 @@ rm_target() { # path allowed-root
 # caller must see the failure. The source runs in its own process: in a
 # subshell where set -e is off (an `if`, left of `||`), bash 5 goes on
 # after a failed `.` or command and prints what it read so far.
-job_destination() { # job, variable
+job_destination() { # job, variable, [the value the job starts with]
   jd_file=$(cron_job_file "$1") || { echo "job $1: its job folders could not be read" >&2; return 1; }
   [ -n "$jd_file" ] || return 0
   # The job's ROOT is local-cron-jobs, as cron-jobs.sh sets it.
@@ -151,16 +151,17 @@ job_destination() { # job, variable
   jd_lib="$ROOT/lib/config.sh"
   # shellcheck disable=SC2016 # the child expands its own arguments
   jd_value=$(ROOT="$ROOT/local-cron-jobs" sh -ec "$2=''"'; . "$2"; st_source_env cron-jobs >/dev/null 2>&1 </dev/null
+    [ -z "$3" ] || '"$2"'=$3
     . "$1" >/dev/null 2>&1 </dev/null
     case "${'"$2"'}" in *"
-"*) exit 3 ;; esac; printf "reached:%s" "${'"$2"'}"' sh "$jd_file" "$jd_lib") || jd_rc=$?
+"*) exit 3 ;; esac; printf "reached:%s" "${'"$2"'}"' sh "$jd_file" "$jd_lib" "${3:-}") || jd_rc=$?
   case $jd_rc:$jd_value in
     0:reached:*) printf '%s\n' "${jd_value#reached:}" ;;
     3:*) echo "$jd_file: $2 holds a newline; name a folder without one" >&2; return 1 ;;
     *) echo "$jd_file: does not source to its end; $2 is not known" >&2; return 1 ;;
   esac
 }
-hourly_destination() { job_destination sd-db-backup-hourly SD_DB_BACKUP_HOURLY_DESTINATION; }
+hourly_destination() { job_destination sd-db-backup-hourly SD_DB_BACKUP_HOURLY_DESTINATION "$@"; }
 
 # hub.json's hub and port, as `<host> <port>`; nothing when it cannot be read.
 hub_named() {
@@ -210,7 +211,16 @@ no_standby() {
     ! printf '%s\n' "$ns_jobs" | grep -qxF "$ns_job" || return 1
   done
   ns_dest=$(hourly_destination) || return 1
-  [ -z "$ns_dest" ]
+  [ -n "$ns_dest" ] || return 0
+  # Every machine holds the shared job file, and its built-in default root
+  # is no choice of this one (sd:16208). A standby names its root: in the
+  # environment, the cron-jobs .env, or the file as a fixed value. A file
+  # that takes the value this probe sets only has a default.
+  # shellcheck disable=SC2016 # the child expands its own arguments
+  ns_own=$(sh -ec '. "$1"; st_source_env cron-jobs >/dev/null 2>&1 </dev/null
+    printf "%s" "${SD_DB_BACKUP_HOURLY_DESTINATION:-}"' sh "$ROOT/lib/config.sh") && [ -z "$ns_own" ] || return 1
+  ns_dest=$(hourly_destination /no-standby-probe) || return 1
+  case "$ns_dest" in /no-standby-probe*) ;; *) return 1 ;; esac
 }
 
 # The hub-ready block (design, "Satellite readiness"): read-only, one line per
