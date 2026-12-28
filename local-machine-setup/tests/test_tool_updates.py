@@ -269,6 +269,15 @@ class ToolUpdates(unittest.TestCase):
                                            f"the old copy stays: {why}\n")
                     self.assert_in_use(program, "1.0.0")
 
+    def test_a_release_may_speak_a_newer_protocol_but_no_older_one(self) -> None:
+        for old, new, code in (("2024-11-05", "2025-06-18", 0), ("2025-06-18", "2024-11-05", 1)):
+            with self.subTest(old=old, new=new):
+                self.setUp()
+                program = self.server("npm", protocol=new)
+                (self.fake / "1.0.0.json").write_text(json.dumps({"tools": ["find"], "protocol": old}))
+                self.update(code)
+                self.assert_in_use(program, "1.0.0" if code else "1.1.0")
+
     def test_a_release_that_breaks_when_moved_is_swapped_back(self) -> None:
         program = self.server("npm")
         real, places = tool_updates.answers, []

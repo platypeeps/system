@@ -58,7 +58,7 @@ keeps the old copy when the new one fails, and pushes nothing:
 - Each `~/.local/mcp-servers/<name>` with a `package.json` or a `.venv`: the
   newest release goes into a fresh copy, started as `~/.claude.json` or
   `~/.codex/config.toml` starts it. It replaces the old one only when it speaks
-  the same protocol version and no tool name is gone. A server neither file
+  no older protocol version and no tool name is gone. A server neither file
   names is reported, not updated; a folder with other files is refused.
 - kev: `kev.sh install`, `agent-install` and `status` 0, else back to the old
   commit. A kev that does not run is left alone.

@@ -29,6 +29,7 @@ sys.path.insert(0, str(ROOT / "lib"))
 import system_tools_config  # noqa: E402
 
 RELEASE = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
+PROTOCOL = "2025-06-18"
 MAX_LOAD = 24
 KEV_WAIT, KEV_POLL = 300, 5
 #: The commit kev ran before an update that no run has proven yet.
@@ -161,7 +162,7 @@ def answers(command: list[str], env: dict[str, str], cwd: Path) -> tuple[str, se
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8",
                               errors="replace") as server:
             try:
-                hello = ask("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                hello = ask("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
                                            "clientInfo": {"name": "tool-updates", "version": "1"}})
                 server.stdin.write('{"jsonrpc": "2.0", "method": "notifications/initialized"}\n')
                 tools: set[str] = set()
@@ -247,8 +248,9 @@ def mcp_server(state: Path, folder: Path) -> str:
     def prove(place: Path) -> None:
         moved = [str(place) + part[len(str(folder)):] if part.startswith(f"{folder}/") else part for part in command]
         protocol, tools = answers(moved, env, state)
-        if before[0] and protocol != before[0]:
-            raise Failed(f"it speaks protocol {protocol}, not {before[0]}")
+        # A dated version: no older than the old copy's, no newer than was asked.
+        if not before[0] <= protocol <= max(before[0], PROTOCOL):
+            raise Failed(f"it speaks protocol {protocol}, not {before[0] or PROTOCOL}")
         if before[1] - tools:
             raise Failed(f"these tools are gone: {', '.join(sorted(before[1] - tools))}")
 
