@@ -2291,8 +2291,9 @@ deferral_age() {
 # upstreams with `sd plugin update` (plugin_update.py, sd:15527), before the
 # deferred refresh, which moves system and the pack. On a satellite, $1 holds
 # the commits hub-pin names, and each checkout fast-forwards to its own of
-# them (sd:16206). In a subshell, so the https fallback ends with it. The preflight's own lines would repeat every
-# five minutes, so only a fetch that fails names their cause.
+# them (sd:16206). In a subshell, so the https fallback ends with it. The
+# preflight's own lines would repeat every five minutes, so only a fetch
+# that fails names their cause.
 follow_plugins() {
   (ssh_preflight > /dev/null || true
    GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes" \
@@ -2360,9 +2361,8 @@ follow() {
   f_pins=$(git -C "$f_sys" cat-file tag "$f_tag" | sed -n 's/^plugin=//p')
   if [ -n "$f_pins" ] && [ "${REPO_SYNC_PLUGINS_DONE:-}" != 1 ]; then
     follow_plugins "$f_pins" 2> "$TMPD/plugins.err" || {
-      f_why=$(tail -1 "$TMPD/plugins.err")
-      flag "!!! failed: plugin checkouts: ${f_why:-plugin_update.py failed}"
-      echo "SD_REPORT_ATTENTION: repo-sync on $(hostname -s): plugin checkouts not followed: ${f_why:-plugin_update.py failed}"
+      flag "!!! failed: plugin checkouts not followed: $(tail -1 "$TMPD/plugins.err")"
+      echo "SD_REPORT_ATTENTION: repo-sync on $(hostname -s): $(tail -1 "$TMPD/flagged")"
     }
     export REPO_SYNC_PLUGINS_DONE=1
   fi
