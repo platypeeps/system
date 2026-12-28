@@ -749,10 +749,10 @@ for a in "$@"; do
                    a step sudo refused for want of a terminal is deferred
   upgrade-report   cron flavor of upgrade: always applies, prints what got
                    upgraded / what failed / what is still outdated, with the
-                   ai-apps inventory capture and the result of
-                   the pack dashboard's `grants` probe; when nothing
-                   is outdated it only runs the capture and the probe;
-                   leftovers, a failed step or a missing grant print one
+                   ai-apps inventory capture and the Claude Code and
+                   python paths that moved and drop their macOS grants;
+                   when nothing is outdated it only runs the capture;
+                   each leftover or failed step prints one
                    SD_REPORT_ATTENTION line for Reports and Today, and a
                    deferred step's leftovers each name the command to run
                    in a terminal; exits 1

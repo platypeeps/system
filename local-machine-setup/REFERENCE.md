@@ -23,8 +23,7 @@ The detail behind [README.md](README.md): every verb, profile kind and stage.
   or `MACHINE_SETUP_STEP_TIMEOUT` seconds. From a terminal it is not bounded,
   so a sudo prompt can still be answered. Xcode waits for the next run while
   a gate or a build runs (`lib/reclaim.py idle`, sd:14358).
-- `upgrade-report` runs the upgrade, the report summary and the TCC grants
-  probe (cron: weekly); one push names each binary to re-grant.
+- `upgrade-report` runs the upgrade and the report summary (cron: weekly).
 - `decommission` retires a machine: a dirty-repo scan, job and agent removal
   with `--apply` (it asks you to type "decommission" first), and a manual
   sign-off list.
@@ -37,14 +36,13 @@ The detail behind [README.md](README.md): every verb, profile kind and stage.
 It also runs the `ai-apps.sh capture` the retired ai-apps-nightly job ran, and
 prints its diff. The `macos` stage turns self-update off in every cask that
 updates itself, where the app documents a switch. Both machines then move once a
-week, and grants are re-granted in one sitting. After the sweep, and in a quiet
-week too, it runs the pack's `dashboard/dashboard.sh
-grants` and puts the result in the report. The cron job runs under launchd, where
-the probe's answer is the binary's own. A binary that lost Full Disk Access is named
-with its path, beside a new Claude Code Caskroom binary (the `claude-code@latest`
-cask, sd:4738) or python Cellar path, the two known grant droppers. Leftovers or a missing grant print an
-`SD_REPORT_ATTENTION:` line, so the run's report reaches Reports and Today;
-nothing is mailed or pushed (sd:3454). A missing grant does not fail the job.
+week, and grants are re-granted in one sitting. The report names a new Claude
+Code Caskroom binary (the `claude-code@latest` cask, sd:4738) or python Cellar
+path, the two known grant droppers. It runs no grants probe: the job starts
+under `job-launch`, whose grant reaches each child, so a probe measures nothing
+there (sd:16223). The dashboard names a lost grant on the first vault tile.
+Leftovers print an `SD_REPORT_ATTENTION:` line, so the run's report reaches
+Reports and Today; nothing is mailed or pushed (sd:3454).
 A step that fails because sudo has no terminal (a cask with a pkg installer,
 `mas upgrade`) is deferred, not failed: the report names each leftover as a
 command to run in a terminal, such as `brew upgrade --cask example-cask` (sd:5046).
