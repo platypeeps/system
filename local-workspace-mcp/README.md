@@ -1,11 +1,11 @@
 # local-workspace-mcp
 
-Health probe for the host `google_workspace_mcp` server. The server is not in
+Health probe and weekly update for the host `google_workspace_mcp` server. The server is not in
 this repo: it runs from `~/repos/ai/google_workspace_mcp` under the
 `$SYSTEM_TOOLS_LABEL_PREFIX.google-workspace-mcp` LaunchAgent on
 `127.0.0.1:8083` (prefix default `local.system-tools`; `WORKSPACE_MCP_LABEL`
 overrides the whole label). This folder
-only watches it.
+watches it and keeps it on the newest upstream release.
 
 ## Why
 
@@ -21,6 +21,7 @@ about 90s to answer after a restart.
 ```sh
 ./workspace-mcp.sh status   # 0 healthy, 3 nothing to check, 1 up and broken
 ./workspace-mcp.sh watch    # status; on 1, restart once and notify if still down
+./workspace-mcp.sh update   # merge the newest upstream release, verify, roll back on failure
 ./workspace-mcp.sh test -v  # unittest suite against stub launchctl, curl, notify
 ```
 
@@ -58,6 +59,29 @@ killed, and the next run tries again. Later runs
 of the same outage restart again without a second notice; the cron wrapper
 still reports each exit 1. A healthy probe clears the marker, so the next
 outage notifies again. The marker lives in `~/.local/state/workspace-mcp/`.
+
+## Update
+
+The weekly `machine-setup.sh upgrade-report` runs `update` (sd:16253):
+
+1. Fetch the tags of `origin` and pick the newest `vX.Y.Z` tag. Prereleases do
+   not count, and neither does `main`, which is untested between releases.
+2. Merge it into the checkout's current branch as one commit. On a conflict it
+   names the files and changes nothing; resolve that merge by hand.
+3. Run `uv sync --frozen`, restart the agent through the checkout's
+   `scripts/launchd/restart.sh`, and wait for `status` 0.
+4. When a part of step 3 fails, go back to the commit before, sync, restart,
+   and exit 1 naming the reason. The next week tries again.
+
+It refuses a dirty checkout and a detached HEAD, skips a machine whose agent is
+not loaded, never pushes, and never changes upstream code. `restart.sh` gives
+the server 30 s to listen, so a very slow start counts as a failed release. The
+report leaves out `restart.sh`'s output, which quotes the server's log; read
+`logs/service.err.log` in the checkout.
+
+The ref `refs/workspace-mcp/pending` in the checkout names a merge no run has
+proven yet. An interrupted run leaves it, and the next run first proves that
+merge or rolls it back. A commit made on top since is never rolled back.
 
 `help` lists the environment overrides (URL, label, timeout, close timeout,
 startup age, wait, poll, state directory, notifier).

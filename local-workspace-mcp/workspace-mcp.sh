@@ -1,11 +1,12 @@
 #!/bin/sh
 # Health probe for the host google_workspace_mcp server (LaunchAgent
 # <prefix>.google-workspace-mcp, 127.0.0.1:8083). The server itself lives in
-# ~/repos/ai/google_workspace_mcp; this folder only watches it. The server can
+# ~/repos/ai/google_workspace_mcp; this folder watches it and keeps it on the
+# newest upstream release. The server can
 # stop answering while launchd still reports it running, so KeepAlive never
 # restarts it: `status` asks the server itself, with an MCP initialize,
 # and `watch` restarts it once when that goes unanswered.
-# Usage: workspace-mcp.sh status|watch|test|help
+# Usage: workspace-mcp.sh status|watch|update|test|help
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/config.sh
@@ -27,7 +28,7 @@ NOTIFY_TIMEOUT="${WORKSPACE_MCP_NOTIFY_TIMEOUT:-30}"
 
 usage() {
   cat <<'HELPEOF'
-usage: workspace-mcp.sh status|watch|test|help
+usage: workspace-mcp.sh status|watch|update|test|help
 
   status   POST one MCP initialize to the server; initialize and handshake
            are bounded by WORKSPACE_MCP_TIMEOUT seconds, and the session
@@ -56,7 +57,17 @@ usage: workspace-mcp.sh status|watch|test|help
            channel goes through this same server, so it cannot carry news
            of its outage. Later runs of the same outage restart again but
            do not notify again; the cron wrapper still reports each exit 1.
-  test     run the unittest suite (tests/) against stub launchctl, curl
+  update   merge the newest upstream vX.Y.Z tag into the checkout's current
+           branch, `uv sync --frozen`, restart the agent through the
+           checkout's scripts/launchd/restart.sh and wait for `status` 0,
+           up to WORKSPACE_MCP_RESTART_WAIT. When one of these fails, go
+           back to the commit before, sync, restart and exit 1. A conflict
+           names its files and changes nothing; a dirty checkout, or one on
+           no branch, is refused. The next run proves or rolls back a merge
+           an interrupted run left. Never pushes. Exits 0 when updated, up
+           to date, or the agent is not loaded here. The weekly
+           `machine-setup.sh upgrade-report` runs it.
+  test     run the unittest suite (tests/) against stub launchctl, curl, uv
            and notify; extra arguments go to unittest (-v).
 
 env:
@@ -305,6 +316,13 @@ case "${1:-}" in
     ;;
   watch)
     watch
+    ;;
+  update)
+    # The upstream repository is public: over https a cron run needs no ssh key.
+    # shellcheck source=../lib/github_https.sh
+    . "$DIR/../lib/github_https.sh"
+    st_github_https
+    exec "${PYTHON:-python3}" "$DIR/workspace_update.py" "$RESTART_WAIT" "$POLL"
     ;;
   test)
     shift
