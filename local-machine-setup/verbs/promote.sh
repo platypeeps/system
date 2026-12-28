@@ -217,7 +217,9 @@ no_standby() {
 # check, `ok`, `--` when it cannot be read now, or NOT-READY. Not a drift word:
 # a satellite that is no standby is not drifted, so the nightly drift count
 # leaves it out, and promote's preflight refuses on any NOT-READY line.
-hub_ready() {
+# `status` passes `stamp`: see backup_age_line.
+hub_ready() { # [stamp]
+  hr_age_from=${1:-}
   echo "== hub-ready"
   if [ -f "$PROMOTE_MARKER" ]; then
     echo "  NOT-READY promote stopped before its end: $PROMOTE_MARKER names step $(marker_get step); rerun: $(basename "$SELF") promote --apply"
@@ -566,6 +568,44 @@ print("no-ntfy" if unset("NTFY_TOPIC") else "ntfy", *(k for k in ("NOTIFY_EMAIL_
   fi
 }
 
+# Prints `<seconds> <time> <folder>` for the newest snapshot under the roots in
+# $1, one per line, or `none`: one listing a root, then one manifest read, so
+# a network share answers in time. A folder with no snapshot's manifest is a
+# stopped copy or a name promote holds: the next one down is read. The backup
+# writes the manifest last, so its time dates the snapshot, but a compression
+# or a later copy writes it again: the folder's UTC day caps that time, and a
+# compressed snapshot gets the day's start. An age may read too old, never
+# more than its day too young. It proves no snapshot whole; promote does that.
+backup_stamp() { # roots
+  bound_step 30 python3 -I -c 'import datetime, json, os, re, sys
+utc = datetime.timezone.utc
+def dated(name):
+    try:
+        return re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2})(?:[.]([0-9]{1,9}))?", name) and (
+            datetime.datetime.fromisoformat(name[:10]).replace(tzinfo=utc), int(name[11:] or 0), name)
+    except ValueError:
+        return None
+found = []
+for root in filter(None, sys.argv[2].splitlines()):
+    for day, _, name in sorted(filter(None, map(dated, os.listdir(root))), reverse=True):
+        folder = os.path.join(root, name)
+        try:
+            with open(os.path.join(folder, "backup-manifest.json"), "rb") as f:
+                value = json.load(f)
+                written = datetime.datetime.fromtimestamp(os.fstat(f.fileno()).st_mtime, utc)
+        except (FileNotFoundError, NotADirectoryError, ValueError):
+            continue
+        if not isinstance(value, dict) or value.get("format") != "sd-db-backup":
+            continue
+        found.append((day if "compressed" in value else min(written, day + datetime.timedelta(days=1)), folder))
+        break
+if found:
+    taken, folder = max(found)
+    print(int((datetime.datetime.now(utc) - taken).total_seconds()), taken.isoformat(), folder)
+else:
+    print("none")' backup-stamp "$1"
+}
+
 # The backup age line (design, "Readiness inputs"): the checkpoint of the
 # snapshot restore --newest would restore from the roots that answered. The
 # pack's sd_db.backup.newest_restorable runs restore_newest's own walk, less
@@ -584,10 +624,23 @@ print("no-ntfy" if unset("NTFY_TOPIC") else "ntfy", *(k for k in ("NOTIFY_EMAIL_
 # The copies go in a folder this shell makes and removes, in a subshell with
 # trap_tmp: the bound or a TERM kills Python before its own cleanup runs, and
 # a copy of up to 871 MB stayed behind on each stalled probe (sd:6325).
+#
+# On a satellite's SMB mount that walk passes its bound every night, so
+# `status` reads backup_stamp instead (sd:16205). Promote keeps the walk: it
+# is about to restore, and only the walk finds a snapshot restore refuses.
 backup_age_line() {
-  # The first word after the folder is for the test's interpreter stub.
-  # shellcheck disable=SC2016 # Python, not shell
-  if ! hr_age=$(tmp=$(mktemp -d "${TMPDIR:-/tmp}/hub-ready-XXXXXX") && trap_tmp &&
+  hr_dates="newest checkpoint"
+  hr_none="no snapshot under the roots that answered passes restore's checks"
+  if [ "$hr_age_from" = stamp ]; then
+    hr_dates="newest snapshot"
+    hr_none="no dated folder under the roots that answered holds a snapshot's manifest"
+    hr_miss="the newest snapshots' manifests were not read"
+    hr_age=$(backup_stamp "$hr_listed" 2>/dev/null) || hr_age=
+  else
+    hr_miss="the snapshots were not checked under $SD_DB_PYTHON in time"
+    # The first word after the folder is for the test's interpreter stub.
+    # shellcheck disable=SC2016 # Python, not shell
+    hr_age=$(tmp=$(mktemp -d "${TMPDIR:-/tmp}/hub-ready-XXXXXX") && trap_tmp &&
        bound_step 180 "$SD_DB_PYTHON" -I -c 'import datetime, sys, tempfile
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
@@ -611,15 +664,13 @@ elif found.snapshot is None:
     print("none")
 else:
     age = datetime.datetime.now(datetime.timezone.utc) - found.taken_at
-    print(int(age.total_seconds()), found.taken_at.isoformat(), found.snapshot)' "$SD_PACK_ROOT/lib" backup-age "$hr_listed" "$tmp" 2>/dev/null) ||
-     [ -z "$hr_age" ]; then
-    echo "  --      backup age not read: the snapshots were not checked under $SD_DB_PYTHON in time"
-    return 0
+    print(int(age.total_seconds()), found.taken_at.isoformat(), found.snapshot)' "$SD_PACK_ROOT/lib" backup-age "$hr_listed" "$tmp" 2>/dev/null) || hr_age=
   fi
+  if [ -z "$hr_age" ]; then echo "  --      backup age not read: $hr_miss"; return 0; fi
   hr_secs=${hr_age%% *}
   hr_why="its backups have not reached the roots in 24 h"
   case "$hr_secs" in
-    none) hr_what="backup age unknown: no snapshot under the roots that answered passes restore's checks" ;;
+    none) hr_what="backup age unknown: $hr_none" ;;
     nolib) echo "  --      backup age not read: $SD_DB_PYTHON imports no sd_db.backup from $SD_PACK_ROOT/lib"; return 0 ;;
     old) echo "  --      backup age not read: $SD_PACK_ROOT/lib has no sd_db.backup.newest_restorable (pack sd:6323); update the pack"; return 0 ;;
     newer)
@@ -630,7 +681,7 @@ else:
       return 0 ;;
     -[0-9]*|[0-9]*)
       hr_rest=${hr_age#* }
-      hr_at="newest checkpoint ${hr_rest%% *} in ${hr_rest#* }"
+      hr_at="$hr_dates ${hr_rest%% *} in ${hr_rest#* }"
       if [ "$hr_secs" -lt -300 ]; then
         hr_what="backup age unknown: $hr_at lies in the future"
         hr_why="a clock is wrong"

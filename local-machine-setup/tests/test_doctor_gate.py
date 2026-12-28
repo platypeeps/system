@@ -18,6 +18,7 @@ import subprocess
 import unittest
 from pathlib import Path
 
+from tests import fixture_config
 from tests.test_backbone import PACK, ROOT, SCRIPT, write_stub
 from tests.test_promote import GIT_STUB, SD_STUB, PromoteCase
 
@@ -392,8 +393,8 @@ class GateLine(GateCase):
         self.assertNotIn("last try", self.gate_line())
 
 
-class BackupAge(PromoteCase):
-    """hub-ready's backup age line, from the snapshots' own checkpoints."""
+class SnapshotCase(PromoteCase):
+    """Real snapshots under the NAS roots; no tests of its own."""
 
     def setUp(self):
         super().setUp()
@@ -422,6 +423,10 @@ class BackupAge(PromoteCase):
         self.addCleanup(hub.close)
         self.hub_json.write_text(f'{{"hub": "127.0.0.1", "port": {hub.getsockname()[1]}}}\n')
         return {"STUB_HUB_NAME": "127.0.0.1"}
+
+
+class BackupAge(SnapshotCase):
+    """hub-ready's backup age line, from the snapshots' own checkpoints."""
 
     def test_a_stalled_backup_is_not_ready_while_the_hub_answers(self):
         old = self.snapshot(datetime.timedelta(hours=30))
@@ -689,3 +694,80 @@ def newest_restorable(roots, *, report=None):
                 line = self.age_line_from(None, STUB_ELSEWHERE=elsewhere)
                 self.assertTrue(line.startswith("  --      backup age not read: "), line)
                 self.assertTrue(line.endswith(f" imports no sd_db.backup from {pack}/lib"), line)
+
+
+class StatusBackupAge(SnapshotCase):
+    """sd:16205: status dates the newest snapshot by its folder's name and its
+    manifest. The checks promote runs took over 180 s on a network share, so
+    a standby could not confirm its backup age."""
+
+    def setUp(self):
+        super().setUp()
+        write_stub(self.fixture.stubs, "defaults", "exit 1\n")
+        # The walk is slow, and logged: status must not start it.
+        self.walk = write_stub(self.fixture.stubs, "slow-walk",
+                               'case "$5" in backup-age) echo walk >> "$STUB_LOG"; exit 1 ;; esac\n'
+                               f'exec "{self.prove}" "$@"\n')
+
+    def stamped(self, ago, root=None, **manifest):
+        """A snapshot whose manifest was written `ago` before now, with keys added."""
+        folder = self.snapshot(ago, root)
+        path = folder / "backup-manifest.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), **manifest}))
+        at = (now() - ago).timestamp()
+        os.utime(path, (at, at))
+        return folder
+
+    def status_line(self, **extra):
+        out = self.fixture.run("status", **self.promote_env(SD_DB_PYTHON=self.walk, **extra)).stdout
+        lines = [line for line in out.splitlines() if "backup age" in line]
+        self.assertEqual(1, len(lines), out)
+        self.assertEqual([], self.calls("walk"))
+        return lines[0]
+
+    def test_status_reads_the_age_without_the_walk(self):
+        fresh = self.stamped(datetime.timedelta(hours=2))
+        self.stamped(datetime.timedelta(hours=30), root=self.nas / "sd-backups")
+        line = self.status_line()
+        self.assertTrue(line.startswith("  ok      backup age 2 h: newest snapshot "), line)
+        self.assertTrue(line.endswith(f" in {fresh}"), line)
+
+    def test_status_reads_an_old_snapshot_as_not_ready(self):
+        old = self.stamped(datetime.timedelta(hours=30))
+        line = self.status_line(**self.answering_hub())
+        self.assertTrue(line.startswith("  NOT-READY backup age 30 h, 24 h or more: newest snapshot "), line)
+        self.assertIn(f" in {old};", line)
+
+    def test_status_passes_over_a_folder_with_no_manifest(self):
+        """A stopped copy, or a name promote holds: the next one down has the age."""
+        whole = self.stamped(datetime.timedelta(hours=2))
+        for number in (9, 10):
+            whole.with_name(f"{now():%Y-%m-%d}.{number}").mkdir()
+        self.assertTrue(self.status_line().endswith(f" in {whole}"))
+
+    def test_status_never_reads_a_rewritten_manifest_as_young(self):
+        """Compression rewrites the manifest on a later day, so its time says nothing: the folder's day does."""
+        for name, extra in (("compressed", {"compressed": "zstd"}), ("copied later", {})):
+            with self.subTest(name):
+                folder = self.stamped(datetime.timedelta(hours=72), **extra)
+                os.utime(folder / "backup-manifest.json")
+                line = self.status_line(**self.answering_hub())
+                self.assertTrue(line.startswith("  NOT-READY backup age "), line)
+                self.assertIn(f" in {folder};", line)
+                shutil.rmtree(folder)
+
+    def test_status_names_no_age_from_manifests_that_do_not_read(self):
+        """The fixture's manifests hold `{}`; one that is no object or no JSON is no snapshot either."""
+        for body in ("{}", "[]", "\x00", "9" * 5000):
+            with self.subTest(body[:3]):
+                (self.hourly_nas / "2026-10-14.5/backup-manifest.json").write_text(body)
+                self.assertTrue(self.status_line().startswith(
+                    "  --      backup age unknown: no dated folder under the roots that answered holds a "
+                    "snapshot's manifest;"))
+
+    def test_status_with_a_manifest_that_stalls_gives_no_age(self):
+        self.stamped(datetime.timedelta(hours=1))
+        write_stub(self.fixture.stubs, "python3", fixture_config.STALL +
+                   'case "$*" in *backup-stamp*) stall ;; esac\n' + f'exec "{shutil.which("python3")}" "$@"\n')
+        line = self.status_line(MACHINE_SETUP_STEP_TIMEOUT=str(fixture_config.STALL_BOUND), ST_BOUNDED_GRACE="1")
+        self.assertEqual("  --      backup age not read: the newest snapshots' manifests were not read", line)

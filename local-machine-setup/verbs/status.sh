@@ -169,7 +169,7 @@ cmd_status() {
       echo "== hub-ready"
       echo "  skip    not a standby: no $STANDBY_JOBS job file outside the shared cron-jobs/jobs, and no hourly backup root; nothing checked"
     else
-      hub_ready
+      hub_ready stamp
     fi
     echo
   fi
