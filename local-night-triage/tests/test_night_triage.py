@@ -190,7 +190,10 @@ class NightTriage(unittest.TestCase):
         self.tool(self.bin / "hostname", "#!/bin/sh\necho Node1\n")
         self.state = self.tmp / "sd.json"
         # CLAUDE_BIN set to the fake: an inherited one is the real model.
-        self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", SD_PACK_ROOT=str(self.tmp / "pack"),
+        # HOME is the case's own too: with TMPDIR under the operator's HOME
+        # the job takes this copy for a live checkout (st_run_state).
+        self.env = dict(os.environ, HOME=str(self.tmp / "home"),
+                        PATH=f"{self.bin}:{os.environ['PATH']}", SD_PACK_ROOT=str(self.tmp / "pack"),
                         CLAUDE_BIN=str(self.bin / "claude"),
                         FAKE_SD_STATE=str(self.state), CLAUDE_ARGS=str(self.tmp / "args"),
                         CLAUDE_STDIN=str(self.tmp / "prompt"), CLAUDE_REPLY=str(self.tmp / "reply"),
@@ -264,6 +267,17 @@ class NightTriage(unittest.TestCase):
         self.assertNotEqual(self.run_job(HOME=str(self.tmp), FAKE_SD_DOWN="task").returncode, 0)
         self.assertEqual((state / "claims").read_text(), "1 800\n")
         self.assertEqual([p.name for p in (self.folder / "state").iterdir()], [".gitkeep"])
+
+    def test_a_case_under_the_operators_home_writes_nothing_there(self):
+        """sd:16222 review: with TMPDIR under HOME the copy looked like the
+        operator's checkout, and a case wrote the real day's reply."""
+        home = self.tmp / "operator"
+        (home / "tmp").mkdir(parents=True)
+        with mock.patch.dict(os.environ, HOME=str(home)), mock.patch.object(tempfile, "tempdir", str(home / "tmp")):
+            result = NightTriage("test_a_fixed_alert_with_evidence_is_acknowledged").run()
+        self.assertEqual((result.testsRun, result.errors), (1, []))
+        self.assertEqual([p.name for p in home.iterdir()], ["tmp"])
+        self.assertTrue(result.wasSuccessful(), result.failures)
 
     def test_a_state_move_that_is_refused_stops_the_run_before_any_claim(self):
         self.given({"1": self.left_claim()}, [])
