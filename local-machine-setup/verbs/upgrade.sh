@@ -445,6 +445,24 @@ inventory_capture() {
   return "$i_rc"
 }
 
+# The workspace server's own update (sd:16253), after the inventory in both
+# paths. Writes $tmp/workspace, the report's section, and
+# $tmp/workspace.finding, one line with the reason when it failed; returns
+# its code. 3600 s holds both the update's bounded steps and its rollback's.
+workspace_update() {
+  w_rc=0
+  run_step 3600 sh "$ROOT/local-workspace-mcp/workspace-mcp.sh" update > "$tmp/workspace.out" 2>&1 || w_rc=$?
+  {
+    printf '\nworkspace-mcp update (exit %s):\n' "$w_rc"
+    sed 's/^/  /' "$tmp/workspace.out"
+  } > "$tmp/workspace"
+  : > "$tmp/workspace.finding"
+  [ "$w_rc" -ne 0 ] || return 0
+  w_why=$(sed -n 's/^workspace-mcp: //p' "$tmp/workspace.out" | tail -1)
+  echo "workspace-mcp update failed (exit $w_rc): ${w_why:-no reason given}" > "$tmp/workspace.finding"
+  return "$w_rc"
+}
+
 # After the sweep, in both paths (sd:3062): run the dashboard's vault-grant
 # probe and write $tmp/grants, the mail's section. $tmp/regrant gets one line
 # per binary that lost Full Disk Access, and $tmp/changed the grant droppers
@@ -513,10 +531,11 @@ upgrade_attention() {
 # Cron flavor of upgrade: forces --apply, diffs the outdated lists before and
 # after the sweep, and prints what got upgraded / what failed / what is still
 # pending, with the AI-app inventory capture and the TCC grants probe's
-# result. When nothing is outdated it only captures the inventory and probes
-# the grants. Leftovers, a failed capture or a missing grant print an
-# SD_REPORT_ATTENTION line, so the run's report reaches Reports and Today;
-# nothing is mailed (sd:3454). Exits 1 when the quiet-week capture failed.
+# result. When nothing is outdated it only captures the inventory, updates the
+# workspace server and probes the grants. Leftovers, a failed capture or
+# server update, or a missing grant print an SD_REPORT_ATTENTION line, so the
+# run's report reaches Reports and Today; nothing is mailed (sd:3454). Exits 1
+# when the quiet-week capture or server update failed.
 cmd_upgrade_report() {
   APPLY=1
   tmp=$(mktemp -d)
@@ -555,13 +574,15 @@ cmd_upgrade_report() {
     cat "$tmp/out"
     inventory_capture || rc=1
     cat "$tmp/inventory"
+    workspace_update || rc=1
+    cat "$tmp/workspace"
     grants_report
     cat "$tmp/grants"
     grants_push
-    : > "$tmp/findings"
+    cat "$tmp/workspace.finding" > "$tmp/findings"
     if [ -n "$failed" ]; then
       rc=1
-      echo "upgrade sweep failed [$(grep -v '^\[step ' "$tmp/out" | cksum | cut -d' ' -f1)]" > "$tmp/findings"
+      echo "upgrade sweep failed [$(grep -v '^\[step ' "$tmp/out" | cksum | cut -d' ' -f1)]" >> "$tmp/findings"
     fi
     upgrade_attention
     return "$rc"
@@ -572,6 +593,7 @@ cmd_upgrade_report() {
   cat "$tmp/out"
   inv_rc=0
   inventory_capture || inv_rc=1
+  workspace_update || :
 
   outdated_lists after
   : > "$tmp/wants.after"
@@ -626,6 +648,7 @@ cmd_upgrade_report() {
       tail -30 "$tmp/out" | sed 's/^/  /'
     fi
     cat "$tmp/inventory"
+    cat "$tmp/workspace"
     cat "$tmp/grants"
   } > "$tmp/body"
 
@@ -655,6 +678,7 @@ cmd_upgrade_report() {
     if [ "$inv_rc" -ne 0 ]; then
       echo "inventory capture failed [$(grep -v '^\[step ' "$tmp/inventory.out" | cksum | cut -d' ' -f1)]"
     fi
+    cat "$tmp/workspace.finding"
     [ -z "$unknown" ] || echo "outdated list failed ($unknown)"
   } > "$tmp/findings"
   upgrade_attention

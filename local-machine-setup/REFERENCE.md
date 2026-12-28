@@ -47,6 +47,10 @@ with its path, beside a new Claude Code Caskroom binary (the `claude-code@latest
 cask, sd:4738) or python Cellar path, the two known grant droppers. Leftovers or a missing grant print an
 `SD_REPORT_ATTENTION:` line, so the run's report reaches Reports and Today;
 nothing is mailed or pushed (sd:3454). A missing grant does not fail the job.
+It also moves the workspace server to its newest upstream release with
+`workspace-mcp.sh update`, one bounded step (sd:16253). The report names the old
+and new version; a conflict or a rolled-back release needs attention
+(`local-workspace-mcp/README.md`).
 A step that fails because sudo has no terminal (a cask with a pkg installer,
 `mas upgrade`) is deferred, not failed: the report names each leftover as a
 command to run in a terminal, such as `brew upgrade --cask example-cask` (sd:5046).
