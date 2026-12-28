@@ -17,10 +17,12 @@ import os
 import pathlib
 import plistlib
 import re
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from tests import fixture_config, plist_tools
@@ -511,6 +513,54 @@ class DoctorTest(unittest.TestCase):
         code, out = self.doctor(SD_DASHBOARD_PYTHON=missing)
         self.assertEqual(code, 1, out)
         self.assertIn(f"FAIL    no interpreter at {missing}, which SD_DASHBOARD_PYTHON names", out)
+
+    def commit(self, repo, message, age=0):
+        """An empty commit in `repo`, its reflog entry `age` seconds old."""
+        env = self.fixture.env(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
+                               GIT_COMMITTER_DATE=f"@{int(time.time()) - age} +0000")
+        for args in (["init", "-q"], ["-c", "user.name=operator", "-c", "user.email=operator@example.test",
+                                      "commit", "-q", "--allow-empty", "-m", message]):
+            subprocess.run(["git", "-C", str(repo), *args], env=env, check=True, capture_output=True)
+        return subprocess.run(["git", "-C", str(repo), "rev-parse", "--short=9", "HEAD"], env=env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def serving_lines(self, **extra):
+        code, out = self.doctor(**extra)
+        self.assertEqual(code, 0, out)
+        return [line for line in out.splitlines() if "serving clone" in line]
+
+    def test_a_serving_clone_at_another_commit_than_the_pack_warns(self):
+        """sd:16245: PATH and the hooks run the clone, launchd, cron and
+        doctor the pack checkout, and nothing compared the two."""
+        self.fixture.make_database()
+        self.assertEqual(self.serving_lines(), [])
+        tree = self.fixture.home / ".local/share/sd-ai-command-pack/serving"
+        tree.mkdir(parents=True)
+        # A folder with no .git is no clone, whatever checkout is around it.
+        self.assertEqual(self.serving_lines(), [])
+        served = self.commit(tree, "served")
+        [line] = self.serving_lines()  # the fixture's pack is no checkout
+        self.assertRegex(line, r"^  WARN    .* cannot read")
+        pack = self.commit(self.fixture.pack, "pack", age=7200)
+        [line] = self.serving_lines()
+        self.assertRegex(line, rf"^  WARN    .*{served}.*{pack}.*make -C {re.escape(str(self.fixture.pack))} setup$")
+        shutil.rmtree(tree / ".git")
+        shutil.copytree(self.fixture.pack / ".git", tree / ".git")
+        self.assertEqual(self.serving_lines(), [f"  ok      serving clone and pack checkout are both at {pack}"])
+
+    def test_a_pack_that_moved_within_the_hour_is_no_warning(self):
+        """A refresh moves the pack first, then `make setup` the clone, and
+        a running lane holds the clone back."""
+        self.fixture.make_database()
+        data = self.fixture.home / "data"
+        tree = data / "sd-ai-command-pack/serving"
+        tree.mkdir(parents=True)
+        self.commit(tree, "served")
+        for age, mark in ((60, "--"), (7200, "WARN"), (-7200, "WARN")):  # the last: a clock that ran ahead
+            with self.subTest(age=age):
+                self.commit(self.fixture.pack, f"pack {age}", age=age)
+                [line] = self.serving_lines(XDG_DATA_HOME=data)
+                self.assertEqual(line.split()[0], mark, line)
 
     def test_a_pack_without_lib_fails_and_names_the_move(self):
         self.fixture.make_database()
