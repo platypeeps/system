@@ -16,7 +16,8 @@ agents write, so a copy of this file run from one protects nothing there.
   path is literal but a leading `~`: no shell reads it (sd:6292).
 - Bash: a git verb that moves the work tree or HEAD, aimed at a root by
   `git -C`, `--git-dir`, `--work-tree` or the working folder; and mkdir, touch, rm, rmdir, mv, tee,
-  truncate on a path inside a root, the last argument of cp, ln, install
+  truncate on a path inside a root (an option's value, as in `mkdir -m 700`,
+  is none), the last argument of cp, ln, install
   and rsync, and a `>` or `>>` target, each judged like a file tool's path.
   `cd` inside the command moves the working folder until its subshell ends;
   the shell takes a `..` there by name, through a symlink too, where the
@@ -81,6 +82,11 @@ GIT_WRITES = {"add", "am", "apply", "checkout", "cherry-pick", "clean", "commit"
 GIT_VALUED = {"--git-dir", "--work-tree", "--namespace", "--attr-source",
               "--shallow-file"}  # git options that take the next word, or `=VALUE`
 PATH_WRITERS = {"mkdir", "touch", "rm", "rmdir", "mv", "tee", "truncate"}
+# their options, bundled or not, that take the next word: a mode, a time, a
+# size or a file they read (sd:16100)
+VALUE_OPTIONS = {"mkdir": re.compile(r"-[pvZ]*m"), "touch": re.compile(r"-[acfhm]*[Adrt]"),
+                 "truncate": re.compile(r"-[co]*[rs]")}
+PLAIN_WORD = re.compile(r"[^$`{*?\[\0]+")  # expands to itself: one word, known
 LAST_ARG_WRITERS = {"cp", "ln", "install", "rsync"}
 PREFIXES = {"command", "builtin", "time"}  # run the command in this shell
 FORKS = {"rtk", "proxy", "nohup", "env", "exec", "nice", "timeout", "xargs", "sudo", "stdbuf",
@@ -143,7 +149,6 @@ OPTION = re.compile(r"-[A-Za-z@]+", re.ASCII)
 CONTROL = re.compile(r"&>>|&>|>>|>&|>\||<<<|<<-|<<|<&|<>|[<>]|;;&|;;|;&|&&|\|\||\|&|[;&|()]")
 KEYWORDS = {"if", "then", "elif", "else", "fi", "while", "until", "for", "select", "do", "done",
             "case", "esac", "{", "}", "!"}
-CLOSERS = {"}", "fi", "done", "esac"}  # each ends a compound, which may carry a redirect
 OPENS = {"/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr"}  # a redirect to one works
 RESERVED = KEYWORDS | {"in", "function", "time", "[[", "]]"}  # quoted, each is a command
 COMPOUND = {"{", "if", "while", "until", "for", "select", "case"}  # `time` or `coproc` may lead
@@ -625,6 +630,8 @@ def scan(command, i, nest=(), closer=False):
                 nest.append("a(" if command[i + 1:i + 2] == "(" or nest[-1:] == ["a("] else "(")
             elif char in "[{" and (out[-1:] == ["$"] or nest[-1:] in (["a["], ["{"])):
                 nest.append("a[" if char == "[" else "{")
+            if char.isspace() and digits("".join(out[-1:])):
+                out.append(MARK)  # `5 >f` writes 5; only in `5>f` is it a descriptor
             out.append(";" if char == "\n" else char)
         boundary = quote is None and (char.isspace() or char in ";&|(")
         i += 1
@@ -731,6 +738,7 @@ def items(command):
     except ValueError as error:
         raise Unsplittable(error) from error
     out, words, targets, fails, i = [], [], [], False, 0
+    descriptor = False  # the token before is digits that touch what follows
     while i < len(tokens):
         token = tokens[i]
         if is_operator(token) and ("<" in token or ">" in token):
@@ -739,23 +747,24 @@ def items(command):
                 target = ""
             else:
                 i += 1
-            copies = token.endswith("&") and target in ("0", "1", "2", "-")
+            bare = target.replace(MARK, "")
+            copies = token.endswith("&") and bare in ("0", "1", "2", "-")
             fails |= bool(target) and "<<" not in token and not copies and (
-                target.replace(MARK, "") not in OPENS)
-            # `3<` too, but after a command its digits may be an argument
-            if words and digits(words[-1]) and (
-                    ">" in token or CLOSERS.issuperset(words[:-1])):
+                bare not in OPENS)
+            if descriptor and token[0] != "&":
                 words.pop()
+            descriptor = False
             if ">" in token:
-                if target and not (token.endswith("&") and (digits(target) or target == "-")):
+                if target and not (token.endswith("&") and (digits(bare) or bare == "-")):
                     targets.append(word(target))
         elif is_operator(token):
             if words or targets or fails:
                 out.append(("cmd", words, targets, fails))
             out.append(("op", token))
-            words, targets, fails = [], [], False
+            words, targets, fails, descriptor = [], [], False, False
         else:
             words.append(word(token))
+            descriptor = digits(token)
         i += 1
     if words or targets or fails:
         out.append(("cmd", words, targets, fails))
@@ -797,6 +806,19 @@ def unwrap(words):
             words = [text.replace(replace, UNKNOWN) for text in words] if replace else \
                 words + [UNKNOWN]
     return words, forked, handed
+
+
+def operands(name, words):
+    """The WORDS after the command NAME, less each that surely is the value of
+    an option before it. BSD reads options up to the first operand, so past
+    one, or a word that may expand to one, every word stays (sd:16100)."""
+    valued, i = VALUE_OPTIONS.get(name), 0
+    while valued and i < len(words) and words[i] not in ("-", "--") and (
+            words[i].startswith("-") and PLAIN_WORD.fullmatch(words[i])):
+        i += 1
+        if valued.fullmatch(words[i - 1]) and PLAIN_WORD.fullmatch("".join(words[i:i + 1])):
+            words = words[:i] + words[i + 1:]
+    return words
 
 
 def git_target(words, cwd, variables, spend):
@@ -1310,6 +1332,7 @@ class Reader:
         plain = bool(match) and ".." not in match.group(1).split("/") and (
             os.path.realpath(match.group(1)) == os.path.normpath(match.group(1)))
         self.advance()
+        lost = False  # a `<( )` stood among the words, which no longer show it
         while self.op("("):  # $( ), <( ) and >( ) run in a subshell inside this command
             if words and ASSIGNMENT.fullmatch(words[-1]):  # NAME=( ) is an array
                 while self.peek()[0] != "end" and not self.op(")"):
@@ -1322,6 +1345,8 @@ class Reader:
             else:
                 if words and words[-1].endswith("$"):  # what `$( )` prints is unknown
                     words = words[:-1] + [words[-1][:-1] + UNKNOWN]
+                else:
+                    lost = True
                 self.run(worlds, (")",))
                 self.op(")")
             item = self.peek()
@@ -1344,17 +1369,19 @@ class Reader:
                 # the name comes from an expansion: each value it may take, split
                 for text in expand(head, world.variables(self.inherited), self.spend):
                     found, child, more = unwrap(text.split() + command[1:])
-                    out |= self.effect(world, found, forked or child, words, handed + more)
+                    out |= self.effect(world, found, forked or child, words, handed + more, lost=lost)
             else:
-                out |= self.effect(world, command, forked, words, handed, plain)
+                out |= self.effect(world, command, forked, words, handed, plain, lost)
         return out
 
-    def effect(self, world, command, forked, words, handed=(), plain=False):
+    def effect(self, world, command, forked, words, handed=(), plain=False, lost=False):
         """The worlds COMMAND leaves WORLD in; FORKED when it runs in a child.
         HANDED are the `NAME=value` words before it, which a child shell and
-        `eval` read set; PLAIN when the line starts `cd /path &&` (PLAIN_CD)."""
+        `eval` read set; PLAIN when the line starts `cd /path &&` (PLAIN_CD);
+        LOST when COMMAND lacks a word, so no word surely is an option's value."""
         name = os.path.basename(command[0]) if command else ""
-        args = [word for word in command[1:] if not word.startswith("-")]
+        args = [word for word in (command[1:] if lost else operands(name, command[1:]))
+                if not word.startswith("-")]
         # a builtin's effect reaches this shell; a path names a program
         here, out = not forked and "/" not in (command or [""])[0], set()
         # every change may fail (a readonly variable, a missing folder, a bad
