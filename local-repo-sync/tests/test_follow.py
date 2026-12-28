@@ -717,6 +717,28 @@ class HubDeferTest(unittest.TestCase):
         self.assertEqual(befores, [f.head(system), f.head(pack)])
         self.assertEqual([], f.prompt_calls())
 
+    def test_hub_follow_waits_longer_once_the_deferral_is_old(self):
+        """NEW, sd:16263. A 60 s try never met a gap between two busy
+        lanes, so the hub stayed behind for hours: a deferral over 2 h old
+        waits a gate out, a young one still stops the lanes for 60 s only."""
+        for hours, wait in ((1, "60"), (3, "2700")):
+            with self.subTest(hours=hours):
+                f = self.fixture()
+                self.behind_pair(f)
+                marker = self.deferred(f)
+                old = marker.stat().st_mtime - hours * 3600
+                os.utime(marker, (old, old))
+                log = f.tmp / "waits"
+                stub = f.bin / "python3"
+                stub.write_text(f'#!/bin/sh\ncase "$*" in *"refresh_drain.py"*" refresh "*)'
+                                f' echo "$REPO_SYNC_DRAIN_WAIT" >> "{log}" ;; esac\nexec "{sys.executable}" "$@"\n')
+                stub.chmod(0o755)
+
+                f.run("follow", expect=0)
+
+                self.assertEqual([wait], log.read_text().split())
+                self.assertFalse(marker.exists())
+
     def test_hub_follow_old_marker_reports_once(self):
         """NEW. A marker over 6 h old gets one attention line, not one
         every five minutes."""
