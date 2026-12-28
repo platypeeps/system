@@ -667,8 +667,9 @@ for a in "$@"; do
                    keeping a .bak- copy; a .env is never overwritten, only
                    given the keys its template added
                    every copy goes to <config>/machine-setup/backups/<host>/;
-                   --apply moves .bak- and .pre- copies found anywhere else
-                   under <config>/ there and removes copies over 30 days old
+                   --apply moves copies that end in a stamp (.bak-<digits>,
+                   .pre-<why>-YYYY-MM-DD) found anywhere else under <config>/
+                   there and removes copies over 30 days old
   capture          write this machine's current state back into its profile,
                    so a change made on one machine reaches the others
                    --additive writes roster entries that appeared and refuses

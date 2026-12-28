@@ -265,15 +265,18 @@ backup_dest() { # name
   printf '%s\n' "$bd_to"
 }
 
-# Moves a .bak- or .pre- copy left anywhere under the config root into this
-# machine's backups folder, its clock restarted so it gets its 30 days there,
-# then removes copies older than that. Runs with every update --apply
+# Moves a stamped .bak- or .pre- copy left anywhere under the config root into
+# this machine's backups folder, its clock restarted so it gets its 30 days
+# there, then removes copies older than that. Runs with every update --apply
 # (sd:6731, sd:16221). The copy's name there holds its folder, so a rollback
 # finds its tool. A file git tracks is no stray copy: the root can be a clone.
-# Nor is a dotfile such as .pre-commit-config.yaml: a copy has its file's name
-# before the mark (`?*`). -H: the root can be a link. Both loops read one path
-# a line, so a name with a newline stays where it is: its second line would
-# name another file, to move or to remove.
+# Nor is a live file such as hooks.pre-commit.yaml or .pre-commit-config.yaml:
+# a copy has its file's name before the mark (`?*`) and ends in its stamp, all
+# digits and hyphens after .bak-, a YYYY-MM-DD date after .pre-<why>-. A copy
+# with no stamp (.env.pre-rename) stays: its name cannot tell it from a live
+# file. -H: the root can be a link. Both loops read one path a line, so a name
+# with a newline stays where it is: its second line would name another file, to
+# move or to remove.
 prune_backups() {
   [ "$APPLY" -eq 1 ] && [ -d "$CONFIG_DIR" ] || return 0
   pb_nl='
@@ -281,7 +284,7 @@ prune_backups() {
   case "$SYSTEM_TOOLS_CONFIG" in *"$pb_nl"*) return 0 ;; esac
   pb_root=${SYSTEM_TOOLS_CONFIG%/}
   find -H "$pb_root" -mindepth 1 \( -name .git -o -name "*$pb_nl*" -o -path "$pb_root/machine-setup/backups" \) -prune -o \
-      \( -name '?*.bak-*' -o -name '?*.pre-*' \) -print -prune 2>/dev/null |
+      \( -name '?*.bak-[0-9]*' ! -name '*.bak-*[!0-9-]*' -o -name '?*.pre-*-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]' \) -print -prune 2>/dev/null |
     while IFS= read -r pb; do
       ! git -C "$(dirname "$pb")" ls-files --error-unmatch -- "$(basename "$pb")" >/dev/null 2>&1 </dev/null || continue
       pb_rel=${pb#"$pb_root"/}

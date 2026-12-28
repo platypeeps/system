@@ -242,7 +242,7 @@ class RemediationFailure(unittest.TestCase):
                       "machine-setup_dotfiles_personal_.aws_config.bak-20261020043921",
                   # One copy that is a folder moves whole, with no second move
                   # of the copy inside it.
-                  "jev/old.pre-move/y.bak-1": "jev_old.pre-move"}
+                  "jev/old.pre-move-2026-01-01/y.bak-1": "jev_old.pre-move-2026-01-01"}
         kept = [".git/refs/heads/x.bak-1", "repo-sync/x.conf", "machine-setup/backups/otherhost/x.bak-1"]
         for name in [*strays, *kept]:
             path = self.config / name
@@ -271,7 +271,7 @@ class RemediationFailure(unittest.TestCase):
     def test_a_tracked_file_named_like_a_copy_stays(self):
         # sd:16221: the config root can be a clone. A file git tracks is
         # no stray copy.
-        tracked = self.config / "hooks.pre-commit.yaml"
+        tracked = self.config / "hooks.bak-1"
         tracked.write_text("repos: []\n")
         stray = self.config / "repo-sync/x.conf.bak-1"
         stray.parent.mkdir()
@@ -298,6 +298,24 @@ class RemediationFailure(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual([p.name for p in live if not p.exists()], [], result.stdout)
         self.assertFalse(copy.exists(), result.stdout)
+
+    def test_an_untracked_live_file_with_the_mark_inside_its_name_stays(self):
+        # sd:16221 review: hooks.pre-commit.yaml moved, and was deleted 30
+        # days later. Only a name that ends in a stamp is a copy.
+        folder = self.config / "repo-sync"
+        folder.mkdir()
+        live = [folder / name for name in (
+            "hooks.pre-commit.yaml", "hooks.pre-commit", "x.conf.pre-2", "x.bak-rules", "x.bak-1.yaml",
+            "x.bak-1-rules", "x.pre-move-2026-01-01.yaml")]
+        copies = [folder / name for name in (
+            "x.conf.bak-14027-20261216-063805", "x.conf.bak-2026-11-25", "hooks.pre-commit.yaml.bak-3036",
+            "x.conf.pre-move-2026-01-01")]
+        for path in live + copies:
+            path.write_text("x\n")
+        result = self.run_verb("update", "prompts", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([p.name for p in live if not p.exists()], [], result.stdout)
+        self.assertEqual([p.name for p in copies if p.exists()], [], result.stdout)
 
     def test_a_newline_in_a_name_reaches_no_other_file(self):
         # sd:16221 review: the loops read one path a line, so a name with a
