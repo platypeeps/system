@@ -607,6 +607,7 @@ class ReleaseUpgrade(Case):
         self.curl_log.unlink()
         # The upgrade-report's neighbour: an inventory.
         write_exec(self.repo / "local-ai-apps/ai-apps.sh", "#!/bin/sh\necho none\n")
+        write_exec(self.repo / "local-workspace-mcp/workspace-mcp.sh", "#!/bin/sh\n")
 
     def test_the_sweep_moves_an_unpinned_entry_to_a_new_tag_and_leaves_the_pin(self):
         self.release("v1.3.0", "example-1.3.0.tar.gz", self.tools("1.3.0", "example"))

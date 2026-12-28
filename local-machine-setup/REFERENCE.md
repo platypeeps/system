@@ -47,6 +47,10 @@ under `job-launch`, whose grant reaches each child, so a probe measures nothing
 there (sd:16223). The dashboard names a lost grant on the first vault tile.
 Leftovers print an `SD_REPORT_ATTENTION:` line, so the run's report reaches
 Reports and Today; nothing is mailed or pushed (sd:3454).
+It also moves the workspace server to its newest upstream release with
+`workspace-mcp.sh update`, one bounded step (sd:16253). The report names the old
+and new version; a conflict or a rolled-back release needs attention
+(`local-workspace-mcp/README.md`).
 A step that fails because sudo has no terminal (a cask with a pkg installer,
 `mas upgrade`) is deferred, not failed: the report names each leftover as a
 command to run in a terminal, such as `brew upgrade --cask example-cask` (sd:5046).

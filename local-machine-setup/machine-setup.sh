@@ -751,14 +751,15 @@ for a in "$@"; do
                    a step sudo refused for want of a terminal is deferred
   upgrade-report   cron flavor of upgrade: always applies, prints what got
                    upgraded / what failed / what is still outdated, with the
-                   ai-apps inventory capture and the Claude Code and
-                   python paths that moved and drop their macOS grants;
-                   when nothing is outdated it only runs the capture;
+                   ai-apps inventory capture, the workspace server's
+                   update, and the Claude Code and python paths that moved
+                   and drop their macOS grants; when nothing is outdated
+                   it only runs the capture and that update;
                    each leftover or failed step prints one
                    SD_REPORT_ATTENTION line for Reports and Today, and a
                    deferred step's leftovers each name the command to run
                    in a terminal; exits 1
-                   when that quiet-week capture failed
+                   when that quiet-week capture or server update failed
   decommission     retire this machine: list dirty/unpushed repos, uninstall
                    cron jobs and manifest launch agents (--apply, after
                    typing "decommission" at an interactive prompt), and
