@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """workspace-mcp.sh update: merge the server's newest upstream release and prove it serves (sd:16253).
 
 Usage: workspace_update.py WAIT POLL, the seconds to wait for a restarted
