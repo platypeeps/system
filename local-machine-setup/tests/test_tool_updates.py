@@ -156,13 +156,12 @@ class ToolUpdates(unittest.TestCase):
         env = {"HOME": str(self.home), "PATH": f"{stubs}:{os.environ['PATH']}", "FAKE": str(self.fake),
                "SYSTEM_TOOLS_CONFIG": str(self.tmp / "config"), "GIT_CONFIG_NOSYSTEM": "1",
                "LLAMA_RPC_BIND": "127.0.0.1"}
-        for patch in (mock.patch.dict(os.environ, env), mock.patch.object(tool_updates, "ROOT", root),
+        # clear: an inherited LLAMA_BUILD_DIR or KEV_DIR names a real build or checkout.
+        for patch in (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(tool_updates, "ROOT", root),
                       mock.patch.object(tool_updates, "KEV_WAIT", 0),
                       mock.patch.object(os, "getloadavg", return_value=(99.0, 3.0, 99.0))):
             patch.start()
             self.addCleanup(patch.stop)
-        for name in ("LLAMA_DIR", "KEV_DIR", "PRISM_BIN"):
-            os.environ.pop(name, None)
 
     def program(self, path: pathlib.Path, body: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -450,6 +449,13 @@ class ToolUpdates(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.repo.iterdir() if p.name.startswith("build")), ["build"])
         self.assertEqual([p.name for p in (self.repo / "build").iterdir()], ["bin"])
         return tool_updates.llama_facts(self.repo / "build/bin")[0]
+
+    def test_the_fixture_builds_nothing_where_the_callers_environment_points(self) -> None:
+        real = self.tmp / "real-build"
+        with mock.patch.dict(os.environ, {"LLAMA_BUILD_DIR": str(real)}):
+            self.setUp()
+            self.llama()
+        self.assertFalse(real.exists(), "the fixture wrote over a build that is not its own")
 
     def test_llama_is_rebuilt_only_when_the_source_moved(self) -> None:
         old = self.llama()
