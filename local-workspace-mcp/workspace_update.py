@@ -128,7 +128,12 @@ def update(wait: int, poll: int) -> str:
         raise Failed(f"git merge-tree exited {tree.returncode}: {' '.join(tree.stderr.split())}")
     merged = git("commit-tree", lines[0], "-p", head, "-p", tag, "-m", f"chore: merge upstream {new} into {branch}")
     git("update-ref", PENDING, merged)
-    git("merge", "-q", "--ff-only", merged)
+    try:
+        # git's default replaces an ignored local file, which no commit holds.
+        git("merge", "-q", "--ff-only", "--no-overwrite-ignore", merged)
+    except Failed:
+        git("update-ref", "-d", PENDING)
+        raise
     settle(wait, poll)
     return f"updated {old} -> {new} ({head[:12]} -> {merged[:12]})"
 

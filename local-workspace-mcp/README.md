@@ -73,7 +73,8 @@ The weekly `machine-setup.sh upgrade-report` runs `update` (sd:16253):
 4. When a part of step 3 fails, go back to the commit before, sync, restart,
    and exit 1 naming the reason. The next week tries again.
 
-It refuses a dirty checkout and a detached HEAD, skips a machine whose agent is
+It refuses a dirty checkout, a detached HEAD and a release that would replace an
+ignored local file, skips a machine whose agent is
 not loaded, never pushes, and never changes upstream code. `restart.sh` gives
 the server 30 s to listen, so a very slow start counts as a failed release. The
 report leaves out `restart.sh`'s output, which quotes the server's log; read

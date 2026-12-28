@@ -125,6 +125,20 @@ class UpdateTests(WorkspaceMcpCase):
         self.assertEqual((self.head(), self.pending(), self.served()), (before, "", []))
         self.assertEqual(self.git(self.repo, "status", "--porcelain"), "")
 
+    def test_a_release_never_overwrites_an_ignored_local_file(self) -> None:
+        # git merge replaces ignored files by default, and no commit holds them.
+        self.commit(self.repo, **{".gitignore": "service.env\ndata/\n"})
+        before = self.head()
+        (self.repo / "data").mkdir()
+        for number, (mine, shipped) in enumerate((("service.env", "service.env"), ("data/kept", "data"))):
+            with self.subTest(mine=mine):
+                (self.repo / mine).write_text("mine\n")
+                self.release(f"v1.10.{number}", **{shipped: "theirs\n"})
+                self.assert_failed(self.update(), "git merge exited", shipped)
+                self.assertEqual((self.repo / mine).read_text(), "mine\n")
+                self.assertEqual((self.head(), self.pending(), self.served()), (before, "", []))
+                (self.repo / mine).unlink()
+
     def test_a_release_that_fails_any_step_is_rolled_back(self) -> None:
         cases = (({"server": "hang\n"}, "did not answer", 2),
                  ({"restart_fails": ""}, "restart.sh exited 1", 2),
