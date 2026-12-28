@@ -580,8 +580,9 @@ print("no-ntfy" if unset("NTFY_TOPIC") else "ntfy", *(k for k in ("NOTIFY_EMAIL_
 
 # Prints `<seconds> <time> <folder>` for the newest snapshot under the roots in
 # $1, one per line, or `none`: one listing a root, then one manifest read, so
-# a network share answers in time. A folder with no snapshot's manifest is a
-# stopped copy or a name promote holds: the next one down is read. The backup
+# a network share answers in time. A folder with no snapshot's manifest, or no
+# database beside it, is a stopped copy or a name promote holds: the next one
+# down is read. The backup
 # writes the manifest last, so its time dates the snapshot, but a compression
 # or a later copy writes it again: the folder's UTC day caps that time, and a
 # compressed snapshot gets the day's start. An age may read too old, never
@@ -606,6 +607,8 @@ for root in filter(None, sys.argv[2].splitlines()):
         except (FileNotFoundError, NotADirectoryError, ValueError):
             continue
         if not isinstance(value, dict) or value.get("format") != "sd-db-backup":
+            continue
+        if not any(os.path.isfile(os.path.join(folder, db)) for db in ("sd.db", "sd.db.zst")):
             continue
         found.append((day if "compressed" in value else min(written, day + datetime.timedelta(days=1)), folder))
         break
@@ -643,7 +646,7 @@ backup_age_line() {
   hr_none="no snapshot under the roots that answered passes restore's checks"
   if [ "$hr_age_from" = stamp ]; then
     hr_dates="newest snapshot"
-    hr_none="no dated folder under the roots that answered holds a snapshot's manifest"
+    hr_none="no dated folder under the roots that answered holds a snapshot's manifest and database"
     hr_miss="the newest snapshots' manifests were not read"
     hr_age=$(backup_stamp "$hr_listed" 2>/dev/null) || hr_age=
   else

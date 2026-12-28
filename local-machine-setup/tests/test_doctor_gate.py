@@ -763,7 +763,18 @@ class StatusBackupAge(SnapshotCase):
                 (self.hourly_nas / "2026-10-14.5/backup-manifest.json").write_text(body)
                 self.assertTrue(self.status_line().startswith(
                     "  --      backup age unknown: no dated folder under the roots that answered holds a "
-                    "snapshot's manifest;"))
+                    "snapshot's manifest and database;"))
+
+    def test_status_passes_over_a_snapshot_without_its_database(self):
+        """Lane review of sd:16205: a copy cut short after its manifest read as a fresh backup."""
+        old = self.stamped(datetime.timedelta(hours=30))
+        partial = self.stamped(datetime.timedelta(hours=1))
+        (partial / "sd.db").rename(partial / "sd.db.zst")
+        self.assertTrue(self.status_line().endswith(f" in {partial}"))
+        (partial / "sd.db.zst").unlink()
+        line = self.status_line(**self.answering_hub())
+        self.assertTrue(line.startswith("  NOT-READY backup age "), line)
+        self.assertIn(f" in {old};", line)
 
     def test_status_with_a_manifest_that_stalls_gives_no_age(self):
         self.stamped(datetime.timedelta(hours=1))

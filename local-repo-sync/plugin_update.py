@@ -23,7 +23,8 @@ a checkout fast-forwards to the newest of them its origin's default branch
 holds, never past it. It stays on its branch, so after a promote the machine
 updates it as any hub does. The hub runs `--pins` as it publishes the tag: one
 `plugin=<commit>` line per checkout whose HEAD origin's default branch holds.
-The tag is public, so no line of it names a plugin.
+The tag is public, so no line of it names a plugin. A satellite's sync runs
+`--followed` and leaves the checkouts it prints to `follow`.
 
 Exits 0 with each failure named; another exit is a fault of this script or a
 pin that is no list of commits.
@@ -38,7 +39,8 @@ import subprocess
 import sys
 
 USAGE = ("usage: plugin_update.py <the pack's bin/sd> <record file> <why fetches run over https, or ''> [<the pin's commits>]\n"
-         "       plugin_update.py --pins <the pack's bin/sd>")
+         "       plugin_update.py --pins <the pack's bin/sd>\n"
+         "       plugin_update.py --followed <the pack's bin/sd> <the pin's commits>")
 COMMIT = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
 BOUNDED = pathlib.Path(__file__).resolve().parents[1] / "lib" / "bounded.sh"
 #: Seconds for one git call or the list. A pass runs every 5 minutes.
@@ -124,6 +126,31 @@ def pinned(top, ref, pins):
     """The newest commit of `pins` that `ref` holds, or "". The pin names no checkout, so what holds a commit tells."""
     held = [pin for pin in pins if maybe(top, "rev-parse", "-q", "--verify", f"{pin}^{{commit}}") and holds(top, pin, ref)]
     return git(top, "rev-list", "--topo-order", "--max-count=1", *held) if held else ""
+
+
+def follows(top, ref):
+    """Whether `top` is on origin's default branch, `ref`, and follows it: `update` moves no other."""
+    return (maybe(top, "symbolic-ref", "-q", "HEAD") == ref.replace("refs/remotes/origin/", "refs/heads/", 1)
+            and maybe(top, "rev-parse", "--symbolic-full-name", "@{upstream}") == ref)
+
+
+def name_followed(sd, pins):
+    """Print each checkout that `follow` keeps at a commit of `pins`; a pull would take it past the hub.
+
+    One git cannot read or fetch is printed too: whose commit the pin names is not known."""
+    for top in checkouts(sd):
+        if hub_moves(top):
+            continue
+        try:
+            ref = upstream(top)
+            if not ref or not follows(top, ref):
+                continue
+            git(top, "fetch", "-q", "origin", kind="fetch")
+            if not pinned(top, ref, pins):
+                continue
+        except (Failed, OSError):
+            pass
+        print(os.path.realpath(top))
 
 
 def update(top, root, sd, pins=()):
@@ -292,6 +319,16 @@ def main(argv):
     if len(argv) == 2 and argv[0] == "--pins":
         try:
             name_pins(argv[1])
+        except Failed as error:
+            print(error, file=sys.stderr)
+            return 1
+        return 0
+    if len(argv) == 3 and argv[0] == "--followed":
+        pins = argv[2].split()
+        try:
+            if not all(map(COMMIT.fullmatch, pins)):
+                raise Failed("a plugin= line of the hub-pin tag is no commit id")
+            name_followed(argv[1], pins)
         except Failed as error:
             print(error, file=sys.stderr)
             return 1

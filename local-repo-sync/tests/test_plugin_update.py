@@ -530,6 +530,50 @@ class PluginUpdateTest(unittest.TestCase):
         pin(f.head(other), side)
         self.assert_skipped(f, repo, "the hub's pin names no commit")
 
+    def pinned_and_behind(self):
+        """A satellite whose follow put alpha at the pin, with a newer commit on each plugin's origin; beta is its own."""
+        f, pin, (alpha, beta) = self.satellite("alpha", "beta")
+        at = f.advance_origin(alpha)
+        pin(at)
+        f.follow()
+        self.assertEqual(at, f.head(alpha))
+        return f, alpha, beta, at, f.advance_origin(alpha, "later2"), f.advance_origin(beta)
+
+    def sync(self, f, expect=0, **env):
+        result = f.run("sync", expect=expect, extra_env={"XDG_CONFIG_HOME": str(f.config), **env})
+        return result.stdout + result.stderr
+
+    def test_sync_on_a_satellite_never_pulls_a_plugin_past_the_pin(self):
+        """Lane review of sd:16206: the nightly pull passed the pin, and follow never moves one back.
+        A plugin the pin does not name is this machine's own, so sync still pulls it."""
+        f, alpha, beta, at, later, own = self.pinned_and_behind()
+
+        out = self.sync(f)
+
+        self.assertEqual((at, own), (f.head(alpha), f.head(beta)), out)
+        self.assertEqual(later, f.git(alpha, "rev-parse", "origin/main"))
+        self.assertIn("1 behind origin/main; not pulled (repo-sync.sh follow moves it)", out)
+
+    def test_sync_that_cannot_list_the_plugins_pulls_none_and_fails(self):
+        f, alpha, beta, at, _, _ = self.pinned_and_behind()
+        before, plain = f.head(beta), f.repo("a/plain")
+        new = f.advance_origin(plain)
+
+        out = self.sync(f, expect=1, SD_BROKEN="1")
+
+        self.assertEqual((at, before, new), (f.head(alpha), f.head(beta), f.head(plain)), out)
+        self.assertIn("plugin checkouts not listed", out)
+
+    def test_sync_leaves_a_plugin_it_cannot_fetch_to_follow(self):
+        f, alpha, _, at, _, _ = self.pinned_and_behind()
+        origin = pathlib.Path(f.bare(alpha))
+        origin.rename(f"{origin}.gone")
+
+        out = self.sync(f, expect=1)
+
+        self.assertEqual(at, f.head(alpha))
+        self.assertIn("(fetch; on main at", out)
+
     def test_a_satellite_whose_pin_names_no_plugin_does_nothing(self):
         """PIN. A hub before sd:16206 publishes none."""
         f, pin, (repo,) = self.satellite("alpha")

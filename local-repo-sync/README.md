@@ -277,7 +277,9 @@ with the next move of system or the pack.
 
 A satellite's `follow` fetches each registered checkout that is not at one of
 those commits, and fast-forwards it with `git merge --ff-only`. It never moves
-one past the hub, and it stays on its branch.
+one past the hub, and it stays on its branch. `sync` and `nightly` fetch such a
+checkout and never pull it. When the plugins cannot be listed, they pull no
+checkout that tracks a `sd-plugin.json`, and the run fails.
 
 - One that is dirty, detached, on another branch or locked, that holds commits
   the pin lacks, or that the pin does not name, prints one `skipped:` line and

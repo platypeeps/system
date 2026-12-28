@@ -731,10 +731,41 @@ held_lock() {
   echo
 }
 
+# Writes to $TMPD/followed the plugin checkouts this satellite's follow keeps
+# at the hub's pin: a pull would take them past it, and follow never moves one
+# back (sd:16206). No plugin= line in the tag, as from an older hub: none.
+list_followed() {
+  : > "$TMPD/followed"
+  rm -f "$TMPD/followed.unknown"
+  is_satellite || return 0
+  v_sys=$(hub_dir system)
+  [ -n "$v_sys" ] || return 0
+  v_pins=$(git -C "$v_sys" cat-file tag refs/tags/hub-pin 2>/dev/null | sed -n 's/^plugin=//p')
+  [ -n "$v_pins" ] || return 0
+  if ! GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes" \
+      python3 "$DIR/plugin_update.py" --followed "$SD_PACK_ROOT/bin/sd" "$v_pins" \
+      < /dev/null > "$TMPD/followed" 2> "$TMPD/followed.err"; then
+    : > "$TMPD/followed.unknown"
+    echo "!!! failed: plugin checkouts not listed, so none is pulled: $(tail -1 "$TMPD/followed.err")" >&2
+    echo "plugin checkouts not listed" >> "$FAILLOG"
+  fi
+}
+
+# Whether follow, not a pull, moves checkout $1. With the list unknown, every
+# checkout that tracks a plugin manifest counts.
+is_followed() {
+  if [ -e "$TMPD/followed.unknown" ]; then
+    [ -n "$(git -C "$1" ls-files -- sd-plugin.json '*/sd-plugin.json')" ]
+  else
+    grep -qxF "$(cd "$1" && pwd -P)" "$TMPD/followed"
+  fi
+}
+
 sync() {
   echo "profile : $PROFILE"
   echo "root    : $ROOT"
   echo
+  list_followed
 
   # A single unreachable repo must not abandon the rest of the sweep, so every
   # git call is guarded and its failure recorded for the summary instead. Each
@@ -744,7 +775,8 @@ sync() {
     repo=$(echo "$full_repo" | awk -F/ '{ print $2 }')
     target="$ROOT/$subdir/$repo"
 
-    if [ -d "$target/.git" ] && is_satellite && hub_checkout "$target" > /dev/null; then
+    if [ -d "$target/.git" ] && is_satellite \
+        && { hub_checkout "$target" > /dev/null || is_followed "$target"; }; then
       mover=follow
     else
       mover=refresh
@@ -756,7 +788,8 @@ sync() {
     if [ -d "$target/.git" ] && { is_pinned "$target" || [ "$mover" = follow ]; }; then
       # A pinned checkout is fetched, so its behind count is fresh, and never
       # pulled; `git pull` would refuse a detached HEAD anyway. On a
-      # satellite, system and pack are never pulled, pinned or not.
+      # satellite, system, pack and a plugin the hub pins are never pulled,
+      # pinned or not.
       echo "=== pinned $full_repo"
       if git_step 300 git -C "$target" $FG_GIT fetch -q origin < /dev/null; then
         state=$(pin_state "$target")
@@ -3998,7 +4031,8 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              commit. When the dashboard loaded another manifest or Python
              than a checkout holds, it then restarts (sd:15529), unless its
              start check fails. On a satellite, sync and nightly never pull
-             system or pack; only follow moves them. When the dashboard's
+             system, pack or a plugin checkout the hub-pin tag names a
+             commit of; only follow moves them. When the dashboard's
              Refresh satellites wrote a request this satellite has not answered,
              follow drains first, follows, then runs machine-setup.sh
              update --apply (bounded at 1200 s) with the lanes held, and
