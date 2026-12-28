@@ -13,6 +13,8 @@ The detail behind [README.md](README.md): every verb, profile kind and stage.
   naming another database is a FAIL. Where `~/.claude/settings.json` wires
   `aaif_guard.py`, one write to a protected Drive ID goes through the guard:
   an overlay that names none, or a guard that allows it, is a FAIL (sd:16242).
+  A serving clone (what PATH and the hooks run) at another commit than the
+  pack checkout is a WARN, once the checkout has not moved for an hour.
 - `doctor sd` runs those sd checks alone.
 - `doctor gate` is the nightly gate run: `make check` here, then in the pack,
   in the gate queue. It writes the verdict `hub-ready` reads.

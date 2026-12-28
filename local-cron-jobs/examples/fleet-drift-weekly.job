@@ -1,0 +1,18 @@
+# Weekly fleet-drift report (sd:16243): `sd fleet stamp --dry-run` names
+# each managed repository that lacks part of the fleet baseline, and
+# nothing read it: 18 repositories had drifted. This job writes nothing.
+# local-cron-jobs/sd_steps.py fleet-drift reads the JSON and prints one
+# SD_REPORT_ATTENTION line with the repositories the stamp can write. One
+# the stamp refuses, such as a guest repository, only goes in the log: it
+# would open a report every week. A dry run that fails, or a report that
+# does not read, fails the run.
+#
+# Hub only: the hub holds the fleet's checkouts. Put this file in the
+# hub's own cron-jobs/jobs/<host>/ folder and its name in the profile.
+# Monday 07:35 local: after repo-sync-nightly (02:45) fetched each
+# origin, before night-triage (08:40) reads the reports.
+# The dry run takes a few minutes over 51 repositories; st_step ends it
+# at 30, and JOB_TIMEOUT stays above that.
+JOB_SCHEDULE="35 7 * * 1"
+JOB_TIMEOUT="35m"
+JOB_COMMAND=". \"$ROOT/../lib/bounded.sh\" && st_step 1800 python3 \"$ROOT/sd_steps.py\" fleet-drift"

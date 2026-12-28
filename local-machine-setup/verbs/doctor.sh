@@ -105,6 +105,36 @@ plist_env_value() { # plist, key
   plutil -extract "EnvironmentVariables.$2" raw -o - "$1" 2>/dev/null || :
 }
 
+# PATH and the Claude hooks run the pack's serving clone (pack sd:1118);
+# launchd, cron and doctor run the pack checkout (sd:16245). A refresh moves
+# the checkout, then its `make setup` the clone, and a running lane holds the
+# clone back until a later setup: no WARN within an hour of the checkout's
+# last move. The reflog is read last, so a move during the check counts.
+doctor_serving() {
+  case "${XDG_DATA_HOME:-}" in /*) ds_tree=$XDG_DATA_HOME ;; *) ds_tree=$HOME/.local/share ;; esac
+  ds_tree=$ds_tree/sd-ai-command-pack/serving
+  [ -e "$ds_tree/.git" ] || return 0
+  ds_serving=$(git -C "$ds_tree" rev-parse --verify -q HEAD 2>/dev/null) || ds_serving=
+  ds_pack=
+  [ ! -e "$SD_PACK_ROOT/.git" ] || ds_pack=$(git -C "$SD_PACK_ROOT" rev-parse --verify -q HEAD 2>/dev/null) || ds_pack=
+  if [ -z "$ds_serving" ] || [ -z "$ds_pack" ]; then
+    echo "  WARN    serving clone not compared: cannot read the commit of $ds_tree or $SD_PACK_ROOT"
+    return 0
+  fi
+  if [ "$ds_serving" = "$ds_pack" ]; then
+    echo "  ok      serving clone and pack checkout are both at $(printf %.9s "$ds_pack")"
+    return 0
+  fi
+  ds_moved=$(git -C "$SD_PACK_ROOT" reflog -1 --date=unix --format=%gd 2>/dev/null | sed -n 's/.*@{\([0-9][0-9]*\)}$/\1/p')
+  ds_age=$(($(date +%s) - ${ds_moved:-0}))
+  ds_line="serving clone $ds_tree is at $(printf %.9s "$ds_serving"), the pack checkout at $(printf %.9s "$ds_pack")"
+  if [ "$ds_age" -ge 0 ] && [ "$ds_age" -lt 3600 ]; then
+    echo "  --      $ds_line, which moved $((ds_age / 60)) min ago; its make setup moves the clone"
+  else
+    echo "  WARN    $ds_line — run: make -C $SD_PACK_ROOT setup"
+  fi
+}
+
 # The checks requirement 9 of
 # one-database design (sd:234) asks doctor for, less the
 # runner's, and the version report beside them: the database opens and
@@ -121,6 +151,7 @@ plist_env_value() { # plist, key
 # might itself be broken: sqlite3 on the database file, tailscale for the
 # route and curl for the answer.
 doctor_sd() {
+  doctor_serving
   # A promoted satellite holds the role with no sd agent in its profile (sd:4648).
   if [ -z "${PROFILE:-}" ] || { ! sd_in_profile && ! hub_holder; }; then
     echo "  SKIP    sd pieces not checked (no sd agent in this profile, and no hub role held)"
