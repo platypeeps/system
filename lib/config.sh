@@ -179,6 +179,23 @@ st_state_dir() {
     printf '%s/system/%s\n' "${XDG_STATE_HOME:-$HOME/.local/state}" "$1"
 }
 
+# st_run_state <tool> <folder>: where the tool's runs write, for a tool
+# that kept <folder> in its own checkout folder: ~/.local/state/system/<tool>
+# (convention 4), never XDG_STATE_HOME, which a shell sets and launchd does
+# not. <folder> itself without lib/runtime_move.py (an older checkout) or
+# outside HOME: this HOME does not own it, as for a test runner's copy.
+# It moves nothing; the caller runs runtime_move.py when the two differ.
+st_run_state() {
+    case "$2" in
+        "${HOME%/}"/?*)
+            if [ -n "${HOME%/}" ] && [ -f "${2%/*}/../lib/runtime_move.py" ]; then
+                printf '%s/.local/state/system/%s\n' "${HOME%/}" "$1"
+                return 0
+            fi ;;
+    esac
+    printf '%s\n' "$2"
+}
+
 # st_config_file <tool> <file>: where the tool reads <file>, the copy of its
 # committed <file>.example. Most files sit in the tool's config directory;
 # privacy-patterns sits at the root, where every clone's pre-push guard finds

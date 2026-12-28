@@ -26,6 +26,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../lib/bounded.sh
 . "$ROOT/../lib/bounded.sh"
 
+# What a sync writes; sync moves what an older checkout left in state/.
+STATE=$(st_run_state cswap "$ROOT/state")
 PACK="${SD_PACK_ROOT:-$HOME/repos/platypeeps/sd-workflow}"
 SETTING="sys.cswap_account"
 UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
@@ -38,7 +40,7 @@ UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 # epoch of the first refusal: a run fails only once both the count and
 # REFUSAL_WINDOW seconds are reached, so an installed copy on an older
 # cadence (every 2 minutes) does not fail after 12 minutes (sd:14001).
-REFUSALS="$ROOT/state/build-refusals"
+REFUSALS="$STATE/build-refusals"
 REFUSAL_LIMIT=6
 REFUSAL_WINDOW=1500
 
@@ -58,14 +60,14 @@ REFUSAL_WINDOW=1500
 # read check the pane again; a gap of milliseconds remains, as herdr has
 # no check-and-send. Cron's PATH may lack herdr, so HERDR_DIRS is tried
 # after it.
-RC_OWED="$ROOT/state/rc-owed"
-RC_PENDING="$ROOT/state/rc-pending"
+RC_OWED="$STATE/rc-owed"
+RC_PENDING="$STATE/rc-pending"
 # One reconnect pass at a time on the machine, every herdr session's: a
 # cron sync and a manual one each rewrote RC_OWED, and the last writer
 # lost the other's rows (sd:9427 review). A kernel lock (flock) on fd 9,
 # so a killed sync leaves no stale lock.
-RC_LOCK="$ROOT/state/rc-lock"
-RC_LISTED="$ROOT/state/rc-listed"
+RC_LOCK="$STATE/rc-lock"
+RC_LISTED="$STATE/rc-listed"
 # A switch stays current this long. An idle Claude keeps the old active
 # banner and prints its drop only later, hours after the switch: a
 # 30-minute window dropped the row first, and no /rc went (sd:11814).
@@ -81,7 +83,7 @@ RC_BUDGET="${CSWAP_RC_BUDGET:-60}"
 RC_SYNC_LIMIT="${CSWAP_RC_SYNC_LIMIT:-270}"
 # Which herdr session goes first this sync; it moves on every sync,
 # so a slow session cannot keep the later ones from their turn.
-RC_TURN="$ROOT/state/rc-turn"
+RC_TURN="$STATE/rc-turn"
 # The most milliseconds the last checks before the keys may take, from
 # the screen read to the end of the session get (sd:9427 class pass).
 # Four herdr calls and a python clock read each: 1000 ms sent nothing
@@ -781,6 +783,22 @@ rc_lock() {
   return 1
 }
 
+# Move the records an older checkout left in state/ to STATE. A sync of
+# older code holds rc-lock there and still writes beside it, so its lock
+# comes first; held, this sync does nothing. The lock moves with its
+# inode, and rc_lock opens it again. A record in both keeps the newer.
+adopt_state() {
+  [[ "$STATE" != "$ROOT/state" ]] || return 0
+  if { exec 9<"$ROOT/state/rc-lock"; } 2>/dev/null &&
+    ! python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null; then
+    echo "skipped: another sync holds $ROOT/state/rc-lock; the next run moves state/"
+    exit 0
+  fi
+  python3 -I "$ROOT/../lib/runtime_move.py" --newer "$ROOT/state" "$STATE" ||
+    fail state "could not move $ROOT/state to $STATE; nothing switched"
+  exec 9<&-
+}
+
 # The herdr sessions to ask, one name a line: HERDR_ONLY, else every
 # running session `herdr session list` names; sd when it does not answer
 # or reads as no list. An entry that is no object, or names no session
@@ -1170,6 +1188,7 @@ follow() {
 
 cmd_sync() {
   [[ -x "$CSWAP_BIN" ]] || fail list "cswap not executable at $CSWAP_BIN"
+  adopt_state
   # The account first, then one reconnect pass for every owed pane, this
   # run's and an earlier run's: slow panes never delay a switch (sd:9282
   # lane review). A sync that fails exits before the pass, and its panes

@@ -246,6 +246,35 @@ class NightTriage(unittest.TestCase):
         self.assertIsNotNone(item["notes"][0]["resolved_at"])
         self.assertFalse((self.folder / "state/claims").exists())
 
+    def test_a_checkout_under_home_keeps_its_state_under_home(self):
+        """sd:16222: the claims file an earlier run left in the checkout
+        moves and is still released; nothing but .gitkeep stays there."""
+        alert = self.left_claim()
+        (self.folder / "state/.gitkeep").touch()
+        (self.folder / "state/2026-01-01.reply").write_text("an older reply")
+        self.given({"1": alert}, [])
+        state = self.tmp / ".local/state/system/night-triage"
+        result = self.run_job(HOME=str(self.tmp))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.notes("1", "claim released")), 1)
+        self.assertEqual([p.name for p in (self.folder / "state").iterdir()], [".gitkeep"])
+        self.assertEqual(sorted(p.name for p in state.iterdir()), ["2026-01-01.reply", f"{day(0)}.reply"])
+        # A run that ends with a note unwritten keeps its claims there too.
+        (state / "claims").write_text("1 800\n")
+        self.assertNotEqual(self.run_job(HOME=str(self.tmp), FAKE_SD_DOWN="task").returncode, 0)
+        self.assertEqual((state / "claims").read_text(), "1 800\n")
+        self.assertEqual([p.name for p in (self.folder / "state").iterdir()], [".gitkeep"])
+
+    def test_a_state_move_that_is_refused_stops_the_run_before_any_claim(self):
+        self.given({"1": self.left_claim()}, [])
+        (self.tmp / ".local/state/system").mkdir(parents=True)
+        (self.tmp / ".local/state/system/night-triage").write_text("a file where the folder goes")
+        result = self.run_job(HOME=str(self.tmp))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("the new path is no plain folder", result.stderr)
+        self.assertEqual(json.loads(self.state.read_text())["log"], [])
+        self.assertEqual((self.folder / "state/claims").read_text(), "1 800\n")
+
     def test_an_action_note_after_the_pack_rename_is_judged_and_resolved(self):
         # Pack sd:11276 renames the note kind followup to action, and
         # --resolve-followups to --resolve-actions, with no alias.
