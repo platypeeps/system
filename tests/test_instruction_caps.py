@@ -169,6 +169,28 @@ class InstructionCaps(unittest.TestCase):
         self.assertEqual("@AGENTS.md\n", text, "CLAUDE.md must be the one line @AGENTS.md")
 
 
+class GuardThreatModel(unittest.TestCase):
+    """sd:16058: one rule file says what the shell guards must stop."""
+
+    RULE = ROOT / ".claude/rules/shell-guards.md"
+
+    def test_the_rule_file_loads_for_both_guards_and_states_the_scope(self):
+        self.assertTrue(self.RULE.is_file(), f"no {self.RULE.relative_to(ROOT)}")
+        _, head, body = self.RULE.read_text(encoding="utf-8").split("---\n", 2)
+        for guard in ("readonly_guard", "checkout_guard"):
+            with self.subTest(guard=guard):
+                self.assertIn(f'  - "local-machine-setup/{guard}.py"\n', head)
+                self.assertTrue((ROOT / f"local-machine-setup/{guard}.py").is_file())
+        for phrase in ("honest mistake", "disguised", "advisory", "data loss", "leaked secret"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, body)
+
+    def test_agents_md_lists_the_rule_file(self):
+        rows = [line for line in (ROOT / "AGENTS.md").read_text(encoding="utf-8").splitlines()
+                if line.startswith("|") and line.endswith("| `.claude/rules/shell-guards.md` |")]
+        self.assertEqual(len(rows), 1, "the AGENTS.md area table must list .claude/rules/shell-guards.md once")
+
+
 class ShellSizeCap(unittest.TestCase):
     def test_no_new_shell_script_exceeds_the_cap(self):
         long = {name: n for name, path in shell_scripts(ROOT)

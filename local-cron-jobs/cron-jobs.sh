@@ -1420,6 +1420,9 @@ exit 124;'
 # the foreground child exits, and the job then runs on until launchd's
 # SIGKILL leaves no outcome at all. An INT to the runner alone does not end
 # it: bash waits for the job and goes on.
+# Seconds a job's folder gets to answer its first read (folder_ready.py).
+# The recorded stalls outlasted 60 s (sd:16059).
+FOLDER_BOUND=300
 EXEC_IN_JOB=""
 INTERRUPTED="interrupted by a signal to the runner (shutdown, unload or ^C)"
 run_bounded() { # job, seconds, command...
@@ -2051,6 +2054,22 @@ cmd_exec() { # invoked by launchd (and by `run`)
   # the hard limit too and that direction is one-way.
   # shellcheck disable=SC3045 # macOS sh is bash, which has ulimit -S
   ulimit -S -n 65536 2>/dev/null || true
+
+  # macOS can hold each read under a protected folder and end it with
+  # EINTR, and the job died on its first one (sd:16059). folder_ready.py
+  # repeats a read of the folder until it answers, so the job still runs
+  # once. The bound's own 124 fails the run, and so does a signal (^C on a
+  # hand run); a helper that could not run at all leaves the job as it was.
+  # EXEC_IN_JOB: a signal to the runner ends this wait as it ends a job.
+  local ready=0
+  EXEC_IN_JOB=1
+  st_bounded "$FOLDER_BOUND" python3 "$ROOT/folder_ready.py" "${JOB_DIR:-$HOME}" || ready=$?
+  EXEC_IN_JOB=""
+  if [ "$ready" -eq 124 ]; then
+    echo "cannot read JOB_DIR ${JOB_DIR:-$HOME}: no answer in ${FOLDER_BOUND}s (macOS holds the read or ends it with 'Interrupted system call'); the job did not start" >&2
+    exit 1
+  fi
+  [ "$ready" -le 128 ] || exit "$ready"
 
   cd "${JOB_DIR:-$HOME}" || {
     echo "[$job] JOB_DIR is not a usable directory: ${JOB_DIR:-$HOME}" >&2
