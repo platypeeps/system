@@ -4,8 +4,8 @@ Use STE-Concise for replies and prose unless the user asks otherwise: active voi
 Lead with the answer or outcome; omit filler, preambles and closing summaries.
 Keep identifiers, paths and code unchanged, and accuracy and needed caveats over brevity.
 Report times in the machine's zone with its label, as `09:36 PST`, converting UTC (`Z`); keep raw timestamps in quoted output.
-**Keep every message to the operator brief and plain.** Shape it with the `i-have-adhd` skill; put detail in an `sd task note` or the dashboard, not a new file.
-Write external prose (posts, docs, PR bodies, mail) in the voice file this machine's section names, then edit with `no-ai-slop` and `sd-humanizer` calibrated to that file.
+**Keep every message to the operator brief and plain.** Shape it with the `i-have-adhd` skill where installed; put detail in an `sd task note` or the dashboard, not a new file.
+Write external prose (posts, docs, PR bodies, mail) in the voice file this machine's section names, then edit with `no-ai-slop` (where installed) and `sd-humanizer` calibrated to that file.
 
 # Instruction files
 
@@ -86,7 +86,7 @@ Never push the Aura checkout or open an upstream PR unasked.
 
 Make every slide deck a native Google Slides file, imported from the built pptx.
 Write generated HTML (reports, plans, reviews) to the gitignored `<repo>/docs/dashboard/` the sd dashboard reads; add the folder and `.gitignore` line if missing.
-Invoke the `hallmark` skill (`~/.agents/skills/hallmark`) before designing or changing a UI, dashboard page or HTML report; fit each design to its content.
+Invoke the `hallmark` skill (`~/.agents/skills/hallmark`), where installed, before designing or changing a UI, dashboard page or HTML report; fit each design to its content.
 Use Archify for architecture, workflow, sequence, data-flow and state diagrams that clarify a key relationship, never as decoration; without it, say so and use another format.
 
 # Other machines
