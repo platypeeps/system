@@ -783,8 +783,13 @@ never touches `/etc` or the Keychain.
    (sd:14144), sign it ad hoc and add its rule again under `--apply`
    (sd:6538). Reinstall the drop-in to pick them up.
    On a Mac whose managed profile holds the firewall, `socketfilterfw`
-   refuses each change: the run prints `MANAGED` with the path that IT must
-   allow, and counts no failed step (sd:16171).
+   refuses each change, and the run counts no failed step (sd:16171).
+   macOS still takes the rule from its own prompt, so after each mosh
+   upgrade the run prints two `MANAGED` steps until the firewall lists the
+   new path (sd:16196): connect once with mosh from another machine, then
+   click Allow on the upgraded Mac's screen or through a screen share.
+   Until the click the mosh client hangs; SSH still works.
+   For sd-serve's python the `MANAGED` line names the path IT must allow.
 
 `doctor` checks both on each machine. A missing item or drop-in is a
 `WARN` that prints the whole command to paste, not a failure: the three
