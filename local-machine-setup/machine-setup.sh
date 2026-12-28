@@ -750,14 +750,15 @@ for a in "$@"; do
   upgrade-report   cron flavor of upgrade: always applies, prints what got
                    upgraded / what failed / what is still outdated, with the
                    ai-apps inventory capture, the workspace server's
-                   update and the result of the pack dashboard's `grants`
+                   update, the updates of the MCP servers, kev, llama.cpp
+                   and prism, and the result of the pack dashboard's `grants`
                    probe; when nothing is outdated it only runs the capture,
-                   that update and the probe;
+                   those updates and the probe;
                    leftovers, a failed step or a missing grant print one
                    SD_REPORT_ATTENTION line for Reports and Today, and a
                    deferred step's leftovers each name the command to run
                    in a terminal; exits 1
-                   when that quiet-week capture or server update failed
+                   when that quiet-week capture or an update failed
   decommission     retire this machine: list dirty/unpushed repos, uninstall
                    cron jobs and manifest launch agents (--apply, after
                    typing "decommission" at an interactive prompt), and

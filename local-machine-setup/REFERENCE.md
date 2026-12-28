@@ -51,6 +51,25 @@ It also moves the workspace server to its newest upstream release with
 `workspace-mcp.sh update`, one bounded step (sd:16253). The report names the old
 and new version; a conflict or a rolled-back release needs attention
 (`local-workspace-mcp/README.md`).
+Then `tool_updates.py`, one bounded step, updates four more kinds of tool
+(sd:16256). It skips a tool the machine lacks, names old and new versions,
+keeps the old copy when the new one fails, and pushes nothing:
+
+- Each `~/.local/mcp-servers/<name>` with a `package.json` or a `.venv`: the
+  newest release goes into a fresh copy, started as `~/.claude.json` or
+  `~/.codex/config.toml` starts it. It replaces the old one only when it speaks
+  the same protocol version and no tool name is gone. A server neither file
+  names is reported, not updated; a folder with other files is refused.
+- kev: `kev.sh install`, `agent-install` and `status` 0, else back to the old
+  commit. A kev that does not run is left alone.
+- llama.cpp: a niced build with 6 jobs in `build-weekly/`, when the checkout's
+  commit is not the one `llama-server --version` names. Its `bin/` replaces
+  `build/bin` once it names that commit and every device. It waits a week while
+  load5 is above 24 or `llama-server` runs.
+- prism: the newest upstream `vX.Y.Z` tag merged into `local/patches`, tested
+  and built in a temporary worktree. A conflict or a failed test changes neither
+  branch nor binary; after a conflict merged by hand, the next run builds it.
+
 A step that fails because sudo has no terminal (a cask with a pkg installer,
 `mas upgrade`) is deferred, not failed: the report names each leftover as a
 command to run in a terminal, such as `brew upgrade --cask example-cask` (sd:5046).

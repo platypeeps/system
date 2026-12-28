@@ -1,0 +1,570 @@
+"""tool_updates.py (sd:16256) with stub npm, uv, cmake, go, pgrep and kev.sh, and real git checkouts.
+
+HOME, the config folder and PATH's first entry are the test's. Each stub
+installs or builds a copy that carries its version, so a test reads from the
+copy in place which release is in use.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import io
+import json
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+HERE = pathlib.Path(__file__).resolve().parent
+SCRIPT = HERE.parent / "tool_updates.py"
+sys.path.insert(0, str(HERE.parent))
+import tool_updates  # noqa: E402
+
+# An MCP server; $FAKE/<version>.json holds what that release does.
+SERVER = f"""#!{sys.executable}
+import json, os, pathlib, sys, time
+version = "@VERSION@"
+fake = pathlib.Path(os.environ["FAKE"])
+does = json.loads((fake / (version + ".json")).read_text())
+with open(fake / "starts", "a") as log:
+    print(version, *sys.argv[1:], os.environ.get("SERVER_KEY", "no key"), file=log)
+print("starting up, not json")
+if does.get("dies"):
+    print("SECRET-in-a-traceback", file=sys.stderr)
+    sys.exit(3)
+if does.get("hangs"):
+    (fake / "pid").write_text(str(os.getpid()))
+    time.sleep(60)
+for line in sys.stdin:
+    asked = json.loads(line)
+    if "id" not in asked:
+        continue
+    if asked["method"] == "initialize":
+        result = {{"protocolVersion": does.get("protocol", "2025-06-18"), "serverInfo": {{}}}}
+    else:
+        page = int(asked["params"].get("cursor", 0))
+        result = {{"tools": [{{"name": does["tools"][page]}}]}}
+        if page + 1 < len(does["tools"]):
+            result["nextCursor"] = str(page + 1)
+    print(json.dumps({{"jsonrpc": "2.0", "method": "notifications/message"}}), flush=True)
+    print(json.dumps({{"jsonrpc": "2.0", "id": asked["id"], "result": result}}), flush=True)
+"""
+
+INSTALL = r"""
+install() { # folder of the program, version
+  mkdir -p "$1"
+  sed "s/@VERSION@/$2/" "$FAKE/server" > "$1/example-mcp"
+  chmod +x "$1/example-mcp"
+}
+"""
+NPM = "#!/bin/sh\n" + INSTALL + r"""
+echo "npm $*" >> "$FAKE/calls"
+case "$1" in
+  view) cat "$FAKE/latest.json" ;;
+  install)
+    [ ! -e "$FAKE/npm_fails" ] || { echo "npm error code E404" >&2; exit 1; }
+    for last in "$@"; do :; done
+    install node_modules/.bin "${last##*@}"
+    mkdir -p "node_modules/${last%@*}"
+    echo "{\"version\": \"${last##*@}\"}" > "node_modules/${last%@*}/package.json" ;;
+esac
+"""
+UV = "#!/bin/sh\n" + INSTALL + r"""
+echo "uv $*" >> "$FAKE/calls"
+case "$1 $2" in
+  "pip list")
+    case "$*" in
+      *--outdated*) cat "$FAKE/outdated.json" ;;
+      *) echo '[{"name": "example-mcp", "version": "1.0.0"}, {"name": "mcp", "version": "1.0"}]' ;;
+    esac ;;
+  "venv --relocatable") mkdir -p "$5/bin"; echo "version_info = $4.1" > "$5/pyvenv.cfg" ;;
+  "pip install") install "$(dirname "$4")" "${5##*=}" ;;
+  "sync --extra") [ ! -e "$FAKE/sync_fails" ] || { echo "error: no wheel" >&2; exit 2; } ;;
+esac
+"""
+# The agent serves what the checkout held at its last agent-install.
+KEV = r"""#!/bin/sh
+echo "kev $1" >> "$FAKE/calls"
+KEV_DIR="$HOME/.local/share/system/kev"
+case "$1" in
+  install) git -C "$KEV_DIR" pull -q --ff-only && cd "$KEV_DIR" && uv sync --extra serve ;;
+  agent-install) cat "$KEV_DIR/server" > "$FAKE/kev_code" ;;
+  status) code=$(cat "$FAKE/kev_code" 2>/dev/null || echo 3); echo "kev: says $code"; exit "$code" ;;
+esac
+"""
+# llama-server is LLAMA below, with the checkout's commit or $FAKE/commit's.
+CMAKE = r"""#!/bin/sh
+echo "cmake $*" >> "$FAKE/calls"
+case "$1" in
+  -B) mkdir -p "$2/bin" ;;
+  --build)
+    [ ! -e "$FAKE/build_fails" ] || { echo "main.cpp:1: error: no such thing" >&2; exit 2; }
+    commit=$(cat "$FAKE/commit" 2>/dev/null || git rev-parse --short=9 HEAD)
+    sed "s/@COMMIT@/$commit/" "$FAKE/llama-server" > "$2/bin/llama-server"
+    cp "$FAKE/devices" "$2/bin/devices"
+    [ ! -e "$FAKE/needs" ] || cp "$FAKE/needs" "$2/bin/needs"
+    chmod +x "$2/bin/llama-server" ;;
+esac
+"""
+# A `needs` file beside it names the folder it runs in, as an rpath does.
+LLAMA = r"""#!/bin/sh
+here=$(dirname "$0")
+if [ -e "$here/needs" ] && [ "$(basename "$here")" != "$(cat "$here/needs")" ]; then
+  echo "Library not loaded" >&2
+  exit 134
+fi
+case "$1" in
+  --version) echo "version: 1.2.0 (build 7, commit @COMMIT@)" >&2 ;;
+  --list-devices) echo "Available devices:"; cat "$here/devices" ;;
+esac
+"""
+GO = r"""#!/bin/sh
+echo "go $*" >> "$FAKE/calls"
+case "$1" in
+  test) [ ! -e test_fails ] || { echo "--- FAIL: TestReview (0.00s)"; echo "    review_test.go:7: broken"; exit 1; } ;;
+  build) printf '#!/bin/sh\necho "prism version %s"\n' "$(cat VERSION)" > "$5"; chmod +x "$5" ;;
+esac
+"""
+
+
+class ToolUpdates(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = pathlib.Path(tmp.name).resolve()
+        self.home, self.fake, stubs = self.tmp / "home", self.tmp / "fake", self.tmp / "stubs"
+        for folder in (self.home, self.fake, stubs):
+            folder.mkdir()
+        # The repository, with a kev.sh that starts no agent.
+        root = self.tmp / "root"
+        root.mkdir()
+        for name in ("lib", "local-llama-cpp"):
+            (root / name).symlink_to(HERE.parents[1] / name)
+        for path, body in ((stubs / "npm", NPM), (stubs / "uv", UV), (stubs / "cmake", CMAKE), (stubs / "go", GO),
+                           (stubs / "pgrep", '#!/bin/sh\necho "pgrep $*" >> "$FAKE/calls"\n[ -e "$FAKE/runs" ]\n'),
+                           (root / "local-kev/kev.sh", KEV)):
+            self.program(path, body)
+        (self.fake / "server").write_text(SERVER)
+        (self.fake / "llama-server").write_text(LLAMA)
+        (self.home / ".gitconfig").write_text("[user]\nname = operator\nemail = operator@example.test\n")
+        env = {"HOME": str(self.home), "PATH": f"{stubs}:{os.environ['PATH']}", "FAKE": str(self.fake),
+               "SYSTEM_TOOLS_CONFIG": str(self.tmp / "config"), "GIT_CONFIG_NOSYSTEM": "1",
+               "LLAMA_RPC_BIND": "127.0.0.1"}
+        for patch in (mock.patch.dict(os.environ, env), mock.patch.object(tool_updates, "ROOT", root),
+                      mock.patch.object(tool_updates, "KEV_WAIT", 0),
+                      mock.patch.object(os, "getloadavg", return_value=(99.0, 3.0, 99.0))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        for name in ("LLAMA_DIR", "KEV_DIR", "PRISM_BIN"):
+            os.environ.pop(name, None)
+
+    def program(self, path: pathlib.Path, body: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+        path.chmod(0o755)
+
+    def update(self, code: int = 0) -> str:
+        """main()'s output; it must exit CODE."""
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            got = tool_updates.main()
+        self.assertEqual(got, code, out.getvalue())
+        return out.getvalue()
+
+    def calls(self, *starts: str) -> list[str]:
+        path = self.fake / "calls"
+        return [line for line in path.read_text().splitlines() if line.startswith(starts)] if path.exists() else []
+
+    def git(self, where: pathlib.Path, *args: str) -> str:
+        return subprocess.run(["git", "-C", str(where), *args], check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def commit(self, where: pathlib.Path, **files: str) -> str:
+        for name, text in files.items():
+            (where / name).write_text(text)
+        self.git(where, "add", "-A")
+        self.git(where, "commit", "-q", "-m", "change")
+        return self.git(where, "rev-parse", "HEAD")
+
+    def test_a_machine_with_none_of_the_tools_says_nothing(self) -> None:
+        self.assertEqual(self.update(), "")
+        self.assertEqual(self.calls("npm", "uv", "cmake", "go"), [])
+
+    def test_a_second_run_at_the_same_time_is_refused(self) -> None:
+        state = self.home / ".local/state/system/machine-setup"
+        state.mkdir(parents=True)
+        held = os.open(state, os.O_RDONLY)
+        self.addCleanup(os.close, held)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        self.assertEqual(self.update(1), "FAILED tool updates: another run holds them\n")
+
+    # MCP servers
+
+    def server(self, kind: str, newest: str = "1.1.0", **does: object) -> pathlib.Path:
+        """A 1.0.0 server that Claude (npm) or Codex (venv) starts, and what the NEWEST release does."""
+        folder = self.home / ".local/mcp-servers/example-mcp"
+        program = folder / ("node_modules/.bin" if kind == "npm" else ".venv/bin") / "example-mcp"
+        self.program(program, SERVER.replace("@VERSION@", "1.0.0"))
+        (self.fake / "1.0.0.json").write_text(json.dumps({"tools": ["find", "read"]}))
+        (self.fake / "1.1.0.json").write_text(json.dumps({"tools": ["find", "read", "write"], **does}))
+        (self.fake / "latest.json").write_text(json.dumps(newest))
+        (self.fake / "outdated.json").write_text(json.dumps(
+            [{"name": "mcp", "version": "1.0", "latest_version": "2.0"}]
+            + [{"name": "example-mcp", "version": "1.0.0", "latest_version": newest}] * (newest != "1.0.0")))
+        if kind == "npm":
+            (folder / "package.json").write_text('{"dependencies": {"@example/mcp": "^1.0.0"}}')
+            (folder / "node_modules/@example/mcp").mkdir(parents=True)
+            (folder / "node_modules/@example/mcp/package.json").write_text('{"version": "1.0.0"}')
+            os.environ["REAL_KEY"] = "k1"
+            (self.home / ".claude.json").write_text(json.dumps({"mcpServers": {
+                "remote": {"type": "http", "url": "https://example.test"},
+                "example": {"command": str(program), "args": ["--stdio"], "env": {"SERVER_KEY": "${REAL_KEY}"}}}}))
+        else:
+            (folder / ".venv/pyvenv.cfg").write_text("home = /x\nversion_info = 3.14.7\n")
+            (self.home / ".codex").mkdir()
+            (self.home / ".codex/config.toml").write_text(
+                f'[mcp_servers.example]\ncommand = "{program}"\nargs = ["--stdio"]\nenv = {{ SERVER_KEY = "k1" }}\n')
+        return program
+
+    def assert_in_use(self, program: pathlib.Path, version: str) -> None:
+        self.assertIn(f'version = "{version}"', program.read_text())
+        self.assertEqual([entry.name for entry in (self.home / ".local/mcp-servers").iterdir()], ["example-mcp"])
+
+    def test_a_server_moves_to_its_newest_release_built_beside_the_old_copy(self) -> None:
+        for kind, installed in (("npm", "npm install --no-audit --no-fund @example/mcp@1.1.0"),
+                                ("venv", "uv venv --relocatable --python 3.14 ")):
+            with self.subTest(kind=kind):
+                self.setUp()
+                program = self.server(kind)
+                self.assertEqual(self.update(), "mcp example-mcp: updated 1.0.0 -> 1.1.0\n")
+                self.assert_in_use(program, "1.1.0")
+                self.assertEqual((self.fake / "starts").read_text().splitlines(),
+                                 ["1.0.0 --stdio k1", "1.1.0 --stdio k1", "1.1.0 --stdio k1"])
+                self.assertEqual(len(self.calls(installed)), 1, self.calls(""))
+
+    def test_a_server_at_its_newest_release_is_not_started(self) -> None:
+        for kind in ("npm", "venv"):
+            with self.subTest(kind=kind):
+                self.setUp()
+                program = self.server(kind, newest="1.0.0")
+                self.assertEqual(self.update(), "mcp example-mcp: up to date at 1.0.0\n")
+                self.assert_in_use(program, "1.0.0")
+                self.assertFalse((self.fake / "starts").exists())
+
+    def test_a_release_that_does_not_answer_or_drops_a_tool_keeps_the_old_copy(self) -> None:
+        for does, why in (({"dies": True}, "the server ended before it answered initialize"),
+                          ({"tools": ["read", "write"]}, "these tools are gone: find"),
+                          ({"protocol": "2099-01-01"}, "it speaks protocol 2099-01-01, not 2025-06-18")):
+            for kind in ("npm", "venv"):
+                with self.subTest(does=does, kind=kind):
+                    self.setUp()
+                    program = self.server(kind, **does)
+                    said = self.update(1)
+                    self.assertEqual(said, "FAILED mcp example-mcp: 1.0.0 -> 1.1.0 not installed, "
+                                           f"the old copy stays: {why}\n")
+                    self.assert_in_use(program, "1.0.0")
+
+    def test_a_release_that_breaks_when_moved_is_swapped_back(self) -> None:
+        program = self.server("npm")
+        real, places = tool_updates.answers, []
+
+        def answers(command, env, cwd):
+            places.append(command[0])
+            if len(places) == 3:
+                raise tool_updates.Failed("it does not run here")
+            return real(command, env, cwd)
+
+        with mock.patch.object(tool_updates, "answers", answers):
+            self.assertIn("the old copy stays: it does not run here", self.update(1))
+        self.assertEqual((places[0], places[2]), (str(program), str(program)))
+        self.assert_in_use(program, "1.0.0")
+
+    def test_a_failed_install_keeps_the_old_copy_and_the_next_tool_still_runs(self) -> None:
+        program = self.server("npm")
+        (self.fake / "npm_fails").touch()
+        checkout = self.llama()
+        said = self.update(1)
+        self.assertIn("  npm error code E404\nFAILED mcp example-mcp: 1.0.0 -> 1.1.0 not installed", said)
+        self.assertIn(f"llama.cpp: up to date at {checkout[:9]}\n", said)
+        self.assert_in_use(program, "1.0.0")
+
+    def test_an_answer_from_npm_that_is_no_version_installs_nothing(self) -> None:
+        for newest in ("--force", ["1.1.0"], {"error": "x"}):
+            with self.subTest(newest=newest):
+                self.setUp()
+                self.server("npm")
+                (self.fake / "latest.json").write_text(json.dumps(newest))
+                self.assertIn("npm names no newest version of @example/mcp", self.update(1))
+                self.assertEqual(self.calls("npm install"), [])
+
+    def test_a_server_no_client_starts_is_named_and_left_alone(self) -> None:
+        program = self.server("npm")
+        # A longer folder name is another server's.
+        (self.home / ".claude.json").write_text(json.dumps({"mcpServers": {
+            "other": {"command": f"{self.home}/.local/mcp-servers/example-mcp-2/run"}}}))
+        self.assertIn("1.0.0 -> 1.1.0 not installed: neither Claude nor Codex starts it", self.update())
+        self.assert_in_use(program, "1.0.0")
+
+    def test_a_folder_with_the_operators_own_file_is_refused(self) -> None:
+        program = self.server("npm")
+        own = program.parents[2] / "notes.txt"
+        own.write_text("mine")
+        self.assertIn("a fresh copy would lose notes.txt", self.update(1))
+        self.assertEqual(own.read_text(), "mine")
+
+    def test_a_client_file_that_does_not_parse_quotes_none_of_it(self) -> None:
+        self.server("npm")
+        (self.home / ".claude.json").write_text('{"mcpServers": {"example": {"env": {"KEY": "SECRET')
+        said = self.update(1)
+        self.assertIn("cannot read the servers in .claude.json", said)
+        self.assertNotIn("SECRET", said)
+
+    def test_a_swap_that_died_half_way_is_undone(self) -> None:
+        for died in ("after the first rename", "before the proof", "in the clean-up"):
+            with self.subTest(died=died):
+                self.setUp()
+                program = self.server("npm", newest="1.0.0")
+                folder = program.parents[2]
+                if died == "in the clean-up":
+                    (folder.with_name(".example-mcp.done") / "half").mkdir(parents=True)
+                else:
+                    folder.rename(folder.with_name(".example-mcp.old"))
+                    unproven = folder if died == "before the proof" else folder.with_name(".example-mcp.new")
+                    unproven.mkdir()
+                self.assertEqual(self.update(), "mcp example-mcp: up to date at 1.0.0\n")
+                self.assert_in_use(program, "1.0.0")
+
+    def test_a_run_that_is_ended_takes_its_server_along(self) -> None:
+        program = self.server("npm", hangs=True)
+        run = subprocess.Popen([sys.executable, str(SCRIPT)], stdout=subprocess.DEVNULL, start_new_session=True)
+        pid = self.fake / "pid"
+        self.wait(lambda: pid.exists() and pid.read_text())
+        os.killpg(run.pid, signal.SIGTERM)
+        run.wait()
+
+        def gone() -> bool:
+            try:
+                os.kill(int(pid.read_text()), 0)
+            except ProcessLookupError:
+                return True
+            return False
+
+        self.wait(gone)
+        (self.fake / "1.1.0.json").write_text('{"tools": ["find", "read"]}')
+        self.assertEqual(self.update(), "mcp example-mcp: updated 1.0.0 -> 1.1.0\n")
+        self.assert_in_use(program, "1.1.0")
+
+    def wait(self, done) -> None:
+        end = time.monotonic() + 30
+        while not done():
+            self.assertLess(time.monotonic(), end, "nothing happened in 30 s")
+            time.sleep(0.05)
+
+    # kev
+
+    def kev(self) -> tuple[pathlib.Path, pathlib.Path, str]:
+        origin, repo = self.tmp / "kev-origin", self.home / ".local/share/system/kev"
+        self.git(self.tmp, "init", "-q", "-b", "main", str(origin))
+        before = self.commit(origin, server="0\n")
+        self.git(self.tmp, "clone", "-q", str(origin), str(repo))
+        (self.fake / "kev_code").write_text("0\n")
+        return origin, repo, before
+
+    def kev_state(self, repo: pathlib.Path) -> tuple[str, str, str]:
+        """HEAD, the unproven update's ref, and what the agent answers."""
+        return (self.git(repo, "rev-parse", "HEAD"), self.git(repo, "for-each-ref", tool_updates.KEV_BEFORE),
+                (self.fake / "kev_code").read_text())
+
+    def test_kev_moves_to_the_newest_commit_once(self) -> None:
+        origin, repo, before = self.kev()
+        after = self.commit(origin, server="0\n", notes="new\n")
+        self.assertEqual(self.update(), f"kev: updated {before[:9]} -> {after[:9]}\n")
+        self.assertEqual(self.kev_state(repo), (after, "", "0\n"))
+        self.assertEqual(self.update(), f"kev: up to date at {after[:9]}\n")
+        self.assertEqual(self.calls("kev install", "kev agent"), ["kev install", "kev agent-install"])
+
+    def test_a_kev_that_fails_goes_back_to_the_old_commit(self) -> None:
+        origin, repo, before = self.kev()
+        self.commit(origin, server="1\n")
+        said = self.update(1)
+        self.assertIn(f"FAILED kev: says 1; rolled back to {before[:9]}, which answers\n", said)
+        self.assertEqual(self.kev_state(repo), (before, "", "0\n"))
+
+    def test_a_kev_rollback_that_fails_is_tried_again(self) -> None:
+        origin, repo, before = self.kev()
+        after = self.commit(origin, server="0\n", notes="new\n")
+        (self.fake / "sync_fails").touch()
+        self.assertIn(f"returned to {before[:9]}, which fails too: `uv sync --extra serve` exited 2: error: no wheel",
+                      self.update(1))
+        self.assertNotEqual(self.kev_state(repo)[1], "")
+        # As after a run that died with the agent down.
+        (self.fake / "sync_fails").unlink()
+        (self.fake / "kev_code").write_text("3\n")
+        self.assertEqual(self.update(), f"kev: updated {before[:9]} -> {after[:9]}\n")
+        self.assertEqual(self.kev_state(repo), (after, "", "0\n"))
+
+    def test_a_kev_that_does_not_run_or_holds_local_work_is_left_alone(self) -> None:
+        origin, repo, _ = self.kev()
+        self.commit(origin, server="0\n", notes="new\n")
+        (self.fake / "kev_code").write_text("3\n")
+        self.assertEqual(self.update(), "kev: says 3; no update\n")
+        (self.fake / "kev_code").write_text("0\n")
+        (repo / "server").write_text("mine\n")
+        self.assertIn("uncommitted changes; no update", self.update(1))
+        mine = self.commit(repo, server="0\n", local="mine\n")
+        self.assertIn("commits of its own; no update", self.update(1))
+        self.assertEqual(self.kev_state(repo), (mine, "", "0\n"))
+        self.assertEqual(self.calls("kev install", "kev agent"), [])
+
+    # llama.cpp
+
+    def llama(self) -> str:
+        """A checkout whose build/bin is built from its HEAD, which it returns."""
+        self.repo = self.home / "repos/ai/llama.cpp"
+        self.repo.mkdir(parents=True)
+        self.git(self.repo, "init", "-q", "-b", "master")
+        (self.fake / "devices").write_text("  MTL0: Example GPU (1 MiB, 1 MiB free)\n  BLAS: Accelerate (0 MiB)\n")
+        head = self.commit(self.repo, **{".gitignore": "/build*\n"})
+        subprocess.run(["sh", str(tool_updates.ROOT / "local-llama-cpp/llama-cpp.sh"), "build"], check=True,
+                       capture_output=True)
+        with open(self.fake / "calls", "r+") as log:
+            log.truncate(0)
+        return head
+
+    def llama_commit(self) -> str:
+        """The commit the build in use names; nothing else may be left beside it."""
+        self.assertEqual(sorted(p.name for p in self.repo.iterdir() if p.name.startswith("build")), ["build"])
+        self.assertEqual([p.name for p in (self.repo / "build").iterdir()], ["bin"])
+        return tool_updates.llama_facts(self.repo / "build/bin")[0]
+
+    def test_llama_is_rebuilt_only_when_the_source_moved(self) -> None:
+        old = self.llama()
+        self.assertEqual(self.update(), f"llama.cpp: up to date at {old[:9]}\n")
+        self.assertEqual(self.calls("cmake"), [])
+        new = self.commit(self.repo, source="new\n")
+        self.assertEqual(self.update(), f"llama.cpp: updated {old[:9]} -> {new[:9]}\n")
+        self.assertEqual(self.llama_commit(), new[:9])
+        configure, build = self.calls("cmake")
+        self.assertIn("-B build-weekly ", configure)
+        self.assertIn("-DCMAKE_BUILD_RPATH=@loader_path", configure)
+        self.assertEqual(build, "cmake --build build-weekly --config Release -j 6")
+
+    def test_a_llama_build_that_fails_keeps_the_old_one(self) -> None:
+        for file, text, why in (("build_fails", "", "main.cpp:1: error: no such thing"),
+                                ("devices", "  BLAS: Accelerate (0 MiB)\n", "these devices are gone: MTL0"),
+                                ("commit", "0123456789", "the source moved during the build"),
+                                # It runs beside the old build, and not in its place.
+                                ("needs", ".bin.new", "Library not loaded")):
+            with self.subTest(file=file):
+                self.setUp()
+                old = self.llama()
+                self.commit(self.repo, source="new\n")
+                (self.fake / file).write_text(text)
+                said = self.update(1)
+                self.assertIn(f"FAILED llama.cpp: {old[:9]} -> ", said)
+                self.assertIn(why, said)
+                self.assertEqual(self.llama_commit(), old[:9])
+
+    def test_a_llama_build_waits_for_load_and_for_a_running_server(self) -> None:
+        old = self.llama()
+        self.commit(self.repo, source="new\n")
+        with mock.patch.object(os, "getloadavg", return_value=(0.0, 24.6, 0.0)):
+            self.assertIn("waits a week: load5 is 24.6, above 24", self.update())
+        (self.fake / "runs").touch()
+        self.assertIn("waits a week: llama-server runs", self.update())
+        self.assertEqual(self.calls("cmake", "pgrep"), ["pgrep -x llama-server"])
+        self.assertEqual(self.llama_commit(), old[:9])
+
+    # prism
+
+    def prism(self) -> pathlib.Path:
+        """A checkout on main, its local/patches at v0.9.0 with one commit of its own, and that build."""
+        self.upstream, repo = self.tmp / "prism-upstream", self.home / "repos/ai/prism"
+        self.git(self.tmp, "init", "-q", "-b", "main", str(self.upstream))
+        self.release("v0.9.0", notes="first\n", **{".gitignore": "/prism\n"})
+        self.git(self.tmp, "clone", "-q", "-o", "upstream", str(self.upstream), str(repo))
+        self.git(repo, "checkout", "-q", "-b", "local/patches")
+        self.before = self.commit(repo, local="kept\n")
+        self.git(repo, "checkout", "-q", "main")
+        self.program(repo / "prism", '#!/bin/sh\necho "prism version 0.9.0"\n')
+        return repo
+
+    def release(self, tag: str, **files: str) -> None:
+        self.commit(self.upstream, **{"VERSION": tag[1:] + "\n", **files})
+        self.git(self.upstream, "tag", tag)
+
+    def prism_state(self, repo: pathlib.Path) -> tuple[str, str]:
+        """The local branch's commit and the binary's version; nothing else may be left."""
+        self.assertEqual(self.git(repo, "status", "--porcelain"), "")
+        self.assertEqual(len(self.git(repo, "worktree", "list").splitlines()), 1)
+        return self.git(repo, "rev-parse", "local/patches"), tool_updates.prism_version(repo / "prism")
+
+    def test_prism_merges_the_newest_release_and_replaces_the_binary(self) -> None:
+        repo = self.prism()
+        self.assertEqual(self.update(), "prism: up to date at 0.9.0\n")
+        # v0.10.0 is newer than v0.9.9 by number, not by text.
+        for tag in ("v0.9.9", "v0.10.0"):
+            self.release(tag, notes=tag)
+        self.git(self.upstream, "tag", "v0.11.0-rc1")
+        self.assertEqual(self.update(), "prism: updated 0.9.0 -> 0.10.0\n")
+        branch, version = self.prism_state(repo)
+        self.assertEqual(version, "0.10.0")
+        self.assertEqual(self.git(repo, "rev-parse", f"{branch}^1", f"{branch}^2").split(),
+                         [self.before, self.git(self.upstream, "rev-parse", "v0.10.0")])
+        self.assertEqual(self.git(repo, "show", f"{branch}:local"), "kept")
+        self.assertEqual(self.update(), "prism: up to date at 0.10.0\n")
+        self.assertEqual(len(self.calls("go build")), 1)
+
+    def test_a_prism_release_that_fails_changes_neither_branch_nor_binary(self) -> None:
+        for files, why in (({"local": "theirs\n"}, "it conflicts in local"),
+                           ({"test_fails": ""}, "    review_test.go:7: broken\nFAILED prism: 0.9.0 -> 0.10.0 not"),
+                           ({"VERSION": "0.0.1\n"}, "the new build says version 0.0.1")):
+            with self.subTest(files=files):
+                self.setUp()
+                repo = self.prism()
+                self.release("v0.10.0", **files)
+                self.assertIn(why, self.update(1))
+                self.assertEqual(self.prism_state(repo), (self.before, "0.9.0"))
+
+    def test_a_prism_binary_that_fails_in_place_takes_the_branch_back_too(self) -> None:
+        repo = self.prism()
+        self.release("v0.10.0")
+        with mock.patch.object(tool_updates, "swap", side_effect=tool_updates.Failed("it does not run here")):
+            self.assertIn("it does not run here", self.update(1))
+        self.assertEqual(self.prism_state(repo), (self.before, "0.9.0"))
+
+    def test_a_prism_conflict_merged_by_hand_is_built_by_the_next_run(self) -> None:
+        repo = self.prism()
+        self.release("v0.10.0", local="theirs\n")
+        self.assertIn("conflicts in local", self.update(1))
+        self.git(repo, "checkout", "-q", "local/patches")
+        self.git(repo, "merge", "-q", "--no-edit", "-X", "ours", "v0.10.0")
+        merged = self.git(repo, "rev-parse", "HEAD")
+        # Checked out or not: there is nothing left to merge.
+        self.assertEqual(self.update(), "prism: updated 0.9.0 -> 0.10.0\n")
+        self.assertEqual(self.prism_state(repo), (merged, "0.10.0"))
+
+    def test_a_prism_branch_that_is_checked_out_is_not_moved(self) -> None:
+        repo = self.prism()
+        self.release("v0.10.0")
+        self.git(repo, "checkout", "-q", "local/patches")
+        self.assertIn("local/patches is checked out", self.update(1))
+        self.assertEqual(self.prism_state(repo), (self.before, "0.9.0"))
+
+    def test_a_worktree_an_ended_run_left_is_replaced(self) -> None:
+        repo = self.prism()
+        self.release("v0.10.0")
+        left = self.home / ".local/state/system/machine-setup/prism-build"
+        self.git(repo, "worktree", "add", "-q", "--detach", str(left), "main")
+        (left / "half").write_text("built")
+        self.assertEqual(self.update(), "prism: updated 0.9.0 -> 0.10.0\n")
+        self.assertEqual(self.prism_state(repo)[1], "0.10.0")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -449,7 +449,7 @@ case "$SUITE_LEG" in
     run_suite machine-setup-1 sh local-machine-setup/machine-setup.sh test -v -k 'tests.test_brew_*' \
       -k 'tests.test_claude_quarantine.*' -k 'tests.test_doctor_brew.*' -k 'tests.test_release_kind.*' \
       -k 'tests.test_self_update.*' -k 'tests.test_unattended_sudo.*' -k 'tests.test_unity_modules.*' \
-      -k 'tests.test_upgrade_steps.*'
+      -k 'tests.test_tool_updates.*' -k 'tests.test_upgrade_steps.*'
     # 2: promote, with the doctor gate that runs it.
     run_suite machine-setup-2 sh local-machine-setup/machine-setup.sh test -v -k 'tests.test_doctor_gate.*' \
       -k 'tests.test_promote.*' -k 'tests.test_promote_*'
