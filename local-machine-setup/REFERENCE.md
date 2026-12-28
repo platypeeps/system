@@ -782,6 +782,9 @@ never touches `/etc` or the Keychain.
    drops. The brew stage, and the upgrade sweep after it moves mosh
    (sd:14144), sign it ad hoc and add its rule again under `--apply`
    (sd:6538). Reinstall the drop-in to pick them up.
+   On a Mac whose managed profile holds the firewall, `socketfilterfw`
+   refuses each change: the run prints `MANAGED` with the path that IT must
+   allow, and counts no failed step (sd:16171).
 
 `doctor` checks both on each machine. A missing item or drop-in is a
 `WARN` that prints the whole command to paste, not a failure: the three

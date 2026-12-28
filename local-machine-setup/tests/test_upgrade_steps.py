@@ -55,6 +55,8 @@ LIB = FOLDER.parent / "lib"
 # BREW_BUILD_FAIL names one call that prints BREW_BUILD_TEXT on stderr and
 # exits 1, as a formula whose build fails does (sd:7056).
 # BREW_FORMULAE is what `brew list --formula` prints, space-separated.
+# BREW_TWIN names an installed formula with a cask of the same name: a
+# `brew tab` with no --formula takes the cask, which is not installed.
 SUDO_REFUSED = r"""
 if [ "$*" = "$STUB_SUDO" ]; then
   echo "sudo: a terminal is required to read the password; either use the -S option to read from standard input or configure an askpass helper" >&2
@@ -94,6 +96,9 @@ case "$*" in
                               [ -z "$BREW_CASKS_DONE" ] || : > "$BREW_LOG.casks" ;;
   --cellar) [ -z "$BREW_CELLAR" ] || echo "$BREW_CELLAR" ;;
   --prefix) echo "${BREW_PREFIX:-/opt/homebrew}" ;;
+  "tab --formula "*) ;;
+  "tab "*" $BREW_TWIN") echo "Warning: Treating $BREW_TWIN as a cask." >&2
+                      echo "Error: $BREW_TWIN is not installed." >&2; exit 1 ;;
   "list --formula") [ -z "$BREW_FORMULAE" ] || printf '%s\n' $BREW_FORMULAE ;;
   "info --json=v2 --installed --cask") if [ -n "$BREW_INFO" ]; then echo "$BREW_INFO"; else echo '{"casks": []}'; fi ;;
   "cleanup --prune=all") echo "cleanup $HOMEBREW_NO_CLEANUP_FORMULAE" >> "$BREW_LOG.keep"
@@ -269,7 +274,8 @@ STEP = r"\[step \d\d:\d\d:\d\d\] {} \(bound {}s\)"
 # The application firewall: --listapps prints each app an --unblockapp
 # allowed, kept in $FW_LOG.apps; every other call is logged in $FW_LOG.
 # FW_FAIL refuses that call; FW_READ_FAIL refuses --listapps; with
-# FW_NO_EFFECT an --unblockapp succeeds and allows nothing.
+# FW_NO_EFFECT an --unblockapp succeeds and allows nothing. FW_MANAGED is
+# the exit code of a write a managed profile refuses, 0 or not (sd:16171).
 FW_STUB = r"""#!/bin/sh
 if [ "$1" = --listapps ]; then
   [ -z "$FW_READ_FAIL" ] || exit 1
@@ -278,6 +284,7 @@ if [ "$1" = --listapps ]; then
 fi
 echo "$*" >> "$FW_LOG"
 [ "$1" != "$FW_FAIL" ] || exit 1
+[ -z "$FW_MANAGED" ] || { echo "Firewall settings cannot be modified from command line on managed Mac computers."; exit "$FW_MANAGED"; }
 [ "$1" != --unblockapp ] || [ -n "$FW_NO_EFFECT" ] \
   || printf '1 : %s \n             (Allow incoming connections)\n' "$2" >> "$FW_LOG.apps"
 """
@@ -558,13 +565,23 @@ class UpgradeStepTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = self.brew_calls()
-        self.assertEqual([c for c in calls if c.startswith("tab ")], ["tab --installed-on-request jq"])
-        self.assertLess(calls.index("tab --installed-on-request jq"), calls.index("cleanup --prune=all"))
+        self.assertEqual([c for c in calls if c.startswith("tab ")], ["tab --formula --installed-on-request jq"])
+        self.assertLess(calls.index("tab --formula --installed-on-request jq"), calls.index("cleanup --prune=all"))
+
+    def test_a_cask_of_the_same_name_does_not_fail_the_mark(self):
+        """REGRESSION (sd:16170). Homebrew gained a cask named as an
+        installed formula; the untyped mark took the cask, failed, and the
+        sweep skipped its cleanup."""
+        result = self.run_verb("upgrade", "--apply", MACHINE_SETUP_PROFILE="work",
+                               BREW_FORMULAE="jq", BREW_TWIN="jq")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("cleanup --prune=all", self.brew_calls())
 
     def test_a_failed_mark_skips_the_cleanup(self):
         """sd:8247: autoremove must not take a formula the sweep did not mark."""
         result = self.run_verb("upgrade", "--apply", MACHINE_SETUP_PROFILE="work",
-                               BREW_FORMULAE="jq", BREW_FAIL="tab --installed-on-request jq")
+                               BREW_FORMULAE="jq", BREW_FAIL="tab --formula --installed-on-request jq")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertNotIn("cleanup --prune=all", self.brew_calls())
@@ -1406,6 +1423,47 @@ class UpgradeStepTest(unittest.TestCase):
         self.assertIn(f"  FAILED  the firewall still does not allow {new}\n", result.stdout)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("failed steps: mosh firewall\n", result.stdout)
+
+    def assert_managed(self, result, app):
+        """One line names the managed firewall and what a person must do."""
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([line for line in result.stdout.splitlines() if "managed" in line.lower()],
+                         [f"  MANAGED a managed profile holds the firewall; ask IT to allow incoming connections for {app}"])
+        self.assertNotIn("FAILED", result.stdout)
+
+    def test_a_managed_firewall_is_reported_not_a_failed_mosh_step(self):
+        """REGRESSION (sd:16171). A managed profile refused each write, so
+        the sweep failed on each mosh upgrade until IT changes the profile."""
+        for code in ("0", "1"):
+            with self.subTest(exit=code):
+                for left in ("brew", "mosh-config"):
+                    shutil.rmtree(self.tmp_path / left, ignore_errors=True)
+                (self.tmp_path / "mosh-config").mkdir()
+                (self.tmp_path / "fw.log").unlink(missing_ok=True)
+                _, new, env = self.mosh_upgrade()
+
+                result = self.run_verb("upgrade", "--apply", BREW_NEW_MOSH=str(new.parent.parent),
+                                       FW_MANAGED=code, **env)
+
+                self.assert_managed(result, new)
+                self.assertEqual(self.logged("fw.log"), [f"--remove {new}"])
+
+    def test_a_managed_firewall_leaves_sd_serve_running_and_fails_no_step(self):
+        """REGRESSION (sd:16171). The same refusal for sd-serve's python:
+        no restart onto it (sd:13879), and no failed step."""
+        for verb, extra in self.SWEEPS:
+            with self.subTest(verb=verb[0]):
+                for left in ("brew", "launchd", "served"):
+                    shutil.rmtree(self.tmp_path / left, ignore_errors=True)
+                shutil.rmtree(self.home / "Library/LaunchAgents", ignore_errors=True)
+                (self.tmp_path / "fw.log").unlink(missing_ok=True)
+
+                result = self.run_verb(*verb, FW_MANAGED="0", **extra, **self.serve_on_old_keg())
+
+                self.assert_managed(result, self.serve_app)
+                self.assertEqual(self.logged("fw.log"), [f"--add {self.serve_app}"])
+                self.assertEqual(self.logged("launchd/log"), [self.kickstart])
+                self.assertIn(f"{fixture_config.LABEL_PREFIX}.sd-serve not restarted", result.stdout)
 
     def test_a_mosh_server_the_sweep_cannot_sign_is_a_failed_step(self):
         """sd:14144 class pass: no rule is written for an unsigned file,

@@ -47,7 +47,7 @@ LIB = FOLDER.parent / "lib"
 # USES_RC fails both, USES_BUILD_RC the second.
 # INSTALL_RC fails an install after logging it, UNINSTALL_RC an uninstall; with INFO_RC_AFTER_INSTALL,
 # brew info fails once an install was tried.
-# `install --dry-run NAME` would install NAME and $DEPS, or fails with
+# `install --dry-run --formula NAME` would install NAME and $DEPS, or fails with
 # DRY_RC; `info --formula NAMES` heads each `(bottled)` unless $UNBOTTLED
 # names it (sd:7103); it would also upgrade $DEPS_UPGRADE.
 # DRY_BROKEN names a dependent the dry run would reinstall from source for
@@ -62,12 +62,12 @@ case "$*" in
   "list --formula") [ -z "$LIST_HANG" ] || stall
                     [ -z "$LIST_RC" ] || exit "$LIST_RC"
                     printf '%s\n' ${PYTHONS-python@3.12 python@3.14 python@3.15} $FORMULAE
-                    [ -z "$INSTALLS_STICK" ] || sed -n 's/^install \([^-]\)/\1/p' "$PINS" 2>/dev/null ;;
+                    [ -z "$INSTALLS_STICK" ] || sed -n 's/^install --formula //p' "$PINS" 2>/dev/null ;;
   "list --cask"|leaves|tap) : ;;
   "leaves --installed-on-request") printf '%s\n' $LEAVES ;;
   "info --json=v2 --formula "*)
     [ -z "$INFO_RC" ] || exit "$INFO_RC"
-    [ -z "$INFO_RC_AFTER_INSTALL" ] || ! grep -q '^install [^-]' "$PINS" 2>/dev/null || exit "$INFO_RC_AFTER_INSTALL"
+    [ -z "$INFO_RC_AFTER_INSTALL" ] || ! grep -q '^install --formula ' "$PINS" 2>/dev/null || exit "$INFO_RC_AFTER_INSTALL"
     [ -z "$INFO_JSON" ] || { echo "$INFO_JSON"; exit 0; }
     shift 3
     sep=""
@@ -89,10 +89,10 @@ case "$*" in
                    sed -n 's/^pin //p' "$PINS" 2>/dev/null ;;
   "pin "*) [ -z "$PIN_RC" ] || exit "$PIN_RC"
           echo "$*" >> "$PINS" ;;
-  "install --dry-run "*)
+  "install --dry-run --formula "*)
     [ -z "$DRY_RC" ] || exit "$DRY_RC"
-    printf '==> Would install 1 formula:\n%s 1.0\n' "$3"
-    [ -z "$DEPS" ] || printf '==> Would install dependencies for %s:\n' "$3"
+    printf '==> Would install 1 formula:\n%s 1.0\n' "$4"
+    [ -z "$DEPS" ] || printf '==> Would install dependencies for %s:\n' "$4"
     for d in $DEPS; do printf '%s    1.0\n' "$d"; done
     [ -z "$DEPS_UPGRADE" ] || printf '==> Would upgrade 1 dependency:\n%s 1.0 -> 2.0\n' "$DEPS_UPGRADE"
     [ -z "$DRY_BROKEN" ] || printf '==> Reinstalling 1 dependent with broken linkage from source:\n%s\n' "$DRY_BROKEN" ;;
@@ -292,6 +292,21 @@ class BrewStageTest(unittest.TestCase):
                 result = self.run_verb(*verb, **listing)
                 self.assertEqual([l for l in fw_log.read_text().splitlines() if l != "--listapps"],
                                  [f"--add {PYTHON_APP}", f"--unblockapp {PYTHON_APP}"], result.stdout)
+
+    def test_a_managed_firewall_fails_no_nightly_stage(self):
+        """sd:16171: the nightly stage runs the same rule; the refusal, exit
+        1 here, must not enter its failed list."""
+        write_exec(self.stubs / "sudo", """#!/bin/sh
+echo "Firewall settings cannot be modified from command line on managed Mac computers." >&2
+exit 1
+""")
+        self.serve_from_brew()
+
+        result = self.run_verb("update", "brew", "--apply", FW_LIST="")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("  MANAGED a managed profile holds the firewall; ask IT to allow incoming "
+                      f"connections for {PYTHON_APP}\n", result.stdout)
 
     def test_a_refused_firewall_allow_fails_the_upgrade_sweep(self):
         """sd:7059 review: a refused sudo -n printed FAILED, yet the sweep
@@ -660,8 +675,8 @@ class BrewStageTest(unittest.TestCase):
             "#!/bin/sh\n", f'#!/bin/sh\necho "$* keep=$HOMEBREW_NO_CLEANUP_FORMULAE" >> "{keep}"\n', 1))
         (self.config_root / "machine-setup/profiles/personal.brew").write_text("example-formula\n")
         self.run_verb("update", "brew", "--apply", HOMEBREW_NO_CLEANUP_FORMULAE="example-other")
-        installs = [l for l in keep.read_text().splitlines() if l.startswith("install example-formula")]
-        self.assertEqual(installs, ["install example-formula keep=example-other,tailscale"])
+        installs = [l for l in keep.read_text().splitlines() if l.startswith("install --formula example-formula")]
+        self.assertEqual(installs, ["install --formula example-formula keep=example-other,tailscale"])
 
     # sd:9348: round 2 advisories of sd:9282.
     def test_the_real_version_shape_parses(self):
@@ -1303,7 +1318,7 @@ class BrewStageTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("  MISSING example-formula\n", result.stdout)
-        self.assertEqual(self.installs(), ["install example-formula"])
+        self.assertEqual(self.installs(), ["install --formula example-formula"])
 
     def test_an_install_removes_no_old_keg(self):
         """sd:14143: an install can upgrade python as a dependency, and brew
@@ -1442,8 +1457,8 @@ class BrewStageTest(unittest.TestCase):
 
         result = self.run_verb("upgrade", "--apply", UNBOTTLED="example-formula")
 
-        self.assertEqual(self.installs(), ["install example-formula"], result.stdout + result.stderr)
-        for command in ("brew upgrade --formula", "brew install example-formula"):
+        self.assertEqual(self.installs(), ["install --formula example-formula"], result.stdout + result.stderr)
+        for command in ("brew upgrade --formula", "brew install --formula example-formula"):
             self.assertRegex(result.stderr, r"\[step \d\d:\d\d:\d\d\] " + command + r" \(bound 21600s\)")
 
     def test_a_week_with_only_a_missing_formula_is_no_quiet_week(self):
@@ -1455,7 +1470,7 @@ class BrewStageTest(unittest.TestCase):
         result = self.run_verb("upgrade-report", UNBOTTLED="example-formula", INSTALLS_STICK="1")
 
         self.assertNotIn("nothing outdated", result.stdout)
-        self.assertEqual(self.installs(), ["install example-formula"], result.stdout + result.stderr)
+        self.assertEqual(self.installs(), ["install --formula example-formula"], result.stdout + result.stderr)
         self.assertIn("\ninstalled (formula):\n  example-formula\n", result.stdout)
         self.assertNotIn("still missing", result.stdout)
 
@@ -1467,7 +1482,7 @@ class BrewStageTest(unittest.TestCase):
 
         result = self.run_verb("upgrade-report", INSTALL_RC="1", INFO_RC_AFTER_INSTALL="1")
 
-        self.assertEqual(self.installs(), ["install example-formula"], result.stdout + result.stderr)
+        self.assertEqual(self.installs(), ["install --formula example-formula"], result.stdout + result.stderr)
         self.assertNotIn("installed (formula)", result.stdout)
         self.assertIn("\nmissing (formula): unknown, the list did not answer\n", result.stdout)
         self.assertIn("outdated list failed (missing)", result.stdout)
@@ -1484,11 +1499,11 @@ class BrewStageTest(unittest.TestCase):
 
         result = self.run_verb("update", "brew", "--apply", CALLS=str(self.stubs.parent / "calls"))
 
-        self.assertEqual(self.installs(), ["install example-formula"], result.stdout + result.stderr)
+        self.assertEqual(self.installs(), ["install --formula example-formula"], result.stdout + result.stderr)
         formula = [c for c in self.calls() if "example-formula" in c and not c.startswith("info --json")]
-        self.assertEqual(formula, ["install --dry-run example-formula auto=1 deps=1",
+        self.assertEqual(formula, ["install --dry-run --formula example-formula auto=1 deps=1",
                                    "info --formula example-formula auto=1 deps=1",
-                                   "install example-formula auto=1 deps=1"])
+                                   "install --formula example-formula auto=1 deps=1"])
 
     def test_each_formula_is_checked_after_the_install_before_it(self):
         """sd:7103 review: the checks ran in a pipeline beside the installs,
@@ -1499,9 +1514,9 @@ class BrewStageTest(unittest.TestCase):
         self.run_verb("update", "brew", "--apply", CALLS=str(self.stubs.parent / "calls"), INSTALL_SLEEP="2")
 
         calls = [c.rsplit(" auto=", 1)[0] for c in self.calls()]
-        done = calls.index("done install example-a")
+        done = calls.index("done install --formula example-a")
         self.assertEqual([c for c in calls[:done] if "example-b" in c], [], calls)
-        self.assertIn("install example-b", calls[done:])
+        self.assertIn("install --formula example-b", calls[done:])
 
     def test_a_dependent_to_rebuild_for_broken_linkage_defers_the_formula(self):
         """Lead review of sd:7103: after an install brew rebuilds a dependent
@@ -1522,7 +1537,7 @@ class BrewStageTest(unittest.TestCase):
 
         result = self.run_verb("upgrade", "--apply", CALLS=str(self.stubs.parent / "calls"))
 
-        self.assertIn("install example-formula auto=on deps=on", self.calls(), result.stdout + result.stderr)
+        self.assertIn("install --formula example-formula auto=on deps=on", self.calls(), result.stdout + result.stderr)
 
     def test_a_dependency_upgrade_that_needs_a_build_defers_the_formula(self):
         """An install also upgrades an outdated dependency; one with no bottle

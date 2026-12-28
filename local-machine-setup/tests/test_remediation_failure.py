@@ -28,15 +28,15 @@ FOLDER = HERE.parent
 # itself, lib/ and the folders its envs stage seeds (ENVS).
 COPIED = ("local-machine-setup", "lib", "local-notify", "local-statusline")
 
-# Installs nothing; `install bad-formula` fails, every call is logged. brew
+# Installs nothing; `install --formula bad-formula` fails, every call is logged. brew
 # info reports each formula not installed, and pouring from a bottle.
 BREW_STUB = r"""#!/bin/sh
 printf '%s\n' "$*" >> "$BREW_LOG"
 case "$*" in
-  "install bad-formula") echo "Error: bad-formula: download failed" >&2; exit 1 ;;
+  "install --formula bad-formula") echo "Error: bad-formula: download failed" >&2; exit 1 ;;
   "info --json=v2 --formula "*)
     printf '{"formulae": [{"name": "%s", "full_name": "%s", "installed": []}]}\n' "$4" "$4" ;;
-  "install --dry-run "*) printf '==> Would install 1 formula:\n%s 1.0\n' "$3" ;;
+  "install --dry-run --formula "*) printf '==> Would install 1 formula:\n%s 1.0\n' "$4" ;;
   "info --formula "*) printf '==> %s: stable 1.0 (bottled)\n' "$3" ;;
 esac
 exit 0
@@ -137,12 +137,12 @@ class RemediationFailure(unittest.TestCase):
         (self.profiles / "personal.cask").write_text("good-cask\n")
         result = self.run_verb("update", "brew", "--apply")
         out = result.stdout
-        self.assertIn("install good-formula", self.log(self.brew_log), out + result.stderr)
+        self.assertIn("install --formula good-formula", self.log(self.brew_log), out + result.stderr)
         self.assertIn("install --cask --adopt good-cask", self.log(self.brew_log))
-        self.assertIn("  FAILED  brew install bad-formula (exit 1)\n", out)
+        self.assertIn("  FAILED  brew install --formula bad-formula (exit 1)\n", out)
         # The summary prints after the stage loop, so the loop went on.
         self.assertIn("failed — 1 remediation(s) did not finish; fix them, then re-run:\n"
-                      "    brew install bad-formula\n", out)
+                      "    brew install --formula bad-formula\n", out)
         self.assertEqual(result.returncode, 1, out + result.stderr)
 
     def test_a_run_with_no_failure_prints_no_summary_and_exits_0(self):
