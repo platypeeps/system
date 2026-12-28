@@ -29,7 +29,9 @@ sys.path.insert(0, str(ROOT / "lib"))
 import system_tools_config  # noqa: E402
 
 RELEASE = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
-PROTOCOL = "2025-06-18"
+#: Oldest first; initialize asks for the last.
+#: shortcut: 2026-07-28 has no initialize, so a server that speaks only that stays; ask server/discover then.
+PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18")
 MAX_LOAD = 24
 KEV_WAIT, KEV_POLL = 300, 5
 #: The commit kev ran before an update that no run has proven yet.
@@ -162,8 +164,11 @@ def answers(command: list[str], env: dict[str, str], cwd: Path) -> tuple[str, se
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8",
                               errors="replace") as server:
             try:
-                hello = ask("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
+                hello = ask("initialize", {"protocolVersion": PROTOCOLS[-1], "capabilities": {},
                                            "clientInfo": {"name": "tool-updates", "version": "1"}})
+                protocol = hello.get("protocolVersion")
+                if protocol not in PROTOCOLS:
+                    raise Failed("the server names no MCP protocol version this check knows")
                 server.stdin.write('{"jsonrpc": "2.0", "method": "notifications/initialized"}\n')
                 tools: set[str] = set()
                 page: dict[str, Any] = {}
@@ -171,14 +176,14 @@ def answers(command: list[str], env: dict[str, str], cwd: Path) -> tuple[str, se
                     listed = ask("tools/list", page)
                     tools |= {tool["name"] for tool in listed["tools"]}
                     if not listed.get("nextCursor"):
-                        return str(hello["protocolVersion"]), tools
+                        return protocol, tools
                     page = {"cursor": listed["nextCursor"]}
             finally:
                 server.terminate()
     except BrokenPipeError:
         raise Failed("the server ended before it was asked") from None
     except (KeyError, TypeError):
-        raise Failed("the server's answer has no protocol version or tool names") from None
+        raise Failed("the server's answer has no tool names") from None
 
 
 def npm_moves(folder: Path) -> list[tuple[str, str, str]]:
@@ -248,9 +253,8 @@ def mcp_server(state: Path, folder: Path) -> str:
     def prove(place: Path) -> None:
         moved = [str(place) + part[len(str(folder)):] if part.startswith(f"{folder}/") else part for part in command]
         protocol, tools = answers(moved, env, state)
-        # A dated version: no older than the old copy's, no newer than was asked.
-        if not before[0] <= protocol <= max(before[0], PROTOCOL):
-            raise Failed(f"it speaks protocol {protocol}, not {before[0] or PROTOCOL}")
+        if protocol < before[0]:
+            raise Failed(f"it speaks protocol {protocol}, older than {before[0]}")
         if before[1] - tools:
             raise Failed(f"these tools are gone: {', '.join(sorted(before[1] - tools))}")
 

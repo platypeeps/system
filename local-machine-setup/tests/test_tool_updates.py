@@ -258,7 +258,7 @@ class ToolUpdates(unittest.TestCase):
     def test_a_release_that_does_not_answer_or_drops_a_tool_keeps_the_old_copy(self) -> None:
         for does, why in (({"dies": True}, "the server ended before it answered initialize"),
                           ({"tools": ["read", "write"]}, "these tools are gone: find"),
-                          ({"protocol": "2099-01-01"}, "it speaks protocol 2099-01-01, not 2025-06-18")):
+                          ({"protocol": "2099-01-01"}, "the server names no MCP protocol version this check knows")):
             for kind in ("npm", "venv"):
                 with self.subTest(does=does, kind=kind):
                     self.setUp()
@@ -276,6 +276,15 @@ class ToolUpdates(unittest.TestCase):
                 (self.fake / "1.0.0.json").write_text(json.dumps({"tools": ["find"], "protocol": old}))
                 self.update(code)
                 self.assert_in_use(program, "1.0.0" if code else "1.1.0")
+
+    def test_a_malformed_protocol_version_proves_nothing(self) -> None:
+        for old, new in (("2024-11-05", "2025"), ("2024-11-05", "2025-01-99"), ("2024-11-05", 2025), ("1", "2024-11-05")):
+            with self.subTest(old=old, new=new):
+                self.setUp()
+                program = self.server("npm", protocol=new)
+                (self.fake / "1.0.0.json").write_text(json.dumps({"tools": ["find"], "protocol": old}))
+                self.assertIn("the server names no MCP protocol version this check knows", self.update(1))
+                self.assert_in_use(program, "1.0.0")
 
     def test_a_release_that_breaks_when_moved_is_swapped_back(self) -> None:
         program = self.server("npm")
