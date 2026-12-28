@@ -273,11 +273,12 @@ backup_dest() { # name
 # and `*.pre-*` matches .pre-commit-config.yaml. -H: the root can be a link.
 prune_backups() {
   [ "$APPLY" -eq 1 ] && [ -d "$CONFIG_DIR" ] || return 0
-  find -H "$SYSTEM_TOOLS_CONFIG" -mindepth 1 \( -name .git -o -path "$CONFIG_DIR/backups" \) -prune -o \
+  pb_root=${SYSTEM_TOOLS_CONFIG%/}
+  find -H "$pb_root" -mindepth 1 \( -name .git -o -path "$pb_root/machine-setup/backups" \) -prune -o \
       \( -name '*.bak-*' -o -name '*.pre-*' \) -print -prune 2>/dev/null |
     while IFS= read -r pb; do
       ! git -C "$(dirname "$pb")" ls-files --error-unmatch -- "$(basename "$pb")" >/dev/null 2>&1 </dev/null || continue
-      pb_rel=${pb#"$SYSTEM_TOOLS_CONFIG"/}
+      pb_rel=${pb#"$pb_root"/}
       mkdir -p "$BACKUP_DIR" && pb_to=$(backup_dest "$(state_key "$pb_rel")") &&
         touch -h "$pb" && mv "$pb" "$pb_to" &&
         echo "  moved   $pb_rel to machine-setup/backups/$(basename "$BACKUP_DIR")/$(basename "$pb_to")" ||

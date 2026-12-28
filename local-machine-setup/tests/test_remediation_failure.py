@@ -217,6 +217,20 @@ class RemediationFailure(unittest.TestCase):
         self.assertEqual(sorted(p.read_text() for p in backups.iterdir()),
                          ["dotfiles\n", "kept\n", "profiles\n"], result.stdout)
 
+    def test_a_config_root_with_a_trailing_slash_keeps_its_backups_ageing(self):
+        # sd:16221: the backups folder did not match, so each update moved
+        # its copies back into it with a new clock.
+        write_exec(self.stubs / "hostname", "#!/bin/sh\necho FixtureHost\n")
+        backup = self.config / "machine-setup/backups/fixturehost/x.bak-1"
+        backup.parent.mkdir(parents=True)
+        backup.write_text("x\n")
+        os.utime(backup, (time.time() - 31 * 86400,) * 2)
+
+        result = self.run_verb("update", "prompts", "--apply", SYSTEM_TOOLS_CONFIG=f"{self.config}/")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(list(backup.parent.iterdir()), [], result.stdout)
+
     def test_a_stray_copy_anywhere_under_the_config_root_moves_and_ages_out(self):
         # sd:16221: only machine-setup's own folder was read, at depth 2, so
         # 52 copies elsewhere never aged out. The name keeps the folder.
