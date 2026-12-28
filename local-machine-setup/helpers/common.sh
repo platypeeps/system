@@ -265,17 +265,22 @@ backup_dest() { # name
   printf '%s\n' "$bd_to"
 }
 
-# Moves a .bak- or .pre- copy left beside a config file into this machine's
-# backups folder, its clock restarted so it gets its 30 days there, then
-# removes copies older than that. Runs with every update --apply (sd:6731).
+# Moves a .bak- or .pre- copy left anywhere under the config root into this
+# machine's backups folder, its clock restarted so it gets its 30 days there,
+# then removes copies older than that. Runs with every update --apply
+# (sd:6731, sd:16221). The copy's name there holds its folder, so a rollback
+# finds its tool. A file git tracks is no stray copy: the root can be a clone,
+# and `*.pre-*` matches .pre-commit-config.yaml. -H: the root can be a link.
 prune_backups() {
   [ "$APPLY" -eq 1 ] && [ -d "$CONFIG_DIR" ] || return 0
-  find "$CONFIG_DIR" -path "$CONFIG_DIR/backups" -prune -o -mindepth 1 -maxdepth 2 \
-      \( -name '*.bak-*' -o -name '*.pre-*' \) -print 2>/dev/null |
+  find -H "$SYSTEM_TOOLS_CONFIG" -mindepth 1 \( -name .git -o -path "$CONFIG_DIR/backups" \) -prune -o \
+      \( -name '*.bak-*' -o -name '*.pre-*' \) -print -prune 2>/dev/null |
     while IFS= read -r pb; do
-      mkdir -p "$BACKUP_DIR" && pb_to=$(backup_dest "$(basename "$pb")") &&
-        touch "$pb" && mv "$pb" "$pb_to" &&
-        echo "  moved   ${pb#"$CONFIG_DIR"/} to backups/$(basename "$BACKUP_DIR")/$(basename "$pb_to")" ||
+      ! git -C "$(dirname "$pb")" ls-files --error-unmatch -- "$(basename "$pb")" >/dev/null 2>&1 </dev/null || continue
+      pb_rel=${pb#"$SYSTEM_TOOLS_CONFIG"/}
+      mkdir -p "$BACKUP_DIR" && pb_to=$(backup_dest "$(state_key "$pb_rel")") &&
+        touch -h "$pb" && mv "$pb" "$pb_to" &&
+        echo "  moved   $pb_rel to machine-setup/backups/$(basename "$BACKUP_DIR")/$(basename "$pb_to")" ||
         note_failure "move $pb to $BACKUP_DIR" "$?"
     done
   [ -d "$BACKUP_DIR" ] || return 0

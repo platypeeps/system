@@ -200,7 +200,7 @@ class RemediationFailure(unittest.TestCase):
         self.assertFalse(old.exists(), result.stdout)
         self.assertTrue(young.exists())
         self.assertFalse(stray.exists())
-        self.assertEqual((backups / stray.name).read_text(), "stray\n")
+        self.assertEqual((backups / f"machine-setup_profiles_{stray.name}").read_text(), "stray\n")
         self.assertIn("  pruned  backups/fixturehost/personal.brew.20200101000000", result.stdout)
 
     def test_migration_overwrites_no_copy_of_the_same_name(self):
@@ -209,13 +209,66 @@ class RemediationFailure(unittest.TestCase):
         write_exec(self.stubs / "hostname", "#!/bin/sh\necho FixtureHost\n")
         backups = self.config / "machine-setup/backups/fixturehost"
         backups.mkdir(parents=True)
-        (backups / "x.bak-1").write_text("kept\n")
+        (backups / "machine-setup_profiles_x.bak-1").write_text("kept\n")
         (self.profiles / "x.bak-1").write_text("profiles\n")
         (self.config / "machine-setup/dotfiles/x.bak-1").write_text("dotfiles\n")
         result = self.run_verb("update", "prompts", "--apply")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(sorted(p.read_text() for p in backups.iterdir()),
                          ["dotfiles\n", "kept\n", "profiles\n"], result.stdout)
+
+    def test_a_stray_copy_anywhere_under_the_config_root_moves_and_ages_out(self):
+        # sd:16221: only machine-setup's own folder was read, at depth 2, so
+        # 52 copies elsewhere never aged out. The name keeps the folder.
+        write_exec(self.stubs / "hostname", "#!/bin/sh\necho FixtureHost\n")
+        backups = self.config / "machine-setup/backups/fixturehost"
+        strays = {"repo-sync/x.conf.bak-20260101": "repo-sync_x.conf.bak-20260101",
+                  "notify/x.conf.bak-20260101": "notify_x.conf.bak-20260101",
+                  "machine-setup/dotfiles/personal/.aws/config.bak-20261020043921":
+                      "machine-setup_dotfiles_personal_.aws_config.bak-20261020043921",
+                  # One copy that is a folder moves whole, with no second move
+                  # of the copy inside it.
+                  "jev/old.pre-move/y.bak-1": "jev_old.pre-move"}
+        kept = [".git/refs/heads/x.bak-1", "repo-sync/x.conf", "machine-setup/backups/otherhost/x.bak-1"]
+        for name in [*strays, *kept]:
+            path = self.config / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"{name}\n")
+            os.utime(path, (time.time() - 400 * 86400,) * 2)
+        # A link's target keeps its clock, and a dead link makes no file.
+        target = self.config / "repo-sync/gone"
+        (self.config / "repo-sync/link.bak-1").symlink_to(target)
+
+        result = self.run_verb("update", "prompts", "--apply")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(sorted(p.name for p in backups.iterdir()),
+                         sorted([*strays.values(), "repo-sync_link.bak-1"]), result.stdout)
+        self.assertEqual([n for n in strays if (self.config / n).exists()], [])
+        self.assertEqual([n for n in kept if not (self.config / n).exists()], [])
+        self.assertFalse(target.exists())
+
+        for path in backups.iterdir():
+            os.utime(path, (time.time() - 31 * 86400,) * 2, follow_symlinks=False)
+        result = self.run_verb("update", "prompts", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(list(backups.iterdir()), [], result.stdout)
+
+    def test_a_tracked_file_named_like_a_copy_stays(self):
+        # sd:16221: the config root can be a clone, and `*.pre-*` matches
+        # .pre-commit-config.yaml. A file git tracks is no stray copy.
+        tracked = self.config / ".pre-commit-config.yaml"
+        tracked.write_text("repos: []\n")
+        stray = self.config / "repo-sync/x.conf.bak-1"
+        stray.parent.mkdir()
+        stray.write_text("stray\n")
+        for args in (("init", "-q"), ("add", tracked.name)):
+            subprocess.run(["git", "-C", str(self.config), *args], check=True,
+                           env=fixture_config.git_env())
+        result = self.run_verb("update", "prompts", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(tracked.exists(), result.stdout)
+        self.assertFalse(stray.exists(), result.stdout)
 
     def test_a_plist_whose_label_is_not_its_name_is_not_installed(self):
         # sd:3547: launchd loads a plist under its own Label. One that differs

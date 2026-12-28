@@ -99,8 +99,9 @@ hold as it is (no checkout, untracked, or edited) keeps a dated copy.
 Every copy machine-setup keeps before an overwrite goes to
 `<config>/machine-setup/backups/<host>/<name>.<stamp>`, `<host>` being the
 lower-cased `hostname -s`. `update --apply` moves any `.bak-` or `.pre-` copy
-left elsewhere in the config folder there, and removes copies older than 30
-days. `status` prints the count per host.
+left elsewhere under `<config>/` there (sd:16221), under a name that holds its
+folder (`notify_.env.bak-1`), and removes copies older than 30 days. A file git
+tracks stays. `status` prints the count per host.
 
 LaunchAgent labels start with `$SYSTEM_TOOLS_LABEL_PREFIX` (default
 `local.system-tools`). A template in `launchagents/` may use `@LABEL@`,
