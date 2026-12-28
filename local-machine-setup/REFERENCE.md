@@ -53,16 +53,19 @@ and new version; a conflict or a rolled-back release needs attention
 (`local-workspace-mcp/README.md`).
 Then `tool_updates.py`, one bounded step, updates four more kinds of tool
 (sd:16256). It skips a tool the machine lacks, names old and new versions,
-keeps the old copy when the new one fails, and pushes nothing:
+keeps the old copy when the new one fails, and pushes nothing. It stages in a
+marked folder `.<name>.tool-updates` beside the copy in use and deletes nothing
+outside it. It refuses one without its mark, and a tool whose old copy does not
+run, as there is nothing to compare the new one with:
 
 - Each `~/.local/mcp-servers/<name>` with a `package.json` or a `.venv`: the
   newest release goes into a fresh copy, started as `~/.claude.json` or
   `~/.codex/config.toml` starts it. It replaces the old one only when it speaks
-  no older protocol version and no tool name is gone. A server neither file
-  names is reported, not updated; a folder with other files is refused.
+  no older released protocol version and no tool name is gone. A server neither
+  file names is reported, not updated; a folder with other files is refused.
 - kev: `kev.sh install`, `agent-install` and `status` 0, else back to the old
   commit. A kev that does not run is left alone.
-- llama.cpp: a niced build with 6 jobs in `build-weekly/`, when the checkout's
+- llama.cpp: a niced build with 6 jobs in that folder, when the checkout's
   commit is not the one `llama-server --version` names. Its `bin/` replaces
   `build/bin` once it names that commit and every device. It waits a week while
   load5 is above 24 or `llama-server` runs.

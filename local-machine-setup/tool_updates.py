@@ -6,12 +6,15 @@ goes back to its old commit instead. A tool this machine lacks says nothing.
 Each other tool prints `<tool>: <what happened>`, or `FAILED <tool>: <why>`,
 which makes the exit code 1; the next tool still runs. Nothing is pushed.
 
-swap() keeps the old copy as `.<name>.old` until the new one is proven in its
-place, so the next run's recover() undoes a run that died half way.
+All it makes goes into a box, the folder `.<name>.tool-updates` beside the copy
+in use, which carries its mark; it deletes nothing outside a marked box. swap()
+keeps the old copy there until the new one is proven in its place, so the next
+run's recover() undoes a run that died half way.
 """
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
@@ -22,7 +25,7 @@ import sys
 import time
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
@@ -32,6 +35,7 @@ RELEASE = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 #: Oldest first; initialize asks for the last.
 #: shortcut: 2026-07-28 has no initialize, so a server that speaks only that stays; ask server/discover then.
 PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18")
+BOX, MARK = ".tool-updates", "made-by-tool-updates"
 MAX_LOAD = 24
 KEV_WAIT, KEV_POLL = 300, 5
 #: The commit kev ran before an update that no run has proven yet.
@@ -81,8 +85,10 @@ def setting(tool: str, name: str, default: str) -> Path:
     return Path(system_tools_config.setting(name, saved) or Path.home() / default)
 
 
-def beside(live: Path, kind: str) -> Path:
-    return live.with_name(f".{live.name}.{kind}")
+def identity(path: Path) -> str:
+    """What a rename keeps, and a copy put in PATH's place does not have."""
+    seen = path.lstat()
+    return f"{seen.st_ino} {seen.st_mtime_ns}"
 
 
 def discard(path: Path) -> None:
@@ -93,29 +99,51 @@ def discard(path: Path) -> None:
 
 
 def recover(live: Path) -> None:
-    """Put back the copy an unproven swap() set aside, and drop what it staged."""
-    old, new = beside(live, "old"), beside(live, "new")
-    discard(beside(live, "done"))
+    """Put back the copy an unproven swap() set aside, and drop LIVE's box."""
+    box = live.with_name(f".{live.name}{BOX}")
+    if not os.path.lexists(box):
+        return
+    if box.is_symlink() or not (box / MARK).is_file():
+        try:
+            box.rmdir()  # empty: a run that ended before it left its mark
+        except OSError:
+            raise Failed(f"{box} is not this updater's; move it away") from None
+        return
+    old = box / "old"
     if os.path.lexists(old):
         if os.path.lexists(live):
-            discard(new)
-            live.rename(new)
+            if identity(live) != (box / "placed").read_text():
+                raise Failed(f"{live} is not the copy an unproven update put there; the old copy is {old}")
+            live.rename(box / "new")
         old.rename(live)
-    discard(new)
+    # The mark goes last: without it the next run would refuse what is left.
+    for entry in box.iterdir():
+        if entry.name != MARK:
+            discard(entry)
+    (box / MARK).unlink()
+    box.rmdir()
 
 
-def swap(live: Path, check: Callable[[], object]) -> None:
-    """Move beside(live, "new") to LIVE; the old copy returns when CHECK fails."""
+@contextlib.contextmanager
+def staged(live: Path) -> Iterator[Path]:
+    """A new box beside LIVE; recover() ends it, swapped or not."""
+    box = live.with_name(f".{live.name}{BOX}")
+    box.mkdir()
     try:
-        live.rename(beside(live, "old"))
-        beside(live, "new").rename(live)
-        check()
-    except BaseException:
+        (box / MARK).touch()
+        yield box
+    finally:
         recover(live)
-        raise
+
+
+def swap(live: Path, box: Path, check: Callable[[], object]) -> None:
+    """Move BOX's new copy to LIVE; until CHECK passes, recover() undoes it."""
+    (box / "placed").write_text(identity(box / "new"))
+    live.rename(box / "old")
+    (box / "new").rename(live)
+    check()
     # Renamed first: recover() must never put back a half-deleted copy.
-    beside(live, "old").rename(beside(live, "done"))
-    discard(beside(live, "done"))
+    (box / "old").rename(box / "done")
 
 
 # MCP servers
@@ -258,16 +286,14 @@ def mcp_server(state: Path, folder: Path) -> str:
         if before[1] - tools:
             raise Failed(f"these tools are gone: {', '.join(sorted(before[1] - tools))}")
 
-    new = beside(folder, "new")
     try:
-        new.mkdir()
-        install(folder, new, moves)
-        prove(new)
-        swap(folder, lambda: prove(folder))
+        with staged(folder) as box:
+            (box / "new").mkdir()
+            install(folder, box / "new", moves)
+            prove(box / "new")
+            swap(folder, box, lambda: prove(folder))
     except Failed as why:
         raise Failed(f"{move} not installed, the old copy stays: {why}", why.output) from None
-    finally:
-        discard(new)
     return f"updated {move}"
 
 
@@ -276,7 +302,7 @@ def mcp_folders() -> list[Path]:
     root = Path.home() / ".local/mcp-servers"
     if not root.is_dir():
         return []
-    aside = {entry.name[1:-len(".old")] for entry in root.glob(".*.old")}
+    aside = {old.parent.name[1:-len(BOX)] for old in root.glob(f".*{BOX}/old")}
     return [root / name for name in sorted(aside | {
         entry.name for entry in root.iterdir()
         if entry.is_dir() and not entry.is_symlink() and not entry.name.startswith(".")})]
@@ -378,19 +404,15 @@ def llama() -> str:
         if devices - found:
             raise Failed(f"these devices are gone: {', '.join(sorted(devices - found))}")
 
-    second = repo / "build-weekly"
-    discard(second)
     try:
-        run(3600, "nice", "-n", "19", "env", f"LLAMA_DIR={repo}", f"LLAMA_BUILD_DIR={second.name}",
-            "LLAMA_BUILD_JOBS=6", "sh", ROOT / "local-llama-cpp/llama-cpp.sh", "build")
-        (second / "bin").rename(beside(live, "new"))
-        prove(beside(live, "new"))
-        swap(live, lambda: prove(live))
+        with staged(live) as box:
+            run(3600, "nice", "-n", "19", "env", f"LLAMA_DIR={repo}", f"LLAMA_BUILD_DIR={box / 'build'}",
+                "LLAMA_BUILD_JOBS=6", "sh", ROOT / "local-llama-cpp/llama-cpp.sh", "build")
+            (box / "build/bin").rename(box / "new")
+            prove(box / "new")
+            swap(live, box, lambda: prove(live))
     except Failed as why:
         raise Failed(f"{move} not installed, the old build stays: {why}", why.output) from None
-    finally:
-        discard(second)
-        discard(beside(live, "new"))
     return f"updated {move}"
 
 
@@ -415,7 +437,7 @@ def prism_merge(repo: Path, before: str, tag: str) -> str:
                "-m", f"chore: merge upstream {tag} into local/patches")
 
 
-def prism(state: Path) -> str:
+def prism() -> str:
     binary = Path(os.environ.get("PRISM_BIN") or Path.home() / "repos/ai/prism/prism")
     repo = binary.parent
     if not (repo / ".git").exists():
@@ -443,34 +465,32 @@ def prism(state: Path) -> str:
         if said != tag[1:]:
             raise Failed(f"the new build says version {said}")
 
-    tree, new = state / "prism-build", beside(binary, "new")
     try:
         after = before if merged else prism_merge(repo, before, tag)
-        discard(tree)
-        git(repo, "worktree", "add", "-q", "--force", "--detach", str(tree), after)
-        try:
-            run(1800, "nice", "-n", "19", "go", "test", "-p", "6", "./...", cwd=tree)
-            run(900, "nice", "-n", "19", "go", "build", "-p", "6", "-o", new, "./cmd/prism", cwd=tree)
-        finally:
-            git(repo, "worktree", "remove", "--force", str(tree))
-        prove(new)
-        git(repo, "update-ref", PRISM_BRANCH, after, before)
-        try:
-            swap(binary, lambda: prove(binary))
-        except BaseException:
-            git(repo, "update-ref", PRISM_BRANCH, before, after)
-            raise
+        with staged(binary) as box:
+            tree, new = box / "tree", box / "new"
+            git(repo, "worktree", "add", "-q", "--force", "--detach", str(tree), after)
+            try:
+                run(1800, "nice", "-n", "19", "go", "test", "-p", "6", "./...", cwd=tree)
+                run(900, "nice", "-n", "19", "go", "build", "-p", "6", "-o", new, "./cmd/prism", cwd=tree)
+            finally:
+                git(repo, "worktree", "remove", "--force", str(tree))
+            prove(new)
+            git(repo, "update-ref", PRISM_BRANCH, after, before)
+            try:
+                swap(binary, box, lambda: prove(binary))
+            except BaseException:
+                git(repo, "update-ref", PRISM_BRANCH, before, after)
+                raise
     except Failed as why:
         raise Failed(f"{old} -> {tag[1:]} not installed, branch and binary stay: {why}", why.output) from None
-    finally:
-        discard(new)
     return f"updated {old} -> {tag[1:]}"
 
 
 def update_all(state: Path) -> int:
     updates: list[tuple[str, Callable[[], str]]] = [
         *((f"mcp {folder.name}", partial(mcp_server, state, folder)) for folder in mcp_folders()),
-        ("kev", kev), ("llama.cpp", llama), ("prism", partial(prism, state))]
+        ("kev", kev), ("llama.cpp", llama), ("prism", prism)]
     code = 0
     for tool, update in updates:
         try:

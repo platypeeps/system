@@ -286,7 +286,8 @@ class ToolUpdates(unittest.TestCase):
         self.assert_in_use(program, "1.0.0")
 
     def test_a_malformed_protocol_version_proves_nothing(self) -> None:
-        for old, new in (("2024-11-05", "2025"), ("2024-11-05", "2025-01-99"), ("2024-11-05", 2025), ("1", "2024-11-05")):
+        for old, new in (("2024-11-05", "2025"), ("2024-11-05", "2025-01-99"), ("2024-11-05", 2025),
+                         ("1", "2024-11-05")):
             with self.subTest(old=old, new=new):
                 self.setUp()
                 program = self.server("npm", protocol=new)
@@ -349,20 +350,77 @@ class ToolUpdates(unittest.TestCase):
         self.assertIn("cannot read the servers in .claude.json", said)
         self.assertNotIn("SECRET", said)
 
+    def died(self, live: pathlib.Path, when: str) -> pathlib.Path:
+        """What a run that ended at WHEN leaves beside LIVE; returns the updater's folder."""
+        box = live.with_name(f".{live.name}.tool-updates")
+        box.mkdir()
+        if when == "before its mark":
+            return box
+        (box / "made-by-tool-updates").touch()
+        (box / "new").mkdir()
+        if when == "in the clean-up":
+            (box / "new").rename(box / "done")
+            return box
+        seen = (box / "new").stat()
+        (box / "placed").write_text(f"{seen.st_ino} {seen.st_mtime_ns}")
+        live.rename(box / "old")
+        if when == "before the proof":
+            (box / "new").rename(live)
+        return box
+
     def test_a_swap_that_died_half_way_is_undone(self) -> None:
-        for died in ("after the first rename", "before the proof", "in the clean-up"):
-            with self.subTest(died=died):
+        for when in ("before its mark", "after the first rename", "before the proof", "in the clean-up"):
+            with self.subTest(when=when):
                 self.setUp()
                 program = self.server("npm", newest="1.0.0")
-                folder = program.parents[2]
-                if died == "in the clean-up":
-                    (folder.with_name(".example-mcp.done") / "half").mkdir(parents=True)
-                else:
-                    folder.rename(folder.with_name(".example-mcp.old"))
-                    unproven = folder if died == "before the proof" else folder.with_name(".example-mcp.new")
-                    unproven.mkdir()
+                self.died(program.parents[2], when)
                 self.assertEqual(self.update(), "mcp example-mcp: up to date at 1.0.0\n")
                 self.assert_in_use(program, "1.0.0")
+
+    def test_a_copy_the_operator_put_in_place_of_an_unproven_one_stays(self) -> None:
+        for when in ("after the first rename", "before the proof"):
+            with self.subTest(when=when):
+                self.setUp()
+                folder = self.server("npm", newest="1.0.0").parents[2]
+                box = self.died(folder, when)
+                if folder.exists():
+                    folder.rename(self.tmp / "unproven")
+                folder.mkdir()
+                (folder / "package.json").write_text("mine")
+                self.assertIn(f"the old copy is {box}/old", self.update(1))
+                self.assertEqual((folder / "package.json").read_text(), "mine")
+                self.assertTrue((box / "old/package.json").exists())
+
+    def test_no_file_the_updater_did_not_make_is_deleted(self) -> None:
+        folder = self.server("npm").parents[2]
+        self.llama()
+        self.commit(self.repo, source="new\n")
+        repo = self.prism()
+        self.release("v0.10.0")
+        mine = [place.with_name(f".{place.name}.{kind}") / "mine"
+                for place in (folder, self.repo / "build/bin", repo / "prism") for kind in ("new", "done")]
+        mine += [self.repo / "build-weekly/mine", self.home / ".local/state/system/machine-setup/prism-build/mine"]
+        for file in mine:
+            file.parent.mkdir(parents=True)
+            file.touch()
+        self.update()
+        self.assertEqual([str(file) for file in mine if not file.exists()], [])
+
+    def test_a_folder_with_the_updaters_name_and_no_mark_is_refused(self) -> None:
+        folder = self.server("npm").parents[2]
+        self.llama()
+        self.commit(self.repo, source="new\n")
+        repo = self.prism()
+        self.release("v0.10.0")
+        mine = [place.with_name(f".{place.name}.tool-updates") / "old/mine"
+                for place in (folder, self.repo / "build/bin", repo / "prism")]
+        for file in mine:
+            file.parent.mkdir(parents=True)
+            file.touch()
+        said = self.update(1)
+        for tool, file in zip(("mcp example-mcp", "llama.cpp", "prism"), mine):
+            self.assertIn(f"FAILED {tool}: {file.parents[1]} is not this updater's; move it away\n", said)
+            self.assertTrue(file.exists())
 
     def test_a_run_that_is_ended_takes_its_server_along(self) -> None:
         program = self.server("npm", hangs=True)
@@ -482,16 +540,16 @@ class ToolUpdates(unittest.TestCase):
         self.assertEqual(self.update(), f"llama.cpp: updated {old[:9]} -> {new[:9]}\n")
         self.assertEqual(self.llama_commit(), new[:9])
         configure, build = self.calls("cmake")
-        self.assertIn("-B build-weekly ", configure)
+        self.assertIn(f"-B {self.repo}/build/.bin.tool-updates/build ", configure)
         self.assertIn("-DCMAKE_BUILD_RPATH=@loader_path", configure)
-        self.assertEqual(build, "cmake --build build-weekly --config Release -j 6")
+        self.assertEqual(build, f"cmake --build {self.repo}/build/.bin.tool-updates/build --config Release -j 6")
 
     def test_a_llama_build_that_fails_keeps_the_old_one(self) -> None:
         for file, text, why in (("build_fails", "", "main.cpp:1: error: no such thing"),
                                 ("devices", "  BLAS: Accelerate (0 MiB)\n", "these devices are gone: MTL0"),
                                 ("commit", "0123456789", "the source moved during the build"),
                                 # It runs beside the old build, and not in its place.
-                                ("needs", ".bin.new", "Library not loaded")):
+                                ("needs", "new", "Library not loaded")):
             with self.subTest(file=file):
                 self.setUp()
                 old = self.llama()
@@ -602,7 +660,10 @@ class ToolUpdates(unittest.TestCase):
     def test_a_worktree_an_ended_run_left_is_replaced(self) -> None:
         repo = self.prism()
         self.release("v0.10.0")
-        left = self.home / ".local/state/system/machine-setup/prism-build"
+        box = repo / ".prism.tool-updates"
+        box.mkdir()
+        (box / "made-by-tool-updates").touch()
+        left = box / "tree"
         self.git(repo, "worktree", "add", "-q", "--detach", str(left), "main")
         (left / "half").write_text("built")
         self.assertEqual(self.update(), "prism: updated 0.9.0 -> 0.10.0\n")
