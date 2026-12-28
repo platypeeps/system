@@ -1071,6 +1071,20 @@ class DependabotDailyJobTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertFalse(self.runs(command))
 
+    def test_a_gate_socket_under_the_jobs_tmpdir_fits_macos_path_cap(self):
+        """sd:16251: a Docker repository's gate runs off the RAM disk, in a
+        folder under the job's TMPDIR. Under launchd's own, tsx's socket
+        path took 106 bytes, and the pinned Node ended listen with EINVAL."""
+        inherited = "/private/var/folders/49/" + "x" * 30 + "/T"
+        done = subprocess.run(
+            ["/bin/bash", "-c", '. "$1" >/dev/null; sh -c \'printf %s "$TMPDIR"\'', "sh", str(self.JOB)],
+            capture_output=True, text=True, timeout=30, check=True,
+            env={"HOME": str(self.fx.home), "PATH": os.environ["PATH"], "ROOT": str(FOLDER),
+                 "ST_SECRET_DENIES": "", "TMPDIR": inherited})
+        socket = "/sd-local-gate-99999-abcdefgh/t/tsx-501/99999.pipe"
+        self.assertGreater(len(inherited + socket), 103)
+        self.assertLessEqual(len(done.stdout + socket), 103, done.stdout)
+
     def test_a_checkout_whose_name_could_write_a_rule_gets_none(self):
         """A folder name goes into the rule list as text, so one with a
         parenthesis or a space would add rules of its own."""
@@ -2710,6 +2724,76 @@ class SkillIntakeWeeklyTest(unittest.TestCase):
     def test_it_is_weekly_and_off_the_02xx_slot(self):
         text = self.JOB.read_text()
         schedule = re.search(r'^JOB_SCHEDULE="([^"]+)"', text, re.M).group(1).split()
+        self.assertNotEqual(schedule[1], "2", schedule)
+        self.assertEqual(schedule[2:4], ["*", "*"], schedule)
+        self.assertTrue(schedule[4].isdigit(), schedule)
+
+
+class FleetDriftWeeklyTest(unittest.TestCase):
+    """system sd:16243: the weekly job reads `sd fleet stamp --dry-run
+    --json` and reports the repositories the stamp can write and has not;
+    the verb exits 3 whenever one repository is refused, as guests are."""
+
+    JOB = EXAMPLES / "fleet-drift-weekly.job"
+    CHANGE = {"path": ".claude/settings.json", "where": "tracked", "action": "create", "diff": "+x"}
+    CLEAN = {"repo": "/r/clean", "slug": "org/clean", "changes": [], "refused": []}
+    DRIFTED = {"repo": "/r/one", "slug": "org/one", "changes": [CHANGE], "refused": []}
+    GUEST = {"repo": "/r/guest", "slug": "guest/two", "changes": [CHANGE],
+             "refused": ["tracked files: you do not administer guest/two"]}
+
+    def run_job(self, repos, rc=0):
+        fx = Fixture()
+        self.addCleanup(fx.destroy)
+        sd = fx.tmp / "custom pack" / "bin" / "sd"
+        sd.parent.mkdir(parents=True)
+        sd.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$SD_MARKER"\nprintf "%s\\n" "$STAMP"\nexit "$STAMP_RC"\n')
+        sd.chmod(0o755)
+        env_sh = fx.home / ".config" / "shell" / "env.sh"
+        env_sh.parent.mkdir(parents=True)
+        env_sh.write_text(f'export SD_PACK_ROOT="{sd.parent.parent}"\n')
+        fx.write_job(self.JOB.stem, self.JOB.read_text())
+        marker = fx.tmp / "sd-calls"
+        result = fx.exec_job(self.JOB.stem, extra_env={
+            "SD_MARKER": str(marker), "STAMP_RC": str(rc),
+            "STAMP": repos if isinstance(repos, str) else json.dumps({"dry_run": True, "repos": repos})})
+        self.assertEqual(marker.read_text().splitlines(), ["fleet stamp --dry-run --json"])
+        out = result.stdout + result.stderr
+        return result.returncode, out, re.findall(r"(?m)^SD_REPORT_ATTENTION: (.*)$", out)
+
+    def test_one_owned_repository_with_a_change_prints_one_attention_line(self):
+        rc, out, attention = self.run_job([self.CLEAN, self.DRIFTED, self.GUEST], rc=3)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(attention, ["1 repositories lack the fleet baseline: org/one; "
+                                     "run `sd fleet stamp` in each checkout"])
+        self.assertIn("org/one: .claude/settings.json\n", out)
+
+    def test_refused_guests_alone_print_none(self):
+        rc, out, attention = self.run_job([self.CLEAN, self.GUEST], rc=3)
+        self.assertEqual((rc, attention), (0, []), out)
+        self.assertIn("refused guest/two: tracked files: you do not administer guest/two\n", out)
+
+    def test_the_line_is_the_same_whatever_the_order(self):
+        """A changed line opens a second report beside the open one."""
+        other = dict(self.DRIFTED, slug="", repo="/r/\u00fc\nx")
+        lines = [self.run_job(repos)[2] for repos in ([self.DRIFTED, other], [other, self.DRIFTED])]
+        self.assertEqual(lines[0], lines[1])
+        self.assertEqual(lines[0], ["2 repositories lack the fleet baseline: /r/\u00fc x, org/one; "
+                                    "run `sd fleet stamp` in each checkout"])
+
+    def test_a_dry_run_that_failed_or_does_not_read_fails_the_run(self):
+        for name, repos, rc in (("usage error", [self.CLEAN], 2), ("no output", "", 0), ("not json", "x", 3),
+                                ("no repositories", [], 0), ("repos an object", '{"repos": {}}', 0),
+                                ("a list", "[]", 0), ("entry not an object", ["x"], 0),
+                                ("no refused key", [{"slug": "org/one", "changes": []}], 0),
+                                ("changes not objects", [dict(self.DRIFTED, changes=["x"])], 0),
+                                ("changes a string", [dict(self.DRIFTED, changes="x")], 0)):
+            with self.subTest(name):
+                code, out, _attention = self.run_job(repos, rc=rc)
+                self.assertNotEqual(code, 0, out)
+                self.assertNotIn("lack the fleet baseline", out)
+
+    def test_it_is_weekly_and_off_the_02xx_slot(self):
+        schedule = re.search(r'^JOB_SCHEDULE="([^"]+)"', self.JOB.read_text(), re.M).group(1).split()
         self.assertNotEqual(schedule[1], "2", schedule)
         self.assertEqual(schedule[2:4], ["*", "*"], schedule)
         self.assertTrue(schedule[4].isdigit(), schedule)

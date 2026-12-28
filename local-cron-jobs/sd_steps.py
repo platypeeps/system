@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Cron steps that call the pack's `sd`, kept out of inline job shell.
 
-usage: sd_steps.py shadow-sync|skill-intake|runner STEP...|calendars STEP...|help
+usage: sd_steps.py shadow-sync|skill-intake|fleet-drift|runner STEP...|calendars STEP...|help
 
   shadow-sync   `sd shadow sync --strict`; a run still locked out after
                 sd's own wait retries up to SHADOW_SYNC_RETRIES times
@@ -14,6 +14,11 @@ usage: sd_steps.py shadow-sync|skill-intake|runner STEP...|calendars STEP...|hel
                 when one repository's review fails, so its report is read:
                 a failed entry, an unknown outcome or an unreadable report
                 fails the run.
+  fleet-drift   `sd fleet stamp --dry-run --json` (sd:16243). Prints one
+                SD_REPORT_ATTENTION line with the repositories that lack
+                part of the baseline and that the stamp can write; one it
+                refuses is only logged. A failed dry run or an unreadable
+                report fails the run.
   runner STEP...
                 run each step job in order through `cron-jobs.sh run`
                 (sd:13527), each with its own log, lock and record. A step
@@ -143,6 +148,43 @@ def skill_intake(environ, run=subprocess.run) -> int:
         print(f"failed: {bad} of {len(entries)} watched repositories", file=sys.stderr)
         return 1
     print(f"ok: {len(entries)} watched repositories")
+    return 0
+
+
+def read_stamp(text: str) -> list[dict]:
+    repos = json.loads(text)["repos"]
+    if not repos or not isinstance(repos, list):
+        raise TypeError("repos is not a list with entries")
+    for repo in repos:
+        if not isinstance(repo["changes"], list) or not isinstance(repo["refused"], list):
+            raise TypeError("changes or refused is not a list")
+        repo["name"] = flat(repo["slug"] or repo["repo"])
+        repo["paths"] = ", ".join(flat(change["path"]) for change in repo["changes"])
+    return sorted(repos, key=lambda repo: repo["name"])
+
+
+def fleet_drift(environ, run=subprocess.run) -> int:
+    done = run([sd_path(environ), "fleet", "stamp", "--dry-run", "--json"],
+               stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
+    # 3 says that one repository or more is refused, as each guest is.
+    if done.returncode not in (0, 3):
+        print(f"failed: sd fleet stamp --dry-run exited {done.returncode}", file=sys.stderr)
+        return 1
+    try:
+        repos = read_stamp(done.stdout.decode("utf-8", "replace"))
+    except (ValueError, LookupError, TypeError):
+        print("failed: unreadable sd fleet stamp report", file=sys.stderr)
+        return 1
+    drifted = [repo for repo in repos if repo["changes"] and not repo["refused"]]
+    for repo in repos:
+        for reason in repo["refused"]:
+            print(f"refused {repo['name']}: {flat(reason)}")
+    for repo in drifted:
+        print(f"{repo['name']}: {repo['paths']}")
+    print(f"{len(repos)} repositories read, {len(drifted)} to stamp")
+    if drifted:
+        print(f"SD_REPORT_ATTENTION: {len(drifted)} repositories lack the fleet baseline: "
+              + ", ".join(repo["name"] for repo in drifted) + "; run `sd fleet stamp` in each checkout")
     return 0
 
 
@@ -429,7 +471,7 @@ def calendars(steps: list[str], run=subprocess.run) -> int:
     return rc
 
 
-STEPS = {"shadow-sync": shadow_sync, "skill-intake": skill_intake}
+STEPS = {"shadow-sync": shadow_sync, "skill-intake": skill_intake, "fleet-drift": fleet_drift}
 
 
 def main(argv: list[str], environ=os.environ) -> int:
