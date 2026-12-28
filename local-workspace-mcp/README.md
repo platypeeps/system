@@ -67,7 +67,8 @@ The weekly `machine-setup.sh upgrade-report` runs `update` (sd:16253):
 1. Fetch the tags of `origin` and pick the newest `vX.Y.Z` tag. Prereleases do
    not count, and neither does `main`, which is untested between releases.
 2. Merge it into the checkout's current branch as one commit. On a conflict it
-   names the files and changes nothing; resolve that merge by hand.
+   names the files and changes nothing; resolve that merge by hand, and the
+   next run syncs, restarts and checks it. `update` by hand does so at once.
 3. Run `uv sync --frozen`, restart the agent through the checkout's
    `scripts/launchd/restart.sh`, and wait for `status` 0.
 4. When a part of step 3 fails, go back to the commit before, sync, restart,
@@ -83,6 +84,10 @@ report leaves out `restart.sh`'s output, which quotes the server's log; read
 The ref `refs/workspace-mcp/pending` in the checkout names a merge no run has
 proven yet. An interrupted run leaves it, and the next run first proves that
 merge or rolls it back. A commit made on top since is never rolled back.
+`refs/workspace-mcp/served` names the commit last proven to serve. When the
+branch is elsewhere, after a merge or commit by hand or on a machine's first
+run, the run syncs, restarts and checks that commit before it looks for a
+release.
 
 `help` lists the environment overrides (URL, label, timeout, close timeout,
 startup age, wait, poll, state directory, notifier).

@@ -7,7 +7,9 @@ Local git calls end on their own; fetch, sync and restart run bounded. The
 merge is built beside the checkout (`git merge-tree`), so a conflict touches
 nothing. PENDING names it before the branch moves to it and goes once the
 server answers: a run that dies between leaves PENDING, and the next run
-proves or rolls back that merge before it looks for a release.
+proves or rolls back that merge before it looks for a release. SERVED names
+the commit last proven: a HEAD that differs, as after a conflict resolved by
+hand, is not what the server runs, so the next run syncs and restarts first.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from pathlib import Path
 DIR = Path(__file__).resolve().parent
 REPO = Path.home() / "repos/ai/google_workspace_mcp"
 PENDING = "refs/workspace-mcp/pending"
+SERVED = "refs/workspace-mcp/served"
 RELEASE = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 
 
@@ -40,6 +43,16 @@ def git(*args: str) -> str:
         said = " ".join(done.stderr.split())
         raise Failed(f"git {args[0]} exited {done.returncode}: {said}")
     return done.stdout.strip()
+
+
+def ref(name: str) -> str:
+    """The commit the ref NAME holds, or "" when there is none."""
+    return git("for-each-ref", "--format=%(objectname)", name)
+
+
+def proven(commit: str) -> None:
+    git("update-ref", SERVED, commit)
+    git("update-ref", "-d", PENDING)
 
 
 def step(seconds: int, *cmd: str) -> None:
@@ -88,7 +101,7 @@ def deploy(wait: int, poll: int) -> str:
 
 def settle(wait: int, poll: int) -> None:
     """Prove the checked-out commit serves; roll the pending merge back when it does not."""
-    pending = git("rev-parse", PENDING)
+    pending = ref(PENDING)
     head = git("rev-parse", "HEAD")
     why = deploy(wait, poll)
     if why:
@@ -101,16 +114,16 @@ def settle(wait: int, poll: int) -> None:
         again = deploy(wait, poll)
         if again:
             raise Failed(f"{failed}; returned to {name(before)}, which fails too: {again}")
-        git("update-ref", "-d", PENDING)
+        proven(before)
         raise Failed(f"{failed}; rolled back to {name(before)}, which answers")
-    git("update-ref", "-d", PENDING)
+    proven(head)
 
 
 def update(wait: int, poll: int) -> str:
     if git("status", "--porcelain"):
         raise Failed(f"{REPO} has uncommitted changes; no update")
     branch = git("symbolic-ref", "--short", "HEAD")
-    if git("for-each-ref", PENDING):
+    if ref(PENDING) or ref(SERVED) != git("rev-parse", "HEAD"):
         settle(wait, poll)
     step(300, "git", "fetch", "--tags", "-q", "origin")
     head = git("rev-parse", "HEAD")

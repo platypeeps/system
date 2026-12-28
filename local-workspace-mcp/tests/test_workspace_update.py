@@ -24,6 +24,7 @@ echo "someone@example.test read mail"
 cat server > "$FAKE_DIR/curl_mode"
 """
 PENDING = "refs/workspace-mcp/pending"
+SERVED = "refs/workspace-mcp/served"
 
 
 class UpdateTests(WorkspaceMcpCase):
@@ -43,7 +44,7 @@ class UpdateTests(WorkspaceMcpCase):
         self.git(self.tmp, "clone", "-q", str(self.origin), str(self.repo))
         self.git(self.repo, "checkout", "-q", "-b", "local/service")
         self.commit(self.repo, local="kept\n")
-        self.before = self.head()
+        self.before = self.serve()
 
     def git(self, where: pathlib.Path, *args: str) -> str:
         env = {"PATH": os.environ["PATH"], "HOME": str(self.tmp / "home"), "GIT_CONFIG_NOSYSTEM": "1"}
@@ -62,6 +63,11 @@ class UpdateTests(WorkspaceMcpCase):
 
     def head(self) -> str:
         return self.git(self.repo, "rev-parse", "HEAD")
+
+    def serve(self) -> str:
+        """HEAD, recorded as the commit an earlier run proved the server runs."""
+        self.git(self.repo, "update-ref", SERVED, "HEAD")
+        return self.head()
 
     def pending(self) -> str:
         return self.git(self.repo, "for-each-ref", "--format=%(objectname)", PENDING)
@@ -117,7 +123,7 @@ class UpdateTests(WorkspaceMcpCase):
 
     def test_a_conflict_leaves_the_checkout_unchanged_and_names_the_files(self) -> None:
         self.commit(self.repo, notes="ours\n")
-        before = self.head()
+        before = self.serve()
         self.release("v1.10.0", notes="theirs\n")
         r = self.update()
         self.assert_failed(r, "v1.10.0 conflicts with local/service in 1 file(s)", "still at v1.9.0")
@@ -125,10 +131,39 @@ class UpdateTests(WorkspaceMcpCase):
         self.assertEqual((self.head(), self.pending(), self.served()), (before, "", []))
         self.assertEqual(self.git(self.repo, "status", "--porcelain"), "")
 
+    def resolve_by_hand(self, server: str) -> str:
+        """The operator's own merge of a release the update found in conflict."""
+        self.commit(self.repo, notes="ours\n")
+        self.serve()
+        self.release("v1.10.0", notes="theirs\n", server=server)
+        self.assert_failed(self.update(), "conflicts with")
+        self.git(self.repo, "merge", "-q", "--no-ff", "--no-edit", "-X", "ours", "v1.10.0")
+        return self.head()
+
+    def test_a_conflict_resolved_by_hand_is_synced_and_restarted(self) -> None:
+        # The branch holds the release then, but the server still runs the old one.
+        ours = self.resolve_by_hand(server="ok\n")
+        r = self.update()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.served(), ["uv sync --frozen", "restart v1.10.0"])
+        self.assertEqual(self.update().stdout, "workspace-mcp: up to date at v1.10.0\n")
+        self.assertEqual((self.head(), len(self.served())), (ours, 2))
+
+    def test_a_conflict_resolved_by_hand_that_fails_is_reported_each_run(self) -> None:
+        ours = self.resolve_by_hand(server="hang\n")
+        for _ in range(2):
+            self.assert_failed(self.update(), "v1.10.0 failed", "not rolled back")
+            self.assertEqual(self.head(), ours)
+
+    def test_the_first_run_on_a_machine_proves_what_is_checked_out(self) -> None:
+        self.git(self.repo, "update-ref", "-d", SERVED)
+        self.assertEqual(self.update().returncode, 0)
+        self.assertEqual(self.served(), ["uv sync --frozen", "restart v1.9.0"])
+
     def test_a_release_never_overwrites_an_ignored_local_file(self) -> None:
         # git merge replaces ignored files by default, and no commit holds them.
         self.commit(self.repo, **{".gitignore": "service.env\ndata/\n"})
-        before = self.head()
+        before = self.serve()
         (self.repo / "data").mkdir()
         for number, (mine, shipped) in enumerate((("service.env", "service.env"), ("data/kept", "data"))):
             with self.subTest(mine=mine):
@@ -160,7 +195,7 @@ class UpdateTests(WorkspaceMcpCase):
 
     def test_a_rollback_that_does_not_answer_says_so_and_is_retried(self) -> None:
         self.commit(self.repo, server="hang\n")
-        before = self.head()
+        before = self.serve()
         self.release("v1.10.0", notes="second\n")
         self.assert_failed(self.update(), "returned to v1.9.0, which fails too")
         self.assertEqual(self.head(), before)
