@@ -563,6 +563,24 @@ serve_python_app() {
   esac
 }
 
+# One firewall write per FLAG for APP, through the repair drop-in's sudo -n;
+# stops at the first that fails. Returns 3 when a managed profile holds the
+# firewall, which no script may change: IT's to repair, so no failed step
+# (sd:16171). Read from the text, as that refusal can exit 0.
+firewall_write() { # app, flag...
+  fw_app=$1; shift
+  for fw_flag; do
+    fw_rc=0
+    fw_out=$(try_run sudo -n "$_fw" "$fw_flag" "$fw_app" 2>&1) || fw_rc=$?
+    case $fw_out in *"Firewall settings cannot be modified from command line on managed Mac computers."*)
+      echo "  MANAGED a managed profile holds the firewall; ask IT to allow incoming connections for $fw_app"
+      return 3 ;;
+    esac
+    [ -z "$fw_out" ] || printf '%s\n' "$fw_out"
+    [ "$fw_rc" -eq 0 ] || { note_failure "sudo -n $_fw $fw_flag $fw_app" "$fw_rc"; return 1; }
+  done
+}
+
 # mosh-server, when the profile installs mosh, as the firewall must admit
 # it (sd:6538). Each upgrade is a new unsigned Cellar file, and the firewall
 # matches a rule only on a signature, so even an allowed listing drops it.
@@ -595,8 +613,7 @@ mosh_firewall() {
   else
     echo "  DIFFERS firewall drops $_ms: not allowed"
   fi
-  run_ok sudo -n "$_fw" --remove "$_ms" && run_ok sudo -n "$_fw" --add "$_ms" \
-    && run_ok sudo -n "$_fw" --unblockapp "$_ms" || return 1
+  firewall_write "$_ms" --remove --add --unblockapp || { [ "$?" -eq 3 ]; return; }
   # Read the rule back, as python_firewall does: a firewall that took each
   # write and allows nothing leaves mosh blocked (sd:13879, #138723).
   [ "$APPLY" -eq 1 ] || return 0
@@ -611,9 +628,10 @@ mosh_firewall() {
 # the firewall list it in as allowed; python_services restarts sd-serve
 # only onto it. Any failed or empty lookup leaves it empty, says why, and
 # fails, so the upgrade sweep counts it; no plist is no sd-serve, and no
-# failure.
+# failure. Nor is a managed firewall, which sets PY_FW_MANAGED (sd:16171).
 python_firewall() {
   PY_FW_APP=
+  PY_FW_MANAGED=
   _pl="$HOME/Library/LaunchAgents/$LABEL_PREFIX.sd-serve.plist"
   [ -f "$_pl" ] || { echo "  ok      no plist $_pl; sd-serve's python not checked"; return 0; }
   _bp=$(serve_python_app) || {
@@ -627,7 +645,7 @@ python_firewall() {
   [ "$?" -ne 2 ] || { echo "  FAILED  the firewall did not list its apps; $_bp not checked"; return 1; }
   echo "  DIFFERS firewall does not allow $_bp; allow it: System Settings > Network > Firewall > Options"
   case $_bp in */Python.framework/*/Resources/Python.app) ;; *) return 0 ;; esac
-  run_ok sudo -n "$_fw" --add "$_bp" && run_ok sudo -n "$_fw" --unblockapp "$_bp" || return 1
+  firewall_write "$_bp" --add --unblockapp || { [ "$?" -eq 3 ] || return 1; PY_FW_MANAGED=1; return 0; }
   [ "$APPLY" -eq 1 ] || return 0
   firewall_allows "$_bp" || { echo "  FAILED  the firewall still does not allow $_bp"; return 1; }
   PY_FW_APP=$_bp
@@ -649,7 +667,7 @@ brew_python_lib() {
 # this run (PY_FW_APP): on a python the firewall drops it refuses every
 # satellite, so it stays on the old keg, reported (sd:13879, #137010). The dashboard restarts alone.
 # Fails when lsof or a restart does, or sd-serve stays, so the upgrade
-# sweep counts it.
+# sweep counts it; not when a managed firewall is why it stays (sd:16171).
 python_services() {
   brew_python_lib
   if ! py_old=$(st_old_python_users); then
@@ -671,7 +689,10 @@ python_services() {
     py_keg=$(printf '%s\n' "$py_old" | awk -v g="$py_pid" '$1 == g { print $2 " " $3; exit }')
     [ -n "$py_keg" ] || continue
     echo "  DIFFERS $LABEL_PREFIX.$py_name runs from the replaced $py_keg"
-    if [ "$py_name" = sd-serve ] && [ -z "$PY_FW_APP" ]; then
+    if [ "$py_name" = sd-serve ] && [ -n "$PY_FW_MANAGED" ]; then
+      echo "  SKIP    $LABEL_PREFIX.sd-serve not restarted: the firewall does not allow its new python"
+      continue
+    elif [ "$py_name" = sd-serve ] && [ -z "$PY_FW_APP" ]; then
       echo "  FAILED  $LABEL_PREFIX.sd-serve not restarted: no proof this run that the firewall allows its new python"
       py_rc=1
       continue

@@ -293,6 +293,21 @@ class BrewStageTest(unittest.TestCase):
                 self.assertEqual([l for l in fw_log.read_text().splitlines() if l != "--listapps"],
                                  [f"--add {PYTHON_APP}", f"--unblockapp {PYTHON_APP}"], result.stdout)
 
+    def test_a_managed_firewall_fails_no_nightly_stage(self):
+        """sd:16171: the nightly stage runs the same rule; the refusal, exit
+        1 here, must not enter its failed list."""
+        write_exec(self.stubs / "sudo", """#!/bin/sh
+echo "Firewall settings cannot be modified from command line on managed Mac computers." >&2
+exit 1
+""")
+        self.serve_from_brew()
+
+        result = self.run_verb("update", "brew", "--apply", FW_LIST="")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("  MANAGED a managed profile holds the firewall; ask IT to allow incoming "
+                      f"connections for {PYTHON_APP}\n", result.stdout)
+
     def test_a_refused_firewall_allow_fails_the_upgrade_sweep(self):
         """sd:7059 review: a refused sudo -n printed FAILED, yet the sweep
         exited 0, though sd-serve stays blocked."""

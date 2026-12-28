@@ -274,7 +274,8 @@ STEP = r"\[step \d\d:\d\d:\d\d\] {} \(bound {}s\)"
 # The application firewall: --listapps prints each app an --unblockapp
 # allowed, kept in $FW_LOG.apps; every other call is logged in $FW_LOG.
 # FW_FAIL refuses that call; FW_READ_FAIL refuses --listapps; with
-# FW_NO_EFFECT an --unblockapp succeeds and allows nothing.
+# FW_NO_EFFECT an --unblockapp succeeds and allows nothing. FW_MANAGED is
+# the exit code of a write a managed profile refuses, 0 or not (sd:16171).
 FW_STUB = r"""#!/bin/sh
 if [ "$1" = --listapps ]; then
   [ -z "$FW_READ_FAIL" ] || exit 1
@@ -283,6 +284,7 @@ if [ "$1" = --listapps ]; then
 fi
 echo "$*" >> "$FW_LOG"
 [ "$1" != "$FW_FAIL" ] || exit 1
+[ -z "$FW_MANAGED" ] || { echo "Firewall settings cannot be modified from command line on managed Mac computers."; exit "$FW_MANAGED"; }
 [ "$1" != --unblockapp ] || [ -n "$FW_NO_EFFECT" ] \
   || printf '1 : %s \n             (Allow incoming connections)\n' "$2" >> "$FW_LOG.apps"
 """
@@ -1421,6 +1423,47 @@ class UpgradeStepTest(unittest.TestCase):
         self.assertIn(f"  FAILED  the firewall still does not allow {new}\n", result.stdout)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("failed steps: mosh firewall\n", result.stdout)
+
+    def assert_managed(self, result, app):
+        """One line names the managed firewall and what a person must do."""
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([line for line in result.stdout.splitlines() if "managed" in line.lower()],
+                         [f"  MANAGED a managed profile holds the firewall; ask IT to allow incoming connections for {app}"])
+        self.assertNotIn("FAILED", result.stdout)
+
+    def test_a_managed_firewall_is_reported_not_a_failed_mosh_step(self):
+        """REGRESSION (sd:16171). A managed profile refused each write, so
+        the sweep failed on each mosh upgrade until IT changes the profile."""
+        for code in ("0", "1"):
+            with self.subTest(exit=code):
+                for left in ("brew", "mosh-config"):
+                    shutil.rmtree(self.tmp_path / left, ignore_errors=True)
+                (self.tmp_path / "mosh-config").mkdir()
+                (self.tmp_path / "fw.log").unlink(missing_ok=True)
+                _, new, env = self.mosh_upgrade()
+
+                result = self.run_verb("upgrade", "--apply", BREW_NEW_MOSH=str(new.parent.parent),
+                                       FW_MANAGED=code, **env)
+
+                self.assert_managed(result, new)
+                self.assertEqual(self.logged("fw.log"), [f"--remove {new}"])
+
+    def test_a_managed_firewall_leaves_sd_serve_running_and_fails_no_step(self):
+        """REGRESSION (sd:16171). The same refusal for sd-serve's python:
+        no restart onto it (sd:13879), and no failed step."""
+        for verb, extra in self.SWEEPS:
+            with self.subTest(verb=verb[0]):
+                for left in ("brew", "launchd", "served"):
+                    shutil.rmtree(self.tmp_path / left, ignore_errors=True)
+                shutil.rmtree(self.home / "Library/LaunchAgents", ignore_errors=True)
+                (self.tmp_path / "fw.log").unlink(missing_ok=True)
+
+                result = self.run_verb(*verb, FW_MANAGED="0", **extra, **self.serve_on_old_keg())
+
+                self.assert_managed(result, self.serve_app)
+                self.assertEqual(self.logged("fw.log"), [f"--add {self.serve_app}"])
+                self.assertEqual(self.logged("launchd/log"), [self.kickstart])
+                self.assertIn(f"{fixture_config.LABEL_PREFIX}.sd-serve not restarted", result.stdout)
 
     def test_a_mosh_server_the_sweep_cannot_sign_is_a_failed_step(self):
         """sd:14144 class pass: no rule is written for an unsigned file,

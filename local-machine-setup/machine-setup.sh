@@ -148,6 +148,8 @@ FAIL_ON_DRIFT=0
 # sd-serve's python, once python_firewall proved the firewall allows it in
 # this run; empty, never inherited, until then (sd:13879 ruling #137010).
 PY_FW_APP=
+# Set when a managed profile refused that allow (sd:16171).
+PY_FW_MANAGED=
 # Additive capture. Writes a manifest entry that appeared; refuses to write
 # one away unless another list declares it. The asymmetry is the point -- see
 # write_manifest.
