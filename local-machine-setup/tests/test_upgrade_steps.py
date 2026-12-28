@@ -1424,16 +1424,20 @@ class UpgradeStepTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("failed steps: mosh firewall\n", result.stdout)
 
-    def assert_managed(self, result, app):
-        """One line names the managed firewall and what a person must do."""
+    def assert_managed(self, result, *lines):
+        """LINES alone name the managed firewall and what a person must do."""
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual([line for line in result.stdout.splitlines() if "managed" in line.lower()],
-                         [f"  MANAGED a managed profile holds the firewall; ask IT to allow incoming connections for {app}"])
+        self.assertEqual([line for line in result.stdout.splitlines() if "MANAGED" in line],
+                         [f"  MANAGED {line}" for line in lines])
         self.assertNotIn("FAILED", result.stdout)
 
     def test_a_managed_firewall_is_reported_not_a_failed_mosh_step(self):
         """REGRESSION (sd:16171). A managed profile refused each write, so
-        the sweep failed on each mosh upgrade until IT changes the profile."""
+        the sweep failed on each mosh upgrade. sd:16196: macOS takes the
+        rule from a click on its own prompt, so the run prints those steps
+        until the firewall lists the new server."""
+        write_exec(self.stubs / "hostname", "#!/bin/sh\necho fixturehost\n")
+        write_exec(self.stubs / "id", '#!/bin/sh\n[ "$*" = -un ] && echo operator || exec /usr/bin/id "$@"\n')
         for code in ("0", "1"):
             with self.subTest(exit=code):
                 for left in ("brew", "mosh-config"):
@@ -1445,7 +1449,22 @@ class UpgradeStepTest(unittest.TestCase):
                 result = self.run_verb("upgrade", "--apply", BREW_NEW_MOSH=str(new.parent.parent),
                                        FW_MANAGED=code, **env)
 
-                self.assert_managed(result, new)
+                self.assert_managed(
+                    result,
+                    f"a managed profile holds the firewall; to allow {new}:",
+                    "1. from another machine, connect once: "
+                    f"mosh --server={env['BREW_PREFIX']}/bin/mosh-server operator@fixturehost",
+                    "2. on this Mac's screen, or a screen share, click Allow when macOS asks about "
+                    "mosh-server; until then the client says 'Nothing received from server on UDP port'")
+                self.assertNotIn("ask IT", result.stdout)
+                self.assertEqual(self.logged("fw.log"), [f"--remove {new}"])
+
+                with (self.tmp_path / "fw.log.apps").open("a") as apps:
+                    apps.write(f"2 : {new} \n             (Allow incoming connections)\n")
+                clicked = self.run_verb("upgrade", "--apply", FW_MANAGED=code, **env)
+
+                self.assert_managed(clicked)
+                self.assertIn(f"  ok      firewall allows {new}\n", clicked.stdout)
                 self.assertEqual(self.logged("fw.log"), [f"--remove {new}"])
 
     def test_a_managed_firewall_leaves_sd_serve_running_and_fails_no_step(self):
@@ -1460,7 +1479,8 @@ class UpgradeStepTest(unittest.TestCase):
 
                 result = self.run_verb(*verb, FW_MANAGED="0", **extra, **self.serve_on_old_keg())
 
-                self.assert_managed(result, self.serve_app)
+                self.assert_managed(result, "a managed profile holds the firewall; ask IT to allow "
+                                            f"incoming connections for {self.serve_app}")
                 self.assertEqual(self.logged("fw.log"), [f"--add {self.serve_app}"])
                 self.assertEqual(self.logged("launchd/log"), [self.kickstart])
                 self.assertIn(f"{fixture_config.LABEL_PREFIX}.sd-serve not restarted", result.stdout)
