@@ -564,18 +564,16 @@ serve_python_app() {
 }
 
 # One firewall write per FLAG for APP, through the repair drop-in's sudo -n;
-# stops at the first that fails. Returns 3 when a managed profile holds the
-# firewall, which no script may change: IT's to repair, so no failed step
-# (sd:16171). Read from the text, as that refusal can exit 0.
+# stops at the first that fails. Returns 3, silent, when a managed profile
+# holds the firewall, which no script may change: a person's to repair, so
+# the caller prints how, and no failed step (sd:16171). Read from the text,
+# as that refusal can exit 0.
 firewall_write() { # app, flag...
   fw_app=$1; shift
   for fw_flag; do
     fw_rc=0
     fw_out=$(try_run sudo -n "$_fw" "$fw_flag" "$fw_app" 2>&1) || fw_rc=$?
-    case $fw_out in *"Firewall settings cannot be modified from command line on managed Mac computers."*)
-      echo "  MANAGED a managed profile holds the firewall; ask IT to allow incoming connections for $fw_app"
-      return 3 ;;
-    esac
+    case $fw_out in *"Firewall settings cannot be modified from command line on managed Mac computers."*) return 3 ;; esac
     [ -z "$fw_out" ] || printf '%s\n' "$fw_out"
     [ "$fw_rc" -eq 0 ] || { note_failure "sudo -n $_fw $fw_flag $fw_app" "$fw_rc"; return 1; }
   done
@@ -587,7 +585,9 @@ firewall_write() { # app, flag...
 # Repairs under --apply: an ad-hoc signature (the file is the user's), then
 # the rule again through the repair drop-in's sudo -n (sd:6312). Fails when
 # a repair does, or the firewall still does not allow the file after it, so
-# the upgrade sweep counts it (sd:14144).
+# the upgrade sweep counts it (sd:14144). A managed firewall refuses the
+# rule but takes it from a click on macOS's own prompt, which the first
+# connection opens: those steps are printed until it is listed (sd:16196).
 mosh_firewall() {
   # The upgrade sweep calls this before it loads the profile.
   [ -n "${PROFILE:-}" ] || { (load_profile) >/dev/null 2>&1 && load_profile; } || return 0
@@ -613,7 +613,13 @@ mosh_firewall() {
   else
     echo "  DIFFERS firewall drops $_ms: not allowed"
   fi
-  firewall_write "$_ms" --remove --add --unblockapp || { [ "$?" -eq 3 ]; return; }
+  firewall_write "$_ms" --remove --add --unblockapp || {
+    [ "$?" -eq 3 ] || return 1
+    echo "  MANAGED a managed profile holds the firewall; to allow $_ms:"
+    echo "  MANAGED 1. from another machine, connect once: mosh --server=$_bp/bin/mosh-server $(id -un)@$(hostname -s)"
+    echo "  MANAGED 2. on this Mac's screen, or a screen share, click Allow when macOS asks about mosh-server; until then the client says 'Nothing received from server on UDP port'"
+    return 0
+  }
   # Read the rule back, as python_firewall does: a firewall that took each
   # write and allows nothing leaves mosh blocked (sd:13879, #138723).
   [ "$APPLY" -eq 1 ] || return 0
@@ -645,7 +651,12 @@ python_firewall() {
   [ "$?" -ne 2 ] || { echo "  FAILED  the firewall did not list its apps; $_bp not checked"; return 1; }
   echo "  DIFFERS firewall does not allow $_bp; allow it: System Settings > Network > Firewall > Options"
   case $_bp in */Python.framework/*/Resources/Python.app) ;; *) return 0 ;; esac
-  firewall_write "$_bp" --add --unblockapp || { [ "$?" -eq 3 ] || return 1; PY_FW_MANAGED=1; return 0; }
+  firewall_write "$_bp" --add --unblockapp || {
+    [ "$?" -eq 3 ] || return 1
+    echo "  MANAGED a managed profile holds the firewall; ask IT to allow incoming connections for $_bp"
+    PY_FW_MANAGED=1
+    return 0
+  }
   [ "$APPLY" -eq 1 ] || return 0
   firewall_allows "$_bp" || { echo "  FAILED  the firewall still does not allow $_bp"; return 1; }
   PY_FW_APP=$_bp
