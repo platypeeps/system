@@ -393,13 +393,11 @@ esac
             time.sleep(0.1)
         self.assertEqual(survivors, [])
 
-    def test_state_stayed_in_the_temp_dir(self):
-        # `check` seeds the launchd baseline on a first run, and it seeded it
-        # where it was told to and not in ~/.config/health-check. The fault
-        # baseline is `run`'s alone (sd:15255).
-        self.assertFalse((self.state / "fault-count").exists())
-        self.assertTrue((self.state / "launchd-baseline").exists())
-        self.assertIn("baseline seeded", self.out)
+    def test_a_check_stores_nothing(self):
+        # The fault counts (sd:15255) and the launchd baseline (sd:16112)
+        # are `run`'s alone.
+        self.assertEqual(list(self.state.iterdir()), [])
+        self.assertIn("baseline missing", self.out)
 
 
 class ReadmeCountsByTheProbe(unittest.TestCase):

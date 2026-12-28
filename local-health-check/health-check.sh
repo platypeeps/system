@@ -41,7 +41,7 @@ usage: health-check.sh run|check|test
          SD_REPORT_ATTENTION line, so the run's report reaches Reports and
          Today; nothing is mailed.
   check  print the same report without that line and without the log-fault
-         count, which reads 24 h of log and takes minutes.
+         count, which reads 24 h of log and takes minutes. It stores nothing.
   test   run the status sweep's unittest suite (tests/) against a fixture
          tree of scratch tools; extra arguments go to unittest (-v).
 
@@ -73,7 +73,8 @@ checks:
     `status sweep: N tool(s) declared, M checked`.
 
 state (fault counts, launchd baseline) lives in ~/.config/health-check;
-the first run seeds it and reports "baseline seeded" instead of findings.
+only `run` writes it. The first one seeds it and reports "baseline seeded"
+instead of findings.
 
 environment:
   HEALTH_CHECK_STATE        state dir (default ~/.config/health-check)
@@ -500,8 +501,9 @@ fi
 # --- persistence baseline ---------------------------------------------------
 
 # New launch daemons/agents are how software (wanted or not) survives
-# reboots. Anything appearing since the baseline gets flagged once, then
-# joins the baseline. Sort and compare under C: launchd runs this under C
+# reboots. Anything appearing since the baseline gets flagged by one `run`,
+# which takes it into the baseline at its end; a hand `check` only compares
+# (sd:16112). Sort and compare under C: launchd runs this under C
 # and a hand run under UTF-8, and the two orders differ (sd:8115).
 for d in /Library/LaunchDaemons /Library/LaunchAgents "$HOME/Library/LaunchAgents"; do
   [ -d "$d" ] && find "$d" -maxdepth 1 -mindepth 1 2>/dev/null
@@ -523,10 +525,11 @@ if [ -f "$STATE/launchd-baseline" ]; then
     finding "new launch daemon(s)/agent(s) since last run: $(tr '\n' ' ' < "$TMPD/launchd.new")" \
       "if you did not install this, inspect the plist and the binary it points at before removing it"
   fi
+elif [ "$REPORT" -eq 0 ]; then
+  info "launchd persistence baseline missing: \`run\` seeds it"
 else
   info "launchd persistence baseline seeded: $(wc -l < "$TMPD/launchd.now" | tr -d ' ') entries"
 fi
-cp "$TMPD/launchd.now" "$STATE/launchd-baseline"
 
 # --- network sanity ----------------------------------------------------------
 
@@ -647,4 +650,9 @@ fi
 # name.
 if [ "$REPORT" -eq 1 ] && [ -s "$FINDINGS" ]; then
   awk -v p="SD_REPORT_ATTENTION: health check on $(hostname -s): " 'NF { print p $0 }' "$KEYS"
+fi
+# Last, so a run cut short before its report flags the new entries again.
+if [ "$REPORT" -eq 1 ]; then
+  cp "$TMPD/launchd.now" "$STATE/launchd-baseline.new"
+  mv "$STATE/launchd-baseline.new" "$STATE/launchd-baseline"
 fi
