@@ -269,9 +269,9 @@ class RemediationFailure(unittest.TestCase):
         self.assertEqual(list(backups.iterdir()), [], result.stdout)
 
     def test_a_tracked_file_named_like_a_copy_stays(self):
-        # sd:16221: the config root can be a clone, and `*.pre-*` matches
-        # .pre-commit-config.yaml. A file git tracks is no stray copy.
-        tracked = self.config / ".pre-commit-config.yaml"
+        # sd:16221: the config root can be a clone. A file git tracks is
+        # no stray copy.
+        tracked = self.config / "hooks.pre-commit.yaml"
         tracked.write_text("repos: []\n")
         stray = self.config / "repo-sync/x.conf.bak-1"
         stray.parent.mkdir()
@@ -283,6 +283,48 @@ class RemediationFailure(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(tracked.exists(), result.stdout)
         self.assertFalse(stray.exists(), result.stdout)
+
+    def test_an_untracked_live_dotfile_named_like_a_copy_stays(self):
+        # sd:16221 review: `*.pre-*` matched .pre-commit-config.yaml, which
+        # only git's index saved. A copy has its file's name before the mark.
+        live = [self.config / ".pre-commit-config.yaml", self.config / "repo-sync/.pre-commit-hooks.yaml",
+                self.config / "repo-sync/.bak-rules"]
+        live[1].parent.mkdir()
+        for path in live:
+            path.write_text("live\n")
+        copy = self.config / "repo-sync/.pre-commit-config.yaml.bak-1"
+        copy.write_text("copy\n")
+        result = self.run_verb("update", "prompts", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([p.name for p in live if not p.exists()], [], result.stdout)
+        self.assertFalse(copy.exists(), result.stdout)
+
+    def test_a_newline_in_a_name_reaches_no_other_file(self):
+        # sd:16221 review: the loops read one path a line, so a name with a
+        # newline named another file, which was moved or removed.
+        write_exec(self.stubs / "hostname", "#!/bin/sh\necho FixtureHost\n")
+        live = self.base / "live.conf"
+        live.write_text("live\n")
+        # Its path is three lines, and the second is live's own path.
+        nested = self.config / "a\n" / str(live.parent)[1:] / "live.conf\nz.bak-1"
+        nested.parent.mkdir(parents=True)
+        nested.write_text("copy\n")
+        # A root whose first line is live's path.
+        root = self.base / "live.conf\nroot"
+        root.symlink_to(self.config)
+        (self.config / "x.bak-1").write_text("copy\n")
+        # Its second line is live's name in the folder the verb runs in.
+        old = self.config / "machine-setup/backups/fixturehost/old\nlive.conf"
+        old.parent.mkdir(parents=True)
+        old.write_text("copy\n")
+        os.utime(old, (time.time() - 31 * 86400,) * 2)
+        for config in (self.config, root):
+            with self.subTest(config=config.name):
+                result = self.run_verb("update", "prompts", "--apply", SYSTEM_TOOLS_CONFIG=str(config))
+                self.assertTrue(live.exists(), result.stdout)
+                self.assertNotIn("pruned", result.stdout)
+                self.assertTrue(nested.exists() and old.exists())
+                live.write_text("live\n")
 
     def test_a_plist_whose_label_is_not_its_name_is_not_installed(self):
         # sd:3547: launchd loads a plist under its own Label. One that differs

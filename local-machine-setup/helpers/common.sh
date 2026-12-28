@@ -269,13 +269,19 @@ backup_dest() { # name
 # machine's backups folder, its clock restarted so it gets its 30 days there,
 # then removes copies older than that. Runs with every update --apply
 # (sd:6731, sd:16221). The copy's name there holds its folder, so a rollback
-# finds its tool. A file git tracks is no stray copy: the root can be a clone,
-# and `*.pre-*` matches .pre-commit-config.yaml. -H: the root can be a link.
+# finds its tool. A file git tracks is no stray copy: the root can be a clone.
+# Nor is a dotfile such as .pre-commit-config.yaml: a copy has its file's name
+# before the mark (`?*`). -H: the root can be a link. Both loops read one path
+# a line, so a name with a newline stays where it is: its second line would
+# name another file, to move or to remove.
 prune_backups() {
   [ "$APPLY" -eq 1 ] && [ -d "$CONFIG_DIR" ] || return 0
+  pb_nl='
+'
+  case "$SYSTEM_TOOLS_CONFIG" in *"$pb_nl"*) return 0 ;; esac
   pb_root=${SYSTEM_TOOLS_CONFIG%/}
-  find -H "$pb_root" -mindepth 1 \( -name .git -o -path "$pb_root/machine-setup/backups" \) -prune -o \
-      \( -name '*.bak-*' -o -name '*.pre-*' \) -print -prune 2>/dev/null |
+  find -H "$pb_root" -mindepth 1 \( -name .git -o -name "*$pb_nl*" -o -path "$pb_root/machine-setup/backups" \) -prune -o \
+      \( -name '?*.bak-*' -o -name '?*.pre-*' \) -print -prune 2>/dev/null |
     while IFS= read -r pb; do
       ! git -C "$(dirname "$pb")" ls-files --error-unmatch -- "$(basename "$pb")" >/dev/null 2>&1 </dev/null || continue
       pb_rel=${pb#"$pb_root"/}
@@ -285,7 +291,7 @@ prune_backups() {
         note_failure "move $pb to $BACKUP_DIR" "$?"
     done
   [ -d "$BACKUP_DIR" ] || return 0
-  find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -mtime +30 -print 2>/dev/null |
+  find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 ! -name "*$pb_nl*" -mtime +30 -print 2>/dev/null |
     while IFS= read -r pb; do
       rm -rf "$pb" && echo "  pruned  backups/$(basename "$BACKUP_DIR")/$(basename "$pb") (older than 30 days)" ||
         note_failure "rm -rf $pb" "$?"
