@@ -183,7 +183,7 @@ def fleet_drift(environ, run=subprocess.run) -> int:
         print(f"{repo['name']}: {repo['paths']}")
     print(f"{len(repos)} repositories read, {len(drifted)} to stamp")
     if drifted:
-        print(f"SD_REPORT_ATTENTION: {len(drifted)} repositories lack the fleet baseline: "
+        print("SD_REPORT_ATTENTION: these repositories lack part of the fleet baseline: "
               + ", ".join(repo["name"] for repo in drifted) + "; run `sd fleet stamp` in each checkout")
     return 0
 

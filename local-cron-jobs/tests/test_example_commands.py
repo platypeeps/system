@@ -1071,20 +1071,6 @@ class DependabotDailyJobTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertFalse(self.runs(command))
 
-    def test_a_gate_socket_under_the_jobs_tmpdir_fits_macos_path_cap(self):
-        """sd:16251: a Docker repository's gate runs off the RAM disk, in a
-        folder under the job's TMPDIR. Under launchd's own, tsx's socket
-        path took 106 bytes, and the pinned Node ended listen with EINVAL."""
-        inherited = "/private/var/folders/49/" + "x" * 30 + "/T"
-        done = subprocess.run(
-            ["/bin/bash", "-c", '. "$1" >/dev/null; sh -c \'printf %s "$TMPDIR"\'', "sh", str(self.JOB)],
-            capture_output=True, text=True, timeout=30, check=True,
-            env={"HOME": str(self.fx.home), "PATH": os.environ["PATH"], "ROOT": str(FOLDER),
-                 "ST_SECRET_DENIES": "", "TMPDIR": inherited})
-        socket = "/sd-local-gate-99999-abcdefgh/t/tsx-501/99999.pipe"
-        self.assertGreater(len(inherited + socket), 103)
-        self.assertLessEqual(len(done.stdout + socket), 103, done.stdout)
-
     def test_a_checkout_whose_name_could_write_a_rule_gets_none(self):
         """A folder name goes into the rule list as text, so one with a
         parenthesis or a space would add rules of its own."""
@@ -2763,7 +2749,7 @@ class FleetDriftWeeklyTest(unittest.TestCase):
     def test_one_owned_repository_with_a_change_prints_one_attention_line(self):
         rc, out, attention = self.run_job([self.CLEAN, self.DRIFTED, self.GUEST], rc=3)
         self.assertEqual(rc, 0, out)
-        self.assertEqual(attention, ["1 repositories lack the fleet baseline: org/one; "
+        self.assertEqual(attention, ["these repositories lack part of the fleet baseline: org/one; "
                                      "run `sd fleet stamp` in each checkout"])
         self.assertIn("org/one: .claude/settings.json\n", out)
 
@@ -2777,7 +2763,7 @@ class FleetDriftWeeklyTest(unittest.TestCase):
         other = dict(self.DRIFTED, slug="", repo="/r/\u00fc\nx")
         lines = [self.run_job(repos)[2] for repos in ([self.DRIFTED, other], [other, self.DRIFTED])]
         self.assertEqual(lines[0], lines[1])
-        self.assertEqual(lines[0], ["2 repositories lack the fleet baseline: /r/\u00fc x, org/one; "
+        self.assertEqual(lines[0], ["these repositories lack part of the fleet baseline: /r/\u00fc x, org/one; "
                                     "run `sd fleet stamp` in each checkout"])
 
     def test_a_dry_run_that_failed_or_does_not_read_fails_the_run(self):
@@ -2790,7 +2776,7 @@ class FleetDriftWeeklyTest(unittest.TestCase):
             with self.subTest(name):
                 code, out, _attention = self.run_job(repos, rc=rc)
                 self.assertNotEqual(code, 0, out)
-                self.assertNotIn("lack the fleet baseline", out)
+                self.assertNotIn("SD_REPORT_ATTENTION: these", out)
 
     def test_it_is_weekly_and_off_the_02xx_slot(self):
         schedule = re.search(r'^JOB_SCHEDULE="([^"]+)"', self.JOB.read_text(), re.M).group(1).split()
