@@ -413,6 +413,12 @@ quoted, wherever it stands in a line: a `[<job>] ` line, a mark, or a
 row of the timeout's process tree, which holds full command lines. A
 changed line opens a new report rather than folding into the open one.
 
+Before a job starts, the runner reads its `JOB_DIR` until it answers, up to
+300 s (`folder_ready.py`, sd:16059): macOS can hold that read and end it with
+`Interrupted system call`. The job runs once, after the folder answered. A
+folder that never answers fails the run with `cannot read JOB_DIR <folder>`,
+its data safe. A read the job makes elsewhere is the job's own.
+
 One failure pushes to the phone: one that puts data at risk (sd:5997). A
 failed run that proved its data safe prints
 `SD_REPORT_ATTENTION: data safe, one step failed: <step>`, and any other
