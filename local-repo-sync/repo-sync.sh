@@ -1,6 +1,6 @@
 #!/bin/sh
 # Clone-or-pull the repo fleet the workflow database lists for this machine's
-# profile (sd-db repo list --clones), else its last answer, else the confs.
+# profile (sd db repo list --clones), else its last answer, else the confs.
 # Usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|test
 set -e
 
@@ -177,7 +177,7 @@ normalise() {
 }
 
 # Reads the run's list once into $TMPD/list (design sd:3983):
-#   1. `sd-db repo list --clones PROFILE`, when it exits 0 and every line is
+#   1. `sd db repo list --clones PROFILE`, when it exits 0 and every line is
 #      `<subdir> <owner/repo>`. It then replaces the snapshot (temp file, then
 #      mv: a temp file a killed run left is overwritten, never read).
 #   2. Else the snapshot, the database's last answer, when it names this root.
@@ -194,7 +194,7 @@ load_list() {
   l_root=$(cd "$ROOT" 2> /dev/null && pwd -P) || l_root=$ROOT
   sd_db repo list --clones "$PROFILE" > "$TMPD/list.db" 2> "$TMPD/list.err" || l_rc=$?
   if [ "$l_rc" -ne 0 ]; then
-    LIST_WHY="sd-db repo list --clones $PROFILE exited $l_rc: $(tail -1 "$TMPD/list.err")"
+    LIST_WHY="sd db repo list --clones $PROFILE exited $l_rc: $(tail -1 "$TMPD/list.err")"
   elif [ ! -s "$TMPD/list.db" ]; then
     LIST_WHY="it lists nothing for $PROFILE"
   else
@@ -320,8 +320,8 @@ scan_disk() {
 }
 
 # Compares the run's list with the checkouts on disk, and writes one thing:
-# a GitHub checkout with no row joins the database, through `sd-db repo add`
-# then `sd-db repo clones PATH +PROFILE`, so a checkout cloned by hand still
+# a GitHub checkout with no row joins the database, through `sd db repo add`
+# then `sd db repo clones PATH +PROFILE`, so a checkout cloned by hand still
 # joins the list (design sd:3983). It writes only when the database gave the
 # list, and never removes a profile, so no outage or empty disk can look like
 # a deletion. The rest it reports: a checkout whose row does not list this
@@ -358,7 +358,7 @@ reconcile() {
       > "$TMPD/rows"
     r_rows=1
   else
-    r_why="sd-db repo list failed: $(tail -1 "$TMPD/rows.err")"
+    r_why="sd db repo list failed: $(tail -1 "$TMPD/rows.err")"
   fi
   # A fresh machine has no root until sync makes one.
   r_root=$(cd "$ROOT" 2> /dev/null && pwd -P) || r_root=$ROOT
@@ -388,7 +388,7 @@ reconcile() {
     sed 's/^/  /' "$JOINED"
   fi
   if [ -s "$UNJOINED" ]; then
-    echo "not joined (sd-db repo add, then repo clones +$PROFILE, failed; the next run reports it):"
+    echo "not joined (sd db repo add, then repo clones +$PROFILE, failed; the next run reports it):"
     sed 's/^/  /' "$UNJOINED"
   fi
   if [ -s "$UNLISTED" ]; then
@@ -3801,11 +3801,11 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              conf on disk that source makes it ignore, and the
              repo list without touching the checkouts
   reconcile  compare the list with the checkouts on disk. A GitHub checkout
-             with no row in the workflow database joins it: `sd-db repo add`,
-             then `sd-db repo clones PATH +<profile>`; only when the database
+             with no row in the workflow database joins it: `sd db repo add`,
+             then `sd db repo clones PATH +<profile>`; only when the database
              gave the list. It reports, and never writes: a checkout whose
              row does not list the profile, and a listed checkout that is
-             gone (sync clones it again; `sd-db repo clones PATH -<profile>`
+             gone (sync clones it again; `sd db repo clones PATH -<profile>`
              stops that). No run removes a profile. Checkouts without a
              GitHub origin are listed as unmanaged and left alone, as are
              checkouts whose directory name differs from their repo name
@@ -3847,7 +3847,7 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              drain the lanes: hold every lane's runner lock under the
              lane root (SD_LANE_ROOT, else sd.lane_root, else
              ~/.local/state/sd/lanes), making it for a lane folder, a
-             registered repository (sd-db repo list) or a conf checkout
+             registered repository (sd db repo list) or a conf checkout
              whose runner never ran, so `lane run` exits at once,
              and wait until each gate holder `sd gate status` listed once
              every lock was held has ended; a waiter or a later gate is no
@@ -3973,7 +3973,7 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              nightly, with the transport stubbed dead.
 
 The repo fleet is the workflow database's `repo` rows whose clone_profiles
-hold this profile: every command reads `sd-db repo list --clones <profile>`
+hold this profile: every command reads `sd db repo list --clones <profile>`
 once, and keeps each answer in ~/.local/state/system/repo-sync/clones.<profile>.
 When the database does not answer (no hub, a refused build, an empty or bad
 answer), it reads that snapshot, else the confs, else refuses; each fallback

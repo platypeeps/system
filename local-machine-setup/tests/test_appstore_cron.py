@@ -389,7 +389,7 @@ class DoctorProgramsTest(CronTest):
 
     def setUp(self):
         super().setUp()
-        self.gone = str(pathlib.Path(self.tmp.name) / "pack/bin/sd-db")
+        self.gone = str(pathlib.Path(self.tmp.name) / "pack/bin/gone")
         here = pathlib.Path(self.tmp.name) / "pack/bin/sd"
         write_exec(here, "#!/bin/sh\n")
         self.here = str(here)

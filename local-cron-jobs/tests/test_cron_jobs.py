@@ -2406,7 +2406,7 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
     def test_list_names_a_program_the_command_runs_that_is_gone(self):
         """sd:14872: a pack delete left a job exiting 127; doctor reads
         these lines. The job still loads: install is not refused."""
-        gone = self.fx.tmp / "pack" / "bin" / "sd-db"
+        gone = self.fx.tmp / "pack" / "bin" / "gone"
         here = self.fx.tmp / "pack" / "bin" / "sd"
         here.parent.mkdir(parents=True)
         here.write_text("#!/bin/sh\n")
@@ -2620,27 +2620,21 @@ class JobDirectoriesAndLabelsTest(unittest.TestCase):
         for verb in ("git log", "git ls-tree", "sd note list", "sd skill list",
                      "sd store items", "sd task add", "sd task note",
                      "sd task show", "sd task status", "sd today",
-                     "sd-db repo list", "sd db repo list"):
+                     "sd db repo list"):
             with self.subTest(verb=verb):
                 self.assertIn(f"Bash({verb}:*)", tools)
 
-    def test_a_model_job_grants_the_repo_list_under_both_names(self):
-        # Review of sd:13762: the pack's prompt names the command, and a
-        # pack before pack sd:11278 writes `sd-db repo list`, one after
-        # `sd db repo list`. A job granting one name fails under the
-        # other pack, so each grant of one carries the other.
+    def test_a_model_job_grants_no_command_the_pack_dropped(self):
+        # sd:16207: each grant was written under both names while a pack
+        # before pack sd:11278 could run the prompt (sd:13762). No pack
+        # ships `sd-db` now, so the old name grants a stranger's program.
         granting = []
         for job in sorted((FOLDER / "examples").glob("*.job")):
             text = job.read_text()
-            if "Bash(sd-db " not in text and "Bash(sd db " not in text:
-                continue
-            granting.append(job.name)
-            for old in re.findall(r"Bash\(sd-db ([^)]*)\)", text):
-                with self.subTest(job=job.name, grant=old):
-                    self.assertIn(f"Bash(sd db {old})", text)
-            for new in re.findall(r"Bash\(sd db ([^)]*)\)", text):
-                with self.subTest(job=job.name, grant=new):
-                    self.assertIn(f"Bash(sd-db {new})", text)
+            with self.subTest(job=job.name):
+                self.assertNotIn("Bash(sd-db ", text)
+            if "Bash(sd db " in text:
+                granting.append(job.name)
         self.assertEqual(granting, ["dependabot-daily.job", "kiss-audit-weekly.job", "morning-run.job"])
 
     def test_the_lane_run_example_outwaits_the_lane_unwind(self):

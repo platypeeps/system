@@ -607,7 +607,7 @@ stage_tooling() {
         fi
       done
     else
-      echo "  SKIP    node pins: sd-db repo list --managed failed"
+      echo "  SKIP    node pins: sd db repo list --managed failed"
     fi
     node_link
   else

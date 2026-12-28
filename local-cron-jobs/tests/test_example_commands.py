@@ -1158,8 +1158,8 @@ class KissAuditJobTest(unittest.TestCase):
     ALLOWED = sorted([
         "Bash(git log:*)", "Bash(git show:*)", "Bash(git ls-tree:*)",
         "Bash(sd store items:*)", "Bash(sd note list:*)", "Bash(sd task show:*)", "Bash(sd skill list:*)",
-        "Bash(sd builds list:*)", "Bash(sd today:*)", "Bash(sd db repo list:*)", "Bash(sd-db repo list:*)",
-        "Bash(sd db fence)", "Bash(sd-db fence)", "Bash(sd-ship lane list:*)",
+        "Bash(sd builds list:*)", "Bash(sd today:*)", "Bash(sd db repo list:*)",
+        "Bash(sd db fence)", "Bash(sd-ship lane list:*)",
         "Bash(sd task add:*)", "Bash(sd task note:*)", "Bash(sd task status:*)",
     ])
     DENIED = ["Bash(sd task note*--answers*)", "Bash(sd today*snooze*)", "Bash(git*--output*)"] + SECRET_DENIES
@@ -1249,7 +1249,7 @@ class MorningRunJobTest(unittest.TestCase):
     ALLOWED = sorted([
         "Bash(sd today:*)", "Bash(sd task show:*)", "Bash(sd note list:*)", "Bash(sd store items:*)",
         "Bash(sd reports list:*)", "Bash(sd builds list:*)", "Bash(sd builds pickup)", "Bash(sd gate status:*)",
-        "Bash(sd db repo list:*)", "Bash(sd-db repo list:*)",
+        "Bash(sd db repo list:*)",
         "Bash(sd task status:*)", "Bash(sd task note:*)", "Bash(sd task edit:*)", "Bash(sd task add:*)",
         "Bash(sd builds build:*)", "Bash(sd builds cancel:*)",
         "Bash(git log:*)", "Bash(git show:*)",
@@ -1259,8 +1259,8 @@ class MorningRunJobTest(unittest.TestCase):
         # declared key, `db fence` takes no argument, bare `db status`
         # opens this home's store read-only, and `lane list` reads the
         # queue on a read-only connection.
-        "Bash(sd config get:*)", "Bash(sd db fence)", "Bash(sd-db fence)",
-        "Bash(sd db status)", "Bash(sd-db status)",
+        "Bash(sd config get:*)", "Bash(sd db fence)",
+        "Bash(sd db status)",
         "Bash(sd-ship lane list)",
     ])
     #: A second line behind that list: no answer to a waiting question, no

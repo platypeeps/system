@@ -27,7 +27,7 @@ Usage: dependabot.sh <command>
                                    fleet (repeatable)
   allowed     The repositories outside platypeeps the sweep may take, one
               owner/name per line: the repo rows with `dependabot` set in
-              the workflow database (Management, or `sd-db repo dependabot
+              the workflow database (Management, or `sd db repo dependabot
               PATH yes`). Exits 1 naming the reason when the list cannot be
               read; the sweep then takes none of them.
   test        Run this folder's tests.

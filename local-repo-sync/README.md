@@ -23,7 +23,7 @@ prints the failures as a summary at the end.
 
 The list is the workflow database's: the `repo` rows whose `clone_profiles`
 hold this machine's profile (sd:3983). Each run reads it once, with
-`sd-db repo list --clones <profile>` from the pack at `SD_PACK_ROOT`, and every
+`sd db repo list --clones <profile>` from the pack at `SD_PACK_ROOT`, and every
 step of the run uses that copy. Every `sd-db` call gets `SD_REPO_ROOT` set to the
 root the run resolved, since the pack writes each line relative to it. Each
 answer also goes to a snapshot, `~/.local/state/system/repo-sync/clones.<profile>`,
@@ -36,14 +36,14 @@ below, else refuses and names both remedies. Each fallback prints a line on
 stderr, and `nightly` reports it.
 
 `reconcile` compares that list with the checkouts on disk, and writes one
-thing: a GitHub checkout with no row joins the database (`sd-db repo add`,
-then `sd-db repo clones PATH +<profile>`), so a repo cloned by hand still
+thing: a GitHub checkout with no row joins the database (`sd db repo add`,
+then `sd db repo clones PATH +<profile>`), so a repo cloned by hand still
 joins the list. It writes only when the database gave the list. It reports
 the rest: a checkout whose row does not list the profile (the operator may
 have cleared it), and a listed checkout that is gone. No run removes a
 profile, so no outage or empty disk can look like a deletion. **Deleting a
 checkout no longer stops its sync**: the next `sync` clones it again. To stop
-cloning a repo on a profile, run `sd-db repo clones PATH -<profile>`. A
+cloning a repo on a profile, run `sd db repo clones PATH -<profile>`. A
 profile names a kind of machine, so clearing it stops the repo on every
 machine of that profile. Checkouts without a GitHub origin are listed as
 unmanaged and left alone. Matching is by directory name, so a repo renamed
@@ -178,7 +178,7 @@ pack's lanes read it. While a lock is held, that lane's `lane run` exits at
 once and its queued entries stay pending. A running lane keeps its lock until
 its run ends, so refresh waits for it. A lane whose runner never ran has no
 lock yet. The helper makes and holds one for every folder under the lane
-root, every repository in the registry (`sd-db repo list`) and every
+root, every repository in the registry (`sd db repo list`) and every
 checkout in the conf, since a lane is named after its checkout's folder. A
 registry it cannot read refuses with nothing moved. Each pass tries every
 lock first and keeps the ones it gets, then waits for the busy ones, so

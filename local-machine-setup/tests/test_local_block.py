@@ -133,4 +133,4 @@ class LocalBlock(base.SyntheticHome):
 
         out = self.run_repos("--apply")
 
-        self.assertIn("SKIP    CLAUDE.local.md shared keys: sd-db repo list failed", out)
+        self.assertIn("SKIP    CLAUDE.local.md shared keys: sd db repo list failed", out)

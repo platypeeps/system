@@ -199,7 +199,7 @@ class NodePins(Case):
     def test_a_failed_repo_list_says_so(self):
         write_exec(self.pack / "bin/sd", "#!/bin/sh\nexit 1\n")
         out = self.run_pins("update", "tooling", fnm_have="18 20 24").stdout
-        self.assertIn("  SKIP    node pins: sd-db repo list --managed failed", out)
+        self.assertIn("  SKIP    node pins: sd db repo list --managed failed", out)
 
 
 class MailtoHandler(Case):
