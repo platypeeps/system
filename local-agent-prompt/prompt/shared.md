@@ -69,6 +69,7 @@ Run `sd task add|note|status` alone on its line, no `cd` or chain; file for anot
 
 # Tools
 
+For a setup, advice or fault question about `sd`, read `docs/troubleshooting.md` in `$SD_PACK_ROOT` first and cite its page on https://platypeeps.github.io/sd-workflow/: it holds the faults already solved.
 Rotate a key or token only once others could read it (public GitHub, a shared drive), not for local files alone.
 Read secrets from env vars filled from 1Password (st_secret, @secret: refs); prompt hidden only on a terminal; pick the target with its selector (AWS_PROFILE or the one local.md names), never prod by default; never put a value on argv, in a file or log.
 Never print process arguments or environments (`pgrep -fl`, `pgrep -a`, `ps e`, `ps -E`): they hold secrets; use `pgrep -x NAME` or `pgrep -q`.
