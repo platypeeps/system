@@ -240,7 +240,8 @@ On the hub, each `follow` run first brings every registered plugin checkout
 arrives within about five minutes. `plugin_update.py` fetches each one and
 runs `sd plugin update` on one that is behind: that fast-forwards it,
 validates the manifest and goes back on a bad one. It never touches system
-or the pack, which the hub pin moves, and a satellite does not run it.
+or the pack, which the hub pin moves. A satellite follows the hub's commits
+instead ("Plugin checkouts on a satellite" below).
 
 - A current checkout prints nothing.
 - One that is dirty, on another branch, detached or locked by git keeps its
@@ -264,6 +265,26 @@ or the pack, which the hub pin moves, and a satellite does not run it.
 - A restart ends the page sessions, so an open page needs a reload.
 - A dashboard that is down gets one plain line: it loads the checkouts when it
   starts. With no `~/.config/sd/dashboard.json` nothing is asked.
+
+### Plugin checkouts on a satellite
+
+The `hub-pin` tag also names the plugin commits the hub serves (sd:16206):
+one `plugin=<sha>` line per registered checkout whose HEAD origin's default
+branch holds. The tag is public, so no line names a plugin; a satellite tells
+which commit is whose by which checkout holds it. The hub writes the lines
+each time a refresh publishes the pin, so a plugin merge reaches satellites
+with the next move of system or the pack.
+
+A satellite's `follow` fetches each registered checkout that is not at one of
+those commits, and fast-forwards it with `git merge --ff-only`. It never moves
+one past the hub, and it stays on its branch.
+
+- One that is dirty, detached, on another branch or locked, that holds commits
+  the pin lacks, or that the pin does not name, prints one `skipped:` line and
+  stays as it is.
+- A failure prints one `SD_REPORT_ATTENTION` line per upstream commit, as on
+  the hub, and system and the pack still move.
+- A tag with no `plugin=` line, from an older hub, moves no plugin.
 
 ### Super-hotfix pin
 
@@ -312,7 +333,7 @@ hub serves the new HEAD either way (sd:10986). A refused or failed check,
 fetch or move of system or the pack, a stop that failed, or a migrate that is
 not settled withholds it. The tag names the pinned
 system sha, and its message carries `pack=<sha>`, so one push publishes the
-pair. That one tag may move backwards; nothing else is forced. A failed
+pair (and `plugin=<sha>` lines, "Plugin checkouts on a satellite"). That one tag may move backwards; nothing else is forced. A failed
 push, or a pinned system without a pinned pack, exits 1: satellites keep the
 old pair until refresh runs again. Before the push, the pack's `sd-db fence`
 must exit 0 (sd:4010): a returning old hub, which another machine replaced

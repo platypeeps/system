@@ -1,4 +1,4 @@
-"""The hub's plugin step (sd:15527): bring each registered plugin checkout to its upstream.
+"""The plugin step (sd:15527): bring each registered plugin checkout to its upstream, or to the hub's pin.
 
 `repo-sync.sh follow` runs it on every hub pass. `sd plugin list` names the
 checkouts; system and the pack are left out, as the hub pin moves those. One
@@ -18,7 +18,15 @@ uncommitted files, or commits origin's default branch lacks that the dashboard
 does not serve yet. Nothing is kept here, so a pass stopped before the restart
 asks on the next.
 
-Exits 0 with each failure named; another exit is a fault of this script.
+On a satellite, `follow` gives the commits the hub-pin tag names (sd:16206), and
+a checkout fast-forwards to the newest of them its origin's default branch
+holds, never past it. It stays on its branch, so after a promote the machine
+updates it as any hub does. The hub runs `--pins` as it publishes the tag: one
+`plugin=<commit>` line per checkout whose HEAD origin's default branch holds.
+The tag is public, so no line of it names a plugin.
+
+Exits 0 with each failure named; another exit is a fault of this script or a
+pin that is no list of commits.
 """
 
 import http.client
@@ -29,7 +37,9 @@ import re
 import subprocess
 import sys
 
-USAGE = "usage: plugin_update.py <the pack's bin/sd> <record file> <why fetches run over https, or ''>"
+USAGE = ("usage: plugin_update.py <the pack's bin/sd> <record file> <why fetches run over https, or ''> [<the pin's commits>]\n"
+         "       plugin_update.py --pins <the pack's bin/sd>")
+COMMIT = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
 BOUNDED = pathlib.Path(__file__).resolve().parents[1] / "lib" / "bounded.sh"
 #: Seconds for one git call or the list. A pass runs every 5 minutes.
 STEP = 60
@@ -105,8 +115,21 @@ def upstream(top):
          if maybe(top, "rev-parse", "-q", "--verify", ref)), "")
 
 
-def update(top, root, sd):
-    """Bring one checkout to its upstream; the line to print, or None when it is current."""
+def holds(top, commit, ref):
+    """Whether `ref` holds `commit`, both known to git."""
+    return git(top, "rev-list", "--count", f"{ref}..{commit}") == "0"
+
+
+def pinned(top, ref, pins):
+    """The newest commit of `pins` that `ref` holds, or "". The pin names no checkout, so what holds a commit tells."""
+    held = [pin for pin in pins if maybe(top, "rev-parse", "-q", "--verify", f"{pin}^{{commit}}") and holds(top, pin, ref)]
+    return git(top, "rev-list", "--topo-order", "--max-count=1", *held) if held else ""
+
+
+def update(top, root, sd, pins=()):
+    """Bring one checkout to its upstream, or to its commit of `pins`; the line to print, or None when it is there."""
+    if pins and maybe(top, "rev-parse", "-q", "--verify", "HEAD") in pins:
+        return None
     code, on, why = run(STEP, *GIT, top, "symbolic-ref", "-q", "--short", "HEAD")
     if code == 1:
         return "skipped: its HEAD is detached, so it is pinned"
@@ -121,15 +144,23 @@ def update(top, root, sd):
         return locked
     git(top, "fetch", "-q", "origin", kind="fetch")
     old = git(top, "rev-parse", "--verify", "HEAD")
-    if git(top, "rev-list", "--count", f"HEAD..{ref}") == "0" and not (folder / JOURNAL).exists():
+    if pins:
+        target = pinned(top, ref, pins)
+        if not target:
+            return "skipped: the hub's pin names no commit of its origin's default branch"
+        if not holds(top, "HEAD", target):
+            return f"skipped: it holds commits the hub's pin, {target[:12]}, lacks"
+    elif holds(top, ref, "HEAD") and not (folder / JOURNAL).exists():
         return None
     if git(top, "status", "--porcelain", "--untracked-files=all"):
         return "skipped: an update waits, and it has uncommitted or untracked files"
-    code, _, why = run(UPDATE, sd, "plugin", "update", root)
+    # The hub validated the commit it pins; `sd plugin update` to a commit would detach HEAD.
+    step = (*GIT, top, "merge", "-q", "--ff-only", "--no-overwrite-ignore", target) if pins else (sd, "plugin", "update", root)
+    code, _, why = run(UPDATE, *step)
     if code:
         if (folder / "index.lock").exists():
             return locked
-        raise Failed(f"sd plugin update: {why}", "update")
+        raise Failed(f"{'git merge' if pins else 'sd plugin update'}: {why}", "update")
     return f"{old[:12]} -> {git(top, 'rev-parse', '--verify', 'HEAD')[:12]}"
 
 
@@ -137,7 +168,7 @@ def code_moved(top, loaded):
     """Whether a manifest or Python file differs between `loaded` and HEAD; yes when git cannot compare them.
 
     The dashboard names no commit for a plugin it skipped, and the change may be the fix."""
-    if not re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", str(loaded)):
+    if not COMMIT.fullmatch(str(loaded)):
         return True
     code, names, _ = run(STEP, *GIT, top, "diff", "--name-only", "--no-renames", "-z", loaded, "HEAD", "--")
     return code != 0 or any(n.endswith(".py") or n.rsplit("/", 1)[-1] == "sd-plugin.json" for n in names.split("\0"))
@@ -243,11 +274,36 @@ def fail(path, top, error, ref="@{upstream}"):
         print(f"plugins: {path} not written, so the next run names this again: {unwritten}", flush=True)
 
 
+def name_pins(sd):
+    """Print a `plugin=` line for each checkout satellites can follow; any other line is for the log."""
+    for top in checkouts(sd):
+        if hub_moves(top):
+            continue
+        try:
+            ref = upstream(top)
+            merged = ref and holds(top, "HEAD", ref)
+            print(f"plugin={git(top, 'rev-parse', '--verify', 'HEAD')}" if merged
+                  else f"plugins: {top} not in hub-pin: origin's default branch does not hold its HEAD")
+        except (Failed, OSError) as error:
+            print(f"plugins: {top} not in hub-pin: {error}")
+
+
 def main(argv):
-    if len(argv) != 3:
+    if len(argv) == 2 and argv[0] == "--pins":
+        try:
+            name_pins(argv[1])
+        except Failed as error:
+            print(error, file=sys.stderr)
+            return 1
+        return 0
+    if len(argv) not in (3, 4):
         print(USAGE, file=sys.stderr)
         return 2
     sd, path, https = argv[0], pathlib.Path(argv[1]), argv[2]
+    pins = argv[3].split() if len(argv) == 4 else []
+    if not all(map(COMMIT.fullmatch, pins)):
+        print("plugins: a plugin= line of the hub-pin tag is no commit id, so no plugin checkout moves", file=sys.stderr)
+        return 1
     try:
         found = checkouts(sd)
     except Failed as error:
@@ -257,7 +313,7 @@ def main(argv):
         if hub_moves(top):
             continue
         try:
-            said = update(top, root, sd)
+            said = update(top, root, sd, pins)
         except (Failed, OSError) as error:
             if https and getattr(error, "kind", "") == "fetch":
                 error = Failed(f"{error}{https}", "fetch")
@@ -265,7 +321,8 @@ def main(argv):
             continue
         if said:
             print(f"plugins: {top} {said}", flush=True)
-    restart(list(found), sd, path)
+    if not pins:  # the dashboard is the hub's
+        restart(list(found), sd, path)
     return 0
 
 

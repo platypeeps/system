@@ -452,17 +452,157 @@ class PluginUpdateTest(unittest.TestCase):
         self.assertEqual([], self.lines(out, system) + self.lines(out, pack))
         self.assertFalse([v for v in f.git_verbs() if " fetch " in f"{v} "])
 
-    def test_a_satellite_does_nothing(self):
-        """PIN. The step is the hub's."""
+    def satellite(self, *names):
+        """A satellite at the hub's pair, with the plugin checkouts `names`; follow's `pin` names the plugins."""
         f = self.fixture()
-        repo = f.plugin("alpha")
-        before = f.head(repo)
-        f.advance_origin(repo)
+        system, pack, plugins = f.system_repo(), f.pack_repo(), [f.plugin(name) for name in names]
+        f.pin(system)
+        f.pin(pack)
         f.satellite()
 
-        f.follow()
+        def pin(*shas):
+            f.set_hub_pin(system, f.head(system), body="\n".join(
+                ["hub-pin", "", f"pack={f.head(pack)}", "", *(f"plugin={sha}" for sha in shas)]))
+        return f, pin, plugins
 
-        self.assertEqual(before, f.head(repo))
+    def test_a_satellite_moves_a_clean_plugin_to_the_pinned_commit(self):
+        """sd:16206. To what the hub serves, not to origin's newer main; the branch stays, so a later
+        pass, or `sd plugin update` by hand, still moves it. A pass at the pin says nothing and fetches nothing."""
+        f, pin, (alpha, beta) = self.satellite("alpha", "beta")
+        pinned = [f.advance_origin(alpha), f.advance_origin(beta)]
+        later = f.advance_origin(alpha, "later2")
+        pin(*pinned)
+
+        out = f.follow()
+
+        self.assertEqual(pinned, [f.head(alpha), f.head(beta)], out)
+        self.assertEqual(["main", "main"], [f.branch(alpha), f.branch(beta)])
+        self.assertEqual([1, 1], [len(self.lines(out, repo)) for repo in (alpha, beta)], out)
+        self.assertNotIn(ATTENTION, out)
+        f.git_log.unlink()
+        out = f.follow()
+        self.assertEqual([], self.lines(out, alpha) + self.lines(out, beta))
+        self.assertFalse([v for v in f.git_log.read_text().splitlines() if " fetch " in v and str(alpha.resolve()) in v])
+        pin(later, pinned[1])
+        f.follow()
+        self.assertEqual(later, f.head(alpha))
+
+    def test_a_satellite_moves_plugins_once_when_the_pair_drains(self):
+        """sd:16206. The drained child follows again; the plugin step ran before it."""
+        f, pin, (alpha,) = self.satellite("alpha")
+        system = f.root / "a/system"
+        new = f.advance_origin(alpha)
+        (alpha / "README").write_text("mine\n")
+        f.set_hub_pin(system, f.advance_origin(system), body=f"hub-pin\n\npack={f.head(f.root / 'a/pack')}\nplugin={new}")
+
+        out = f.follow()
+
+        self.assertIn("lanes held", out)
+        self.assertEqual(1, len(self.lines(out, alpha)), out)
+
+    def test_a_satellite_leaves_and_names_a_plugin_it_cannot_fast_forward(self):
+        for why in ("uncommitted", "holds commits", "ahead", "on work", "detached", "index.lock"):
+            with self.subTest(why):
+                f, pin, (repo,) = self.satellite("alpha")
+                pin(f.advance_origin(repo))
+                if why == "uncommitted":
+                    (repo / "README").write_text("mine\n")
+                elif why == "holds commits":
+                    f.commit(repo, "mine", "mine\n", "mine")
+                elif why == "ahead":
+                    f.advance_origin(repo, "later2")
+                    f.git(repo, "pull", "-q", "--ff-only")
+                elif why == "on work":
+                    f.git(repo, "switch", "-q", "-c", "work", "--track", "origin/main")
+                elif why == "detached":
+                    f.pin(repo)
+                else:
+                    (repo / ".git" / "index.lock").touch()
+                self.assert_skipped(f, repo, "holds commits" if why == "ahead" else why)
+
+    def test_a_satellite_plugin_the_pin_does_not_name_is_left_and_named(self):
+        """A plugin only this machine registers, or a commit no default branch holds."""
+        f, pin, (repo, other) = self.satellite("alpha", "beta")
+        f.git(repo, "switch", "-q", "-c", "side")
+        side = f.commit(repo, "side", "side\n", "side")
+        f.git(repo, "push", "-q", "origin", "side")
+        f.git(repo, "switch", "-q", "main")
+        pin(f.head(other), side)
+        self.assert_skipped(f, repo, "the hub's pin names no commit")
+
+    def test_a_satellite_whose_pin_names_no_plugin_does_nothing(self):
+        """PIN. A hub before sd:16206 publishes none."""
+        f, pin, (repo,) = self.satellite("alpha")
+        before = f.head(repo)
+        f.advance_origin(repo)
+        pin()
+
+        out = f.follow()
+
+        self.assertEqual((before, []), (f.head(repo), self.lines(out, repo)))
+
+    def test_a_pin_with_a_broken_plugin_line_is_named_and_the_pair_moves(self):
+        """The tag is another machine's text: a word that is no commit id reaches no git."""
+        for word in ("--upload-pack=x", "*", "abc"):
+            with self.subTest(word):
+                f, _, (repo,) = self.satellite("alpha")
+                system, before = f.root / "a/system", f.head(repo)
+                new = f.advance_origin(system)
+                f.set_hub_pin(system, new, body=f"hub-pin\n\npack={f.head(f.root / 'a/pack')}\nplugin={word}")
+
+                out = f.follow()
+
+                self.assertEqual((new, before), (f.head(system), f.head(repo)), out)
+                self.assertEqual(1, out.count(ATTENTION), out)
+
+    def test_a_satellite_plugin_it_cannot_fetch_is_named_once_and_the_pair_moves(self):
+        f, _, (repo, other) = self.satellite("alpha", "beta")
+        system = f.root / "a/system"
+        new, news = f.advance_origin(system), [f.advance_origin(repo), f.advance_origin(other)]
+        f.set_hub_pin(system, new, body="\n".join(
+            ["hub-pin", "", f"pack={f.head(f.root / 'a/pack')}", *(f"plugin={sha}" for sha in news)]))
+        origin = pathlib.Path(f.bare(repo))
+        origin.rename(f"{origin}.gone")
+
+        first, second = f.follow(), f.follow()
+
+        self.assertEqual((new, news[1]), (f.head(system), f.head(other)), first)
+        self.assertEqual([1, 0], [first.count(ATTENTION), second.count(ATTENTION)], first)
+        self.assertIn("git fetch", first)
+
+    def hub(self, *names):
+        """A hub whose refresh moves system and the pack; `tag` reads the hub-pin message it published."""
+        f = self.fixture()
+        system, pack, plugins = f.system_repo(), f.pack_repo(), [f.plugin(name) for name in names]
+        for repo in (system, pack):
+            f.pin(repo)
+            f.advance_origin(repo)
+
+        def refresh(**env):
+            return f.run("refresh", extra_env={"XDG_CONFIG_HOME": str(f.config), **env}).stdout
+        return f, refresh, plugins, lambda: f.git(f.bare(system), "for-each-ref", "--format=%(contents)", "refs/tags/hub-pin")
+
+    def test_the_hub_pin_names_each_merged_plugin_commit_and_nothing_else(self):
+        """The tag is public: it holds commit ids, and no name, folder or address of a plugin."""
+        f, refresh, (alpha, beta), tag = self.hub("alpha", "beta")
+        merged = f.head(alpha)
+        f.commit(beta, "mine", "mine\n", "mine")  # not on origin: no satellite could take it
+        f.register(f.tmp / "no-plugin-here")  # the list names it in words
+
+        refresh()
+
+        lines = tag().splitlines()
+        self.assertEqual([f"plugin={merged}"], [line for line in lines if line.startswith("plugin=")])
+        self.assertEqual([], [line for line in lines if line and not line.startswith(("hub-pin: ", "pack=", "plugin="))])
+
+    def test_a_hub_that_cannot_list_its_plugins_still_publishes_the_pair(self):
+        f, refresh, _, tag = self.hub("alpha")
+
+        out = refresh(SD_BROKEN="1")
+
+        self.assertIn("pack=", tag())
+        self.assertNotIn("plugin=", tag())
+        self.assertIn("hub-pin names no plugin", out)
 
     def test_two_plugins_in_one_checkout_move_once(self):
         f = self.fixture()

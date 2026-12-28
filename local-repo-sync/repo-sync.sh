@@ -2012,8 +2012,8 @@ hub_dir() {
 
 # After a hub refresh whose system and pack steps all passed, publishes the
 # pinned system and pack shas as one annotated tag, hub-pin, on the system
-# origin: the tag names the system sha, and its message carries `pack=<sha>`.
-# One push publishes both,
+# origin: the tag names the system sha, and its message carries `pack=<sha>`,
+# then `plugin=<sha>` per plugin checkout (sd:16206). One push publishes all,
 # so a satellite never sees one without the other (sd:3100). The `+` lets
 # that one tag move backwards; nothing else is forced.
 push_pins() {
@@ -2047,6 +2047,16 @@ push_pins() {
       return 1
     fi
   fi
+  # The plugin commits this hub serves (sd:16206). The tag is public: only
+  # the lines that are a commit id go in it, the rest to the log. A list
+  # that fails names none, and satellites leave their plugins where they are.
+  if python3 "$DIR/plugin_update.py" --pins "$SD_PACK_ROOT/bin/sd" < /dev/null > "$TMPD/pins" 2> "$TMPD/pins.err"; then
+    grep -v '^plugin=' "$TMPD/pins" || :
+    p_plugins=$(grep -Ex 'plugin=[0-9a-f]{40}([0-9a-f]{24})?' "$TMPD/pins" || :)
+  else
+    echo "hub-pin names no plugin: $(tail -1 "$TMPD/pins.err")"
+    p_plugins=
+  fi
   # The last pin satellites were asked for (sd:6949). It moves only once
   # the push and the request both pass, so a refresh that failed either
   # leaves it, and the next one asks again. A first run takes the old tag.
@@ -2054,7 +2064,7 @@ push_pins() {
     || git -C "$p_sys" rev-parse -q --verify 'refs/tags/hub-pin^{commit}' 2> /dev/null || :)
   [ -z "$p_old" ] || git -C "$p_sys" update-ref "$APPLY_BASE" "$p_old"
   if git -C "$p_sys" tag -f -a -m "hub-pin: the system and pack a hub refresh moved to (sd:3100)" \
-      -m "pack=$p_pack_sha" hub-pin "$p_sha" > /dev/null \
+      -m "pack=$p_pack_sha" ${p_plugins:+-m "$p_plugins"} hub-pin "$p_sha" > /dev/null \
       && bound_step 300 git -C "$p_sys" push -q origin +refs/tags/hub-pin < /dev/null; then
     echo "hub-pin : system $(git -C "$p_sys" rev-parse --short HEAD), pack $(git -C "$p_pack" rev-parse --short HEAD), for satellites"
   else
@@ -2279,14 +2289,15 @@ deferral_age() {
 
 # On the hub, every pass brings the registered plugin checkouts to their
 # upstreams with `sd plugin update` (plugin_update.py, sd:15527), before the
-# deferred refresh, which moves system and the pack. In a subshell, so the
-# https fallback ends with it. The preflight's own lines would repeat every
+# deferred refresh, which moves system and the pack. On a satellite, $1 holds
+# the commits hub-pin names, and each checkout fast-forwards to its own of
+# them (sd:16206). In a subshell, so the https fallback ends with it. The preflight's own lines would repeat every
 # five minutes, so only a fetch that fails names their cause.
 follow_plugins() {
   (ssh_preflight > /dev/null || true
    GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes" \
      python3 "$DIR/plugin_update.py" "$SD_PACK_ROOT/bin/sd" \
-     "$(st_state_dir repo-sync)/plugin-failures.json" "$SSH_CAUSE" < /dev/null)
+     "$(st_state_dir repo-sync)/plugin-failures.json" "$SSH_CAUSE" ${1:+"$1"} < /dev/null)
 }
 
 # A follow that moved nothing, or put each checkout back, says so in the
@@ -2343,6 +2354,17 @@ follow() {
     flag "!!! refused: the hub-pin tag carries no pack=<sha> line, so the pair is unknown"
     follow_safe "refused, nothing moved"
     return 1
+  fi
+  # The plugins, once a pass: a drained child follows again. Whatever fails
+  # there is named and stops neither system nor the pack (sd:16206).
+  f_pins=$(git -C "$f_sys" cat-file tag "$f_tag" | sed -n 's/^plugin=//p')
+  if [ -n "$f_pins" ] && [ "${REPO_SYNC_PLUGINS_DONE:-}" != 1 ]; then
+    follow_plugins "$f_pins" 2> "$TMPD/plugins.err" || {
+      f_why=$(tail -1 "$TMPD/plugins.err")
+      flag "!!! failed: plugin checkouts: ${f_why:-plugin_update.py failed}"
+      echo "SD_REPORT_ATTENTION: repo-sync on $(hostname -s): plugin checkouts not followed: ${f_why:-plugin_update.py failed}"
+    }
+    export REPO_SYNC_PLUGINS_DONE=1
   fi
   : > "$TMPD/moves"
   : > "$TMPD/says"
@@ -3989,6 +4011,12 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              Then it fetches origin's default branch of system and the pack,
              which worktrees are cut from; HEAD and the local branches stay,
              and a fetch that fails is named and stops nothing (sd:16209).
+             The tag also names the plugin commits the hub serves: each
+             registered plugin checkout fast-forwards to its own (sd:16206).
+             A dirty, detached, side-branch or locked one, or one with
+             commits the pin lacks, is left with one line; a failure prints
+             SD_REPORT_ATTENTION once and system and the pack still move. A
+             tag that names no plugin commit moves no plugin.
   test       run the regression suite in tests/ (unittest; override the
              interpreter with PYTHON). Covers reconcile, list and nightly
              against fixture trees and a stub sd-db; sync's clone path is not covered,
