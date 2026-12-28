@@ -728,8 +728,9 @@ for a in "$@"; do
                    schema version; no
                    sqlite3 on PATH, the dashboard's origin under Funnel,
                    :8443 held by another route, a service config naming
-                   another database, or an env.sh that fails when sourced,
-                   is a FAIL
+                   another database, an env.sh that fails when sourced, or
+                   an AAIF guard that allows a write to a protected Drive
+                   ID or is given none, is a FAIL
   doctor sd        those sd checks alone, exit 1 on any FAIL
   doctor gate      the nightly gate run: make check in a snapshot of this
                    checkout's head, then of the pack's, each inside

@@ -14,6 +14,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+from tests.test_profile_prefs import Case
+
 GUARD = pathlib.Path(__file__).resolve().parent.parent / "aaif_guard.py"
 DRIVE_ID = "1ExampleDriveId_example-test"
 
@@ -1048,6 +1050,55 @@ class OperatorGitConfig(CommandRunners):
         patcher.start()
         self.addCleanup(patcher.stop)
         super().setUp()
+
+
+class DoctorSelfTest(Case):
+    """sd:16242: with no Drive ID in the overlay the guard allows a write to
+    every protected Drive file, and no check said so."""
+
+    def setUp(self):
+        super().setUp()
+        self.overlay = self.config / "machine-setup/aaif-protected.json"
+        self.settings = self.home / ".claude/settings.json"
+        self.settings.parent.mkdir()
+        self.settings.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": f"python3 {self.folder}/aaif_guard.py"}]}]}}))
+
+    def doctor(self):
+        result = self.run_script("doctor", fnm_have="18 20 24")
+        return result.returncode, [line for line in result.stdout.splitlines() if "AAIF" in line]
+
+    def assert_fails(self):
+        code, lines = self.doctor()
+        self.assertEqual(code, 1)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("  FAIL    AAIF guard self-test: "), lines)
+        self.assertIn(str(self.overlay), lines[0])
+        self.assertNotIn(DRIVE_ID, lines[0])
+
+    def test_a_protected_drive_id_passes(self):
+        self.overlay.write_text(json.dumps({"drive_ids": [DRIVE_ID]}))
+        self.assertEqual(self.doctor()[1], ["  ok      AAIF guard denies a write to a protected Drive ID"])
+
+    def test_an_overlay_that_protects_no_drive_file_fails(self):
+        for text in (None, "{}", '{"drive_ids": []}', json.dumps({"drive_ids": DRIVE_ID}), "[]", "{"):
+            with self.subTest(overlay=text):
+                if text is not None:
+                    self.overlay.write_text(text)
+                self.assert_fails()
+
+    def test_a_guard_that_allows_the_write_or_refuses_all_fails(self):
+        self.overlay.write_text(json.dumps({"drive_ids": [DRIVE_ID]}))
+        refuses_all = json.dumps({"hookSpecificOutput": {
+            "permissionDecision": "deny", "permissionDecisionReason": "cannot read the list"}})
+        for body in ("", "raise SystemExit(1)", f"print({refuses_all!r})"):
+            with self.subTest(guard=body):
+                (self.folder / "aaif_guard.py").write_text(body + "\n")
+                self.assert_fails()
+
+    def test_a_machine_that_wires_no_guard_prints_nothing(self):
+        self.settings.write_text("{}")
+        self.assertEqual(self.doctor()[1], [])
 
 
 if __name__ == "__main__":

@@ -424,6 +424,41 @@ doctor_telemetry() {
   fi
 }
 
+# The AAIF guard reads its Drive IDs from the config overlay alone, and with
+# none it allows a write to every protected Drive file (sd:16242). One write
+# to a protected ID goes through the guard here and must be denied for that
+# ID. Silent where settings.json wires no guard. No line prints an ID:
+# doctor output gets pasted around.
+doctor_aaif_guard() {
+  grep -qF aaif_guard.py "$HOME/.claude/settings.json" 2>/dev/null || return 0
+  da_overlay="$CONFIG_DIR/aaif-protected.json"
+  if da_out=$(SYSTEM_TOOLS_CONFIG="$SYSTEM_TOOLS_CONFIG" python3 - "$DIR/aaif_guard.py" "$da_overlay" 2>&1 <<'PYEOF'
+import json, subprocess, sys
+guard, overlay = sys.argv[1:]
+try:
+    with open(overlay, encoding="utf-8") as f:
+        ids = json.load(f)["drive_ids"]
+    if not isinstance(ids, list) or not isinstance(ids[0], str) or not ids[0]:
+        raise ValueError
+except (OSError, ValueError, LookupError, TypeError):
+    sys.exit("no Drive ID to read")
+call = {"tool_name": "mcp__workspace-mcp__update_drive_file", "tool_input": {"file_id": ids[0]}}
+run = subprocess.run([sys.executable, guard], input=json.dumps(call), capture_output=True, text=True, timeout=30)
+try:
+    answer = json.loads(run.stdout)["hookSpecificOutput"]
+    denied = answer["permissionDecision"] == "deny" and ids[0] in answer["permissionDecisionReason"]
+except (ValueError, LookupError, TypeError):
+    denied = False
+if run.returncode or not denied:
+    sys.exit("a write to a listed Drive ID was not denied")
+PYEOF
+  ); then
+    echo "  ok      AAIF guard denies a write to a protected Drive ID"
+  else
+    doctor_fail "AAIF guard self-test: $(printf '%s\n' "$da_out" | tail -1); \"drive_ids\" in $da_overlay names the protected files"
+  fi
+}
+
 cmd_doctor() {
   fails=0
   echo "== doctor"
@@ -498,6 +533,7 @@ cmd_doctor() {
     echo "  --      docker not checked (not installed, no services in this profile)"
   fi
   doctor_telemetry
+  doctor_aaif_guard
 
   if command -v fnm >/dev/null 2>&1; then
     echo "  ok      fnm ($(fnm current 2>/dev/null || echo no default node))"
