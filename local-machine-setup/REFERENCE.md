@@ -11,6 +11,8 @@ The detail behind [README.md](README.md): every verb, profile kind and stage.
   `lib/sd_db` and its schema. No `sqlite3` on PATH, Funnel on the
   dashboard's :8443 origin, :8443 held by another route, or a service config
   naming another database is a FAIL.
+  A serving clone (what PATH and the hooks run) at another commit than the
+  pack checkout is a WARN, once the checkout has not moved for an hour.
 - `doctor sd` runs those sd checks alone.
 - `doctor gate` is the nightly gate run: `make check` here, then in the pack,
   in the gate queue. It writes the verdict `hub-ready` reads.

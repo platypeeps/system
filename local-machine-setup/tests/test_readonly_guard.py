@@ -520,7 +520,8 @@ class TextRules(Base):
                     ("sh -c 'kubectl get pods'", "allow"),
                     ("find . -name '*.yaml' -exec grep -l x {} +", "allow"),
                     ("echo a | xargs -n1 echo", "allow")])
-        self.assertEqual(self.bash('sh -c "curl $U"'), "ask")
+        self.assertEqual(self.bash('sh -c "curl $U"'), "allow")
+        self.assertEqual(self.bash('a=(x); echo "${a[@]}"; curl http://example.test/'), "allow")
 
     def test_the_text_readers_hold_over_extreme_values(self):
         """Property: empty, long, non-ASCII, markup and newlines never crash."""
