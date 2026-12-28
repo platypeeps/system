@@ -977,8 +977,8 @@ on this machine, and
 
 - `dotfiles` **never overwrites** an existing file. If the machine and the repo
   disagree it prints `DIFFERS` and stops; decide which is right, then `capture`.
-  A file that exists for no profile at all reports `not captured for <profile>
-  yet` — `capture` on that machine is what fills it in.
+  A file this machine holds and no profile does reports `not captured for
+  <profile> yet`: `capture` there fills it in. One neither holds prints nothing.
 - `prompts` **never overwrites** a managed block that was edited in place: it
   reports `DIFFERS` and skips, so a `/memory` edit to `~/.claude/CLAUDE.md`
   survives a provisioning run. Keep the edit with `agent-prompt.sh capture

@@ -16,7 +16,8 @@ stage_dotfiles() {
       continue
     fi
     if [ -z "$src" ]; then
-      echo "  --      $f not captured for $PROFILE yet"
+      # Capture clears this line, and it takes a regular file (sd:16214).
+      [ ! -f "$dst" ] || echo "  --      $f not captured for $PROFILE yet"
     elif [ ! -e "$dst" ]; then
       # Said out loud, same lesson as the appstore stage: dry-run lines alone
       # are invisible to status's drift count.
