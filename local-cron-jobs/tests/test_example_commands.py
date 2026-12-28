@@ -1071,6 +1071,20 @@ class DependabotDailyJobTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertFalse(self.runs(command))
 
+    def test_a_gate_socket_under_the_jobs_tmpdir_fits_macos_path_cap(self):
+        """sd:16251: a Docker repository's gate runs off the RAM disk, in a
+        folder under the job's TMPDIR. Under launchd's own, tsx's socket
+        path took 106 bytes, and the pinned Node ended listen with EINVAL."""
+        inherited = "/private/var/folders/49/" + "x" * 30 + "/T"
+        done = subprocess.run(
+            ["/bin/bash", "-c", '. "$1" >/dev/null; sh -c \'printf %s "$TMPDIR"\'', "sh", str(self.JOB)],
+            capture_output=True, text=True, timeout=30, check=True,
+            env={"HOME": str(self.fx.home), "PATH": os.environ["PATH"], "ROOT": str(FOLDER),
+                 "ST_SECRET_DENIES": "", "TMPDIR": inherited})
+        socket = "/sd-local-gate-99999-abcdefgh/t/tsx-501/99999.pipe"
+        self.assertGreater(len(inherited + socket), 103)
+        self.assertLessEqual(len(done.stdout + socket), 103, done.stdout)
+
     def test_a_checkout_whose_name_could_write_a_rule_gets_none(self):
         """A folder name goes into the rule list as text, so one with a
         parenthesis or a space would add rules of its own."""
