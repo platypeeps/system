@@ -84,7 +84,8 @@ report leaves out `restart.sh`'s output, which quotes the server's log; read
 The ref `refs/workspace-mcp/pending` in the checkout names a merge no run has
 proven yet. An interrupted run leaves it, and the next run first proves that
 merge or rolls it back. A commit made on top since is never rolled back.
-`refs/workspace-mcp/served` names the commit last proven to serve. When the
+`refs/workspace-mcp/served` names the commit last proven to serve; each sync
+drops it first, so a commit that failed to deploy leaves none proven. When the
 branch is elsewhere, after a merge or commit by hand or on a machine's first
 run, the run syncs, restarts and checks that commit before it looks for a
 release.

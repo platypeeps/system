@@ -155,6 +155,16 @@ class UpdateTests(WorkspaceMcpCase):
             self.assert_failed(self.update(), "v1.10.0 failed", "not rolled back")
             self.assertEqual(self.head(), ours)
 
+    def test_a_branch_put_back_after_a_failed_deploy_is_deployed_again(self) -> None:
+        # The failed merge left its code and venv running; the commit before
+        # was proven once, and is not what the server runs now.
+        self.resolve_by_hand(server="hang\n")
+        self.assert_failed(self.update(), "v1.10.0 failed", "not rolled back")
+        self.git(self.repo, "reset", "-q", "--hard", "HEAD^1")
+        self.assert_failed(self.update(), "conflicts with")
+        self.assertEqual(self.served()[-2:], ["uv sync --frozen", "restart v1.9.0"])
+        self.assertEqual((self.fake / "curl_mode").read_text(), "ok\n")
+
     def test_the_first_run_on_a_machine_proves_what_is_checked_out(self) -> None:
         self.git(self.repo, "update-ref", "-d", SERVED)
         self.assertEqual(self.update().returncode, 0)

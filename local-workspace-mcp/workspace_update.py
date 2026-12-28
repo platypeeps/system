@@ -10,6 +10,7 @@ server answers: a run that dies between leaves PENDING, and the next run
 proves or rolls back that merge before it looks for a release. SERVED names
 the commit last proven: a HEAD that differs, as after a conflict resolved by
 hand, is not what the server runs, so the next run syncs and restarts first.
+SERVED goes before each sync, so a deploy that fails leaves no commit proven.
 """
 
 from __future__ import annotations
@@ -103,6 +104,8 @@ def settle(wait: int, poll: int) -> None:
     """Prove the checked-out commit serves; roll the pending merge back when it does not."""
     pending = ref(PENDING)
     head = git("rev-parse", "HEAD")
+    # A sync or restart ends what SERVED names, whether it fails or is killed.
+    git("update-ref", "-d", SERVED)
     why = deploy(wait, poll)
     if why:
         failed = f"{name(head)} failed: {why}"
