@@ -46,7 +46,7 @@ case "$*" in
   tap) printf '%s\\n' {TAP} ;;
   "info --json=v2 --formula "*)
     printf '{{"formulae": [{{"name": "%s", "full_name": "%s", "installed": []}}]}}\\n' "$4" "$4" ;;
-  "install --dry-run "*) printf '==> Would install 1 formula:\\n%s 1.0\\n' "$3" ;;
+  "install --dry-run --formula "*) printf '==> Would install 1 formula:\\n%s 1.0\\n' "$4" ;;
   "info --formula "*) printf '==> %s: stable 1.0 (bottled)\\n' "$3" ;;
   --prefix) echo /usr/local ;;
 esac

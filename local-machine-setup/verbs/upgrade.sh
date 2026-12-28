@@ -256,7 +256,7 @@ cmd_upgrade() {
     # source build to this sweep (sd:7103).
     fw=$(formula_wants) || failed="$failed, brew formula list"
     # shellcheck disable=SC2086 # one word per formula name
-    [ -z "$fw" ] || sweep_step "brew install" "$SOURCE_BUILD_BOUND" brew install $fw
+    [ -z "$fw" ] || sweep_step "brew install" "$SOURCE_BUILD_BOUND" brew install --formula $fw
     python_firewall || failed="$failed, python firewall"
     mosh_firewall || failed="$failed, mosh firewall"
     # After python_firewall, which says whether sd-serve may restart onto

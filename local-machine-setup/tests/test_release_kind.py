@@ -808,7 +808,7 @@ case "$*" in
   "list --formula"|leaves|"leaves --installed-on-request") for f in $BREW_HAVE; do echo "$f"; done ;;
   "info --json=v2 --formula "*)
     printf '{"formulae": [{"name": "%s", "full_name": "%s", "installed": []}]}\n' "$4" "$4" ;;
-  "install --dry-run "*) printf '==> Would install 1 formula:\n%s 1.0\n' "$3" ;;
+  "install --dry-run --formula "*) printf '==> Would install 1 formula:\n%s 1.0\n' "$4" ;;
   "info --formula "*) printf '==> %s: stable 1.0 (bottled)\n' "$3" ;;
   install*) echo "brew $*" >> "$CURL_LOG" ;;
   --prefix) echo /usr/local ;;
@@ -834,7 +834,7 @@ class Negation(Case):
         result = self.brew("git", "update", "brew", "--apply")
 
         installs = [c for c in self.urls() if c.startswith("brew install")]
-        self.assertEqual(installs, ["brew install example-extra"], self.out(result))
+        self.assertEqual(installs, ["brew install --formula example-extra"], self.out(result))
         self.assertNotIn("!", result.stdout)
 
     def test_a_bang_line_drops_common_s_entry_and_not_the_profile_s_own(self):
@@ -844,7 +844,7 @@ class Negation(Case):
         result = self.brew("git example-qualified", "update", "brew", "--apply")
 
         installs = [c for c in self.urls() if c.startswith("brew install")]
-        self.assertEqual(installs, ["brew install other-tap/tap/example-dropped"], self.out(result))
+        self.assertEqual(installs, ["brew install --formula other-tap/tap/example-dropped"], self.out(result))
 
     def test_status_reports_a_dropped_formula_still_installed_as_extra(self):
         result = self.brew("git example-dropped example-extra", "status")

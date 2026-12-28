@@ -49,7 +49,7 @@ stage_brew() {
           ok) if [ "$3" = "${f##*/}" ]; then echo "  ok      $f"; else echo "  ok      $f ($3)"; fi ;;
           bottle) echo "  MISSING $f"
                   [ "$APPLY" -ne 1 ] || sb_tried=1
-                  run bound_step 1800 brew install "$f" ;;
+                  run bound_step 1800 brew install --formula "$f" ;;
           source) echo "  DIFFERS $f needs a source build; the weekly upgrade installs it" ;;
           *) echo "  MISSING $f"
              note_failure "brew stage: brew could not tell whether $f is installed or pours from a bottle; not installed" 1 ;;

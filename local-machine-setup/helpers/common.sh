@@ -716,7 +716,7 @@ pours_from_bottle() {
   # dependents check, which rebuilds a dependent with broken linkage from
   # source, bottle or not; the weekly upgrade keeps it.
   pb_plan=$(bound_step 300 env HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 \
-    brew install --dry-run "$1" 2>/dev/null) || return 2
+    brew install --dry-run --formula "$1" 2>/dev/null) || return 2
   # A dependent brew would rebuild from source all the same.
   ! printf '%s\n' "$pb_plan" | grep -q '^==> Reinstalling .* with broken linkage from source:' || return 1
   pb_names=$(printf '%s\n' "$pb_plan" | awk '/^==> Would (install|upgrade) / { on = 1; next }
@@ -815,8 +815,9 @@ mark_profile_formulae() {
   ! printf '%s\n' "$mp_plan" | grep -q '^unknown ' || return 1
   mp_names=$(printf '%s\n' "$mp_plan" | awk '$1 == "ok" { print $3 }')
   [ -n "$mp_names" ] || return 0
+  # --formula: a cask can carry a formula's name (omlx, sd:16170).
   # shellcheck disable=SC2086 # one word per formula name
-  run_step 300 brew tab --installed-on-request $mp_names
+  run_step 300 brew tab --formula --installed-on-request $mp_names
 }
 
 # With the dependents check off, an install upgrades a dependency and

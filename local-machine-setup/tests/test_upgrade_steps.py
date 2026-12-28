@@ -55,6 +55,8 @@ LIB = FOLDER.parent / "lib"
 # BREW_BUILD_FAIL names one call that prints BREW_BUILD_TEXT on stderr and
 # exits 1, as a formula whose build fails does (sd:7056).
 # BREW_FORMULAE is what `brew list --formula` prints, space-separated.
+# BREW_TWIN names an installed formula with a cask of the same name: a
+# `brew tab` with no --formula takes the cask, which is not installed.
 SUDO_REFUSED = r"""
 if [ "$*" = "$STUB_SUDO" ]; then
   echo "sudo: a terminal is required to read the password; either use the -S option to read from standard input or configure an askpass helper" >&2
@@ -94,6 +96,9 @@ case "$*" in
                               [ -z "$BREW_CASKS_DONE" ] || : > "$BREW_LOG.casks" ;;
   --cellar) [ -z "$BREW_CELLAR" ] || echo "$BREW_CELLAR" ;;
   --prefix) echo "${BREW_PREFIX:-/opt/homebrew}" ;;
+  "tab --formula "*) ;;
+  "tab "*" $BREW_TWIN") echo "Warning: Treating $BREW_TWIN as a cask." >&2
+                      echo "Error: $BREW_TWIN is not installed." >&2; exit 1 ;;
   "list --formula") [ -z "$BREW_FORMULAE" ] || printf '%s\n' $BREW_FORMULAE ;;
   "info --json=v2 --installed --cask") if [ -n "$BREW_INFO" ]; then echo "$BREW_INFO"; else echo '{"casks": []}'; fi ;;
   "cleanup --prune=all") echo "cleanup $HOMEBREW_NO_CLEANUP_FORMULAE" >> "$BREW_LOG.keep"
@@ -558,13 +563,23 @@ class UpgradeStepTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = self.brew_calls()
-        self.assertEqual([c for c in calls if c.startswith("tab ")], ["tab --installed-on-request jq"])
-        self.assertLess(calls.index("tab --installed-on-request jq"), calls.index("cleanup --prune=all"))
+        self.assertEqual([c for c in calls if c.startswith("tab ")], ["tab --formula --installed-on-request jq"])
+        self.assertLess(calls.index("tab --formula --installed-on-request jq"), calls.index("cleanup --prune=all"))
+
+    def test_a_cask_of_the_same_name_does_not_fail_the_mark(self):
+        """REGRESSION (sd:16170). Homebrew gained a cask named as an
+        installed formula; the untyped mark took the cask, failed, and the
+        sweep skipped its cleanup."""
+        result = self.run_verb("upgrade", "--apply", MACHINE_SETUP_PROFILE="work",
+                               BREW_FORMULAE="jq", BREW_TWIN="jq")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("cleanup --prune=all", self.brew_calls())
 
     def test_a_failed_mark_skips_the_cleanup(self):
         """sd:8247: autoremove must not take a formula the sweep did not mark."""
         result = self.run_verb("upgrade", "--apply", MACHINE_SETUP_PROFILE="work",
-                               BREW_FORMULAE="jq", BREW_FAIL="tab --installed-on-request jq")
+                               BREW_FORMULAE="jq", BREW_FAIL="tab --formula --installed-on-request jq")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertNotIn("cleanup --prune=all", self.brew_calls())
