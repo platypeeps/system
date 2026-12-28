@@ -277,6 +277,14 @@ class ToolUpdates(unittest.TestCase):
                 self.update(code)
                 self.assert_in_use(program, "1.0.0" if code else "1.1.0")
 
+    def test_an_installed_server_that_does_not_answer_is_not_replaced(self) -> None:
+        program = self.server("npm", tools=["other"])
+        (self.fake / "1.0.0.json").write_text('{"dies": true}')
+        self.assertIn("1.0.0 -> 1.1.0 not installed: the installed copy gives nothing to compare with: "
+                      "the server ended before it answered initialize", self.update(1))
+        self.assertEqual(self.calls("npm install"), [])
+        self.assert_in_use(program, "1.0.0")
+
     def test_a_malformed_protocol_version_proves_nothing(self) -> None:
         for old, new in (("2024-11-05", "2025"), ("2024-11-05", "2025-01-99"), ("2024-11-05", 2025), ("1", "2024-11-05")):
             with self.subTest(old=old, new=new):
@@ -493,6 +501,17 @@ class ToolUpdates(unittest.TestCase):
                 self.assertIn(f"FAILED llama.cpp: {old[:9]} -> ", said)
                 self.assertIn(why, said)
                 self.assertEqual(self.llama_commit(), old[:9])
+
+    def test_a_llama_build_that_does_not_run_is_not_replaced(self) -> None:
+        self.llama()
+        self.commit(self.repo, source="new\n")
+        needs = self.repo / "build/bin/needs"
+        needs.write_text("elsewhere")  # as after a library moved
+        said = self.update(1)
+        self.assertIn("the build in use gives nothing to compare with", said)
+        self.assertIn("Library not loaded", said)
+        self.assertEqual(self.calls("cmake"), [])
+        self.assertTrue(needs.exists())
 
     def test_a_llama_build_waits_for_load_and_for_a_running_server(self) -> None:
         old = self.llama()

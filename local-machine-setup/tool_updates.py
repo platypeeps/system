@@ -247,8 +247,8 @@ def mcp_server(state: Path, folder: Path) -> str:
     command, env = started
     try:
         before = answers(command, env, state)
-    except Failed:
-        before = ("", set())  # nothing to lose: any copy that answers is better
+    except Failed as why:
+        raise Failed(f"{move} not installed: the installed copy gives nothing to compare with: {why}") from None
 
     def prove(place: Path) -> None:
         moved = [str(place) + part[len(str(folder)):] if part.startswith(f"{folder}/") else part for part in command]
@@ -360,8 +360,8 @@ def llama() -> str:
     head = git(repo, "rev-parse", "HEAD")
     try:
         old, devices = llama_facts(live)
-    except Failed:
-        old, devices = "unknown", set()  # a copy that does not run, as after a library moved
+    except Failed as why:
+        raise Failed(f"the build in use gives nothing to compare with; run llama-cpp.sh build: {why}") from None
     if head.startswith(old):
         return f"up to date at {old}"
     move = f"{old} -> {head[:9]}"
