@@ -2163,16 +2163,35 @@ follow_prompt() {
   flag "!!! agent-prompt.sh refresh --apply $p_what; the move stands; by hand: sh '$p_ap' diff, then capture <target> --apply or refresh --force"
 }
 
-# Fetches refspec $2 from checkout $1's origin, git's errors in $TMPD/err.
+# Fetches refspec $2 from checkout $1's origin within $3 seconds (300), git's
+# errors in $TMPD/err.
 # A failed fetch tries once more over https (st_github_https): the cron job's
 # agent may hold no key, and both repos are public (sd:7676). The retry
 # runs in a subshell, so its rewrite ends with it: the update follow runs
 # next must not send private repos over https. $TMPD/err keeps the first
 # fetch's error, the one a refusal names; the retry's goes to err.https.
 follow_fetch() {
-  bound_step 300 git -C "$1" $FG_GIT fetch -q origin "$2" < /dev/null 2> "$TMPD/err" && return 0
+  bound_step "${3:-300}" git -C "$1" $FG_GIT fetch -q origin "$2" < /dev/null 2> "$TMPD/err" && return 0
   [ "${REPO_SYNC_HTTPS:-}" != 1 ] || return 1
-  (st_github_https && bound_step 300 git -C "$1" $FG_GIT fetch -q origin "$2" < /dev/null 2> "$TMPD/err.https")
+  (st_github_https && bound_step "${3:-300}" git -C "$1" $FG_GIT fetch -q origin "$2" < /dev/null 2> "$TMPD/err.https")
+}
+
+# On a satellite, brings origin's default branch of system and the pack up to
+# date, for the worktrees cut from it (sd:16209); HEAD and the local branches
+# stay. It runs before follow, since a drain execs; the drained child does not
+# run it again. A fetch that fails is named, and the pin goes on.
+follow_heads() {
+  h_failed=
+  for h_name in system pack; do
+    h_dir=$(hub_dir "$h_name")
+    [ -n "$h_dir" ] || continue
+    h_def=$(pin_default "$h_dir") || h_def=main
+    if ! follow_fetch "$h_dir" "+refs/heads/$h_def:refs/remotes/origin/$h_def" 120; then
+      flag "!!! failed: cannot fetch origin's $h_def in $h_dir: $(grep -v '^\[step ' "$TMPD/err" | tail -1); a worktree cut from it starts at an old commit"
+      h_failed="$h_failed $h_name"
+    fi
+  done
+  [ -z "$h_failed" ] || echo "SD_REPORT_ATTENTION: repo-sync on $(hostname -s): origin's default branch was not fetched in$h_failed; the hub's pin is followed all the same"
 }
 
 # On a satellite, moves system and pack to the shas of the hub-pin tag on the
@@ -3577,6 +3596,7 @@ case "$1" in
     load_list
     if is_satellite && [ "${REPO_SYNC_LANES_HELD:-}" != 1 ]; then
       tiles_answer
+      follow_heads
     fi
     # A satellite asks for a refresh request first (sd:5108). Nothing pending,
     # or a hub that does not answer, runs follow as before: a laptop away from
@@ -3966,6 +3986,9 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              First it answers the hub's tile requests for this machine
              (satellite_tiles.py, pack sd:6387): it runs only an act line
              of its own place-tiles.conf and writes the result back.
+             Then it fetches origin's default branch of system and the pack,
+             which worktrees are cut from; HEAD and the local branches stay,
+             and a fetch that fails is named and stops nothing (sd:16209).
   test       run the regression suite in tests/ (unittest; override the
              interpreter with PYTHON). Covers reconcile, list and nightly
              against fixture trees and a stub sd-db; sync's clone path is not covered,

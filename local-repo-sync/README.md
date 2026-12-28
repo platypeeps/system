@@ -376,6 +376,12 @@ the move changed `SCHEMA_VERSION`,
 `follow` prints the hub's migrate note. A satellite never migrates: the hub's
 refresh migrated the hub's database before it pushed `hub-pin`.
 
+Before it follows, each run fetches origin's default branch of system and the
+pack into `refs/remotes/origin/`, each bounded at 120 s, since worktrees are
+cut from it (sd:16209). HEAD stays at the hub's pin, and a local `main` stays
+where it is. A fetch that fails prints a `!!!` line and one
+`SD_REPORT_ATTENTION` line, and follow goes on.
+
 One-time setup per satellite; `follow` itself detaches a checkout that is on
 a branch:
 
