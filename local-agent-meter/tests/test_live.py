@@ -217,6 +217,16 @@ ANSWERS = {
                 "balance": {"amount": 2250.0, "unit": "emails"},
                 "windows": [{"name": "emails", "used_percent": 25.0, "window_minutes": None,
                              "resets_at": "2026-12-01T00:00:00.000Z"}]}),
+    # Runpod's balance and billing answers (API reference v2, checked
+    # 2026-12-29); one answer here serves both calls (sd:16411).
+    "runpod": ("RUNPOD_API_KEY",
+               {"balanceAmount": 42.18, "billingMode": "PREPAID",
+                "records": [{"startTime": "2026-11-01T00:00:00Z", "totalAmount": 7.5}],
+                "metadata": {"query": {"startTime": "2026-11-01T00:00:00Z",
+                                       "endTime": "2026-12-01T00:00:00Z", "bucketSize": "month"},
+                             "recordCount": 1, "totals": {"totalAmount": 7.5}}},
+               {"spend": {"amount": 7.5, "unit": "usd", "period": "month", "resets_at": NEXT},
+                "balance": {"amount": 42.18, "unit": "usd"}}),
 }
 
 #: Values no number in an answer may be taken from.
@@ -2940,6 +2950,70 @@ class Twilio(unittest.TestCase):
             os.environ.pop("TWILIO_ENV_FILE", None)
             meter.read_one("twilio", None, None, NOW)
         self.assertEqual(seen.get("TWILIO_ENV_FILE"), "/elsewhere/twilio.env")
+
+
+class Runpod(unittest.TestCase):
+    """sd:16411: the balance and the month's spend, from two answers."""
+
+    BALANCE = {"balanceAmount": 42.18, "billingMode": "PREPAID"}
+    #: A month with no use: no records, and a total of 0.
+    BILLING = {"records": [], "metadata": {
+        "query": {"startTime": "2026-11-01T00:00:00Z", "endTime": "2026-12-01T00:00:00Z",
+                  "bucketSize": "month"},
+        "recordCount": 0, "totals": {"totalAmount": 0}}}
+
+    def read(self, balance=BALANCE, billing=BILLING, now=NOW, calls=None):
+        def fetch(url, headers=None, **_):
+            if calls is not None:
+                calls.append((url, headers))
+            answer = balance if url.endswith("/balance") else billing
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return usage_sources.read_provider("runpod", {"RUNPOD_API_KEY": SECRET}, fetch, now)
+
+    def test_balance_and_a_month_with_no_use_read_ok(self):
+        calls = []
+        got = self.read(calls=calls)
+        self.assertEqual((got["status"], got["balance"], got["spend"]), (
+            "ok", {"amount": 42.18, "unit": "usd"},
+            {"amount": 0.0, "unit": "usd", "period": "month", "resets_at": NEXT}), got)
+        headers = {"Authorization": "Bearer " + SECRET}
+        self.assertEqual(calls, [
+            ("https://api.runpod.io/v2/billing/balance", headers),
+            ("https://api.runpod.io/v2/billing?bucketSize=month&lastN=1", headers)])
+
+    def test_a_refusal_of_either_call_is_unknown(self):
+        for which in ("balance", "billing"):
+            with self.subTest(which=which):
+                got = self.read(**{which: ReadFailed("HTTP 403")})
+                self.assertEqual((got["status"], got["error"], got["balance"], got["spend"]),
+                                 ("unknown", "HTTP 403", None, None))
+
+    def test_a_missing_field_is_unknown_never_zero(self):
+        meta = self.BILLING["metadata"]
+        for bent in ({"balance": {"billingMode": "PREPAID"}}, {"billing": {"records": []}},
+                     {"billing": {"metadata": {"query": meta["query"], "totals": {}}}},
+                     {"billing": {"metadata": {"query": meta["query"]}}},
+                     {"billing": {"metadata": {"query": {}, "totals": meta["totals"]}}},
+                     {"billing": {"metadata": {"totals": meta["totals"]}}}):
+            with self.subTest(bent=bent):
+                got = self.read(**bent)
+                self.assertEqual((got["status"], got["balance"], got["spend"]),
+                                 ("unknown", None, None), got)
+
+    def test_a_month_other_than_now_is_unknown(self):
+        start = ("metadata", "query", "startTime")
+        for stamp in ("2026-10-01T00:00:00Z", "2026-12-01T00:00:00Z", "2025-11-01T00:00:00Z",
+                      "2026-11-02T00:00:00Z", "2026-11-01T00:00:00", "2026-11", "x", None, 5):
+            with self.subTest(stamp=stamp):
+                got = self.read(billing=put(self.BILLING, start, stamp))
+                self.assertEqual((got["status"], got["error"], got["spend"]),
+                                 ("unknown", "no total for this month", None), got)
+        # The month is UTC's, also from a clock in another zone.
+        late = datetime.datetime(2026, 10, 31, 20, 0, tzinfo=datetime.timezone(
+            -datetime.timedelta(hours=7)))
+        self.assertEqual(self.read(now=late)["status"], "ok")
 
 
 class MeterEnv(unittest.TestCase):
