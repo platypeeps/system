@@ -436,6 +436,28 @@ class ToolUpdates(unittest.TestCase):
 
     def test_a_copy_the_operator_put_in_place_of_an_unproven_one_stays(self) -> None:
         for when in ("after the first rename", "before the proof"):
+    def test_a_file_written_while_the_copies_are_swapped_is_not_lost(self) -> None:
+        for kind in ("npm", "venv"):
+            for when in ("before the rename", "in the old copy after it"):
+                with self.subTest(kind=kind, when=when):
+                    self.setUp()
+                    folder = self.server(kind).parents[2]
+                    real = tool_updates.swap
+
+                    def swap(live, box, check):
+                        def late() -> None:  # a client's server, whose folder moved under it
+                            (box / "old/state.db").write_text("mine")
+                            check()
+
+                        if when == "before the rename":
+                            (live / "state.db").write_text("mine")
+                        real(live, box, check if when == "before the rename" else late)
+
+                    with mock.patch.object(tool_updates, "swap", swap):
+                        self.assertEqual(self.update(1), "FAILED mcp example-mcp: 1.0.0 -> 1.1.0 not installed, "
+                                                         "the old copy stays: a fresh copy would lose state.db\n")
+                    self.assertEqual((folder / "state.db").read_text(), "mine")
+
             with self.subTest(when=when):
                 self.setUp()
                 folder = self.server("npm", newest="1.0.0").parents[2]

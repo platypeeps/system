@@ -323,10 +323,8 @@ def mcp_server(state: Path, folder: Path) -> str:
             install(folder, box / "new", moves)
             prove(box / "new")
             # Read again: the old copy, started above or by a client, may have written its state here.
-            made = {entry.name for entry in folder.iterdir()} - held - {".DS_Store"}
-            if made:
-                raise Failed(f"a fresh copy would lose {', '.join(sorted(made))}")
-            swap(folder, box, lambda: prove(folder))
+            loses_nothing(folder)
+            swap(folder, box, prove_in_place)
     except Failed as why:
         raise Failed(f"{move} not installed, the old copy stays: {why}", why.output) from None
     return f"updated {move}"
@@ -346,6 +344,16 @@ def mcp_folders() -> list[Path]:
 # kev
 
 def kev_status() -> tuple[int, str]:
+    def loses_nothing(old: Path) -> None:
+        made = {entry.name for entry in old.iterdir()} - own - {".DS_Store"}
+        if made:
+            raise Failed(f"a fresh copy would lose {', '.join(sorted(made))}")
+
+    def prove_in_place() -> None:
+        prove(folder)
+        # Once more, now that a new file lands in the new copy: one may have come just before the rename.
+        loses_nothing(box / "old")
+
     done = subprocess.run(bounded(60, "sh", ROOT / "local-kev/kev.sh", "status"), stdin=subprocess.DEVNULL,
                           capture_output=True, encoding="utf-8", errors="replace")
     return done.returncode, done.stdout.strip().removeprefix("kev: ")
