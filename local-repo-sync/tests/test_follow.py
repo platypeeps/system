@@ -717,6 +717,28 @@ class HubDeferTest(unittest.TestCase):
         self.assertEqual(befores, [f.head(system), f.head(pack)])
         self.assertEqual([], f.prompt_calls())
 
+    def test_hub_follow_waits_longer_once_the_deferral_is_old(self):
+        """NEW, sd:16263. A 60 s try never met a gap between two busy
+        lanes, so the hub stayed behind for hours: a deferral over 2 h old
+        waits a gate out, a young one still stops the lanes for 60 s only."""
+        for hours, wait in ((1, "60"), (3, "2700")):
+            with self.subTest(hours=hours):
+                f = self.fixture()
+                self.behind_pair(f)
+                marker = self.deferred(f)
+                old = marker.stat().st_mtime - hours * 3600
+                os.utime(marker, (old, old))
+                log = f.tmp / "waits"
+                stub = f.bin / "python3"
+                stub.write_text(f'#!/bin/sh\ncase "$*" in *"refresh_drain.py"*" refresh "*)'
+                                f' echo "$REPO_SYNC_DRAIN_WAIT" >> "{log}" ;; esac\nexec "{sys.executable}" "$@"\n')
+                stub.chmod(0o755)
+
+                f.run("follow", expect=0)
+
+                self.assertEqual([wait], log.read_text().split())
+                self.assertFalse(marker.exists())
+
     def test_hub_follow_old_marker_reports_once(self):
         """NEW. A marker over 6 h old gets one attention line, not one
         every five minutes."""
@@ -1747,6 +1769,47 @@ class FollowTest(unittest.TestCase):
         self.assertIn("pack already at the hub's pin", result.stdout)
         self.assertNotIn("lanes held", result.stdout)
         self.assertEqual([], f.make_calls())
+
+    def origin_mains(self, f, *repos):
+        return [f.git(repo, "rev-parse", "refs/remotes/origin/main") for repo in repos]
+
+    def test_follow_brings_origin_main_up_and_keeps_the_pin(self):
+        """NEW (sd:16209). Worktrees are cut from origin/main, which only the
+        hub's refresh fetched. It moves on a pass that moves the pair, on one
+        already at the pin and on one with no pin yet; the local main stays."""
+        for case in ("moves", "at the pin", "no pin"):
+            with self.subTest(case):
+                f = self.fixture()
+                system, pack, pinned = self.pair(f)
+                mains = [f.git(repo, "rev-parse", "refs/heads/main") for repo in (system, pack)]
+                if case == "moves":
+                    pinned = (f.advance_origin(system), f.advance_origin(pack))
+                if case != "no pin":
+                    f.set_hub_pin(system, pinned[0], pack=pinned[1])
+                later = [f.advance_origin(repo, path="later2") for repo in (system, pack)]
+
+                f.run("follow", expect=0)
+
+                self.assertEqual(later, self.origin_mains(f, system, pack))
+                self.assertEqual(pinned, (f.head(system), f.head(pack)))
+                self.assertEqual(mains, [f.git(repo, "rev-parse", "refs/heads/main") for repo in (system, pack)])
+
+    def test_a_failed_fetch_of_origin_main_is_named_and_the_pin_moves(self):
+        """NEW (sd:16209). Named for the report, the other checkout's too."""
+        f = self.fixture()
+        system, pack, _ = self.pair(f)
+        pinned = (f.advance_origin(system), f.advance_origin(pack))
+        f.set_hub_pin(system, pinned[0], pack=pinned[1])
+        f.wrap_git("before", "*'/a/system '*refs/heads/main:*", 'echo "fatal: no route" >&2; exit 128')
+
+        result = f.run("follow", expect=0)
+
+        self.assertEqual(pinned, (f.head(system), f.head(pack)))
+        self.assertIn(f"!!! failed: cannot fetch origin's main in {system}: fatal: no route", result.stdout)
+        said = [line for line in result.stdout.splitlines() if line.startswith("SD_REPORT_ATTENTION")]
+        self.assertEqual(1, len(said), result.stdout)
+        self.assertIn("origin's default branch was not fetched in system;", said[0])
+        self.assertEqual([pinned[1]], self.origin_mains(f, pack))
 
     def test_no_hub_pin_tag_is_a_no_op(self):
         """NEW. Until the hub pushes hub-pin, a satellite moves nothing."""
