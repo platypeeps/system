@@ -601,14 +601,17 @@ Get the standby ready, once:
    A slot timeout or a killed run writes nothing there.
 5. Run `machine-setup.sh promote` (a dry run) or `status`, and read the `hub-ready` block.
    Each line reads `ok`, `--` (cannot be read now) or `NOT-READY`; it is not counted as drift.
-   On a satellite with none of `sd-db-backup`, `sd-db-backup-hourly`, `offsite-verify` and `shadow-sync-hourly` (or its old name) outside the shared `cron-jobs/jobs/` (its host folder and any `CRON_JOBS_EXTRA_DIRS`), and no `SD_DB_BACKUP_HOURLY_DESTINATION`, `status` prints one `not a standby` line and checks nothing; `promote` still checks it all.
+   On a satellite with none of `sd-db-backup`, `sd-db-backup-hourly`, `offsite-verify` and `shadow-sync-hourly` (or its old name) outside the shared `cron-jobs/jobs/` (its host folder and any `CRON_JOBS_EXTRA_DIRS`), and no `SD_DB_BACKUP_HOURLY_DESTINATION` of its own (a default the shared job file falls back to is not one, sd:16208), `status` prints one `not a standby` line and checks nothing; `promote` still checks it all.
    - The gate line reads `ok` only for a pass under 8 days old; a failure, an older pass or no record is `NOT-READY`.
      A later try with no verdict adds "last try timed out" or "last try did not finish".
-   - The backup age line dates the snapshot `restore --newest` would restore: the newest that passes its checks, hashes included.
+   - In `status`, the backup age line dates the newest dated folder by its name and its manifest's time, and checks nothing else: a network share answers that in seconds (sd:16205).
+     A compressed snapshot reads as old as the start of its UTC day.
+   - In `promote`, the backup age line dates the snapshot `restore --newest` would restore: the newest that passes its checks, hashes included.
      The pack's `sd_db.backup.newest_restorable` picks it; a pack without it reads `--`, so update the pack.
      It reads `ok` while that snapshot's checkpoint is under 24 hours old.
      Older, it is `NOT-READY` while the hub answers, and `--` while the hub is down, since that snapshot is the best there is.
      A snapshot newer than this pack's schema is `NOT-READY` either way: `restore --newest` stops there, so update the pack.
+     Its checks stop at 180 seconds and then read `--`.
 
 Promote, once the hub is dead:
 

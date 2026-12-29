@@ -4,8 +4,8 @@ Use STE-Concise for replies and prose unless the user asks otherwise: active voi
 Lead with the answer or outcome; omit filler, preambles and closing summaries.
 Keep identifiers, paths and code unchanged, and accuracy and needed caveats over brevity.
 Report times in the machine's zone with its label, as `09:36 PST`, converting UTC (`Z`); keep raw timestamps in quoted output.
-**Keep every message to the operator brief and plain.** Shape it with the `i-have-adhd` skill; put detail in an `sd task note` or the dashboard, not a new file.
-Write external prose (posts, docs, PR bodies, mail) in the voice file this machine's section names, then edit with `no-ai-slop` and `sd-humanizer` calibrated to that file.
+**Keep every message to the operator brief and plain.** Shape it with `i-have-adhd` where installed; put detail in an `sd task note` or the dashboard, not a new file.
+Write external prose (posts, docs, PR bodies, mail) in the voice file this machine's section names, then edit with `no-ai-slop` where installed and `sd-humanizer` calibrated to that file.
 
 # Instruction files
 
@@ -26,7 +26,7 @@ Give every `grep -r` over `~/repos` `-D skip`: a FIFO blocks it.
 Use the GitHub MCP tools (`mcp__github__*`) for PRs, reviews, commits, contents and releases, `gh` only where they fall short or are down, Git for local state.
 Read merge state with `pull_request_read` `get`, not `list_pull_requests`.
 The server needs a classic PAT with `repo` scope, restarted after a token change; `search_repositories("is:private")` at `total_count: 0` means a bad token.
-Track work with `sd task add|note|status`, not GitHub issues, unless `sd-db repo list` shows github_issues on.
+Track work with `sd task add|note|status`, not GitHub issues, unless `sd db repo list` shows github_issues on.
 File an issue in an unmanaged repo only once the operator agrees; map it to one sd item (`--ref github:<owner>/<repo>#N`), write reporter-facing comments only, close it with the item.
 Without `sd today` output in context, run `sd today | head -40` before the first task.
 On the hub, an operator-started session triages open job alerts (`sd reports list --open`) first; builders, teammates and scheduled runs do not. Skip an alert whose latest `night-triage on` note is under 24 h old and starts `claims it`, `filed as` or `waits until`: a run holds or settled it; any other leaves it yours.
@@ -86,7 +86,7 @@ Never push the Aura checkout or open an upstream PR unasked.
 
 Make every slide deck a native Google Slides file, imported from the built pptx.
 Write generated HTML (reports, plans, reviews) to the gitignored `<repo>/docs/dashboard/` the sd dashboard reads; add the folder and `.gitignore` line if missing.
-Invoke the `hallmark` skill (`~/.agents/skills/hallmark`) before designing or changing a UI, dashboard page or HTML report; fit each design to its content.
+Invoke `hallmark` (`~/.agents/skills/hallmark`) where installed before designing or changing a UI, dashboard page or HTML report; fit design to content.
 Use Archify for architecture, workflow, sequence, data-flow and state diagrams that clarify a key relationship, never as decoration; without it, say so and use another format.
 
 # Other machines
