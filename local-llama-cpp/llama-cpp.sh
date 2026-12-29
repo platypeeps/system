@@ -258,8 +258,13 @@ wait_peer() {
 case "$1" in
   build)
     cd "$LLAMA_DIR"
-    cmake -B build -DGGML_METAL=ON -DGGML_RPC=ON -DLLAMA_CURL=ON -DCMAKE_BUILD_TYPE=Release
-    cmake --build build --config Release -j
+    # The weekly update (sd:16256) builds in LLAMA_BUILD_DIR and moves its bin/
+    # to build/bin. @loader_path lets a moved binary find its libraries;
+    # CMAKE_BUILD_RPATH_USE_ORIGIN does nothing on macOS.
+    cmake -B "${LLAMA_BUILD_DIR:-build}" -DGGML_METAL=ON -DGGML_RPC=ON -DLLAMA_CURL=ON -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_BUILD_RPATH=@loader_path
+    # shellcheck disable=SC2086 # unset, -j takes no number
+    cmake --build "${LLAMA_BUILD_DIR:-build}" --config Release -j ${LLAMA_BUILD_JOBS:-}
     ;;
   download)
     # Fetch into the llama.cpp model cache and exit. Do not use llama-server
@@ -345,7 +350,8 @@ Peer addresses come from $SYSTEM_TOOLS_CONFIG/llama-cpp/.env
 (copy .env.example there) or the environment:
 LLAMA_PERSONAL_ADDR, LLAMA_WORK_ADDR (Tailscale IPv4 of each node),
 LLAMA_WORK_MARKER_DIR (optional; its existence selects the work profile).
-Overrides: LLAMA_RPC_PEER, LLAMA_RPC_BIND, LLAMA_RPC_PORT, REPO_SYNC_PROFILE.
+Overrides: LLAMA_RPC_PEER, LLAMA_RPC_BIND, LLAMA_RPC_PORT, REPO_SYNC_PROFILE;
+for build, LLAMA_BUILD_DIR (default build) and LLAMA_BUILD_JOBS (default: no limit).
 HELPEOF
     exit 0
     ;;

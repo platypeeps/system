@@ -51,6 +51,43 @@ It also moves the workspace server to its newest upstream release with
 `workspace-mcp.sh update`, one bounded step (sd:16253). The report names the old
 and new version; a conflict or a rolled-back release needs attention
 (`local-workspace-mcp/README.md`).
+Then `tool_updates.py`, one bounded step, updates four more kinds of tool
+(sd:16256). It skips a tool the machine lacks, names old and new versions,
+keeps the old copy when the new one fails, and pushes nothing. It stages in a
+marked folder `.<name>.tool-updates` beside the copy in use and deletes nothing
+outside its marked folders. It refuses one without its mark, and a tool whose old
+copy does not run, as there is nothing to compare the new one with:
+
+- Each `~/.local/mcp-servers/<name>` with a `package.json` or a `.venv`: the
+  newest release goes into a fresh copy, started as `~/.claude.json` or
+  `~/.codex/config.toml` starts it. It replaces the old one only when it speaks
+  no older released protocol version, no tool name is gone and each input
+  schema has the shape of one (no keyword's value is judged). A server neither
+  file names is reported, not updated; a folder with other files is refused,
+  and so is a `.venv` with an extra, a package added by hand or one from
+  outside the registry: update that one by hand. The old copy moves to
+  `~/.local/mcp-servers/.<name>.old-copy/`: state a server kept inside
+  `node_modules` or `.venv` is only there. A new copy that fails once in use
+  moves there too, as it may hold state. The report names the copy's path, its
+  last day and how many copies that folder holds. Each weekly run, with a new
+  release or not, deletes a copy set aside more than 14 days ago, with any state
+  in it, and names it. The date is the one in the copy's folder name; a copy
+  with no date there stays. To keep one, move it out of that folder.
+- kev: `kev.sh install`, `agent-install` and `status` 0, else back to the old
+  commit. A kev that does not run is left alone; a broken one with no newer
+  commit to install is reported as failed.
+- llama.cpp: a niced build with 6 jobs in that folder, when the checkout's
+  commit is not the one `llama-server --version` names. Its `bin/` replaces
+  `build/bin` once it names that commit and every device. Files there that the
+  new build did not make stay, as after a build in place. The old `bin/`, and
+  a new one that fails once in use, move to `build/.bin.old-copy/`, as an MCP
+  server's do, and go after the same 14 days. It waits a week while load5 is
+  above 24 or `llama-server` runs.
+- prism: the newest upstream `vX.Y.Z` tag merged into `local/patches`, tested
+  and built in a temporary worktree. A conflict or a failed test changes neither
+  branch nor binary; after a conflict merged by hand, the next run builds it.
+  Anything but a regular file that names a prism version is refused.
+
 A step that fails because sudo has no terminal (a cask with a pkg installer,
 `mas upgrade`) is deferred, not failed: the report names each leftover as a
 command to run in a terminal, such as `brew upgrade --cask example-cask` (sd:5046).

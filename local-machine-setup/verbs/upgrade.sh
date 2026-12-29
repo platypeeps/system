@@ -462,6 +462,27 @@ workspace_update() {
   return "$w_rc"
 }
 
+# The MCP servers, kev, llama.cpp and prism (sd:16256), after the workspace
+# server in both paths. Adds its section to $tmp/workspace and one line per
+# failed tool to $tmp/workspace.finding; returns its code. A run the bound
+# ends leaves nothing broken: the next one puts back what it finds.
+tools_update() {
+  t_rc=0
+  run_step 14400 python3 "$DIR/tool_updates.py" > "$tmp/tools.out" 2>&1 || t_rc=$?
+  [ -s "$tmp/tools.out" ] || [ "$t_rc" -ne 0 ] || return 0
+  {
+    printf '\nweekly tool updates (exit %s):\n' "$t_rc"
+    sed 's/^/  /' "$tmp/tools.out"
+  } >> "$tmp/workspace"
+  [ "$t_rc" -ne 0 ] || return 0
+  sed -n 's/^FAILED /weekly update failed: /p' "$tmp/tools.out" > "$tmp/tools.finding"
+  # 1 is the updater's own code for a tool it named; any other ended it.
+  [ "$t_rc" -eq 1 ] && [ -s "$tmp/tools.finding" ] ||
+    echo "weekly tool updates ended early (exit $t_rc)" >> "$tmp/tools.finding"
+  cat "$tmp/tools.finding" >> "$tmp/workspace.finding"
+  return "$t_rc"
+}
+
 # The grant droppers that moved in this run, as report text in both paths
 # (sd:3062). No grants probe runs here: under job-launch its grant reaches
 # each child, so a probe measures nothing (sd:16223). The dashboard names a
@@ -494,10 +515,10 @@ upgrade_attention() {
 # after the sweep, and prints what got upgraded / what failed / what is still
 # pending, with the AI-app inventory capture and the grant droppers that
 # moved. When nothing is outdated it only captures the inventory and updates
-# the workspace server. Leftovers or a failed capture or server update print an
-# SD_REPORT_ATTENTION line, so the run's report reaches Reports and Today;
-# nothing is mailed (sd:3454). Exits 1 when the quiet-week capture or server
-# update failed.
+# the workspace server and the weekly tools. Leftovers or a failed capture or
+# update print an SD_REPORT_ATTENTION line, so the run's report reaches Reports
+# and Today; nothing is mailed (sd:3454). Exits 1 when the quiet-week capture
+# or an update failed.
 cmd_upgrade_report() {
   APPLY=1
   tmp=$(mktemp -d)
@@ -537,6 +558,7 @@ cmd_upgrade_report() {
     inventory_capture || rc=1
     cat "$tmp/inventory"
     workspace_update || rc=1
+    tools_update || rc=1
     cat "$tmp/workspace"
     grant_droppers
     cat "$tmp/workspace.finding" > "$tmp/findings"
@@ -554,6 +576,7 @@ cmd_upgrade_report() {
   inv_rc=0
   inventory_capture || inv_rc=1
   workspace_update || :
+  tools_update || :
 
   outdated_lists after
   : > "$tmp/wants.after"
