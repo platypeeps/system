@@ -7,7 +7,7 @@ Runs `codebase-memory-mcp` as a background service via macOS `launchd`. Starts a
   `${SYSTEM_TOOLS_LABEL_PREFIX:-local.system-tools}.codebase-memory-mcp`.
   This folder ships no plist; install one that runs `codebase-memory-mcp.sh run`.
 - UI: http://127.0.0.1:9749
-- Log: `codebase-memory-mcp.log` (this folder)
+- Log: `${XDG_STATE_HOME:-~/.local/state}/system/codebase-memory-mcp/codebase-memory-mcp.log`
 
 The daemon only starts through the explicit `run` subcommand; running the
 script with no arguments prints usage and exits without touching the daemon
@@ -58,7 +58,7 @@ command.
 ## Logs
 
 ```bash
-tail -f codebase-memory-mcp.log
+tail -f "${XDG_STATE_HOME:-$HOME/.local/state}/system/codebase-memory-mcp/codebase-memory-mcp.log"
 ```
 
 Log clears on every start/restart — only holds output since last boot of the service.
@@ -69,5 +69,5 @@ Port/UI flags live in `codebase-memory-mcp.sh`. Edit, then restart (`launchctl k
 
 ## Notes
 
-- Binary is an MCP stdio server — it exits immediately if stdin hits EOF. The script keeps stdin open via a FIFO (`${XDG_STATE_HOME:-~/.local/state}/system/codebase-memory-mcp/stdin.fifo`) so the process stays alive as a standalone daemon. The FIFO stays outside the checkout: in `~/repos` it blocked `grep -r`. `run` removes the old `.stdin.fifo` from this folder.
+- Binary is an MCP stdio server — it exits immediately if stdin hits EOF. The script keeps stdin open via a FIFO (`${XDG_STATE_HOME:-~/.local/state}/system/codebase-memory-mcp/stdin.fifo`) so the process stays alive as a standalone daemon. The FIFO stays outside the checkout: in `~/repos` it blocked `grep -r`. `run` removes the old `.stdin.fifo` and log from this folder.
 - If port 9749 is already in use by another manually-started instance, kill that process first (`lsof -i :9749`) before loading the agent.

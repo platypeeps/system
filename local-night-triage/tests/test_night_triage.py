@@ -190,7 +190,10 @@ class NightTriage(unittest.TestCase):
         self.tool(self.bin / "hostname", "#!/bin/sh\necho Node1\n")
         self.state = self.tmp / "sd.json"
         # CLAUDE_BIN set to the fake: an inherited one is the real model.
-        self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", SD_PACK_ROOT=str(self.tmp / "pack"),
+        # HOME is the case's own too: with TMPDIR under the operator's HOME
+        # the job takes this copy for a live checkout (st_run_state).
+        self.env = dict(os.environ, HOME=str(self.tmp / "home"),
+                        PATH=f"{self.bin}:{os.environ['PATH']}", SD_PACK_ROOT=str(self.tmp / "pack"),
                         CLAUDE_BIN=str(self.bin / "claude"),
                         FAKE_SD_STATE=str(self.state), CLAUDE_ARGS=str(self.tmp / "args"),
                         CLAUDE_STDIN=str(self.tmp / "prompt"), CLAUDE_REPLY=str(self.tmp / "reply"),
@@ -245,6 +248,46 @@ class NightTriage(unittest.TestCase):
         self.assertIn("Followup #41: the rerun passed", self.comments("1")[0])
         self.assertIsNotNone(item["notes"][0]["resolved_at"])
         self.assertFalse((self.folder / "state/claims").exists())
+
+    def test_a_checkout_under_home_keeps_its_state_under_home(self):
+        """sd:16222: the claims file an earlier run left in the checkout
+        moves and is still released; nothing but .gitkeep stays there."""
+        alert = self.left_claim()
+        (self.folder / "state/.gitkeep").touch()
+        (self.folder / "state/2026-01-01.reply").write_text("an older reply")
+        self.given({"1": alert}, [])
+        state = self.tmp / ".local/state/system/night-triage"
+        result = self.run_job(HOME=str(self.tmp))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.notes("1", "claim released")), 1)
+        self.assertEqual([p.name for p in (self.folder / "state").iterdir()], [".gitkeep"])
+        self.assertEqual(sorted(p.name for p in state.iterdir()), ["2026-01-01.reply", f"{day(0)}.reply"])
+        # A run that ends with a note unwritten keeps its claims there too.
+        (state / "claims").write_text("1 800\n")
+        self.assertNotEqual(self.run_job(HOME=str(self.tmp), FAKE_SD_DOWN="task").returncode, 0)
+        self.assertEqual((state / "claims").read_text(), "1 800\n")
+        self.assertEqual([p.name for p in (self.folder / "state").iterdir()], [".gitkeep"])
+
+    def test_a_case_under_the_operators_home_writes_nothing_there(self):
+        """sd:16222 review: with TMPDIR under HOME the copy looked like the
+        operator's checkout, and a case wrote the real day's reply."""
+        home = self.tmp / "operator"
+        (home / "tmp").mkdir(parents=True)
+        with mock.patch.dict(os.environ, HOME=str(home)), mock.patch.object(tempfile, "tempdir", str(home / "tmp")):
+            result = NightTriage("test_a_fixed_alert_with_evidence_is_acknowledged").run()
+        self.assertEqual((result.testsRun, result.errors), (1, []))
+        self.assertEqual([p.name for p in home.iterdir()], ["tmp"])
+        self.assertTrue(result.wasSuccessful(), result.failures)
+
+    def test_a_state_move_that_is_refused_stops_the_run_before_any_claim(self):
+        self.given({"1": self.left_claim()}, [])
+        (self.tmp / ".local/state/system").mkdir(parents=True)
+        (self.tmp / ".local/state/system/night-triage").write_text("a file where the folder goes")
+        result = self.run_job(HOME=str(self.tmp))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("the new path is no plain folder", result.stderr)
+        self.assertEqual(json.loads(self.state.read_text())["log"], [])
+        self.assertEqual((self.folder / "state/claims").read_text(), "1 800\n")
 
     def test_an_action_note_after_the_pack_rename_is_judged_and_resolved(self):
         # Pack sd:11276 renames the note kind followup to action, and

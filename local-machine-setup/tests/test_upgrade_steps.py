@@ -216,12 +216,12 @@ printf '%s\n' "$@" -- >> "$NOTIFY_LOG"
 [ -z "$NOTIFY_FAIL" ]
 """
 
-# The vault-grant probe. GRANTS_OUT is what it prints, GRANTS_RC its exit.
+# The pack's dashboard: no verb here runs it (sd:16223); a call is logged
+# into brew's log and names a lost grant.
 DASHBOARD_STUB = r"""#!/bin/sh
-[ "$1" = grants ] || exit 2
-echo "grants" >> "$BREW_LOG"
-printf '%s\n' "${GRANTS_OUT:-DASHBOARD_PYTHON python3: ok, lists the vault}"
-exit "${GRANTS_RC:-0}"
+echo "dashboard $*" >> "$BREW_LOG"
+echo "Grant Full Disk Access to /opt/homebrew/bin/python3 in System Settings"
+exit 1
 """
 
 # The AI-app inventory capture. AI_APPS_OUT is what it prints, AI_APPS_RC its
@@ -264,11 +264,6 @@ echo "sudo: a terminal is required to read the password; either use the -S optio
 echo "sudo: a password is required" >&2
 exit 1
 """
-
-REFUSED = ("SD_DASHBOARD_PYTHON /opt/homebrew/bin/python3: cannot read /vault — macOS is asking for "
-           "Documents access and nothing under launchd can answer the prompt. Grant Full Disk "
-           "Access to /opt/homebrew/bin/python3 in System Settings > Privacy & Security, then "
-           "restart the agent.")
 
 OMLX_LINE = "Error: An exception occurred within a child process: SystemExit: exit"
 OMLX_TEXT = "==> Upgrading omlx\nError: An exception occurred within a child process:\n  SystemExit: exit\n"
@@ -475,85 +470,38 @@ class UpgradeStepTest(unittest.TestCase):
         self.assertRegex(found[-1], r"^upgrade sweep failed \[\d+\]$")
         self.assertEqual(self.sends(), [])
 
-    def test_the_report_carries_the_grants_result(self):
-        """sd:3062: the weekly report says whether the vault grants held."""
+    def assertNoGrantsStep(self, result):
+        self.assertEqual([c for c in self.brew_calls() if c.startswith("dashboard")], [])
+        self.assertNotIn("dashboard.sh", result.stdout + result.stderr)
+        self.assertNotIn("TCC", result.stdout)
+
+    def test_the_report_runs_no_grants_probe_and_names_the_grant_droppers(self):
+        """sd:16223: the job runs under job-launch, whose grant reaches each
+        child, so the probe measured nothing. The report still names a moved
+        python and Claude Code binary, as text and not as a finding."""
         cellar = pathlib.Path(self.tmp.name) / "Cellar"
         (cellar / "python@3.14/3.14.0").mkdir(parents=True)
-        result = self.run_verb("upgrade-report", BREW_CELLAR=str(cellar),
-                               BREW_NEW_PYTHON=str(cellar / "python@3.14/3.14.1"))
-
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.sends(), [])
-        self.assertIn("TCC grants (dashboard.sh grants, exit 0)", result.stdout)
-        self.assertIn("DASHBOARD_PYTHON python3: ok, lists the vault", result.stdout)
-        self.assertIn(f"new python Cellar path: {cellar}/python@3.14/3.14.1", result.stdout)
-
-    def test_a_missing_grant_names_what_to_regrant_and_needs_attention(self):
-        """sd:3062: the report names the binary and the permission, and
-        sd:3454 sends it to Reports and Today instead of a push; the job
-        still exits 0."""
         caskroom = self.claude_moves_to("1.0.0", "1.0.1")
-        result = self.run_verb("upgrade-report", GRANTS_OUT=REFUSED, GRANTS_RC="1", NOTIFY_FAIL="1",
+        result = self.run_verb("upgrade-report", BREW_CELLAR=str(cellar),
+                               BREW_NEW_PYTHON=str(cellar / "python@3.14/3.14.1"),
                                BREW_GREEDY_CASK="claude-code@latest", BREW_CASKS_DONE="1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.sends(), [])
-        self.assertIn("  Full Disk Access: /opt/homebrew/bin/python3", result.stdout)
-        self.assertIn(f"Claude Code: {caskroom / '1.0.0/claude'} -> {caskroom / '1.0.1/claude'}", result.stdout)
-        self.assertIn("TCC grants (dashboard.sh grants, exit 1)", result.stdout)
-        self.assertEqual(self.findings(result), ["still outdated (formula): example-formula",
-                                                 "TCC re-grant needed: Full Disk Access: /opt/homebrew/bin/python3"])
+        self.assertNoGrantsStep(result)
+        self.assertIn("grant droppers that changed — check their grants:\n"
+                      f"  Claude Code: {caskroom / '1.0.0/claude'} -> {caskroom / '1.0.1/claude'}\n"
+                      f"  new python Cellar path: {cellar}/python@3.14/3.14.1\n", result.stdout)
+        self.assertEqual(self.findings(result), ["still outdated (formula): example-formula"])
 
-    def test_a_satellite_skips_the_grants_probe(self):
-        """sd:8248: a satellite runs no dashboard and has no vault, so the
-        probe could never pass there."""
-        hub = self.home / ".config/sd/hub.json"
-        hub.parent.mkdir(parents=True)
-        hub.write_text('{"host": "hub.example.test"}\n')
-        result = self.run_verb("upgrade-report", BREW_QUIET="1", GRANTS_OUT=REFUSED, GRANTS_RC="1")
-
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn("grants", self.brew_calls())
-        self.assertIn("TCC grants: skipped: satellite runs no dashboard", result.stdout)
-        self.assertEqual(self.attention(result), [])
-
-    def test_a_quiet_week_with_a_missing_grant_needs_attention_and_exits_0(self):
-        """The grants probe runs in a quiet week too."""
-        result = self.run_verb("upgrade-report", BREW_QUIET="1", GRANTS_OUT=REFUSED, GRANTS_RC="1")
+    def test_a_quiet_week_runs_no_grants_probe(self):
+        result = self.run_verb("upgrade-report", BREW_QUIET="1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("nothing outdated", result.stdout)
-        self.assertEqual(self.sends(), [])
-        self.assertIn("  Full Disk Access: /opt/homebrew/bin/python3", result.stdout)
-        self.assertEqual(len(self.attention(result)), 1, result.stdout)
-
-    def test_a_grant_still_to_redo_after_the_update_night_keeps_the_reason(self):
-        """sd:4182: the upgrade that dropped the grant shows only on its own
-        night; the grant still to redo the next night is the same finding.
-        The cask moves in the sweep, and the stub's upgrade clears the
-        outdated list, so the next night is quiet (sd:4738)."""
-        caskroom = self.claude_moves_to("1.0.0", "1.0.1")
-        update_night = self.run_verb("upgrade-report", BREW_UPGRADES_ALL="1", GRANTS_OUT=REFUSED, GRANTS_RC="1",
-                                    BREW_GREEDY_CASK="claude-code@latest", BREW_CASKS_DONE="1")
-        next_night = self.run_verb("upgrade-report", GRANTS_OUT=REFUSED, GRANTS_RC="1")
-        self.assertIn(f"Claude Code: {caskroom / '1.0.0/claude'} -> {caskroom / '1.0.1/claude'}", update_night.stdout)
-        self.assertNotIn(f"-> {caskroom / '1.0.1/claude'}", next_night.stdout)
-        self.assertIn("nothing outdated", next_night.stdout)
-        self.assertEqual(self.findings(update_night), ["TCC re-grant needed: Full Disk Access: /opt/homebrew/bin/python3"])
-        self.assertEqual(self.attention(next_night), self.attention(update_night))
-
-    def test_another_grant_to_redo_gives_another_reason(self):
-        """sd:4182 review round 1, class pass: each producer's checksum must
-        read inputs that exist and move with their content at the same
-        count. One grant to redo for another binary is another finding."""
-        python = self.run_verb("upgrade-report", BREW_QUIET="1", GRANTS_OUT=REFUSED, GRANTS_RC="1")
-        node = self.run_verb("upgrade-report", BREW_QUIET="1", GRANTS_RC="1",
-                             GRANTS_OUT=REFUSED.replace("/opt/homebrew/bin/python3", "/opt/homebrew/bin/node"))
-        for run in (python, node):
-            self.assertNotIn("No such file", run.stderr)
-            [finding] = self.findings(run)
-            self.assertRegex(finding, r"^TCC re-grant needed: Full Disk Access: /opt/homebrew/bin/\S+$")
-        self.assertNotEqual(self.attention(node), self.attention(python))
+        self.assertNoGrantsStep(result)
+        self.assertNotIn("grant droppers", result.stdout)
+        self.assertEqual(self.attention(result), [])
 
     def test_a_failed_sweep_step_needs_attention_with_nothing_left(self):
         """Review of sd:3537: a failed `brew cleanup` with every package
@@ -648,16 +596,7 @@ class UpgradeStepTest(unittest.TestCase):
         both = self.attention(self.run_verb("upgrade-report", BREW_OUTDATED="example-tool", BREW_GREEDY_CASK="example-tool"))
         self.assertEqual(sorted(both), sorted(formula + cask))
 
-    def test_an_inconclusive_probe_is_reported_and_needs_no_attention(self):
-        """Exit 3 is not a missing grant: the report says so and asks nothing."""
-        result = self.run_verb("upgrade-report", BREW_QUIET="1",
-                               GRANTS_OUT="inconclusive: /bin/ls lists the vault too", GRANTS_RC="3")
-
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("inconclusive: /bin/ls lists the vault too", result.stdout)
-        self.assertEqual(self.attention(result), [])
-
-    def test_the_inventory_capture_runs_after_the_upgrades_and_before_the_grants(self):
+    def test_the_inventory_capture_runs_after_the_upgrades(self):
         """sd:3062: the weekly run takes over the retired ai-apps-nightly, and
         its mail carries the capture's diff."""
         result = self.run_verb("upgrade-report", AI_APPS_OUT="  + claude-code|skill|example")
@@ -665,15 +604,13 @@ class UpgradeStepTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = self.brew_calls()
         self.assertLess(calls.index("cleanup --prune=all"), calls.index("ai-apps capture"))
-        self.assertLess(calls.index("ai-apps capture"), calls.index("grants"))
         self.assertIn("ai-apps inventory:", result.stdout)
         self.assertIn("+ claude-code|skill|example", result.stdout)
 
-    def test_a_failed_capture_needs_attention_and_the_grants_still_run(self):
+    def test_a_failed_capture_needs_attention(self):
         result = self.run_verb("upgrade-report", AI_APPS_OUT="opencode.json does not parse", AI_APPS_RC="1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("grants", self.brew_calls())
         self.assertRegex(self.findings(result)[-1], r"^inventory capture failed \[\d+\]$")
         self.assertIn("ai-apps inventory capture FAILED (exit 1)", result.stdout)
 
@@ -683,7 +620,6 @@ class UpgradeStepTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("ai-apps capture", self.brew_calls())
-        self.assertIn("grants", self.brew_calls())
         self.assertIn("ai-apps inventory capture FAILED (exit 1)", result.stdout)
 
     def test_the_report_names_the_workspace_servers_old_and_new_version(self):
@@ -700,7 +636,7 @@ class UpgradeStepTest(unittest.TestCase):
                 self.assertRegex(result.stderr, r"workspace-mcp\.sh update \(bound 3600s\)")
                 self.assertEqual(self.attention(result), [])
 
-    def test_a_failed_workspace_update_needs_attention_and_the_grants_still_run(self):
+    def test_a_failed_workspace_update_needs_attention_and_the_grant_droppers_are_still_read(self):
         said = "  conflict: main.py\nworkspace-mcp: v1.1.0 conflicts with local in 1 file(s)"
         for quiet, code in (("", 0), ("1", 1)):
             with self.subTest(quiet=quiet):
@@ -709,7 +645,7 @@ class UpgradeStepTest(unittest.TestCase):
                                        WORKSPACE_OUT=said, WORKSPACE_RC="1")
 
                 self.assertEqual(result.returncode, code, result.stdout + result.stderr)
-                self.assertIn("grants", self.brew_calls())
+                self.assertEqual(self.brew_calls()[-1], "--cellar")
                 self.assertIn("    conflict: main.py\n", result.stdout)
                 self.assertEqual(self.findings(result), ["workspace-mcp update failed (exit 1): "
                                                          "v1.1.0 conflicts with local in 1 file(s)"])

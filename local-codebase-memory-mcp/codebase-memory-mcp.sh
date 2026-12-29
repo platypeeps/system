@@ -12,7 +12,8 @@ usage: codebase-memory-mcp.sh run
 
   run   run the codebase-memory-mcp daemon (UI on :9749) in the foreground
         with a FIFO stdin ($XDG_STATE_HOME/system/codebase-memory-mcp/,
-        default ~/.local/state); stdout/stderr replace codebase-memory-mcp.log.
+        default ~/.local/state); stdout/stderr replace
+        codebase-memory-mcp.log in that folder.
         This is what launchd invokes (<prefix>.codebase-memory-mcp) —
         the daemon is normally already running, and a second copy exits when
         the port is taken.
@@ -43,15 +44,17 @@ CBM_SQLITE_MMAP_SIZE=0
 export CBM_SQLITE_MMAP_SIZE
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
-LOG="$DIR/codebase-memory-mcp.log"
-# The FIFO lives outside the checkout: in ~/repos it blocked `grep -r` for hours.
+# The FIFO and the log live outside the checkout (AGENTS.md convention 4):
+# in ~/repos the FIFO blocked `grep -r` for hours.
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/system/codebase-memory-mcp"
 FIFO="$STATE/stdin.fifo"
+LOG="$STATE/codebase-memory-mcp.log"
 
+mkdir -p "$STATE"
 exec > "$LOG" 2>&1
 
-rm -f "$DIR/.stdin.fifo"
-mkdir -p "$STATE"
+# Left by an older version; each start emptied that log too.
+rm -f "$DIR/.stdin.fifo" "$DIR/codebase-memory-mcp.log"
 [ -p "$FIFO" ] || mkfifo "$FIFO"
 exec 3<>"$FIFO"
 

@@ -427,10 +427,9 @@ grant_paths() {
   fi
 }
 
-# The AI-app inventory, captured after the upgrades and before the grants
-# probe, in both paths: this run holds the only capture (sd:3062). Writes
-# $tmp/inventory, the mail's section, and returns capture's code; the
-# caller reports a failure and goes on to the probe.
+# The AI-app inventory, captured after the upgrades, in both paths: this run
+# holds the only capture (sd:3062). Writes $tmp/inventory, the report's
+# section, and returns capture's code; the caller reports a failure.
 inventory_capture() {
   i_rc=0
   run_step 600 sh "$ROOT/local-ai-apps/ai-apps.sh" capture > "$tmp/inventory.out" 2>&1 || i_rc=$?
@@ -463,79 +462,42 @@ workspace_update() {
   return "$w_rc"
 }
 
-# After the sweep, in both paths (sd:3062): run the dashboard's vault-grant
-# probe and write $tmp/grants, the mail's section. $tmp/regrant gets one line
-# per binary that lost Full Disk Access, and $tmp/changed the grant droppers
-# that moved. This job runs under launchd, where the probe's answer is the
-# binary's own. A missing grant is a push, not a failed job.
-grants_report() {
+# The grant droppers that moved in this run, as report text in both paths
+# (sd:3062). No grants probe runs here: under job-launch its grant reaches
+# each child, so a probe measures nothing (sd:16223). The dashboard names a
+# lost grant on the first vault tile.
+grant_droppers() {
   grant_paths after
-  : > "$tmp/changed"
-  if [ -s "$tmp/claude.after" ] && ! cmp -s "$tmp/claude.before" "$tmp/claude.after"; then
-    printf '  Claude Code: %s -> %s\n' "$(cat "$tmp/claude.before")" "$(cat "$tmp/claude.after")" >> "$tmp/changed"
-  fi
-  comm -13 "$tmp/python.before" "$tmp/python.after" | sed 's/^/  new python Cellar path: /' >> "$tmp/changed"
-  # A satellite runs no dashboard (SD_HUB_ONLY_AGENTS) and has no vault, so
-  # the probe could never pass there (sd:8248).
-  if (load_profile) >/dev/null 2>&1; then load_profile; fi
-  if is_satellite && ! hub_holder; then
-    : > "$tmp/regrant"
-    g_head='TCC grants: skipped: satellite runs no dashboard'
-    : > "$tmp/grants.out"
-  else
-    g_rc=0
-    run_step 300 sh "$SD_PACK_ROOT/dashboard/dashboard.sh" grants > "$tmp/grants.out" 2>&1 || g_rc=$?
-    sed -n 's/.*Grant Full Disk Access to \(.*\) in System Settings.*/  Full Disk Access: \1/p' \
-      "$tmp/grants.out" > "$tmp/regrant"
-    g_head="TCC grants (dashboard.sh grants, exit $g_rc):"
-  fi
   {
-    printf '\n%s\n' "$g_head"
-    sed 's/^/  /' "$tmp/grants.out"
-    if [ -s "$tmp/changed" ]; then
-      printf '\ngrant droppers that changed — check their grants:\n'
-      cat "$tmp/changed"
+    if [ -s "$tmp/claude.after" ] && ! cmp -s "$tmp/claude.before" "$tmp/claude.after"; then
+      printf '  Claude Code: %s -> %s\n' "$(cat "$tmp/claude.before")" "$(cat "$tmp/claude.after")"
     fi
-  } > "$tmp/grants"
-}
-
-# When a grant is missing, print what to re-grant; the caller's
-# SD_REPORT_ATTENTION line takes the run's report to Reports and Today (sd:3454).
-grants_push() {
-  [ -s "$tmp/regrant" ] || return 0
-  {
-    printf 'Re-grant in System Settings > Privacy & Security on %s:\n' "$(hostname -s)"
-    cat "$tmp/regrant"
-    if [ -s "$tmp/changed" ]; then
-      printf '\nChanged this run:\n'
-      cat "$tmp/changed"
-    fi
-  } > "$tmp/push"
-  cat "$tmp/push"
+    comm -13 "$tmp/python.before" "$tmp/python.after" | sed 's/^/  new python Cellar path: /'
+  } > "$tmp/changed"
+  [ -s "$tmp/changed" ] || return 0
+  printf '\ngrant droppers that changed — check their grants:\n'
+  cat "$tmp/changed"
 }
 
 # One SD_REPORT_ATTENTION line per finding: each line of $tmp/findings (what
-# is left, and a failed step with a checksum of its output) and each grant to
-# redo, not the date. It leaves out $tmp/changed, the update that dropped a
-# grant: it names only the night of the update, and the grant stays to redo
-# after it. The ingest's reason is the run's set of lines: the same set folds
-# into the open report, a smaller one folds into it too (pack sd:4658), and a
+# is left, and a failed step with a checksum of its output), not the date. The
+# ingest's reason is the run's set of lines: the same set folds into the open
+# report, a smaller one folds into it too (pack sd:4658), and a
 # new finding opens its own report and closes the older one on this host, with
 # the exceptions local-cron-jobs/README.md names (pack sd:4641). The host
 # stays in each line, as every host files under one job name.
 upgrade_attention() {
-  { cat "$tmp/findings"; sed 's/^ */TCC re-grant needed: /' "$tmp/regrant"; } |
-    awk -v p="SD_REPORT_ATTENTION: upgrade on $(hostname -s): " 'NF { print p $0 }'
+  awk -v p="SD_REPORT_ATTENTION: upgrade on $(hostname -s): " 'NF { print p $0 }' "$tmp/findings"
 }
 
 # Cron flavor of upgrade: forces --apply, diffs the outdated lists before and
 # after the sweep, and prints what got upgraded / what failed / what is still
-# pending, with the AI-app inventory capture and the TCC grants probe's
-# result. When nothing is outdated it only captures the inventory, updates the
-# workspace server and probes the grants. Leftovers, a failed capture or
-# server update, or a missing grant print an SD_REPORT_ATTENTION line, so the
-# run's report reaches Reports and Today; nothing is mailed (sd:3454). Exits 1
-# when the quiet-week capture or server update failed.
+# pending, with the AI-app inventory capture and the grant droppers that
+# moved. When nothing is outdated it only captures the inventory and updates
+# the workspace server. Leftovers or a failed capture or server update print an
+# SD_REPORT_ATTENTION line, so the run's report reaches Reports and Today;
+# nothing is mailed (sd:3454). Exits 1 when the quiet-week capture or server
+# update failed.
 cmd_upgrade_report() {
   APPLY=1
   tmp=$(mktemp -d)
@@ -576,9 +538,7 @@ cmd_upgrade_report() {
     cat "$tmp/inventory"
     workspace_update || rc=1
     cat "$tmp/workspace"
-    grants_report
-    cat "$tmp/grants"
-    grants_push
+    grant_droppers
     cat "$tmp/workspace.finding" > "$tmp/findings"
     if [ -n "$failed" ]; then
       rc=1
@@ -598,7 +558,6 @@ cmd_upgrade_report() {
   outdated_lists after
   : > "$tmp/wants.after"
   [ ! -s "$tmp/wants.before" ] || formula_wants > "$tmp/wants.after" || echo missing >> "$tmp/unknown.after"
-  grants_report
 
   {
     printf 'machine-setup upgrade report — %s on %s\n' \
@@ -649,11 +608,10 @@ cmd_upgrade_report() {
     fi
     cat "$tmp/inventory"
     cat "$tmp/workspace"
-    cat "$tmp/grants"
+    grant_droppers
   } > "$tmp/body"
 
   cat "$tmp/body"
-  grants_push
   # A clean upgrade is a receipt, not a problem: leftovers, a failed sweep
   # step (brew cleanup) or a failed capture need attention.
   # One finding per line: each package left under its list's name, and a

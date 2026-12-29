@@ -265,24 +265,68 @@ backup_dest() { # name
   printf '%s\n' "$bd_to"
 }
 
-# Moves a .bak- or .pre- copy left beside a config file into this machine's
-# backups folder, its clock restarted so it gets its 30 days there, then
-# removes copies older than that. Runs with every update --apply (sd:6731).
+# Does a repository hold this file? 0 yes, 1 no, 2 git cannot tell. Asks each
+# .git at or above the file by its path: left to look for one, git skips a
+# damaged repository and answers from its parent. HEAD counts as well as the
+# index, and git reads a missing index as an empty one, so that is no answer.
+git_holds() { # file
+  gh_name=$(basename "$1") gh_dir=$(cd "$(dirname "$1")" 2>/dev/null && pwd -P) || return 2
+  gh_top=$gh_dir
+  while :; do
+    if [ -e "$gh_top/.git" ] || [ -L "$gh_top/.git" ]; then
+      set -- git -C "$gh_dir" --git-dir="$gh_top/.git" --work-tree="$gh_top" --literal-pathspecs
+      gh_rc=0
+      "$@" ls-files --error-unmatch --with-tree=HEAD -- "$gh_name" >/dev/null 2>&1 </dev/null || gh_rc=$?
+      [ "$gh_rc" -ne 0 ] || return 0
+      [ "$gh_rc" -eq 1 ] && [ -f "$("$@" rev-parse --path-format=absolute --git-path index 2>/dev/null)" ] || return 2
+    fi
+    [ "$gh_top" != / ] || return 1
+    gh_top=$(dirname "$gh_top")
+  done
+}
+
+# Moves a stamped .bak- or .pre- copy left anywhere under the config root into
+# this machine's backups folder, its clock restarted so it gets its 30 days
+# there, then removes copies older than that. Runs with every update --apply
+# (sd:6731, sd:16221). The copy's name there holds its folder, so a rollback
+# finds its tool. A file git tracks is no stray copy: the root can be a clone.
+# Nor is a live file such as hooks.pre-commit.yaml or .pre-commit-config.yaml:
+# a copy has its file's name before the mark (`?*`) and ends in its stamp, all
+# digits and hyphens after .bak-, a YYYY-MM-DD date after .pre-<why>-. A copy
+# with no stamp (.env.pre-rename) stays: its name cannot tell it from a live
+# file. Files only: a folder with such a name can be a checkout with
+# uncommitted work, so it is not moved, entered or removed, nor is a link.
+# Each file in a dotfiles .local/bin is a command (dotfile_list): not entered.
+# -H: the root can be a link. Both loops read one path a line, so a name
+# with a newline stays where it is: its second line would name another file, to
+# move or to remove.
 prune_backups() {
   [ "$APPLY" -eq 1 ] && [ -d "$CONFIG_DIR" ] || return 0
-  find "$CONFIG_DIR" -path "$CONFIG_DIR/backups" -prune -o -mindepth 1 -maxdepth 2 \
-      \( -name '*.bak-*' -o -name '*.pre-*' \) -print 2>/dev/null |
+  pb_nl='
+'
+  case "$SYSTEM_TOOLS_CONFIG" in *"$pb_nl"*) return 0 ;; esac
+  pb_root=${SYSTEM_TOOLS_CONFIG%/}
+  find -H "$pb_root" -mindepth 1 \( -name .git -o -name "*$pb_nl*" -o -path "$pb_root/machine-setup/backups" \
+      -o -path '*/.local/bin' \) -prune -o \
+      \( -name '?*.bak-[0-9]*' ! -name '*.bak-*[!0-9-]*' -o -name '?*.pre-*-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]' \) -prune -type f -print 2>/dev/null |
     while IFS= read -r pb; do
-      mkdir -p "$BACKUP_DIR" && pb_to=$(backup_dest "$(basename "$pb")") &&
-        touch "$pb" && mv "$pb" "$pb_to" &&
-        echo "  moved   ${pb#"$CONFIG_DIR"/} to backups/$(basename "$BACKUP_DIR")/$(basename "$pb_to")" ||
+      pb_rel=${pb#"$pb_root"/} pb_rc=0
+      git_holds "$pb" || pb_rc=$?
+      [ "$pb_rc" -ne 0 ] || continue
+      if [ "$pb_rc" -ne 1 ]; then
+        echo "  kept    $pb_rel: git cannot tell whether it is tracked"
+        continue
+      fi
+      mkdir -p "$BACKUP_DIR" && pb_to=$(backup_dest "$(state_key "$pb_rel")") &&
+        touch -h "$pb" && mv "$pb" "$pb_to" &&
+        echo "  moved   $pb_rel to machine-setup/backups/$(basename "$BACKUP_DIR")/$(basename "$pb_to")" ||
         note_failure "move $pb to $BACKUP_DIR" "$?"
     done
   [ -d "$BACKUP_DIR" ] || return 0
-  find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -mtime +30 -print 2>/dev/null |
+  find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type f ! -name "*$pb_nl*" -mtime +30 -print 2>/dev/null |
     while IFS= read -r pb; do
-      rm -rf "$pb" && echo "  pruned  backups/$(basename "$BACKUP_DIR")/$(basename "$pb") (older than 30 days)" ||
-        note_failure "rm -rf $pb" "$?"
+      rm -f "$pb" && echo "  pruned  backups/$(basename "$BACKUP_DIR")/$(basename "$pb") (older than 30 days)" ||
+        note_failure "rm -f $pb" "$?"
     done
 }
 

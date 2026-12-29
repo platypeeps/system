@@ -20,7 +20,8 @@ into `<config>/cron-jobs/jobs/`, list `night-triage` in the machine's
 
 ## Steps
 
-1. **Release.** For each claim an earlier run left in `state/claims`
+1. **Release.** For each claim an earlier run left in
+   `~/.local/state/system/night-triage/claims`
    whose latest note from this job is still its claim, a note releases
    it. An `sd` failure keeps the claim in the file and stops the run with
    exit 1.
@@ -28,7 +29,7 @@ into `<config>/cron-jobs/jobs/`, list `night-triage` in the machine's
    this machine (lower-cased `hostname -s`) is claimed with a note,
    `night-triage on <host> claims it`, written with `--if-revision`. A
    report takes no `sd task status`: the pack refuses every move of the
-   `report` kind. The row goes into `state/claims` before the note, so a
+   `report` kind. The row goes into that file before the note, so a
    crash between the two still leaves a row to release. An alert whose
    latest note from anyone but the ingest and this job is a claim
    (`claimed ...` or `<who> claims it`, in any case, but not one that
@@ -93,7 +94,8 @@ into `<config>/cron-jobs/jobs/`, list `night-triage` in the machine's
      gets a "not settled" note;
    - anything else: stays open with a "not settled" note.
 
-The raw reply stays as `state/<date>.reply`. `SD_PACK_ROOT` names the pack,
+The raw reply stays beside `claims` as `<date>.reply`. A run moves what an
+older checkout left in `state/` there. `SD_PACK_ROOT` names the pack,
 and `CLAUDE_BIN` names the claude binary.
 
 ## Failures

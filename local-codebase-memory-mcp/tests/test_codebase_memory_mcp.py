@@ -1,7 +1,6 @@
 """Tests for codebase-memory-mcp.sh run, with a stub binary.
 
-The script runs from a copy in a temporary folder, so the checkout's log is
-untouched. HOME holds a stub `~/.local/bin/codebase-memory-mcp` that reads
+The script runs from a copy in a temporary folder. HOME holds a stub `~/.local/bin/codebase-memory-mcp` that reads
 nothing and exits, so `run` returns at once. mkfifo exists on Linux too.
 """
 
@@ -25,7 +24,7 @@ class TheStdinFifo(unittest.TestCase):
         shutil.copy(SCRIPT, self.folder / SCRIPT.name)
         binary = self.tmp / "home" / ".local" / "bin" / "codebase-memory-mcp"
         binary.parent.mkdir(parents=True)
-        binary.write_text("#!/bin/sh\nexit 0\n")
+        binary.write_text("#!/bin/sh\necho started\n")
         binary.chmod(0o755)
         self.env = dict(os.environ, HOME=str(self.tmp / "home"), XDG_STATE_HOME=str(self.tmp / "state"))
 
@@ -44,6 +43,15 @@ class TheStdinFifo(unittest.TestCase):
         os.mkfifo(self.folder / ".stdin.fifo")
         self.assertEqual(self.run_script().returncode, 0)
         self.assertFalse((self.folder / ".stdin.fifo").exists())
+
+    def test_the_log_lives_beside_the_fifo_not_in_the_checkout(self):
+        """sd:16222: and the log an older run left in the checkout goes."""
+        (self.folder / "codebase-memory-mcp.log").write_text("an older run\n")
+        for _ in range(2):  # each start replaces the log
+            self.assertEqual(self.run_script().returncode, 0)
+            log = self.tmp / "state" / "system" / "codebase-memory-mcp" / "codebase-memory-mcp.log"
+            self.assertEqual(log.read_text(), "started\n")
+        self.assertEqual([p.name for p in self.folder.iterdir()], [SCRIPT.name])
 
 
 if __name__ == "__main__":
