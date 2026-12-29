@@ -206,16 +206,20 @@ def answers(command: list[str], env: dict[str, str], cwd: Path) -> tuple[str, se
                 page: dict[str, Any] = {}
                 while True:
                     listed = ask("tools/list", page)
-                    tools |= {tool["name"] for tool in listed["tools"]}
-                    if not listed.get("nextCursor"):
+                    offered, cursor = listed.get("tools"), listed.get("nextCursor")
+                    # A client drops the whole list for one tool that is not so.
+                    if not (isinstance(offered, list) and isinstance(cursor, (str, type(None))) and all(
+                            isinstance(tool, dict) and isinstance(tool.get("name"), str) and tool["name"]
+                            and isinstance(tool.get("inputSchema"), dict) for tool in offered)):
+                        raise Failed("the server's answer is no list of tools")
+                    tools |= {tool["name"] for tool in offered}
+                    if cursor is None:
                         return protocol, tools
-                    page = {"cursor": listed["nextCursor"]}
+                    page = {"cursor": cursor}
             finally:
                 server.terminate()
     except BrokenPipeError:
         raise Failed("the server ended before it was asked") from None
-    except (KeyError, TypeError):
-        raise Failed("the server's answer has no tool names") from None
 
 
 def npm_moves(folder: Path) -> list[tuple[str, str, str]]:

@@ -49,9 +49,10 @@ for line in sys.stdin:
         result = {{"protocolVersion": does.get("protocol", "2025-06-18"), "serverInfo": {{}}}}
     else:
         page = int(asked["params"].get("cursor", 0))
-        result = {{"tools": [{{"name": does["tools"][page]}}]}}
+        result = {{"tools": [{{"name": does["tools"][page], "inputSchema": {{"type": "object"}}}}]}}
         if page + 1 < len(does["tools"]):
             result["nextCursor"] = str(page + 1)
+        result = does.get("listed", result)
     print(json.dumps({{"jsonrpc": "2.0", "method": "notifications/message"}}), flush=True)
     print(json.dumps({{"jsonrpc": "2.0", "id": asked["id"], "result": result}}), flush=True)
 """
@@ -295,6 +296,26 @@ class ToolUpdates(unittest.TestCase):
                 program = self.server("npm", protocol=new)
                 (self.fake / "1.0.0.json").write_text(json.dumps({"tools": ["find"], "protocol": old}))
                 self.assertIn("the server names no MCP protocol version this check knows", self.update(1))
+                self.assert_in_use(program, "1.0.0")
+
+    def test_a_malformed_tool_list_proves_nothing(self) -> None:
+        def tool(name: object, schema: object) -> dict[str, object]:
+            return {"name": name, "inputSchema": schema}
+
+        good = [tool("find", {}), tool("read", {})]
+        no_name = {"tools": [*good, tool(None, {})]}
+        for bad, listed in (("1.0.0", no_name), *(("1.1.0", listed) for listed in (
+                no_name, {"tools": [*good, tool("", {})]},
+                {"tools": [*good, tool(["x"], {})]}, {"tools": [*good, "write"]},
+                {"tools": [*good, tool("write", None)]}, {"tools": {}}, {},
+                {"tools": good, "nextCursor": 0}, {"tools": good, "nextCursor": ["1"]}))):
+            with self.subTest(listed=listed, bad=bad):
+                self.setUp()
+                program = self.server("npm")
+                for release in ("1.0.0", "1.1.0"):
+                    says = listed if release == bad else {"tools": good, "nextCursor": None}
+                    (self.fake / f"{release}.json").write_text(json.dumps({"tools": ["find"], "listed": says}))
+                self.assertIn("the server's answer is no list of tools", self.update(1))
                 self.assert_in_use(program, "1.0.0")
 
     def test_a_release_that_breaks_when_moved_is_swapped_back(self) -> None:
