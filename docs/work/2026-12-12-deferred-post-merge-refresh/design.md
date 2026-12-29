@@ -29,6 +29,7 @@ Change only what happens when it cannot.
    Any other refusal fails as today.
 2. **A hub tick runs the paired refresh.** `repo-sync.sh follow` on the hub, run by `repo-sync-follow.job` every 5 minutes, does nothing without the marker.
    With it, the tick runs the existing `refresh <system> <pack>` through the drain, with `REPO_SYNC_LANES_ONLY=1 REPO_SYNC_DRAIN_WAIT=60`.
+   Once the marker is over 2 h old, the tick waits up to 45 minutes instead (sd:16263): on a busy hub the 60 s tries never met a gap.
    That refresh already fetches and plans both checkouts before it stops a service (repo-sync.sh:1820).
    It moves both or neither (:1830), records the intent marker before a schema move, and settles or rolls back (:1876).
    So the replay inherits every pair rule instead of re-deriving them per path.
