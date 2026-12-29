@@ -312,11 +312,12 @@ class ToolUpdates(unittest.TestCase):
         def tool(name: object, schema: object) -> dict[str, object]:
             return {"name": name, "inputSchema": schema}
 
-        good = [tool("find", {}), tool("read", {})]
-        no_name = {"tools": [*good, tool(None, {})]}
+        empty = {"type": "object"}
+        good = [tool("find", empty), tool("read", empty)]
+        no_name = {"tools": [*good, tool(None, empty)]}
         for bad, listed in (("1.0.0", no_name), *(("1.1.0", listed) for listed in (
-                no_name, {"tools": [*good, tool("", {})]},
-                {"tools": [*good, tool(["x"], {})]}, {"tools": [*good, "write"]},
+                no_name, {"tools": [*good, tool("", empty)]},
+                {"tools": [*good, tool(["x"], empty)]}, {"tools": [*good, "write"]},
                 {"tools": [*good, tool("write", None)]}, {"tools": {}}, {},
                 {"tools": good, "nextCursor": 0}, {"tools": good, "nextCursor": ["1"]}))):
             with self.subTest(listed=listed, bad=bad):
@@ -327,6 +328,41 @@ class ToolUpdates(unittest.TestCase):
                     (self.fake / f"{release}.json").write_text(json.dumps({"tools": ["find"], "listed": says}))
                 self.assertIn("the server's answer is no list of tools", self.update(1))
                 self.assert_in_use(program, "1.0.0")
+
+    def test_a_malformed_input_schema_proves_nothing(self) -> None:
+        def deep(schema: object) -> dict[str, object]:
+            return {"type": "object", "properties": {"a": schema}}
+
+        for schema in ({}, {"type": 123}, {"type": "string"}, {"type": ["object"]}, deep({"type": 123})):
+            for bad in ("1.0.0", "1.1.0"):
+                with self.subTest(schema=schema, bad=bad):
+                    self.setUp()
+                    program = self.server("npm")
+                    for release in ("1.0.0", "1.1.0"):
+                        said = schema if release == bad else {"type": "object"}
+                        (self.fake / f"{release}.json").write_text(json.dumps(
+                            {"tools": ["find"], "listed": {"tools": [{"name": "find", "inputSchema": said}]}}))
+                    self.assertIn("the input schema of a tool is malformed: find", self.update(1))
+                    self.assert_in_use(program, "1.0.0")
+        for schema in ({"type": 123}, {"type": None}, {"type": "object", "properties": []},
+                       {"type": "object", "required": "a"}, {"type": "object", "required": [1]},
+                       {"type": "object", "additionalProperties": "no"}, {"type": "object", "$defs": {"a": 1}},
+                       deep("string"), deep({"type": 123}), deep({"type": []}), deep({"type": ["text"]}),
+                       deep({"type": [["string"]]}), deep({"anyOf": {}}), deep({"anyOf": []}), deep({"oneOf": [1]}),
+                       deep({"items": 1}), deep({"items": [1]}), deep({"enum": "x"}), deep(deep({"type": None}))):
+            with self.subTest(schema=schema):
+                self.assertFalse(tool_updates.is_schema(schema))
+
+    def test_a_well_formed_input_schema_is_accepted(self) -> None:
+        program = self.server("npm", listed={"tools": [{"name": name, "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#", "type": "object", "required": ["type"],
+            "additionalProperties": False, "$defs": {"node": {"$ref": "#/$defs/node"}}, "properties": {
+                "type": {"type": ["string", "null"], "enum": ["a", None], "description": "x"},
+                "pair": {"type": "array", "items": [{"type": "number"}, True]},
+                "any": {"anyOf": [{"type": "integer", "minimum": 1}, {"not": {}}], "default": {"type": 1}},
+                "list": {"type": "array", "items": {"$ref": "#/$defs/node"}}}}} for name in ("find", "read")]})
+        self.assertEqual(self.update(), "mcp example-mcp: updated 1.0.0 -> 1.1.0\n")
+        self.assert_in_use(program, "1.1.0")
 
     def test_a_release_that_breaks_when_moved_is_swapped_back(self) -> None:
         program = self.server("npm")

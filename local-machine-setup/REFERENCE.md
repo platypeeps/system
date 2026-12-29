@@ -61,7 +61,8 @@ run, as there is nothing to compare the new one with:
 - Each `~/.local/mcp-servers/<name>` with a `package.json` or a `.venv`: the
   newest release goes into a fresh copy, started as `~/.claude.json` or
   `~/.codex/config.toml` starts it. It replaces the old one only when it speaks
-  no older released protocol version and no tool name is gone. A server neither
+  no older released protocol version, no tool name is gone and each input
+  schema is well formed. A server neither
   file names is reported, not updated; a folder with other files is refused,
   and so is a `.venv` with an extra, a package added by hand or one from
   outside the registry: update that one by hand.

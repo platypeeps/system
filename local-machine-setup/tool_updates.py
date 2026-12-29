@@ -35,6 +35,7 @@ RELEASE = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 #: Oldest first; initialize asks for the last.
 #: shortcut: 2026-07-28 has no initialize, so a server that speaks only that stays; ask server/discover then.
 PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18")
+JSON_TYPES = ("array", "boolean", "integer", "null", "number", "object", "string")
 BOX, MARK = ".tool-updates", "made-by-tool-updates"
 MAX_LOAD = 24
 KEV_WAIT, KEV_POLL = 300, 5
@@ -174,6 +175,31 @@ def launch(folder: Path) -> tuple[list[str], dict[str, str]] | None:
     return None
 
 
+def is_schema(said: object) -> bool:
+    """SAID has the shape of a JSON Schema, in each schema it holds too.
+
+    The model's API refuses a whole request for one tool whose schema has not.
+    """
+    if not isinstance(said, dict):
+        return isinstance(said, bool)
+    kinds, needs = said.get("type", ["object"]), said.get("required", [])
+    held = [said[key] for key in ("additionalProperties", "propertyNames", "contains", "not", "if", "then", "else")
+            if key in said]
+    for key in ("properties", "patternProperties", "dependentSchemas", "$defs", "definitions"):
+        if not isinstance(said.get(key, {}), dict):
+            return False
+        held += said.get(key, {}).values()
+    for key in ("anyOf", "allOf", "oneOf", "prefixItems"):
+        if not (isinstance(said.get(key, [True]), list) and said.get(key, [True])):
+            return False
+        held += said.get(key, [])
+    items = said.get("items", [])  # a list of schemas until draft 2020-12
+    held += items if isinstance(items, list) else [items]
+    return (all(kind in JSON_TYPES for kind in (kinds if isinstance(kinds, list) else [kinds])) and kinds != []
+            and isinstance(needs, list) and all(isinstance(name, str) for name in needs)
+            and isinstance(said.get("enum", []), list) and all(map(is_schema, held)))
+
+
 def answers(command: list[str], env: dict[str, str], cwd: Path) -> tuple[str, set[str]]:
     """The protocol version and tool names COMMAND's server answers with."""
     def ask(method: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -212,6 +238,9 @@ def answers(command: list[str], env: dict[str, str], cwd: Path) -> tuple[str, se
                             isinstance(tool, dict) and isinstance(tool.get("name"), str) and tool["name"]
                             and isinstance(tool.get("inputSchema"), dict) for tool in offered)):
                         raise Failed("the server's answer is no list of tools")
+                    for tool in offered:
+                        if tool["inputSchema"].get("type") != "object" or not is_schema(tool["inputSchema"]):
+                            raise Failed(f"the input schema of a tool is malformed: {tool['name']}")
                     tools |= {tool["name"] for tool in offered}
                     if cursor is None:
                         return protocol, tools
