@@ -62,13 +62,14 @@ copy does not run, as there is nothing to compare the new one with:
   newest release goes into a fresh copy, started as `~/.claude.json` or
   `~/.codex/config.toml` starts it. It replaces the old one only when it speaks
   no older released protocol version, no tool name is gone and each input
-  schema is well formed. A server neither
+  schema has the shape of one (no keyword's value is judged). A server neither
   file names is reported, not updated; a folder with other files is refused,
   and so is a `.venv` with an extra, a package added by hand or one from
   outside the registry: update that one by hand. The old copy moves to
   `~/.local/mcp-servers/.<name>.old-copy/`, and the report names its path: state
-  a server kept inside `node_modules` or `.venv` is only there. The next update
-  of that server that passes replaces it.
+  a server kept inside `node_modules` or `.venv` is only there. A new copy that
+  fails once in use moves there too, as it may hold state. The next update of
+  that server that passes deletes the copies earlier runs put there.
 - kev: `kev.sh install`, `agent-install` and `status` 0, else back to the old
   commit. A kev that does not run is left alone; a broken one with no newer
   commit to install is reported as failed.

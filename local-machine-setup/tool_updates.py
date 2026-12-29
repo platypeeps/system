@@ -9,8 +9,12 @@ which makes the exit code 1; the next tool still runs. Nothing is pushed.
 All it makes goes into a box, the folder `.<name>.tool-updates` beside the copy
 in use, which carries its mark; it deletes nothing outside a marked folder.
 swap() keeps the old copy there until the new one is proven in its place, so the
-next run's recover() undoes a run that died half way. An MCP server's old copy
-then moves to `.<name>.old-copy`, as state inside its packages is in no new one.
+next run's recover() undoes a run that died half way.
+
+An MCP server may keep state inside its copy, so a copy that was ever in use is
+not deleted there: the old one, and a new one that failed in its place, move to
+`.<name>.old-copy`. Copies an earlier run put there go at the next update of
+that server that passes.
 """
 
 from __future__ import annotations
@@ -105,8 +109,11 @@ def discard(path: Path) -> None:
         path.unlink(missing_ok=True)
 
 
-def recover(live: Path) -> None:
-    """Put back the copy an unproven swap() set aside, and drop LIVE's box."""
+def recover(live: Path, keep: bool = False) -> None:
+    """Put back the copy an unproven swap() set aside, and drop LIVE's box.
+
+    With KEEP the unproven copy is set aside too: it was in use, so it may hold state.
+    """
     box = live.with_name(f".{live.name}{BOX}")
     if not os.path.lexists(box):
         return
@@ -119,9 +126,17 @@ def recover(live: Path) -> None:
     old = box / "old"
     if os.path.lexists(old):
         if os.path.lexists(live):
-            if identity(live) != (box / "placed").read_text():
+            # State written beside its packages moves a server's mtime, so only the inode, first, tells.
+            known = slice(1 if keep else 2)
+            if identity(live).split()[known] != (box / "placed").read_text().split()[known]:
                 raise Failed(f"{live} is not the copy an unproven update put there; the old copy is {old}")
-            live.rename(box / "new")
+            try:
+                aside = set_aside(live) if keep else box / "new"
+            except Failed as why:
+                raise Failed(f"{why}; until then the old copy is in {box.name}/old") from None
+            live.rename(aside)
+            if keep:
+                print(f"mcp {live.name}: the unproven copy that was in use is now {aside}", flush=True)
         old.rename(live)
     # The mark goes last: without it the next run would refuse what is left.
     for entry in box.iterdir():
@@ -132,7 +147,7 @@ def recover(live: Path) -> None:
 
 
 @contextlib.contextmanager
-def staged(live: Path) -> Iterator[Path]:
+def staged(live: Path, keep: bool = False) -> Iterator[Path]:
     """A new box beside LIVE; recover() ends it, swapped or not."""
     box = live.with_name(f".{live.name}{BOX}")
     box.mkdir()
@@ -140,11 +155,11 @@ def staged(live: Path) -> Iterator[Path]:
         (box / MARK).touch()
         yield box
     finally:
-        recover(live)
+        recover(live, keep)
 
 
 def set_aside(live: Path) -> Path:
-    """A new empty folder for LIVE's old copy, in the marked one beside LIVE."""
+    """A new empty folder for a copy of LIVE, in the marked one beside LIVE."""
     kept = live.with_name(f".{live.name}{KEPT}")
     if os.path.lexists(kept) and not (is_folder(kept) and ((kept / MARK).is_file() or not any(kept.iterdir()))):
         raise Failed(f"{kept} is not this updater's; move it away")
@@ -158,6 +173,8 @@ def swap(live: Path, box: Path, check: Callable[[], object], keep: bool = False)
 
     Returns where the old copy is: set aside with KEEP, else in BOX, which goes.
     """
+    if keep:
+        set_aside(live).rmdir()  # a refusal comes here, before anything moved
     (box / "placed").write_text(identity(box / "new"))
     live.rename(box / "old")
     (box / "new").rename(live)
@@ -196,6 +213,9 @@ def is_schema(said: object) -> bool:
     """SAID has the shape of a JSON Schema, in each schema it holds too.
 
     The model's API refuses a whole request for one tool whose schema has not.
+    It judges shape only, not each keyword's value (a `minimum` that is text
+    passes): the stdlib has no validator, and the proof of a release is that it
+    starts, answers initialize and still names each tool.
     """
     if not isinstance(said, dict):
         return isinstance(said, bool)
@@ -330,7 +350,9 @@ def venv_install(folder: Path, new: Path, moves: list[tuple[str, str, str]]) -> 
 
 
 def mcp_server(state: Path, folder: Path) -> str:
-    recover(folder)
+    # Listed first: a copy that this run sets aside is not one of them.
+    older = [*folder.with_name(f".{folder.name}{KEPT}").glob("[0-9]*")]
+    recover(folder, keep=True)
     held = {entry.name for entry in folder.iterdir()} - {".DS_Store"}
     if "package.json" in held:
         find, install, own = npm_moves, npm_install, {"package.json", "package-lock.json", "node_modules"}
@@ -374,7 +396,7 @@ def mcp_server(state: Path, folder: Path) -> str:
         loses_nothing(box / "old")
 
     try:
-        with staged(folder) as box:
+        with staged(folder, keep=True) as box:
             (box / "new").mkdir()
             install(folder, box / "new", moves)
             prove(box / "new")
@@ -382,12 +404,13 @@ def mcp_server(state: Path, folder: Path) -> str:
             loses_nothing(folder)
             aside = swap(folder, box, prove_in_place, keep=True)
     except Failed as why:
+        if os.path.lexists(box):  # recover() refused
+            raise Failed(f"{move} not proven and not undone: {why}") from None
         raise Failed(f"{move} not installed, the old copy stays: {why}", why.output) from None
     said = f"updated {move}; the old copy is {aside}"
     try:
-        for older in aside.parent.iterdir():
-            if older.name not in (aside.name, MARK):
-                discard(older)
+        for copy in older:
+            discard(copy)
     except OSError as why:
         raise Failed(f"{said}; an older one stays: {why}") from None
     return said

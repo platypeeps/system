@@ -13,6 +13,7 @@ import io
 import json
 import os
 import pathlib
+import shutil
 import signal
 import subprocess
 import sys
@@ -35,12 +36,17 @@ does = json.loads((fake / (version + ".json")).read_text())
 with open(fake / "starts", "a") as log:
     print(version, *sys.argv[1:], os.environ.get("SERVER_KEY", "no key"), file=log)
 print("starting up, not json")
-if does.get("writes"):  # its state, beside its package
-    (pathlib.Path(__file__).parents[2] / "state.db").write_text(version)
-if does.get("dies"):
+folder = pathlib.Path(__file__).parents[2]
+here = (True, folder.name)  # dies and hangs: everywhere, or only in the folder of that name
+if does.get("writes"):  # its state, with a journal as sqlite keeps one
+    state = folder / does["writes"]
+    state.with_name("journal").touch()
+    state.write_text(version)
+    state.with_name("journal").unlink()
+if does.get("dies") in here:
     print("SECRET-in-a-traceback", file=sys.stderr)
     sys.exit(3)
-if does.get("hangs"):
+if does.get("hangs") in here:
     (fake / "pid").write_text(str(os.getpid()))
     time.sleep(60)
 for line in sys.stdin:
@@ -243,14 +249,15 @@ class ToolUpdates(unittest.TestCase):
                 f'[mcp_servers.example]\ncommand = "{program}"\nargs = ["--stdio"]\nenv = {{ SERVER_KEY = "k1" }}\n')
         return program
 
-    def assert_in_use(self, program: pathlib.Path, version: str) -> None:
+    def assert_in_use(self, program: pathlib.Path, version: str, aside: bool = False) -> None:
+        """VERSION is in use; a copy is set aside after an update, and with ASIDE."""
         self.assertIn(f'version = "{version}"', program.read_text())
-        kept = [] if version == "1.0.0" else [".example-mcp.old-copy"]
+        kept = [".example-mcp.old-copy"] if aside or version != "1.0.0" else []
         self.assertEqual(sorted(entry.name for entry in (self.home / ".local/mcp-servers").iterdir()),
                          [*kept, "example-mcp"])
 
     def old_copy(self) -> pathlib.Path:
-        """The one copy that updates of the server set aside."""
+        """The one copy of the server that is set aside."""
         kept = self.home / ".local/mcp-servers/.example-mcp.old-copy"
         (copy,) = [entry for entry in kept.iterdir() if entry.name != tool_updates.MARK]
         return copy
@@ -387,7 +394,103 @@ class ToolUpdates(unittest.TestCase):
         with mock.patch.object(tool_updates, "answers", answers):
             self.assertIn("the old copy stays: it does not run here", self.update(1))
         self.assertEqual((places[0], places[2]), (str(program), str(program)))
-        self.assert_in_use(program, "1.0.0")
+        self.assert_in_use(program, "1.0.0", aside=True)
+
+    #: Where a server may write: beside its package, and inside its folder of packages.
+    STATE = (("npm", "node_modules/@example/mcp/state.db"), ("npm", "state.db"),
+             ("venv", ".venv/state.db"), ("venv", "state.db"))
+
+    def assert_undone(self, program: pathlib.Path, state: str, said: str) -> None:
+        """1.0.0 is in use, and SAID names the 1.1.0 that was, with its STATE."""
+        self.assert_in_use(program, "1.0.0", aside=True)
+        self.assertEqual((self.old_copy() / state).read_text(), "1.1.0")
+        self.assertIn(f"mcp example-mcp: the unproven copy that was in use is now {self.old_copy()}\n", said)
+
+    def test_a_copy_that_fails_in_its_place_is_set_aside_with_its_state(self) -> None:
+        for kind, state in self.STATE:
+            with self.subTest(kind=kind, state=state):
+                self.setUp()
+                program = self.server(kind, writes=state, dies="example-mcp")
+                said = self.update(1)
+                self.assertIn("FAILED mcp example-mcp: 1.0.0 -> 1.1.0 not installed, the old copy stays: "
+                              "the server ended before it answered initialize\n", said)
+                self.assert_undone(program, state, said)
+
+    def test_a_copy_whose_run_was_killed_before_its_proof_is_set_aside_with_its_state(self) -> None:
+        for kind, state in self.STATE:
+            with self.subTest(kind=kind, state=state):
+                self.setUp()
+                program = self.killed_in_place(kind, state)
+                self.server_says(newest="1.0.0")
+                said = self.update()
+                self.assertTrue(said.endswith("mcp example-mcp: up to date at 1.0.0\n"), said)
+                self.assert_undone(program, state, said)
+
+    def killed_in_place(self, kind: str, state: str) -> pathlib.Path:
+        """The server after a run that was killed while it proved 1.1.0 in its place."""
+        program = self.server(kind, writes=state, hangs="example-mcp")
+        run = subprocess.Popen([sys.executable, str(SCRIPT)], stdout=subprocess.DEVNULL, start_new_session=True)
+        pid = self.fake / "pid"
+        self.wait(lambda: pid.exists() and pid.read_text())
+        os.killpg(run.pid, signal.SIGTERM)
+        run.wait()
+        self.assertIn('version = "1.1.0"', program.read_text())
+        return program
+
+    def server_says(self, newest: str) -> None:
+        """NEWEST is the newest release, for npm and for uv."""
+        (self.fake / "latest.json").write_text(json.dumps(newest))
+        (self.fake / "outdated.json").write_text(json.dumps(
+            [{"name": "example-mcp", "version": "1.0.0", "latest_version": newest}]))
+
+    def test_the_run_that_sets_an_unproven_copy_aside_does_not_delete_it(self) -> None:
+        program = self.killed_in_place("npm", "node_modules/state.db")
+        (self.fake / "1.1.0.json").write_text('{"tools": ["find", "read"]}')
+        said = self.update()
+        self.assertIn("mcp example-mcp: updated 1.0.0 -> 1.1.0; the old copy is ", said)
+        self.assert_in_use(program, "1.1.0")
+        kept = self.home / ".local/mcp-servers/.example-mcp.old-copy"
+        (state,) = kept.glob("*/node_modules/state.db")
+        self.assertIn(f"is now {state.parents[1]}\n", said)
+        self.assertEqual(len([*kept.glob("[0-9]*")]), 2)
+        (self.fake / "1.2.0.json").write_text('{"tools": ["find", "read"]}')
+        self.server_says(newest="1.2.0")
+        self.update()
+        self.assertIn('version = "1.1.0"', (self.old_copy() / "node_modules/.bin/example-mcp").read_text())
+
+    def test_an_unproven_copy_that_cannot_be_set_aside_stays_with_the_old_one(self) -> None:
+        program = self.killed_in_place("npm", "node_modules/state.db")
+        folder = program.parents[2]
+        kept = folder.with_name(".example-mcp.old-copy")
+        shutil.rmtree(kept, ignore_errors=True)
+        kept.mkdir()
+        (kept / "mine").touch()
+        for _ in range(2):  # the next run is refused too
+            self.assertIn(f"{kept} is not this updater's; move it away; until then the old copy is in "
+                          ".example-mcp.tool-updates/old\n", self.update(1))
+            self.assertEqual((folder / "node_modules/state.db").read_text(), "1.1.0")
+            self.assertIn('version = "1.0.0"', (folder.with_name(".example-mcp.tool-updates")
+                                                / "old/node_modules/.bin/example-mcp").read_text())
+        kept.rename(self.tmp / "moved")
+        self.server_says(newest="1.0.0")
+        self.assert_undone(program, "node_modules/state.db", self.update())
+
+    def test_an_update_that_cannot_be_undone_does_not_say_the_old_copy_stays(self) -> None:
+        folder = self.server("npm", dies="example-mcp").parents[2]
+        kept, real = folder.with_name(".example-mcp.old-copy"), tool_updates.swap
+
+        def swap(live, box, check, keep):
+            def late() -> None:
+                shutil.rmtree(kept, ignore_errors=True)
+                kept.mkdir()
+                (kept / "mine").touch()
+                check()
+            return real(live, box, late, keep)
+
+        with mock.patch.object(tool_updates, "swap", swap):
+            said = self.update(1)
+        self.assertIn("FAILED mcp example-mcp: 1.0.0 -> 1.1.0 not proven and not undone: ", said)
+        self.assertNotIn("the old copy stays", said)
 
     def test_a_failed_install_keeps_the_old_copy_and_the_next_tool_still_runs(self) -> None:
         program = self.server("npm")
@@ -440,7 +543,7 @@ class ToolUpdates(unittest.TestCase):
             with self.subTest(kind=kind):
                 self.setUp()
                 program = self.server(kind)
-                (self.fake / "1.0.0.json").write_text('{"tools": ["find", "read"], "writes": true}')
+                (self.fake / "1.0.0.json").write_text('{"tools": ["find", "read"], "writes": "state.db"}')
                 self.assertEqual(self.update(1), "FAILED mcp example-mcp: 1.0.0 -> 1.1.0 not installed, "
                                                  "the old copy stays: a fresh copy would lose state.db\n")
                 self.assertEqual((program.parents[2] / "state.db").read_text(), "1.0.0")
@@ -464,8 +567,8 @@ class ToolUpdates(unittest.TestCase):
                         return real(live, box, check if when == "before the rename" else late, keep)
 
                     with mock.patch.object(tool_updates, "swap", swap):
-                        self.assertEqual(self.update(1), "FAILED mcp example-mcp: 1.0.0 -> 1.1.0 not installed, "
-                                                         "the old copy stays: a fresh copy would lose state.db\n")
+                        self.assertIn("FAILED mcp example-mcp: 1.0.0 -> 1.1.0 not installed, "
+                                      "the old copy stays: a fresh copy would lose state.db\n", self.update(1))
                     self.assertEqual((folder / "state.db").read_text(), "mine")
 
     def test_state_inside_the_packages_stays_in_the_copy_an_update_sets_aside(self) -> None:
@@ -553,8 +656,9 @@ class ToolUpdates(unittest.TestCase):
                 self.setUp()
                 program = self.server("npm", newest="1.0.0")
                 self.died(program.parents[2], when)
-                self.assertEqual(self.update(), "mcp example-mcp: up to date at 1.0.0\n")
-                self.assert_in_use(program, "1.0.0")
+                said = self.update()
+                self.assertTrue(said.endswith("mcp example-mcp: up to date at 1.0.0\n"), said)
+                self.assert_in_use(program, "1.0.0", aside=when == "before the proof")
 
     def test_a_copy_the_operator_put_in_place_of_an_unproven_one_stays(self) -> None:
         for when in ("after the first rename", "before the proof"):
