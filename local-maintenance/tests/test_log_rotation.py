@@ -56,7 +56,8 @@ class LogRotationTest(Harness):
         home = pathlib.Path(self.env["HOME"])
         for old, new, name in (
                 ("repo/local-cron-jobs/logs", ".local/state/system/cron-jobs/logs", "demo.log"),
-                ("repo/local-kev/logs", ".local/state/system/kev", "kev.err.log")):
+                ("repo/local-kev/logs", ".local/state/system/kev", "kev.err.log"),
+                ("repo/network-testing/logs", ".local/state/system/network-testing", "iperf3.log")):
             with self.subTest(old):
                 checkout = self.tmp / old
                 checkout.mkdir(parents=True)
@@ -74,7 +75,8 @@ class LogRotationTest(Harness):
         home = pathlib.Path(self.env["HOME"])
         for old, new, name in (
                 ("repo/local-cron-jobs/logs", ".local/state/system/cron-jobs/logs", "demo.log"),
-                ("repo/local-kev/logs", ".local/state/system/kev", "kev.err.log")):
+                ("repo/local-kev/logs", ".local/state/system/kev", "kev.err.log"),
+                ("repo/network-testing/logs", ".local/state/system/network-testing", "iperf3.log")):
             with self.subTest(old):
                 checkout = self.tmp / old
                 checkout.mkdir(parents=True)
