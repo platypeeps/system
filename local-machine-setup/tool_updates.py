@@ -11,8 +11,9 @@ in use, which carries its mark; it deletes nothing outside a marked folder.
 swap() keeps the old copy there until the new one is proven in its place, so the
 next run's recover() undoes a run that died half way.
 
-An MCP server may keep state inside its copy, so a copy that was ever in use is
-not deleted there: the old one, and a new one that failed in its place, move to
+An MCP server may keep state inside its copy, and a benchmark writes into
+llama.cpp's build/bin, so a copy of these that was ever in use is not deleted
+there: the old one, and a new one that failed in its place, move to
 `.<name>.old-copy`. No run deletes a copy there: they stay until the operator
 deletes them.
 """
@@ -126,7 +127,7 @@ def recover(live: Path, keep: bool = False) -> None:
     old = box / "old"
     if os.path.lexists(old):
         if os.path.lexists(live):
-            # State written beside its packages moves a server's mtime, so only the inode, first, tells.
+            # A file written into the copy in use moves its mtime, so only the inode, first, tells.
             known = slice(1 if keep else 2)
             if identity(live).split()[known] != (box / "placed").read_text().split()[known]:
                 raise Failed(f"{live} is not the copy an unproven update put there; the old copy is {old}")
@@ -136,7 +137,7 @@ def recover(live: Path, keep: bool = False) -> None:
                 raise Failed(f"{why}; until then the old copy is in {box.name}/old") from None
             live.rename(aside)
             if keep:
-                print(f"mcp {live.name}: the unproven copy that was in use is now {aside}", flush=True)
+                print(f"{live}: the unproven copy that was in use is now {aside}", flush=True)
         old.rename(live)
     # The mark goes last: without it the next run would refuse what is left.
     for entry in box.iterdir():
@@ -183,6 +184,10 @@ def swap(live: Path, box: Path, check: Callable[[], object], keep: bool = False)
     # Renamed first: recover() must never put back a half-deleted copy.
     (box / "old").rename(aside)
     return aside
+
+
+def aside_note(aside: Path) -> str:
+    return f"the old copy is {aside}; copies in {aside.parent.name}: {len([*aside.parent.glob('[0-9]*')])}"
 
 
 # MCP servers
@@ -405,8 +410,7 @@ def mcp_server(state: Path, folder: Path) -> str:
         if os.path.lexists(box):  # recover() refused
             raise Failed(f"{move} not proven and not undone: {why}") from None
         raise Failed(f"{move} not installed, the old copy stays: {why}", why.output) from None
-    copies = len([*aside.parent.glob("[0-9]*")])
-    return f"updated {move}; the old copy is {aside}; copies in {aside.parent.name}: {copies}"
+    return f"updated {move}; {aside_note(aside)}"
 
 
 def mcp_folders() -> list[Path]:
@@ -509,7 +513,7 @@ def llama() -> str:
     live = repo / "build/bin"
     if not live.parent.is_dir():
         return ""
-    recover(live)
+    recover(live, keep=True)
     if not (live / "llama-server").exists():
         return ""
     head = git(repo, "rev-parse", "HEAD")
@@ -534,16 +538,19 @@ def llama() -> str:
             raise Failed(f"these devices are gone: {', '.join(sorted(devices - found))}")
 
     try:
-        with staged(live) as box:
+        with staged(live, keep=True) as box:
             run(3600, "nice", "-n", "19", "env", f"LLAMA_DIR={repo}", f"LLAMA_BUILD_DIR={box / 'build'}",
                 "LLAMA_BUILD_JOBS=6", "sh", ROOT / "local-llama-cpp/llama-cpp.sh", "build")
             (box / "build/bin").rename(box / "new")
             keep_rest(live, box / "new")
             prove(box / "new")
-            swap(live, box, lambda: prove(live))
+            # What is written there after keep_rest() is only in the copy set aside.
+            aside = swap(live, box, lambda: prove(live), keep=True)
     except Failed as why:
+        if os.path.lexists(box):  # recover() refused
+            raise Failed(f"{move} not proven and not undone: {why}") from None
         raise Failed(f"{move} not installed, the old build stays: {why}", why.output) from None
-    return f"updated {move}"
+    return f"updated {move}; {aside_note(aside)}"
 
 
 # prism

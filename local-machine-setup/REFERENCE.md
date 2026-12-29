@@ -77,8 +77,9 @@ copy does not run, as there is nothing to compare the new one with:
 - llama.cpp: a niced build with 6 jobs in that folder, when the checkout's
   commit is not the one `llama-server --version` names. Its `bin/` replaces
   `build/bin` once it names that commit and every device. Files there that the
-  new build did not make stay, as after a build in place. It waits a week
-  while load5 is above 24 or `llama-server` runs.
+  new build did not make stay, as after a build in place. The old `bin/`, and
+  a new one that fails once in use, move to `build/.bin.old-copy/`, as an MCP
+  server's do. It waits a week while load5 is above 24 or `llama-server` runs.
 - prism: the newest upstream `vX.Y.Z` tag merged into `local/patches`, tested
   and built in a temporary worktree. A conflict or a failed test changes neither
   branch nor binary; after a conflict merged by hand, the next run builds it.

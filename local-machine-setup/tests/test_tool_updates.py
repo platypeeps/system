@@ -256,9 +256,9 @@ class ToolUpdates(unittest.TestCase):
         self.assertEqual(sorted(entry.name for entry in (self.home / ".local/mcp-servers").iterdir()),
                          [*kept, "example-mcp"])
 
-    def old_copy(self) -> pathlib.Path:
-        """The one copy of the server that is set aside."""
-        kept = self.home / ".local/mcp-servers/.example-mcp.old-copy"
+    def old_copy(self, kept: pathlib.Path | None = None) -> pathlib.Path:
+        """The one copy that is set aside in KEPT, the server's by default."""
+        kept = kept or self.home / ".local/mcp-servers/.example-mcp.old-copy"
         (copy,) = [entry for entry in kept.iterdir() if entry.name != tool_updates.MARK]
         return copy
 
@@ -406,7 +406,7 @@ class ToolUpdates(unittest.TestCase):
         """1.0.0 is in use, and SAID names the 1.1.0 that was, with its STATE."""
         self.assert_in_use(program, "1.0.0", aside=True)
         self.assertEqual((self.old_copy() / state).read_text(), "1.1.0")
-        self.assertIn(f"mcp example-mcp: the unproven copy that was in use is now {self.old_copy()}\n", said)
+        self.assertIn(f"{program.parents[2]}: the unproven copy that was in use is now {self.old_copy()}\n", said)
 
     def test_a_copy_that_fails_in_its_place_is_set_aside_with_its_state(self) -> None:
         for kind, state in self.STATE:
@@ -474,11 +474,15 @@ class ToolUpdates(unittest.TestCase):
         self.assert_undone(program, "node_modules/state.db", self.update())
 
     def test_an_update_that_cannot_be_undone_does_not_say_the_old_copy_stays(self) -> None:
-        folder = self.server("npm", dies="example-mcp").parents[2]
-        kept, real = folder.with_name(".example-mcp.old-copy"), tool_updates.swap
+        self.server("npm", dies="example-mcp")
+        self.llama()
+        self.commit(self.repo, source="new\n")
+        (self.fake / "needs").write_text("new")
+        real = tool_updates.swap
 
         def swap(live, box, check, keep):
             def late() -> None:
+                kept = live.with_name(f".{live.name}.old-copy")
                 shutil.rmtree(kept, ignore_errors=True)
                 kept.mkdir()
                 (kept / "mine").touch()
@@ -488,7 +492,8 @@ class ToolUpdates(unittest.TestCase):
         with mock.patch.object(tool_updates, "swap", swap):
             said = self.update(1)
         self.assertIn("FAILED mcp example-mcp: 1.0.0 -> 1.1.0 not proven and not undone: ", said)
-        self.assertNotIn("the old copy stays", said)
+        self.assertRegex(said, r"FAILED llama\.cpp: \w+ -> \w+ not proven and not undone: ")
+        self.assertNotRegex(said, "the old (copy|build) stays")
 
     def test_a_failed_install_keeps_the_old_copy_and_the_next_tool_still_runs(self) -> None:
         program = self.server("npm")
@@ -797,10 +802,11 @@ class ToolUpdates(unittest.TestCase):
             log.truncate(0)
         return head
 
-    def llama_commit(self) -> str:
-        """The commit the build in use names; nothing else may be left beside it."""
+    def llama_commit(self, aside: bool = False) -> str:
+        """The commit the build in use names; beside it only, with ASIDE, a copy set aside may be left."""
         self.assertEqual(sorted(p.name for p in self.repo.iterdir() if p.name.startswith("build")), ["build"])
-        self.assertEqual([p.name for p in (self.repo / "build").iterdir()], ["bin"])
+        self.assertEqual(sorted(p.name for p in (self.repo / "build").iterdir()),
+                         [".bin.old-copy", "bin"] if aside else ["bin"])
         return tool_updates.llama_facts(self.repo / "build/bin")[0]
 
     def test_the_fixture_builds_nothing_where_the_callers_environment_points(self) -> None:
@@ -815,8 +821,12 @@ class ToolUpdates(unittest.TestCase):
         self.assertEqual(self.update(), f"llama.cpp: up to date at {old[:9]}\n")
         self.assertEqual(self.calls("cmake"), [])
         new = self.commit(self.repo, source="new\n")
-        self.assertEqual(self.update(), f"llama.cpp: updated {old[:9]} -> {new[:9]}\n")
-        self.assertEqual(self.llama_commit(), new[:9])
+        said = self.update()
+        aside = self.old_copy(self.repo / "build/.bin.old-copy")
+        self.assertEqual(said, f"llama.cpp: updated {old[:9]} -> {new[:9]}; the old copy is {aside}; "
+                               "copies in .bin.old-copy: 1\n")
+        self.assertEqual(self.llama_commit(aside=True), new[:9])
+        self.assertEqual(tool_updates.llama_facts(aside)[0], old[:9])
         configure, build = self.calls("cmake")
         self.assertIn(f"-B {self.repo}/build/.bin.tool-updates/build ", configure)
         self.assertIn("-DCMAKE_BUILD_RPATH=@loader_path", configure)
@@ -836,7 +846,52 @@ class ToolUpdates(unittest.TestCase):
                 said = self.update(1)
                 self.assertIn(f"FAILED llama.cpp: {old[:9]} -> ", said)
                 self.assertIn(why, said)
-                self.assertEqual(self.llama_commit(), old[:9])
+                used = file == "needs"
+                self.assertEqual(self.llama_commit(aside=used), old[:9])
+                if used:
+                    aside = self.old_copy(self.repo / "build/.bin.old-copy")
+                    self.assertTrue((aside / "needs").exists())
+                    self.assertIn(f"{self.repo}/build/bin: the unproven copy that was in use is now {aside}\n", said)
+
+    def test_a_file_written_while_the_llama_builds_are_swapped_is_not_lost(self) -> None:
+        for when in ("before the rename", "in the old copy after it"):
+            with self.subTest(when=when):
+                self.setUp()
+                self.llama()
+                new = self.commit(self.repo, source="new\n")
+                real = tool_updates.swap
+
+                def swap(live, box, check, keep=False):
+                    def write(place) -> None:  # a benchmark, after keep_rest() copied what was there
+                        (place / "results").mkdir()
+                        (place / "results/run.json").write_text("mine")
+
+                    def late() -> None:
+                        write(box / "old")
+                        check()
+
+                    if when == "before the rename":
+                        write(live)
+                    return real(live, box, check if when == "before the rename" else late, keep)
+
+                with mock.patch.object(tool_updates, "swap", swap):
+                    said = self.update()
+                aside = self.old_copy(self.repo / "build/.bin.old-copy")
+                self.assertEqual((aside / "results/run.json").read_text(), "mine")
+                self.assertIn(f"; the old copy is {aside}; ", said)
+                self.assertEqual(self.llama_commit(aside=True), new[:9])
+
+    def test_a_llama_build_whose_run_died_before_its_proof_is_set_aside(self) -> None:
+        old = self.llama()
+        live = self.repo / "build/bin"
+        self.died(live, "before the proof")
+        (live / "run.json").write_text("mine")
+        said = self.update()
+        aside = self.old_copy(self.repo / "build/.bin.old-copy")
+        self.assertEqual(said, f"{live}: the unproven copy that was in use is now {aside}\n"
+                               f"llama.cpp: up to date at {old[:9]}\n")
+        self.assertEqual((aside / "run.json").read_text(), "mine")
+        self.assertEqual(self.llama_commit(aside=True), old[:9])
 
     def test_a_llama_update_keeps_what_the_build_did_not_make(self) -> None:
         self.llama()
@@ -851,7 +906,7 @@ class ToolUpdates(unittest.TestCase):
         (live / "results/deep").mkdir(parents=True)
         (live / "results/deep/run.json").write_text("{}")
         self.assertIn("llama.cpp: updated", self.update())
-        self.assertEqual(self.llama_commit(), new[:9])
+        self.assertEqual(self.llama_commit(aside=True), new[:9])
         self.assertEqual([(live / name).read_text() for name in ("helper", "helps/mine", "helps/made", "link",
                                                                  "results/deep/run.json")],
                          ["mine", "mine", "made\n", "mine", "{}"])
