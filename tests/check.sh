@@ -20,8 +20,7 @@ PACK_CLONE="${SD_PACK_ROOT:-$HOME/repos/platypeeps/sd-workflow}"
 # ones start at once. repo-sync is a leg of its own (sd:3750): dealt into a
 # tools shard it held that shard to 13 minutes. Its two suites run as two
 # shards (sd:3962): whole, the leg took 450 s, the longest job of the gate.
-# machine-setup is a leg too, one shard per suite (sd:16319): promote and the
-# doctor gate in one tools shard set the gate's time at 41 minutes.
+# machine-setup runs one shard per suite (sd:16319); ci-native.sh says why.
 LEGS="repo-sync machine-setup tools shared"
 # sd:9926: 8 shards, as 8 lanes run at once; 4 left a lane idle.
 TOOLS_SHARDS=8
