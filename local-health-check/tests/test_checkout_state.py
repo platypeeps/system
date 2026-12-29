@@ -55,6 +55,8 @@ class CheckoutState(unittest.TestCase):
         put(self.root, "local-clickhouse/storage/data/x", "local-postgres/storage/18/x",
             "local-milvus/volumes/milvus/x", "local-graphiti-mcp/falkordb_data/dump.rdb",
             "local-graphiti-mcp/mcp_logs/x.log", "docs/dashboard/x.html",
+            "local-clickhouse/logs/x.log", "local-milvus/.sudo-shim/sudo",
+            "local-milvus/embedEtcd.yaml", "local-milvus/user.yaml",
             "local-a/__pycache__/x.pyc", "local-a/tests/__pycache__/x.pyc",
             "local-a/node_modules/x.js", "local-a/.venv/x", "local-a/.DS_Store",
             "local-a/.claude/settings.local.json", ".ci/x", "x.log")

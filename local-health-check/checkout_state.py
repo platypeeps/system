@@ -12,13 +12,17 @@ import os
 import subprocess
 import sys
 
-# The one list of convention 4's exceptions: the frozen Docker wrappers' data,
-# and the generated pages the sd dashboard reads.
+# The one list of convention 4's exceptions: what the frozen Docker wrappers
+# keep or write on each start, and the generated pages the sd dashboard reads.
 KEPT = {
     "docs/dashboard",
+    "local-clickhouse/logs",
     "local-clickhouse/storage",
     "local-graphiti-mcp/falkordb_data",
     "local-graphiti-mcp/mcp_logs",
+    "local-milvus/.sudo-shim",
+    "local-milvus/embedEtcd.yaml",
+    "local-milvus/user.yaml",
     "local-milvus/volumes",
     "local-postgres/storage",
 }

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Network throughput / latency testing between the machines here.
-# All output lands in ./logs (gitignored).
+# All output lands in ~/.local/state/system/network-testing/.
 #
 # Host presets come from <config>/network-testing/hosts.conf (see
 # hosts.conf.example):
@@ -15,16 +15,16 @@
 #   network-testing.sh issues               iperf3 intervals below ~300 Mbit
 #   network-testing.sh ping <name>|<ip>     named ping record, or a literal address
 #   network-testing.sh ping-issues          non-clean lines from all ping logs
-#   network-testing.sh test [-v]            thunderbolt-bridge.sh suite, stubbed tools
+#   network-testing.sh test [-v]            this folder's suites, stubbed tools
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
-cd "$DIR"
-mkdir -p logs
 
 IPERF_OPTS="--bidir --parallel 3 --time 85000"
 
 # shellcheck source=../lib/config.sh
 . "$DIR/../lib/config.sh"
+LOGS=$(st_run_state network-testing "$DIR/logs")
+case "$1" in server|server-tb|client|ping) mkdir -p "$LOGS" ;; esac
 
 # Host presets live in <config>/network-testing/hosts.conf (lib/config.sh;
 # copy hosts.conf.example there), or the file NETWORK_TESTING_HOSTS names. hosts_lookup <kind> <name> prints the
@@ -59,7 +59,7 @@ client_target() {
 
 case "$1" in
   server)
-    LOG="logs/iperf3_server${2:+_$2}.log"
+    LOG="$LOGS/iperf3_server${2:+_$2}.log"
     rm -f "$LOG"
     # shellcheck disable=SC2086
     iperf3 -s -V ${2:+--port $2} --logfile "$LOG"
@@ -70,7 +70,7 @@ case "$1" in
       echo "usage: network-testing.sh server-tb <name> — one of: $(hosts_names bridge)" >&2
       exit 1
     }
-    LOG="logs/iperf3_server_${2}_thunderbolt.log"
+    LOG="$LOGS/iperf3_server_${2}_thunderbolt.log"
     rm -f "$LOG"
     iperf3 -B "$BIND" -s -V --logfile "$LOG"
     ;;
@@ -79,19 +79,19 @@ case "$1" in
       echo "unknown preset '$2' — one of: $(hosts_names client)" >&2
       exit 1
     }
-    rm -f logs/iperf3.log
+    rm -f "$LOGS/iperf3.log"
     # shellcheck disable=SC2086
-    iperf3 -V ${BIND:+-B $BIND} --client "$IP" ${3:+--port $3} --logfile logs/iperf3.log $IPERF_OPTS
+    iperf3 -V ${BIND:+-B $BIND} --client "$IP" ${3:+--port $3} --logfile "$LOGS/iperf3.log" $IPERF_OPTS
     ;;
   results)
-    [ -f logs/iperf3.log ] || { echo "no logs/iperf3.log yet — run a client test first" >&2; exit 1; }
-    grep SUM logs/iperf3.log | awk '{ print $6, $7 }' || true
+    [ -f "$LOGS/iperf3.log" ] || { echo "no $LOGS/iperf3.log yet — run a client test first" >&2; exit 1; }
+    grep SUM "$LOGS/iperf3.log" | awk '{ print $6, $7 }' || true
     ;;
   issues)
     # Bitrate under ~300 Mbit: keep Mbits/sec rows below 300, drop Gbits/sec
     # rows entirely (the old grep flagged 1.05 Gbits as a sub-300 problem).
-    [ -f logs/iperf3.log ] || { echo "no logs/iperf3.log yet — run a client test first" >&2; exit 1; }
-    grep SUM logs/iperf3.log | awk '$7 ~ /^Gbits/ { next } $6 + 0 < 300 { print }' || true
+    [ -f "$LOGS/iperf3.log" ] || { echo "no $LOGS/iperf3.log yet — run a client test first" >&2; exit 1; }
+    grep SUM "$LOGS/iperf3.log" | awk '$7 ~ /^Gbits/ { next } $6 + 0 < 300 { print }' || true
     ;;
   ping)
     require_hosts
@@ -103,16 +103,16 @@ case "$1" in
            exit 1
          } ;;
     esac
-    ping --apple-time "$IP" > "logs/ping_$IP.log" 2>&1
+    ping --apple-time "$IP" > "$LOGS/ping_$IP.log" 2>&1
     ;;
   ping-issues)
     found=0
-    for f in logs/ping*.log; do
+    for f in "$LOGS"/ping*.log; do
       [ -f "$f" ] || continue
       found=1
       grep -v PING "$f" | grep -v "64 bytes" || true
     done
-    [ "$found" -eq 1 ] || { echo "no logs/ping*.log yet — run a ping test first" >&2; exit 1; }
+    [ "$found" -eq 1 ] || { echo "no $LOGS/ping*.log yet — run a ping test first" >&2; exit 1; }
     ;;
   test)
     shift
@@ -129,7 +129,7 @@ usage: network-testing.sh server [port]|server-tb <name>|client <preset> [port]|
   issues       show anomalies in iperf3 logs
   ping         long-running ping logger (a `ping` record name, or an IP)
   ping-issues  show packet loss / anomalies in ping logs
-  test         run the thunderbolt-bridge.sh suite against stubbed system tools
+  test         run this folder's suites against stubbed system tools
 
 Host presets: <config>/network-testing/hosts.conf, <config> being
 SYSTEM_TOOLS_CONFIG or ~/.config/system (copy hosts.conf.example there),
