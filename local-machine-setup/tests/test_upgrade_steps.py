@@ -102,6 +102,7 @@ case "$*" in
   "list --formula") [ -z "$BREW_FORMULAE" ] || printf '%s\n' $BREW_FORMULAE ;;
   "info --json=v2 --installed --cask") if [ -n "$BREW_INFO" ]; then echo "$BREW_INFO"; else echo '{"casks": []}'; fi ;;
   "cleanup --prune=all") echo "cleanup $HOMEBREW_NO_CLEANUP_FORMULAE" >> "$BREW_LOG.keep"
+           echo "$HOMEBREW_NO_AUTOREMOVE" >> "$BREW_LOG.autoremove"
                          [ -z "$BREW_CLEANUP_FAIL" ] || exit 1 ;;
   "upgrade --formula") echo "upgrade $HOMEBREW_NO_CLEANUP_FORMULAE" >> "$BREW_LOG.keep"
            echo "$HOMEBREW_NO_INSTALL_CLEANUP" >> "$BREW_LOG.install-cleanup"
@@ -564,6 +565,14 @@ class UpgradeStepTest(unittest.TestCase):
         keep = self.brew_log.with_name(self.brew_log.name + ".keep").read_text().splitlines()
         self.assertEqual(keep, ["upgrade example-formula,tailscale", "cleanup example-formula,tailscale"])
         self.assertIn("SKIP    brew cleanup of tailscale", result.stdout)
+
+    def test_the_cleanup_autoremoves_nothing(self):
+        """sd:16326: a uv tool's python is an unused dependency to brew."""
+        result = self.run_verb("upgrade", "--apply")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        off = self.brew_log.with_name(self.brew_log.name + ".autoremove").read_text().splitlines()
+        self.assertEqual(off, ["1"])
 
     def test_a_clean_sweep_needs_no_attention(self):
         result = self.run_verb("upgrade-report", BREW_UPGRADES_ALL="1")

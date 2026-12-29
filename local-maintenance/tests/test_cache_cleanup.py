@@ -75,6 +75,14 @@ class CacheCleanupTest(Harness):
         self.assertIn("brew cleanup -s [tailscale,python@3.15]", self.logged())
         self.assertIn("- brew cleanup keeps python@3.15: processes still run from its old keg", run.stdout)
 
+    def test_the_brew_cleanup_autoremoves_nothing(self):
+        """sd:16326: `brew cleanup` also autoremoves. It took python@3.12, an
+        unused dependency to brew, and the uv tool that ran on it (cswap)
+        could not start."""
+        _stub(self.bin / "brew", 'echo "brew $* [$HOMEBREW_NO_AUTOREMOVE]" >> "$CALLS"\n')
+        self.maintenance("# nothing to check\n")
+        self.assertIn("brew cleanup -s [1]", self.logged())
+
     def test_an_unknown_python_user_skips_the_brew_cleanup(self):
         _stub(self.bin / "brew", 'echo "brew $*" >> "$CALLS"\n')
         run = self.maintenance("# nothing to check\n", PYTHON_LSOF_RC="1")

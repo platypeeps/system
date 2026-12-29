@@ -31,5 +31,4 @@ disk|~/|10
 # The cron-jobs and kev logs live under HOME since sd:13544; an older copy
 # of this line naming ~/repos/system/local-cron-jobs/logs applies there too.
 logs|~/.local/state/system/cron-jobs/logs|5
-logs|~/repos/system/local-cswap/logs|10
 logs|~/repos/system/network-testing/logs|5

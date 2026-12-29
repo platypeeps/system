@@ -120,7 +120,7 @@ keep state in them), and idle build output in checkouts (sd:5994).
 Every night `run` also clears caches no other job cleans (sd:8746):
 exited docker containers (`docker rm`; created ones stay), `brew cleanup
 -s` (it keeps a python keg a process still runs from, and is skipped when
-`lsof` gives no answer, sd:14143), `npm cache clean --force` (skipped while npm runs), and `uv-prune`
+`lsof` gives no answer, sd:14143; it autoremoves nothing, sd:16326), `npm cache clean --force` (skipped while npm runs), and `uv-prune`
 below. A uv prune skipped three nights in a row is a finding, naming
 the uv commands that hold the cache: on an always-on machine another uv
 server may never let go of it. Each later night of the streak raises

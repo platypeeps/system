@@ -157,6 +157,14 @@ class LogRotationTest(Harness):
         self.assertIn(f"- rotated {self.log}", run.stdout)
         self.assertEqual(b"", self.log.read_bytes())
 
+    def test_a_rule_for_the_retired_cswap_log_folder_is_quiet(self):
+        # sd:16326: an older maintenance.conf still names the folder, which
+        # nothing writes to any more; any other missing folder is a finding.
+        run = self.maintenance(f"logs|{self.tmp}/repo/local-cswap/logs|1\n")
+        self.assertNotIn("missing", run.stdout)
+        run = self.maintenance(f"logs|{self.tmp}/repo/local-other/logs|1\n")
+        self.assertIn("local-other/logs missing", run.stdout)
+
 
 if __name__ == "__main__":
     import unittest

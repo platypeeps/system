@@ -38,7 +38,8 @@ case "$1" in
         [ "$BREW_INFO_RC" != term ] || kill -TERM $$
         exit "${BREW_INFO_RC:-0}" ;;
   link) echo "link $2" >> "$LINKS" ;;
-  cleanup) echo "$* [$HOMEBREW_NO_CLEANUP_FORMULAE]" >> "$LINKS" ;;
+  cleanup) echo "$* [$HOMEBREW_NO_CLEANUP_FORMULAE]" >> "$LINKS"
+           echo "autoremove off: $HOMEBREW_NO_AUTOREMOVE" >> "$LINKS" ;;
   list) echo "list $*" >> "$LINKS"; exit "${BREW_LIST_RC:-1}" ;;
 esac
 exit 0
@@ -89,6 +90,8 @@ class BrewDoctorTest(unittest.TestCase):
         run = self.run_doctor(BREW_STALE="1", PYTHON_LSOF=old)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn("cleanup --prune=all [python@3.15]", self.links.read_text().splitlines())
+        # sd:16326: no autoremove either.
+        self.assertIn("autoremove off: 1", self.links.read_text().splitlines())
 
     def test_an_unknown_python_user_skips_the_cleanup(self):
         run = self.run_doctor(BREW_STALE="1", LSOF_FAIL="1")
