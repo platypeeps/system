@@ -109,6 +109,8 @@ case "$1" in
     sed "s/@COMMIT@/$commit/" "$FAKE/llama-server" > "$2/bin/llama-server"
     cp "$FAKE/devices" "$2/bin/devices"
     [ ! -e "$FAKE/needs" ] || cp "$FAKE/needs" "$2/bin/needs"
+    [ ! -e "$FAKE/notes" ] || cp "$FAKE/notes" "$2/bin/notes"
+    [ ! -e "$FAKE/helps" ] || { mkdir "$2/bin/helps"; echo made > "$2/bin/helps/made"; }
     chmod +x "$2/bin/llama-server" ;;
 esac
 """
@@ -558,6 +560,38 @@ class ToolUpdates(unittest.TestCase):
                 said = self.update(1)
                 self.assertIn(f"FAILED llama.cpp: {old[:9]} -> ", said)
                 self.assertIn(why, said)
+                self.assertEqual(self.llama_commit(), old[:9])
+
+    def test_a_llama_update_keeps_what_the_build_did_not_make(self) -> None:
+        self.llama()
+        new = self.commit(self.repo, source="new\n")
+        live = self.repo / "build/bin"
+        (self.fake / "helps").touch()  # the new build makes a helps/ folder too
+        (live / "helps").mkdir()
+        for name in ("helper", "helps/mine"):
+            self.program(live / name, "mine")
+        (live / "link").symlink_to("helper")
+        (live / "gone").symlink_to("nowhere")
+        (live / "results/deep").mkdir(parents=True)
+        (live / "results/deep/run.json").write_text("{}")
+        self.assertIn("llama.cpp: updated", self.update())
+        self.assertEqual(self.llama_commit(), new[:9])
+        self.assertEqual([(live / name).read_text() for name in ("helper", "helps/mine", "helps/made", "link",
+                                                                 "results/deep/run.json")],
+                         ["mine", "mine", "made\n", "mine", "{}"])
+        self.assertEqual([os.readlink(live / name) for name in ("link", "gone")], ["helper", "nowhere"])
+        self.assertTrue(os.access(live / "helper", os.X_OK))
+
+    def test_a_llama_build_that_cannot_keep_a_file_changes_nothing(self) -> None:
+        for made, mine in (("notes", "notes/mine"), ("helps", "helps")):  # a file for a folder, and the reverse
+            with self.subTest(made=made):
+                self.setUp()
+                old = self.llama()
+                self.commit(self.repo, source="new\n")
+                (self.fake / made).touch()
+                self.program(self.repo / "build/bin" / mine, "mine")
+                self.assertIn(f"the old build stays: the new build would lose {made}", self.update(1))
+                self.assertEqual((self.repo / "build/bin" / mine).read_text(), "mine")
                 self.assertEqual(self.llama_commit(), old[:9])
 
     def test_a_llama_build_that_does_not_run_is_not_replaced(self) -> None:

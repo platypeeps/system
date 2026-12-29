@@ -91,8 +91,12 @@ def identity(path: Path) -> str:
     return f"{seen.st_ino} {seen.st_mtime_ns}"
 
 
+def is_folder(path: Path) -> bool:
+    return path.is_dir() and not path.is_symlink()
+
+
 def discard(path: Path) -> None:
-    if path.is_dir() and not path.is_symlink():
+    if is_folder(path):
         shutil.rmtree(path)
     else:
         path.unlink(missing_ok=True)
@@ -375,6 +379,21 @@ def llama_facts(folder: Path) -> tuple[str, set[str]]:
     return commit[1], set(re.findall(r"^\s+(\w+): ", devices, re.M))
 
 
+def keep_rest(old: Path, new: Path) -> None:
+    """Copy to NEW what OLD holds and NEW lacks, as a build in place leaves it."""
+    for entry in old.iterdir():
+        place = new / entry.name
+        if not os.path.lexists(place):
+            if is_folder(entry):
+                shutil.copytree(entry, place, symlinks=True)
+            else:
+                shutil.copy2(entry, place, follow_symlinks=False)
+        elif is_folder(entry) != is_folder(place):
+            raise Failed(f"the new build would lose {entry.name}")
+        elif is_folder(entry):
+            keep_rest(entry, place)
+
+
 def llama() -> str:
     repo = setting("llama-cpp", "LLAMA_DIR", "repos/ai/llama.cpp")
     live = repo / "build/bin"
@@ -409,6 +428,7 @@ def llama() -> str:
             run(3600, "nice", "-n", "19", "env", f"LLAMA_DIR={repo}", f"LLAMA_BUILD_DIR={box / 'build'}",
                 "LLAMA_BUILD_JOBS=6", "sh", ROOT / "local-llama-cpp/llama-cpp.sh", "build")
             (box / "build/bin").rename(box / "new")
+            keep_rest(live, box / "new")
             prove(box / "new")
             swap(live, box, lambda: prove(live))
     except Failed as why:
