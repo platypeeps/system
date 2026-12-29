@@ -66,10 +66,11 @@ copy does not run, as there is nothing to compare the new one with:
   file names is reported, not updated; a folder with other files is refused,
   and so is a `.venv` with an extra, a package added by hand or one from
   outside the registry: update that one by hand. The old copy moves to
-  `~/.local/mcp-servers/.<name>.old-copy/`, and the report names its path: state
-  a server kept inside `node_modules` or `.venv` is only there. A new copy that
-  fails once in use moves there too, as it may hold state. The next update of
-  that server that passes deletes the copies earlier runs put there.
+  `~/.local/mcp-servers/.<name>.old-copy/`: state a server kept inside
+  `node_modules` or `.venv` is only there. A new copy that fails once in use
+  moves there too, as it may hold state. The report names the old copy's path
+  and how many copies that folder holds. They stay until the operator deletes
+  them; no run does.
 - kev: `kev.sh install`, `agent-install` and `status` 0, else back to the old
   commit. A kev that does not run is left alone; a broken one with no newer
   commit to install is reported as failed.

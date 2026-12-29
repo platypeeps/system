@@ -13,8 +13,8 @@ next run's recover() undoes a run that died half way.
 
 An MCP server may keep state inside its copy, so a copy that was ever in use is
 not deleted there: the old one, and a new one that failed in its place, move to
-`.<name>.old-copy`. Copies an earlier run put there go at the next update of
-that server that passes.
+`.<name>.old-copy`. No run deletes a copy there: they stay until the operator
+deletes them.
 """
 
 from __future__ import annotations
@@ -350,8 +350,6 @@ def venv_install(folder: Path, new: Path, moves: list[tuple[str, str, str]]) -> 
 
 
 def mcp_server(state: Path, folder: Path) -> str:
-    # Listed first: a copy that this run sets aside is not one of them.
-    older = [*folder.with_name(f".{folder.name}{KEPT}").glob("[0-9]*")]
     recover(folder, keep=True)
     held = {entry.name for entry in folder.iterdir()} - {".DS_Store"}
     if "package.json" in held:
@@ -407,13 +405,8 @@ def mcp_server(state: Path, folder: Path) -> str:
         if os.path.lexists(box):  # recover() refused
             raise Failed(f"{move} not proven and not undone: {why}") from None
         raise Failed(f"{move} not installed, the old copy stays: {why}", why.output) from None
-    said = f"updated {move}; the old copy is {aside}"
-    try:
-        for copy in older:
-            discard(copy)
-    except OSError as why:
-        raise Failed(f"{said}; an older one stays: {why}") from None
-    return said
+    copies = len([*aside.parent.glob("[0-9]*")])
+    return f"updated {move}; the old copy is {aside}; copies in {aside.parent.name}: {copies}"
 
 
 def mcp_folders() -> list[Path]:

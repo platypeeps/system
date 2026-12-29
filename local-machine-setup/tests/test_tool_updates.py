@@ -269,7 +269,8 @@ class ToolUpdates(unittest.TestCase):
                 self.setUp()
                 program = self.server(kind)
                 self.assertEqual(self.update(),
-                                 f"mcp example-mcp: updated 1.0.0 -> 1.1.0; the old copy is {self.old_copy()}\n")
+                                 f"mcp example-mcp: updated 1.0.0 -> 1.1.0; the old copy is {self.old_copy()}; "
+                                 "copies in .example-mcp.old-copy: 1\n")
                 self.assert_in_use(program, "1.1.0")
                 self.assertEqual((self.fake / "starts").read_text().splitlines(),
                                  ["1.0.0 --stdio k1", "1.1.0 --stdio k1", "1.1.0 --stdio k1"])
@@ -378,7 +379,8 @@ class ToolUpdates(unittest.TestCase):
                 "any": {"anyOf": [{"type": "integer", "minimum": 1}, {"not": {}}], "default": {"type": 1}},
                 "list": {"type": "array", "items": {"$ref": "#/$defs/node"}}}}} for name in ("find", "read")]})
         self.assertEqual(self.update(),
-                         f"mcp example-mcp: updated 1.0.0 -> 1.1.0; the old copy is {self.old_copy()}\n")
+                         f"mcp example-mcp: updated 1.0.0 -> 1.1.0; the old copy is {self.old_copy()}; "
+                         "copies in .example-mcp.old-copy: 1\n")
         self.assert_in_use(program, "1.1.0")
 
     def test_a_release_that_breaks_when_moved_is_swapped_back(self) -> None:
@@ -452,11 +454,7 @@ class ToolUpdates(unittest.TestCase):
         kept = self.home / ".local/mcp-servers/.example-mcp.old-copy"
         (state,) = kept.glob("*/node_modules/state.db")
         self.assertIn(f"is now {state.parents[1]}\n", said)
-        self.assertEqual(len([*kept.glob("[0-9]*")]), 2)
-        (self.fake / "1.2.0.json").write_text('{"tools": ["find", "read"]}')
-        self.server_says(newest="1.2.0")
-        self.update()
-        self.assertIn('version = "1.1.0"', (self.old_copy() / "node_modules/.bin/example-mcp").read_text())
+        self.assertTrue(said.endswith("; copies in .example-mcp.old-copy: 2\n"), said)
 
     def test_an_unproven_copy_that_cannot_be_set_aside_stays_with_the_old_one(self) -> None:
         program = self.killed_in_place("npm", "node_modules/state.db")
@@ -581,35 +579,23 @@ class ToolUpdates(unittest.TestCase):
                 state.write_text("mine")
                 said = self.update()
                 self.assertEqual((self.old_copy() / place).read_text(), "mine")
-                self.assertIn(f"; the old copy is {self.old_copy()}\n", said)
+                self.assertIn(f"; the old copy is {self.old_copy()}; "
+                              "copies in .example-mcp.old-copy: 1\n", said)
                 self.assert_in_use(program, "1.1.0")
 
-    def test_only_an_update_that_passes_replaces_the_copy_set_aside(self) -> None:
+    def test_no_later_update_deletes_a_copy_set_aside(self) -> None:
         program = self.server("npm")
+        state = program.parents[1] / "@example/mcp/state.db"
+        state.write_text("mine")
         self.update()
         first = self.old_copy()
-        (self.fake / "latest.json").write_text('"1.1.0"')
-        self.assertEqual(self.update(), "mcp example-mcp: up to date at 1.1.0\n")
-        (self.fake / "latest.json").write_text('"1.2.0"')
-        for tools, code, kept in ((["find"], 1, "1.0.0"), (["find", "read", "write"], 0, "1.1.0")):
-            (self.fake / "1.2.0.json").write_text(json.dumps({"tools": tools}))
-            self.update(code)
-            self.assertIn(f'version = "{kept}"', (self.old_copy() / "node_modules/.bin/example-mcp").read_text())
-            self.assertEqual(first.exists(), bool(code))
-        self.assert_in_use(program, "1.2.0")
-
-    def test_a_copy_set_aside_that_cannot_be_deleted_is_named_with_the_update(self) -> None:
-        program = self.server("npm")
-        self.update()
-        first = self.old_copy()
-        (self.fake / "latest.json").write_text('"1.2.0"')
-        (self.fake / "1.2.0.json").write_text((self.fake / "1.1.0.json").read_text())
-        first.chmod(0o500)
-        self.addCleanup(first.chmod, 0o700)
-        said = self.update(1)
-        self.assertIn("FAILED mcp example-mcp: updated 1.1.0 -> 1.2.0; the old copy is ", said)
-        self.assertIn("; an older one stays: ", said)
-        self.assert_in_use(program, "1.2.0")
+        for count, newest in ((2, "1.2.0"), (3, "1.3.0")):
+            (self.fake / f"{newest}.json").write_text('{"tools": ["find", "read", "write"]}')
+            self.server_says(newest=newest)
+            said = self.update()
+            self.assertEqual((first / "node_modules/@example/mcp/state.db").read_text(), "mine")
+            self.assertTrue(said.endswith(f"; copies in .example-mcp.old-copy: {count}\n"), said)
+            self.assert_in_use(program, newest)
 
     def test_a_folder_named_as_the_copy_set_aside_with_no_mark_is_refused(self) -> None:
         self.server("npm")
@@ -723,7 +709,8 @@ class ToolUpdates(unittest.TestCase):
         self.wait(gone)
         (self.fake / "1.1.0.json").write_text('{"tools": ["find", "read"]}')
         self.assertEqual(self.update(),
-                         f"mcp example-mcp: updated 1.0.0 -> 1.1.0; the old copy is {self.old_copy()}\n")
+                         f"mcp example-mcp: updated 1.0.0 -> 1.1.0; the old copy is {self.old_copy()}; "
+                         "copies in .example-mcp.old-copy: 1\n")
         self.assert_in_use(program, "1.1.0")
 
     def wait(self, done) -> None:
