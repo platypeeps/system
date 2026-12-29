@@ -286,8 +286,15 @@ prune_backups() {
   find -H "$pb_root" -mindepth 1 \( -name .git -o -name "*$pb_nl*" -o -path "$pb_root/machine-setup/backups" \) -prune -o \
       \( -name '?*.bak-[0-9]*' ! -name '*.bak-*[!0-9-]*' -o -name '?*.pre-*-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]' \) -print -prune 2>/dev/null |
     while IFS= read -r pb; do
-      ! git -C "$(dirname "$pb")" ls-files --error-unmatch -- "$(basename "$pb")" >/dev/null 2>&1 </dev/null || continue
-      pb_rel=${pb#"$pb_root"/}
+      pb_rel=${pb#"$pb_root"/} pb_dir=$(dirname "$pb") pb_rc=0
+      git -C "$pb_dir" ls-files --error-unmatch -- "$(basename "$pb")" >/dev/null 2>&1 </dev/null || pb_rc=$?
+      [ "$pb_rc" -ne 0 ] || continue
+      # Exit 1 is untracked. Any other failure in a repository, such as a
+      # corrupt index, says nothing: the file stays.
+      if [ "$pb_rc" -ne 1 ] && git -C "$pb_dir" rev-parse --git-dir >/dev/null 2>&1 </dev/null; then
+        echo "  kept    $pb_rel: git cannot tell whether it is tracked"
+        continue
+      fi
       mkdir -p "$BACKUP_DIR" && pb_to=$(backup_dest "$(state_key "$pb_rel")") &&
         touch -h "$pb" && mv "$pb" "$pb_to" &&
         echo "  moved   $pb_rel to machine-setup/backups/$(basename "$BACKUP_DIR")/$(basename "$pb_to")" ||

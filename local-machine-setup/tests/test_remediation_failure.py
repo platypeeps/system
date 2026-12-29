@@ -284,6 +284,20 @@ class RemediationFailure(unittest.TestCase):
         self.assertTrue(tracked.exists(), result.stdout)
         self.assertFalse(stray.exists(), result.stdout)
 
+    def test_a_tracked_file_stays_when_git_cannot_read_its_index(self):
+        # sd:16221 review: git exits 128 on a corrupt index, which read as
+        # untracked, so a tracked file moved and aged out.
+        tracked = self.config / "hooks.bak-1"
+        tracked.write_text("repos: []\n")
+        for args in (("init", "-q"), ("add", tracked.name)):
+            subprocess.run(["git", "-C", str(self.config), *args], check=True,
+                           env=fixture_config.git_env())
+        (self.config / ".git/index").write_text("corrupt\n")
+        result = self.run_verb("update", "prompts", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(tracked.exists(), result.stdout)
+        self.assertIn("  kept    hooks.bak-1: git cannot tell whether it is tracked", result.stdout)
+
     def test_an_untracked_live_dotfile_named_like_a_copy_stays(self):
         # sd:16221 review: `*.pre-*` matched .pre-commit-config.yaml, which
         # only git's index saved. A copy has its file's name before the mark.
