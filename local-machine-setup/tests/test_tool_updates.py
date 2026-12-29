@@ -20,6 +20,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import date, timedelta
 from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -262,6 +263,10 @@ class ToolUpdates(unittest.TestCase):
         (copy,) = [entry for entry in kept.iterdir() if entry.name != tool_updates.MARK]
         return copy
 
+    def goes(self, copy: pathlib.Path) -> str:
+        """What a report says of COPY, set aside on the date in its name."""
+        return f"{copy}, which the first run after {date.fromisoformat(copy.name[:10]) + timedelta(14)} deletes"
+
     def test_a_server_moves_to_its_newest_release_built_beside_the_old_copy(self) -> None:
         for kind, installed in (("npm", "npm install --no-audit --no-fund @example/mcp@1.1.0"),
                                 ("venv", "uv venv --relocatable --python 3.14 ")):
@@ -269,7 +274,7 @@ class ToolUpdates(unittest.TestCase):
                 self.setUp()
                 program = self.server(kind)
                 self.assertEqual(self.update(),
-                                 f"mcp example-mcp: updated 1.0.0 -> 1.1.0; the old copy is {self.old_copy()}; "
+                                 f"mcp example-mcp: updated 1.0.0 -> 1.1.0; the old copy is {self.goes(self.old_copy())}; "
                                  "copies in .example-mcp.old-copy: 1\n")
                 self.assert_in_use(program, "1.1.0")
                 self.assertEqual((self.fake / "starts").read_text().splitlines(),
@@ -379,7 +384,7 @@ class ToolUpdates(unittest.TestCase):
                 "any": {"anyOf": [{"type": "integer", "minimum": 1}, {"not": {}}], "default": {"type": 1}},
                 "list": {"type": "array", "items": {"$ref": "#/$defs/node"}}}}} for name in ("find", "read")]})
         self.assertEqual(self.update(),
-                         f"mcp example-mcp: updated 1.0.0 -> 1.1.0; the old copy is {self.old_copy()}; "
+                         f"mcp example-mcp: updated 1.0.0 -> 1.1.0; the old copy is {self.goes(self.old_copy())}; "
                          "copies in .example-mcp.old-copy: 1\n")
         self.assert_in_use(program, "1.1.0")
 
@@ -406,7 +411,7 @@ class ToolUpdates(unittest.TestCase):
         """1.0.0 is in use, and SAID names the 1.1.0 that was, with its STATE."""
         self.assert_in_use(program, "1.0.0", aside=True)
         self.assertEqual((self.old_copy() / state).read_text(), "1.1.0")
-        self.assertIn(f"{program.parents[2]}: the unproven copy that was in use is now {self.old_copy()}\n", said)
+        self.assertIn(f"{program.parents[2]}: the unproven copy that was in use is now {self.goes(self.old_copy())}\n", said)
 
     def test_a_copy_that_fails_in_its_place_is_set_aside_with_its_state(self) -> None:
         for kind, state in self.STATE:
@@ -453,7 +458,7 @@ class ToolUpdates(unittest.TestCase):
         self.assert_in_use(program, "1.1.0")
         kept = self.home / ".local/mcp-servers/.example-mcp.old-copy"
         (state,) = kept.glob("*/node_modules/state.db")
-        self.assertIn(f"is now {state.parents[1]}\n", said)
+        self.assertIn(f"is now {self.goes(state.parents[1])}\n", said)
         self.assertTrue(said.endswith("; copies in .example-mcp.old-copy: 2\n"), said)
 
     def test_an_unproven_copy_that_cannot_be_set_aside_stays_with_the_old_one(self) -> None:
@@ -584,11 +589,11 @@ class ToolUpdates(unittest.TestCase):
                 state.write_text("mine")
                 said = self.update()
                 self.assertEqual((self.old_copy() / place).read_text(), "mine")
-                self.assertIn(f"; the old copy is {self.old_copy()}; "
+                self.assertIn(f"; the old copy is {self.goes(self.old_copy())}; "
                               "copies in .example-mcp.old-copy: 1\n", said)
                 self.assert_in_use(program, "1.1.0")
 
-    def test_no_later_update_deletes_a_copy_set_aside(self) -> None:
+    def test_a_later_update_keeps_a_copy_set_aside_the_same_day(self) -> None:
         program = self.server("npm")
         state = program.parents[1] / "@example/mcp/state.db"
         state.write_text("mine")
@@ -714,7 +719,7 @@ class ToolUpdates(unittest.TestCase):
         self.wait(gone)
         (self.fake / "1.1.0.json").write_text('{"tools": ["find", "read"]}')
         self.assertEqual(self.update(),
-                         f"mcp example-mcp: updated 1.0.0 -> 1.1.0; the old copy is {self.old_copy()}; "
+                         f"mcp example-mcp: updated 1.0.0 -> 1.1.0; the old copy is {self.goes(self.old_copy())}; "
                          "copies in .example-mcp.old-copy: 1\n")
         self.assert_in_use(program, "1.1.0")
 
@@ -723,6 +728,73 @@ class ToolUpdates(unittest.TestCase):
         while not done():
             self.assertLess(time.monotonic(), end, "nothing happened in 30 s")
             time.sleep(0.05)
+
+    # Copies set aside
+
+    def aged(self, kept: pathlib.Path, *names: str, mark: bool = True) -> None:
+        """A copy with state in it for each of NAMES, in KEPT."""
+        for name in names:
+            (kept / name / "deep").mkdir(parents=True)
+            (kept / name / "deep/state.db").write_text("mine")
+        if mark:
+            (kept / tool_updates.MARK).touch()
+
+    def left(self, kept: pathlib.Path) -> list[str]:
+        """The copies in KEPT that still hold their state."""
+        return sorted(state.parents[1].name for state in kept.glob("*/deep/state.db"))
+
+    def on(self, today: str) -> mock._patch:
+        """Runs see TODAY; the names they give a copy keep the real date."""
+        return mock.patch.object(tool_updates, "date", mock.Mock(wraps=date, today=lambda: date.fromisoformat(today)))
+
+    def test_a_copy_set_aside_goes_after_two_weeks_with_no_new_release(self) -> None:
+        self.server("npm", newest="1.0.0")
+        head = self.llama()
+        servers = self.home / ".local/mcp-servers"
+        # The last is of a server that is no longer there.
+        keeps = [servers / ".example-mcp.old-copy", self.repo / "build/.bin.old-copy", servers / ".gone.old-copy"]
+        stay = ["2027-01-16-day14", "2027-01-31-ahead", "9999-12-31-ahead", "2027-02-30-nodate", "2026-W01-1-nodate",
+                "20260101-nodate", "x2026-01-01-nodate", "2026-01-01", "mine"]
+        for kept in keeps:
+            self.aged(kept, "2027-01-15-day15", "2025-12-31-old", *stay)
+            os.utime(kept / "2027-01-16-day14", (0, 0))  # a file time says nothing
+            (kept / "2026-01-01-link").symlink_to(self.tmp / "elsewhere")
+            (kept / "2026-01-01-file").touch()
+        (self.tmp / "elsewhere").mkdir()
+        with self.on("2027-01-30"):
+            said = self.update()
+            self.assertEqual(self.update(), "mcp example-mcp: up to date at 1.0.0\n"
+                                            f"llama.cpp: up to date at {head[:9]}\n")
+        for kept in keeps:
+            self.assertEqual(self.left(kept), sorted(stay))
+            self.assertTrue((kept / "2026-01-01-link").is_symlink() and (kept / "2026-01-01-file").exists())
+            for name in ("2027-01-15-day15", "2025-12-31-old"):
+                self.assertIn(f"old copies: deleted {kept / name}, set aside more than 14 days ago\n", said)
+        self.assertEqual(said.count("deleted"), 6, said)
+
+    def test_no_copy_goes_from_a_folder_without_the_mark(self) -> None:
+        servers = self.home / ".local/mcp-servers"
+        self.aged(servers / ".example-mcp.old-copy", "2026-01-01-old", mark=False)
+        self.aged(self.tmp / "mine", "2026-01-01-old")
+        (servers / ".linked.old-copy").symlink_to(self.tmp / "mine")
+        self.assertEqual(self.update(), "")
+        for kept in (servers / ".example-mcp.old-copy", self.tmp / "mine"):
+            self.assertEqual(self.left(kept), ["2026-01-01-old"])
+
+    def test_a_copy_that_cannot_be_deleted_is_named_and_the_rest_goes_on(self) -> None:
+        program = self.server("npm")
+        kept = self.home / ".local/mcp-servers/.example-mcp.old-copy"
+        self.aged(kept, "2026-01-01-a", "2026-01-02-b")
+        locked = kept / "2026-01-01-a/deep"
+        locked.chmod(0o500)
+        said = self.update(1)
+        locked.chmod(0o700)
+        self.assertIn(f"FAILED old copies: cannot delete {kept}/2026-01-01-a: ", said)
+        self.assertIn(f"old copies: deleted {kept}/2026-01-02-b, ", said)
+        self.assertIn("mcp example-mcp: updated 1.0.0 -> 1.1.0; ", said)
+        self.assert_in_use(program, "1.1.0")
+        # The next run deletes what is left of it.
+        self.assertIn(f"old copies: deleted {kept}/2026-01-01-a, ", self.update())
 
     # kev
 
@@ -823,7 +895,7 @@ class ToolUpdates(unittest.TestCase):
         new = self.commit(self.repo, source="new\n")
         said = self.update()
         aside = self.old_copy(self.repo / "build/.bin.old-copy")
-        self.assertEqual(said, f"llama.cpp: updated {old[:9]} -> {new[:9]}; the old copy is {aside}; "
+        self.assertEqual(said, f"llama.cpp: updated {old[:9]} -> {new[:9]}; the old copy is {self.goes(aside)}; "
                                "copies in .bin.old-copy: 1\n")
         self.assertEqual(self.llama_commit(aside=True), new[:9])
         self.assertEqual(tool_updates.llama_facts(aside)[0], old[:9])
@@ -851,7 +923,7 @@ class ToolUpdates(unittest.TestCase):
                 if used:
                     aside = self.old_copy(self.repo / "build/.bin.old-copy")
                     self.assertTrue((aside / "needs").exists())
-                    self.assertIn(f"{self.repo}/build/bin: the unproven copy that was in use is now {aside}\n", said)
+                    self.assertIn(f"{self.repo}/build/bin: the unproven copy that was in use is now {self.goes(aside)}\n", said)
 
     def test_a_file_written_while_the_llama_builds_are_swapped_is_not_lost(self) -> None:
         for when in ("before the rename", "in the old copy after it"):
@@ -878,7 +950,7 @@ class ToolUpdates(unittest.TestCase):
                     said = self.update()
                 aside = self.old_copy(self.repo / "build/.bin.old-copy")
                 self.assertEqual((aside / "results/run.json").read_text(), "mine")
-                self.assertIn(f"; the old copy is {aside}; ", said)
+                self.assertIn(f"; the old copy is {self.goes(aside)}; ", said)
                 self.assertEqual(self.llama_commit(aside=True), new[:9])
 
     def test_a_llama_build_whose_run_died_before_its_proof_is_set_aside(self) -> None:
@@ -888,7 +960,7 @@ class ToolUpdates(unittest.TestCase):
         (live / "run.json").write_text("mine")
         said = self.update()
         aside = self.old_copy(self.repo / "build/.bin.old-copy")
-        self.assertEqual(said, f"{live}: the unproven copy that was in use is now {aside}\n"
+        self.assertEqual(said, f"{live}: the unproven copy that was in use is now {self.goes(aside)}\n"
                                f"llama.cpp: up to date at {old[:9]}\n")
         self.assertEqual((aside / "run.json").read_text(), "mine")
         self.assertEqual(self.llama_commit(aside=True), old[:9])

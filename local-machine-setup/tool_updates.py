@@ -14,8 +14,11 @@ next run's recover() undoes a run that died half way.
 An MCP server may keep state inside its copy, and a benchmark writes into
 llama.cpp's build/bin, so a copy of these that was ever in use is not deleted
 there: the old one, and a new one that failed in its place, move to
-`.<name>.old-copy`. No run deletes a copy there: they stay until the operator
-deletes them.
+`.<name>.old-copy`. Each run, with a new release or not, deletes a copy there
+that was set aside more than 14 days ago by the date in its folder's name, and
+with it any state inside. The report names a copy, and its last day, when it is
+set aside, and names it again when it is deleted. A copy whose name has no date
+stays.
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import date, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -44,6 +48,8 @@ RELEASE = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18")
 JSON_TYPES = ("array", "boolean", "integer", "null", "number", "object", "string")
 BOX, KEPT, MARK = ".tool-updates", ".old-copy", "made-by-tool-updates"
+MCP_SERVERS = ".local/mcp-servers"
+KEEP_DAYS = 14
 MAX_LOAD = 24
 KEV_WAIT, KEV_POLL = 300, 5
 #: The commit kev ran before an update that no run has proven yet.
@@ -137,7 +143,7 @@ def recover(live: Path, keep: bool = False) -> None:
                 raise Failed(f"{why}; until then the old copy is in {box.name}/old") from None
             live.rename(aside)
             if keep:
-                print(f"{live}: the unproven copy that was in use is now {aside}", flush=True)
+                print(f"{live}: the unproven copy that was in use is now {aside}{until(aside)}", flush=True)
         old.rename(live)
     # The mark goes last: without it the next run would refuse what is left.
     for entry in box.iterdir():
@@ -186,8 +192,42 @@ def swap(live: Path, box: Path, check: Callable[[], object], keep: bool = False)
     return aside
 
 
+def last_day(copy: Path) -> date | None:
+    """The last day a COPY that set_aside() named stays; None when its name has no date."""
+    dated = re.match(r"([0-9]{4}-[0-9]{2}-[0-9]{2})-", copy.name)
+    try:
+        return date.fromisoformat(dated[1]) + timedelta(KEEP_DAYS) if dated else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def until(aside: Path) -> str:
+    return f", which the first run after {last_day(aside)} deletes"
+
+
 def aside_note(aside: Path) -> str:
-    return f"the old copy is {aside}; copies in {aside.parent.name}: {len([*aside.parent.glob('[0-9]*')])}"
+    return f"the old copy is {aside}{until(aside)}; copies in {aside.parent.name}: {len([*aside.parent.glob('[0-9]*')])}"
+
+
+def expire() -> str:
+    """Delete each copy that was set aside more than KEEP_DAYS ago, its server gone or not."""
+    today, failed = date.today(), []
+    for beside in (Path.home() / MCP_SERVERS, llama_repo() / "build"):
+        for kept in beside.glob(f".*{KEPT}"):
+            if not is_folder(kept) or not (kept / MARK).is_file():
+                continue
+            for copy in sorted(filter(is_folder, kept.iterdir())):
+                last = last_day(copy)
+                if last is None or last >= today:
+                    continue
+                try:
+                    shutil.rmtree(copy)
+                    print(f"old copies: deleted {copy}, set aside more than {KEEP_DAYS} days ago", flush=True)
+                except OSError as why:  # the next run tries again
+                    failed.append(f"{copy}: {why.strerror}")
+    if failed:
+        raise Failed(f"cannot delete {'; '.join(failed)}")
+    return ""
 
 
 # MCP servers
@@ -415,7 +455,7 @@ def mcp_server(state: Path, folder: Path) -> str:
 
 def mcp_folders() -> list[Path]:
     """Each server's folder, one that an interrupted swap() set aside too."""
-    root = Path.home() / ".local/mcp-servers"
+    root = Path.home() / MCP_SERVERS
     if not root.is_dir():
         return []
     aside = {old.parent.name[1:-len(BOX)] for old in root.glob(f".*{BOX}/old")}
@@ -508,8 +548,12 @@ def keep_rest(old: Path, new: Path) -> None:
             keep_rest(entry, place)
 
 
+def llama_repo() -> Path:
+    return setting("llama-cpp", "LLAMA_DIR", "repos/ai/llama.cpp")
+
+
 def llama() -> str:
-    repo = setting("llama-cpp", "LLAMA_DIR", "repos/ai/llama.cpp")
+    repo = llama_repo()
     live = repo / "build/bin"
     if not live.parent.is_dir():
         return ""
@@ -632,6 +676,7 @@ def prism() -> str:
 
 def update_all(state: Path) -> int:
     updates: list[tuple[str, Callable[[], str]]] = [
+        ("old copies", expire),
         *((f"mcp {folder.name}", partial(mcp_server, state, folder)) for folder in mcp_folders()),
         ("kev", kev), ("llama.cpp", llama), ("prism", prism)]
     code = 0

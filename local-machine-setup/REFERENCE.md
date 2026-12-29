@@ -68,9 +68,11 @@ copy does not run, as there is nothing to compare the new one with:
   outside the registry: update that one by hand. The old copy moves to
   `~/.local/mcp-servers/.<name>.old-copy/`: state a server kept inside
   `node_modules` or `.venv` is only there. A new copy that fails once in use
-  moves there too, as it may hold state. The report names the old copy's path
-  and how many copies that folder holds. They stay until the operator deletes
-  them; no run does.
+  moves there too, as it may hold state. The report names the copy's path, its
+  last day and how many copies that folder holds. Each weekly run, with a new
+  release or not, deletes a copy set aside more than 14 days ago, with any state
+  in it, and names it. The date is the one in the copy's folder name; a copy
+  with no date there stays. To keep one, move it out of that folder.
 - kev: `kev.sh install`, `agent-install` and `status` 0, else back to the old
   commit. A kev that does not run is left alone; a broken one with no newer
   commit to install is reported as failed.
@@ -79,7 +81,8 @@ copy does not run, as there is nothing to compare the new one with:
   `build/bin` once it names that commit and every device. Files there that the
   new build did not make stay, as after a build in place. The old `bin/`, and
   a new one that fails once in use, move to `build/.bin.old-copy/`, as an MCP
-  server's do. It waits a week while load5 is above 24 or `llama-server` runs.
+  server's do, and go after the same 14 days. It waits a week while load5 is
+  above 24 or `llama-server` runs.
 - prism: the newest upstream `vX.Y.Z` tag merged into `local/patches`, tested
   and built in a temporary worktree. A conflict or a failed test changes neither
   branch nor binary; after a conflict merged by hand, the next run builds it.
