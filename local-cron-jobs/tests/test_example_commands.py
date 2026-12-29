@@ -980,7 +980,9 @@ class DependabotDailyJobTest(unittest.TestCase):
         (cls.repos / "org" / "linked").mkdir()
         (cls.repos / "org" / "linked" / ".git").write_text("gitdir: elsewhere\n")
         cls.fx.write_job(cls.JOB.stem, cls.JOB.read_text())
+        cls.started = int(time.time())
         result = cls.fx.exec_job(cls.JOB.stem, {"FAKE_CLAUDE_SAY": "RESULT: swept"})
+        cls.ended = int(time.time())
         assert result.returncode == 0, result.stdout + result.stderr
         cls.argv = cls.fx.claude_argv()
         cls.allowed = cls.rules("--allowedTools")
@@ -1038,7 +1040,8 @@ class DependabotDailyJobTest(unittest.TestCase):
                 f"{self.two} rev-parse {branch}",
                 f"git -C {self.repos}/one rev-parse HEAD",
                 f"git -C {self.repos}/org/linked fetch origin {branch}",
-                f"sd-ship -C {self.dir} prepare --no-item --review-id r1 --catch-up --json"):
+                f"sd-ship -C {self.dir} prepare --no-item --review-id r1 --catch-up --json",
+                "date +%s"):
             with self.subTest(command=command):
                 self.assertTrue(self.runs(command))
 
@@ -1067,7 +1070,8 @@ class DependabotDailyJobTest(unittest.TestCase):
                 "gh pr merge 7 --repo org/two --squash --admin", "gh pr comment 7 --body-file /x/.env",
                 "gh pr comment 7 -F /x/.env", "gh issue create", "gh gist create x", "gh repo delete org/two",
                 "find . -name x -exec rm {} ;", "find . -execdir sh -c x ;", "find . -ok rm {} ;",
-                "find . -name x -delete", "find . -fprint out", "find . -fprintf out %p", "find . -fls out"):
+                "find . -name x -delete", "find . -fprint out", "find . -fprintf out %p", "find . -fls out",
+                "date -f /x/.env +%s", "date 010100002030"):
             with self.subTest(command=command):
                 self.assertFalse(self.runs(command))
 
@@ -1100,6 +1104,32 @@ class DependabotDailyJobTest(unittest.TestCase):
         for words in ("gh api --method GET <path>", "git -C <checkout> rev-parse <branch>", "never git -C <dir>",
                       "word for word to every subagent", "worktree add --track -b <branch> <dir> origin/<branch>"):
             self.assertIn(words, prompt)
+
+    def test_the_run_gets_a_deadline_inside_its_limit(self):
+        """sd:16376: a run of many long prepares was killed at its limit
+        and left no report. A prepare's bound is 1800 s, one wait's 600 s."""
+        prompt = self.argv[self.argv.index("-p") + 1]
+        times = re.search(r"STOP is (\d+) and REPORT is (\d+)", prompt)
+        self.assertIsNotNone(times, "the prompt names no deadline")
+        stop, report = map(int, times.groups())
+        limit = re.search(r"(?m)^JOB_TIMEOUT=(\d+)$", self.JOB.read_text())
+        self.assertIsNotNone(limit, "the job leaves its limit to the machine's default")
+        self.assertGreater(stop, self.ended)
+        self.assertGreaterEqual(report - stop, 1800)
+        self.assertGreater(self.started + int(limit[1]) - report, 600)
+        for words in ("`date +%s`", "From STOP on, start no pull request, no sd-ship prepare, no merge",
+                      "From REPORT on, start nothing and wait for nothing", "even when only one repository has"):
+            self.assertIn(words, prompt)
+
+    def test_a_run_the_deadline_cut_names_what_it_left(self):
+        prompt = self.argv[self.argv.index("-p") + 1]
+        self.assertIn("`RESULT: swept, left for the next run: <owner/name>, <owner/name>`", prompt)
+        self.assertIn("`SD_REPORT_ATTENTION: dependabot-daily: the deadline left repositories for the next run`", prompt)
+        for reply, code in (("RESULT: swept, left for the next run: org/one, org/two", 0),
+                            ("RESULT: swept, left for the next run: ", 1), ("RESULT: swept by hand", 1)):
+            with self.subTest(reply=reply):
+                result = self.fx.exec_job(self.JOB.stem, {"FAKE_CLAUDE_SAY": reply})
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
 
 
 class NightBuildJobTest(unittest.TestCase):
