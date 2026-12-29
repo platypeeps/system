@@ -14,7 +14,7 @@ usage() {
 Usage: ci-native.sh preflight
        ci-native.sh venv
        ci-native.sh quick
-       ci-native.sh leg repo-sync|tools|shared
+       ci-native.sh leg repo-sync|machine-setup|tools|shared
 
   preflight  sd-docs-lint, the citation, Jev contract,
              product-name, ports, entrypoint-mode and lint gates, the unwired-suite guard, and the venv at
@@ -287,8 +287,7 @@ exit 0
 fi
 
 # SUITE_SHARD=i/n runs only every n-th suite of the leg, starting at the
-# i-th, so tests/check.sh can split the tools and repo-sync legs across
-# processes.
+# i-th, so tests/check.sh can split a leg across processes.
 # Unset, every suite runs.
 shard_index="${SUITE_SHARD:-}"; shard_index="${shard_index%/*}"
 shard_count="${SUITE_SHARD:-}"; shard_count="${shard_count#*/}"
@@ -366,6 +365,51 @@ case "$SUITE_LEG" in
     run_suite repo-sync-1 sh local-repo-sync/repo-sync.sh test -v -p 'test_[fh]*.py'
     run_suite repo-sync-2 sh local-repo-sync/repo-sync.sh test -v -p 'test_[!fh]*.py'
     ;;
+  machine-setup)
+    # machine-setup alone took 887 s against sd-check's 900 s (sd:6504),
+    # so it runs in parts, each the test modules of some stages
+    # (sd:13794): `make test SUITE=machine-setup-1` runs what a change to
+    # the brew stage needs. A new module joins its stage's line, and
+    # tests/test_check_script.py fails one that matches no part or two.
+    # A leg of its own, one shard a suite: promote with the doctor gate, in
+    # one tools shard, set the gate's time at 41 minutes (sd:16319). They
+    # share no state: a cron install locks under its fixture's HOME.
+    # 1: the brew, release and App Store upgrades.
+    run_suite machine-setup-1 sh local-machine-setup/machine-setup.sh test -v -k 'tests.test_brew_*' \
+      -k 'tests.test_claude_quarantine.*' -k 'tests.test_doctor_brew.*' -k 'tests.test_release_kind.*' \
+      -k 'tests.test_self_update.*' -k 'tests.test_unattended_sudo.*' -k 'tests.test_unity_modules.*' \
+      -k 'tests.test_upgrade_steps.*'
+    # 2: the doctor gate and the promote drill. 6 to 8 hold the rest of promote.
+    run_suite machine-setup-2 sh local-machine-setup/machine-setup.sh test -v -k 'tests.test_doctor_gate.*' \
+      -k 'tests.test_promote_drill.*'
+    # 3: the cron, agents, services, sd and satellite stages.
+    run_suite machine-setup-3 sh local-machine-setup/machine-setup.sh test -v -k 'tests.test_agent_telemetry.*' \
+      -k 'tests.test_agents_force.*' -k 'tests.test_appstore_cron.*' -k 'tests.test_backbone.*' \
+      -k 'tests.test_fleet_component.*' -k 'tests.test_herdr_agent.*' -k 'tests.test_hub_and_satellite.*' \
+      -k 'tests.test_launchagent_launchers.*' -k 'tests.test_port_listeners.*' -k 'tests.test_services_stage.*' \
+      -k 'tests.test_wake_schedule.*'
+    # 4: the dotfiles, envs, repos, tooling, system, tmpdisk and bulkmove stages.
+    run_suite machine-setup-4 sh local-machine-setup/machine-setup.sh test -v \
+      -k 'tests.test_aws_config_dotfile.*' -k 'tests.test_bulkmove.*' -k 'tests.test_claude_settings.*' \
+      -k 'tests.test_config_clone.*' -k 'tests.test_leak_guard_hooks.*' -k 'tests.test_local_block.*' \
+      -k 'tests.test_nsmb_conf.*' -k 'tests.test_ponytail_dotfile.*' -k 'tests.test_repos_stage.*' \
+      -k 'tests.test_sdm_login.*' -k 'tests.test_shell_env_*' -k 'tests.test_spotlight_exclusions.*' \
+      -k 'tests.test_sys_plugin.*' -k 'tests.test_tmpdisk.*' -k 'tests.test_tooling_*' \
+      -k 'tests.test_vale_dotfile.*' -k 'tests.test_work_identity.*'
+    # 5: the capture and status verbs, every stage's run rules, and the guards.
+    run_suite machine-setup-5 sh local-machine-setup/machine-setup.sh test -v -k 'tests.test_aaif_guard.*' \
+      -k 'tests.test_capture_*' -k 'tests.test_checkout_guard.*' -k 'tests.test_config_dir.*' \
+      -k 'tests.test_git_isolation.*' -k 'tests.test_profile_*' -k 'tests.test_readonly_guard.*' \
+      -k 'tests.test_remediation_failure.*' \
+      -k 'tests.test_run_hygiene.*' -k 'tests.test_small_defects.*' -k 'tests.test_status_drift.*'
+    # 6: promote --undo.
+    run_suite machine-setup-6 sh local-machine-setup/machine-setup.sh test -v -k 'tests.test_promote_undo.*'
+    # 7 and 8: promote, in two halves by test name; 8 is the complement of 7,
+    # so a new test runs in one of them.
+    run_suite machine-setup-7 sh local-machine-setup/machine-setup.sh test -v -k 'tests.test_promote.*.test_a_*'
+    run_suite machine-setup-8 sh local-machine-setup/machine-setup.sh test -v -k 'tests.test_promote.*.test_[!a]*' \
+      -k 'tests.test_promote.*.test_a[!_]*'
+    ;;
   tools)
     run_suite bin-links sh local-bin-links/bin-links.sh test -v
     run_suite agent-prompt sh local-agent-prompt/agent-prompt.sh test -v
@@ -438,41 +482,6 @@ case "$SUITE_LEG" in
     run_suite lib-runtime-move "$PYTHON" lib/tests/test_runtime_move.py -v
     run_suite lib-brew-python "$PYTHON" lib/tests/test_brew_python.py -v
     run_suite lib-program-paths "$PYTHON" lib/tests/test_program_paths.py -v
-    # machine-setup alone took 887 s against sd-check's 900 s (sd:6504),
-    # so it runs in parts, each the test modules of some stages
-    # (sd:13794): `make test SUITE=machine-setup-1` runs what a change to
-    # the brew stage needs. A new module joins its stage's line, and
-    # tests/test_check_script.py fails one that matches no part or two.
-    # test_doctor_gate runs promote too, and promote's cron installs lock
-    # the checkout's logs/, so the two stay together.
-    # 1: the brew, release and App Store upgrades.
-    run_suite machine-setup-1 sh local-machine-setup/machine-setup.sh test -v -k 'tests.test_brew_*' \
-      -k 'tests.test_claude_quarantine.*' -k 'tests.test_doctor_brew.*' -k 'tests.test_release_kind.*' \
-      -k 'tests.test_self_update.*' -k 'tests.test_unattended_sudo.*' -k 'tests.test_unity_modules.*' \
-      -k 'tests.test_upgrade_steps.*'
-    # 2: promote, with the doctor gate that runs it.
-    run_suite machine-setup-2 sh local-machine-setup/machine-setup.sh test -v -k 'tests.test_doctor_gate.*' \
-      -k 'tests.test_promote.*' -k 'tests.test_promote_*'
-    # 3: the cron, agents, services, sd and satellite stages.
-    run_suite machine-setup-3 sh local-machine-setup/machine-setup.sh test -v -k 'tests.test_agent_telemetry.*' \
-      -k 'tests.test_agents_force.*' -k 'tests.test_appstore_cron.*' -k 'tests.test_backbone.*' \
-      -k 'tests.test_fleet_component.*' -k 'tests.test_herdr_agent.*' -k 'tests.test_hub_and_satellite.*' \
-      -k 'tests.test_launchagent_launchers.*' -k 'tests.test_port_listeners.*' -k 'tests.test_services_stage.*' \
-      -k 'tests.test_wake_schedule.*'
-    # 4: the dotfiles, envs, repos, tooling, system, tmpdisk and bulkmove stages.
-    run_suite machine-setup-4 sh local-machine-setup/machine-setup.sh test -v \
-      -k 'tests.test_aws_config_dotfile.*' -k 'tests.test_bulkmove.*' -k 'tests.test_claude_settings.*' \
-      -k 'tests.test_config_clone.*' -k 'tests.test_leak_guard_hooks.*' -k 'tests.test_local_block.*' \
-      -k 'tests.test_nsmb_conf.*' -k 'tests.test_ponytail_dotfile.*' -k 'tests.test_repos_stage.*' \
-      -k 'tests.test_sdm_login.*' -k 'tests.test_shell_env_*' -k 'tests.test_spotlight_exclusions.*' \
-      -k 'tests.test_sys_plugin.*' -k 'tests.test_tmpdisk.*' -k 'tests.test_tooling_*' \
-      -k 'tests.test_vale_dotfile.*' -k 'tests.test_work_identity.*'
-    # 5: the capture and status verbs, every stage's run rules, and the guards.
-    run_suite machine-setup-5 sh local-machine-setup/machine-setup.sh test -v -k 'tests.test_aaif_guard.*' \
-      -k 'tests.test_capture_*' -k 'tests.test_checkout_guard.*' -k 'tests.test_config_dir.*' \
-      -k 'tests.test_git_isolation.*' -k 'tests.test_profile_*' -k 'tests.test_readonly_guard.*' \
-      -k 'tests.test_remediation_failure.*' \
-      -k 'tests.test_run_hygiene.*' -k 'tests.test_small_defects.*' -k 'tests.test_status_drift.*'
     run_suite mock-mcp sh local-mock-mcp/mock-mcp.sh test -v
     run_suite fluentbit sh local-fluentbit/fluentbit.sh test -v
     run_suite opentelemetry-demo sh local-opentelemetry-demo/opentelemetry-demo.sh test -v
