@@ -240,6 +240,15 @@ printf '%s\n' "${WORKSPACE_OUT-workspace-mcp: up to date at v1.0.0}"
 exit "${WORKSPACE_RC:-0}"
 """
 
+# The weekly tool updates (sd:16256). TOOLS_OUT is what they print, TOOLS_RC
+# their exit; each run is logged into brew's log too.
+TOOLS_STUB = r"""import os, sys
+with open(os.environ["BREW_LOG"], "a") as log:
+    print("tool updates", file=log)
+sys.stdout.write(os.environ.get("TOOLS_OUT", ""))
+sys.exit(int(os.environ.get("TOOLS_RC", "0")))
+"""
+
 # `security` with the askpass item when STUB_KEYCHAIN holds its password;
 # without it, exit 44 (no item), or SECURITY_RC. `-w` prints the password.
 SECURITY_STUB = r"""#!/bin/sh
@@ -314,6 +323,7 @@ class UpgradeStepTest(unittest.TestCase):
         write_exec(base / "home/repos/platypeeps/sd-workflow/dashboard/dashboard.sh", DASHBOARD_STUB)
         write_exec(repo / "local-ai-apps/ai-apps.sh", AI_APPS_STUB)
         write_exec(repo / "local-workspace-mcp/workspace-mcp.sh", WORKSPACE_STUB)
+        (self.folder / "tool_updates.py").write_text(TOOLS_STUB)
         self.home = base / "home"
         self.state = self.home / ".config/machine-setup"
         self.state.mkdir(parents=True)
@@ -654,6 +664,39 @@ class UpgradeStepTest(unittest.TestCase):
         result = self.run_verb("upgrade-report", BREW_UPGRADES_ALL="1", WORKSPACE_OUT="Traceback", WORKSPACE_RC="1")
 
         self.assertEqual(self.findings(result), ["workspace-mcp update failed (exit 1): no reason given"])
+
+    def test_the_weekly_tool_updates_run_once_and_name_each_version(self):
+        """sd:16256: one bounded step of every weekly run, a quiet one too."""
+        for quiet in ("", "1"):
+            with self.subTest(quiet=quiet):
+                self.brew_log.unlink(missing_ok=True)
+                result = self.run_verb("upgrade-report", BREW_QUIET=quiet, BREW_UPGRADES_ALL="1",
+                                       TOOLS_OUT="kev: updated abc -> def\n")
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.brew_calls().count("tool updates"), 1, self.brew_calls())
+                self.assertIn("\nweekly tool updates (exit 0):\n  kev: updated abc -> def\n", result.stdout)
+                self.assertRegex(result.stderr, r"tool_updates\.py \(bound 14400s\)")
+                self.assertEqual(self.attention(result), [])
+
+    def test_a_machine_with_no_weekly_tool_has_no_section_for_them(self):
+        self.assertNotIn("weekly tool updates", self.run_verb("upgrade-report", BREW_QUIET="1").stdout)
+
+    def test_each_failed_tool_update_needs_attention_and_the_grant_droppers_are_still_read(self):
+        said = "  --- FAIL: TestReview\nFAILED prism: 1 -> 2 not installed\nkev: up to date\nFAILED kev: says 1\n"
+        named = ["weekly update failed: prism: 1 -> 2 not installed", "weekly update failed: kev: says 1"]
+        for quiet, code in (("", 0), ("1", 1)):
+            for out, rc, findings in ((said, "1", named),
+                                      ("Traceback\n", "1", ["weekly tool updates ended early (exit 1)"]),
+                                      (said, "124", [*named, "weekly tool updates ended early (exit 124)"])):
+                with self.subTest(quiet=quiet, rc=rc, out=out):
+                    self.setUp()  # the brew stub remembers an upgrade
+                    result = self.run_verb("upgrade-report", BREW_QUIET=quiet, BREW_UPGRADES_ALL="1",
+                                           TOOLS_OUT=out, TOOLS_RC=rc)
+
+                    self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                    self.assertEqual(self.brew_calls()[-1], "--cellar")
+                    self.assertEqual(self.findings(result), findings)
 
     def test_a_hand_pinned_formula_is_left_over_not_held(self):
         """sd:6433: machine-setup keeps no pins, so the sweep runs one bare
