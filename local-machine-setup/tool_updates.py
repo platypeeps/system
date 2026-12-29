@@ -317,6 +317,16 @@ def mcp_server(state: Path, folder: Path) -> str:
         if before[1] - tools:
             raise Failed(f"these tools are gone: {', '.join(sorted(before[1] - tools))}")
 
+    def loses_nothing(old: Path) -> None:
+        made = {entry.name for entry in old.iterdir()} - own - {".DS_Store"}
+        if made:
+            raise Failed(f"a fresh copy would lose {', '.join(sorted(made))}")
+
+    def prove_in_place() -> None:
+        prove(folder)
+        # Once more, now that a new file lands in the new copy: one may have come just before the rename.
+        loses_nothing(box / "old")
+
     try:
         with staged(folder) as box:
             (box / "new").mkdir()
@@ -344,16 +354,6 @@ def mcp_folders() -> list[Path]:
 # kev
 
 def kev_status() -> tuple[int, str]:
-    def loses_nothing(old: Path) -> None:
-        made = {entry.name for entry in old.iterdir()} - own - {".DS_Store"}
-        if made:
-            raise Failed(f"a fresh copy would lose {', '.join(sorted(made))}")
-
-    def prove_in_place() -> None:
-        prove(folder)
-        # Once more, now that a new file lands in the new copy: one may have come just before the rename.
-        loses_nothing(box / "old")
-
     done = subprocess.run(bounded(60, "sh", ROOT / "local-kev/kev.sh", "status"), stdin=subprocess.DEVNULL,
                           capture_output=True, encoding="utf-8", errors="replace")
     return done.returncode, done.stdout.strip().removeprefix("kev: ")
@@ -389,6 +389,8 @@ def kev() -> str:
     if not before:
         before = git(repo, "rev-parse", "HEAD")
         if behind == "0":
+            if code:
+                raise Failed(f"{said}; no newer commit than {before[:9]} to install")
             return f"up to date at {before[:9]}"
         git(repo, "update-ref", KEV_BEFORE, before)
     try:
@@ -418,8 +420,6 @@ def llama_facts(folder: Path) -> tuple[str, set[str]]:
     return commit[1], set(re.findall(r"^\s+(\w+): ", devices, re.M))
 
 
-            if code:
-                raise Failed(f"{said}; no newer commit than {before[:9]} to install")
 def keep_rest(old: Path, new: Path) -> None:
     """Copy to NEW what OLD holds and NEW lacks, as a build in place leaves it."""
     for entry in old.iterdir():

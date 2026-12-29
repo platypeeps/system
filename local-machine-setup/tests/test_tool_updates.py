@@ -400,6 +400,28 @@ class ToolUpdates(unittest.TestCase):
                 self.assertEqual((program.parents[2] / "state.db").read_text(), "1.0.0")
                 self.assert_in_use(program, "1.0.0")
 
+    def test_a_file_written_while_the_copies_are_swapped_is_not_lost(self) -> None:
+        for kind in ("npm", "venv"):
+            for when in ("before the rename", "in the old copy after it"):
+                with self.subTest(kind=kind, when=when):
+                    self.setUp()
+                    folder = self.server(kind).parents[2]
+                    real = tool_updates.swap
+
+                    def swap(live, box, check):
+                        def late() -> None:  # a client's server, whose folder moved under it
+                            (box / "old/state.db").write_text("mine")
+                            check()
+
+                        if when == "before the rename":
+                            (live / "state.db").write_text("mine")
+                        real(live, box, check if when == "before the rename" else late)
+
+                    with mock.patch.object(tool_updates, "swap", swap):
+                        self.assertEqual(self.update(1), "FAILED mcp example-mcp: 1.0.0 -> 1.1.0 not installed, "
+                                                         "the old copy stays: a fresh copy would lose state.db\n")
+                    self.assertEqual((folder / "state.db").read_text(), "mine")
+
     def test_a_client_file_that_does_not_parse_quotes_none_of_it(self) -> None:
         self.server("npm")
         (self.home / ".claude.json").write_text('{"mcpServers": {"example": {"env": {"KEY": "SECRET')
@@ -436,28 +458,6 @@ class ToolUpdates(unittest.TestCase):
 
     def test_a_copy_the_operator_put_in_place_of_an_unproven_one_stays(self) -> None:
         for when in ("after the first rename", "before the proof"):
-    def test_a_file_written_while_the_copies_are_swapped_is_not_lost(self) -> None:
-        for kind in ("npm", "venv"):
-            for when in ("before the rename", "in the old copy after it"):
-                with self.subTest(kind=kind, when=when):
-                    self.setUp()
-                    folder = self.server(kind).parents[2]
-                    real = tool_updates.swap
-
-                    def swap(live, box, check):
-                        def late() -> None:  # a client's server, whose folder moved under it
-                            (box / "old/state.db").write_text("mine")
-                            check()
-
-                        if when == "before the rename":
-                            (live / "state.db").write_text("mine")
-                        real(live, box, check if when == "before the rename" else late)
-
-                    with mock.patch.object(tool_updates, "swap", swap):
-                        self.assertEqual(self.update(1), "FAILED mcp example-mcp: 1.0.0 -> 1.1.0 not installed, "
-                                                         "the old copy stays: a fresh copy would lose state.db\n")
-                    self.assertEqual((folder / "state.db").read_text(), "mine")
-
             with self.subTest(when=when):
                 self.setUp()
                 folder = self.server("npm", newest="1.0.0").parents[2]
@@ -583,6 +583,13 @@ class ToolUpdates(unittest.TestCase):
         self.assertEqual(self.kev_state(repo), (mine, "", "0\n"))
         self.assertEqual(self.calls("kev install", "kev agent"), [])
 
+    def test_a_kev_that_is_broken_is_never_up_to_date(self) -> None:
+        _, repo, before = self.kev()
+        (self.fake / "kev_code").write_text("1\n")
+        self.assertEqual(self.update(1), f"FAILED kev: says 1; no newer commit than {before[:9]} to install\n")
+        self.assertEqual(self.kev_state(repo), (before, "", "1\n"))
+        self.assertEqual(self.calls("kev install", "kev agent"), [])
+
     # llama.cpp
 
     def llama(self) -> str:
@@ -618,13 +625,6 @@ class ToolUpdates(unittest.TestCase):
         new = self.commit(self.repo, source="new\n")
         self.assertEqual(self.update(), f"llama.cpp: updated {old[:9]} -> {new[:9]}\n")
         self.assertEqual(self.llama_commit(), new[:9])
-
-    def test_a_kev_that_is_broken_is_never_up_to_date(self) -> None:
-        _, repo, before = self.kev()
-        (self.fake / "kev_code").write_text("1\n")
-        self.assertEqual(self.update(1), f"FAILED kev: says 1; no newer commit than {before[:9]} to install\n")
-        self.assertEqual(self.kev_state(repo), (before, "", "1\n"))
-        self.assertEqual(self.calls("kev install", "kev agent"), [])
         configure, build = self.calls("cmake")
         self.assertIn(f"-B {self.repo}/build/.bin.tool-updates/build ", configure)
         self.assertIn("-DCMAKE_BUILD_RPATH=@loader_path", configure)
