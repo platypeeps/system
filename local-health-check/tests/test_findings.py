@@ -14,6 +14,7 @@ import time
 import unittest
 
 from .procgroup import kill_group
+from .test_checkout_state import put, scratch_checkout
 
 SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "health-check.sh"
 RUN_TIMEOUT = 300
@@ -258,3 +259,35 @@ echo "Swapouts:                                 9." """)
             with self.subTest(code=code):
                 self.assertEqual(self.faults("run", f"echo fault; exit {code}"),
                                  ([f"log fault count did not finish (exit {code})"], "100\n"))
+
+    def test_run_state_in_the_checkout_is_one_finding(self):
+        """One finding, and one attention line for each place (sd:16244)."""
+        tools = self.tmp / "tools"
+        scratch_checkout(tools)
+        put(tools, "local-a/state/x.reply", "local-b/b.log", "local-postgres/storage/18/x")
+        self.assertEqual(self.check("git-ignored", verb="run"),
+                         ["git-ignored files in the checkout's tool folders: local-a/state/, local-b/b.log"])
+        self.assertEqual([l.partition("git-ignored ")[2] for l in self.out.splitlines()
+                          if l.startswith("SD_REPORT_ATTENTION: ") and "git-ignored" in l],
+                         ["file in the checkout's tool folders: local-a/state/",
+                          "file in the checkout's tool folders: local-b/b.log"])
+
+    def test_the_sweep_makes_no_finding_of_its_own(self):
+        """Asked for help, milvus.sh wrote its sudo shim into the checkout,
+        so each run's sweep made the finding the same run reported."""
+        tools = self.tmp / "tools"
+        scratch_checkout(tools)
+        shutil.copytree(SCRIPT.parent.parent / "local-milvus", tools / "local-milvus",
+                        ignore=shutil.ignore_patterns(".sudo-shim", "volumes", "*.yaml"))
+        self.assertEqual(self.check("git-ignored"), [])
+
+    def test_a_checkout_that_cannot_be_read_is_a_finding(self):
+        tools = self.tmp / "tools"
+        scratch_checkout(tools)
+        (tools / ".git/HEAD").write_text("broken\n")
+        self.assertEqual(self.check("checkout state"), ["checkout state check did not run"])
+
+    def test_a_copy_outside_git_is_a_note(self):
+        self.assertEqual(self.check("checkout state"),
+                         [f"checkout state not checked: {self.tmp / 'tools'} is no git checkout"])
+        self.assertNotIn("checkout state", self.out.partition("notes:")[0])

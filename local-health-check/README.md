@@ -81,6 +81,11 @@ nothing is mailed (sd:3454). A clean run prints no such line.
   `<tool>: NOTE: ` goes to the notes; 1 is a finding carrying the tool's own
   first output line, any other code or no answer inside 30 seconds is a
   finding naming the code or the bound
+- git-ignored files in the checkout's tool folders (`checkout_state.py`): run
+  state and logs belong under HOME (convention 4), so each place a tool left
+  some is named in one finding. `KEPT` in that file is the one list of
+  exceptions; build caches, links and empty folders are left out too. A copy
+  outside git is a note, and a git that fails is a finding (sd:16244)
 
 State (fault counts, persistence baseline) lives in `~/.config/health-check`;
 only `run` writes it, and the first one seeds it and says so instead of
@@ -121,7 +126,7 @@ Each probe runs in a process group of its own; on expiry the bound sends
 TERM to the whole group, then KILL after its grace, so a `status` that
 ignores TERM still ends. A hang is known by a missing exit mark, not by
 exit code 124, so a `status` that exits 124 is reported as that code.
-`HEALTH_CHECK_TOOLS_ROOT` points the sweep at a
+`HEALTH_CHECK_TOOLS_ROOT` points the sweep and the ignored-file check at a
 different folder of tools; it exists for a fixture tree, not for machines.
 
 ## Tests
@@ -141,7 +146,8 @@ as one `run_suite` line in `tests/ci-native.sh`; a skip fails there.
 
 `tests/test_findings.py` covers which crash reports, swap and log faults are
 findings, on a fixture HOME with stubbed `log`, `sysctl`, `memory_pressure`
-and `vm_stat`.
+and `vm_stat`. `tests/test_checkout_state.py` covers which ignored files are
+run state, on a scratch checkout with this repository's `.gitignore`.
 
 The suites start each run in its own session and end it with `kill_group`
 from `tests/procgroup.py`. A group that is already gone is no error there:

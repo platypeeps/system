@@ -95,6 +95,17 @@ class MilvusLoopback(unittest.TestCase):
         self.assertEqual(self.run_milvus("stop").returncode, 0)
         self.assertEqual(self.launcher.read_text(), once)
 
+    def test_the_launchers_sudo_is_a_no_op(self):
+        """Also with no shim left by an earlier call: help makes none (sd:16244)."""
+        self.launcher.write_text(UPSTREAM.replace("stop) docker", "stop) sudo docker"))
+        real = self.tmp / "bin" / "sudo"
+        real.write_text("#!/bin/sh\nexit 1\n")
+        real.chmod(0o755)
+        self.assertEqual(self.run_milvus("help").returncode, 0)
+        self.assertFalse((self.tmp / ".sudo-shim").exists())
+        self.assertEqual(self.run_milvus("stop").returncode, 0)
+        self.assertIn("stop milvus-standalone", self.published())
+
     def test_update_starts_a_launcher_that_binds_loopback_only(self):
         result = self.run_milvus("update")
         self.assertEqual(result.returncode, 0, result.stderr)
