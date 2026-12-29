@@ -682,7 +682,7 @@ class UpgradeStepTest(unittest.TestCase):
     def test_a_machine_with_no_weekly_tool_has_no_section_for_them(self):
         self.assertNotIn("weekly tool updates", self.run_verb("upgrade-report", BREW_QUIET="1").stdout)
 
-    def test_each_failed_tool_update_needs_attention_and_the_grants_still_run(self):
+    def test_each_failed_tool_update_needs_attention_and_the_grant_droppers_are_still_read(self):
         said = "  --- FAIL: TestReview\nFAILED prism: 1 -> 2 not installed\nkev: up to date\nFAILED kev: says 1\n"
         named = ["weekly update failed: prism: 1 -> 2 not installed", "weekly update failed: kev: says 1"]
         for quiet, code in (("", 0), ("1", 1)):
@@ -695,7 +695,7 @@ class UpgradeStepTest(unittest.TestCase):
                                            TOOLS_OUT=out, TOOLS_RC=rc)
 
                     self.assertEqual(result.returncode, code, result.stdout + result.stderr)
-                    self.assertIn("grants", self.brew_calls())
+                    self.assertEqual(self.brew_calls()[-1], "--cellar")
                     self.assertEqual(self.findings(result), findings)
 
     def test_a_hand_pinned_formula_is_left_over_not_held(self):
