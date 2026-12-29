@@ -93,6 +93,9 @@ def tracked_copy(target):
         shutil.copy2(FOLDER.parent / name, dst)
     return target
 
+COMMIT = ("-c", "user.name=operator", "-c", "user.email=operator@example.test",
+          "commit", "-q", "--allow-empty", "-m", "fixture")
+
 
 class RemediationFailure(unittest.TestCase):
     def setUp(self):
@@ -241,8 +244,9 @@ class RemediationFailure(unittest.TestCase):
                   "machine-setup/dotfiles/personal/.aws/config.bak-20261020043921":
                       "machine-setup_dotfiles_personal_.aws_config.bak-20261020043921"}
         kept = [".git/refs/heads/x.bak-1", "repo-sync/x.conf", "machine-setup/backups/otherhost/x.bak-1"]
-        # A real repository: under a broken .git every copy stays.
-        subprocess.run(["git", "init", "-q", str(self.config)], check=True, env=fixture_config.git_env())
+        # A real repository: under a broken or empty one every copy stays.
+        for args in (("init", "-q"), COMMIT):
+            subprocess.run(["git", "-C", str(self.config), *args], check=True, env=fixture_config.git_env())
         for name in [*strays, *kept]:
             path = self.config / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -288,17 +292,19 @@ class RemediationFailure(unittest.TestCase):
     def test_a_tracked_file_named_like_a_copy_stays(self):
         # sd:16221: the config root can be a clone. A file git tracks is
         # no stray copy.
-        tracked = self.config / "hooks.bak-1"
-        tracked.write_text("repos: []\n")
+        # Unquoted, git reads a leading colon as pathspec magic.
+        tracked = [self.config / "hooks.bak-1", self.config / ":x.bak-1"]
+        for path in tracked:
+            path.write_text("repos: []\n")
         stray = self.config / "repo-sync/x.conf.bak-1"
         stray.parent.mkdir()
         stray.write_text("stray\n")
-        for args in (("init", "-q"), ("add", tracked.name)):
+        for args in (("init", "-q"), ("add", *(f"./{path.name}" for path in tracked)), COMMIT):
             subprocess.run(["git", "-C", str(self.config), *args], check=True,
                            env=fixture_config.git_env())
         result = self.run_verb("update", "prompts", "--apply")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertTrue(tracked.exists(), result.stdout)
+        self.assertEqual([p.name for p in tracked if not p.exists()], [], result.stdout)
         self.assertFalse(stray.exists(), result.stdout)
 
     def test_a_tracked_file_stays_when_git_cannot_read_its_index(self):
@@ -330,6 +336,37 @@ class RemediationFailure(unittest.TestCase):
         self.assertTrue(tracked.exists(), result.stdout)
         self.assertIn("  kept    repo-sync/hooks.bak-1: git cannot tell whether it is tracked",
                       result.stdout)
+
+    def test_a_tracked_file_stays_when_the_index_is_gone(self):
+        # sd:16221 review: git reads a missing index as an empty one, so a
+        # committed file with a local edit moved and aged out.
+        for name, commit, lost in (("committed", True, "index"), ("staged", False, "index"),
+                                   ("nested", True, "sub/.git/HEAD"), ("parent", True, "")):
+            with self.subTest(case=name):
+                root = self.config / f"repo-{name}"
+                tracked = root / "sub/hooks.bak-1"
+                tracked.parent.mkdir(parents=True)
+                tracked.write_text("repos: []\n")
+                # nested: git skips a damaged repository and asks the parent.
+                # parent: a repository made later inside one that tracks the file.
+                repo = tracked.parent if name == "nested" else root
+                calls = [(root, "init", "-q"), (repo, "init", "-q"), (repo, "add", str(tracked))]
+                if commit:
+                    calls.append((repo, *COMMIT))
+                if name == "nested":
+                    calls.append((root, "read-tree", "--empty"))
+                if name == "parent":
+                    calls += [(tracked.parent, "init", "-q"), (tracked.parent, "read-tree", "--empty")]
+                for folder, *args in calls:
+                    subprocess.run(["git", "-C", str(folder), *args], check=True, env=fixture_config.git_env())
+                if name == "nested":
+                    (root / lost).write_text("corrupt\n")
+                elif lost:
+                    (root / ".git" / lost).unlink()
+                tracked.write_text("edited\n")
+                result = self.run_verb("update", "prompts", "--apply")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertTrue(tracked.exists(), result.stdout)
 
     def test_an_untracked_live_dotfile_named_like_a_copy_stays(self):
         # sd:16221 review: `*.pre-*` matched .pre-commit-config.yaml, which

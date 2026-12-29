@@ -265,13 +265,23 @@ backup_dest() { # name
   printf '%s\n' "$bd_to"
 }
 
-# Does this folder or a parent hold a .git? Asks no git: git fails the same way
-# for a damaged repository as for none. A folder it cannot enter counts as yes.
-under_git() { # folder
-  ug_dir=$(cd "$1" 2>/dev/null && pwd -P) || return 0
-  until [ -e "$ug_dir/.git" ] || [ -L "$ug_dir/.git" ]; do
-    [ "$ug_dir" != / ] || return 1
-    ug_dir=$(dirname "$ug_dir")
+# Does a repository hold this file? 0 yes, 1 no, 2 git cannot tell. Asks each
+# .git at or above the file by its path: left to look for one, git skips a
+# damaged repository and answers from its parent. HEAD counts as well as the
+# index, and git reads a missing index as an empty one, so that is no answer.
+git_holds() { # file
+  gh_name=$(basename "$1") gh_dir=$(cd "$(dirname "$1")" 2>/dev/null && pwd -P) || return 2
+  gh_top=$gh_dir
+  while :; do
+    if [ -e "$gh_top/.git" ] || [ -L "$gh_top/.git" ]; then
+      set -- git -C "$gh_dir" --git-dir="$gh_top/.git" --work-tree="$gh_top" --literal-pathspecs
+      gh_rc=0
+      "$@" ls-files --error-unmatch --with-tree=HEAD -- "$gh_name" >/dev/null 2>&1 </dev/null || gh_rc=$?
+      [ "$gh_rc" -ne 0 ] || return 0
+      [ "$gh_rc" -eq 1 ] && [ -f "$("$@" rev-parse --path-format=absolute --git-path index 2>/dev/null)" ] || return 2
+    fi
+    [ "$gh_top" != / ] || return 1
+    gh_top=$(dirname "$gh_top")
   done
 }
 
@@ -298,12 +308,10 @@ prune_backups() {
   find -H "$pb_root" -mindepth 1 \( -name .git -o -name "*$pb_nl*" -o -path "$pb_root/machine-setup/backups" \) -prune -o \
       \( -name '?*.bak-[0-9]*' ! -name '*.bak-*[!0-9-]*' -o -name '?*.pre-*-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]' \) -prune -type f -print 2>/dev/null |
     while IFS= read -r pb; do
-      pb_rel=${pb#"$pb_root"/} pb_dir=$(dirname "$pb") pb_rc=0
-      git -C "$pb_dir" ls-files --error-unmatch -- "$(basename "$pb")" >/dev/null 2>&1 </dev/null || pb_rc=$?
+      pb_rel=${pb#"$pb_root"/} pb_rc=0
+      git_holds "$pb" || pb_rc=$?
       [ "$pb_rc" -ne 0 ] || continue
-      # Exit 1 is untracked. Any other failure under a .git, such as a corrupt
-      # index or HEAD, or no git to run, says nothing: the file stays.
-      if [ "$pb_rc" -ne 1 ] && under_git "$pb_dir"; then
+      if [ "$pb_rc" -ne 1 ]; then
         echo "  kept    $pb_rel: git cannot tell whether it is tracked"
         continue
       fi
