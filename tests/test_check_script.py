@@ -122,7 +122,7 @@ MACOS = """#!/bin/sh
 if [ "$1" = list ]; then echo 'one sh one.sh'; echo 'two sh two.sh'; exit 0; fi
 exec /bin/sh "$(dirname "$0")/ci-native.sh" macos "$1"
 """
-JOBS = 11 + (2 if platform.system() == "Darwin" else 0)
+JOBS = 19 + (2 if platform.system() == "Darwin" else 0)
 
 
 def own_repo_env():
@@ -222,6 +222,15 @@ class CheckScript(CheckFixture):
         self.check()
         shards = sorted(line[2] for line in self.ran() if line[1] == "tools")
         self.assertEqual([f"{n}/8" for n in range(1, 9)], shards)
+
+    def test_each_machine_setup_suite_is_a_job_of_its_own(self):
+        """sd:16319: machine-setup-2 in a tools shard took 41 minutes, the
+        gate's time. One shard per suite, so a suite added to the leg
+        without a shard fails here rather than doubling up in one job."""
+        self.check()
+        shards = sorted(line[2] for line in self.ran() if line[1] == "machine-setup")
+        suites = re.findall(r"(?m)^\s*run_suite machine-setup-(\d) ", (ROOT / "tests/ci-native.sh").read_text())
+        self.assertEqual([f"{n}/{len(suites)}" for n in sorted(suites)], shards)
 
     def test_check_lanes_sets_the_lanes(self):
         done = self.check(CHECK_LANES="3")
@@ -387,7 +396,8 @@ class FailFast(CheckFixture):
     def setUp(self):
         super().setUp()
         self.jobs = (["macos-one", "macos-two"] if platform.system() == "Darwin" else []) + [
-            "repo-sync-1", "repo-sync-2", *[f"tools-{n}" for n in range(1, 9)], "leg-shared"]
+            "repo-sync-1", "repo-sync-2", *[f"machine-setup-{n}" for n in range(1, 9)],
+            *[f"tools-{n}" for n in range(1, 9)], "leg-shared"]
         # Every job at once: a failing leg-shared waits for the slow ones.
         self.lanes = {"CHECK_LANES": str(len(self.jobs))}
 
@@ -401,7 +411,7 @@ class FailFast(CheckFixture):
 
     def all_slow_but_a_failing_shared(self, ends_ok=(), ignores_term=()):
         """Every other job holds on; leg-shared fails once they all run."""
-        self.slow("repo-sync", "tools", "one", "two", ends_ok=ends_ok, ignores_term=ignores_term)
+        self.slow("repo-sync", "machine-setup", "tools", "one", "two", ends_ok=ends_ok, ignores_term=ignores_term)
         (self.root / "fail-shared").touch()
         (self.root / "fail-waits-for").write_text(f"{2 * (len(self.jobs) - 1)}\n")
 
@@ -524,7 +534,7 @@ class FailFast(CheckFixture):
         made = self.base / "made"
         (self.bin / "mktemp").write_text(f'#!/bin/sh\nd=$(/usr/bin/mktemp "$@") || exit\necho "$d" >> {made}\necho "$d"\n')
         (self.bin / "mktemp").chmod(0o755)
-        self.slow("shared", "repo-sync", "tools")
+        self.slow("shared", "repo-sync", "machine-setup", "tools")
         for whom in ("group", "script"):
             with self.subTest(whom=whom):
                 for name in ("pids", "made"):
@@ -537,9 +547,9 @@ class FailFast(CheckFixture):
                                            stderr=subprocess.DEVNULL, start_new_session=True)
                 try:
                     deadline = time.monotonic() + 30
-                    while len(self.pids()) < 22 and time.monotonic() < deadline:
+                    while len(self.pids()) < 38 and time.monotonic() < deadline:
                         time.sleep(0.1)
-                    self.assertEqual(22, len(self.pids()), "the slow jobs did not start")
+                    self.assertEqual(38, len(self.pids()), "the slow jobs did not start")
                     if whom == "group":
                         os.killpg(process.pid, signal.SIGTERM)
                     else:
@@ -714,7 +724,8 @@ class OneSuite(CheckFixture):
     def test_a_suite_in_a_later_leg_runs_after_the_earlier_legs_find_nothing(self):
         (self.root / "holds-shared-example").touch()
         self.check("suite", "example")
-        self.assertEqual([["leg", leg, "example"] for leg in ("repo-sync", "tools", "shared")], self.ran())
+        self.assertEqual([["leg", leg, "example"] for leg in ("repo-sync", "machine-setup", "tools", "shared")],
+                         self.ran())
 
     def test_a_full_run_still_runs_the_preflight(self):
         self.check("run")
@@ -823,6 +834,23 @@ class LegWithSuiteOnly(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertFalse((self.work / "entrypoints").exists(), "the tools leg still runs repo-sync")
 
+    def test_machine_setup_runs_in_a_leg_of_its_own_one_suite_a_shard(self):
+        """sd:16319: shard n of the leg runs machine-setup-n alone, the whole
+        name runs every part, and the tools leg runs none."""
+        self.entrypoint("local-machine-setup/machine-setup.sh")
+        parts = [f"machine-setup-{n}" for n in range(1, 9)]
+        for leg, extra, ran in (*(("machine-setup", {"SUITE_SHARD": f"{n}/8"}, [parts[n - 1]]) for n in range(1, 9)),
+                                ("machine-setup", {"SUITE_ONLY": "machine-setup"}, parts),
+                                ("tools", {"SUITE_ONLY": "machine-setup"}, [])):
+            with self.subTest(leg=leg, extra=extra):
+                done = subprocess.run(["bash", str(self.root / "tests/ci-native.sh"), "leg", leg],
+                                      cwd=self.root, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                      timeout=60, env={**self.environment, **extra})
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(ran, sorted(log.stem for log in self.work.glob("machine-setup*.log")))
+                for path in self.work.glob("machine-setup*.log"):
+                    path.unlink()
+
     def test_the_whole_name_runs_every_part(self):
         """NEW (sd:3962). SUITE_ONLY=repo-sync runs repo-sync-1 and
         repo-sync-2; the name of one part runs that part alone."""
@@ -850,10 +878,11 @@ class LegWithSuiteOnly(unittest.TestCase):
         self.assertTrue(all(any(fnmatch.fnmatch(module, pattern) for module in modules) for pattern in patterns),
                         "a pattern that matches no module runs no test")
 
-    def test_the_machine_setup_suites_split_its_test_modules_by_stage(self):
+    def test_the_machine_setup_suites_split_its_tests_by_stage(self):
         """sd:13794: each machine-setup suite names the modules of its stages
-        with -k. Every module must match exactly one suite, or it runs twice
-        or never; a new one that matches none is added to its stage's line."""
+        with -k, or, for test_promote, a half of its tests by name
+        (sd:16319). Every test must match exactly one suite, or it runs twice
+        or never; a new module that matches none joins its stage's line."""
         text = (ROOT / "tests/ci-native.sh").read_text().replace("\\\n", " ")
         lines = re.findall(r"(?m)^\s*run_suite (machine-setup-[1-9]) sh local-machine-setup/machine-setup\.sh test -v (.*)$",
                            text)
@@ -864,19 +893,20 @@ class LegWithSuiteOnly(unittest.TestCase):
             self.assertEqual({"-k"}, set(words[::2]), f"{name} selects by something other than its stages")
             suites[name] = words[1::2]
         self.assertEqual(len(lines), len(suites), "a suite name is used twice")
-        modules = sorted(path.stem for path in (ROOT / "local-machine-setup/tests").glob("test_*.py"))
-        self.assertTrue(modules)
-        for module in modules:
-            test = f"tests.{module}.AnyCase.test_any"
+        tests = [f"tests.{path.stem}.AnyCase.{test}"
+                 for path in sorted((ROOT / "local-machine-setup/tests").glob("test_*.py"))
+                 for test in ["test_any", *re.findall(r"(?m)^\s+def (test_\w+)\(", path.read_text())]]
+        self.assertTrue(tests)
+        for test in tests:
             found = [name for name, patterns in suites.items()
                      if any(fnmatch.fnmatchcase(test, pattern) for pattern in patterns)]
-            self.assertEqual(1, len(found), f"{module}: {found}")
+            self.assertEqual(1, len(found), f"{test}: {found}")
         for name, patterns in suites.items():
             for pattern in patterns:
                 # unittest reads a pattern with no `*` as a substring
-                self.assertRegex(pattern, r"^tests\.test_\w+(\.|_)\*$", name)
-                self.assertTrue(any(fnmatch.fnmatchcase(f"tests.{module}.AnyCase.test_any", pattern)
-                                    for module in modules), f"{name}: {pattern} matches no module")
+                self.assertRegex(pattern, r"^tests\.test_\w+(\.|_|\.\*\.test_[\w!\[\]]+)\*$", name)
+                self.assertTrue(any(fnmatch.fnmatchcase(test, pattern) for test in tests),
+                                f"{name}: {pattern} matches no test")
 
     def test_a_scoped_leg_runs_only_the_suites_of_its_folders(self):
         """sd:11314: SUITE_FOLDERS names the folders whose suites run; a
