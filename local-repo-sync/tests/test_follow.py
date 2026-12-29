@@ -1030,6 +1030,26 @@ class FollowTest(unittest.TestCase):
         self.assertEqual([], f.gate_calls())  # sd:4046
         self.assertEqual([f"-C {pack} setup"], f.make_calls())
 
+    def test_follow_across_a_schema_change_names_no_hub_step(self):
+        """REGRESSION (sd:16276). The hub migrates its database before it
+        pushes hub-pin; a satellite has neither the database nor sd-serve."""
+        f = self.fixture()
+        system, pack, _ = self.pair(f, pin=False)
+        schema = "lib/sd_db/schema.py"
+        (pack / schema).parent.mkdir(parents=True)
+        f.commit(pack, schema, "SCHEMA_VERSION = 24\n", "schema 24")
+        f.git(pack, "push", "-q", "origin", "main")
+        f.pin(system)
+        f.pin(pack)
+        pinned = f.advance_origin(pack, path=schema, content="SCHEMA_VERSION = 25\n")
+        f.set_hub_pin(system, f.head(system), pack=pinned)
+
+        result = f.run("follow", expect=0)
+
+        self.assertEqual(pinned, f.head(pack))
+        for step in ("sd-serve", "db backup", "migrate"):
+            self.assertNotIn(step, result.stdout)
+
     def test_follow_leaves_both_checkouts_read_only(self):
         """NEW (sd:13541). A satellite's pinned checkouts lock as the hub's."""
         f = self.fixture()

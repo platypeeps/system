@@ -1019,8 +1019,8 @@ pin_lock() {
 
 # Moves checkout $1 to commit $2, detached, as `refresh` or `follow` ($3),
 # which reports "$4: <old> -> <new>". Then `make setup` in the pack, and the
-# migrate steps when lib/sd_db's SCHEMA_VERSION changed. Returns 2 when
-# make setup failed, the checkout moved; 3 when only the read-only lock
+# migrate steps when a refresh changed lib/sd_db's SCHEMA_VERSION. Returns 2
+# when make setup failed, the checkout moved; 3 when only the read-only lock
 # failed (sd:13541), the checkout moved and set up; 1 when another step
 # failed.
 pin_move() {
@@ -1074,15 +1074,15 @@ pin_move() {
   fi
   m_s_old=$(pin_schema "$m_dir" "$m_old")
   m_s_new=$(pin_schema "$m_dir" HEAD)
-  # With a refresh record, this refresh migrates the database itself.
-  if [ "$3" = refresh ] && [ -e "$REFRESH_INTENT" ]; then
-    :
-  elif [ -n "$m_s_new" ] && [ "$m_s_old" != "$m_s_new" ]; then
+  # With a refresh record, this refresh migrates the database itself. A
+  # follow runs on a satellite: the hub migrated before its pin (sd:16276).
+  if [ "$3" = refresh ] && [ ! -e "$REFRESH_INTENT" ] \
+      && [ -n "$m_s_new" ] && [ "$m_s_old" != "$m_s_new" ]; then
     echo "note: lib/sd_db SCHEMA_VERSION ${m_s_old:-none} -> $m_s_new; the database needs a migrate."
     echo "  Stop the dashboard, the runner and sd-serve, then run:"
     echo "    $m_dir/bin/sd db backup"
     echo "    $m_dir/bin/sd db migrate"
-    echo "  and start them again. $3 migrates nothing."
+    echo "  and start them again. refresh migrates nothing."
   fi
   [ "$m_rc" -ne 0 ] || m_rc=$m_lock
   return "$m_rc"
