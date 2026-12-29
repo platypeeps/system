@@ -553,5 +553,5 @@ esac
 
         out = self.run_repos("--apply")
 
-        self.assertIn("SKIP    leak guard hooks: sd-db repo list --managed failed", out)
+        self.assertIn("SKIP    leak guard hooks: sd db repo list --managed failed", out)
         self.assertFalse(self.hook(self.public).exists())

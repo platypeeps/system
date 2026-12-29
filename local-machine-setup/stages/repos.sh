@@ -332,7 +332,7 @@ leak_guards() {
     return 0
   fi
   if ! rows=$("$SD_PACK_ROOT/bin/sd" db repo list --managed 2>/dev/null </dev/null); then
-    echo "  SKIP    leak guard hooks: sd-db repo list --managed failed"
+    echo "  SKIP    leak guard hooks: sd db repo list --managed failed"
     return 0
   fi
   offline=0

@@ -30,7 +30,7 @@ foreground and starts no fsmonitor daemon. TERM, INT and HUP do not end
 this process before the child; it waits for it.
 
 A lane whose runner never ran has no lock file yet: every folder under the
-lane root, every repository in the registry (`sd-db repo list`, which
+lane root, every repository in the registry (`sd db repo list`, which
 `lane run --hosted` reads; for `refresh` only) and every name in
 REPO_SYNC_LANE_NAMES (the conf's checkouts) gets one, made and held here; a
 lane is named after its checkout's folder. A pass that takes a new lock
@@ -289,7 +289,7 @@ def take_ship_locks(env, held, deadline, limit):
 
 
 def registry_names(script, env):
-    """The checkout folder names of every repository `sd-db repo list` holds."""
+    """The checkout folder names of every repository `sd db repo list` holds."""
     sd_db = pack_root(env) / "bin" / "sd"
     try:
         out = subprocess.run([str(sd_db), "db", "repo", "list"], capture_output=True,

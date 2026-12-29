@@ -882,6 +882,9 @@ environment:
   SD_DASHBOARD_PYTHON     doctor: another interpreter the dashboard may run
   SD_NOTIFY               hub-ready: the notify command sd-db reports with
                           (default notify on PATH)
+  SD_DB_BACKUP_HOURLY_DESTINATION  status: the hourly backup's root; one set
+                          here or in the cron-jobs .env makes a satellite a
+                          standby (sd:16208)
   SD_DISPATCH_PACK_MIN    tests only: the pack commit build-dispatch needs
                           off the hub (default f6ace045c, pack sd:7933)
   SD_DASHBOARD_PORT, SD_DASHBOARD_HTTPS_PORT  sd: the dashboard's loopback

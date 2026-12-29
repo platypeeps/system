@@ -23,7 +23,7 @@ prints the failures as a summary at the end.
 
 The list is the workflow database's: the `repo` rows whose `clone_profiles`
 hold this machine's profile (sd:3983). Each run reads it once, with
-`sd-db repo list --clones <profile>` from the pack at `SD_PACK_ROOT`, and every
+`sd db repo list --clones <profile>` from the pack at `SD_PACK_ROOT`, and every
 step of the run uses that copy. Every `sd-db` call gets `SD_REPO_ROOT` set to the
 root the run resolved, since the pack writes each line relative to it. Each
 answer also goes to a snapshot, `~/.local/state/system/repo-sync/clones.<profile>`,
@@ -36,14 +36,14 @@ below, else refuses and names both remedies. Each fallback prints a line on
 stderr, and `nightly` reports it.
 
 `reconcile` compares that list with the checkouts on disk, and writes one
-thing: a GitHub checkout with no row joins the database (`sd-db repo add`,
-then `sd-db repo clones PATH +<profile>`), so a repo cloned by hand still
+thing: a GitHub checkout with no row joins the database (`sd db repo add`,
+then `sd db repo clones PATH +<profile>`), so a repo cloned by hand still
 joins the list. It writes only when the database gave the list. It reports
 the rest: a checkout whose row does not list the profile (the operator may
 have cleared it), and a listed checkout that is gone. No run removes a
 profile, so no outage or empty disk can look like a deletion. **Deleting a
 checkout no longer stops its sync**: the next `sync` clones it again. To stop
-cloning a repo on a profile, run `sd-db repo clones PATH -<profile>`. A
+cloning a repo on a profile, run `sd db repo clones PATH -<profile>`. A
 profile names a kind of machine, so clearing it stops the repo on every
 machine of that profile. Checkouts without a GitHub origin are listed as
 unmanaged and left alone. Matching is by directory name, so a repo renamed
@@ -178,7 +178,7 @@ pack's lanes read it. While a lock is held, that lane's `lane run` exits at
 once and its queued entries stay pending. A running lane keeps its lock until
 its run ends, so refresh waits for it. A lane whose runner never ran has no
 lock yet. The helper makes and holds one for every folder under the lane
-root, every repository in the registry (`sd-db repo list`) and every
+root, every repository in the registry (`sd db repo list`) and every
 checkout in the conf, since a lane is named after its checkout's folder. A
 registry it cannot read refuses with nothing moved. Each pass tries every
 lock first and keeps the ones it gets, then waits for the busy ones, so
@@ -241,7 +241,8 @@ On the hub, each `follow` run first brings every registered plugin checkout
 arrives within about five minutes. `plugin_update.py` fetches each one and
 runs `sd plugin update` on one that is behind: that fast-forwards it,
 validates the manifest and goes back on a bad one. It never touches system
-or the pack, which the hub pin moves, and a satellite does not run it.
+or the pack, which the hub pin moves. A satellite follows the hub's commits
+instead ("Plugin checkouts on a satellite" below).
 
 - A current checkout prints nothing.
 - One that is dirty, on another branch, detached or locked by git keeps its
@@ -265,6 +266,28 @@ or the pack, which the hub pin moves, and a satellite does not run it.
 - A restart ends the page sessions, so an open page needs a reload.
 - A dashboard that is down gets one plain line: it loads the checkouts when it
   starts. With no `~/.config/sd/dashboard.json` nothing is asked.
+
+### Plugin checkouts on a satellite
+
+The `hub-pin` tag also names the plugin commits the hub serves (sd:16206):
+one `plugin=<sha>` line per registered checkout whose HEAD origin's default
+branch holds. The tag is public, so no line names a plugin; a satellite tells
+which commit is whose by which checkout holds it. The hub writes the lines
+each time a refresh publishes the pin, so a plugin merge reaches satellites
+with the next move of system or the pack.
+
+A satellite's `follow` fetches each registered checkout that is not at one of
+those commits, and fast-forwards it with `git merge --ff-only`. It never moves
+one past the hub, and it stays on its branch. `sync` and `nightly` fetch such a
+checkout and never pull it. When the plugins cannot be listed, they pull no
+checkout that tracks a `sd-plugin.json`, and the run fails.
+
+- One that is dirty, detached, on another branch or locked, that holds commits
+  the pin lacks, or that the pin does not name, prints one `skipped:` line and
+  stays as it is.
+- A failure prints one `SD_REPORT_ATTENTION` line per upstream commit, as on
+  the hub, and system and the pack still move.
+- A tag with no `plugin=` line, from an older hub, moves no plugin.
 
 ### Super-hotfix pin
 
@@ -313,7 +336,7 @@ hub serves the new HEAD either way (sd:10986). A refused or failed check,
 fetch or move of system or the pack, a stop that failed, or a migrate that is
 not settled withholds it. The tag names the pinned
 system sha, and its message carries `pack=<sha>`, so one push publishes the
-pair. That one tag may move backwards; nothing else is forced. A failed
+pair (and `plugin=<sha>` lines, "Plugin checkouts on a satellite"). That one tag may move backwards; nothing else is forced. A failed
 push, or a pinned system without a pinned pack, exits 1: satellites keep the
 old pair until refresh runs again. Before the push, the pack's `sd-db fence`
 must exit 0 (sd:4010): a returning old hub, which another machine replaced
@@ -376,6 +399,12 @@ does nothing and drains nothing. On the hub it says so and does nothing. If
 the move changed `SCHEMA_VERSION`,
 `follow` prints the hub's migrate note. A satellite never migrates: the hub's
 refresh migrated the hub's database before it pushed `hub-pin`.
+
+Before it follows, each run fetches origin's default branch of system and the
+pack into `refs/remotes/origin/`, each bounded at 120 s, since worktrees are
+cut from it (sd:16209). HEAD stays at the hub's pin, and a local `main` stays
+where it is. A fetch that fails prints a `!!!` line and one
+`SD_REPORT_ATTENTION` line, and follow goes on.
 
 One-time setup per satellite; `follow` itself detaches a checkout that is on
 a branch:

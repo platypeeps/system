@@ -1,6 +1,6 @@
 #!/bin/sh
 # Clone-or-pull the repo fleet the workflow database lists for this machine's
-# profile (sd-db repo list --clones), else its last answer, else the confs.
+# profile (sd db repo list --clones), else its last answer, else the confs.
 # Usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|test
 set -e
 
@@ -177,7 +177,7 @@ normalise() {
 }
 
 # Reads the run's list once into $TMPD/list (design sd:3983):
-#   1. `sd-db repo list --clones PROFILE`, when it exits 0 and every line is
+#   1. `sd db repo list --clones PROFILE`, when it exits 0 and every line is
 #      `<subdir> <owner/repo>`. It then replaces the snapshot (temp file, then
 #      mv: a temp file a killed run left is overwritten, never read).
 #   2. Else the snapshot, the database's last answer, when it names this root.
@@ -194,7 +194,7 @@ load_list() {
   l_root=$(cd "$ROOT" 2> /dev/null && pwd -P) || l_root=$ROOT
   sd_db repo list --clones "$PROFILE" > "$TMPD/list.db" 2> "$TMPD/list.err" || l_rc=$?
   if [ "$l_rc" -ne 0 ]; then
-    LIST_WHY="sd-db repo list --clones $PROFILE exited $l_rc: $(tail -1 "$TMPD/list.err")"
+    LIST_WHY="sd db repo list --clones $PROFILE exited $l_rc: $(tail -1 "$TMPD/list.err")"
   elif [ ! -s "$TMPD/list.db" ]; then
     LIST_WHY="it lists nothing for $PROFILE"
   else
@@ -320,8 +320,8 @@ scan_disk() {
 }
 
 # Compares the run's list with the checkouts on disk, and writes one thing:
-# a GitHub checkout with no row joins the database, through `sd-db repo add`
-# then `sd-db repo clones PATH +PROFILE`, so a checkout cloned by hand still
+# a GitHub checkout with no row joins the database, through `sd db repo add`
+# then `sd db repo clones PATH +PROFILE`, so a checkout cloned by hand still
 # joins the list (design sd:3983). It writes only when the database gave the
 # list, and never removes a profile, so no outage or empty disk can look like
 # a deletion. The rest it reports: a checkout whose row does not list this
@@ -358,7 +358,7 @@ reconcile() {
       > "$TMPD/rows"
     r_rows=1
   else
-    r_why="sd-db repo list failed: $(tail -1 "$TMPD/rows.err")"
+    r_why="sd db repo list failed: $(tail -1 "$TMPD/rows.err")"
   fi
   # A fresh machine has no root until sync makes one.
   r_root=$(cd "$ROOT" 2> /dev/null && pwd -P) || r_root=$ROOT
@@ -388,7 +388,7 @@ reconcile() {
     sed 's/^/  /' "$JOINED"
   fi
   if [ -s "$UNJOINED" ]; then
-    echo "not joined (sd-db repo add, then repo clones +$PROFILE, failed; the next run reports it):"
+    echo "not joined (sd db repo add, then repo clones +$PROFILE, failed; the next run reports it):"
     sed 's/^/  /' "$UNJOINED"
   fi
   if [ -s "$UNLISTED" ]; then
@@ -731,10 +731,41 @@ held_lock() {
   echo
 }
 
+# Writes to $TMPD/followed the plugin checkouts this satellite's follow keeps
+# at the hub's pin: a pull would take them past it, and follow never moves one
+# back (sd:16206). No plugin= line in the tag, as from an older hub: none.
+list_followed() {
+  : > "$TMPD/followed"
+  rm -f "$TMPD/followed.unknown"
+  is_satellite || return 0
+  v_sys=$(hub_dir system)
+  [ -n "$v_sys" ] || return 0
+  v_pins=$(git -C "$v_sys" cat-file tag refs/tags/hub-pin 2>/dev/null | sed -n 's/^plugin=//p')
+  [ -n "$v_pins" ] || return 0
+  if ! GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes" \
+      python3 "$DIR/plugin_update.py" --followed "$SD_PACK_ROOT/bin/sd" "$v_pins" \
+      < /dev/null > "$TMPD/followed" 2> "$TMPD/followed.err"; then
+    : > "$TMPD/followed.unknown"
+    echo "!!! failed: plugin checkouts not listed, so none is pulled: $(tail -1 "$TMPD/followed.err")" >&2
+    echo "plugin checkouts not listed" >> "$FAILLOG"
+  fi
+}
+
+# Whether follow, not a pull, moves checkout $1. With the list unknown, every
+# checkout that tracks a plugin manifest counts.
+is_followed() {
+  if [ -e "$TMPD/followed.unknown" ]; then
+    [ -n "$(git -C "$1" ls-files -- sd-plugin.json '*/sd-plugin.json')" ]
+  else
+    grep -qxF "$(cd "$1" && pwd -P)" "$TMPD/followed"
+  fi
+}
+
 sync() {
   echo "profile : $PROFILE"
   echo "root    : $ROOT"
   echo
+  list_followed
 
   # A single unreachable repo must not abandon the rest of the sweep, so every
   # git call is guarded and its failure recorded for the summary instead. Each
@@ -744,7 +775,8 @@ sync() {
     repo=$(echo "$full_repo" | awk -F/ '{ print $2 }')
     target="$ROOT/$subdir/$repo"
 
-    if [ -d "$target/.git" ] && is_satellite && hub_checkout "$target" > /dev/null; then
+    if [ -d "$target/.git" ] && is_satellite \
+        && { hub_checkout "$target" > /dev/null || is_followed "$target"; }; then
       mover=follow
     else
       mover=refresh
@@ -756,7 +788,8 @@ sync() {
     if [ -d "$target/.git" ] && { is_pinned "$target" || [ "$mover" = follow ]; }; then
       # A pinned checkout is fetched, so its behind count is fresh, and never
       # pulled; `git pull` would refuse a detached HEAD anyway. On a
-      # satellite, system and pack are never pulled, pinned or not.
+      # satellite, system, pack and a plugin the hub pins are never pulled,
+      # pinned or not.
       echo "=== pinned $full_repo"
       if git_step 300 git -C "$target" $FG_GIT fetch -q origin < /dev/null; then
         state=$(pin_state "$target")
@@ -2012,8 +2045,8 @@ hub_dir() {
 
 # After a hub refresh whose system and pack steps all passed, publishes the
 # pinned system and pack shas as one annotated tag, hub-pin, on the system
-# origin: the tag names the system sha, and its message carries `pack=<sha>`.
-# One push publishes both,
+# origin: the tag names the system sha, and its message carries `pack=<sha>`,
+# then `plugin=<sha>` per plugin checkout (sd:16206). One push publishes all,
 # so a satellite never sees one without the other (sd:3100). The `+` lets
 # that one tag move backwards; nothing else is forced.
 push_pins() {
@@ -2047,6 +2080,16 @@ push_pins() {
       return 1
     fi
   fi
+  # The plugin commits this hub serves (sd:16206). The tag is public: only
+  # the lines that are a commit id go in it, the rest to the log. A list
+  # that fails names none, and satellites leave their plugins where they are.
+  if python3 "$DIR/plugin_update.py" --pins "$SD_PACK_ROOT/bin/sd" < /dev/null > "$TMPD/pins" 2> "$TMPD/pins.err"; then
+    grep -v '^plugin=' "$TMPD/pins" || :
+    p_plugins=$(grep -Ex 'plugin=[0-9a-f]{40}([0-9a-f]{24})?' "$TMPD/pins" || :)
+  else
+    echo "hub-pin names no plugin: $(tail -1 "$TMPD/pins.err")"
+    p_plugins=
+  fi
   # The last pin satellites were asked for (sd:6949). It moves only once
   # the push and the request both pass, so a refresh that failed either
   # leaves it, and the next one asks again. A first run takes the old tag.
@@ -2054,7 +2097,7 @@ push_pins() {
     || git -C "$p_sys" rev-parse -q --verify 'refs/tags/hub-pin^{commit}' 2> /dev/null || :)
   [ -z "$p_old" ] || git -C "$p_sys" update-ref "$APPLY_BASE" "$p_old"
   if git -C "$p_sys" tag -f -a -m "hub-pin: the system and pack a hub refresh moved to (sd:3100)" \
-      -m "pack=$p_pack_sha" hub-pin "$p_sha" > /dev/null \
+      -m "pack=$p_pack_sha" ${p_plugins:+-m "$p_plugins"} hub-pin "$p_sha" > /dev/null \
       && bound_step 300 git -C "$p_sys" push -q origin +refs/tags/hub-pin < /dev/null; then
     echo "hub-pin : system $(git -C "$p_sys" rev-parse --short HEAD), pack $(git -C "$p_pack" rev-parse --short HEAD), for satellites"
   else
@@ -2163,16 +2206,35 @@ follow_prompt() {
   flag "!!! agent-prompt.sh refresh --apply $p_what; the move stands; by hand: sh '$p_ap' diff, then capture <target> --apply or refresh --force"
 }
 
-# Fetches refspec $2 from checkout $1's origin, git's errors in $TMPD/err.
+# Fetches refspec $2 from checkout $1's origin within $3 seconds (300), git's
+# errors in $TMPD/err.
 # A failed fetch tries once more over https (st_github_https): the cron job's
 # agent may hold no key, and both repos are public (sd:7676). The retry
 # runs in a subshell, so its rewrite ends with it: the update follow runs
 # next must not send private repos over https. $TMPD/err keeps the first
 # fetch's error, the one a refusal names; the retry's goes to err.https.
 follow_fetch() {
-  bound_step 300 git -C "$1" $FG_GIT fetch -q origin "$2" < /dev/null 2> "$TMPD/err" && return 0
+  bound_step "${3:-300}" git -C "$1" $FG_GIT fetch -q origin "$2" < /dev/null 2> "$TMPD/err" && return 0
   [ "${REPO_SYNC_HTTPS:-}" != 1 ] || return 1
-  (st_github_https && bound_step 300 git -C "$1" $FG_GIT fetch -q origin "$2" < /dev/null 2> "$TMPD/err.https")
+  (st_github_https && bound_step "${3:-300}" git -C "$1" $FG_GIT fetch -q origin "$2" < /dev/null 2> "$TMPD/err.https")
+}
+
+# On a satellite, brings origin's default branch of system and the pack up to
+# date, for the worktrees cut from it (sd:16209); HEAD and the local branches
+# stay. It runs before follow, since a drain execs; the drained child does not
+# run it again. A fetch that fails is named, and the pin goes on.
+follow_heads() {
+  h_failed=
+  for h_name in system pack; do
+    h_dir=$(hub_dir "$h_name")
+    [ -n "$h_dir" ] || continue
+    h_def=$(pin_default "$h_dir") || h_def=main
+    if ! follow_fetch "$h_dir" "+refs/heads/$h_def:refs/remotes/origin/$h_def" 120; then
+      flag "!!! failed: cannot fetch origin's $h_def in $h_dir: $(grep -v '^\[step ' "$TMPD/err" | tail -1); a worktree cut from it starts at an old commit"
+      h_failed="$h_failed $h_name"
+    fi
+  done
+  [ -z "$h_failed" ] || echo "SD_REPORT_ATTENTION: repo-sync on $(hostname -s): origin's default branch was not fetched in$h_failed; the hub's pin is followed all the same"
 }
 
 # On a satellite, moves system and pack to the shas of the hub-pin tag on the
@@ -2265,14 +2327,16 @@ deferral_age() {
 
 # On the hub, every pass brings the registered plugin checkouts to their
 # upstreams with `sd plugin update` (plugin_update.py, sd:15527), before the
-# deferred refresh, which moves system and the pack. In a subshell, so the
-# https fallback ends with it. The preflight's own lines would repeat every
-# five minutes, so only a fetch that fails names their cause.
+# deferred refresh, which moves system and the pack. On a satellite, $1 holds
+# the commits hub-pin names, and each checkout fast-forwards to its own of
+# them (sd:16206). In a subshell, so the https fallback ends with it. The
+# preflight's own lines would repeat every five minutes, so only a fetch
+# that fails names their cause.
 follow_plugins() {
   (ssh_preflight > /dev/null || true
    GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes" \
      python3 "$DIR/plugin_update.py" "$SD_PACK_ROOT/bin/sd" \
-     "$(st_state_dir repo-sync)/plugin-failures.json" "$SSH_CAUSE" < /dev/null)
+     "$(st_state_dir repo-sync)/plugin-failures.json" "$SSH_CAUSE" ${1:+"$1"} < /dev/null)
 }
 
 # A follow that moved nothing, or put each checkout back, says so in the
@@ -2329,6 +2393,16 @@ follow() {
     flag "!!! refused: the hub-pin tag carries no pack=<sha> line, so the pair is unknown"
     follow_safe "refused, nothing moved"
     return 1
+  fi
+  # The plugins, once a pass: a drained child follows again. Whatever fails
+  # there is named and stops neither system nor the pack (sd:16206).
+  f_pins=$(git -C "$f_sys" cat-file tag "$f_tag" | sed -n 's/^plugin=//p')
+  if [ -n "$f_pins" ] && [ "${REPO_SYNC_PLUGINS_DONE:-}" != 1 ]; then
+    follow_plugins "$f_pins" 2> "$TMPD/plugins.err" || {
+      flag "!!! failed: plugin checkouts not followed: $(tail -1 "$TMPD/plugins.err")"
+      echo "SD_REPORT_ATTENTION: repo-sync on $(hostname -s): $(tail -1 "$TMPD/flagged")"
+    }
+    export REPO_SYNC_PLUGINS_DONE=1
   fi
   : > "$TMPD/moves"
   : > "$TMPD/says"
@@ -3582,6 +3656,7 @@ case "$1" in
     load_list
     if is_satellite && [ "${REPO_SYNC_LANES_HELD:-}" != 1 ]; then
       tiles_answer
+      follow_heads
     fi
     # A satellite asks for a refresh request first (sd:5108). Nothing pending,
     # or a hub that does not answer, runs follow as before: a laptop away from
@@ -3806,11 +3881,11 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              conf on disk that source makes it ignore, and the
              repo list without touching the checkouts
   reconcile  compare the list with the checkouts on disk. A GitHub checkout
-             with no row in the workflow database joins it: `sd-db repo add`,
-             then `sd-db repo clones PATH +<profile>`; only when the database
+             with no row in the workflow database joins it: `sd db repo add`,
+             then `sd db repo clones PATH +<profile>`; only when the database
              gave the list. It reports, and never writes: a checkout whose
              row does not list the profile, and a listed checkout that is
-             gone (sync clones it again; `sd-db repo clones PATH -<profile>`
+             gone (sync clones it again; `sd db repo clones PATH -<profile>`
              stops that). No run removes a profile. Checkouts without a
              GitHub origin are listed as unmanaged and left alone, as are
              checkouts whose directory name differs from their repo name
@@ -3852,7 +3927,7 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              drain the lanes: hold every lane's runner lock under the
              lane root (SD_LANE_ROOT, else sd.lane_root, else
              ~/.local/state/sd/lanes), making it for a lane folder, a
-             registered repository (sd-db repo list) or a conf checkout
+             registered repository (sd db repo list) or a conf checkout
              whose runner never ran, so `lane run` exits at once,
              and wait until each gate holder `sd gate status` listed once
              every lock was held has ended; a waiter or a later gate is no
@@ -3962,7 +4037,8 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              commit. When the dashboard loaded another manifest or Python
              than a checkout holds, it then restarts (sd:15529), unless its
              start check fails. On a satellite, sync and nightly never pull
-             system or pack; only follow moves them. When the dashboard's
+             system, pack or a plugin checkout the hub-pin tag names a
+             commit of; only follow moves them. When the dashboard's
              Refresh satellites wrote a request this satellite has not answered,
              follow drains first, follows, then runs machine-setup.sh
              update --apply (bounded at 1200 s) with the lanes held, and
@@ -3972,6 +4048,15 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              First it answers the hub's tile requests for this machine
              (satellite_tiles.py, pack sd:6387): it runs only an act line
              of its own place-tiles.conf and writes the result back.
+             Then it fetches origin's default branch of system and the pack,
+             which worktrees are cut from; HEAD and the local branches stay,
+             and a fetch that fails is named and stops nothing (sd:16209).
+             The tag also names the plugin commits the hub serves: each
+             registered plugin checkout fast-forwards to its own (sd:16206).
+             A dirty, detached, side-branch or locked one, or one with
+             commits the pin lacks, is left with one line; a failure prints
+             SD_REPORT_ATTENTION once and system and the pack still move. A
+             tag that names no plugin commit moves no plugin.
   test       run the regression suite in tests/ (unittest; override the
              interpreter with PYTHON). Covers reconcile, list and nightly
              against fixture trees and a stub sd-db; sync's clone path is not covered,
@@ -3979,7 +4064,7 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              nightly, with the transport stubbed dead.
 
 The repo fleet is the workflow database's `repo` rows whose clone_profiles
-hold this profile: every command reads `sd-db repo list --clones <profile>`
+hold this profile: every command reads `sd db repo list --clones <profile>`
 once, and keeps each answer in ~/.local/state/system/repo-sync/clones.<profile>.
 When the database does not answer (no hub, a refused build, an empty or bad
 answer), it reads that snapshot, else the confs, else refuses; each fallback

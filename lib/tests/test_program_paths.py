@@ -23,7 +23,7 @@ class ProgramPaths(unittest.TestCase):
         self.here = self.root / "bin/sd"
         self.here.parent.mkdir()
         self.here.write_text("#!/bin/sh\n")
-        self.gone = str(self.root / "bin/sd-db")
+        self.gone = str(self.root / "bin/gone")
 
     def run_cli(self, *args, stdin=""):
         return subprocess.run([sys.executable, str(SCRIPT), *args], input=stdin,
