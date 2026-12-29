@@ -7,9 +7,10 @@ Each other tool prints `<tool>: <what happened>`, or `FAILED <tool>: <why>`,
 which makes the exit code 1; the next tool still runs. Nothing is pushed.
 
 All it makes goes into a box, the folder `.<name>.tool-updates` beside the copy
-in use, which carries its mark; it deletes nothing outside a marked box. swap()
-keeps the old copy there until the new one is proven in its place, so the next
-run's recover() undoes a run that died half way.
+in use, which carries its mark; it deletes nothing outside a marked folder.
+swap() keeps the old copy there until the new one is proven in its place, so the
+next run's recover() undoes a run that died half way. An MCP server's old copy
+then moves to `.<name>.old-copy`, as state inside its packages is in no new one.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from functools import partial
 from pathlib import Path
@@ -36,7 +38,7 @@ RELEASE = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 #: shortcut: 2026-07-28 has no initialize, so a server that speaks only that stays; ask server/discover then.
 PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18")
 JSON_TYPES = ("array", "boolean", "integer", "null", "number", "object", "string")
-BOX, MARK = ".tool-updates", "made-by-tool-updates"
+BOX, KEPT, MARK = ".tool-updates", ".old-copy", "made-by-tool-updates"
 MAX_LOAD = 24
 KEV_WAIT, KEV_POLL = 300, 5
 #: The commit kev ran before an update that no run has proven yet.
@@ -141,14 +143,29 @@ def staged(live: Path) -> Iterator[Path]:
         recover(live)
 
 
-def swap(live: Path, box: Path, check: Callable[[], object]) -> None:
-    """Move BOX's new copy to LIVE; until CHECK passes, recover() undoes it."""
+def set_aside(live: Path) -> Path:
+    """A new empty folder for LIVE's old copy, in the marked one beside LIVE."""
+    kept = live.with_name(f".{live.name}{KEPT}")
+    if os.path.lexists(kept) and not (is_folder(kept) and ((kept / MARK).is_file() or not any(kept.iterdir()))):
+        raise Failed(f"{kept} is not this updater's; move it away")
+    kept.mkdir(exist_ok=True)
+    (kept / MARK).touch()
+    return Path(tempfile.mkdtemp(prefix=time.strftime("%Y-%m-%d-"), dir=kept))
+
+
+def swap(live: Path, box: Path, check: Callable[[], object], keep: bool = False) -> Path:
+    """Move BOX's new copy to LIVE; until CHECK passes, recover() undoes it.
+
+    Returns where the old copy is: set aside with KEEP, else in BOX, which goes.
+    """
     (box / "placed").write_text(identity(box / "new"))
     live.rename(box / "old")
     (box / "new").rename(live)
     check()
+    aside = set_aside(live) if keep else box / "done"
     # Renamed first: recover() must never put back a half-deleted copy.
-    (box / "old").rename(box / "done")
+    (box / "old").rename(aside)
+    return aside
 
 
 # MCP servers
@@ -363,10 +380,17 @@ def mcp_server(state: Path, folder: Path) -> str:
             prove(box / "new")
             # Read again: the old copy, started above or by a client, may have written its state here.
             loses_nothing(folder)
-            swap(folder, box, prove_in_place)
+            aside = swap(folder, box, prove_in_place, keep=True)
     except Failed as why:
         raise Failed(f"{move} not installed, the old copy stays: {why}", why.output) from None
-    return f"updated {move}"
+    said = f"updated {move}; the old copy is {aside}"
+    try:
+        for older in aside.parent.iterdir():
+            if older.name not in (aside.name, MARK):
+                discard(older)
+    except OSError as why:
+        raise Failed(f"{said}; an older one stays: {why}") from None
+    return said
 
 
 def mcp_folders() -> list[Path]:

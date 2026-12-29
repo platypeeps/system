@@ -245,7 +245,15 @@ class ToolUpdates(unittest.TestCase):
 
     def assert_in_use(self, program: pathlib.Path, version: str) -> None:
         self.assertIn(f'version = "{version}"', program.read_text())
-        self.assertEqual([entry.name for entry in (self.home / ".local/mcp-servers").iterdir()], ["example-mcp"])
+        kept = [] if version == "1.0.0" else [".example-mcp.old-copy"]
+        self.assertEqual(sorted(entry.name for entry in (self.home / ".local/mcp-servers").iterdir()),
+                         [*kept, "example-mcp"])
+
+    def old_copy(self) -> pathlib.Path:
+        """The one copy that updates of the server set aside."""
+        kept = self.home / ".local/mcp-servers/.example-mcp.old-copy"
+        (copy,) = [entry for entry in kept.iterdir() if entry.name != tool_updates.MARK]
+        return copy
 
     def test_a_server_moves_to_its_newest_release_built_beside_the_old_copy(self) -> None:
         for kind, installed in (("npm", "npm install --no-audit --no-fund @example/mcp@1.1.0"),
@@ -253,7 +261,8 @@ class ToolUpdates(unittest.TestCase):
             with self.subTest(kind=kind):
                 self.setUp()
                 program = self.server(kind)
-                self.assertEqual(self.update(), "mcp example-mcp: updated 1.0.0 -> 1.1.0\n")
+                self.assertEqual(self.update(),
+                                 f"mcp example-mcp: updated 1.0.0 -> 1.1.0; the old copy is {self.old_copy()}\n")
                 self.assert_in_use(program, "1.1.0")
                 self.assertEqual((self.fake / "starts").read_text().splitlines(),
                                  ["1.0.0 --stdio k1", "1.1.0 --stdio k1", "1.1.0 --stdio k1"])
@@ -361,7 +370,8 @@ class ToolUpdates(unittest.TestCase):
                 "pair": {"type": "array", "items": [{"type": "number"}, True]},
                 "any": {"anyOf": [{"type": "integer", "minimum": 1}, {"not": {}}], "default": {"type": 1}},
                 "list": {"type": "array", "items": {"$ref": "#/$defs/node"}}}}} for name in ("find", "read")]})
-        self.assertEqual(self.update(), "mcp example-mcp: updated 1.0.0 -> 1.1.0\n")
+        self.assertEqual(self.update(),
+                         f"mcp example-mcp: updated 1.0.0 -> 1.1.0; the old copy is {self.old_copy()}\n")
         self.assert_in_use(program, "1.1.0")
 
     def test_a_release_that_breaks_when_moved_is_swapped_back(self) -> None:
@@ -444,19 +454,73 @@ class ToolUpdates(unittest.TestCase):
                     folder = self.server(kind).parents[2]
                     real = tool_updates.swap
 
-                    def swap(live, box, check):
+                    def swap(live, box, check, keep):
                         def late() -> None:  # a client's server, whose folder moved under it
                             (box / "old/state.db").write_text("mine")
                             check()
 
                         if when == "before the rename":
                             (live / "state.db").write_text("mine")
-                        real(live, box, check if when == "before the rename" else late)
+                        return real(live, box, check if when == "before the rename" else late, keep)
 
                     with mock.patch.object(tool_updates, "swap", swap):
                         self.assertEqual(self.update(1), "FAILED mcp example-mcp: 1.0.0 -> 1.1.0 not installed, "
                                                          "the old copy stays: a fresh copy would lose state.db\n")
                     self.assertEqual((folder / "state.db").read_text(), "mine")
+
+    def test_state_inside_the_packages_stays_in_the_copy_an_update_sets_aside(self) -> None:
+        for kind, place in (("npm", "node_modules/@example/mcp/state.db"), ("venv", ".venv/lib/state.db")):
+            with self.subTest(kind=kind):
+                self.setUp()
+                program = self.server(kind)
+                state = program.parents[2] / place
+                state.parent.mkdir(exist_ok=True)
+                state.write_text("mine")
+                said = self.update()
+                self.assertEqual((self.old_copy() / place).read_text(), "mine")
+                self.assertIn(f"; the old copy is {self.old_copy()}\n", said)
+                self.assert_in_use(program, "1.1.0")
+
+    def test_only_an_update_that_passes_replaces_the_copy_set_aside(self) -> None:
+        program = self.server("npm")
+        self.update()
+        first = self.old_copy()
+        (self.fake / "latest.json").write_text('"1.1.0"')
+        self.assertEqual(self.update(), "mcp example-mcp: up to date at 1.1.0\n")
+        (self.fake / "latest.json").write_text('"1.2.0"')
+        for tools, code, kept in ((["find"], 1, "1.0.0"), (["find", "read", "write"], 0, "1.1.0")):
+            (self.fake / "1.2.0.json").write_text(json.dumps({"tools": tools}))
+            self.update(code)
+            self.assertIn(f'version = "{kept}"', (self.old_copy() / "node_modules/.bin/example-mcp").read_text())
+            self.assertEqual(first.exists(), bool(code))
+        self.assert_in_use(program, "1.2.0")
+
+    def test_a_copy_set_aside_that_cannot_be_deleted_is_named_with_the_update(self) -> None:
+        program = self.server("npm")
+        self.update()
+        first = self.old_copy()
+        (self.fake / "latest.json").write_text('"1.2.0"')
+        (self.fake / "1.2.0.json").write_text((self.fake / "1.1.0.json").read_text())
+        first.chmod(0o500)
+        self.addCleanup(first.chmod, 0o700)
+        said = self.update(1)
+        self.assertIn("FAILED mcp example-mcp: updated 1.1.0 -> 1.2.0; the old copy is ", said)
+        self.assertIn("; an older one stays: ", said)
+        self.assert_in_use(program, "1.2.0")
+
+    def test_a_folder_named_as_the_copy_set_aside_with_no_mark_is_refused(self) -> None:
+        self.server("npm")
+        kept = self.home / ".local/mcp-servers/.example-mcp.old-copy"
+        kept.mkdir()  # empty: a run that ended before it left its mark
+        self.assertIn("mcp example-mcp: updated", self.update())
+        self.setUp()
+        program = self.server("npm")
+        mine = self.home / ".local/mcp-servers/.example-mcp.old-copy/mine"
+        mine.parent.mkdir()
+        mine.touch()
+        self.assertIn(f"the old copy stays: {mine.parent} is not this updater's; move it away\n", self.update(1))
+        self.assertTrue(mine.exists())
+        self.assertIn('version = "1.0.0"', program.read_text())
 
     def test_a_client_file_that_does_not_parse_quotes_none_of_it(self) -> None:
         self.server("npm")
@@ -554,7 +618,8 @@ class ToolUpdates(unittest.TestCase):
 
         self.wait(gone)
         (self.fake / "1.1.0.json").write_text('{"tools": ["find", "read"]}')
-        self.assertEqual(self.update(), "mcp example-mcp: updated 1.0.0 -> 1.1.0\n")
+        self.assertEqual(self.update(),
+                         f"mcp example-mcp: updated 1.0.0 -> 1.1.0; the old copy is {self.old_copy()}\n")
         self.assert_in_use(program, "1.1.0")
 
     def wait(self, done) -> None:

@@ -55,8 +55,8 @@ Then `tool_updates.py`, one bounded step, updates four more kinds of tool
 (sd:16256). It skips a tool the machine lacks, names old and new versions,
 keeps the old copy when the new one fails, and pushes nothing. It stages in a
 marked folder `.<name>.tool-updates` beside the copy in use and deletes nothing
-outside it. It refuses one without its mark, and a tool whose old copy does not
-run, as there is nothing to compare the new one with:
+outside its marked folders. It refuses one without its mark, and a tool whose old
+copy does not run, as there is nothing to compare the new one with:
 
 - Each `~/.local/mcp-servers/<name>` with a `package.json` or a `.venv`: the
   newest release goes into a fresh copy, started as `~/.claude.json` or
@@ -65,7 +65,10 @@ run, as there is nothing to compare the new one with:
   schema is well formed. A server neither
   file names is reported, not updated; a folder with other files is refused,
   and so is a `.venv` with an extra, a package added by hand or one from
-  outside the registry: update that one by hand.
+  outside the registry: update that one by hand. The old copy moves to
+  `~/.local/mcp-servers/.<name>.old-copy/`, and the report names its path: state
+  a server kept inside `node_modules` or `.venv` is only there. The next update
+  of that server that passes replaces it.
 - kev: `kev.sh install`, `agent-install` and `status` 0, else back to the old
   commit. A kev that does not run is left alone; a broken one with no newer
   commit to install is reported as failed.
