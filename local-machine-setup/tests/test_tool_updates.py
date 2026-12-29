@@ -84,6 +84,14 @@ case "$1 $2" in
       *--outdated*) cat "$FAKE/outdated.json" ;;
       *) echo '[{"name": "example-mcp", "version": "1.0.0"}, {"name": "mcp", "version": "1.0"}]' ;;
     esac ;;
+  "pip freeze") # 1.1.0 needs mcp-core where 1.0.0 needed mcp
+    case "$*" in
+      *.tool-updates/*) printf 'example-mcp==1.1.0\nmcp-core==2.0\n' ;;
+      *) printf 'example-mcp==1.0.0\nmcp==1.0\npip==26.0\n'; cat "$FAKE/also" 2>/dev/null || : ;;
+    esac ;;
+  "pip compile")
+    for last in "$@"; do :; done
+    [ "$(cat "$last")" = "example-mcp==1.0.0" ] && printf 'example-mcp==1.0.0\nmcp==1.3\n' ;;
   "venv --relocatable") mkdir -p "$5/bin"; echo "version_info = $4.1" > "$5/pyvenv.cfg" ;;
   "pip install") install "$(dirname "$4")" "${5##*=}" ;;
   "sync --extra") [ ! -e "$FAKE/sync_fails" ] || { echo "error: no wheel" >&2; exit 2; } ;;
@@ -365,6 +373,19 @@ class ToolUpdates(unittest.TestCase):
         own.write_text("mine")
         self.assertIn("a fresh copy would lose notes.txt", self.update(1))
         self.assertEqual(own.read_text(), "mine")
+
+    def test_a_venv_that_a_plain_install_does_not_give_back_is_refused(self) -> None:
+        for also, why in (("sse-extra==1.0\n", "a fresh copy would lose sse-extra"),
+                          ("mcp-core==1.0\nb==1\na==1\n", "a fresh copy would lose a, b"),
+                          ("fork @ git+https://SECRET@example.test/fork@abc\n", "fork is no registry release"),
+                          ("-e file:///src/local-mcp\n", "local-mcp is no registry release")):
+            with self.subTest(also=also):
+                self.setUp()
+                program = self.server("venv")
+                (self.fake / "also").write_text(also)
+                self.assertEqual(self.update(1), "FAILED mcp example-mcp: 1.0.0 -> 1.1.0 not installed, "
+                                                 f"the old copy stays: {why}\n")
+                self.assert_in_use(program, "1.0.0")
 
     def test_a_client_file_that_does_not_parse_quotes_none_of_it(self) -> None:
         self.server("npm")

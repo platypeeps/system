@@ -252,12 +252,35 @@ def venv_moves(folder: Path) -> list[tuple[str, str, str]]:
     return [(package, installed[package], newest.get(package, installed[package]))]
 
 
+def venv_packages(python: Path) -> set[str]:
+    """The names of the packages PYTHON's .venv holds, each a registry release."""
+    names = set()
+    for line in run(120, "uv", "pip", "freeze", "--python", python).splitlines():
+        name, release, _ = line.partition("==")
+        if not release or " " in line:
+            # Its name alone: the URL may hold a token.
+            raise Failed(f"{Path(line.split(' @ ')[0]).name} is no registry release")
+        names.add(name)
+    return names
+
+
 def venv_install(folder: Path, new: Path, moves: list[tuple[str, str, str]]) -> None:
+    held = venv_packages(folder / ".venv/bin/python")
     python = re.search(r"^version(?:_info)?\s*=\s*(\d+\.\d+)", (folder / ".venv/pyvenv.cfg").read_text(), re.M)
     if not python:
         raise Failed("its .venv names no python version")
     run(600, "uv", "venv", "--relocatable", "--python", python[1], new / ".venv")
-    run(900, "uv", "pip", "install", "--python", new / ".venv/bin/python", *(f"{name}=={to}" for name, _, to in moves))
+    fresh = new / ".venv/bin/python"
+    run(900, "uv", "pip", "install", "--python", fresh, *(f"{name}=={to}" for name, _, to in moves))
+    lost = held - venv_packages(fresh) - {"pip"}
+    if lost:
+        # What the old release needs by itself, the new one may drop; the rest came with an extra or by hand.
+        was = new.parent / "was"
+        was.write_text("".join(f"{name}=={installed}\n" for name, installed, _ in moves))
+        needed = run(300, "uv", "pip", "compile", "-q", "--no-header", "--no-annotate", "--python", fresh, was)
+        lost -= {line.partition("==")[0] for line in needed.splitlines()}
+    if lost:
+        raise Failed(f"a fresh copy would lose {', '.join(sorted(lost))}")
 
 
 def mcp_server(state: Path, folder: Path) -> str:

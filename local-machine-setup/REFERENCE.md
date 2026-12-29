@@ -62,7 +62,9 @@ run, as there is nothing to compare the new one with:
   newest release goes into a fresh copy, started as `~/.claude.json` or
   `~/.codex/config.toml` starts it. It replaces the old one only when it speaks
   no older released protocol version and no tool name is gone. A server neither
-  file names is reported, not updated; a folder with other files is refused.
+  file names is reported, not updated; a folder with other files is refused,
+  and so is a `.venv` with an extra, a package added by hand or one from
+  outside the registry: update that one by hand.
 - kev: `kev.sh install`, `agent-install` and `status` 0, else back to the old
   commit. A kev that does not run is left alone.
 - llama.cpp: a niced build with 6 jobs in that folder, when the checkout's
