@@ -272,6 +272,15 @@ echo "Swapouts:                                 9." """)
                          ["file in the checkout's tool folders: local-a/state/",
                           "file in the checkout's tool folders: local-b/b.log"])
 
+    def test_the_sweep_makes_no_finding_of_its_own(self):
+        """Asked for help, milvus.sh wrote its sudo shim into the checkout,
+        so each run's sweep made the finding the same run reported."""
+        tools = self.tmp / "tools"
+        scratch_checkout(tools)
+        shutil.copytree(SCRIPT.parent.parent / "local-milvus", tools / "local-milvus",
+                        ignore=shutil.ignore_patterns(".sudo-shim", "volumes", "*.yaml"))
+        self.assertEqual(self.check("git-ignored"), [])
+
     def test_a_checkout_that_cannot_be_read_is_a_finding(self):
         tools = self.tmp / "tools"
         scratch_checkout(tools)

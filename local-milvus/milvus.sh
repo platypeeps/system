@@ -16,10 +16,9 @@ cd "$DIR"
 # Linux assumption. On macOS Docker Desktop the local user talks to the
 # daemon directly and all bind-mounted files are user-owned, so a PATH
 # shim turns sudo into a no-op instead of hand-editing the vendored file.
+# Only run_embed writes it: the nightly health check asks for `help`, and
+# reports what a tool leaves in the checkout (sd:16244).
 SHIM="$DIR/.sudo-shim"
-mkdir -p "$SHIM"
-printf '#!/bin/sh\nexec "$@"\n' > "$SHIM/sudo"
-chmod +x "$SHIM/sudo"
 
 # Upstream publishes 19530, 9091 and 2379 on every interface. Prefix each
 # bare `-p PORT:PORT` with 127.0.0.1 so nothing off this machine reaches them;
@@ -37,7 +36,13 @@ fetch_embed() {
   mv standalone_embed.sh.new standalone_embed.sh
   loopback_binds
 }
-run_embed() { loopback_binds; PATH="$SHIM:$PATH" ./standalone_embed.sh "$@"; }
+run_embed() {
+  loopback_binds
+  mkdir -p "$SHIM"
+  printf '#!/bin/sh\nexec "$@"\n' > "$SHIM/sudo"
+  chmod +x "$SHIM/sudo"
+  PATH="$SHIM:$PATH" ./standalone_embed.sh "$@"
+}
 
 case "$1" in
   start)
