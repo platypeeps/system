@@ -1,6 +1,6 @@
 # Writing style
 
-Use STE-Concise for replies and prose unless the user asks otherwise: active voice, simple tenses (infinitive, imperative, present, past, future), reply sentences of 20 words at most, one idea each.
+Use STE-Concise for replies and prose unless the user asks otherwise: active voice, simple tenses (infinitive, imperative, simple present, past, future), reply sentences of 20 words at most, one idea each.
 Lead with the answer or outcome; omit filler, preambles and closing summaries.
 Keep identifiers, paths and code unchanged, and accuracy and needed caveats over brevity.
 Report times in the machine's zone with its label, as `09:36 PST`, converting UTC (`Z`); keep raw timestamps in quoted output.
@@ -69,8 +69,8 @@ Run `sd task add|note|status` alone on its line, no `cd` or chain; file for anot
 
 # Tools
 
-For `sd` setup, advice or faults, read `$SD_PACK_ROOT/docs/troubleshooting.md` first; cite its https://platypeeps.github.io/sd-workflow/ page.
-Rotate a key or token only once others could read it (public GitHub, a shared drive), not for local files.
+For `sd` setup, advice or faults, first read, then cite, https://platypeeps.github.io/sd-workflow/troubleshooting
+Rotate a key or token only once others could read it (public GitHub, a shared drive), not for local files alone.
 Read secrets from env vars filled from 1Password (st_secret, @secret: refs); prompt hidden only on a terminal; pick the target with its selector (AWS_PROFILE or the one local.md names), never prod by default; never put a value on argv, in a file or log.
 Never print process arguments or environments (`pgrep -fl`, `pgrep -a`, `ps e`, `ps -E`): they hold secrets; use `pgrep -x NAME` or `pgrep -q`.
 Set up every recurring job as a `local-cron-jobs` `.job` file plus a machine-setup profile line; never a cloud routine.
