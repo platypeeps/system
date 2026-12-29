@@ -20,10 +20,12 @@ PACK_CLONE="${SD_PACK_ROOT:-$HOME/repos/platypeeps/sd-workflow}"
 # ones start at once. repo-sync is a leg of its own (sd:3750): dealt into a
 # tools shard it held that shard to 13 minutes. Its two suites run as two
 # shards (sd:3962): whole, the leg took 450 s, the longest job of the gate.
-LEGS="repo-sync tools shared"
+# machine-setup runs one shard per suite (sd:16319); ci-native.sh says why.
+LEGS="repo-sync machine-setup tools shared"
 # sd:9926: 8 shards, as 8 lanes run at once; 4 left a lane idle.
 TOOLS_SHARDS=8
 REPO_SYNC_SHARDS=2
+MACHINE_SETUP_SHARDS=8
 
 usage() {
   cat <<'USAGE'
@@ -410,8 +412,9 @@ fi
 # writes its own log, printed whole once it ends, so the output does not
 # interleave.
 # The tools leg holds dozens of suites, one after another. It runs as
-# TOOLS_SHARDS processes, each taking every n-th suite; the repo-sync leg
-# runs as REPO_SYNC_SHARDS the same way.
+# TOOLS_SHARDS processes, each taking every n-th suite; the repo-sync and
+# machine-setup legs run as REPO_SYNC_SHARDS and MACHINE_SETUP_SHARDS the
+# same way.
 # The macOS-only suites go first, so that when the jobs run fewer at a time
 # (below) they start at once.
 jobs=""
@@ -429,6 +432,7 @@ for leg in $LEGS; do
   case "$leg" in
     tools) shards=$TOOLS_SHARDS ;;
     repo-sync) shards=$REPO_SYNC_SHARDS ;;
+    machine-setup) shards=$MACHINE_SETUP_SHARDS ;;
     *) jobs="$jobs leg-$leg"; continue ;;
   esac
   shard=1
@@ -471,6 +475,8 @@ while [ "$lane" -lt "$lanes" ]; do
                  /bin/bash --noprofile --norc "$DIR/ci-native.sh" leg tools ;;
       repo-sync-*) isolated SUITE_SHARD="${job#repo-sync-}/$REPO_SYNC_SHARDS" \
                      /bin/bash --noprofile --norc "$DIR/ci-native.sh" leg repo-sync ;;
+      machine-setup-*) isolated SUITE_SHARD="${job#machine-setup-}/$MACHINE_SETUP_SHARDS" \
+                         /bin/bash --noprofile --norc "$DIR/ci-native.sh" leg machine-setup ;;
       macos-*) isolated sh "$DIR/run-macos-only.sh" "${job#macos-}" ;;
     esac > "$work/$job.log" 2>&1 || status=$?
     signal_group KILL "$work/$job.pid"
