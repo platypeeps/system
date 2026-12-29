@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Cron steps that call the pack's `sd`, kept out of inline job shell.
 
-usage: sd_steps.py shadow-sync|skill-intake|fleet-drift|runner STEP...|calendars STEP...|help
+usage: sd_steps.py shadow-sync|skill-intake|fleet-drift|preview-copy|runner STEP...|calendars STEP...|help
 
   shadow-sync   `sd shadow sync --strict`; a run still locked out after
                 sd's own wait retries up to SHADOW_SYNC_RETRIES times
@@ -19,6 +19,14 @@ usage: sd_steps.py shadow-sync|skill-intake|fleet-drift|runner STEP...|calendars
                 part of the baseline and that the stamp can write; one it
                 refuses is only logged. A failed dry run or an unreadable
                 report fails the run.
+  preview-copy  replace the preview dashboard's copy of the database,
+                ~/.local/share/sd/preview.db, with the newest snapshot
+                sd-db-backup wrote (sd:16406), by the pack's
+                sd_db.preview_copy.refresh_copy. The snapshot root is
+                SD_DB_BACKUP_DESTINATION as the sd-db-backup job file
+                sets it. With no <prefix>.sd-dashboard LaunchAgent that
+                sets SD_PREVIEW, it logs one `skipped` line and exits 0.
+                A failed refresh leaves the old copy and fails the run.
   runner STEP...
                 run each step job in order through `cron-jobs.sh run`
                 (sd:13527), each with its own log, lock and record. A step
@@ -51,12 +59,14 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import re
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 HERE = Path(__file__).resolve().parent
 
@@ -256,12 +266,12 @@ def job_file(step: str, run=subprocess.run):
     return None
 
 
-def own_calendar(path: Path, run=subprocess.run):
-    """The step file's JOB_SCHEDULE, loaded as cron-jobs.sh loads it
-    (sourced, ROOT set); UNKNOWN when the file does not load or sets
-    none."""
+def own_calendar(path: Path, run=subprocess.run, name: str = "JOB_SCHEDULE"):
+    """The step file's JOB_SCHEDULE, or its `name`, loaded as cron-jobs.sh
+    loads it (sourced, ROOT set); UNKNOWN when the file does not load or
+    sets none."""
     try:
-        done = run(["sh", "-c", '. "$1" >/dev/null 2>&1 || exit 1; printf %s "$JOB_SCHEDULE"',
+        done = run(["sh", "-c", '. "$1" >/dev/null 2>&1 || exit 1; printf %s "$' + name + '"',
                     "sh", str(path)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                    stdin=subprocess.DEVNULL, env={**os.environ, "ROOT": str(HERE)}, timeout=30)
     except (OSError, subprocess.SubprocessError):
@@ -471,7 +481,41 @@ def calendars(steps: list[str], run=subprocess.run) -> int:
     return rc
 
 
-STEPS = {"shadow-sync": shadow_sync, "skill-intake": skill_intake, "fleet-drift": fleet_drift}
+def preview_installed(home: Path) -> bool:
+    """Whether a dashboard LaunchAgent here sets SD_PREVIEW, as the pack's
+    `dashboard.sh install` writes it for a preview under its own prefix."""
+    agents = home / "Library/LaunchAgents"
+    for path in sorted(agents.iterdir()) if agents.is_dir() else ():
+        if not path.name.endswith(".sd-dashboard.plist"):
+            continue
+        try:
+            if plistlib.loads(path.read_bytes()).get("EnvironmentVariables", {}).get("SD_PREVIEW"):
+                return True
+        except (ExpatError, ValueError, AttributeError) as exc:
+            raise ValueError(f"cannot read {path}: {exc}") from exc
+    return False
+
+
+def preview_copy(environ) -> int:
+    if not preview_installed(Path.home()):
+        print("skipped: no preview dashboard is installed here")
+        return 0
+    backup = job_file("sd-db-backup")
+    root = own_calendar(backup, name="SD_DB_BACKUP_DESTINATION") if isinstance(backup, Path) else UNKNOWN
+    if root is UNKNOWN:
+        raise ValueError("the sd-db-backup job file names no SD_DB_BACKUP_DESTINATION; set it there")
+    pack = Path(sd_path(environ)).parent.parent
+    # The pack's own Python: a compressed snapshot needs its 3.14 zstd.
+    return subprocess.run([
+        str(pack / ".venv/bin/python"), "-c",
+        "import sys; from sd_db.preview_copy import refresh_copy; "
+        "refresh_copy(sys.argv[2:], sys.argv[1], report=print)",
+        str(Path.home() / ".local/share/sd/preview.db"), root],
+        stdin=subprocess.DEVNULL, env={**environ, "PYTHONPATH": str(pack / "lib")}).returncode
+
+
+STEPS = {"shadow-sync": shadow_sync, "skill-intake": skill_intake, "fleet-drift": fleet_drift,
+         "preview-copy": preview_copy}
 
 
 def main(argv: list[str], environ=os.environ) -> int:

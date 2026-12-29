@@ -16,6 +16,7 @@ import fnmatch
 import json
 import os
 import pathlib
+import plistlib
 import re
 import shutil
 import signal
@@ -2757,6 +2758,92 @@ class SkillIntakeWeeklyTest(unittest.TestCase):
         self.assertNotEqual(schedule[1], "2", schedule)
         self.assertEqual(schedule[2:4], ["*", "*"], schedule)
         self.assertTrue(schedule[4].isdigit(), schedule)
+
+
+class PreviewCopyTest(unittest.TestCase):
+    """system sd:16406: after the nightly backup, the preview dashboard's
+    copy of the database follows the newest snapshot. A machine with no
+    preview installed copies nothing. The pack's refresh_copy does the
+    work; a stand-in records its arguments here."""
+
+    JOB = EXAMPLES / "sd-preview-copy.job"
+    PACK = """import os
+def refresh_copy(roots, target, report=None):
+    report(f"refresh {list(roots)} {target}")
+    if os.environ.get("REFRESH_FAILS"):
+        raise RuntimeError("refresh refused, the old copy stays")
+    open(target, "w").write("new copy")
+"""
+
+    def run_job(self, plists, backup='SD_DB_BACKUP_DESTINATION="/snap/sd backups"\n', fails=""):
+        fx = Fixture()
+        self.addCleanup(fx.destroy)
+        pack = fx.tmp / "custom pack"
+        (pack / "lib/sd_db").mkdir(parents=True)
+        (pack / "lib/sd_db/__init__.py").touch()
+        (pack / "lib/sd_db/preview_copy.py").write_text(self.PACK)
+        python = pack / ".venv/bin/python"
+        python.parent.mkdir(parents=True)
+        python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        python.chmod(0o755)
+        env_sh = fx.home / ".config/shell/env.sh"
+        env_sh.parent.mkdir(parents=True)
+        env_sh.write_text(f'export SD_PACK_ROOT="{pack}"\n')
+        agents = fx.home / "Library/LaunchAgents"
+        agents.mkdir(parents=True, exist_ok=True)
+        for prefix, body in plists.items():
+            (agents / f"{prefix}.sd-dashboard.plist").write_bytes(
+                body if isinstance(body, bytes) else plistlib.dumps(body))
+        self.copy = fx.home / ".local/share/sd/preview.db"
+        self.copy.parent.mkdir(parents=True)
+        if fails:
+            self.copy.write_text("old copy")
+        if backup is not None:
+            fx.write_job("sd-db-backup", f'JOB_SCHEDULE="manual"\nJOB_COMMAND="true"\n{backup}')
+        fx.write_job(self.JOB.stem, self.JOB.read_text())
+        result = fx.exec_job(self.JOB.stem, extra_env={"REFRESH_FAILS": fails})
+        return result.returncode, result.stdout + result.stderr
+
+    LIVE = {"EnvironmentVariables": {"PATH": "/bin"}}
+    PREVIEW = {"EnvironmentVariables": {"PATH": "/bin", "SD_PREVIEW": "15925"}}
+
+    def test_no_preview_installed_exits_0_and_writes_nothing(self):
+        for name, plists in (("no agent", {}), ("the live dashboard alone", {"local.live": self.LIVE}),
+                             ("no environment", {"local.live": {}})):
+            with self.subTest(name):
+                rc, out = self.run_job(plists)
+                self.assertEqual(rc, 0, out)
+                self.assertIn("skipped: no preview dashboard is installed here", out)
+                self.assertNotIn("refresh [", out)
+                self.assertFalse(self.copy.exists())
+
+    def test_an_installed_preview_gets_the_newest_snapshot(self):
+        rc, out = self.run_job({"local.live": self.LIVE, "local.preview": self.PREVIEW})
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"refresh ['/snap/sd backups'] {self.copy}\n", out)
+        self.assertEqual(self.copy.read_text(), "new copy")
+        self.assertNotIn("SD_REPORT_ATTENTION", out)
+
+    def test_a_failed_refresh_fails_the_run_and_leaves_the_old_copy(self):
+        rc, out = self.run_job({"local.preview": self.PREVIEW}, fails="1")
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("refresh refused, the old copy stays", out)
+        self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: preview copy\n", out)
+        self.assertEqual(self.copy.read_text(), "old copy")
+
+    def test_an_unknown_snapshot_root_or_agent_fails_the_run(self):
+        """Unknown is no "not installed": a quiet pass leaves a stale copy."""
+        for name, plists, backup in (
+                ("no backup job", {"local.preview": self.PREVIEW}, None),
+                ("a backup job with no root", {"local.preview": self.PREVIEW}, ""),
+                ("a backup job that does not load", {"local.preview": self.PREVIEW}, "exit 3\n"),
+                ("a damaged agent", {"local.preview": b"<plist><dict>"}, ""),
+                ("an agent of another shape", {"local.preview": ["x"]}, "")):
+            with self.subTest(name):
+                rc, out = self.run_job(plists, backup)
+                self.assertNotEqual(rc, 0, out)
+                self.assertRegex(out, r"(?m)^failed: preview-copy: .*(SD_DB_BACKUP_DESTINATION|sd-dashboard\.plist)")
+                self.assertFalse(self.copy.exists())
 
 
 class FleetDriftWeeklyTest(unittest.TestCase):
