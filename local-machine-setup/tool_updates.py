@@ -418,6 +418,8 @@ def llama_facts(folder: Path) -> tuple[str, set[str]]:
     return commit[1], set(re.findall(r"^\s+(\w+): ", devices, re.M))
 
 
+            if code:
+                raise Failed(f"{said}; no newer commit than {before[:9]} to install")
 def keep_rest(old: Path, new: Path) -> None:
     """Copy to NEW what OLD holds and NEW lacks, as a build in place leaves it."""
     for entry in old.iterdir():

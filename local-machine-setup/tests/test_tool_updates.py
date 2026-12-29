@@ -618,6 +618,13 @@ class ToolUpdates(unittest.TestCase):
         new = self.commit(self.repo, source="new\n")
         self.assertEqual(self.update(), f"llama.cpp: updated {old[:9]} -> {new[:9]}\n")
         self.assertEqual(self.llama_commit(), new[:9])
+
+    def test_a_kev_that_is_broken_is_never_up_to_date(self) -> None:
+        _, repo, before = self.kev()
+        (self.fake / "kev_code").write_text("1\n")
+        self.assertEqual(self.update(1), f"FAILED kev: says 1; no newer commit than {before[:9]} to install\n")
+        self.assertEqual(self.kev_state(repo), (before, "", "1\n"))
+        self.assertEqual(self.calls("kev install", "kev agent"), [])
         configure, build = self.calls("cmake")
         self.assertIn(f"-B {self.repo}/build/.bin.tool-updates/build ", configure)
         self.assertIn("-DCMAKE_BUILD_RPATH=@loader_path", configure)

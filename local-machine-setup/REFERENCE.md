@@ -66,7 +66,8 @@ run, as there is nothing to compare the new one with:
   and so is a `.venv` with an extra, a package added by hand or one from
   outside the registry: update that one by hand.
 - kev: `kev.sh install`, `agent-install` and `status` 0, else back to the old
-  commit. A kev that does not run is left alone.
+  commit. A kev that does not run is left alone; a broken one with no newer
+  commit to install is reported as failed.
 - llama.cpp: a niced build with 6 jobs in that folder, when the checkout's
   commit is not the one `llama-server --version` names. Its `bin/` replaces
   `build/bin` once it names that commit and every device. Files there that the
