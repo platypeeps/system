@@ -23,6 +23,7 @@ IPERF_OPTS="--bidir --parallel 3 --time 85000"
 
 # shellcheck source=../lib/config.sh
 . "$DIR/../lib/config.sh"
+# The old logs/ was empty when this moved, so nothing is carried over (sd:16433).
 LOGS=$(st_run_state network-testing "$DIR/logs")
 case "$1" in server|server-tb|client|ping) mkdir -p "$LOGS" ;; esac
 

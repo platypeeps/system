@@ -29,7 +29,7 @@ st_source_env opentelemetry-demo
 # The upstream opentelemetry-demo checkout for repo-start / repo-stop.
 DEMO_REPO="${OTEL_DEMO_REPO:-}"
 
-# Logs and pid files live under HOME, not here (sd:16433).
+# Logs and pid files live under HOME, not here; no forward ran when they moved (sd:16433).
 STATE=$(st_run_state opentelemetry-demo "$BASE/state")
 
 # frontend-proxy -> localhost:8080
