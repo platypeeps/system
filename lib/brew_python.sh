@@ -35,7 +35,10 @@ st_old_python_users() {
 # HOMEBREW_NO_CLEANUP_FORMULAE, which every later brew cleanup of this run
 # honours, and names it. Fails when it cannot tell; the caller then runs no
 # cleanup. A later run with no user left removes the old keg.
+# It also turns off the autoremove inside `brew cleanup`: a python that only a
+# uv tool runs on is an unused dependency to brew, and cswap lost its (sd:16326).
 st_keep_running_python() {
+    export HOMEBREW_NO_AUTOREMOVE=1
     if ! kp_users=$(st_old_python_users); then
         echo "  SKIP    brew cleanup: lsof did not say which python kegs run"
         return 1

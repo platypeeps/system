@@ -555,7 +555,9 @@ read_conf() { # file
       mount)   check_mount "$a1" ;;
       process) check_process "$a1" "$a2" ;;
       age)     check_age "$a1" "$a2" "$a3" "$(moved_home "$a1")" ;;
-      logs)    moved=$(moved_home "$a1")
+      logs)    # Retired: nothing writes there, but an older conf names it (sd:16326).
+               case "$a1" in */local-cswap/logs) [ -e "$a1" ] || continue ;; esac
+               moved=$(moved_home "$a1")
                # A moved file is no longer in the checkout: only its HOME
                # copy is checked, or the rule reads missing (sd:14001).
                [ -n "$moved" ] && [ ! -e "$a1" ] && [ -e "$moved" ] ||

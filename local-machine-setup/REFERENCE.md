@@ -124,7 +124,8 @@ the `sd-dashboard` and `sd-serve` jobs that still run from a replaced python keg
 (`KEEP python@X.Y`), and a later cleanup removes that keg once nothing runs from
 it. When `lsof` gives no answer, no cleanup runs and the sweep fails. The nightly
 `local-maintenance` and `local-brew-doctor` cleanups ask the same guard,
-`lib/brew_python.sh`.
+`lib/brew_python.sh`, which also turns off brew's autoremove: it took a python
+that only a uv tool ran on (sd:16326).
 When `rustup` is on PATH, the sweep runs `rustup update stable --no-self-update`
 under a 600 s bound: brew upgrades rustup itself, and nothing else moved the
 stable toolchain (sd:7230). No outdated list tracks it, so a quiet week runs
