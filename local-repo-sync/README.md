@@ -209,7 +209,7 @@ in `BuildMismatch` for 15 to 35 minutes after every hub migration.
 
 The wait is bounded at 45 minutes in total, for the refresh lock, the lane
 locks and the gate together, not 45 minutes each. `REPO_SYNC_DRAIN_WAIT` overrides it in
-seconds (default 2700); `make post-merge` sets 420, under the lane's 600-second cap on
+seconds (default 2700); `make post-merge` sets 60, under the lane's 600-second cap on
 the target (sd:5799). It also sets `REPO_SYNC_LANES_ONLY=1`, which makes refresh wait on the
 lane locks alone, as follow does: a gate run by hand outlasted that cap, and the hub kept
 the old commit. Any value but 1 or unset refuses. `make post-merge` also sets
@@ -217,7 +217,8 @@ the old commit. Any value but 1 or unset refuses. `make post-merge` also sets
 `<state>/repo-sync/refresh-deferred`, moves nothing and exits 0, so a busy
 unrelated lane fails no merge (sd:13508). On the hub, the `repo-sync-follow`
 job's `follow` then runs one refresh of system and the pack, waiting 60 s on
-the lanes, in batch mode with an https retry for an empty ssh agent. In
+the lanes, or up to 45 minutes once the marker is over 2 h old (sd:16263: no
+lane starts an entry while a refresh waits, so short waits come first), in batch mode with an https retry for an empty ssh agent. In
 any refresh, a system that does not switch holds the pack, and a pack that
 does not switch puts system back, so the hub never serves a split pair. Any
 refresh of both that exits 0 deletes the marker; a failed one, a failed
