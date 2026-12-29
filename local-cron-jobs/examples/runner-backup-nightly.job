@@ -1,5 +1,6 @@
-# Ordered nightly backup (sd:13527): sd-db-backup, then mirror-sync-nas,
-# then offsite-verify, each through `cron-jobs.sh run`, so each step
+# Ordered nightly backup (sd:13527): sd-db-backup, then sd-preview-copy
+# (sd:16406), then mirror-sync-nas, then offsite-verify, each through
+# `cron-jobs.sh run`, so each step
 # keeps its own log, lock, outcome record and data-safe grading. A
 # failed step does not stop the next: offsite-verify still checks the
 # share after a failed copy. The runner exits 1 when any step failed.
@@ -21,6 +22,6 @@
 # own calendars run (see the README on runner jobs). The hub's profile
 # .cron names this job (operator ruling, sd:13527).
 JOB_SCHEDULE="5 5 * * *"
-# Three steps of up to 2 h each.
-JOB_TIMEOUT="6h"
-JOB_COMMAND="python3 \"$ROOT/sd_steps.py\" runner sd-db-backup mirror-sync-nas offsite-verify"
+# Three steps of up to 2 h each, and sd-preview-copy's 30 min.
+JOB_TIMEOUT="7h"
+JOB_COMMAND="python3 \"$ROOT/sd_steps.py\" runner sd-db-backup sd-preview-copy mirror-sync-nas offsite-verify"

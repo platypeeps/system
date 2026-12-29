@@ -46,7 +46,7 @@ Area rules load from `.claude/rules/` when you touch matching files (index at th
   - The hub's system and pack checkouts sit on a detached HEAD on purpose: pinned, moved only by the lane or `repo-sync.sh refresh` (sd:3097); never switch them to a branch or report it as a fault.
   - Agents write only in worktrees: `local-machine-setup/checkout_guard.py`, a PreToolUse hook, refuses writes in those checkouts but git-ignored paths (sd:6001).
 - The workflow dashboard is the pack's, at `$SD_PACK_ROOT/dashboard/` (pack sd:5987); read its `RUNTIME.md` before changing the service.
-  - A change to what a Help page section describes (Machines, The system repo, Hub and satellites, Load and capacity) updates that section in the pack's `dashboard/sd_dashboard/v2/help.md`, or files a pack item for it: Help is the operator's map (operator 2026-11-30).
+  - A change to what a Help page section describes (Machines, The repositories, Hub and satellites, Load and capacity) updates that section in the pack's `dashboard/sd_dashboard/v2/help.md`, or files a pack item for it: Help is the operator's map (operator 2026-11-30).
 - `local-*` folders run local services or tools; `network-testing` is iperf3/ping tooling.
 - The `mezmo-*` helpers moved to their own repository (sd:11400); no tracked file here names that product.
   - `tests/test_product_name.py` enforces it in the `make check` preflight; its `ALLOWED` entries carry their reasons.

@@ -200,6 +200,11 @@ is neither (its runner waits, a `!runner-…` line drops it, or its copy
 is manual) gets back the calendar it had before the runners, the
 example's `# BASE_SCHEDULE=` line, with a `DIFFERS <step>` line why.
 
+`sd-preview-copy`, the backup runner's second step, loads the newest
+`sd-db-backup` snapshot into `~/.local/share/sd/preview.db`, the copy a
+preview dashboard serves (sd:16406; the pack's `docs/sd-db-reference.md`,
+The preview's copy). With no preview installed it copies nothing.
+
 `morning-run` is one unattended Claude run for the hub (sd:15853; the
 command pack's design record of 2026-12-25 for the session automations,
 section 5, pack sd:15859).

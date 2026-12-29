@@ -1114,9 +1114,9 @@ class Promote(PromoteCase):
         """Hand-back step 2: its profile lists the role, and the fence, not the profile, says it holds it."""
         self.hub_profile()
         self.run_promote("--apply")
-        # A plain hub also seeds its NAS bulk copy, no role job (sd:10899).
+        # A plain hub also seeds its NAS bulk copy and its preview's refresh, no role jobs (sd:10899, sd:16406).
         self.assertEqual(sorted(ROLE_AGENTS + [f"{PREFIX}.cron.{j}" for j in INSTALLED_ROLE_JOBS]
-                                + [f"{PREFIX}.cron.mirror-sync-nas"]), self.installed())
+                                + [f"{PREFIX}.cron.{j}" for j in ("mirror-sync-nas", "sd-preview-copy")]), self.installed())
         self.assertEqual(1, len(self.calls("prove")))
         self.assertIsNone(self.marker_step())
 

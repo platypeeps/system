@@ -309,14 +309,15 @@ SD_HUB_CONFIG="$HOME/.config/sd/hub.json"
 # since sd:13704: without it a promoted hub took no nightly backup.
 # shadow-sync-nightly is shadow-sync-hourly's old name (sd:13815): still
 # hub only, so a satellite sweeps an old plist, but no role job.
-SD_HUB_ONLY_AGENTS="sd-dashboard sd-serve cron.sd-db-backup cron.sd-db-backup-hourly cron.offsite-verify cron.mirror-sync-nightly cron.mirror-sync-nas cron.shadow-sync-hourly cron.shadow-sync-nightly cron.runner-backup-nightly cron.night-build cron.needs-sweep-nightly cron.skill-intake-weekly"
+SD_HUB_ONLY_AGENTS="sd-dashboard sd-serve cron.sd-db-backup cron.sd-db-backup-hourly cron.offsite-verify cron.mirror-sync-nightly cron.mirror-sync-nas cron.sd-preview-copy cron.shadow-sync-hourly cron.shadow-sync-nightly cron.runner-backup-nightly cron.night-build cron.needs-sweep-nightly cron.skill-intake-weekly"
 # Hub jobs whose bundled example runs as it is: a plain hub installs them
 # with no profile line, seeded from local-cron-jobs/examples. A role job
 # here also reads ready on a standby with no job file, since step 8's cron
 # stage seeds it; the other role jobs need the machine's own file
 # (sd:9764 review). mirror-sync-nas left sd-db-backup, which every hub
 # profile names, for its own job, which none does (sd:10899).
-SD_HUB_ROLE_SEEDED="needs-sweep-nightly mirror-sync-nas skill-intake-weekly runner-backup-nightly"
+# sd-preview-copy exits 0 on a hub with no preview installed (sd:16406).
+SD_HUB_ROLE_SEEDED="needs-sweep-nightly mirror-sync-nas sd-preview-copy skill-intake-weekly runner-backup-nightly"
 
 # The hub-role labels: the hub-only list but the iCloud mirror and the NAS
 # bulk copy, which copy the hub's own folders, which a satellite lacks; a
@@ -326,7 +327,9 @@ SD_HUB_ROLE_SEEDED="needs-sweep-nightly mirror-sync-nas skill-intake-weekly runn
 # hand-back stops it before the snapshot, as its claims write the
 # database (sd:7932). `agent` prints labels, `cron` job names.
 # And shadow-sync-nightly, the hourly job's old name (sd:13815).
-SD_HUB_ROLE_EXCEPT="cron.mirror-sync-nightly cron.mirror-sync-nas cron.shadow-sync-nightly"
+# Nor sd-preview-copy: a preview belongs to the hub it is installed on,
+# and a standby needs none to take over (sd:16406).
+SD_HUB_ROLE_EXCEPT="cron.mirror-sync-nightly cron.mirror-sync-nas cron.sd-preview-copy cron.shadow-sync-nightly"
 # Role cron jobs under an old name, as old:new (sd:13815). Promote
 # refuses a job file under the old name and stops its plist at step 8;
 # the hand-back stops it with the role's before the snapshot. The cron
