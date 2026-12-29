@@ -158,7 +158,9 @@ except OSError as exc:
 fi
 
 mkdir -p "$env_dir/bin"
-ln -sf "$python" "$env_dir/bin/python3"
+# sd:16290: `ln -sf` unlinks, then links; a run started beside this one may
+# link in between. Its link counts when it names the same python.
+ln -sf "$python" "$env_dir/bin/python3" || [ "$(readlink "$env_dir/bin/python3")" = "$python" ]
 # A suite must never reach the machine's launchd. Every suite that drives
 # launchctl puts its own stub first on PATH; this one sits behind those and
 # in front of /bin, so a call that misses its stub fails and is recorded

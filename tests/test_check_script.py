@@ -320,6 +320,26 @@ class CheckScript(CheckFixture):
         self.assertNotIn("fetching", again.stdout)
         self.assertIn(f"check.sh: pack {self.pin} in {self.root}/.ci/pack\n", again.stdout)
 
+    # sd:16290: two hand runs in one worktree; the other run's link lands
+    # between this run's unlink and its link.
+    def racing_ln(self, target):
+        """An `ln` that meets another run's link to TARGET."""
+        link = self.root / ".ci/bin/python3"
+        stub = self.bin / "ln"
+        stub.write_text(f"#!/bin/sh\n/bin/ln -sf {shlex.quote(str(target))} {shlex.quote(str(link))}\n"
+                        f"echo 'ln: {link}: File exists' >&2\nexit 1\n")
+        stub.chmod(0o755)
+
+    def test_a_link_another_run_just_made_to_the_same_python_is_taken(self):
+        self.racing_ln(self.bin / "python3.15")
+        self.check("preflight")
+        self.assertTrue((self.root / "preflight-ran").exists())
+
+    def test_a_link_another_run_just_made_to_another_python_fails(self):
+        self.racing_ln(self.base / "other-python")
+        done = self.check("preflight", expect=1)
+        self.assertIn("File exists", done.stderr)
+        self.assertFalse((self.root / "preflight-ran").exists())
 
     # sd:13553: the gate took python3.15 alone; any 3.14 or later runs it,
     # 3.15 first, then 3.14 and python3. The pinned pack's lib/ needs 3.14.
