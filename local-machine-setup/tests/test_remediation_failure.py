@@ -386,15 +386,16 @@ class RemediationFailure(unittest.TestCase):
     def test_a_command_named_like_a_copy_stays(self):
         # sd:16223 review: each file in a dotfiles .local/bin is a command
         # (dotfile_list), whatever its name; the folder above still ages out.
-        dotfiles = self.config / "machine-setup/dotfiles/personal"
-        command = dotfiles / ".local/bin/deploy.pre-migration-2026-12-29"
-        copy = dotfiles / ".local/x.conf.bak-1"
-        command.parent.mkdir(parents=True)
-        for path in (command, copy):
+        # MACHINE_SETUP_DOTFILE_DIR can name another folder under the root.
+        copy = self.config / "machine-setup/dotfiles/personal/.local/x.conf.bak-1"
+        commands = [self.config / f"{folder}/.local/bin/deploy.pre-migration-2026-12-29"
+                    for folder in ("machine-setup/dotfiles/personal", "custom/work")]
+        for path in (*commands, copy):
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("x\n")
         result = self.run_verb("update", "prompts", "--apply")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertTrue(command.exists(), result.stdout)
+        self.assertEqual([p for p in commands if not p.exists()], [], result.stdout)
         self.assertFalse(copy.exists(), result.stdout)
 
     def test_an_untracked_live_file_with_the_mark_inside_its_name_stays(self):

@@ -307,7 +307,7 @@ prune_backups() {
   case "$SYSTEM_TOOLS_CONFIG" in *"$pb_nl"*) return 0 ;; esac
   pb_root=${SYSTEM_TOOLS_CONFIG%/}
   find -H "$pb_root" -mindepth 1 \( -name .git -o -name "*$pb_nl*" -o -path "$pb_root/machine-setup/backups" \
-      -o -path "$pb_root/machine-setup/dotfiles/*/.local/bin" \) -prune -o \
+      -o -path '*/.local/bin' \) -prune -o \
       \( -name '?*.bak-[0-9]*' ! -name '*.bak-*[!0-9-]*' -o -name '?*.pre-*-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]' \) -prune -type f -print 2>/dev/null |
     while IFS= read -r pb; do
       pb_rel=${pb#"$pb_root"/} pb_rc=0
