@@ -369,7 +369,7 @@ class Fixture:
         return result
 
     def clones(self, text):
-        """What `sd-db repo list --clones` answers from now on, in place of
+        """What `sd db repo list --clones` answers from now on, in place of
         the confs."""
         (self.db / "clones").write_text(text)
 
@@ -918,7 +918,7 @@ class RepoSyncTest(unittest.TestCase):
 
 
 class DatabaseListTest(unittest.TestCase):
-    """sd:3983: the list is `sd-db repo list --clones PROFILE`, read once per
+    """sd:3983: the list is `sd db repo list --clones PROFILE`, read once per
     run; else the last answer's snapshot; else the confs; else a refusal."""
 
     def fixture(self, **kwargs):
@@ -1183,9 +1183,9 @@ class DatabaseListTest(unittest.TestCase):
 
         result = f.run("nightly", extra_env={"REPO_LIST_RC": "1"})
 
-        self.assertIn("reconcile wrote nothing: sd-db repo list failed: sd-db: boom", result.stdout)
+        self.assertIn("reconcile wrote nothing: sd db repo list failed: sd-db: boom", result.stdout)
         self.assertEqual(findings(result), ["reconcile could not read the repo rows",
-                                            "rows: sd-db repo list failed: sd-db: boom"])
+                                            "rows: sd db repo list failed: sd-db: boom"])
 
     def test_a_home_relative_row_is_a_row(self):
         """PIN. `repo list` prints a path under $HOME as `~/...`, as the

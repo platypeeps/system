@@ -1748,6 +1748,47 @@ class FollowTest(unittest.TestCase):
         self.assertNotIn("lanes held", result.stdout)
         self.assertEqual([], f.make_calls())
 
+    def origin_mains(self, f, *repos):
+        return [f.git(repo, "rev-parse", "refs/remotes/origin/main") for repo in repos]
+
+    def test_follow_brings_origin_main_up_and_keeps_the_pin(self):
+        """NEW (sd:16209). Worktrees are cut from origin/main, which only the
+        hub's refresh fetched. It moves on a pass that moves the pair, on one
+        already at the pin and on one with no pin yet; the local main stays."""
+        for case in ("moves", "at the pin", "no pin"):
+            with self.subTest(case):
+                f = self.fixture()
+                system, pack, pinned = self.pair(f)
+                mains = [f.git(repo, "rev-parse", "refs/heads/main") for repo in (system, pack)]
+                if case == "moves":
+                    pinned = (f.advance_origin(system), f.advance_origin(pack))
+                if case != "no pin":
+                    f.set_hub_pin(system, pinned[0], pack=pinned[1])
+                later = [f.advance_origin(repo, path="later2") for repo in (system, pack)]
+
+                f.run("follow", expect=0)
+
+                self.assertEqual(later, self.origin_mains(f, system, pack))
+                self.assertEqual(pinned, (f.head(system), f.head(pack)))
+                self.assertEqual(mains, [f.git(repo, "rev-parse", "refs/heads/main") for repo in (system, pack)])
+
+    def test_a_failed_fetch_of_origin_main_is_named_and_the_pin_moves(self):
+        """NEW (sd:16209). Named for the report, the other checkout's too."""
+        f = self.fixture()
+        system, pack, _ = self.pair(f)
+        pinned = (f.advance_origin(system), f.advance_origin(pack))
+        f.set_hub_pin(system, pinned[0], pack=pinned[1])
+        f.wrap_git("before", "*'/a/system '*refs/heads/main:*", 'echo "fatal: no route" >&2; exit 128')
+
+        result = f.run("follow", expect=0)
+
+        self.assertEqual(pinned, (f.head(system), f.head(pack)))
+        self.assertIn(f"!!! failed: cannot fetch origin's main in {system}: fatal: no route", result.stdout)
+        said = [line for line in result.stdout.splitlines() if line.startswith("SD_REPORT_ATTENTION")]
+        self.assertEqual(1, len(said), result.stdout)
+        self.assertIn("origin's default branch was not fetched in system;", said[0])
+        self.assertEqual([pinned[1]], self.origin_mains(f, pack))
+
     def test_no_hub_pin_tag_is_a_no_op(self):
         """NEW. Until the hub pushes hub-pin, a satellite moves nothing."""
         f = self.fixture()

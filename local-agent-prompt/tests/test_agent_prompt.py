@@ -1060,6 +1060,15 @@ class SharedPolicy(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, source)
 
+    def test_a_rule_that_names_a_skill_not_every_machine_has_says_so(self):
+        # sd:16210: a satellite without these three was told to use them.
+        for skill in ("i-have-adhd", "no-ai-slop", "hallmark"):
+            lines = [line for line in all_rules().splitlines() if f"`{skill}`" in line]
+            self.assertTrue(lines, skill)
+            for line in lines:
+                with self.subTest(skill=skill):
+                    self.assertIn("where installed", line)
+
     def test_lane_rules_live_in_the_sd_ship_skill(self):
         # sd:14841: pack sd:14912 moved the merge, bundle, finding and
         # merge-lane rules to the sd-ship skill's lane-rules.md; the prompt
