@@ -1171,6 +1171,8 @@ class ThePostMergeTarget(unittest.TestCase):
         self.assertIsNotNone(wait, refresh)
         self.assertLessEqual(int(wait.group(1)), 600 - 120, refresh)
         self.assertGreater(int(wait.group(1)), 0, refresh)
+        # No lane starts an entry while it waits, and past it the follow job takes over: no longer than a tick (sd:16263).
+        self.assertLessEqual(int(wait.group(1)), 60, refresh)
 
     def test_the_refresh_waits_on_the_lanes_not_on_gates_run_by_hand(self):
         # A gate run by hand outlasted the bound, so the hub kept the old commit (sd:5799 note #27210).

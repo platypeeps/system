@@ -2262,11 +2262,16 @@ follow_hub() {
   h_was=$(cat "$REFRESH_DEFERRED" 2> /dev/null || :)
   echo "follow: running the refresh make post-merge deferred ($REFRESH_DEFERRED)"
   ssh_preflight || true
+  # A waiting refresh stops every lane, so a tick tries for 60 s only. On a
+  # busy hub that never met a gap, so a deferral over 2 h old waits one
+  # running gate out, up to 45 minutes; the merges since share it (sd:16263).
+  h_wait=60
+  [ -z "$(find "$REFRESH_DEFERRED" -prune -mmin +120 2> /dev/null)" ] || h_wait=2700
   h_rc=0
   # tee keeps the refresh's lines for the grade below. Its exit code comes
   # by file: a pipeline answers with tee's.
   { GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes" \
-    REPO_SYNC_LANES_ONLY=1 REPO_SYNC_DEFER_BUSY=1 REPO_SYNC_DRAIN_WAIT="${REPO_SYNC_DRAIN_WAIT:-60}" \
+    REPO_SYNC_LANES_ONLY=1 REPO_SYNC_DEFER_BUSY=1 REPO_SYNC_DRAIN_WAIT="${REPO_SYNC_DRAIN_WAIT:-$h_wait}" \
     sh "$DIR/repo-sync.sh" refresh "$h_sys" "$h_pack" < /dev/null || echo "$?" > "$TMPD/hub.rc"; } \
     | tee "$TMPD/hub.out"
   [ ! -s "$TMPD/hub.rc" ] || h_rc=$(cat "$TMPD/hub.rc")
@@ -4020,7 +4025,8 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              Already there, or no hub-pin tag, is a no-op. On the hub it
              runs the refresh `make post-merge` deferred past a busy lane
              (REPO_SYNC_DEFER_BUSY=1): one refresh of system and the pack,
-             waiting 60 s on the lanes, then agent-prompt.sh refresh
+             waiting 60 s on the lanes, or up to 45 minutes once the
+             deferral is over 2 h old, then agent-prompt.sh refresh
              --apply and dashboard.sh health; busy again, it exits 0 and
              the marker stays; with none deferred it refreshes nothing
              (sd:13508). Before that, on every hub run, each registered
