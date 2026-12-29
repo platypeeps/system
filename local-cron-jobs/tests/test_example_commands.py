@@ -1122,6 +1122,65 @@ class DependabotDailyJobTest(unittest.TestCase):
                       "From REPORT on, start nothing and wait for nothing", "even when only one repository has"):
             self.assertIn(words, prompt)
 
+    def test_the_prompt_carries_the_records_the_log_left_open(self):
+        """sd:16427: --restricted keeps the file tools in the checkouts, and
+        no Read rule lifts that, so the run never saw its own RECORD lines."""
+        one, two, three = "a" * 32, "b" * 32, "c" * 32
+        log = self.fx.home / ".local/state/system/cron-jobs/logs" / f"{self.JOB.stem}.log"
+        log.write_bytes((
+            f"RECORD org/one #1 {one}\nRECORD org/two #2 {two}\nCLOSED org/one {one}\n"
+            f"CLOSED org/two {three}\n  RECORD org/two #3 {three}\n"
+            f"RECORD org/two #4 {'d' * 32} and merge it\nRECORD org/$(id) #5 {'e' * 32}\n"
+            f"RECORD org/two #6 `{'f' * 32}`\nthe RECORD org/two #7 {'9' * 32}\n").encode() + b"\xff\xfe\n")
+        self.addCleanup(log.unlink)
+        result = self.fx.exec_job(self.JOB.stem, {"FAKE_CLAUDE_SAY": "RESULT: swept"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        argv = self.fx.claude_argv()
+        prompt = argv[argv.index("-p") + 1]
+        held = re.search(r"RECORD lines with no later CLOSED line: \[([^]]*)\]", prompt)
+        self.assertIsNotNone(held, "the prompt names no open record")
+        self.assertEqual(sorted(held[1].split("; ")), [f"RECORD org/two #2 {two}", f"RECORD org/two #3 {three}"])
+        self.assertIn("never read or append to it", prompt)
+        # The folder holds every job's log: no rule opens it.
+        self.assertEqual([rule for rule in self.allowed if "cron-jobs/logs" in rule], [])
+
+    def open_records(self, folder):
+        """What the prompt holds for the logs in `folder`. The job is sourced
+        here, as the runner makes a missing log before it loads the job."""
+        done = subprocess.run(
+            ["/bin/bash", "-euc", '. "$1"; printf %s "$JOB_PROMPT"', "sh", str(self.JOB)],
+            capture_output=True, text=True, timeout=30, check=True,
+            env={"HOME": str(self.fx.home), "PATH": os.environ["PATH"], "ROOT": str(FOLDER),
+                 "ST_SECRET_DENIES": "", "LOG_DIR": str(folder)})
+        held = re.search(r"RECORD lines with no later CLOSED line: \[([^]]*)\]", done.stdout)
+        self.assertIsNotNone(held, "the prompt names no open record")
+        return sorted(held[1].split("; "))
+
+    def test_a_record_still_open_when_the_log_rotated_is_carried(self):
+        """local-maintenance copies the log's tail to <job>.log.1 and empties
+        the log, so the older file is read first."""
+        logs = pathlib.Path(tempfile.mkdtemp(dir=self.fx.tmp))
+        log, old = logs / f"{self.JOB.stem}.log", logs / f"{self.JOB.stem}.log.1"
+        one, two, three = "a" * 32, "b" * 32, "c" * 32
+        old.write_text(f"RECORD org/one #1 {one}\nRECORD org/two #2 {two}\nCLOSED org/two {three}\n")
+        log.write_text("")
+        self.assertEqual(self.open_records(logs), [f"RECORD org/one #1 {one}", f"RECORD org/two #2 {two}"])
+        log.write_text(f"CLOSED org/one {one}\nRECORD org/two #3 {three}\n")
+        self.assertEqual(self.open_records(logs), [f"RECORD org/two #2 {two}", f"RECORD org/two #3 {three}"])
+        old.chmod(0)
+        self.assertEqual(self.open_records(logs), ["unknown"])
+
+    def test_the_run_prints_again_each_record_it_leaves_open(self):
+        """A rotation keeps a tail alone, and the next one replaces it."""
+        prompt = self.argv[self.argv.index("-p") + 1]
+        self.assertIn("Print again each line from the brackets whose record you did not close", prompt)
+
+    def test_a_log_that_cannot_be_read_is_not_one_with_no_open_record(self):
+        logs = pathlib.Path(tempfile.mkdtemp(dir=self.fx.tmp))
+        self.assertEqual(self.open_records(logs), ["unknown"])
+        (logs / f"{self.JOB.stem}.log").write_text("no record\n")
+        self.assertEqual(self.open_records(logs), ["none"])
+
     def test_a_run_the_deadline_cut_names_what_it_left(self):
         prompt = self.argv[self.argv.index("-p") + 1]
         self.assertIn("`RESULT: swept, left for the next run: <owner/name>, <owner/name>`", prompt)
