@@ -1,0 +1,21 @@
+# Nightly refresh of the preview dashboard's copy of the sd database, from
+# the newest snapshot sd-db-backup wrote (sd:16406, pack sd:15925):
+# ~/.local/share/sd/preview.db, by local-cron-jobs/sd_steps.py preview-copy.
+# Edits made on the copy are lost. With no preview installed on the
+# machine it copies nothing and exits 0.
+#
+# The snapshot root is read from the sd-db-backup job file: its
+# SD_DB_BACKUP_DESTINATION, else the root its backup command names. A
+# failed refresh leaves the old copy and fails the run, graded data safe:
+# it writes no backup.
+#
+# Hub only: a plain hub installs this job from the example with no profile
+# line (machine-setup's SD_HUB_ROLE_SEEDED).
+# Manual: runner-backup-nightly runs it right after sd-db-backup; a
+# schedule here would run it twice a night.
+# machine-setup sets this calendar when no installed, scheduled runner
+# runs this step (sd:13704): after sd-db-backup's own 05:05.
+# BASE_SCHEDULE="35 5 * * *"
+JOB_SCHEDULE="manual"
+JOB_TIMEOUT="30m"
+JOB_COMMAND="python3 \"$ROOT/sd_steps.py\" preview-copy || { rc=\$?; echo 'SD_REPORT_ATTENTION: data safe, one step failed: preview copy'; exit \$rc; }"

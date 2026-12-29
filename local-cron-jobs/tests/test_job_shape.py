@@ -107,7 +107,7 @@ class BackupJobsCallTrackedScripts(unittest.TestCase):
 RUNNERS = {
     "runner-maintenance-nightly": ["repo-sync-nightly", "machine-setup-update-nightly",
                                    "maintenance-nightly", "health-check-nightly"],
-    "runner-backup-nightly": ["sd-db-backup", "mirror-sync-nas", "offsite-verify"],
+    "runner-backup-nightly": ["sd-db-backup", "sd-preview-copy", "mirror-sync-nas", "offsite-verify"],
 }
 
 
@@ -276,7 +276,7 @@ class OrderedRunners(unittest.TestCase):
             with self.subTest(wanted=wanted):
                 rc, calls, out = self.run_runner("runner-backup-nightly", wanted=wanted,
                                                  profile=drops)
-                self.assertEqual(calls, ["run sd-db-backup", "run offsite-verify"], out)
+                self.assertEqual(calls, ["run sd-db-backup", "run sd-preview-copy", "run offsite-verify"], out)
                 self.assertEqual(rc, 0, out)
                 self.assertIn("skipped: mirror-sync-nas is dropped by `!mirror-sync-nas`", out)
 
@@ -291,7 +291,7 @@ class OrderedRunners(unittest.TestCase):
                 rc, calls, out = self.run_runner("runner-backup-nightly", profile=drops,
                                                  profile_name=name)
                 if dropped:
-                    self.assertEqual(calls, ["run sd-db-backup", "run offsite-verify"], out)
+                    self.assertEqual(calls, ["run sd-db-backup", "run sd-preview-copy", "run offsite-verify"], out)
                 else:
                     self.assertIn("run mirror-sync-nas", calls, out)
 
@@ -399,14 +399,14 @@ class OrderedRunners(unittest.TestCase):
         """A step the record or a `!` line leaves out is not run here, so
         its calendar is no part of the chain."""
         custom = 'JOB_SCHEDULE="20 5 * * *"\nJOB_COMMAND="true"\n'
-        for wanted, profile in (("runner-backup-nightly\nsd-db-backup\noffsite-verify\n", None),
+        for wanted, profile in (("runner-backup-nightly\nsd-db-backup\nsd-preview-copy\noffsite-verify\n", None),
                                 (None, "!mirror-sync-nas\n")):
             with self.subTest(wanted=wanted, profile=profile):
                 rc, calls, out = self.run_runner("runner-backup-nightly", wanted=wanted,
                                                  profile=profile,
                                                  own={"mirror-sync-nas": custom},
                                                  agents=["mirror-sync-nas"])
-                self.assertEqual(calls, ["run sd-db-backup", "run offsite-verify"], out)
+                self.assertEqual(calls, ["run sd-db-backup", "run sd-preview-copy", "run offsite-verify"], out)
                 self.assertNotIn("SD_REPORT_ATTENTION", out)
 
     def test_a_calendar_step_with_no_installed_agent_runs_here(self) -> None:

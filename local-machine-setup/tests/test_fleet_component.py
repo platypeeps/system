@@ -349,6 +349,14 @@ class CronJobFromRepoExample(Case):
         self.assertEqual(self.seeded(job).read_text(),
                          (self.examples / f"{job}.job").read_text())
 
+    def test_a_hub_profile_seeds_the_preview_copy_with_no_profile_line(self):
+        """sd:16406: runner-backup-nightly runs only the steps this record
+        names, and no profile names the preview's refresh."""
+        result = self.run_script("update", "cron", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("sd-preview-copy", self.wanted().read_text().splitlines())
+        self.assertTrue(self.seeded("sd-preview-copy").is_file())
+
     def test_a_hub_profile_that_drops_the_needs_sweep_installs_none(self):
         """Lane review: a `!name` line opts out of it, as of a fleet job."""
         (self.profiles / "personal.cron").write_text(f"{OTHER_JOB}\n!needs-sweep-nightly\n")
@@ -435,7 +443,7 @@ class CronJobFromRepoExample(Case):
         the sweep, so an installed job with no file stayed unreported."""
         (self.profiles / "personal.cron").write_text(
             "".join(f"!{j}\n" for j in (FLEET_JOB, "machine-health-hourly", "secrets-cache-daily",
-                                        "needs-sweep-nightly", "mirror-sync-nas",
+                                        "needs-sweep-nightly", "mirror-sync-nas", "sd-preview-copy",
                                         "skill-intake-weekly", "runner-backup-nightly")))
         self.install_plist("gone-job")
         result = self.run_script("update", "cron", "--apply")
@@ -655,7 +663,7 @@ REAL_GIT = shutil.which("git")
 
 
 RUNNER_STEPS = {
-    "runner-backup-nightly": ["sd-db-backup", "mirror-sync-nas", "offsite-verify"],
+    "runner-backup-nightly": ["sd-db-backup", "sd-preview-copy", "mirror-sync-nas", "offsite-verify"],
     "runner-maintenance-nightly": ["repo-sync-nightly", "machine-setup-update-nightly",
                                    "maintenance-nightly", "health-check-nightly"],
 }
