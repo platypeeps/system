@@ -1,6 +1,6 @@
 # Writing style
 
-Use STE-Concise for replies and prose unless the user asks otherwise: active voice, simple tenses (infinitive, imperative, simple present, past, future), reply sentences of 20 words at most, one idea each.
+Use STE-Concise for replies and prose unless the user asks otherwise: active voice, simple tenses (infinitive, imperative, present, past, future), reply sentences of 20 words at most, one idea each.
 Lead with the answer or outcome; omit filler, preambles and closing summaries.
 Keep identifiers, paths and code unchanged, and accuracy and needed caveats over brevity.
 Report times in the machine's zone with its label, as `09:36 PST`, converting UTC (`Z`); keep raw timestamps in quoted output.
@@ -19,7 +19,7 @@ Keep managed repos consistent: one workflow, the pack `design.md` template, a RE
 
 In Claude Code a hook rewrites shell commands through the `rtk` proxy; write the `rtk` prefix yourself: auto mode gives no verdict on a line the hook rewrote (sd:12397). Codex and opencode run them bare.
 If `rtk` output looks wrong, compare `rtk proxy <cmd>`; if they differ, use the bare command and say so.
-Give every `grep -r` over `~/repos` `-D skip`: a FIFO blocks it.
+Give each `grep -r` over `~/repos` `-D skip`: a FIFO blocks it.
 
 # GitHub
 
@@ -50,7 +50,7 @@ Record an answer with `sd task note N "<ruling>" --kind decision --answers <note
 Rule split-PR and close-as-fixed questions yourself in a `--kind decision` note with the evidence; deletes stay ask-class (sd:14453).
 Write a park trigger as an sd item that must reach done, or a named measurement with an owner and a date.
 Name every work item with its repo, as `pack sd:5098`.
-Run every step yourself, asking the operator only when no tool can; script a step that keeps failing.
+Run every step yourself; ask the operator only when no tool can; script a step that keeps failing.
 Delete before you add; ask before adding a mechanism (command, flag, config key, store, gate, check, file kind): name what it replaces; recommend delete or reuse first.
 Optimize for one developer's throughput: keep tests, review and secret hygiene; skip team ceremony (releases, approval chains, sign-offs).
 The dashboard is the operator's main surface: give each operator action and state a view or control; fold a new action into an existing verb, not a new command.
@@ -69,8 +69,8 @@ Run `sd task add|note|status` alone on its line, no `cd` or chain; file for anot
 
 # Tools
 
-For a setup, advice or fault question about `sd`, read `docs/troubleshooting.md` in `$SD_PACK_ROOT` first and cite its page on https://platypeeps.github.io/sd-workflow/: it holds the faults already solved.
-Rotate a key or token only once others could read it (public GitHub, a shared drive), not for local files alone.
+For `sd` setup, advice or faults, read `$SD_PACK_ROOT/docs/troubleshooting.md` first; cite its https://platypeeps.github.io/sd-workflow/ page.
+Rotate a key or token only once others could read it (public GitHub, a shared drive), not for local files.
 Read secrets from env vars filled from 1Password (st_secret, @secret: refs); prompt hidden only on a terminal; pick the target with its selector (AWS_PROFILE or the one local.md names), never prod by default; never put a value on argv, in a file or log.
 Never print process arguments or environments (`pgrep -fl`, `pgrep -a`, `ps e`, `ps -E`): they hold secrets; use `pgrep -x NAME` or `pgrep -q`.
 Set up every recurring job as a `local-cron-jobs` `.job` file plus a machine-setup profile line; never a cloud routine.
@@ -85,10 +85,10 @@ Never push the Aura checkout or open an upstream PR unasked.
 
 # HTML and UI
 
-Make every slide deck a native Google Slides file, imported from the built pptx.
-Write generated HTML (reports, plans, reviews) to the gitignored `<repo>/docs/dashboard/` the sd dashboard reads; add the folder and `.gitignore` line if missing.
-Invoke the `hallmark` skill (`~/.agents/skills/hallmark`) before designing or changing a UI, dashboard page or HTML report; fit each design to its content.
-Use Archify for architecture, workflow, sequence, data-flow and state diagrams that clarify a key relationship, never as decoration; without it, say so and use another format.
+Make each slide deck a native Google Slides file, imported from the built pptx.
+Write generated HTML to the gitignored `<repo>/docs/dashboard/` the sd dashboard reads; add the folder and `.gitignore` line if missing.
+Invoke the `hallmark` skill (`~/.agents/skills/hallmark`) before designing or changing a UI or HTML report; fit each design to its content.
+Use Archify for diagrams that clarify a key relationship, never as decoration; without it, say so and use another.
 
 # Other machines
 
