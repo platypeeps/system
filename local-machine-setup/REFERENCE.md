@@ -109,8 +109,8 @@ Every copy machine-setup keeps before an overwrite goes to
 lower-cased `hostname -s`. `update --apply` moves a stamped copy
 (`.bak-<digits>`, `.pre-<why>-YYYY-MM-DD`) left elsewhere under `<config>/`
 there (sd:16221), under a name that holds its folder (`notify_.env.bak-1`), and
-removes copies older than 30 days. A file git tracks stays, or one in a
-repository whose index git cannot read, and so do a name with no stamp at its
+removes copies older than 30 days. A file git tracks stays, or one under a
+`.git` when git cannot tell, and so do a name with no stamp at its
 end (`hooks.pre-commit.yaml`, `.env.pre-rename`: remove such a copy by hand)
 and a name with a newline. `status` prints the count per host.
 

@@ -265,6 +265,16 @@ backup_dest() { # name
   printf '%s\n' "$bd_to"
 }
 
+# Does this folder or a parent hold a .git? Asks no git: git fails the same way
+# for a damaged repository as for none. A folder it cannot enter counts as yes.
+under_git() { # folder
+  ug_dir=$(cd "$1" 2>/dev/null && pwd -P) || return 0
+  until [ -e "$ug_dir/.git" ] || [ -L "$ug_dir/.git" ]; do
+    [ "$ug_dir" != / ] || return 1
+    ug_dir=$(dirname "$ug_dir")
+  done
+}
+
 # Moves a stamped .bak- or .pre- copy left anywhere under the config root into
 # this machine's backups folder, its clock restarted so it gets its 30 days
 # there, then removes copies older than that. Runs with every update --apply
@@ -289,9 +299,9 @@ prune_backups() {
       pb_rel=${pb#"$pb_root"/} pb_dir=$(dirname "$pb") pb_rc=0
       git -C "$pb_dir" ls-files --error-unmatch -- "$(basename "$pb")" >/dev/null 2>&1 </dev/null || pb_rc=$?
       [ "$pb_rc" -ne 0 ] || continue
-      # Exit 1 is untracked. Any other failure in a repository, such as a
-      # corrupt index, says nothing: the file stays.
-      if [ "$pb_rc" -ne 1 ] && git -C "$pb_dir" rev-parse --git-dir >/dev/null 2>&1 </dev/null; then
+      # Exit 1 is untracked. Any other failure under a .git, such as a corrupt
+      # index or HEAD, or no git to run, says nothing: the file stays.
+      if [ "$pb_rc" -ne 1 ] && under_git "$pb_dir"; then
         echo "  kept    $pb_rel: git cannot tell whether it is tracked"
         continue
       fi

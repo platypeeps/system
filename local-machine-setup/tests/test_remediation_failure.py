@@ -244,6 +244,8 @@ class RemediationFailure(unittest.TestCase):
                   # of the copy inside it.
                   "jev/old.pre-move-2026-01-01/y.bak-1": "jev_old.pre-move-2026-01-01"}
         kept = [".git/refs/heads/x.bak-1", "repo-sync/x.conf", "machine-setup/backups/otherhost/x.bak-1"]
+        # A real repository: under a broken .git every copy stays.
+        subprocess.run(["git", "init", "-q", str(self.config)], check=True, env=fixture_config.git_env())
         for name in [*strays, *kept]:
             path = self.config / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -297,6 +299,22 @@ class RemediationFailure(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(tracked.exists(), result.stdout)
         self.assertIn("  kept    hooks.bak-1: git cannot tell whether it is tracked", result.stdout)
+
+    def test_a_tracked_file_stays_when_git_cannot_read_its_repository(self):
+        # sd:16221 review: with a damaged HEAD git finds no repository at all,
+        # as in a folder outside one, so a tracked file moved and aged out.
+        tracked = self.config / "repo-sync/hooks.bak-1"
+        tracked.parent.mkdir(exist_ok=True)
+        tracked.write_text("repos: []\n")
+        for args in (("init", "-q"), ("add", "repo-sync/hooks.bak-1")):
+            subprocess.run(["git", "-C", str(self.config), *args], check=True,
+                           env=fixture_config.git_env())
+        (self.config / ".git/HEAD").write_text("corrupt\n")
+        result = self.run_verb("update", "prompts", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(tracked.exists(), result.stdout)
+        self.assertIn("  kept    repo-sync/hooks.bak-1: git cannot tell whether it is tracked",
+                      result.stdout)
 
     def test_an_untracked_live_dotfile_named_like_a_copy_stays(self):
         # sd:16221 review: `*.pre-*` matched .pre-commit-config.yaml, which
