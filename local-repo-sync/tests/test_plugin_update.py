@@ -553,6 +553,9 @@ class PluginUpdateTest(unittest.TestCase):
         self.assertEqual((at, own), (f.head(alpha), f.head(beta)), out)
         self.assertEqual(later, f.git(alpha, "rev-parse", "origin/main"))
         self.assertIn("1 behind origin/main; not pulled (repo-sync.sh follow moves it)", out)
+        # sd:16254: past the pin, follow would name it as holding commits the pin lacks.
+        self.assertEqual([], self.lines(f.follow(), alpha))
+        self.assertEqual(at, f.head(alpha))
 
     def test_sync_that_cannot_list_the_plugins_pulls_none_and_fails(self):
         f, alpha, beta, at, _, _ = self.pinned_and_behind()
