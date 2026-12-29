@@ -29,18 +29,21 @@ st_source_env opentelemetry-demo
 # The upstream opentelemetry-demo checkout for repo-start / repo-stop.
 DEMO_REPO="${OTEL_DEMO_REPO:-}"
 
+# Logs and pid files live under HOME, not here; no forward ran when they moved (sd:16433).
+STATE=$(st_run_state opentelemetry-demo "$BASE/state")
+
 # frontend-proxy -> localhost:8080
-PID_FILE="$BASE/.port-forward.pid"
-LOG_FILE="$BASE/port-forward.log"
+PID_FILE="$STATE/.port-forward.pid"
+LOG_FILE="$STATE/port-forward.log"
 
 # prometheus-mcp-server -> localhost:18081 (matches the "prom" MCP server config)
-MCP_PID_FILE="$BASE/.mcp-port-forward.pid"
-MCP_LOG_FILE="$BASE/mcp-port-forward.log"
+MCP_PID_FILE="$STATE/.mcp-port-forward.pid"
+MCP_LOG_FILE="$STATE/mcp-port-forward.log"
 MCP_LOCAL_PORT=18081
 
 # kubernetes-mcp-server -> localhost:18080 (matches the "k8s" MCP server config)
-K8S_PID_FILE="$BASE/.k8s-port-forward.pid"
-K8S_LOG_FILE="$BASE/k8s-port-forward.log"
+K8S_PID_FILE="$STATE/.k8s-port-forward.pid"
+K8S_LOG_FILE="$STATE/k8s-port-forward.log"
 K8S_LOCAL_PORT=18080
 
 # Names used when registering these servers with Claude Code (user scope).
@@ -125,6 +128,7 @@ svc_exists() {
 start_forward() {
   _pid=$1; _log=$2; _label=$3; _url=$4
   _args=$(forward_args "$_pid")
+  mkdir -p "$STATE"
   if _old=$(forward_pid "$_pid"); then
     kill "$_old" 2>/dev/null || true
   fi
@@ -629,12 +633,13 @@ cmd_repo_start() {
   require_var OTEL_DEMO_REPO
   [ -d "$DEMO_REPO" ] || die "demo repo not found at $DEMO_REPO"
   cd "$DEMO_REPO"
+  mkdir -p "$STATE"
   # POSIX sh has no pipefail: carry make's own exit past tee (sd:10435).
   # make runs with fds 3 and 4 closed, so a daemon it leaves behind cannot
   # hold the status pipe open.
   { _rs_rc=$( { { make start 2>&1 3>&- 4>&- && _rs_s=0 || _rs_s=$?
                 echo "$_rs_s" >&3; } |
-              tee "$BASE/opentelemetry-demo-output.txt" >&4; } 3>&1 ); } 4>&1
+              tee "$STATE/opentelemetry-demo-output.txt" >&4; } 3>&1 ); } 4>&1
   return "${_rs_rc:-1}"
 }
 
@@ -693,7 +698,8 @@ Teardown
                      -y skips the prompt; --keep-cluster leaves an empty cluster.
 
 Makefile-based variant (uses OTEL_DEMO_REPO, not this kind cluster)
-  repo-start         run "make start" in the demo repo, teeing output here
+  repo-start         run "make start" in the demo repo, output also in
+                     ~/.local/state/system/opentelemetry-demo/
   repo-stop          run "make stop" in the demo repo
 
   test               run this folder's tests (extra args go to unittest)

@@ -447,6 +447,8 @@ moved_home() { # path
     */local-cron-jobs/logs/*) echo "$HOME/.local/state/system/cron-jobs/logs/${1##*/local-cron-jobs/logs/}" ;;
     */local-kev/logs|*/local-kev/logs/) echo "$HOME/.local/state/system/kev" ;;
     */local-kev/logs/*) echo "$HOME/.local/state/system/kev/${1##*/local-kev/logs/}" ;;
+    */network-testing/logs|*/network-testing/logs/) echo "$HOME/.local/state/system/network-testing" ;;
+    */network-testing/logs/*) echo "$HOME/.local/state/system/network-testing/${1##*/network-testing/logs/}" ;;
   esac
 }
 

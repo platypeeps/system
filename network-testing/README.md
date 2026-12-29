@@ -1,7 +1,8 @@
 # network-testing
 
 iperf3 throughput and ping latency testing between the machines here (LAN,
-WiFi, and the Thunderbolt bridge). All output lands in `./logs` (gitignored).
+WiFi, and the Thunderbolt bridge). All output lands in
+`~/.local/state/system/network-testing/`.
 
 ## Usage
 
@@ -13,7 +14,7 @@ WiFi, and the Thunderbolt bridge). All output lands in `./logs` (gitignored).
 ./network-testing.sh issues                # intervals that dropped below ~300 Mbit
 ./network-testing.sh ping <name>|<ip>      # a `ping` record (e.g. gateway, dns) or an IP
 ./network-testing.sh ping-issues           # non-clean lines from all ping logs
-./network-testing.sh test -v               # thunderbolt-bridge.sh suite, stubbed tools
+./network-testing.sh test -v               # this folder's suites, stubbed tools
 ```
 
 ## Host map

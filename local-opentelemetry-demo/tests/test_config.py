@@ -80,7 +80,10 @@ class DemoConfig(unittest.TestCase):
             PATH=f"{stubs}:{os.environ['PATH']}",
             STUB_LOG=str(self.log),
             SYSTEM_TOOLS_CONFIG=str(self.root / "config"),
+            HOME=str(self.root),
         )
+        self.state = self.root / ".local/state/system/opentelemetry-demo"
+        self.state.mkdir(parents=True)
         # Runs before tmp.cleanup: a forward a verb left in the background
         # must not write into the folder while it is removed (sd:11000).
         self.groups = []
@@ -227,12 +230,12 @@ class DemoConfig(unittest.TestCase):
         other = self.spawn("sleep", "30")
         forward = ("--context kind-otel-demo -n otel-demo port-forward "
                    "svc/frontend-proxy 8080:8080")
-        (self.folder / ".port-forward.pid").write_text(f"{other.pid}\n{forward}\n")
-        (self.folder / ".mcp-port-forward.pid").write_text(f"{other.pid}\n")
+        (self.state / ".port-forward.pid").write_text(f"{other.pid}\n{forward}\n")
+        (self.state / ".mcp-port-forward.pid").write_text(f"{other.pid}\n")
         done = self.run_verb("stop", expect=0)
         self.assertIn("frontend-proxy port-forward not running", done.stdout)
         self.assertIsNone(other.poll(), "stop signaled an unrelated process")
-        self.assertFalse((self.folder / ".port-forward.pid").exists())
+        self.assertFalse((self.state / ".port-forward.pid").exists())
 
     def sleeping_kubectl(self):
         stub = self.root / "bin" / "kubectl"
@@ -258,7 +261,7 @@ exit 0"""), encoding="utf-8")
                              "-n", "otel-demo", "port-forward",
                              "svc/frontend-proxy", "8080:8080")
         time.sleep(0.3)
-        (self.folder / ".port-forward.pid").write_text(f"{forward.pid}\n")
+        (self.state / ".port-forward.pid").write_text(f"{forward.pid}\n")
         done = self.run_verb("stop", expect=0)
         self.assertIn("frontend-proxy port-forward stopped", done.stdout)
         forward.wait(timeout=5)  # the test is its parent: reap, then it is gone
@@ -271,7 +274,7 @@ exit 0"""), encoding="utf-8")
                          "-n", "default", "port-forward",
                          "svc/prometheus-mcp-server", "18081:8080")
         time.sleep(0.3)
-        (self.folder / ".mcp-port-forward.pid").write_text(f"{old.pid}\n")
+        (self.state / ".mcp-port-forward.pid").write_text(f"{old.pid}\n")
         self.env.update(OTLP_EXPORT_URL="https://otlp.example.invalid/otel",
                         OTLP_EXPORT_AUTH="k")
         self.run_verb("start", expect=0)
@@ -317,7 +320,7 @@ exit 0"""), encoding="utf-8")
         self.env.update(OTLP_EXPORT_URL="https://otlp.example.invalid/otel",
                         OTLP_EXPORT_AUTH="k")
         self.run_verb("start", expect=0)
-        pid = int((self.folder / ".port-forward.pid").read_text().split()[0])
+        pid = int((self.state / ".port-forward.pid").read_text().split()[0])
         os.kill(pid, 0)
         done = self.run_verb("stop", expect=0)
         self.assertIn("frontend-proxy port-forward stopped", done.stdout)
@@ -415,9 +418,20 @@ exit 0
                 self.env["STUB_RC"] = str(rc)
                 done = self.run_verb("repo-start", expect=rc)
                 self.assertIn("make-output start", done.stdout)
-                out = self.folder / "opentelemetry-demo-output.txt"
+                out = self.state / "opentelemetry-demo-output.txt"
                 self.assertIn("make-output start",
                               out.read_text(encoding="utf-8"))
+
+    def test_a_run_writes_nothing_beside_the_script(self):
+        # sd:16433: the nightly health check reported each file left here.
+        before = sorted(p.name for p in self.folder.iterdir())
+        self.state.rmdir()
+        self.env.update(OTLP_EXPORT_URL="https://otlp.example.invalid/otel",
+                        OTLP_EXPORT_AUTH="k")
+        self.run_verb("start", expect=0)
+        self.assertTrue((self.state / "port-forward.log").exists())
+        self.run_verb("stop", expect=0)
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), before)
 
 
 if __name__ == "__main__":
