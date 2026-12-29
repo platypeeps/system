@@ -1732,6 +1732,36 @@ class StandbyStatus(PromoteCase):
         self.assert_full_block(out)
         self.assertIn("NOT-READY no job file night-build.job", out)
 
+    def shared_default(self):
+        """The shared hourly job file names a built-in root, on a disk this
+        machine need not have, unless a machine sets its own (sd:16208)."""
+        self.no_standby()
+        (self.jobs / "sd-db-backup-hourly.job").write_text(
+            'SD_DB_BACKUP_HOURLY_DESTINATION="${SD_DB_BACKUP_HOURLY_DESTINATION:-/Volumes/absent-disk/sd-backups}"\n'
+            + self.JOB)
+
+    def test_the_shared_files_default_root_is_no_choice_of_this_machine(self):
+        self.shared_default()
+        for env in (None, "", "OTHER=1\nSD_DB_BACKUP_HOURLY_DESTINATION=\n"):
+            with self.subTest(env=env):
+                if env is not None:
+                    (self.config / "cron-jobs/.env").write_text(env)
+                out = self.run_status()
+                self.assertIn("skip    not a standby", out)
+                self.assertNotIn("NOT-READY", out)
+
+    def test_a_root_this_machine_sets_checks_the_full_block(self):
+        """Set in the environment or the cron-jobs .env, with its disk absent, or as the default itself."""
+        self.shared_default()
+        for root in ("/Volumes/other-absent-disk/sd-backups", "/Volumes/absent-disk/sd-backups"):
+            with self.subTest(root=root, by="environment"):
+                self.assert_full_block(self.run_status(SD_DB_BACKUP_HOURLY_DESTINATION=root))
+            with self.subTest(root=root, by=".env"):
+                env = self.config / "cron-jobs/.env"
+                env.write_text(f"SD_DB_BACKUP_HOURLY_DESTINATION={root}\n")
+                self.assert_full_block(self.run_status())
+                env.unlink()
+
     def test_an_unreadable_host_folder_checks_the_full_block(self):
         self.no_standby()
         host = self.jobs / self.HOST

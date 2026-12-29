@@ -167,9 +167,9 @@ cmd_status() {
   if [ -e "$SD_HUB_CONFIG" ] || [ -f "$PROMOTE_MARKER" ] || [ -f "$UNDO_MARKER" ] || [ -e "$DRILL_HOME" ] || hub_role; then
     if no_standby; then
       echo "== hub-ready"
-      echo "  skip    not a standby: no $STANDBY_JOBS job file outside the shared cron-jobs/jobs, and no hourly backup root; nothing checked"
+      echo "  skip    not a standby: no $STANDBY_JOBS job file outside the shared cron-jobs/jobs, and no hourly backup root set here; nothing checked"
     else
-      hub_ready
+      hub_ready stamp
     fi
     echo
   fi

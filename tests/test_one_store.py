@@ -72,19 +72,31 @@ class TheOnlyStore(unittest.TestCase):
 
 
 class ThePacksOneEntry(unittest.TestCase):
-    """Code calls the pack as `bin/sd db`, never `bin/sd-db`: the pack
-    drops that shim (pack sd:13764), and since system #866 a refresh moves
+    """Code calls the pack as `bin/sd db`, never by the `sd-db` shim: the
+    pack drops that (pack sd:13764), and since system #866 a refresh moves
     system and the pack together, so no pinned pair predates `sd db`
     (sd:14327). Tests are left out: their stubs follow the code."""
 
-    #: `bin/sd-db` (shell, plist) and `"bin" / "sd-db"` (pathlib); not
-    #: the job names that start `sd-db-`.
-    OLD_ENTRY = r"""bin/sd-db([^-a-z_]|$)|"bin" / "sd-db"""
+    #: The shim's path in shell or a plist, and `"bin" / "sd-db"` (pathlib);
+    #: not the job names that start `sd-db-`.
+    OLD_ENTRY = r"""bin/sd[-]db([^-a-z_]|$)|"bin" / "sd-db"""
 
     def test_no_code_calls_bin_sd_dash_db(self):
         hits = [line for line in grep(self.OLD_ENTRY)
                 if not re.match(r"([^:]*/)?tests/", line)]
         self.assertEqual(hits, [], "call $SD_PACK_ROOT/bin/sd db instead")
+
+    def test_no_tracked_text_sends_a_reader_to_the_dropped_command(self):
+        """sd:16207: docs and messages named the dropped command for its
+        `repo` verbs, or the shim's path, and a reader who ran either got
+        `command not found`. Prose and tests count here; docs/work is the
+        record. The brackets keep this pattern from finding itself."""
+        completed = subprocess.run(
+            ["git", "grep", "-nIE", "--untracked", r"sd[-]db`? repo([^a-z]|$)|bin/sd[-]db([^-a-z_]|$)",
+             "--", ".", ":(exclude)docs/work/"],
+            cwd=REPO_ROOT, capture_output=True, text=True)
+        self.assertIn(completed.returncode, (0, 1), completed.stderr)
+        self.assertEqual(completed.stdout.splitlines(), [], "say `sd db repo ...`")
 
 
 if __name__ == "__main__":
