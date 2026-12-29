@@ -383,6 +383,20 @@ class RemediationFailure(unittest.TestCase):
         self.assertEqual([p.name for p in live if not p.exists()], [], result.stdout)
         self.assertFalse(copy.exists(), result.stdout)
 
+    def test_a_command_named_like_a_copy_stays(self):
+        # sd:16223 review: each file in a dotfiles .local/bin is a command
+        # (dotfile_list), whatever its name; the folder above still ages out.
+        dotfiles = self.config / "machine-setup/dotfiles/personal"
+        command = dotfiles / ".local/bin/deploy.pre-migration-2026-12-29"
+        copy = dotfiles / ".local/x.conf.bak-1"
+        command.parent.mkdir(parents=True)
+        for path in (command, copy):
+            path.write_text("x\n")
+        result = self.run_verb("update", "prompts", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(command.exists(), result.stdout)
+        self.assertFalse(copy.exists(), result.stdout)
+
     def test_an_untracked_live_file_with_the_mark_inside_its_name_stays(self):
         # sd:16221 review: hooks.pre-commit.yaml moved, and was deleted 30
         # days later. Only a name that ends in a stamp is a copy.

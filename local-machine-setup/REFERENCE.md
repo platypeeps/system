@@ -112,7 +112,7 @@ there (sd:16221), under a name that holds its folder (`notify_.env.bak-1`), and
 removes copies older than 30 days. A file git tracks stays, or one under a
 `.git` when git cannot tell, and so do a name with no stamp at its
 end (`hooks.pre-commit.yaml`, `.env.pre-rename`: remove such a copy by hand),
-a name with a newline, and a folder or a link. `status` prints the count per host.
+a name with a newline, a command in a dotfiles `.local/bin/`, and a folder or a link. `status` prints the count per host.
 
 LaunchAgent labels start with `$SYSTEM_TOOLS_LABEL_PREFIX` (default
 `local.system-tools`). A template in `launchagents/` may use `@LABEL@`,

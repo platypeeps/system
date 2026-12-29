@@ -296,6 +296,7 @@ git_holds() { # file
 # with no stamp (.env.pre-rename) stays: its name cannot tell it from a live
 # file. Files only: a folder with such a name can be a checkout with
 # uncommitted work, so it is not moved, entered or removed, nor is a link.
+# Each file in a dotfiles .local/bin is a command (dotfile_list): not entered.
 # -H: the root can be a link. Both loops read one path a line, so a name
 # with a newline stays where it is: its second line would name another file, to
 # move or to remove.
@@ -305,7 +306,8 @@ prune_backups() {
 '
   case "$SYSTEM_TOOLS_CONFIG" in *"$pb_nl"*) return 0 ;; esac
   pb_root=${SYSTEM_TOOLS_CONFIG%/}
-  find -H "$pb_root" -mindepth 1 \( -name .git -o -name "*$pb_nl*" -o -path "$pb_root/machine-setup/backups" \) -prune -o \
+  find -H "$pb_root" -mindepth 1 \( -name .git -o -name "*$pb_nl*" -o -path "$pb_root/machine-setup/backups" \
+      -o -path "$pb_root/machine-setup/dotfiles/*/.local/bin" \) -prune -o \
       \( -name '?*.bak-[0-9]*' ! -name '*.bak-*[!0-9-]*' -o -name '?*.pre-*-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]' \) -prune -type f -print 2>/dev/null |
     while IFS= read -r pb; do
       pb_rel=${pb#"$pb_root"/} pb_rc=0
