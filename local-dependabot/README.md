@@ -89,6 +89,11 @@ be read (no command pack, no hub), the gate takes no repository outside
 `platypeeps` and names the reason. See the routine for the lists, and for why
 they are written out when everything else here is enumerated at runtime.
 
+A run has two hours. After 75 minutes it starts no new pull request, prepare
+or merge, and after 105 minutes it stops waiting and reports (sd:16376). The
+pull requests it left read `SKIP deadline`, the `RESULT:` line names their
+repositories, and the run's report shows on Today. The next run takes them up.
+
 It exits 0 whether or not anything merged. Finding pull requests it could not
 merge is the job working correctly; failing on that would fire the failure
 banner every morning until the signal meant nothing.
