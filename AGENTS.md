@@ -79,7 +79,8 @@ Area rules load from `.claude/rules/` when you touch matching files (index at th
    - A job for one machine goes in `<root>/cron-jobs/jobs/<host>/`, `<host>` being the lower-cased `hostname -s`.
 4. **Active data and logs live under HOME, not the checkout**: `~/.local/share/system/<tool>/` for data, `~/.local/state/system/<tool>/` for logs and records (sd:13544).
    - Move a checkout folder's files there with `lib/runtime_move.py`, only under a HOME that holds the checkout (`st_run_state` in `lib/config.sh` answers which); a tracked folder stays a real folder with its `.gitkeep`. Why: a link there stops an older pin's checkout.
-   - Frozen Docker wrappers keep their gitignored `storage/`, `volumes/`, `falkordb_data/`, `mcp_logs/` folders, kept by `.gitkeep`. Why: idle, and a move buys nothing.
+   - Frozen Docker wrappers keep their gitignored data folders, kept by `.gitkeep`: `KEPT` in `local-health-check/checkout_state.py` is the one list. Why: idle, and a move buys nothing.
+   - The nightly health check reports any other git-ignored file in a tool folder, build caches apart (sd:16244).
 5. Docker services use `--rm` and named containers; `update` removes images by ID with `docker images -aq --filter "reference=<repo>"` (Docker 29 moved the ID column).
 6. **A `status` subcommand answers with an exit code**: `0` healthy, `3` nothing to check (not configured or not running), `1` up and broken.
    - `local-health-check` runs `status` only for tools that declare it, and reports only `1`, so unconfigured machines stay silent; a `0` whose line starts `<tool>: NOTE: ` is listed as a note.

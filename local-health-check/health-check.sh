@@ -1,9 +1,10 @@
 #!/bin/sh
 # Nightly computer health review: crash and panic reports, launchd job
 # exits, disk SMART, memory pressure and swap, unified-log fault spikes,
-# new launch daemons/agents vs a baseline, network sanity, and the `status`
-# verb of every sibling tool that declares convention 6. Findings with
-# suggested fixes go to the run's report, which Reports and Today show.
+# new launch daemons/agents vs a baseline, network sanity, the `status`
+# verb of every sibling tool that declares convention 6, and run state left
+# in the checkout. Findings with suggested fixes go to the run's report,
+# which Reports and Today show.
 # Usage: health-check.sh run|check|test
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -71,6 +72,9 @@ checks:
     No tool is named here: the sweep asks each folder's entrypoint, so a
     tool joins by adding the sentence to its help. The report's notes carry
     `status sweep: N tool(s) declared, M checked`.
+  - git-ignored files in the tool folders of this checkout: run state and
+    logs belong under HOME (convention 4), and `checkout_state.py` lists
+    the exceptions
 
 state (fault counts, launchd baseline) lives in ~/.config/health-check;
 only `run` writes it. The first one seeds it and reports "baseline seeded"
@@ -78,8 +82,9 @@ instead of findings.
 
 environment:
   HEALTH_CHECK_STATE        state dir (default ~/.config/health-check)
-  HEALTH_CHECK_TOOLS_ROOT   folder whose subfolders the status sweep
-                            probes (default: this checkout)
+  HEALTH_CHECK_TOOLS_ROOT   folder whose subfolders the status sweep and
+                            the ignored-file check read (default: this
+                            checkout)
   SYSTEM_TOOLS_LABEL_PREFIX launchd label prefix of this repository's jobs
                             (default local.system-tools)
 HELPEOF
@@ -620,6 +625,22 @@ for d in "$TOOLS_ROOT"/*/; do
   esac
 done
 info "status sweep: $declared tool(s) declared, $checked checked"
+
+# --- run state in the checkout -----------------------------------------------
+
+# Convention 4: runs write under HOME. What a tool left in its checkout folder
+# is git-ignored, so nothing else names it (sd:16244); checkout_state.py holds
+# the list of exceptions. After the sweep: a tool's `status` may move its files.
+if [ ! -e "$TOOLS_ROOT/.git" ]; then
+  info "checkout state not checked: $TOOLS_ROOT is no git checkout"
+elif ! python3 "$DIR/checkout_state.py" "$TOOLS_ROOT" > "$TMPD/checkout-state"; then
+  finding "checkout state check did not run" \
+    "run python3 $DIR/checkout_state.py $TOOLS_ROOT by hand and read its error"
+elif [ -s "$TMPD/checkout-state" ]; then
+  finding "git-ignored files in the checkout's tool folders: $(awk 'NR > 1 { printf ", " } { printf "%s", $0 }' "$TMPD/checkout-state")" \
+    "a tool that still writes there moves to ~/.local/state/system/<tool>/ (AGENTS.md convention 4), and a config file to the config folder; remove by hand what no tool writes any more" \
+    "$(sed "s/^/git-ignored file in the checkout's tool folders: /" "$TMPD/checkout-state")"
+fi
 
 # --- report ------------------------------------------------------------------
 
