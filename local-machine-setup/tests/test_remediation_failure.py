@@ -93,6 +93,9 @@ def tracked_copy(target):
         shutil.copy2(FOLDER.parent / name, dst)
     return target
 
+COMMIT = ("-c", "user.name=operator", "-c", "user.email=operator@example.test",
+          "commit", "-q", "--allow-empty", "-m", "fixture")
+
 
 class RemediationFailure(unittest.TestCase):
     def setUp(self):
@@ -200,7 +203,7 @@ class RemediationFailure(unittest.TestCase):
         self.assertFalse(old.exists(), result.stdout)
         self.assertTrue(young.exists())
         self.assertFalse(stray.exists())
-        self.assertEqual((backups / stray.name).read_text(), "stray\n")
+        self.assertEqual((backups / f"machine-setup_profiles_{stray.name}").read_text(), "stray\n")
         self.assertIn("  pruned  backups/fixturehost/personal.brew.20200101000000", result.stdout)
 
     def test_migration_overwrites_no_copy_of_the_same_name(self):
@@ -209,13 +212,236 @@ class RemediationFailure(unittest.TestCase):
         write_exec(self.stubs / "hostname", "#!/bin/sh\necho FixtureHost\n")
         backups = self.config / "machine-setup/backups/fixturehost"
         backups.mkdir(parents=True)
-        (backups / "x.bak-1").write_text("kept\n")
+        (backups / "machine-setup_profiles_x.bak-1").write_text("kept\n")
         (self.profiles / "x.bak-1").write_text("profiles\n")
         (self.config / "machine-setup/dotfiles/x.bak-1").write_text("dotfiles\n")
         result = self.run_verb("update", "prompts", "--apply")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(sorted(p.read_text() for p in backups.iterdir()),
                          ["dotfiles\n", "kept\n", "profiles\n"], result.stdout)
+
+    def test_a_config_root_with_a_trailing_slash_keeps_its_backups_ageing(self):
+        # sd:16221: the backups folder did not match, so each update moved
+        # its copies back into it with a new clock.
+        write_exec(self.stubs / "hostname", "#!/bin/sh\necho FixtureHost\n")
+        backup = self.config / "machine-setup/backups/fixturehost/x.bak-1"
+        backup.parent.mkdir(parents=True)
+        backup.write_text("x\n")
+        os.utime(backup, (time.time() - 31 * 86400,) * 2)
+
+        result = self.run_verb("update", "prompts", "--apply", SYSTEM_TOOLS_CONFIG=f"{self.config}/")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(list(backup.parent.iterdir()), [], result.stdout)
+
+    def test_a_stray_copy_anywhere_under_the_config_root_moves_and_ages_out(self):
+        # sd:16221: only machine-setup's own folder was read, at depth 2, so
+        # 52 copies elsewhere never aged out. The name keeps the folder.
+        write_exec(self.stubs / "hostname", "#!/bin/sh\necho FixtureHost\n")
+        backups = self.config / "machine-setup/backups/fixturehost"
+        strays = {"repo-sync/x.conf.bak-20260101": "repo-sync_x.conf.bak-20260101",
+                  "notify/x.conf.bak-20260101": "notify_x.conf.bak-20260101",
+                  "machine-setup/dotfiles/personal/.aws/config.bak-20261020043921":
+                      "machine-setup_dotfiles_personal_.aws_config.bak-20261020043921"}
+        kept = [".git/refs/heads/x.bak-1", "repo-sync/x.conf", "machine-setup/backups/otherhost/x.bak-1"]
+        # A real repository: under a broken or empty one every copy stays.
+        for args in (("init", "-q"), COMMIT):
+            subprocess.run(["git", "-C", str(self.config), *args], check=True, env=fixture_config.git_env())
+        for name in [*strays, *kept]:
+            path = self.config / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"{name}\n")
+            os.utime(path, (time.time() - 400 * 86400,) * 2)
+        # Only a file moves: a link stays.
+        link = self.config / "repo-sync/link.bak-1"
+        link.symlink_to(self.config / "repo-sync/gone")
+
+        result = self.run_verb("update", "prompts", "--apply")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(sorted(p.name for p in backups.iterdir()),
+                         sorted(strays.values()), result.stdout)
+        self.assertEqual([n for n in strays if (self.config / n).exists()], [])
+        self.assertEqual([n for n in kept if not (self.config / n).exists()], [])
+        self.assertTrue(link.is_symlink())
+
+        for path in backups.iterdir():
+            os.utime(path, (time.time() - 31 * 86400,) * 2)
+        result = self.run_verb("update", "prompts", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(list(backups.iterdir()), [], result.stdout)
+
+    def test_a_folder_named_like_a_copy_stays_with_its_work(self):
+        # sd:16221 review: a nested checkout named like a copy moved whole,
+        # and its uncommitted work was deleted 30 days later.
+        write_exec(self.stubs / "hostname", "#!/bin/sh\necho FixtureHost\n")
+        folders = [self.config / "repo-sync/archive.bak-1",
+                   self.config / "machine-setup/backups/fixturehost/archive.bak-1"]
+        work = [folder / name for folder in folders for name in ("work.txt", "work.txt.bak-1")]
+        for folder in folders:
+            folder.mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", str(folder)], check=True, env=fixture_config.git_env())
+        for path in work:
+            path.write_text("uncommitted\n")
+        for path in [*work, *folders]:
+            os.utime(path, (time.time() - 31 * 86400,) * 2)
+        result = self.run_verb("update", "prompts", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([str(p) for p in work if not p.exists()], [], result.stdout)
+
+    def test_a_tracked_file_named_like_a_copy_stays(self):
+        # sd:16221: the config root can be a clone. A file git tracks is
+        # no stray copy.
+        # Unquoted, git reads a leading colon as pathspec magic.
+        tracked = [self.config / "hooks.bak-1", self.config / ":x.bak-1"]
+        for path in tracked:
+            path.write_text("repos: []\n")
+        stray = self.config / "repo-sync/x.conf.bak-1"
+        stray.parent.mkdir()
+        stray.write_text("stray\n")
+        for args in (("init", "-q"), ("add", *(f"./{path.name}" for path in tracked)), COMMIT):
+            subprocess.run(["git", "-C", str(self.config), *args], check=True,
+                           env=fixture_config.git_env())
+        result = self.run_verb("update", "prompts", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([p.name for p in tracked if not p.exists()], [], result.stdout)
+        self.assertFalse(stray.exists(), result.stdout)
+
+    def test_a_tracked_file_stays_when_git_cannot_read_its_index(self):
+        # sd:16221 review: git exits 128 on a corrupt index, which read as
+        # untracked, so a tracked file moved and aged out.
+        tracked = self.config / "hooks.bak-1"
+        tracked.write_text("repos: []\n")
+        for args in (("init", "-q"), ("add", tracked.name)):
+            subprocess.run(["git", "-C", str(self.config), *args], check=True,
+                           env=fixture_config.git_env())
+        (self.config / ".git/index").write_text("corrupt\n")
+        result = self.run_verb("update", "prompts", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(tracked.exists(), result.stdout)
+        self.assertIn("  kept    hooks.bak-1: git cannot tell whether it is tracked", result.stdout)
+
+    def test_a_tracked_file_stays_when_git_cannot_read_its_repository(self):
+        # sd:16221 review: with a damaged HEAD git finds no repository at all,
+        # as in a folder outside one, so a tracked file moved and aged out.
+        tracked = self.config / "repo-sync/hooks.bak-1"
+        tracked.parent.mkdir(exist_ok=True)
+        tracked.write_text("repos: []\n")
+        for args in (("init", "-q"), ("add", "repo-sync/hooks.bak-1")):
+            subprocess.run(["git", "-C", str(self.config), *args], check=True,
+                           env=fixture_config.git_env())
+        (self.config / ".git/HEAD").write_text("corrupt\n")
+        result = self.run_verb("update", "prompts", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(tracked.exists(), result.stdout)
+        self.assertIn("  kept    repo-sync/hooks.bak-1: git cannot tell whether it is tracked",
+                      result.stdout)
+
+    def test_a_tracked_file_stays_when_the_index_is_gone(self):
+        # sd:16221 review: git reads a missing index as an empty one, so a
+        # committed file with a local edit moved and aged out.
+        for name, commit, lost in (("committed", True, "index"), ("staged", False, "index"),
+                                   ("nested", True, "sub/.git/HEAD"), ("parent", True, "")):
+            with self.subTest(case=name):
+                root = self.config / f"repo-{name}"
+                tracked = root / "sub/hooks.bak-1"
+                tracked.parent.mkdir(parents=True)
+                tracked.write_text("repos: []\n")
+                # nested: git skips a damaged repository and asks the parent.
+                # parent: a repository made later inside one that tracks the file.
+                repo = tracked.parent if name == "nested" else root
+                calls = [(root, "init", "-q"), (repo, "init", "-q"), (repo, "add", str(tracked))]
+                if commit:
+                    calls.append((repo, *COMMIT))
+                if name == "nested":
+                    calls.append((root, "read-tree", "--empty"))
+                if name == "parent":
+                    calls += [(tracked.parent, "init", "-q"), (tracked.parent, "read-tree", "--empty")]
+                for folder, *args in calls:
+                    subprocess.run(["git", "-C", str(folder), *args], check=True, env=fixture_config.git_env())
+                if name == "nested":
+                    (root / lost).write_text("corrupt\n")
+                elif lost:
+                    (root / ".git" / lost).unlink()
+                tracked.write_text("edited\n")
+                result = self.run_verb("update", "prompts", "--apply")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertTrue(tracked.exists(), result.stdout)
+
+    def test_an_untracked_live_dotfile_named_like_a_copy_stays(self):
+        # sd:16221 review: `*.pre-*` matched .pre-commit-config.yaml, which
+        # only git's index saved. A copy has its file's name before the mark.
+        live = [self.config / ".pre-commit-config.yaml", self.config / "repo-sync/.pre-commit-hooks.yaml",
+                self.config / "repo-sync/.bak-rules"]
+        live[1].parent.mkdir()
+        for path in live:
+            path.write_text("live\n")
+        copy = self.config / "repo-sync/.pre-commit-config.yaml.bak-1"
+        copy.write_text("copy\n")
+        result = self.run_verb("update", "prompts", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([p.name for p in live if not p.exists()], [], result.stdout)
+        self.assertFalse(copy.exists(), result.stdout)
+
+    def test_a_command_named_like_a_copy_stays(self):
+        # sd:16223 review: each file in a dotfiles .local/bin is a command
+        # (dotfile_list), whatever its name; the folder above still ages out.
+        # MACHINE_SETUP_DOTFILE_DIR can name another folder under the root.
+        copy = self.config / "machine-setup/dotfiles/personal/.local/x.conf.bak-1"
+        commands = [self.config / f"{folder}/.local/bin/deploy.pre-migration-2026-12-29"
+                    for folder in ("machine-setup/dotfiles/personal", "custom/work")]
+        for path in (*commands, copy):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x\n")
+        result = self.run_verb("update", "prompts", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([p for p in commands if not p.exists()], [], result.stdout)
+        self.assertFalse(copy.exists(), result.stdout)
+
+    def test_an_untracked_live_file_with_the_mark_inside_its_name_stays(self):
+        # sd:16221 review: hooks.pre-commit.yaml moved, and was deleted 30
+        # days later. Only a name that ends in a stamp is a copy.
+        folder = self.config / "repo-sync"
+        folder.mkdir()
+        live = [folder / name for name in (
+            "hooks.pre-commit.yaml", "hooks.pre-commit", "x.conf.pre-2", "x.bak-rules", "x.bak-1.yaml",
+            "x.bak-1-rules", "x.pre-move-2026-01-01.yaml")]
+        copies = [folder / name for name in (
+            "x.conf.bak-14027-20261216-063805", "x.conf.bak-2026-11-25", "hooks.pre-commit.yaml.bak-3036",
+            "x.conf.pre-move-2026-01-01")]
+        for path in live + copies:
+            path.write_text("x\n")
+        result = self.run_verb("update", "prompts", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([p.name for p in live if not p.exists()], [], result.stdout)
+        self.assertEqual([p.name for p in copies if p.exists()], [], result.stdout)
+
+    def test_a_newline_in_a_name_reaches_no_other_file(self):
+        # sd:16221 review: the loops read one path a line, so a name with a
+        # newline named another file, which was moved or removed.
+        write_exec(self.stubs / "hostname", "#!/bin/sh\necho FixtureHost\n")
+        live = self.base / "live.conf"
+        live.write_text("live\n")
+        # Its path is three lines, and the second is live's own path.
+        nested = self.config / "a\n" / str(live.parent)[1:] / "live.conf\nz.bak-1"
+        nested.parent.mkdir(parents=True)
+        nested.write_text("copy\n")
+        # A root whose first line is live's path.
+        root = self.base / "live.conf\nroot"
+        root.symlink_to(self.config)
+        (self.config / "x.bak-1").write_text("copy\n")
+        # Its second line is live's name in the folder the verb runs in.
+        old = self.config / "machine-setup/backups/fixturehost/old\nlive.conf"
+        old.parent.mkdir(parents=True)
+        old.write_text("copy\n")
+        os.utime(old, (time.time() - 31 * 86400,) * 2)
+        for config in (self.config, root):
+            with self.subTest(config=config.name):
+                result = self.run_verb("update", "prompts", "--apply", SYSTEM_TOOLS_CONFIG=str(config))
+                self.assertTrue(live.exists(), result.stdout)
+                self.assertNotIn("pruned", result.stdout)
+                self.assertTrue(nested.exists() and old.exists())
+                live.write_text("live\n")
 
     def test_a_plist_whose_label_is_not_its_name_is_not_installed(self):
         # sd:3547: launchd loads a plist under its own Label. One that differs

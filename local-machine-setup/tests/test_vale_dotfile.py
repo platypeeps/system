@@ -47,7 +47,13 @@ class ValeDotfileTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout
 
+    def test_a_file_neither_side_holds_prints_nothing(self):
+        """sd:16214: capture cannot clear a line about a file the machine
+        does not hold."""
+        self.assertNotIn(".vale.ini", self.run_stage())
+
     def test_an_uncaptured_vale_ini_is_named_and_not_drift(self):
+        self.installed.write_text(TRACKED)
         out = self.run_stage()
 
         self.assertIn("--      .vale.ini not captured for personal yet", out)

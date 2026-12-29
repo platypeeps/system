@@ -10,7 +10,9 @@ The detail behind [README.md](README.md): every verb, profile kind and stage.
   database, the dashboard route and its HTTPS answer, and the pack's
   `lib/sd_db` and its schema. No `sqlite3` on PATH, Funnel on the
   dashboard's :8443 origin, :8443 held by another route, or a service config
-  naming another database is a FAIL.
+  naming another database is a FAIL. Where `~/.claude/settings.json` wires
+  `aaif_guard.py`, one write to a protected Drive ID goes through the guard:
+  an overlay that names none, or a guard that allows it, is a FAIL (sd:16242).
   A serving clone (what PATH and the hooks run) at another commit than the
   pack checkout is a WARN, once the checkout has not moved for an hour.
 - `doctor sd` runs those sd checks alone.
@@ -25,8 +27,7 @@ The detail behind [README.md](README.md): every verb, profile kind and stage.
   or `MACHINE_SETUP_STEP_TIMEOUT` seconds. From a terminal it is not bounded,
   so a sudo prompt can still be answered. Xcode waits for the next run while
   a gate or a build runs (`lib/reclaim.py idle`, sd:14358).
-- `upgrade-report` runs the upgrade, the report summary and the TCC grants
-  probe (cron: weekly); one push names each binary to re-grant.
+- `upgrade-report` runs the upgrade and the report summary (cron: weekly).
 - `decommission` retires a machine: a dirty-repo scan, job and agent removal
   with `--apply` (it asks you to type "decommission" first), and a manual
   sign-off list.
@@ -39,14 +40,13 @@ The detail behind [README.md](README.md): every verb, profile kind and stage.
 It also runs the `ai-apps.sh capture` the retired ai-apps-nightly job ran, and
 prints its diff. The `macos` stage turns self-update off in every cask that
 updates itself, where the app documents a switch. Both machines then move once a
-week, and grants are re-granted in one sitting. After the sweep, and in a quiet
-week too, it runs the pack's `dashboard/dashboard.sh
-grants` and puts the result in the report. The cron job runs under launchd, where
-the probe's answer is the binary's own. A binary that lost Full Disk Access is named
-with its path, beside a new Claude Code Caskroom binary (the `claude-code@latest`
-cask, sd:4738) or python Cellar path, the two known grant droppers. Leftovers or a missing grant print an
-`SD_REPORT_ATTENTION:` line, so the run's report reaches Reports and Today;
-nothing is mailed or pushed (sd:3454). A missing grant does not fail the job.
+week, and grants are re-granted in one sitting. The report names a new Claude
+Code Caskroom binary (the `claude-code@latest` cask, sd:4738) or python Cellar
+path, the two known grant droppers. It runs no grants probe: the job starts
+under `job-launch`, whose grant reaches each child, so a probe measures nothing
+there (sd:16223). The dashboard names a lost grant on the first vault tile.
+Leftovers print an `SD_REPORT_ATTENTION:` line, so the run's report reaches
+Reports and Today; nothing is mailed or pushed (sd:3454).
 It also moves the workspace server to its newest upstream release with
 `workspace-mcp.sh update`, one bounded step (sd:16253). The report names the old
 and new version; a conflict or a rolled-back release needs attention
@@ -143,9 +143,13 @@ hold as it is (no checkout, untracked, or edited) keeps a dated copy.
 
 Every copy machine-setup keeps before an overwrite goes to
 `<config>/machine-setup/backups/<host>/<name>.<stamp>`, `<host>` being the
-lower-cased `hostname -s`. `update --apply` moves any `.bak-` or `.pre-` copy
-left elsewhere in the config folder there, and removes copies older than 30
-days. `status` prints the count per host.
+lower-cased `hostname -s`. `update --apply` moves a stamped copy
+(`.bak-<digits>`, `.pre-<why>-YYYY-MM-DD`) left elsewhere under `<config>/`
+there (sd:16221), under a name that holds its folder (`notify_.env.bak-1`), and
+removes copies older than 30 days. A file git tracks stays, or one under a
+`.git` when git cannot tell, and so do a name with no stamp at its
+end (`hooks.pre-commit.yaml`, `.env.pre-rename`: remove such a copy by hand),
+a name with a newline, a command in a dotfiles `.local/bin/`, and a folder or a link. `status` prints the count per host.
 
 LaunchAgent labels start with `$SYSTEM_TOOLS_LABEL_PREFIX` (default
 `local.system-tools`). A template in `launchagents/` may use `@LABEL@`,
@@ -1026,8 +1030,8 @@ on this machine, and
 
 - `dotfiles` **never overwrites** an existing file. If the machine and the repo
   disagree it prints `DIFFERS` and stops; decide which is right, then `capture`.
-  A file that exists for no profile at all reports `not captured for <profile>
-  yet` — `capture` on that machine is what fills it in.
+  A file this machine holds and no profile does reports `not captured for
+  <profile> yet`: `capture` there fills it in. One neither holds prints nothing.
 - `prompts` **never overwrites** a managed block that was edited in place: it
   reports `DIFFERS` and skips, so a `/memory` edit to `~/.claude/CLAUDE.md`
   survives a provisioning run. Keep the edit with `agent-prompt.sh capture

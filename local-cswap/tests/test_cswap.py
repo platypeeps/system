@@ -2592,6 +2592,79 @@ class RemoteControlReconnects(Machine):
         self.assertEqual(result.stdout.count("reconnect:"), 1)
 
 
+class StateUnderHome(Machine):
+    """sd:16222: a checkout under HOME writes no runtime file in itself."""
+
+    def setUp(self):
+        super().setUp()
+        shutil.copy(LIB / "runtime_move.py", self.tmp / "lib")
+        self.env.update(HOME=str(self.tmp), CSWAP_BIN=str(self.home / ".local/bin/cswap"))
+        self.old = self.tmp / "local-cswap/state"
+        self.old.mkdir()
+        (self.old / ".gitkeep").touch()
+        self.new = self.tmp / ".local/state/system/cswap"
+
+    def names(self, folder):
+        return sorted(p.name for p in folder.iterdir()) if folder.exists() else []
+
+    def test_a_sync_writes_its_records_under_home(self):
+        (self.tmp / "herdr.json").write_text(json.dumps([["w1:p1", "claude", "working", "s1", DROPPED]]))
+        executable(self.stubs / "herdr", HERDR)
+        self.publish(THREE)
+        self.sync("elsewhere", FAKE_HERDR=str(self.tmp / "herdr.json"))
+        self.assertEqual(self.names(self.new), ["rc-listed", "rc-lock", "rc-owed", "rc-pending", "rc-turn"])
+        self.sync("elsewhere", FAKE_SD_MISMATCH="1")
+        self.assertIn("build-refusals", self.names(self.new))
+        self.assertEqual(self.names(self.old), [".gitkeep"])
+
+    def test_the_checkouts_records_move_once_and_still_count(self):
+        (self.old / "build-refusals").write_text(f"5 {int(time.time()) - 1800}\n")
+        (self.old / "rc-lock").touch()
+        self.publish(THREE)
+        for verb in ("status", "help"):
+            self.run_verb(verb, FAKE_FENCE="elsewhere")
+            self.assertIn("build-refusals", self.names(self.old), verb)
+        result = self.sync("elsewhere", code=1, FAKE_SD_MISMATCH="1")
+        self.assertIn("6 or more runs in a row", result.stderr)
+        self.assertEqual(self.names(self.old), [".gitkeep"])
+        self.assertEqual((self.new / "build-refusals").read_text().split()[0], "6")
+
+    def test_records_an_older_checkout_wrote_again_replace_older_ones(self):
+        self.new.mkdir(parents=True)
+        (self.new / "build-refusals").write_text("1 1\n")
+        os.utime(self.new / "build-refusals", (1, 1))
+        (self.old / "build-refusals").write_text(f"5 {int(time.time()) - 1800}\n")
+        self.publish(THREE)
+        self.sync("elsewhere", code=1, FAKE_SD_MISMATCH="1")
+        self.assertEqual((self.new / "build-refusals").read_text().split()[0], "6")
+
+    def test_a_sync_of_older_code_that_runs_keeps_its_files(self):
+        # It holds rc-lock in the checkout and writes its rows there: a
+        # move under it would split them. This sync does nothing at all.
+        import fcntl
+        (self.old / "rc-owed").write_text("sd w1:p1 s1 1000\n")
+        self.publish(THREE)
+        with open(self.old / "rc-lock", "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            result = self.sync("elsewhere")
+        self.assertIn("skipped: another sync holds", result.stdout)
+        self.assertEqual(self.active(), 1)
+        self.assertEqual(self.names(self.old), [".gitkeep", "rc-lock", "rc-owed"])
+        self.sync("elsewhere")
+        self.assertEqual(self.active(), 3)
+        self.assertEqual(self.names(self.old), [".gitkeep"])
+
+    def test_a_move_that_is_refused_fails_the_sync_and_switches_nothing(self):
+        (self.old / "rc-owed").write_text("sd w1:p1 s1 1000\n")
+        self.new.parent.mkdir(parents=True)
+        self.new.write_text("a file where the folder goes\n")
+        self.publish(THREE)
+        result = self.sync("elsewhere", code=1)
+        self.assertIn("one step failed: cswap sync state", result.stdout)
+        self.assertEqual(self.active(), 1)
+        self.assertEqual(self.names(self.old), [".gitkeep", "rc-owed"])
+
+
 class Status(Machine):
     def status(self, fence, **extra):
         return self.run_verb("status", FAKE_FENCE=fence, **extra)

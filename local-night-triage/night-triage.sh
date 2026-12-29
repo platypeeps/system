@@ -57,7 +57,7 @@ night-triage.sh — the night triage job: this machine's issues, repaired or fil
 Usage: night-triage.sh <command>
 
   run    1. release: a note releases any claim an earlier run left
-            (state/claims).
+            (~/.local/state/system/night-triage/claims).
          2. claim: `sd reports list`; each planning alert whose report names
             this machine (lower-cased `hostname -s`) is claimed with a note
             (a report takes no `sd task status`); one another session
@@ -85,7 +85,11 @@ USAGE
 
 run() {
   host=$(hostname -s | tr '[:upper:]' '[:lower:]')
-  state="$DIR/state"
+  # State an older checkout left in state/ moves once; a refusal stops
+  # the run before any claim.
+  state=$(st_run_state night-triage "$DIR/state")
+  [ "$state" = "$DIR/state" ] ||
+    python3 -I "$ROOT/lib/runtime_move.py" --newer "$DIR/state" "$state"
   mkdir -p "$state"
   claims="$state/claims"
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/night-triage.XXXXXX")

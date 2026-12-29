@@ -6,8 +6,7 @@
 # (banner + ntfy push) covers a lost report.
 # Monday 05:10 by operator ruling 2026-10-08: after profile-autocapture
 # (04:50), so no two brew runs share the lock. It is the one run that
-# upgrades any package or app, captures the AI-app inventory, and checks
-# TCC grants (sd:3062).
+# upgrades any package or app and captures the AI-app inventory (sd:3062).
 JOB_SCHEDULE="10 5 * * 1"
 JOB_COMMAND="sh \"$ROOT/../local-machine-setup/machine-setup.sh\" upgrade-report"
 # 13h: brew upgrade and the deferred source-build install are bounded

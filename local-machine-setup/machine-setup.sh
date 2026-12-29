@@ -667,8 +667,9 @@ for a in "$@"; do
                    keeping a .bak- copy; a .env is never overwritten, only
                    given the keys its template added
                    every copy goes to <config>/machine-setup/backups/<host>/;
-                   --apply moves .bak- and .pre- copies found elsewhere in the
-                   config folder there and removes copies over 30 days old
+                   --apply moves copies that end in a stamp (.bak-<digits>,
+                   .pre-<why>-YYYY-MM-DD) found anywhere else under <config>/
+                   there and removes copies over 30 days old
   capture          write this machine's current state back into its profile,
                    so a change made on one machine reaches the others
                    --additive writes roster entries that appeared and refuses
@@ -728,8 +729,9 @@ for a in "$@"; do
                    schema version; no
                    sqlite3 on PATH, the dashboard's origin under Funnel,
                    :8443 held by another route, a service config naming
-                   another database, or an env.sh that fails when sourced,
-                   is a FAIL
+                   another database, an env.sh that fails when sourced, or
+                   an AAIF guard that allows a write to a protected Drive
+                   ID or is given none, is a FAIL
   doctor sd        those sd checks alone, exit 1 on any FAIL
   doctor gate      the nightly gate run: make check in a snapshot of this
                    checkout's head, then of the pack's, each inside
@@ -751,10 +753,10 @@ for a in "$@"; do
                    upgraded / what failed / what is still outdated, with the
                    ai-apps inventory capture, the workspace server's
                    update, the updates of the MCP servers, kev, llama.cpp
-                   and prism, and the result of the pack dashboard's `grants`
-                   probe; when nothing is outdated it only runs the capture,
-                   those updates and the probe;
-                   leftovers, a failed step or a missing grant print one
+                   and prism, and the Claude Code and python paths that moved
+                   and drop their macOS grants; when nothing is outdated
+                   it only runs the capture and those updates;
+                   each leftover or failed step prints one
                    SD_REPORT_ATTENTION line for Reports and Today, and a
                    deferred step's leftovers each name the command to run
                    in a terminal; exits 1
