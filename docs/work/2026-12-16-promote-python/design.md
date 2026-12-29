@@ -100,8 +100,8 @@ the row today is in brackets.
 
 - [ ] `sd-docs-lint` passes on this page.
 - [ ] Slice 2: `machine-setup.sh promote --help` output is byte for byte
-  the same; `make test SUITE=machine-setup-2` passes; each table row
-  names a unit test that failed before its code.
+  the same; `make test SUITE=machine-setup-2`, `-6`, `-7` and `-8` pass;
+  each table row names a unit test that failed before its code.
 
 ## Risks
 

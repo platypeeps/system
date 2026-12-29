@@ -619,7 +619,8 @@ Get the standby ready, once:
    On a satellite with none of `sd-db-backup`, `sd-db-backup-hourly`, `offsite-verify` and `shadow-sync-hourly` (or its old name) outside the shared `cron-jobs/jobs/` (its host folder and any `CRON_JOBS_EXTRA_DIRS`), and no `SD_DB_BACKUP_HOURLY_DESTINATION` of its own (a default the shared job file falls back to is not one, sd:16208), `status` prints one `not a standby` line and checks nothing; `promote` still checks it all.
    - The gate line reads `ok` only for a pass under 8 days old; a failure, an older pass or no record is `NOT-READY`.
      A later try with no verdict adds "last try timed out" or "last try did not finish".
-   - In `status`, the backup age line dates the newest dated folder by its name and its manifest's time, and checks nothing else: a network share answers that in seconds (sd:16205).
+   - In `status`, the backup age line dates the newest dated folder that holds a manifest and a database (`sd.db` or `sd.db.zst`), by its name and its manifest's time.
+     It checks nothing else, so a network share answers in seconds (sd:16205); a copy without its database is passed over (sd:16255).
      A compressed snapshot reads as old as the start of its UTC day.
    - In `promote`, the backup age line dates the snapshot `restore --newest` would restore: the newest that passes its checks, hashes included.
      The pack's `sd_db.backup.newest_restorable` picks it; a pack without it reads `--`, so update the pack.
