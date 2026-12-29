@@ -2824,6 +2824,17 @@ def refresh_copy(roots, target, report=None):
         self.assertEqual(self.copy.read_text(), "new copy")
         self.assertNotIn("SD_REPORT_ATTENTION", out)
 
+    def test_a_replaced_placeholder_disk_is_the_snapshot_root(self):
+        """REGRESSION (sd:16406 review): the backup example says to set the
+        variable or replace its change-me disk; the second way failed."""
+        backup = (EXAMPLES / "sd-db-backup.job").read_text()
+        for nas in ("", 'SD_DB_BACKUP_NAS_FOLDER="/Volumes/Example Share/Backup"\n'):
+            with self.subTest(nas=nas):
+                rc, out = self.run_job({"local.preview": self.PREVIEW},
+                                       nas + backup.replace("change-me-backup-disk", "Example Disk"))
+                self.assertEqual(rc, 0, out)
+                self.assertIn(f"refresh ['/Volumes/Example Disk/Backup/sd-backups'] {self.copy}\n", out)
+
     def test_a_failed_refresh_fails_the_run_and_leaves_the_old_copy(self):
         rc, out = self.run_job({"local.preview": self.PREVIEW}, fails="1")
         self.assertNotEqual(rc, 0, out)

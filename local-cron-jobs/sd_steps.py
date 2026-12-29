@@ -24,9 +24,10 @@ usage: sd_steps.py shadow-sync|skill-intake|fleet-drift|preview-copy|runner STEP
                 sd-db-backup wrote (sd:16406), by the pack's
                 sd_db.preview_copy.refresh_copy. The snapshot root is
                 SD_DB_BACKUP_DESTINATION as the sd-db-backup job file
-                sets it. With no <prefix>.sd-dashboard LaunchAgent that
-                sets SD_PREVIEW, it logs one `skipped` line and exits 0.
-                A failed refresh leaves the old copy and fails the run.
+                sets it, else the root its backup command names. With no
+                <prefix>.sd-dashboard LaunchAgent that sets SD_PREVIEW, it
+                logs one `skipped` line and exits 0. A failed refresh
+                leaves the old copy and fails the run.
   runner STEP...
                 run each step job in order through `cron-jobs.sh run`
                 (sd:13527), each with its own log, lock and record. A step
@@ -502,8 +503,14 @@ def preview_copy(environ) -> int:
         return 0
     backup = job_file("sd-db-backup")
     root = own_calendar(backup, name="SD_DB_BACKUP_DESTINATION") if isinstance(backup, Path) else UNKNOWN
+    if root is UNKNOWN and isinstance(backup, Path):
+        # A copy whose change-me disk was replaced sets no variable: its
+        # command names the root, quoted as the example writes it.
+        command = own_calendar(backup, name="JOB_COMMAND")
+        found = re.search(r'db backup --destination "([^"$`\\]+)"', command if command is not UNKNOWN else "")
+        root = found[1] if found else UNKNOWN
     if root is UNKNOWN:
-        raise ValueError("the sd-db-backup job file names no SD_DB_BACKUP_DESTINATION; set it there")
+        raise ValueError("the sd-db-backup job file names no snapshot root; set SD_DB_BACKUP_DESTINATION there")
     pack = Path(sd_path(environ)).parent.parent
     # The pack's own Python: a compressed snapshot needs its 3.14 zstd.
     return subprocess.run([
