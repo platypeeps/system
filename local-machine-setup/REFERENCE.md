@@ -91,9 +91,9 @@ copy does not run, as there is nothing to compare the new one with:
 A step that fails because sudo has no terminal (a cask with a pkg installer,
 `mas upgrade`) is deferred, not failed: the report names each leftover as a
 command to run in a terminal, such as `brew upgrade --cask example-cask` (sd:5046).
-After the cask upgrade the sweep runs the brew stage's quarantine check on `claude`
-and each file in the `codex` cask's `bin/`: a quarantined binary under launchd
-waits on a Gatekeeper prompt no one can answer with the screen locked (sd:4787, sd:7095).
+After the cask upgrade the sweep runs the brew stage's quarantine check on `claude`,
+each file in the `codex` cask's `bin/` and the `antigravity-cli` cask's binary: a quarantined binary under launchd
+waits on a Gatekeeper prompt no one can answer with the screen locked (sd:4787, sd:7095, sd:16347).
 On a profile with the `tailscale-app` cask the sweep then checks that the app is
 connected and runs one bounded `tailscale up` when it is not; an app that stays
 down fails the step `tailscale-app` (sd:15242).

@@ -30,9 +30,9 @@ run_step() { # seconds, command...
   fi
 }
 
-# The cask claude, and each file in the codex cask's bin/, keeps no
+# The cask claude, each file in the codex cask's bin/, and the cask agy keep no
 # Gatekeeper quarantine that a launchd job would wait on, cleared only when
-# its checks pass: lib/claude_quarantine.sh (sd:4787, sd:7095), which the
+# its checks pass: lib/claude_quarantine.sh (sd:4787, sd:7095, sd:16347), which the
 # cron runner runs for claude too (sd:4815). Sourced on first use like
 # lib/bounded.sh. A check runs bounded and the clear keeps the dry run.
 cq_check() { bound_step "$@"; }
@@ -46,6 +46,11 @@ codex_quarantine() {
   # shellcheck source=/dev/null
   command -v st_codex_quarantine >/dev/null 2>&1 || . "$ROOT/lib/claude_quarantine.sh"
   st_codex_quarantine "$(command -v codex 2>/dev/null)"
+}
+agy_quarantine() {
+  # shellcheck source=/dev/null
+  command -v st_agy_quarantine >/dev/null 2>&1 || . "$ROOT/lib/claude_quarantine.sh"
+  st_agy_quarantine "$(command -v agy 2>/dev/null)"
 }
 
 # build_error FILE...: the first `Error:` line that does not name sudo, with

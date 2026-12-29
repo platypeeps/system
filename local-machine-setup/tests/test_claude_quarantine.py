@@ -10,9 +10,13 @@ The codex cask's bin/ files carry the same flag after each upgrade, and
 Gatekeeper blocked codex-code-mode-host (sd:7095): the same rule clears each
 of them, with OpenAI's team.
 
+The antigravity-cli cask links `agy` to a wrapper brew writes, and the flag
+sits on the `antigravity` binary the wrapper starts. An unanswered Gatekeeper
+prompt for it held every sd-review for 30 minutes (sd:16347).
+
 The script runs from a copy of this folder under a temporary root. `brew`,
-`mas`, `codesign`, `spctl` and `xattr` are stubs on PATH; `claude` and
-`codex` on PATH link into a temporary Caskroom, as the casks link them.
+`mas`, `codesign`, `spctl` and `xattr` are stubs on PATH; `claude`, `codex`
+and `agy` on PATH link into a temporary Caskroom, as the casks link them.
 """
 
 import pathlib
@@ -30,6 +34,7 @@ FOLDER = HERE.parent
 LIB = FOLDER.parent / "lib"
 TEAM = "Q6L2SF6YDW"
 CODEX_TEAM = "2DC432GLL2"
+AGY_TEAM = "EQHXZ8M8AV"
 
 BREW_STUB = r"""#!/bin/sh
 echo "brew $*" >> "$CALLS"
@@ -51,8 +56,8 @@ esac
 
 # Each check passes only for a path in GOOD, a colon-separated list, so a
 # check of another binary is no evidence for this one. BAD_SIGNATURE fails
-# the verify, CODESIGN_TEAM (claude) and CODEX_SIGN_TEAM (a codex cask file)
-# name another team, NOT_NOTARIZED makes Gatekeeper call it unnotarized, and
+# the verify, CODESIGN_TEAM (claude), CODEX_SIGN_TEAM (a codex cask file) and
+# AGY_SIGN_TEAM (antigravity) name another team, NOT_NOTARIZED makes Gatekeeper call it unnotarized, and
 # SPCTL_HANG stalls (fixture_config.STALL).
 CODESIGN_STUB = r"""#!/bin/sh
 echo "codesign $*" >> "$CALLS"
@@ -60,6 +65,7 @@ for last; do :; done
 case ":$GOOD:" in *":$last:"*) ;; *) exit 1 ;; esac
 case $last in
   */Caskroom/codex/*) team=${CODEX_SIGN_TEAM:-2DC432GLL2} ;;
+  */Caskroom/antigravity-cli/*) team=${AGY_SIGN_TEAM:-EQHXZ8M8AV} ;;
   *) team=${CODESIGN_TEAM:-Q6L2SF6YDW} ;;
 esac
 case $1 in
@@ -328,6 +334,64 @@ class CodexQuarantineTest(QuarantineCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertNotIn("codex", result.stdout.replace(str(self.folder), ""))
         self.assertNotIn("Caskroom/codex", self.calls.read_text())
+
+
+class AgyQuarantineTest(QuarantineCase):
+    """The antigravity-cli cask: the binary beside the brew wrapper that `agy`
+    on PATH links to, checked against Google's team (sd:16347)."""
+
+    def setUp(self):
+        super().setUp()
+        self.quarantine.unlink()
+        version = pathlib.Path(self.tmp.name) / "Caskroom/antigravity-cli/1.6.4,46"
+        self.agy = version / "antigravity"
+        wrapper = version / ".homebrew-command-wrappers/agy"
+        for binary in (self.agy, wrapper):
+            write_exec(binary, "#!/bin/sh\nexit 0\n")
+        self.flag = pathlib.Path(f"{self.agy}.quarantine")
+        self.flag.touch()
+        (self.stubs / "agy").symlink_to(wrapper)
+
+    def run_verb(self, *args, **extra):
+        return super().run_verb(*args, **{"GOOD": f"{self.claude}:{self.agy}", **extra})
+
+    def test_both_verbs_clear_the_binary_behind_the_wrapper(self):
+        for verb in (("upgrade",), ("update", "brew")):
+            with self.subTest(verb=verb):
+                self.flag.touch()
+                result = self.run_verb(*verb, "--apply")
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f"antigravity quarantined; signed, notarized, team {AGY_TEAM}: clearing",
+                              result.stdout)
+                self.assertFalse(self.flag.exists(), result.stdout)
+
+    def test_a_direct_link_to_the_binary_is_cleared(self):
+        (self.stubs / "agy").unlink()
+        (self.stubs / "agy").symlink_to(self.agy)
+        result = self.run_verb("upgrade", "--apply")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.flag.exists(), result.stdout)
+
+    def test_another_team_keeps_the_agy_quarantine(self):
+        stage = self.run_verb("update", "brew", "--apply", AGY_SIGN_TEAM=TEAM)
+        upgrade = self.run_verb("upgrade", "--apply", AGY_SIGN_TEAM=TEAM)
+
+        for result in (stage, upgrade):
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(f"quarantine kept on {self.agy}: its team is not {AGY_TEAM}", result.stdout)
+        self.assertTrue(self.flag.exists())
+        self.assertIn("FAILED  brew stage: agy keeps com.apple.quarantine", stage.stdout)
+        self.assertIn("failed steps: agy quarantine", upgrade.stdout)
+
+    def test_an_agy_outside_the_cask_is_left_alone(self):
+        (self.stubs / "agy").unlink()
+        write_exec(self.stubs / "agy", "#!/bin/sh\nexit 0\n")
+        result = self.run_verb("upgrade", "--apply")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("Caskroom/antigravity-cli", self.calls.read_text())
 
 
 if __name__ == "__main__":

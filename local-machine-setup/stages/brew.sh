@@ -80,6 +80,7 @@ stage_brew() {
   # moved by hand, or before this check existed.
   claude_quarantine || note_failure "brew stage: claude keeps com.apple.quarantine; launchd jobs would wait on a Gatekeeper prompt" 1
   codex_quarantine || note_failure "brew stage: codex keeps com.apple.quarantine; launchd jobs would wait on a Gatekeeper prompt" 1
+  agy_quarantine || note_failure "brew stage: agy keeps com.apple.quarantine; launchd jobs would wait on a Gatekeeper prompt" 1
   unity_modules "$installed_casks"
 
   if ! pins=$(stale_pins); then
