@@ -691,6 +691,26 @@ def read_resend(env, fetch, now):
     return out
 
 
+def read_runpod(env, fetch, now):
+    """The balance and the month's spend (sd:16411); the key needs the
+    `billing:read` scope. A month with no use has a total of 0."""
+    headers = {"Authorization": "Bearer " + key(env, "RUNPOD_API_KEY")}
+    balance = fetch("https://api.runpod.io/v2/billing/balance", headers)
+    billing = fetch("https://api.runpod.io/v2/billing?bucketSize=month&lastN=1", headers)
+    if not isinstance(balance, dict) or not isinstance(billing, dict):
+        raise ReadFailed("another shape")
+    meta = billing.get("metadata")
+    query, totals = (meta.get("query"), meta.get("totals")) if isinstance(meta, dict) else (None, None)
+    if not isinstance(query, dict) or not isinstance(totals, dict):
+        raise ReadFailed("no metadata query and totals")
+    if event_time(query.get("startTime")) != month_start(now):
+        raise ReadFailed("no total for this month")
+    return {"spend": {"amount": number(totals.get("totalAmount"), "totalAmount"),
+                      "unit": "usd", "period": "month"},
+            "balance": {"amount": number(balance.get("balanceAmount"), "balanceAmount"),
+                        "unit": "usd"}}
+
+
 READERS = {
     "openrouter": read_openrouter,
     "moonshot": read_moonshot,
@@ -709,6 +729,7 @@ READERS = {
     "anthropic-api": read_anthropic_api,
     "twilio": read_twilio,
     "resend": read_resend,
+    "runpod": read_runpod,
 }
 
 #: Providers with a key in the environment and no usage API a key can call
