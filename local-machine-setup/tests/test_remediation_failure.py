@@ -239,10 +239,7 @@ class RemediationFailure(unittest.TestCase):
         strays = {"repo-sync/x.conf.bak-20260101": "repo-sync_x.conf.bak-20260101",
                   "notify/x.conf.bak-20260101": "notify_x.conf.bak-20260101",
                   "machine-setup/dotfiles/personal/.aws/config.bak-20261020043921":
-                      "machine-setup_dotfiles_personal_.aws_config.bak-20261020043921",
-                  # One copy that is a folder moves whole, with no second move
-                  # of the copy inside it.
-                  "jev/old.pre-move-2026-01-01/y.bak-1": "jev_old.pre-move-2026-01-01"}
+                      "machine-setup_dotfiles_personal_.aws_config.bak-20261020043921"}
         kept = [".git/refs/heads/x.bak-1", "repo-sync/x.conf", "machine-setup/backups/otherhost/x.bak-1"]
         # A real repository: under a broken .git every copy stays.
         subprocess.run(["git", "init", "-q", str(self.config)], check=True, env=fixture_config.git_env())
@@ -251,24 +248,42 @@ class RemediationFailure(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(f"{name}\n")
             os.utime(path, (time.time() - 400 * 86400,) * 2)
-        # A link's target keeps its clock, and a dead link makes no file.
-        target = self.config / "repo-sync/gone"
-        (self.config / "repo-sync/link.bak-1").symlink_to(target)
+        # Only a file moves: a link stays.
+        link = self.config / "repo-sync/link.bak-1"
+        link.symlink_to(self.config / "repo-sync/gone")
 
         result = self.run_verb("update", "prompts", "--apply")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(sorted(p.name for p in backups.iterdir()),
-                         sorted([*strays.values(), "repo-sync_link.bak-1"]), result.stdout)
+                         sorted(strays.values()), result.stdout)
         self.assertEqual([n for n in strays if (self.config / n).exists()], [])
         self.assertEqual([n for n in kept if not (self.config / n).exists()], [])
-        self.assertFalse(target.exists())
+        self.assertTrue(link.is_symlink())
 
         for path in backups.iterdir():
-            os.utime(path, (time.time() - 31 * 86400,) * 2, follow_symlinks=False)
+            os.utime(path, (time.time() - 31 * 86400,) * 2)
         result = self.run_verb("update", "prompts", "--apply")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(list(backups.iterdir()), [], result.stdout)
+
+    def test_a_folder_named_like_a_copy_stays_with_its_work(self):
+        # sd:16221 review: a nested checkout named like a copy moved whole,
+        # and its uncommitted work was deleted 30 days later.
+        write_exec(self.stubs / "hostname", "#!/bin/sh\necho FixtureHost\n")
+        folders = [self.config / "repo-sync/archive.bak-1",
+                   self.config / "machine-setup/backups/fixturehost/archive.bak-1"]
+        work = [folder / name for folder in folders for name in ("work.txt", "work.txt.bak-1")]
+        for folder in folders:
+            folder.mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", str(folder)], check=True, env=fixture_config.git_env())
+        for path in work:
+            path.write_text("uncommitted\n")
+        for path in [*work, *folders]:
+            os.utime(path, (time.time() - 31 * 86400,) * 2)
+        result = self.run_verb("update", "prompts", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([str(p) for p in work if not p.exists()], [], result.stdout)
 
     def test_a_tracked_file_named_like_a_copy_stays(self):
         # sd:16221: the config root can be a clone. A file git tracks is
