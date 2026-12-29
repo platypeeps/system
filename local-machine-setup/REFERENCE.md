@@ -72,6 +72,7 @@ run, as there is nothing to compare the new one with:
 - prism: the newest upstream `vX.Y.Z` tag merged into `local/patches`, tested
   and built in a temporary worktree. A conflict or a failed test changes neither
   branch nor binary; after a conflict merged by hand, the next run builds it.
+  Anything but a regular file that names a prism version is refused.
 
 A step that fails because sudo has no terminal (a cask with a pkg installer,
 `mas upgrade`) is deferred, not failed: the report names each leftover as a

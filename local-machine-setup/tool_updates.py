@@ -419,7 +419,10 @@ def llama() -> str:
 # prism
 
 def prism_version(binary: Path) -> str:
-    return run(60, binary, "version").strip().removeprefix("prism version ")
+    said = re.fullmatch(r"prism version (\S+)", run(60, binary, "version").strip())
+    if not said:
+        raise Failed(f"{binary.name} names no prism version")
+    return said[1]
 
 
 def prism_merge(repo: Path, before: str, tag: str) -> str:
@@ -446,6 +449,9 @@ def prism() -> str:
     before = ref(repo, PRISM_BRANCH)
     if not before or not binary.exists():
         return ""
+    # The swap deletes what is here, so it must be a prism.
+    if binary.is_symlink() or not binary.is_file():
+        raise Failed(f"{binary} is no regular file; no update")
     git(repo, "fetch", "-q", "--tags", "upstream")
     tags = [tag for tag in git(repo, "tag").split() if RELEASE.fullmatch(tag)]
     if not tags:
@@ -454,8 +460,8 @@ def prism() -> str:
     merged = tag in git(repo, "tag", "--merged", before).split()
     try:
         old = prism_version(binary)
-    except Failed:
-        old = "unknown"
+    except Failed as why:
+        raise Failed(f"the binary in use gives nothing to compare with; build it by hand: {why}") from None
     # A merge made by hand, or a run that died after it, leaves an old binary.
     if merged and old == tag[1:]:
         return f"up to date at {old}"

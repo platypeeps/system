@@ -657,6 +657,31 @@ class ToolUpdates(unittest.TestCase):
         self.assertIn("local/patches is checked out", self.update(1))
         self.assertEqual(self.prism_state(repo), (self.before, "0.9.0"))
 
+    def test_what_is_no_prism_binary_is_not_replaced(self) -> None:
+        def folder(place: pathlib.Path) -> None:
+            place.mkdir()
+            (place / "mine").write_text("notes")
+
+        def link(place: pathlib.Path) -> None:
+            self.program(self.tmp / "elsewhere", '#!/bin/sh\necho "prism version 0.9.0"\n')
+            place.symlink_to(self.tmp / "elsewhere")
+
+        for make, why in ((folder, "is no regular file"), (link, "is no regular file"),
+                          (lambda place: place.write_text("notes"), "gives nothing to compare with"),
+                          (lambda place: self.program(place, "#!/bin/sh\necho my own tool\n"),
+                           "names no prism version")):
+            with self.subTest(why=why):
+                self.setUp()
+                binary = self.prism() / "prism"
+                self.release("v0.10.0")
+                binary.unlink()
+                make(binary)
+                before = tool_updates.identity(binary)
+                self.assertIn(why, self.update(1))
+                self.assertEqual(tool_updates.identity(binary), before)
+                self.assertEqual(self.git(binary.parent, "rev-parse", "local/patches"), self.before)
+                self.assertEqual(self.calls("go"), [])
+
     def test_a_worktree_an_ended_run_left_is_replaced(self) -> None:
         repo = self.prism()
         self.release("v0.10.0")
