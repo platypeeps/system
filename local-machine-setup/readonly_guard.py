@@ -34,8 +34,10 @@ guard fails closed on text:
    `KUBECONFIG=` assignment, and each kubeconfig a `KUBECONFIG=` word names.
    A target the guard cannot resolve is refused while a context is listed.
 4. A runner (xargs, find, parallel, watch) has its inner command walked, its
-   placeholders computed; an interpreter (python -c, node -e, source) or an
-   array expansion beside a guarded program is refused.
+   placeholders computed; an interpreter (python -c, node -e, source) that
+   names a guarded program is refused. An array expansion, or text the guard
+   cannot read, beside a guarded program is refused when the line also names
+   a listed host or port, or kubectl, helm or aws.
 5. aws options are matched as the CLI matches them: a prefix of one option
    the guard knows is that option, and a prefix of two before the operation
    is an operation the guard cannot place. aws is judged on every profile
@@ -1086,10 +1088,12 @@ def main():
             if sign:
                 shell.refuse(f"an HTTP client beside the read-only target {named} carries "
                              f"{sign}; send a plain GET or HEAD")
-    if shell.guarded(command) and ARRAY.search(command):
+    if shell.guarded(command) and ARRAY.search(command) and (
+            names_target(command, targets) or KUBE.search(command) or AWS.search(command)):
         shell.refuse("an array expansion may hide what kubectl, helm, aws, or an HTTP or "
                      "database client runs", "kube net aws")
-    if shell.unknown and shell.inner and shell.guarded(command):
+    if shell.unknown and shell.inner and shell.guarded(command) and (
+            names_target(command, targets) or KUBE.search(command) or AWS.search(command)):
         shell.refuse("a runner or interpreter runs a guarded program from text the guard "
                      "cannot read", "kube net aws")
     if shell.unknown:

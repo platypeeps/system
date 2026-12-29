@@ -232,6 +232,14 @@ printf '%s\n' "${AI_APPS_OUT:-  none}"
 exit "${AI_APPS_RC:-0}"
 """
 
+# The workspace server's update. WORKSPACE_OUT is what it prints, WORKSPACE_RC
+# its exit; each call is logged into brew's log too.
+WORKSPACE_STUB = r"""#!/bin/sh
+echo "workspace-mcp $*" >> "$BREW_LOG"
+printf '%s\n' "${WORKSPACE_OUT-workspace-mcp: up to date at v1.0.0}"
+exit "${WORKSPACE_RC:-0}"
+"""
+
 # `security` with the askpass item when STUB_KEYCHAIN holds its password;
 # without it, exit 44 (no item), or SECURITY_RC. `-w` prints the password.
 SECURITY_STUB = r"""#!/bin/sh
@@ -310,6 +318,7 @@ class UpgradeStepTest(unittest.TestCase):
         # The dashboard is the pack's (pack sd:5987), at SD_PACK_ROOT's default.
         write_exec(base / "home/repos/platypeeps/sd-workflow/dashboard/dashboard.sh", DASHBOARD_STUB)
         write_exec(repo / "local-ai-apps/ai-apps.sh", AI_APPS_STUB)
+        write_exec(repo / "local-workspace-mcp/workspace-mcp.sh", WORKSPACE_STUB)
         self.home = base / "home"
         self.state = self.home / ".config/machine-setup"
         self.state.mkdir(parents=True)
@@ -676,6 +685,39 @@ class UpgradeStepTest(unittest.TestCase):
         self.assertIn("ai-apps capture", self.brew_calls())
         self.assertIn("grants", self.brew_calls())
         self.assertIn("ai-apps inventory capture FAILED (exit 1)", result.stdout)
+
+    def test_the_report_names_the_workspace_servers_old_and_new_version(self):
+        """sd:16253: one bounded step of every weekly run, a quiet one too."""
+        moved = "workspace-mcp: updated v1.0.0 -> v1.1.0 (abc -> def)"
+        for quiet in ("", "1"):
+            with self.subTest(quiet=quiet):
+                self.brew_log.unlink(missing_ok=True)
+                result = self.run_verb("upgrade-report", BREW_QUIET=quiet, BREW_UPGRADES_ALL="1", WORKSPACE_OUT=moved)
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.brew_calls().count("workspace-mcp update"), 1, self.brew_calls())
+                self.assertIn(f"\nworkspace-mcp update (exit 0):\n  {moved}\n", result.stdout)
+                self.assertRegex(result.stderr, r"workspace-mcp\.sh update \(bound 3600s\)")
+                self.assertEqual(self.attention(result), [])
+
+    def test_a_failed_workspace_update_needs_attention_and_the_grants_still_run(self):
+        said = "  conflict: main.py\nworkspace-mcp: v1.1.0 conflicts with local in 1 file(s)"
+        for quiet, code in (("", 0), ("1", 1)):
+            with self.subTest(quiet=quiet):
+                self.brew_log.unlink(missing_ok=True)
+                result = self.run_verb("upgrade-report", BREW_QUIET=quiet, BREW_UPGRADES_ALL="1",
+                                       WORKSPACE_OUT=said, WORKSPACE_RC="1")
+
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertIn("grants", self.brew_calls())
+                self.assertIn("    conflict: main.py\n", result.stdout)
+                self.assertEqual(self.findings(result), ["workspace-mcp update failed (exit 1): "
+                                                         "v1.1.0 conflicts with local in 1 file(s)"])
+
+    def test_a_workspace_update_that_dies_unexplained_still_needs_attention(self):
+        result = self.run_verb("upgrade-report", BREW_UPGRADES_ALL="1", WORKSPACE_OUT="Traceback", WORKSPACE_RC="1")
+
+        self.assertEqual(self.findings(result), ["workspace-mcp update failed (exit 1): no reason given"])
 
     def test_a_hand_pinned_formula_is_left_over_not_held(self):
         """sd:6433: machine-setup keeps no pins, so the sweep runs one bare

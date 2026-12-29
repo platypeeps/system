@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stub uv: journals its arguments, and exits 2 where the checkout it runs in
+# holds a file named uv_fails, so a test ties a failed sync to one release.
+printf 'uv %s\n' "$*" >> "$FAKE_DIR/journal"
+[ ! -e uv_fails ] || { echo "error: no solution" >&2; exit 2; }
