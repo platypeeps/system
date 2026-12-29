@@ -35,6 +35,8 @@ does = json.loads((fake / (version + ".json")).read_text())
 with open(fake / "starts", "a") as log:
     print(version, *sys.argv[1:], os.environ.get("SERVER_KEY", "no key"), file=log)
 print("starting up, not json")
+if does.get("writes"):  # its state, beside its package
+    (pathlib.Path(__file__).parents[2] / "state.db").write_text(version)
 if does.get("dies"):
     print("SECRET-in-a-traceback", file=sys.stderr)
     sys.exit(3)
@@ -385,6 +387,17 @@ class ToolUpdates(unittest.TestCase):
                 (self.fake / "also").write_text(also)
                 self.assertEqual(self.update(1), "FAILED mcp example-mcp: 1.0.0 -> 1.1.0 not installed, "
                                                  f"the old copy stays: {why}\n")
+                self.assert_in_use(program, "1.0.0")
+
+    def test_a_file_the_old_server_writes_when_it_is_started_is_not_lost(self) -> None:
+        for kind in ("npm", "venv"):
+            with self.subTest(kind=kind):
+                self.setUp()
+                program = self.server(kind)
+                (self.fake / "1.0.0.json").write_text('{"tools": ["find", "read"], "writes": true}')
+                self.assertEqual(self.update(1), "FAILED mcp example-mcp: 1.0.0 -> 1.1.0 not installed, "
+                                                 "the old copy stays: a fresh copy would lose state.db\n")
+                self.assertEqual((program.parents[2] / "state.db").read_text(), "1.0.0")
                 self.assert_in_use(program, "1.0.0")
 
     def test_a_client_file_that_does_not_parse_quotes_none_of_it(self) -> None:

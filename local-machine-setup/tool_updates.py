@@ -322,6 +322,10 @@ def mcp_server(state: Path, folder: Path) -> str:
             (box / "new").mkdir()
             install(folder, box / "new", moves)
             prove(box / "new")
+            # Read again: the old copy, started above or by a client, may have written its state here.
+            made = {entry.name for entry in folder.iterdir()} - held - {".DS_Store"}
+            if made:
+                raise Failed(f"a fresh copy would lose {', '.join(sorted(made))}")
             swap(folder, box, lambda: prove(folder))
     except Failed as why:
         raise Failed(f"{move} not installed, the old copy stays: {why}", why.output) from None
