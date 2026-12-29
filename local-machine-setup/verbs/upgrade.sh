@@ -281,6 +281,7 @@ cmd_upgrade() {
     (ATTENDED=0; tailscale_app_up) || failed="$failed, tailscale-app"
     claude_quarantine || failed="$failed, claude quarantine"
     codex_quarantine || failed="$failed, codex quarantine"
+    agy_quarantine || failed="$failed, agy quarantine"
     brew_python_lib
     if ! mark_profile_formulae; then
       failed="$failed, brew tab"

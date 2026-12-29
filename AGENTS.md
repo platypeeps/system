@@ -50,7 +50,7 @@ Area rules load from `.claude/rules/` when you touch matching files (index at th
 - `local-*` folders run local services or tools; `network-testing` is iperf3/ping tooling.
 - The `mezmo-*` helpers moved to their own repository (sd:11400); no tracked file here names that product.
   - `tests/test_product_name.py` enforces it in the `make check` preflight; its `ALLOWED` entries carry their reasons.
-- `lib/` holds the shared config resolver (`lib/config.sh` for shell, `lib/system_tools_config.py` for Python), `lib/bounded.sh`, the bounded step for unattended jobs (`st_bounded`, `st_step`), and `lib/claude_quarantine.sh`, the claude and codex casks' verify-then-clear.
+- `lib/` holds the shared config resolver (`lib/config.sh` for shell, `lib/system_tools_config.py` for Python), `lib/bounded.sh`, the bounded step for unattended jobs (`st_bounded`, `st_step`), and `lib/claude_quarantine.sh`, the claude, codex and antigravity-cli casks' verify-then-clear.
   - Keep it lean: Python tools use the stdlib per tool; move a helper (timeouts, flock, atomic writes) to `lib/` once three modules duplicate it.
   - Code a cron job runs calls brew, mas, softwareupdate and remote git only through `st_step`, and curl with `--max-time`; `lib/tests/test_bounded.py` fails a bare call (sd:3536).
 

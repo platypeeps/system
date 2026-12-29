@@ -1,5 +1,5 @@
 # shellcheck shell=sh
-# The Gatekeeper quarantine of the claude and codex casks' binaries,
+# The Gatekeeper quarantine of the claude, codex and antigravity-cli casks' binaries,
 # cleared only after their checks pass. Source it; it defines functions and
 # variables and runs nothing else.
 #
@@ -8,6 +8,7 @@
 #   . "$DIR/../lib/claude_quarantine.sh"
 #   st_claude_quarantine "$(command -v claude)"
 #   st_codex_quarantine "$(command -v codex)"
+#   st_agy_quarantine "$(command -v agy)"
 #
 # Gatekeeper asks before the first run of a quarantined binary, and under
 # launchd with the screen locked no one answers: a new claude-code@latest
@@ -18,7 +19,10 @@
 # returns 1, so the caller reports it. A `claude` outside the cask is not ours.
 # The codex cask's bin/ files carry the flag after each upgrade too, and
 # Gatekeeper blocked codex-code-mode-host (sd:7095): the same rule clears each
-# file in the bin/ that `codex` links into, with OpenAI's team. The file name
+# file in the bin/ that `codex` links into, with OpenAI's team. `agy` links to a
+# wrapper brew writes, and the flag sits on the antigravity binary that wrapper
+# starts; once its prompt was open, clearing the flag no longer helped, and each
+# sd-review waited 30 minutes (sd:16347). Google's team clears it. The file name
 # keeps claude's, since cron-jobs.sh sources it by that name.
 #
 # machine-setup runs it after each cask upgrade and in every brew stage; the
@@ -30,6 +34,7 @@
 # the binary's file name.
 CLAUDE_TEAM=Q6L2SF6YDW
 CODEX_TEAM=2DC432GLL2
+AGY_TEAM=EQHXZ8M8AV
 st_claude_quarantine() { # binary
   st_cask_quarantine claude-code@latest "$CLAUDE_TEAM" "$1"
 }
@@ -42,6 +47,13 @@ st_codex_quarantine() { # binary
     st_cask_quarantine codex "$CODEX_TEAM" "$_cx_f" || _cx_rc=1
   done
   return $_cx_rc
+}
+st_agy_quarantine() { # binary
+  _ag=$(readlink "$1" 2>/dev/null) || return 0
+  case $_ag in
+    */.homebrew-command-wrappers/*) _ag=${_ag%/.homebrew-command-wrappers/*}/antigravity ;;
+  esac
+  st_cask_quarantine antigravity-cli "$AGY_TEAM" "$_ag"
 }
 st_cask_quarantine() { # cask team binary
   _cq=$(readlink "$3" 2>/dev/null) || _cq=$3
