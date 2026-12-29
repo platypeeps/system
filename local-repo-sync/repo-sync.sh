@@ -1076,9 +1076,8 @@ pin_move() {
   m_s_new=$(pin_schema "$m_dir" HEAD)
   # With a refresh record, this refresh migrates the database itself. A
   # follow runs on a satellite: the hub migrated before its pin (sd:16276).
-  if [ "$3" = follow ] || [ -e "$REFRESH_INTENT" ]; then
-    :
-  elif [ -n "$m_s_new" ] && [ "$m_s_old" != "$m_s_new" ]; then
+  if [ "$3" = refresh ] && [ ! -e "$REFRESH_INTENT" ] \
+      && [ -n "$m_s_new" ] && [ "$m_s_old" != "$m_s_new" ]; then
     echo "note: lib/sd_db SCHEMA_VERSION ${m_s_old:-none} -> $m_s_new; the database needs a migrate."
     echo "  Stop the dashboard, the runner and sd-serve, then run:"
     echo "    $m_dir/bin/sd db backup"
