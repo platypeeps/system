@@ -8,6 +8,8 @@
 # SD_REPORT_ATTENTION line; a store that does not open exits 1.
 # SD_PACK_ROOT is escaped so the `bash -c` that runs the command reads it,
 # after ~/.config/shell/env.sh; this file is sourced before env.sh is.
+# Done when: each listed service has a status row under 5 minutes old.
+# Review by: 2027-12-06
 JOB_SCHEDULE="*/5 * * * *"
 JOB_TIMEOUT="4m"
 JOB_COMMAND="\"\${SD_PACK_ROOT:-\$HOME/repos/platypeeps/sd-workflow}/.venv/bin/python\" \"$ROOT/../local-agent-meter/agent-meter.py\" services"

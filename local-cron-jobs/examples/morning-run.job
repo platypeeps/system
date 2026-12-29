@@ -53,6 +53,8 @@
 # lists such a repository under "needs a session" (sd:15853).
 # The pack path is escaped: the command reads it after ~/.config/shell/env.sh.
 # CLAUDE_BIN, when set, names the binary, as cron-jobs.sh reads it.
+# Done when: each stalled item has a ruling, a build or a question, and health findings are noted.
+# Review by: 2027-03-15
 MR_HEALTH="${ROOT%/*}/local-health-check/health-check.sh"
 MR_NOTE_KINDS="comment,question,decision"
 JOB_SCHEDULE="40 9 * * *"

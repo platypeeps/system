@@ -74,6 +74,8 @@
 # The deny list ends with ST_SECRET_DENIES, the secret files no file
 # tool may read (lib/config.sh; cron-jobs.sh sources it, and its `set -u`
 # refuses this job beside an older lib that lacks it).
+# Done when: every open Dependabot PR in the fleet is merged, or reported with why it is held.
+# Review by: 2027-03-08
 DEPENDABOT_SH="${ROOT%/*}/local-dependabot/dependabot.sh"
 DEPENDABOT_GIT=""
 for DEPENDABOT_REPO in "$HOME"/repos/*/.git "$HOME"/repos/*/*/.git; do

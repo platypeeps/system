@@ -261,6 +261,11 @@ JOB_RESULT_OK=""             # optional ERE the reply's last `RESULT: ` line mus
 JOB_TIMEOUT=""               # optional run limit: N seconds, or Ns, Nm, Nh; 0 = none
 ```
 
+End the header comment of a job that runs an AI model with two lines, which the
+dashboard's Jobs page shows: `# Done when: <one checkable outcome>` and
+`# Review by: YYYY-MM-DD`, the day you decide whether the job still earns its
+runs. The runner reads neither (sd:16399).
+
 `JOB_CLAUDE_ARGS` reads as shell words: quote a path that holds spaces
 (`--add-dir "/path/My Vault"`). A value holding a backquote or any of
 `;` `&` `|` `<` `>` `$` `(` `)` `#` does not load (sd:14587).

@@ -9,6 +9,8 @@
 # reads it, after ~/.config/shell/env.sh; this file is sourced before
 # env.sh is. A machine without the pack has no database to report to, so
 # the run says so and exits 0 (sd:11271).
+# Done when: the database holds this machine's reading from the last hour.
+# Review by: 2027-12-06
 JOB_SCHEDULE="15 * * * *"
 JOB_TIMEOUT="5m"
 # Tailscale first (sd:13060): on a satellite a stopped Tailscale cuts sd
