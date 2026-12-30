@@ -2943,7 +2943,20 @@ hyg_busy() {
 hyg_generated() { # main checkout
   : > "$HYG_TMP/generated"
   # As hex, one row a line: SQLite's json() repairs text that is no JSON.
-  h_rows=$(hyg_sd_query "select 'x' || hex(coalesce(declarations, '{}')) from repo where path in ($(hyg_repo_keys "$1"))")
+  if [ -f "${REPO_SYNC_SD_DB:-$HOME/.local/share/sd/sd.db}" ]; then
+    h_rows=$(hyg_sd_query "select 'x' || hex(coalesce(declarations, '{}')) from repo where path in ($(hyg_repo_keys "$1"))")
+  else
+    # A satellite holds no database file, so the pack's sd asks the hub
+    # (sd:16511). After one failed ask the run asks no more, as hyg_item_open.
+    [ ! -e "$HYG_TMP/sd.unanswered" ] || return 0
+    h_said=$(sd_db repo declare "$1" generated 2> /dev/null) || {
+      : > "$HYG_TMP/sd.unanswered"
+      hyg_note "generated declarations not read: sd did not answer, so ignored files keep each worktree"
+      return 0
+    }
+    [ "$h_said" != none ] || return 0
+    h_rows=x$(printf '{"generated": %s}' "$h_said" | od -An -v -tx1 | tr -d ' \n')
+  fi
   [ -n "$h_rows" ] || return 0
   printf '%s\n' "$h_rows" | python3 -I -c '
 import json, re, sys

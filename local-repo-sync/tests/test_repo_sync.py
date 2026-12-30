@@ -104,6 +104,7 @@ SD_DB_STUB = """#!/bin/sh
 #           the fixture's confs, as a store seeded from them does.
 #   rows    one registered path per line, for `repo list`; REPO_LIST names a
 #           file to print instead, and REPO_LIST_RC fails the verb.
+#   declared  the `repo declare` answer, else `none`; declare-fails fails it.
 # CLONES_RC fails `repo list --clones`; ADD_RC and CLONES_SET_RC fail
 # `repo add` and `repo clones`. Any call but `sd db` is refused.
 [ "$1" = db ] || { echo "sd stub: not sd db: $*" >&2; exit 2; }
@@ -131,6 +132,10 @@ case "$1 $2" in
     [ -z "${ADD_RC:-}" ] || { echo "sd-db: database is locked" >&2; exit "$ADD_RC"; }
     (cd "$3" && pwd -P) >> "$SD_DB_STUB/rows"
     echo "sd-db: registered $3"
+    ;;
+  "repo declare")
+    if [ -e "$SD_DB_STUB/declared" ]; then cat "$SD_DB_STUB/declared"; else echo none; fi
+    [ ! -e "$SD_DB_STUB/declare-fails" ] || { echo "sd: the hub is unreachable" >&2; exit 1; }
     ;;
   "repo clones")
     [ -z "${CLONES_SET_RC:-}" ] || { echo "sd-db: database is locked" >&2; exit "$CLONES_SET_RC"; }
