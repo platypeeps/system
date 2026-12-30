@@ -53,6 +53,15 @@ class TheStdinFifo(unittest.TestCase):
             self.assertEqual(log.read_text(), "started\n")
         self.assertEqual([p.name for p in self.folder.iterdir()], [SCRIPT.name])
 
+    def test_a_log_cut_while_the_server_runs_starts_at_its_top(self):
+        """local-maintenance cuts the live log in place; without append the
+        next write lands at the old offset, after a hole (sd:16504)."""
+        log = self.tmp / "state" / "system" / "codebase-memory-mcp" / "codebase-memory-mcp.log"
+        (self.tmp / "home/.local/bin/codebase-memory-mcp").write_text(
+            f'#!/bin/sh\necho before\n: > "{log}"\necho after\n')
+        self.assertEqual(self.run_script().returncode, 0)
+        self.assertEqual(log.read_bytes(), b"after\n")
+
 
 if __name__ == "__main__":
     unittest.main()

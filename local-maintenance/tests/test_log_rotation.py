@@ -76,7 +76,9 @@ class LogRotationTest(Harness):
         for old, new, name in (
                 ("repo/local-cron-jobs/logs", ".local/state/system/cron-jobs/logs", "demo.log"),
                 ("repo/local-kev/logs", ".local/state/system/kev", "kev.err.log"),
-                ("repo/network-testing/logs", ".local/state/system/network-testing", "iperf3.log")):
+                ("repo/network-testing/logs", ".local/state/system/network-testing", "iperf3.log"),
+                ("repo/local-codebase-memory-mcp", ".local/state/system/codebase-memory-mcp",
+                 "codebase-memory-mcp.log")):
             with self.subTest(old):
                 checkout = self.tmp / old
                 checkout.mkdir(parents=True)
