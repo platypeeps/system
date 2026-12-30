@@ -51,7 +51,9 @@ FIFO="$STATE/stdin.fifo"
 LOG="$STATE/codebase-memory-mcp.log"
 
 mkdir -p "$STATE"
-exec > "$LOG" 2>&1
+# Append: local-maintenance cuts this log while the server runs.
+: > "$LOG"
+exec >> "$LOG" 2>&1
 
 # Left by an older version; each start emptied that log too.
 rm -f "$DIR/.stdin.fifo" "$DIR/codebase-memory-mcp.log"
