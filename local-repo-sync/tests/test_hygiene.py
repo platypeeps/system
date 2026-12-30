@@ -1211,6 +1211,22 @@ exit 1
         calls = (f.db / "calls").read_text().splitlines()
         self.assertEqual(len([call for call in calls if call.startswith("repo declare ")]), 1, calls)
 
+    def test_off_the_hub_a_malformed_answer_is_no_declaration(self):
+        """sd:16511: the shell drops a NUL, and text after the object must
+        not close the wrapper around it: neither may name an .env."""
+        for raw in (b'{"paths": [".ci/", ".e\0nv"]}', b'{"paths": [".ci/", ".env"]}, "junk": 0', b"nonsense", b""):
+            with self.subTest(raw):
+                f = self.fixture()
+                repo = f.repo()
+                self.ignore_build_output(f, repo, "/.ci/\n.env\n")
+                wt = self.gate_worktree(f, repo, "gate-kept", (".env",))
+                (f.db / "declared").write_bytes(raw)
+
+                result = f.run("hygiene", "--apply", expect=0)
+
+                self.assertTrue((wt / ".env").exists(), result.stdout)
+                self.assertEqual(result.stdout.count("note: generated declaration not read"), 1, result.stdout)
+
     def test_a_malformed_generated_declaration_is_no_declaration(self):
         """NEW (review of sd:15899). The query took any JSON value and
         split it into paths: an entry with a newline, or an object in
