@@ -1176,6 +1176,57 @@ exit 1
         result = f.run("hygiene", "--apply", expect=0, extra_env=env)
         self.assertIn("KEEP     branch gate-kept", result.stdout)
 
+    def test_off_the_hub_the_declaration_is_asked_of_sd(self):
+        """REGRESSION (sd:16511): a satellite holds no database file, so no
+        declaration was read there and each landed worktree with declared
+        files stayed. An .env still keeps one."""
+        f = self.fixture()
+        repo = f.repo()
+        self.ignore_build_output(f, repo, "/.ci/\n.env\n")
+        goes = self.gate_worktree(f, repo, "gate-merged")
+        stays = self.gate_worktree(f, repo, "gate-env", (".env",))
+        (f.db / "declared").write_text('{\n  "paths": [\n    ".ci/"\n  ]\n}\n')
+
+        result = f.run("hygiene", "--apply", expect=0)
+
+        self.assertFalse(goes.exists(), result.stdout)
+        self.assertTrue((stays / ".env").exists(), result.stdout)
+        self.assertIn("KEEP     branch gate-env", result.stdout)
+
+    def test_off_the_hub_a_failed_ask_declares_nothing_and_is_the_last(self):
+        """sd:16511: each ask may wait on an unreachable hub, and what a
+        failed one printed is no answer."""
+        f = self.fixture()
+        repo = f.repo()
+        f.repo("a/beta")
+        self.ignore_build_output(f, repo, "/.ci/\n")
+        wt = self.gate_worktree(f, repo, "gate-kept")
+        (f.db / "declared").write_text('{"paths": [".ci/"]}\n')
+        (f.db / "declare-fails").touch()
+
+        result = f.run("hygiene", "--apply", expect=0)
+
+        self.assertTrue(wt.exists(), result.stdout)
+        self.assertEqual(result.stdout.count("note: generated declarations not read: sd did not answer"), 1, result.stdout)
+        calls = (f.db / "calls").read_text().splitlines()
+        self.assertEqual(len([call for call in calls if call.startswith("repo declare ")]), 1, calls)
+
+    def test_off_the_hub_a_malformed_answer_is_no_declaration(self):
+        """sd:16511: the shell drops a NUL, and text after the object must
+        not close the wrapper around it: neither may name an .env."""
+        for raw in (b'{"paths": [".ci/", ".e\0nv"]}', b'{"paths": [".ci/", ".env"]}, "junk": 0', b"nonsense", b""):
+            with self.subTest(raw):
+                f = self.fixture()
+                repo = f.repo()
+                self.ignore_build_output(f, repo, "/.ci/\n.env\n")
+                wt = self.gate_worktree(f, repo, "gate-kept", (".env",))
+                (f.db / "declared").write_bytes(raw)
+
+                result = f.run("hygiene", "--apply", expect=0)
+
+                self.assertTrue((wt / ".env").exists(), result.stdout)
+                self.assertEqual(result.stdout.count("note: generated declaration not read"), 1, result.stdout)
+
     def test_a_malformed_generated_declaration_is_no_declaration(self):
         """NEW (review of sd:15899). The query took any JSON value and
         split it into paths: an entry with a newline, or an object in
