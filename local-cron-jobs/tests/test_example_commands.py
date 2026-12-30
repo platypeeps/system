@@ -1521,13 +1521,18 @@ class MorningRunJobTest(unittest.TestCase):
 
     def test_it_asks_for_attention_only_when_a_row_waits(self):
         """Two fixed lines: a count or an item in one would open a new
-        report each morning; the same wait folds into the open one."""
+        report each morning; the same wait folds into the open one. Each
+        ends with the table that names its rows, and the log that holds it."""
         argv = self.run_job()[2]
-        self.assertEqual(re.findall(r"SD_REPORT_ATTENTION: [^.]*\.", argv),
-                         ["SD_REPORT_ATTENTION: morning run: rows need a session.",
-                          "SD_REPORT_ATTENTION: morning run: questions wait for the operator."])
+        log_name = f"{self.JOB.stem}.log"
+        rows = f"SD_REPORT_ATTENTION: morning run: rows need a session: see 'needs a session' in {log_name}"
+        waits = ("SD_REPORT_ATTENTION: morning run: questions wait for the operator: "
+                 f"see 'waits for the operator' in {log_name}")
+        # Reports fold on equal text: a run copied the frame's full stop on one line only.
+        self.assertEqual(re.findall(r"print (SD_REPORT_ATTENTION: .*?) on a line of its own, with no full stop added\.",
+                                    argv), [rows, waits])
+        self.assertEqual(argv.count("SD_REPORT_ATTENTION: "), 2)
         self.assertIn("Print neither line for an empty table", argv)
-        waits = "SD_REPORT_ATTENTION: morning run: questions wait for the operator"
         for reply, asks in ((f"| item | question |\n{waits}\nRESULT: filed 1, built 0, asked 1", [waits]),
                             ("no row waits\nRESULT: filed 0, built 2, asked 0", [])):
             with self.subTest(reply=reply):

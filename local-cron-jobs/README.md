@@ -233,7 +233,8 @@ that needs a tool it lacks gets a note on its item and a row under "needs
 a session"; a question for the operator is filed and waits on the
 dashboard. The reply is the run's report; it asks for attention only when
 a row waits, through two fixed lines, so the same wait folds into the
-open report. The command judges the reply itself, as `JOB_RESULT_OK`
+open report. Each line points to its table in `morning-run.log`, which
+names the items and questions. The command judges the reply itself, as `JOB_RESULT_OK`
 reads `JOB_PROMPT` jobs only: a `claude` that exits non-zero fails the
 run, and so does a reply whose last `RESULT:` line is not the pack's
 `RESULT: filed <n>, built <n>, asked <n>`, numbers and all. Install it on the hub alone: copy it into the hub's
