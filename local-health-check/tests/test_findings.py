@@ -200,7 +200,7 @@ echo "Swapouts:                                 9." """)
         """The fault lines of a `verb` run on the `stored` counts, and the
         counts it leaves, with `log` running `body`."""
         (self.tmp / "state").mkdir(exist_ok=True)
-        baseline = self.tmp / "state/fault-count"
+        baseline = self.tmp / "state/fault-count-filtered"
         baseline.write_text(stored)
         self.stub("log", f': > "{self.tmp}/log-ran"\n{body}')
         return self.check("log fault", verb), baseline.read_text()
@@ -222,6 +222,15 @@ echo "Swapouts:                                 9." """)
         asked = (self.tmp / "log-ran").read_text()
         self.assertIn('NOT eventMessage BEGINSWITH "forcing direct access mode on', asked)
         self.assertIn('NOT eventMessage BEGINSWITH "checkinWithServer: Failed bootstrap', asked)
+
+    def test_counts_from_before_the_filter_are_no_baseline(self):
+        """They hold the sandbox noise, so they would hide a real jump."""
+        (self.tmp / "state").mkdir()
+        old = self.tmp / "state/fault-count"
+        old.write_text("2026-01-01 900000\n")
+        self.assertEqual(self.night(50001, "2026-01-02 100\n")[0],
+                         ["log faults jumped: 50001 in 24h (baseline 100); top: Some App(50001)"])
+        self.assertFalse(old.exists())
 
     def test_the_nightly_run_counts_against_the_baseline(self):
         """A file from before sd:16041 holds one count and no date."""

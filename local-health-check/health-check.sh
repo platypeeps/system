@@ -472,8 +472,9 @@ fi
 # same five.
 # Two messages are left out: every sandboxed git or osascript logs them once,
 # so they counted the day's builds and tests, not faults (sd:16507).
+# The older fault-count file held them, so it is no baseline and goes.
 today=$(date +%Y-%m-%d); rc=0
-nights=$(awk -v d="$today" '/^([0-9-]+ )?[0-9]+$/ && $1 != d' "$STATE/fault-count" 2>/dev/null | tail -5)
+nights=$(awk -v d="$today" '/^([0-9-]+ )?[0-9]+$/ && $1 != d' "$STATE/fault-count-filtered" 2>/dev/null | tail -5)
 prev=$(printf '%s\n' "$nights" | awk 'NF { print $NF }' | sort -n |
   awk '{ n[NR] = $1 } END { if (NR) printf "%d", (n[int((NR + 1) / 2)] + n[int(NR / 2) + 1]) / 2 }')
 if [ "$REPORT" -eq 1 ]; then
@@ -503,8 +504,9 @@ elif [ "$faults" -gt $(( prev * 2 )) ] && [ "$faults" -gt 50000 ]; then
 fi
 if [ "$REPORT" -eq 1 ] && [ "$rc" -eq 0 ]; then
   # Renamed into place: a run cut short here keeps the earlier nights.
-  printf '%s\n' "$nights" "$today $faults" | awk NF > "$STATE/fault-count.new"
-  mv "$STATE/fault-count.new" "$STATE/fault-count"
+  rm -f "$STATE/fault-count"
+  printf '%s\n' "$nights" "$today $faults" | awk NF > "$STATE/fault-count-filtered.new"
+  mv "$STATE/fault-count-filtered.new" "$STATE/fault-count-filtered"
 fi
 
 # --- persistence baseline ---------------------------------------------------
