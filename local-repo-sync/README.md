@@ -521,7 +521,8 @@ safe classes:
   keep handwritten files there) and what the repository declares its
   runs make (`sd db repo declare <path> generated`, as the gate's `.ci/`;
   a declaration that is no list of plain relative paths, or that another
-  row of the same checkout does not share, is not read at all, with a note),
+  row of the same checkout does not share, is not read at all, with a note;
+  a machine without the database file asks the hub through `sd`),
   and no process has its cwd or an open file inside it; the build output
   goes with it;
 - delete lane logs and scratch under the bulk storage root
