@@ -216,6 +216,13 @@ echo "Swapouts:                                 9." """)
         line = "2026-01-01 00:00:00.000 F  Some App[1a:2b] text"
         return self.faults("run", f"yes '{line}' | head -{count}", stored)
 
+    def test_the_count_leaves_out_what_each_sandboxed_process_logs(self):
+        """A night of many builds read as a fault jump (sd:16507)."""
+        self.faults("run", f'printf "%s" "$*" > "{self.tmp}/log-ran"')
+        asked = (self.tmp / "log-ran").read_text()
+        self.assertIn('NOT eventMessage BEGINSWITH "forcing direct access mode on', asked)
+        self.assertIn('NOT eventMessage BEGINSWITH "checkinWithServer: Failed bootstrap', asked)
+
     def test_the_nightly_run_counts_against_the_baseline(self):
         """A file from before sd:16041 holds one count and no date."""
         heads, counts = self.night(50001, "100\n")

@@ -449,6 +449,7 @@ moved_home() { # path
     */local-kev/logs/*) echo "$HOME/.local/state/system/kev/${1##*/local-kev/logs/}" ;;
     */network-testing/logs|*/network-testing/logs/) echo "$HOME/.local/state/system/network-testing" ;;
     */network-testing/logs/*) echo "$HOME/.local/state/system/network-testing/${1##*/network-testing/logs/}" ;;
+    */local-codebase-memory-mcp/codebase-memory-mcp.log) echo "$HOME/.local/state/system/codebase-memory-mcp/codebase-memory-mcp.log" ;;
   esac
 }
 
