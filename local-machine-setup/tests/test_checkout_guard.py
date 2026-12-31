@@ -418,6 +418,49 @@ class CheckoutGuard(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertDenied(self.bash(command, cwd=lane), lane)
 
+    def test_a_sum_beside_a_command_substitution_is_no_argument(self):
+        """sd:16571: the reader took the `- 5` of `$(( $(date +%s) - 5 ))` as
+        words of an unknown command, which may write each, and refused the
+        line in a lane checkout."""
+        lane = self.system
+        for command in ("sh -c 'end=$(( $(date +%s) + 5 )); echo $end'",
+                        "echo $(( $(date +%s) - 5 ))",
+                        "echo $(( $(wc -l < test_cases.py) / 2 ))",
+                        'echo "$(( ($(date +%s) - $(stat -f %m "$f")) / 60 )) min"',
+                        "echo $(( $(awk 'NR>1{print int($1)}' f) + 2 ))",
+                        "echo $(( $(cat f 2>/dev/null | wc -l) + 1 ))",
+                        'echo $(( $(wc -l < "$(git rev-parse --git-dir)/x") + 1 ))'):
+            with self.subTest(command=command):
+                self.assertEqual(self.bash(command, cwd=lane), "allow")
+        # a name in the `$( )` sets nothing here, so R stays known beside a `>`
+        command = 'R=/tmp; echo $(( $(date +%s) > 5 )); git -C "$R" log'
+        self.assertEqual(self.bash(command, cwd=lane, fixed=True), "allow")
+        # A write in the `$( )`, or beside the same arithmetic, is still one.
+        for command in ("sh -c 'end=$(( $(date +%s) + 5 )); echo $end > out'",
+                        "echo $(( $(date +%s) - 5 )); touch x",
+                        "echo $(( $(date +%s) - 5 )) > out",
+                        "echo $(( $(touch x) + 1 ))",
+                        "echo $(( $(echo a > out) + 1 ))",
+                        'echo $(( $(echo "$(touch x)") + 1 ))',
+                        'echo "$(( $(tee out < f | wc -l) - 1 ))"',
+                        "echo $(( $(cd docs; touch 'a b') + 1 ))",
+                        "echo $(( $(case x in x) echo 1 > out & esac) + 1 ))",
+                        "echo $((echo $(date) > out); (echo b))"):
+            with self.subTest(command=command):
+                self.assertDenied(self.bash(command, cwd=lane), lane)
+        # `D=4` sets D here, so a path built from it is unknown
+        command = 'D=/tmp/x; echo $(( $(echo 3) + (D=4) )); echo hi > "$D"'
+        self.assertTrue(self.bash(command, cwd=lane).startswith("deny: "))
+
+    def test_arithmetic_reads_in_linear_time(self):
+        """sd:16571: no text makes the arithmetic match walk the line once per `$((`."""
+        started = time.monotonic()
+        for text in ("$(( $(", "$(( $(' ", "$(( $(' '", '$(( $(a "$(b '):
+            BRANCH.compared(text * 20000)
+        for head, text in (("$(( ", "$(a) "), ("$(( ", "("), ("$(( ", "$("), ('$(( $("', "$(a ")):
+            BRANCH.compared(head + text * 20000)
+        self.assertLess(time.monotonic() - started, 10)
+
     def test_a_variable_beside_a_comparison_is_unknown(self):
         """sd:15818: arithmetic sets names (`D=3>2`), and a name's own value
         may set more, so where a comparison holds a name no variable is
