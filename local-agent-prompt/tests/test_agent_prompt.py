@@ -1151,12 +1151,11 @@ class SharedPolicy(unittest.TestCase):
         self.assertIn("database", general)
         self.assertIn("never SSH", general)
         hub = next((line for line in lines if "--ref hub:" in line), "")
-        for word in ("mail", "Notion", "Drive", "in_progress", "sd task show"):
+        for word in ("in_progress", "sd task show"):
             self.assertIn(word, hub)
-        # sd:12227: the work satellite holds its own Slack plugin login, so
-        # Slack goes to the hub only where a satellite has none.
-        self.assertIn("Slack only where", hub)
-        self.assertNotIn("mail, Slack", hub)
+        # sd:16455: the work satellite holds its own mail, Notion, Drive and Slack logins.
+        for word in ("mail", "Notion", "Drive", "Slack"):
+            self.assertNotIn(word, hub)
         self.assertTrue(any("--belongs-to" in line and "system or pack" in line for line in lines), lines)
         self.assertTrue(any("refresh.request" in line for line in lines), lines)
 
