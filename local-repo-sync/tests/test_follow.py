@@ -1335,6 +1335,96 @@ class FollowTest(unittest.TestCase):
         self.assertIn("carries no pack=<sha> line", result.stdout)
         self.assertEqual(old, (f.head(system), f.head(pack)))
 
+    def test_another_fetch_in_the_checkout_does_not_change_the_pin_read(self):
+        """REGRESSION (sd:16575). Each `sd` call the hub's new build refuses
+        starts a follow of its own, whose fetch of main wrote FETCH_HEAD
+        between this run's fetch of the tag and its read: a commit carries
+        no pack= line, so the run refused a whole pair."""
+        f = self.fixture()
+        system, pack, _ = self.pair(f)
+        pinned = (f.advance_origin(system), f.advance_origin(pack))
+        f.set_hub_pin(system, pinned[0], pack=pinned[1])
+        f.wrap_git("after", "*fetch*refs/tags/hub-pin:*",
+                   f'"$REAL_GIT" -C "{system}" fetch -q origin main')
+
+        f.run("follow", expect=0)
+
+        self.assertEqual(pinned, (f.head(system), f.head(pack)))
+
+    # The repo-sync-follow job's tick, whose request check meets a hub that
+    # refuses this build (satellite_refresh.py exits 4).
+    TICK = {"CRON_JOBS_RUN": "repo-sync-follow", "SATELLITE_REFRESH_RC": "4"}
+
+    def refused(self):
+        """A pair whose follow refuses with nothing moved: half a tag."""
+        f = self.fixture()
+        system, pack, old = self.pair(f)
+        f.set_hub_pin(system, f.advance_origin(system), body="hub-pin")
+        self.addCleanup(lambda: self.assertEqual(old, (f.head(system), f.head(pack))))
+        return f, system, old
+
+    def test_one_tick_that_meets_a_new_hub_build_is_a_note(self):
+        """NEW (sd:16575). The first tick that meets the mismatch and moves
+        nothing exits 0 with a note; the second in a row exits 1 with the
+        line it always had. A tick the hub accepts ends the row."""
+        f, system, old = self.refused()
+
+        first = f.run("follow", expect=0, extra_env=self.TICK)
+        self.assertIn("follow: note: the hub refuses this sd_db build", first.stdout)
+        self.assertNotIn("SD_REPORT_ATTENTION", first.stdout + first.stderr)
+
+        for _ in range(2):
+            again = f.run("follow", expect=1, extra_env=self.TICK)
+            self.assertEqual(1, again.stdout.count(f"{SAFE} refused, nothing moved\n"))
+            self.assertIn("!!! failed: refresh request not read", again.stdout)
+
+        f.set_hub_pin(system, old[0], pack=old[1])
+        f.run("follow", expect=0, extra_env={**self.TICK, "SATELLITE_REFRESH_RC": "1"})
+        f.run("follow", expect=0, extra_env=self.TICK)
+
+    def test_a_new_hub_build_before_its_pin_is_a_note_once(self):
+        """NEW (sd:16575). The hub serves its new build before it pushes
+        hub-pin, so follow finds itself at the pin and nothing to refuse."""
+        f = self.fixture()
+        system, _, old = self.pair(f)
+        f.set_hub_pin(system, old[0], pack=old[1])
+
+        first = f.run("follow", expect=0, extra_env=self.TICK)
+        self.assertIn("follow: note: the hub refuses this sd_db build", first.stdout)
+        f.run("follow", expect=1, extra_env=self.TICK)
+
+    def test_every_other_refusal_fails_at_once(self):
+        """NEW (sd:16575). No mismatch, a run that is not the job's tick (a
+        hand run, or the follow an `sd` call starts, which reads the exit
+        code), and a record that cannot be written: each exits 1."""
+        cases = {"no mismatch": {"SATELLITE_REFRESH_RC": "1"}, "unread": {"SATELLITE_REFRESH_RC": "2"},
+                 "hub away": {"SATELLITE_REFRESH_RC": "3"}, "by hand": {"CRON_JOBS_RUN": ""},
+                 "another job": {"CRON_JOBS_RUN": "my-repo-sync-follow-2"}, "from sd": {"SD_FOLLOWED": "1"}}
+        f, _, _ = self.refused()
+        for name, env in cases.items():
+            with self.subTest(name):
+                result = f.run("follow", expect=1, extra_env={**self.TICK, **env})
+                self.assertEqual(1, result.stdout.count(f"{SAFE} refused, nothing moved\n"))
+        state = f.tmp / "state" / "system"
+        shutil.rmtree(state, ignore_errors=True)
+        state.write_text("a file where the folder goes\n")
+        result = f.run("follow", expect=1, extra_env=self.TICK)
+        self.assertIn(f"{SAFE} refused, nothing moved\n", result.stdout)
+
+    def test_a_mismatch_beside_an_unfinished_follow_stays_loud(self):
+        """NEW (sd:16575). Data at risk is never a note: not beside an
+        earlier follow's marker, nor after a move that was put back."""
+        f, _, old = self.refused()
+        f.leave_intent(*old)
+        result = f.run("follow", expect=1, extra_env=self.TICK)
+        self.assertNotIn("data safe", result.stdout)
+
+        f = self.fixture()
+        system, pack, _ = self.pair(f)
+        f.set_hub_pin(system, f.advance_origin(system), pack=f.advance_origin(pack))
+        result = f.run("follow", expect=1, extra_env={**self.TICK, "MAKE_HOOK": FAIL_FIRST_SETUP})
+        self.assertIn(f"{SAFE} failed, each checkout is back at its old sha\n", result.stdout)
+
     def test_a_failed_pack_move_puts_system_back_and_the_next_run_recovers(self):
         """NEW (round 1). System moves first; when the pack's make setup then
         fails, both go back to the old pair, and the next run moves both."""

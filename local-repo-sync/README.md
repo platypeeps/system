@@ -454,7 +454,12 @@ A run stopped between `start` and `finish` leaves the row running. The next
 run tries once more as attempt 2; a second stop is written as failed with the
 commands to run by hand. A new request runs again. A hub that does not answer
 skips the request, as the satellite stage does, and follow exits with its own
-status; any other failed
+status. A hub that refuses this machine's `sd_db` build has often taken a new
+one seconds before, so the `repo-sync-follow` job's first such tick prints a
+`follow: note:` line and exits 0, unless a move was put back or an earlier
+follow is unfinished. It leaves `~/.local/state/system/repo-sync/build-mismatch`;
+the next tick in a row exits 1, until a run the hub accepts deletes it
+(sd:16575). Any other failed
 read or write exits 1 and is named, never read as "nothing pending". The
 full update's cron stage cannot boot the running job out: cron-jobs refuses
 to reinstall a job while its run holds the lock (sd:3317).

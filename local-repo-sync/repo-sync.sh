@@ -2357,8 +2357,13 @@ follow_safe() { # what happened, [1: an earlier follow's marker stood before thi
     echo "follow  : an earlier follow is unfinished ($FOLLOW_INTENT), so this run does not say the data is safe"
     return 0
   fi
-  echo "SD_REPORT_ATTENTION: data safe, one step failed: follow $1"
+  # refresh_answer prints a refusal's line itself, or a note in its place.
+  case "$HOLD_REFUSAL:$1" in
+    1:refused*) echo "SD_REPORT_ATTENTION: data safe, one step failed: follow $1" > "$TMPD/refusal" ;;
+    *) echo "SD_REPORT_ATTENTION: data safe, one step failed: follow $1" ;;
+  esac
 }
+HOLD_REFUSAL=
 
 follow() {
   if ! is_satellite; then
@@ -2386,7 +2391,9 @@ follow() {
     follow_safe "refused, nothing moved"
     return 1
   fi
-  f_tag=$(git -C "$f_sys" rev-parse FETCH_HEAD)
+  # Not FETCH_HEAD: every fetch in this checkout writes it, and the follow
+  # a refused `sd` call starts fetches main here at the same time (sd:16575).
+  f_tag=$(git -C "$f_sys" rev-parse refs/tags/hub-pin)
   f_sys_sha=$(git -C "$f_sys" rev-parse "$f_tag^{commit}")
   f_pack_sha=$(git -C "$f_sys" cat-file tag "$f_tag" 2>/dev/null | sed -n 's/^pack=//p' | head -1)
   if ! printf '%s\n' "$f_pack_sha" | grep -Eq '^[0-9a-f]{40}([0-9a-f]{24})?$'; then
@@ -2581,6 +2588,20 @@ refresh_ask() {
   st_bounded 120 python3 "${HELPERS:-$DIR}/satellite_refresh.py" "$@" < /dev/null
 }
 
+# Left by a repo-sync-follow tick the hub refused for its sd_db build, until
+# a run the hub accepts (sd:16575). A hub that does not answer leaves it.
+MISMATCH_SEEN="$(st_state_dir repo-sync)/build-mismatch"
+
+# Whether this is the job's first tick in a row to meet that refusal; it
+# leaves the record. Not for a hand run or the follow a refused `sd` call
+# starts (SD_FOLLOWED): that call reads the exit code as "caught up", and
+# neither is a tick. A record that cannot be written is no first tick.
+first_mismatch() {
+  [ -z "${SD_FOLLOWED:-}" ] && [ ! -e "$MISMATCH_SEEN" ] || return 1
+  case " ${CRON_JOBS_RUN:-} " in *" repo-sync-follow "*) ;; *) return 1 ;; esac
+  mkdir -p "${MISMATCH_SEEN%/*}" && touch "$MISMATCH_SEEN"
+}
+
 # The child a drain runs, with the lanes held: follow, then the request.
 # follow runs in a subshell with errexit on, so its failure is recorded
 # rather than ending this run first. A request is answered by follow's
@@ -2589,11 +2610,20 @@ refresh_ask() {
 # once (satellite_refresh.py). A failed step is written as its failure.
 refresh_answer() {
   set +e
-  (set -e; follow)
+  (set -e; HOLD_REFUSAL=1; follow)
   r_follow=$?
   set -e
   r_rc=0
   refresh_ask check > "$TMPD/ask" 2> "$TMPD/ask.err" || r_rc=$?
+  # The hub took a new build seconds ago: the next tick is clean, so one
+  # tick is a note (sd:16575). Only where follow passed or refused with
+  # nothing moved; a move put back or an unfinished follow stays loud.
+  if [ "$r_rc" -eq 4 ] && { [ "$r_follow" -eq 0 ] || [ -s "$TMPD/refusal" ]; } && first_mismatch; then
+    echo "follow: note: the hub refuses this sd_db build, as when it just took a new one; the next run asks again, and fails if it still does"
+    return 0
+  fi
+  [ ! -s "$TMPD/refusal" ] || cat "$TMPD/refusal"
+  [ "$r_rc" -gt 1 ] || rm -f "$MISMATCH_SEEN"
   case "$r_rc" in
     0) ;;
     1) return "$r_follow" ;;
@@ -3695,7 +3725,8 @@ case "$1" in
       a_rc=0
       refresh_ask check > /dev/null 2> "$TMPD/ask.err" || a_rc=$?
       case "$a_rc" in
-        1) follow ;;
+        1) rm -f "$MISMATCH_SEEN"
+           follow ;;
         3) echo "follow: refresh request not read: the hub did not answer; the next run asks again"
            follow ;;
         *) drain_exec follow ;;
@@ -4068,7 +4099,10 @@ usage: repo-sync.sh sync|check|list|reconcile|hygiene|nightly|refresh|follow|tes
              update --apply (bounded at 1200 s) with the lanes held, and
              writes the result to the hub (satellite_refresh.py, sd:5108).
              A failed step writes its failure; a hub that does not answer
-             skips the request until the next run.
+             skips the request until the next run. A hub that refuses this
+             sd_db build is a note and exit 0 on the repo-sync-follow job's
+             first tick, when nothing is half moved; the next tick in a row,
+             or any other run, exits 1 (sd:16575).
              First it answers the hub's tile requests for this machine
              (satellite_tiles.py, pack sd:6387): it runs only an act line
              of its own place-tiles.conf and writes the result back.
