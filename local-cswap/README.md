@@ -11,7 +11,8 @@ Every minute filed about 4,200 run reports a day (sd:13658); an installed copy k
 The machine's role decides what sync does:
 
 - **The hub** is the machine whose `sd-db fence` reads `holder` (exit 0).
-  It runs one `cswap auto --once --strategy consume-first` tick, then publishes the active account's `organizationUuid` as the workflow database setting `sys.cswap_account`.
+  It runs one `cswap auto --once --strategy best` tick, which stays on an account until it nears a limit and then takes the one with the most room (sd:16609).
+  Then it publishes the active account's `organizationUuid` as the workflow database setting `sys.cswap_account`.
   It writes the row only when the value changes.
 - **Every other machine** reads `sys.cswap_account`, finds its own account with that `organizationUuid` in `cswap list --json`, and runs `cswap switch <n>` only when that account is not active.
   Account numbers differ between machines; the id does not.
@@ -80,5 +81,5 @@ That call asks `claude-haiku-4-5` for one token; set `CSWAP_PROBE_MODEL` to anot
 ## Changing flags
 
 `cswap-auto.conf` holds the path to `cswap` and the flags for the hub's `cswap auto` tick, such as `--threshold 85`.
-Sync adds `--strategy consume-first` after them.
+Sync adds `--strategy best` after them.
 The `:=` form means precedence is **environment > `cswap-auto.conf` > built-in default**.
