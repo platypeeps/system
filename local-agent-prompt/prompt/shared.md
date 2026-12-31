@@ -26,7 +26,6 @@ Give each `grep -r` over `~/repos` `-D skip`: a FIFO blocks it.
 Use the GitHub MCP tools (`mcp__github__*`) for PRs, reviews, commits, contents and releases, `gh` only where they fall short or are down, Git for local state.
 Read merge state with `pull_request_read` `get`, not `list_pull_requests`.
 The server needs a classic PAT with `repo` scope, restarted after a token change; `search_repositories("is:private")` at `total_count: 0` means a bad token.
-Track work with `sd task add|note|status`, not GitHub issues, unless `sd db repo list` shows github_issues on.
 File an issue in an unmanaged repo only once the operator agrees; map it to one sd item (`--ref github:<owner>/<repo>#N`), write reporter-facing comments only, close it with the item.
 Without `sd today` output in context, run `sd today | head -40` before the first task.
 On the hub, an operator-started session triages open job alerts (`sd reports list --open`) first; builders, teammates and scheduled runs do not. Skip an alert whose latest `night-triage on` note is under 24 h old and starts `claims it`, `filed as` or `waits until`: a run holds or settled it; any other leaves it yours.
@@ -64,7 +63,6 @@ Bump a hand-set version (plugin manifest, package, crate) wherever held, in the 
 In a repo whose Jenkinsfile runs `commitlint()`, use its types (`doc`, not `docs`; also `pkg`, `svc`) and give every commit a body.
 Before you pick, build, review, enqueue or merge lane work, read the `sd-ship` skill's `references/lane-rules.md` (`skills/sd-ship/` in `$SD_PACK_ROOT`, default `~/repos/platypeeps/sd-workflow`).
 Run `sd-ship`, `sd-check`, `sd-review` and `sd-pr-state` in another checkout as `<command> -C <absolute dir> …`, `-C` first and once: an allow rule matches the whole line and denies `cd <dir> && …`.
-`sd` and `sd-docs-lint` take no `-C`; run them from the checkout.
 Run `sd task add|note|status` alone on its line, no `cd` or chain; file for another repo with `--belongs-to <path>`.
 
 # Tools
@@ -95,6 +93,6 @@ Use Archify for diagrams that clarify a key relationship, never as decoration; e
 Reach another machine through the database (an item, a note, a setting row or a plugin key), never SSH or a remote session: no reply path; settle a question from local evidence first.
 One exception: ask a live satellite session for a read-only diagnosis; it posts a note on the item, never the record, and changes nothing.
 The session that builds an item enqueues and watches it on its lane host; a hub session does not enqueue a satellite-hosted lane; a lane failure there stays an open followup for a session there.
-A satellite needing mail, Notion or Drive work, or Slack only where it lacks a plugin login, files `sd task add "<request>" --kind followup --ref hub:<host>-<slug>`; a hub session sets it in_progress, does it, notes the answer, closes it; the satellite reads `sd task show N`.
+A satellite that needs a step on the hub files `sd task add "<request>" --kind followup --ref hub:<host>-<slug>`; a hub session sets it in_progress, does it, notes the answer, closes it; the satellite reads `sd task show N`.
 A satellite session files system or pack work `--belongs-to` that checkout and does not implement it.
 Run a one-off satellite step as a machine-setup stage or job that `refresh.request` runs, its result in the job's report, never by hand.
