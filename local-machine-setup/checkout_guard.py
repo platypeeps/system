@@ -29,8 +29,9 @@ agents write, so a copy of this file run from one protects nothing there.
   worktree, branch, `stash list|show` and every read pass, but one
   given `-c`, `--config-env` or a word the reader cannot know, or an
   `--output` path inside a root; `merge-base` takes such a word after the
-  verb, where it is a commit. A `>` in a plain `$(( ))` compares or shifts
-  (compared(), sd:15818).
+  verb, where it is a commit. A `>` in a plain `$(( ))` compares or shifts,
+  and what stands beside a `$( )` there is a sum, not its arguments
+  (compared(), sd:15818, sd:16571).
 - A change that may not happen keeps the old state beside the new one: a
   command after `&&` or `||`, in an `if`, loop or `case` body, a pipeline
   stage, a `&` job, and every change itself, since `unset`, `set --`,
@@ -152,10 +153,15 @@ KEYWORDS = {"if", "then", "elif", "else", "fi", "while", "until", "for", "select
 OPENS = {"/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr"}  # a redirect to one works
 RESERVED = KEYWORDS | {"in", "function", "time", "[[", "]]"}  # quoted, each is a command
 COMPOUND = {"{", "if", "while", "until", "for", "select", "case"}  # `time` or `coproc` may lead
+# one `$( )` in arithmetic: words, `$` forms, quotes and redirects, and one more
+# `$( )` in it. No `$((` fits in one, quoted or not, so the match stays linear
+# (sd:16571)
+WORDS = r"""[\w \t./+%:,=@|<>&;*?{}\[\]~!^-]|\$(?!\()|'(?:[^'$]|\$(?!\())*'"""
+INNER = rf"""\$\((?:{WORDS}|"(?:[^"`\\$]|\$(?!\())*")*\)"""
+RUN = rf"""\$\((?:{WORDS}|{INNER}|"(?:[^"`\\$]|\$(?!\()|{INNER})*")*\)"""
 # the body of a `$(( ))` every shell reads as arithmetic: its parentheses pair
-# up, and it holds no quote, backslash, comment or newline; a `$( )` in it is
-# one plain command with no redirect out (sd:15818)
-SUM = r"[\w \t+\-*/%<>=!&|^~?:,]|\$(?=\w)|\$\{\w+\}|\$\([\w \t./+%:,=@|<$-]*\)"
+# up, and outside a RUN it holds no quote, backslash, comment or newline (sd:15818)
+SUM = rf"[\w \t+\-*/%<>=!&|^~?:,]|\$(?=\w)|\$\{{\w+\}}|{RUN}"
 SUMS = rf"(?:{SUM}|\((?:{SUM}|\((?:{SUM})*\))*\))*"
 ARITHMETIC = re.compile(rf"(?<![\\$])\$\(\({SUMS}\)\)", re.ASCII)
 SUBSCRIPT = re.compile(r"[^\s;&|(!\[]\[")  # `a[`, but no `[ .. ]` or `[[ .. ]]` test
@@ -1516,19 +1522,22 @@ class Reader:
 
 
 def compared(command):
-    """(COMMAND with each plain `$(( ))` that holds a `>` cut to the `$( )` in
-    it, whether one of those holds a name). A name's value may be an
-    expression that sets any other; one that may run a command (`a[$(..)]`)
-    leaves COMMAND as it is."""
+    """(COMMAND with each plain `$(( ))` that holds a `>` or a `$( )` cut to the
+    `$( )` in it, whether one of those may set a name). Beside a `>` or `=` a
+    name's value may be an expression that sets any other; one that may run a
+    command (`a[$(..)]`) leaves COMMAND as it is. A `$( )` runs in a child, so
+    a name in it sets nothing here (sd:16571)."""
     names = False
 
     def cut(match):
         nonlocal names
-        text = match[0]
-        if ">" not in text or "case" in text:  # a `)` in a `case` closes nothing
+        text, body = match[0], match[0][3:]
+        runs, sums = re.findall(RUN, body, re.ASCII), re.sub(RUN, "", body, flags=re.ASCII)
+        # a `)` in a `case` closes nothing
+        if not runs and ">" not in sums or re.search(r"\bcase\b", text):
             return text
-        names = names or bool(re.search(r"[A-Za-z_$]", text[1:]))
-        return "$(: " + " ".join(re.findall(r"\$\([^()]*\)", text[3:])) + ")"
+        names = names or bool(re.search(r"[>=]", sums) and re.search(r"[A-Za-z_$]", sums))
+        return "$(: " + " ".join(runs) + ")"
 
     plain = ARITHMETIC.sub(cut, command)
     if names and any((at := SUBSCRIPT.search(part)) and RUNS.search(part, at.end())
@@ -1539,8 +1548,9 @@ def compared(command):
 
 def bash_root(command, cwd, protected):
     """The root COMMAND writes in, or None. A `>` in arithmetic counts as a
-    redirect only when COMMAND without it is refused too, so that reading
-    allows more and refuses nothing new (sd:15818)."""
+    redirect, and what stands beside a `$( )` in it as words, only when COMMAND
+    without it is refused too, so that reading allows more and refuses nothing
+    new (sd:15818, sd:16571)."""
     plain, names = compared(command)
     if plain != command:
         try:
