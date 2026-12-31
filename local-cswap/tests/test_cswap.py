@@ -498,10 +498,10 @@ class Machine(unittest.TestCase):
 
 
 class TheHubLeads(Machine):
-    def test_the_hub_runs_auto_consume_first_and_publishes_its_account(self):
+    def test_the_hub_runs_auto_until_the_limit_and_publishes_its_account(self):
         self.accounts([(1, ONE), (2, TWO), (3, THREE)], active=2)
         self.sync("holder")
-        self.assertEqual(self.called("cswap auto"), ["cswap auto --once --strategy consume-first"])
+        self.assertEqual(self.called("cswap auto"), ["cswap auto --once --strategy best"])
         self.assertEqual(self.published(), TWO)
 
     def test_the_hub_publishes_the_account_auto_switched_to(self):
@@ -512,7 +512,7 @@ class TheHubLeads(Machine):
     def test_the_hub_keeps_the_configured_threshold(self):
         self.sync("holder", CSWAP_AUTO_ARGS="--threshold 85")
         self.assertEqual(self.called("cswap auto"),
-                         ["cswap auto --once --threshold 85 --strategy consume-first"])
+                         ["cswap auto --once --threshold 85 --strategy best"])
 
     def test_a_spent_model_allowance_rotates_on_the_general_limits(self):
         # sd:14589: every account's Fable allowance is used up, so the
@@ -522,8 +522,8 @@ class TheHubLeads(Machine):
         self.sync("holder", CSWAP_AUTO_ARGS="--threshold=95 --model=Fable",
                   FAKE_MODEL_RC="3", FAKE_AUTO_TO="3", FAKE_AUTO_RC="0")
         self.assertEqual(self.called("cswap auto"), [
-            "cswap auto --once --threshold=95 --model=Fable --strategy consume-first",
-            "cswap auto --once --threshold=95 --strategy consume-first --model=",
+            "cswap auto --once --threshold=95 --model=Fable --strategy best",
+            "cswap auto --once --threshold=95 --strategy best --model=",
         ])
         self.assertEqual(self.published(), THREE)
 
@@ -531,7 +531,7 @@ class TheHubLeads(Machine):
         self.sync("holder", CSWAP_AUTO_ARGS="--model Fable,Opus --threshold 90",
                   FAKE_MODEL_RC="3")
         self.assertEqual(self.called("cswap auto")[1:], [
-            "cswap auto --once --threshold 90 --strategy consume-first --model=",
+            "cswap auto --once --threshold 90 --strategy best --model=",
         ])
 
     def test_every_model_flag_shape_falls_back_on_each_bash(self):
@@ -545,7 +545,7 @@ class TheHubLeads(Machine):
                 with self.subTest(bash=bash, args=args):
                     self.sync("holder", bash=bash, CSWAP_AUTO_ARGS=args, FAKE_MODEL_RC="3")
                     self.assertEqual(self.called("cswap auto")[1:], [
-                        f"cswap auto --once {rest}--strategy consume-first --model="])
+                        f"cswap auto --once {rest}--strategy best --model="])
 
     def test_a_blocked_tick_without_a_model_runs_once(self):
         self.sync("holder", CSWAP_AUTO_ARGS="--threshold 90", FAKE_AUTO_RC="3")
@@ -591,7 +591,7 @@ class TheHubLeads(Machine):
         self.accounts([(1, THREE), (2, ONE), (3, TWO)], active=1)
         self.publish(ONE)
         self.sync("holder")
-        self.assertEqual(self.called("cswap auto"), ["cswap auto --once --strategy consume-first"])
+        self.assertEqual(self.called("cswap auto"), ["cswap auto --once --strategy best"])
         self.assertEqual(self.called("cswap switch"), [])
         self.assertEqual(self.published(), THREE)
 

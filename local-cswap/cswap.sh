@@ -1036,7 +1036,7 @@ lead() {
       [[ ! "$uuid" =~ $UUID_RE ]] || owe_missed "$uuid"
     fi
     # shellcheck disable=SC2086 # deliberate word splitting of the configured flags
-    st_bounded 120 "$CSWAP_BIN" auto --once $CSWAP_AUTO_ARGS --strategy consume-first 9>&- || rc=$?
+    st_bounded 120 "$CSWAP_BIN" auto --once $CSWAP_AUTO_ARGS --strategy best 9>&- || rc=$?
     # Blocked (3) under a model limit, as when every account's Fable
     # allowance is spent: one more tick with the model cleared rotates
     # on the 5h/7d limits alone (sd:14589). Exit 3 switched nothing, so
@@ -1047,7 +1047,7 @@ lead() {
       echo "leads: no account has model allowance left; rotating on the general limits"
       rc=0
       # shellcheck disable=SC2086 # the flags, split as above
-      st_bounded 120 "$CSWAP_BIN" auto --once $general --strategy consume-first --model= 9>&- || rc=$?
+      st_bounded 120 "$CSWAP_BIN" auto --once $general --strategy best --model= 9>&- || rc=$?
     fi
   elif ((lock == 1)); then
     echo "leads: auto waits: another sync is reconnecting; the next run tries again"
@@ -1396,7 +1396,7 @@ case "${1:-}" in
 usage: cswap.sh sync|status|keys
 
   sync     the hub (sd-db fence reads holder) runs one
-           `cswap auto --once --strategy consume-first` tick and publishes
+           `cswap auto --once --strategy best` tick and publishes
            its active account's organizationUuid as sys.cswap_account;
            any other machine switches to its account with that id. An
            unreadable hub or an id no single account here has switches
