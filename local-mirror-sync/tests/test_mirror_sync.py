@@ -2466,13 +2466,10 @@ class PruneReplaced(Fixture):
         self.assertTrue(stale.exists())
 
 
-class HourlyPublish(Fixture):
-    """`sd-backup-publish.sh hourly` skips a NAS copy only for the run it holds.
+class SnapshotPublish(Fixture):
+    """A snapshot root and a NAS folder for `sd-backup-publish.sh`."""
 
-    REGRESSION (sd:16743): a marker under the same dated name was proof
-    enough, so a folder of another run passed for this one's copy.
-    """
-
+    MODE: str
     NAME = f"{datetime.datetime.now(datetime.UTC):%Y-%m-%d}.1"
     HERE, OTHER = "a" * 32, "b" * 32
 
@@ -2491,19 +2488,29 @@ class HourlyPublish(Fixture):
     def publish(self, **extra: str) -> subprocess.CompletedProcess:
         environment = {k: v for k, v in os.environ.items() if k not in SET_BY_CASE}
         return subprocess.run(
-            ["/bin/sh", str(FOLDER / "sd-backup-publish.sh"), "hourly",
+            ["/bin/sh", str(FOLDER / "sd-backup-publish.sh"), self.MODE,
              str(self.root), str(self.nas)],
             capture_output=True, text=True, env={**environment, **extra},
         )
-
-    def marked(self) -> list[str]:
-        return sorted(p.name for p in self.marks.iterdir())
 
     def assert_collision(self, result: subprocess.CompletedProcess, held: Path) -> None:
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(f"{held} holds run {self.OTHER}, not {self.HERE}", result.stderr)
         self.assertEqual((held / "sd.db").read_text(), "the older good copy")
         self.assertIn(self.OTHER, (held / "backup-manifest.json").read_text())
+
+
+class HourlyPublish(SnapshotPublish):
+    """`sd-backup-publish.sh hourly` skips a NAS copy only for the run it holds.
+
+    REGRESSION (sd:16743): a marker under the same dated name was proof
+    enough, so a folder of another run passed for this one's copy.
+    """
+
+    MODE = "hourly"
+
+    def marked(self) -> list[str]:
+        return sorted(p.name for p in self.marks.iterdir())
 
     def test_a_new_snapshot_is_marked_with_its_run_and_then_skipped(self) -> None:
         self.snapshot(self.root / self.NAME, self.HERE, "this run")
@@ -2663,6 +2670,154 @@ class HourlyPublish(Fixture):
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.marked(), ["notes@home"])
+
+
+class NightlyPublish(SnapshotPublish):
+    """`sd-backup-publish.sh nightly` writes no NAS copy of another run.
+
+    REGRESSION (sd:16820): it staged no name the NAS held, then the root
+    copy replaced that name's manifest and database and exited 0.
+    """
+
+    MODE = "nightly"
+    NEWEST, SUFFIXED, OLDER = "2026-01-03", "2026-01-02.10", "2026-01-02"
+    NAMES = (NEWEST, SUFFIXED, OLDER)
+
+    def setUp(self) -> None:
+        super().setUp()
+        for name in self.NAMES:
+            self.snapshot(self.root / name, self.HERE, f"this run {name}")
+
+    def assert_copied(self, *names: str) -> None:
+        for name in names:
+            self.assertEqual((self.nas / name / "sd.db").read_text(), f"this run {name}")
+            self.assertIn(self.HERE, (self.nas / name / "backup-manifest.json").read_text())
+
+    def test_a_name_held_by_another_run_is_kept_and_the_rest_copied(self) -> None:
+        for name in self.NAMES:
+            with self.subTest(name=name):
+                shutil.rmtree(self.nas)
+                held = self.snapshot(self.nas / name, self.OTHER, "the older good copy")
+
+                self.assert_collision(self.publish(), held)
+                self.assertEqual((self.root / name / "sd.db").read_text(), f"this run {name}")
+                self.assert_copied(*(set(self.NAMES) - {name}))
+                # It is not silent the next night either.
+                self.assert_collision(self.publish(), held)
+
+    def test_a_copy_that_names_no_run_is_kept(self) -> None:
+        for name in self.NAMES:
+            for manifest in (None, "{}\n", "", '{"run_id": "not a run id"}\n'):
+                with self.subTest(name=name, manifest=manifest):
+                    shutil.rmtree(self.nas)
+                    held = self.nas / name
+                    self.write(held / "sd.db", "the older good copy")
+                    if manifest is not None:
+                        self.write(held / "backup-manifest.json", manifest)
+
+                    result = self.publish()
+
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn(f"{held} holds run unknown, not {self.HERE}", result.stderr)
+                    self.assertEqual((held / "sd.db").read_text(), "the older good copy")
+                    self.assertEqual((held / "backup-manifest.json").exists(), manifest is not None)
+                    self.assert_copied(*(set(self.NAMES) - {name}))
+
+    def test_a_local_manifest_with_no_run_replaces_nothing(self) -> None:
+        self.snapshot(self.root / self.OLDER, "", "this run")
+        held = self.snapshot(self.nas / self.OLDER, self.OTHER, "the older good copy")
+
+        result = self.publish()
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"{held} holds run {self.OTHER}, not unknown", result.stderr)
+        self.assertEqual((held / "sd.db").read_text(), "the older good copy")
+        self.assert_copied(self.NEWEST, self.SUFFIXED)
+
+    def test_a_copy_of_the_same_run_is_refreshed(self) -> None:
+        for name in self.NAMES:
+            # A stopped copy: the manifest arrived, the database did not.
+            (self.snapshot(self.nas / name, self.HERE, "") / "sd.db").unlink()
+
+        result = self.publish()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_copied(*self.NAMES)
+
+    def test_a_copy_stopped_before_its_first_file_is_completed(self) -> None:
+        for name in self.NAMES:
+            (self.nas / name / "runner-journal").mkdir(parents=True)
+
+        result = self.publish()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_copied(*self.NAMES)
+
+    def test_a_local_folder_with_no_manifest_replaces_nothing(self) -> None:
+        # No snapshot: promote holds a name as an empty folder. No conflict.
+        (self.root / self.OLDER / "backup-manifest.json").unlink()
+        held = self.snapshot(self.nas / self.OLDER, self.OTHER, "the older good copy")
+
+        result = self.publish()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((held / "sd.db").read_text(), "the older good copy")
+        self.assert_copied(self.NEWEST, self.SUFFIXED)
+
+    def test_a_stage_of_another_run_is_not_mixed_into(self) -> None:
+        held = self.snapshot(self.nas / ".incoming" / self.NEWEST, self.OTHER,
+                             "the older good copy")
+        owner = self.write(self.nas / ".incoming" / f"{self.NEWEST}.owner", "/elsewhere")
+
+        self.assert_collision(self.publish(), held)
+        self.assertEqual(owner.read_text(), "/elsewhere")
+        self.assertFalse((self.nas / self.NEWEST).exists())
+        self.assert_copied(self.SUFFIXED, self.OLDER)
+
+    def test_an_own_stage_of_another_run_costs_one_retry(self) -> None:
+        self.snapshot(self.nas / ".incoming" / self.NEWEST, self.OTHER, "a stopped part")
+        self.write(self.nas / ".incoming" / f"{self.NEWEST}.owner", str(self.root))
+
+        first = self.publish()
+        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+        self.assertFalse((self.nas / self.NEWEST).exists())
+        second = self.publish()
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assert_copied(*self.NAMES)
+
+    def stub(self, tool: str, body: str) -> str:
+        """A PATH whose `tool` runs `body` first, then the real one."""
+        path = self.write(self.work / "bin" / tool,
+                          f'#!/bin/sh\n{body}\nexec {shutil.which(tool)} "$@"\n')
+        path.chmod(0o755)
+        return f"{path.parent}:{os.environ['PATH']}"
+
+    def test_a_name_taken_while_the_stage_copied_is_kept(self) -> None:
+        other = self.snapshot(self.work / "other", self.OTHER, "the older good copy")
+        held = self.nas / self.NEWEST
+        # The other run lands just before the copy into the stage starts.
+        path = self.stub("rsync", f'[ -e "{held}" ] || cp -R "{other}" "{held}"')
+
+        self.assert_collision(self.publish(PATH=path), held)
+        self.assertEqual(sorted(p.name for p in held.iterdir()), ["backup-manifest.json", "sd.db"])
+        self.assert_copied(self.SUFFIXED, self.OLDER)
+
+    def test_a_conflict_is_not_hidden_by_a_share_that_stops_answering(self) -> None:
+        # 75 is the share-down skip, which the job passes.
+        held = self.snapshot(self.nas / self.NEWEST, self.OTHER, "the older good copy")
+        path = self.stub("rsync", 'echo "rsync(1): error: poll: timeout" >&2; exit 1')
+
+        self.assert_collision(self.publish(PATH=path), held)
+
+    def test_a_manifest_the_share_cannot_read_stops_the_copy(self) -> None:
+        held = self.snapshot(self.nas / self.OLDER, self.OTHER, "the older good copy")
+        (held / "backup-manifest.json").chmod(0)
+        self.addCleanup((held / "backup-manifest.json").chmod, 0o644)
+
+        result = self.publish()
+
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((held / "sd.db").read_text(), "the older good copy")
 
 
 class SystemConfigBackup(Fixture):
