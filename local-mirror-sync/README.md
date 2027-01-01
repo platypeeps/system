@@ -316,6 +316,10 @@ The backup jobs call tracked scripts here, not inline shell:
 - `sd-backup-publish.sh nightly|hourly SNAPSHOT_ROOT NAS_FOLDER` copies
   sd-db snapshots to the NAS, each whole or not at all, for
   `sd-db-backup.job` and `sd-db-backup-hourly.job`.
+  `nightly` compares run ids for each dated name the NAS holds. When the copy
+  there holds another run, or files and no run id, it changes neither copy,
+  copies the rest and exits 1, each night until one of the two goes
+  (sd:16820).
 - `system-config-backup.sh run` writes the config folder tarball for
   `system-config-backup.job`. It takes the folder the tools read
   (`SYSTEM_TOOLS_CONFIG`, else the XDG default), holds it as `system/`, and

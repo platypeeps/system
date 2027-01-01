@@ -2304,6 +2304,8 @@ class NightlyBackupGradeTest(unittest.TestCase):
         backups = fx.tmp / "backups"
         (backups / "2026-01-01.1").mkdir(parents=True)
         (backups / "2026-01-01.1" / "db.sqlite").write_text("db\n")
+        (backups / "2026-01-01.1" / "backup-manifest.json").write_text(
+            json.dumps({"run_id": run_of("2026-01-01.1")}) + "\n")
         nas = fx.tmp / "nas"
         nas.mkdir()
         fx.write_job(self.JOB.stem, self.JOB.read_text())
@@ -2347,7 +2349,7 @@ class NightlyBackupGradeTest(unittest.TestCase):
         backups = fx.tmp / "backups"
         for name in ("2026-01-01", "2026-01-02"):
             (backups / name).mkdir(parents=True)
-            (backups / name / "backup-manifest.json").write_text("{}\n")
+            (backups / name / "backup-manifest.json").write_text(json.dumps({"run_id": run_of(name)}) + "\n")
             (backups / name / "sd.db").write_text(name + "\n")
         self.nas = fx.tmp / "nas" / "sd-backups"
         (self.nas / "2026-01-01").mkdir(parents=True)
