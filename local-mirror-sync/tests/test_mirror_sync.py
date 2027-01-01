@@ -2647,6 +2647,14 @@ class HourlyPublish(SnapshotPublish):
         self.assertIn(f"{self.root / self.NAME} has no run id in its manifest", result.stderr)
         self.assertEqual((held / "sd.db").read_text(), "the older good copy")
 
+    def test_a_nested_run_id_proves_no_match(self) -> None:
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        held = self.snapshot(self.nas / self.NAME, self.OTHER, "the older good copy")
+        self.write(held / "backup-manifest.json",
+                   json.dumps({"run_id": self.OTHER, "store": {"run_id": self.HERE}}))
+
+        self.assert_collision(self.publish(), held)
+
     def test_a_marker_whose_copy_is_gone_proves_nothing(self) -> None:
         self.snapshot(self.root / self.NAME, self.HERE, "this run")
         stage = self.nas / ".incoming" / self.NAME
@@ -2784,6 +2792,39 @@ class NightlyPublish(SnapshotPublish):
         second = self.publish()
         self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
         self.assert_copied(*self.NAMES)
+
+    def test_a_nested_run_id_proves_no_match(self) -> None:
+        nested = {"run_id": self.HERE}
+        for manifest, run in (({"run_id": self.OTHER, "store": nested}, self.OTHER),
+                              ({"store": nested}, "unknown"), ([nested], "unknown")):
+            for folder in (self.nas, self.nas / ".incoming"):
+                with self.subTest(manifest=manifest, folder=folder.name):
+                    shutil.rmtree(self.nas)
+                    held = self.snapshot(folder / self.NEWEST, self.OTHER, "the older good copy")
+                    self.write(held / "backup-manifest.json", json.dumps(manifest))
+
+                    result = self.publish()
+
+                    self.assertEqual((held / "sd.db").read_text(), "the older good copy")
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn(f"{held} holds run {run}, not {self.HERE}", result.stderr)
+                    self.assert_copied(self.SUFFIXED, self.OLDER)
+
+    def test_a_local_nested_run_id_proves_no_match(self) -> None:
+        held = self.snapshot(self.nas / self.OLDER, self.OTHER, "the older good copy")
+        self.write(self.root / self.OLDER / "backup-manifest.json",
+                   json.dumps({"run_id": self.HERE, "store": {"run_id": self.OTHER}}))
+
+        self.assert_collision(self.publish(), held)
+
+    def test_two_manifests_with_no_run_prove_no_match(self) -> None:
+        for folder in (self.root, self.nas):
+            self.snapshot(folder / self.OLDER, "", f"in {folder.name}")
+
+        result = self.publish()
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual((self.nas / self.OLDER / "sd.db").read_text(), "in the nas")
 
     def stub(self, tool: str, body: str) -> str:
         """A PATH whose `tool` runs `body` first, then the real one."""

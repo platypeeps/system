@@ -42,29 +42,35 @@ share() { rc=0; st_bounded "${MIRROR_SYNC_PROBE_TIMEOUT:-60}" "$@" || rc=$?
   [ $rc -ne 124 ] || { echo "!!! NAS folder does not answer: $*" >&2; exit 75; }; return $rc; }
 
 day="[0-9]{4}-[0-9]{2}-[0-9]{2}([.][0-9]+)?"
-run='s/.*"run_id": *"\([0-9a-f]\{32\}\)".*/\1/p'
+# Print the run a manifest on stdin names, its own top-level key alone, or
+# "unknown". It reads stdin, as launchd may refuse python a path on a volume.
+run='import json, re, sys
+try: m = json.loads(sys.stdin.buffer.read())
+except (ValueError, RecursionError): m = None
+r = m.get("run_id") if isinstance(m, dict) else None
+print(r if isinstance(r, str) and re.fullmatch("[0-9a-f]{32}", r) else "unknown")'
 dated() { grep -E "^$day\$" | sort -t. -k1,1r -k2,2nr; }
 has() { printf "%s\n" "$1" | grep -qxF -- "$2"; }
 # The run a NAS copy holds: "none" with no manifest, "unknown" when its
 # manifest names none. A listing that fails ends the run; it is not "none".
 held_run() { share sh -c "l=\$(ls -1 \"\$1\") || exit 1
   printf \"%s\n\" \"\$l\" | grep -qx backup-manifest.json || { echo none; exit 0; }
-  r=\$(sed -n \"\$2\" \"\$1/backup-manifest.json\") || exit 1; echo \"\${r:-unknown}\"" sh "$1" "$run"; }
+  exec python3 -I -c \"\$2\" < \"\$1/backup-manifest.json\"" sh "$1" "$run"; }
 bad=0
 # Nightly: end with code $1, or 1 after a conflict: the job passes a 75 as a skip.
 stop() { [ "$bad" -eq 0 ] || exit 1; exit "$1"; }
 # Nightly: whether NAS copy $2 may take local snapshot $1: it holds the same
 # run, or no file yet. Files with no manifest may be another run's only copy.
 same_run() {
-  id=$(sed -n "$run" "$1/backup-manifest.json") || id=
+  id=$(python3 -I -c "$run" < "$1/backup-manifest.json") || id=unknown
   there=$(held_run "$2") || stop $?
   if [ "$there" = none ]; then
     f=$(share find "$2" ! -type d -print -quit) || stop $?
     [ -n "$f" ] || return 0
     there=unknown
   fi
-  [ "$there" != "$id" ] || return 0
-  echo "!!! $2 holds run $there, not ${id:-unknown} of $1; both kept, nothing copied" >&2
+  [ "$there" = unknown ] || [ "$there" != "$id" ] || return 0
+  echo "!!! $2 holds run $there, not $id of $1; both kept, nothing copied" >&2
   return 1
 }
 
@@ -114,8 +120,8 @@ case "$mode" in
     for n in $(ls -1 "$1" 2>/dev/null | dated); do
       [ -f "$1/$n/backup-manifest.json" ] || continue
       expr "x${n%%.*}" ">" "x$cut" > /dev/null || continue
-      id=$(sed -n "$run" "$1/$n/backup-manifest.json")
-      [ -n "$id" ] || { echo "!!! $1/$n has no run id in its manifest; not copied" >&2; bad=1; continue; }
+      id=$(python3 -I -c "$run" < "$1/$n/backup-manifest.json")
+      [ "$id" != unknown ] || { echo "!!! $1/$n has no run id in its manifest; not copied" >&2; bad=1; continue; }
       old=
       if has "$held" "$n"; then
         ! has "$marks" "$n@$id" || continue
