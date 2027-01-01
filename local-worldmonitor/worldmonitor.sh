@@ -24,8 +24,10 @@ case "$1" in
   dev)
     app_dir
     cd "$APP_DIR"
-    case "${2:-full}" in
-      full)                                 exec npm run dev ;;
+    case "$2" in
+      "")                                   exec npm run dev ;;
+      # The plain dev script passes an inherited VITE_VARIANT on (sd:16733).
+      full)                                 exec env VITE_VARIANT=full npm run dev ;;
       tech|finance|happy|commodity|energy)   exec npm run "dev:$2" ;;
       *)
         echo "unknown variant '$2' — one of: full tech finance happy commodity energy" >&2
@@ -57,8 +59,8 @@ case "$1" in
 usage: worldmonitor.sh dev [variant]|build|preview|lint|test
 
   dev [variant]  run the Vite dev server on :3000 (DEV_PORT overrides).
-                 variant is one of: full (default) tech finance happy
-                 commodity energy
+                 variant is one of: full tech finance happy commodity
+                 energy; without one, VITE_VARIANT decides, else full
   build          production build (tsc + vite build, plus the blog and
                  corpus prebuild steps)
   preview        serve the last production build

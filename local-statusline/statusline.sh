@@ -168,15 +168,37 @@ except Exception: pass' "$stdin_file" 2>/dev/null || true)
   # Folding happens first so the email and warning see the final line count.
   # Falling back to line 1 keeps the warning visible if the HUD renders a
   # single line.
-  "$bun_bin" --env-file /dev/null "${plugin_dir}src/index.ts" < "$stdin_file" \
+  #
+  # Captured, not piped: awk would end the pipe with 0 after a crash (sd:16732).
+  hud=$("$bun_bin" --env-file /dev/null "${plugin_dir}src/index.ts" < "$stdin_file") || {
+    rc=$?
+    echo "statusline.sh: claude-hud exited $rc" >&2
+    exit "$rc"
+  }
+  [ -n "$hud" ] || return 0
+  printf '%s\n' "$hud" \
     | awk -v e="$email" -v l="$cpu" -v w="$warn" -v sep="$SEP" -v clabel="$COMPACTIONS_LABEL" -v tlabel="$TOKENS_LABEL" '
         # claude-hud hardcodes the "Weekly" usage label (i18n has no user
         # override); shorten it, and the "Fable weekly" window name, to W.
-        { gsub(/[Ww]eekly/, "W"); line[NR] = $0 }
+        # Only a whole word with a usage bar or a percentage after it is that
+        # label: a project or an account may be named weekly too (sd:16725).
+        # shortcut: default bar glyphs only; add a configured barFilled here.
+        BEGIN {
+          sgr = "\033\\[[0-9;]*m"
+          weekly = "(^| |" sgr ")[Ww]eekly:?(" sgr "| )+(█|░|[0-9]+%|--)"
+        }
+        {
+          out = ""
+          while (match($0, weekly)) {
+            hit = substr($0, RSTART, RLENGTH)
+            sub(/[Ww]eekly/, "W", hit)
+            out = out substr($0, 1, RSTART - 1) hit
+            $0 = substr($0, RSTART + RLENGTH)
+          }
+          line[NR] = out $0
+        }
         END {
           n = NR
-          if (n == 0) exit
-
           if (n >= 2) {
             bare = line[n]
             gsub(/\033\[[0-9;]*m/, "", bare)

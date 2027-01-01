@@ -2466,6 +2466,287 @@ class PruneReplaced(Fixture):
         self.assertTrue(stale.exists())
 
 
+class HourlyPublish(Fixture):
+    """`sd-backup-publish.sh hourly` skips a NAS copy only for the run it holds.
+
+    REGRESSION (sd:16743): a marker under the same dated name was proof
+    enough, so a folder of another run passed for this one's copy.
+    """
+
+    NAME = f"{datetime.datetime.now(datetime.UTC):%Y-%m-%d}.1"
+    HERE, OTHER = "a" * 32, "b" * 32
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.root, self.nas = self.work / "local root", self.work / "the nas"
+        self.nas.mkdir()
+        self.marks = self.nas / ".whole"
+
+    def snapshot(self, folder: Path, run: str, body: str) -> Path:
+        self.write(folder / "backup-manifest.json",
+                   json.dumps({"counts": {}, "run_id": run, "version": 1}) + "\n")
+        self.write(folder / "sd.db", body)
+        return folder
+
+    def publish(self, **extra: str) -> subprocess.CompletedProcess:
+        environment = {k: v for k, v in os.environ.items() if k not in SET_BY_CASE}
+        return subprocess.run(
+            ["/bin/sh", str(FOLDER / "sd-backup-publish.sh"), "hourly",
+             str(self.root), str(self.nas)],
+            capture_output=True, text=True, env={**environment, **extra},
+        )
+
+    def marked(self) -> list[str]:
+        return sorted(p.name for p in self.marks.iterdir())
+
+    def assert_collision(self, result: subprocess.CompletedProcess, held: Path) -> None:
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"{held} holds run {self.OTHER}, not {self.HERE}", result.stderr)
+        self.assertEqual((held / "sd.db").read_text(), "the older good copy")
+        self.assertIn(self.OTHER, (held / "backup-manifest.json").read_text())
+
+    def test_a_new_snapshot_is_marked_with_its_run_and_then_skipped(self) -> None:
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+
+        first = self.publish()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual((self.nas / self.NAME / "sd.db").read_text(), "this run")
+        self.assertEqual(self.marked(), [f"{self.NAME}@{self.HERE}"])
+
+        # The marker alone answers the next hour: no copy is read or synced.
+        (self.nas / self.NAME / "backup-manifest.json").unlink()
+        second = self.publish()
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertFalse((self.nas / self.NAME / "backup-manifest.json").exists())
+
+    def test_a_legacy_marker_over_another_run_fails_and_keeps_both(self) -> None:
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        held = self.snapshot(self.nas / self.NAME, self.OTHER, "the older good copy")
+        self.write(self.marks / self.NAME, "")
+
+        self.assert_collision(self.publish(), held)
+        self.assertEqual(self.marked(), [self.NAME])
+        # It is not silent the next hour either.
+        self.assert_collision(self.publish(), held)
+
+    def test_a_marker_of_another_run_fails_and_keeps_both(self) -> None:
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        held = self.snapshot(self.nas / self.NAME, self.OTHER, "the older good copy")
+        self.write(self.marks / f"{self.NAME}@{self.OTHER}", "")
+
+        self.assert_collision(self.publish(), held)
+        self.assertEqual(self.marked(), [f"{self.NAME}@{self.OTHER}"])
+
+    def test_an_unmarked_copy_of_another_run_is_not_overwritten(self) -> None:
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        held = self.snapshot(self.nas / self.NAME, self.OTHER, "the older good copy")
+
+        self.assert_collision(self.publish(), held)
+        self.assertEqual(self.marked(), [])
+
+    def test_a_stage_of_another_run_is_not_mixed_into(self) -> None:
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        held = self.snapshot(self.nas / ".incoming" / self.NAME, self.OTHER,
+                             "the older good copy")
+
+        self.assert_collision(self.publish(), held)
+        self.assertFalse((self.nas / self.NAME).exists())
+
+    def test_a_collision_does_not_hold_back_the_other_snapshots(self) -> None:
+        older = self.NAME
+        newest = self.NAME[:-1] + "2"
+        self.snapshot(self.root / newest, self.HERE, "this run")
+        self.snapshot(self.root / older, "c" * 32, "an older run")
+        held = self.snapshot(self.nas / newest, self.OTHER, "the older good copy")
+
+        self.assert_collision(self.publish(), held)
+        self.assertEqual((self.nas / older / "sd.db").read_text(), "an older run")
+        self.assertEqual(self.marked(), [f"{older}@{'c' * 32}"])
+
+    def test_a_legacy_marker_over_the_same_run_is_renewed_without_a_copy(self) -> None:
+        # The local snapshot was compressed since: a sync would put
+        # sd.db.zst beside the copy's sd.db.
+        source = self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        (source / "sd.db").rename(source / "sd.db.zst")
+        self.snapshot(self.nas / self.NAME, self.HERE, "this run")
+        self.write(self.marks / self.NAME, "")
+
+        result = self.publish()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.marked(), [f"{self.NAME}@{self.HERE}"])
+        self.assertFalse((self.nas / self.NAME / "sd.db.zst").exists())
+
+    def test_an_unmarked_copy_of_the_same_run_is_completed_and_marked(self) -> None:
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        self.snapshot(self.nas / self.NAME, self.HERE, "x")
+        (self.nas / self.NAME / "sd.db").unlink()
+
+        result = self.publish()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.nas / self.NAME / "sd.db").read_text(), "this run")
+        self.assertEqual(self.marked(), [f"{self.NAME}@{self.HERE}"])
+
+    def test_a_copy_stopped_before_its_manifest_is_completed(self) -> None:
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        (self.nas / self.NAME).mkdir()
+
+        result = self.publish()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.nas / self.NAME / "sd.db").read_text(), "this run")
+
+    def test_a_marked_copy_that_lost_its_manifest_is_not_overwritten(self) -> None:
+        # The marker proves a whole copy; no manifest says which run's.
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        for marker in (self.NAME, f"{self.NAME}@{self.OTHER}"):
+            with self.subTest(marker=marker):
+                shutil.rmtree(self.nas)
+                held = self.snapshot(self.nas / self.NAME, self.OTHER, "the older good copy")
+                (held / "backup-manifest.json").unlink()
+                self.write(self.marks / marker, "")
+
+                result = self.publish()
+
+                self.assertEqual((held / "sd.db").read_text(), "the older good copy")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"{held} holds run unknown, not {self.HERE}", result.stderr)
+                self.assertEqual([p.name for p in held.iterdir()], ["sd.db"])
+                self.assertEqual(self.marked(), [marker])
+
+    def test_a_gone_marker_does_not_hold_back_a_new_copy(self) -> None:
+        # The copy went, so its marker says nothing of the empty new stage.
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        self.write(self.marks / f"{self.NAME}@{self.OTHER}", "")
+
+        result = self.publish()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.nas / self.NAME / "sd.db").read_text(), "this run")
+        self.assertEqual(self.marked(), [f"{self.NAME}@{self.HERE}"])
+
+    def test_a_manifest_with_no_run_id_is_reported_on_either_side(self) -> None:
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        held = self.snapshot(self.nas / self.NAME, "not a run id", "the older good copy")
+        self.write(self.marks / self.NAME, "")
+        result = self.publish()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"{held} holds run unknown, not {self.HERE}", result.stderr)
+
+        self.snapshot(self.root / self.NAME, "", "this run")
+        result = self.publish()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"{self.root / self.NAME} has no run id in its manifest", result.stderr)
+        self.assertEqual((held / "sd.db").read_text(), "the older good copy")
+
+    def test_a_marker_whose_copy_is_gone_proves_nothing(self) -> None:
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        stage = self.nas / ".incoming" / self.NAME
+        for marker in (self.NAME, f"{self.NAME}@{self.HERE}"):
+            with self.subTest(marker=marker):
+                shutil.rmtree(self.nas)
+                self.write(self.marks / marker, "")
+                # A stopped stage of this run, its database not there yet.
+                (self.snapshot(stage, self.HERE, "") / "sd.db").unlink()
+
+                result = self.publish()
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual((self.nas / self.NAME / "sd.db").read_text(), "this run")
+
+    def test_markers_of_both_kinds_go_with_their_pruned_snapshot(self) -> None:
+        for name in ("2026-01-01.1", f"2026-01-01.2@{self.OTHER}", "notes@home"):
+            self.write(self.marks / name, "")
+
+        result = self.publish()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.marked(), ["notes@home"])
+
+
+class SystemConfigBackup(Fixture):
+    """`system-config-backup.sh` archives the folder the tools read.
+
+    REGRESSION (sd:16745): it always took `$HOME/.config/system`, so a machine
+    that moved its config root backed up a stale folder or none.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.home, self.out = self.work / "home", self.work / "the disk"
+        self.home.mkdir()
+
+    def backup(self, **extra: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["/bin/sh", str(FOLDER / "system-config-backup.sh"), "run"],
+            capture_output=True, text=True, cwd=self.work,
+            env={"PATH": os.environ["PATH"], "HOME": str(self.home),
+                 "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+                 "SYSTEM_CONFIG_BACKUP_DESTINATION": str(self.out), **extra},
+        )
+
+    def fill(self, root: Path, body: str) -> Path:
+        self.write(root / "a tool" / "pairs.conf", body)
+        self.write(root / ".hidden", body)
+        (root / "a tool" / "up").symlink_to("../.hidden")
+        (root / "a tool" / "here").symlink_to("./pairs.conf")
+        return root
+
+    def extracted(self) -> Path:
+        [archive] = self.out.iterdir()
+        back = self.work / "back"
+        shutil.rmtree(back, ignore_errors=True)
+        back.mkdir()
+        subprocess.run(["tar", "-xzf", str(archive), "-C", str(back)], check=True)
+        return back
+
+    def test_the_active_root_is_archived_under_system(self) -> None:
+        default = self.home / ".config" / "system"
+        cases = {
+            "default": (default, {}),
+            "xdg": (self.work / "xdg" / "system", {"XDG_CONFIG_HOME": str(self.work / "xdg")}),
+            "explicit": (self.work / "my config", {"SYSTEM_TOOLS_CONFIG": str(self.work / "my config"),
+                                                   "XDG_CONFIG_HOME": str(self.work / "xdg")}),
+            "relative": (self.work / "near", {"SYSTEM_TOOLS_CONFIG": "near"}),
+        }
+        for name, (root, _) in cases.items():
+            self.fill(root, name)
+        (self.work / "linked").symlink_to(self.work / "my config")
+        cases["linked"] = (self.work / "my config", {"SYSTEM_TOOLS_CONFIG": str(self.work / "linked")})
+        for name, (root, extra) in cases.items():
+            with self.subTest(name):
+                result = self.backup(**extra)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                back = self.extracted()
+                self.assertEqual([p.name for p in back.iterdir()], ["system"])
+                body = (root / ".hidden").read_text()
+                self.assertEqual((back / "system/.hidden").read_text(), body)
+                self.assertEqual((back / "system/a tool/pairs.conf").read_text(), body)
+                self.assertEqual(os.readlink(back / "system/a tool/up"), "../.hidden")
+                self.assertEqual(os.readlink(back / "system/a tool/here"), "./pairs.conf")
+
+    def test_a_missing_root_fails_by_name_and_writes_nothing(self) -> None:
+        self.fill(self.home / ".config" / "system", "stale")
+        for missing in (self.work / "gone", self.home / ".config/system/.hidden"):
+            with self.subTest(missing.name):
+                result = self.backup(SYSTEM_TOOLS_CONFIG=str(missing))
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"no config folder at {missing}", result.stderr)
+                self.assertFalse(self.out.exists())
+
+    def test_a_tar_that_fails_leaves_no_partial_file(self) -> None:
+        self.fill(self.home / ".config" / "system", "x")
+        stub = self.write(self.work / "bin" / "tar", '#!/bin/sh\n[ "$1" = --version ] && exit 0\n'
+                          'echo secret > "$2"\nexit 1\n')
+        stub.chmod(0o755)
+
+        result = self.backup(PATH=f"{stub.parent}:{os.environ['PATH']}")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(list(self.out.iterdir()), [])
+
+
 class OffsiteVerify(Fixture):
     """The check that has to report an absence nobody else would notice."""
 
@@ -2531,11 +2812,13 @@ class OffsiteVerify(Fixture):
             json.dumps(
                 {
                     "format": "sd-db-backup",
+                    "database": "sd.db",
                     "counts": counts,
                     "entries": self._entries(snapshot),
                 }
             )
         )
+        self.taken(snapshot, 0)
         # The hourly mirror's copy of a later run, as rsync leaves it: the
         # same files, with their times kept.
         shutil.copytree(snapshot, root / "sd-backups-hourly" / "2026-09-21.5")
@@ -2560,6 +2843,26 @@ class OffsiteVerify(Fixture):
             env=environment,
         )
 
+    def taken(self, snapshot: Path, hours: float, *, version: int | None = None) -> None:
+        """Date `snapshot` as the writer does: its run's checkpoint row."""
+        from sd_db import database, writes
+
+        run_id = os.urandom(16).hex()
+        when = datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=hours)
+        # A store of an older schema opens for writes only as its own build.
+        with unittest.mock.patch.object(database, "SCHEMA_VERSION",
+                                        version or database.SCHEMA_VERSION):
+            connection = database.connect(snapshot / "sd.db", home=self.work / "no-home")
+            try:
+                writes.record_state(connection, "checkpoint", key=run_id,
+                                    body={"at": when.isoformat()})
+                connection.execute("PRAGMA journal_mode = DELETE")
+            finally:
+                connection.close()
+        self.rewrite_manifest(snapshot, run_id=run_id,
+                              counts=self._writer_counts(snapshot / "sd.db"),
+                              entries=self._entries(snapshot))
+
     def age(self, path: Path, hours: float) -> None:
         when = time.time() - hours * 3600
         os.utime(path, (when, when))
@@ -2579,12 +2882,73 @@ class OffsiteVerify(Fixture):
         # The hourly mirror is the 1-hour recovery point (sd:4009). A copy
         # that stalled is reported the next run, not when a failover needs it.
         root = self.build_share()
-        self.age(root / "sd-backups-hourly" / "2026-09-21.5" / "sd.db", 4)
+        self.taken(root / "sd-backups-hourly" / "2026-09-21.5", 4)
 
         result = self.run_verify(root)
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("newest sd-backups-hourly snapshot is 4.0h old (limit 3h)", result.stderr)
+
+    def test_a_fresh_file_time_does_not_make_a_stale_copy_pass(self) -> None:
+        # REGRESSION (sd:16744): the age came from the mtime of sd.db on the
+        # share, which a copy or a touch renews, so a stalled copy passed.
+        for folder, name, hours, limit in (("sd-backups", "2026-09-21", 40, 36),
+                                           ("sd-backups-hourly", "2026-09-21.5", 4, 3)):
+            with self.subTest(folder):
+                shutil.rmtree(self.work / "share", ignore_errors=True)
+                shutil.rmtree(self.work / "home", ignore_errors=True)
+                root = self.build_share()
+                self.taken(root / folder / name, hours)
+                self.age(root / folder / name / "sd.db", 0)
+
+                result = self.run_verify(root)
+
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"newest {folder} snapshot is {hours}.0h old (limit {limit}h)",
+                              result.stderr)
+
+    def test_an_old_file_time_does_not_fail_a_recent_copy(self) -> None:
+        root = self.build_share()
+        self.age(root / "sd-backups-hourly" / "2026-09-21.5" / "sd.db", 400)
+
+        result = self.run_verify(root)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("newest sd-backups-hourly snapshot is 0.0h old (limit 3h)", result.stdout)
+
+    def test_a_checkpoint_in_the_future_fails_past_an_hour_of_skew(self) -> None:
+        root = self.build_share()
+        hourly = root / "sd-backups-hourly" / "2026-09-21.5"
+        self.taken(hourly, -0.5)
+        result = self.run_verify(root)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        self.taken(hourly, -5)
+        result = self.run_verify(root)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("newest sd-backups-hourly snapshot is dated 5.0h in the future",
+                      result.stderr)
+
+    def test_a_copy_with_no_checkpoint_evidence_has_an_unknown_age(self) -> None:
+        # A legacy record, a manifest that names no run, and a snapshot taken
+        # read-only before a migration: none falls back to the file's time.
+        cases = {"no row for its run": {"run_id": "f" * 32}, "no run id": {"run_id": None},
+                 "no database name": {"database": None},
+                 "read-only": {"run_id": "f" * 32, "checkpoint": False}}
+        root = self.build_share()
+        for name, changes in cases.items():
+            with self.subTest(name):
+                hourly = root / "sd-backups-hourly" / "2026-09-21.5"
+                self.rewrite_manifest(hourly, **{"database": "sd.db", **changes})
+
+                result = self.run_verify(root)
+
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("newest sd-backups-hourly snapshot's age is unknown: ", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                # The restore checks still run, and still answer.
+                self.assertIn("a full restore of 2026-09-21.5 into a throwaway home",
+                              result.stdout + result.stderr)
 
     def full_copy_ran(self, started_hours: float, ended_hours: float) -> None:
         """nas-full-copy's state as its run leaves it: `target` written as
@@ -2600,7 +2964,7 @@ class OffsiteVerify(Fixture):
         # sd:14470: the hourly NAS copy skips while nas-full-copy writes
         # (23:00-05:00), so at 05:12 the copy is about 6 h old every night.
         root = self.build_share()
-        self.age(root / "sd-backups-hourly" / "2026-09-21.5" / "sd.db", 6.4)
+        self.taken(root / "sd-backups-hourly" / "2026-09-21.5", 6.4)
         self.full_copy_ran(started_hours=6.2, ended_hours=0.2)
 
         result = self.run_verify(root)
@@ -2621,7 +2985,7 @@ class OffsiteVerify(Fixture):
                 shutil.rmtree(self.work / "share", ignore_errors=True)
                 shutil.rmtree(self.work / "home", ignore_errors=True)
                 root = self.build_share()
-                self.age(root / "sd-backups-hourly" / "2026-09-21.5" / "sd.db", 6.4)
+                self.taken(root / "sd-backups-hourly" / "2026-09-21.5", 6.4)
                 if window:
                     self.full_copy_ran(*window)
                 result = self.run_verify(root)
@@ -2634,7 +2998,7 @@ class OffsiteVerify(Fixture):
         # verify at 02:00. The copy went stale at 01:50, long after the
         # window ended, so the window explains nothing.
         root = self.build_share()
-        self.age(root / "sd-backups-hourly" / "2026-09-21.5" / "sd.db", 3.17)
+        self.taken(root / "sd-backups-hourly" / "2026-09-21.5", 3.17)
         self.full_copy_ran(started_hours=3.0, ended_hours=2.75)
 
         result = self.run_verify(root)
@@ -2646,7 +3010,7 @@ class OffsiteVerify(Fixture):
     def test_the_nightly_copy_keeps_its_own_limit(self) -> None:
         # A nightly snapshot 30 hours old is one missed night, not a stall.
         root = self.build_share()
-        self.age(root / "sd-backups" / "2026-09-21" / "sd.db", 30)
+        self.taken(root / "sd-backups" / "2026-09-21", 30)
 
         result = self.run_verify(root)
 
@@ -2945,8 +3309,7 @@ class OffsiteVerify(Fixture):
         (snapshot / "sd.db").unlink()
         self.make_database(snapshot / "sd.db", version=SCHEMA_VERSION - 1)
         # The writer that took it counted the tables that version had.
-        self.rewrite_manifest(snapshot, counts=self._writer_counts(snapshot / "sd.db"),
-                              entries=self._entries(snapshot))
+        self.taken(snapshot, 0, version=SCHEMA_VERSION - 1)
 
         result = self.run_verify(root)
 

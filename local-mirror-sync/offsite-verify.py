@@ -19,7 +19,9 @@ as a failure when it cannot.
 The database snapshots are the only thing on the share it checks: the newest
 nightly one in `sd-backups/`, and the newest hourly one in `sd-backups-hourly/`,
 which must be at most 3 hours old (sd:4009), or 3 hours past the end of a
-nas-full-copy run that held the share while it went stale (sd:14470). The repos
+nas-full-copy run that held the share while it went stale (sd:14470). The age
+is the run's checkpoint in the copied database, not the file's time on the
+share (sd:16744); a copy with no such row, or one in the future, fails. The repos
 mirror that used to be here, with its sampled byte comparison, was retired on
 2026-09-23: the repo fleet now goes to a USB disk attached to this Mac, which
 the `repos-mirror` job writes and nothing here reads.
@@ -149,6 +151,10 @@ class Report:
         return condition
 
 
+#: A checkpoint this far ahead of this machine's clock is skew; past it, no time to trust.
+SKEW_HOURS = 1.0
+
+
 def _age_hours(when: datetime, now: datetime) -> float:
     return (now - when).total_seconds() / 3600.0
 
@@ -189,6 +195,51 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _check_age(copy: Path, manifest: dict, folder: str, report: Report, *, max_age_hours: float,
+               now: datetime, held: tuple[datetime, datetime] | None) -> None:
+    """Hold the snapshot to its limit by its run's checkpoint, read from the local `copy` of its database.
+
+    The checkpoint row is the recovery point. The file's time on the share is
+    not: a copy or a touch renews it, and a stalled copy passed (sd:16744).
+    """
+    try:
+        # Private, but the pack's one reader of that row; an import that
+        # fails is a failed run here, never a fall back to the file's time.
+        from sd_db.backup import _taken_at
+        from sd_db.errors import BackupError
+    except ImportError as error:
+        report.fail(f"the sd_db checkpoint reader could not be imported ({error})")
+        return
+    try:
+        (copy.parent / "backup-manifest.json").write_text(json.dumps(manifest))
+        taken = _taken_at(copy.parent)
+    except (BackupError, OSError) as error:
+        report.fail(f"newest {folder} snapshot's age is unknown: {error}")
+        return
+    age = _age_hours(taken, now)
+    if age < -SKEW_HOURS:
+        report.fail(f"newest {folder} snapshot is dated {-age:.1f}h in the future; its age is unknown")
+        return
+    # A window that spans the moment this copy went stale held the copies
+    # that should have replaced it: count from its end. A window that ended
+    # before that deadline explains nothing, and one that ends in the
+    # future is a clock to distrust, not a reason.
+    if held and age > max_age_hours \
+            and _age_hours(taken, held[0]) <= max_age_hours < _age_hours(taken, held[1]) \
+            and held[1] <= now:
+        since = _age_hours(held[1], now)
+        report.check(
+            since <= max_age_hours,
+            f"newest {folder} snapshot is {age:.1f}h old; nas-full-copy held the share"
+            f" until {since:.1f}h ago (limit {max_age_hours:.0f}h)",
+        )
+    else:
+        report.check(
+            age <= max_age_hours,
+            f"newest {folder} snapshot is {max(age, 0):.1f}h old (limit {max_age_hours:.0f}h)",
+        )
 
 
 def verify_database(root: Path, report: Report, *, max_age_hours: float, now: datetime,
@@ -234,27 +285,6 @@ def verify_database(root: Path, report: Report, *, max_age_hours: float, now: da
         ):
             return
 
-    taken = datetime.fromtimestamp(database.stat().st_mtime, UTC)
-    age = _age_hours(taken, now)
-    # A window that spans the moment this copy went stale held the copies
-    # that should have replaced it: count from its end. A window that ended
-    # before that deadline explains nothing, and one that ends in the
-    # future is a clock to distrust, not a reason.
-    if held and age > max_age_hours \
-            and _age_hours(taken, held[0]) <= max_age_hours < _age_hours(taken, held[1]) \
-            and held[1] <= now:
-        since = _age_hours(held[1], now)
-        report.check(
-            since <= max_age_hours,
-            f"newest {folder} snapshot is {age:.1f}h old; nas-full-copy held the share"
-            f" until {since:.1f}h ago (limit {max_age_hours:.0f}h)",
-        )
-    else:
-        report.check(
-            age <= max_age_hours,
-            f"newest {folder} snapshot is {age:.1f}h old (limit {max_age_hours:.0f}h)",
-        )
-
     try:
         manifest = json.loads(manifest_path.read_text())
     except (OSError, ValueError) as error:
@@ -292,7 +322,7 @@ def verify_database(root: Path, report: Report, *, max_age_hours: float, now: da
     # everything after this point reads that copy -- never the original.
     work = Path(tempfile.mkdtemp(prefix="offsite-verify-"))
     try:
-        restored = work / "restored.db"
+        restored = work / "sd.db"  # the name its manifest gives it
         try:
             shutil.copyfile(database, restored)
         except OSError as error:
@@ -331,6 +361,8 @@ def verify_database(root: Path, report: Report, *, max_age_hours: float, now: da
         report.ok(
             f"the sd_db restore validator accepts the restored copy (schema v{check.version})"
         )
+        _check_age(restored, manifest, folder, report,
+                   max_age_hours=max_age_hours, now=now, held=held)
 
         # Both directions. The writer counts every table the snapshot holds
         # (`_counts` in sd_db.backup, the same function the validator's
