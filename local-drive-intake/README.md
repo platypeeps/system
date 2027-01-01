@@ -130,6 +130,11 @@ reorganisation that could not be paired unambiguously still arrives readable.
 being signed out looks exactly like every file having been deleted. Reporting
 that as "nothing new" would be a silent failure on the one day it matters.
 
+**A folder or file that refuses a read makes the scan incomplete** (sd:16692).
+`fetch` names up to five such paths, keeps their last known state and exits 1.
+It still logs what changed in the folders it could read. A first run that
+cannot read every path records no baseline.
+
 ## Routes
 
 Four, from the plan it was built for. Rules live in the conf, first match

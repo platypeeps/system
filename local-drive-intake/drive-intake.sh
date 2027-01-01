@@ -37,10 +37,12 @@ usage: drive-intake.sh fetch|peek|report|stamp|status|test
             path, size and modification time, and APPEND what is new, modified
             or moved to the arrivals log. The first run records a baseline and
             logs nothing, because 2,892 files being new is not news.
-            exit 0 changed, 3 unchanged, 1 error
+            A path it cannot read keeps its last known state and exits 1;
+            a first run that cannot read every path records no baseline.
+            exit 0 changed, 3 unchanged, 1 error or an incomplete scan
   peek      say what a fetch would find, and change nothing. This is the verb
             to type when you only want to look, because fetch advances state.
-            exit 0 something to find, 3 nothing, 1 error
+            exit 0 something to find, 3 nothing, 1 error or an incomplete scan
   report    print undelivered arrivals grouped by route. Reading never marks
             anything delivered. --all includes rows already delivered.
             exit 0 something to show, 3 nothing, 1 no log yet

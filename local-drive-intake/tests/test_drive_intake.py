@@ -488,6 +488,86 @@ class TestArrivalsBeforeState(Harness):
         self.assertEqual(pending, ["late.pdf"])
 
 
+class TestPartialScan(Harness):
+    """sd:16692. A folder that could not be read walked as empty, so its files
+    left the baseline and came back as arrivals once access returned."""
+
+    def deny(self, rel, mode=0o000):
+        path = self.source / rel
+        path.chmod(mode)
+        self.addCleanup(path.chmod, 0o700)
+        return path
+
+    def baseline(self):
+        self.make("top.pdf")
+        self.make("Board/kept.pdf")
+        self.make("Board/deep/kept.pdf")
+        self.make("Board-2/beside.pdf")
+        self.assertEqual(self.run_verb("fetch")[0], di.EXIT_NONE)
+
+    def arrivals(self):
+        return [(r["rel_path"], r["change"]) for r in di.read_arrivals(self.state / "arrivals.csv")]
+
+    def test_files_behind_a_denied_folder_do_not_arrive_when_it_returns(self):
+        # 0o400 lists the names and refuses each stat; the others refuse the listing.
+        for rel, mode in ((".", 0o000), ("Board", 0o000), ("Board", 0o400), ("Board/deep", 0o000)):
+            with self.subTest(rel=rel, mode=oct(mode)):
+                self.setUp()
+                self.baseline()
+                before = di.read_state(self.state / "intake-state.csv")
+                path = self.deny(rel, mode)
+                for verb in ("peek", "fetch"):
+                    code, text = self.run_verb(verb)
+                    self.assertEqual(code, di.EXIT_ERROR, text)
+                    self.assertIn("incomplete scan", text)
+                    self.assertIn(f"[test] {rel}", text)
+                self.assertEqual(di.read_state(self.state / "intake-state.csv"), before)
+                path.chmod(0o700)
+                self.assertEqual(self.run_verb("fetch")[0], di.EXIT_NONE)
+                self.assertEqual(self.arrivals(), [])
+
+    def test_real_changes_still_arrive_on_both_sides_of_a_partial_scan(self):
+        self.baseline()
+        path = self.deny("Board")
+        self.make("readable.pdf")
+        (self.source / "Board-2/beside.pdf").unlink()
+        code, text = self.run_verb("fetch")
+        self.assertEqual(code, di.EXIT_ERROR, text)
+        self.assertIn("1 changed", text)
+        self.assertEqual(self.arrivals(), [("readable.pdf", "new")])
+        path.chmod(0o700)
+        self.make("Board/kept.pdf", "edited while denied")
+        self.make("Board/new.pdf")
+        self.assertEqual(self.run_verb("fetch")[0], di.EXIT_FOUND)
+        self.assertEqual(self.arrivals(), [("readable.pdf", "new"), ("Board/kept.pdf", "modified"),
+                                           ("Board/new.pdf", "new")])
+        # What a readable folder lost is gone; only the denied one's rows were kept.
+        self.assertNotIn(("test", "Board-2/beside.pdf"), di.read_state(self.state / "intake-state.csv"))
+
+    def test_a_file_behind_a_denied_folder_is_no_move(self):
+        self.baseline()
+        kept = self.source / "Board/kept.pdf"
+        copy = self.make("Inbox/kept.pdf")
+        os.utime(copy, ns=(kept.stat().st_atime_ns, kept.stat().st_mtime_ns))
+        self.deny("Board")
+        self.run_verb("fetch")
+        self.assertEqual(self.arrivals(), [("Inbox/kept.pdf", "new")])
+
+    def test_an_incomplete_first_scan_records_no_baseline(self):
+        self.make("top.pdf")
+        self.make("Board/kept.pdf")
+        path = self.deny("Board")
+        for verb in ("peek", "fetch"):
+            code, text = self.run_verb(verb)
+            self.assertEqual(code, di.EXIT_ERROR, text)
+            self.assertIn("no baseline", text)
+        self.assertFalse((self.state / "intake-state.csv").exists())
+        path.chmod(0o700)
+        code, text = self.run_verb("fetch")
+        self.assertEqual(code, di.EXIT_NONE)
+        self.assertIn("baseline established: 2 files", text)
+
+
 class TestStateLock(Harness):
     """NEW (sd:8806). stamp rewrites the log whole, so a fetch appending
     meanwhile loses its rows. Both take one lock on the state folder."""
