@@ -51,9 +51,6 @@ EXIT_FOUND = 0
 EXIT_NONE = 3
 EXIT_ERROR = 1
 
-#: Unread paths a partial scan names; the count covers the rest.
-UNREAD_SHOWN = 5
-
 STATE_COLUMNS = ("root", "rel_path", "size", "mtime_ns", "seen_at")
 
 # The arrivals log is append-only, and `reported_at` is why. A report that was
@@ -238,7 +235,7 @@ def walk(root: Root) -> tuple[list[Entry], list[str]]:
                 continue
             found.append(Entry(root.label, rel, info.st_size, info.st_mtime_ns))
     found.sort(key=lambda e: (e.root, e.rel_path))
-    return found, sorted(unread)
+    return found, unread
 
 
 # ------------------------------------------------------------------ state
@@ -593,7 +590,7 @@ def survey(
     state = read_state(state_path)
     if unread:
         print(f"error: incomplete scan, {len(unread)} path(s) could not be read:", file=out)
-        for label, rel in sorted(unread)[:UNREAD_SHOWN]:
+        for label, rel in sorted(unread)[:5]:
             print(f"  [{label}] {rel}", file=out)
         entries.extend(
             Entry(label, rel, size, mtime) for (label, rel), (size, mtime) in state.items()
