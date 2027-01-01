@@ -64,8 +64,8 @@ usage: workspace-mcp.sh status|watch|update|test|help
            checkout's scripts/launchd/restart.sh and wait for `status` 0,
            up to WORKSPACE_MCP_RESTART_WAIT on the clock, probes included.
            When one of these fails, go back to the commit before, sync,
-           restart and exit 1. A conflict names its files and changes nothing; a dirty checkout, or one on
-           no branch, is refused. The next run proves or rolls back a merge
+           restart and exit 1. A conflict names its files and changes
+           nothing; a dirty checkout, or one on no branch, is refused. The next run proves or rolls back a merge
            an interrupted run left, and syncs and restarts first when the
            branch is not at the commit last proven to serve. Never pushes. Exits 0 when updated, up
            to date, or the agent is not loaded here. The weekly
