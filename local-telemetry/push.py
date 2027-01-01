@@ -15,7 +15,9 @@ to storage/raw/metrics.jsonl. Sources, each its own resource (service.name):
 The database sources run on the hub alone (no ~/.config/sd/hub.json): a
 satellite reads the hub's rows, and both sending them would count twice.
 
-state/push-cursor.json holds how far each event source got. It moves only
+state/push-cursor.json holds how far each event source got: for builds and
+shipped items the events of the last minutes, so one that commits late still
+goes (`unsent`). It moves only
 after the collector took every point and no source failed, so a failed or stopped run sends the
 same points again; a point is the same point twice (same time, same
 attributes), so a reader keeps one. A lock keeps two runs from both sending.
@@ -138,9 +140,32 @@ def host_source(errors):
     return source
 
 
-def after(key, mark):
-    """True when the event KEY, a (time ns, id) pair, comes after MARK."""
-    return mark is None or (int(key[0]), key[1]) > (int(mark[0]), mark[1])
+#: How long after the newest event an older one may still commit. A writer
+#: stamps its time, then may wait a minute for the database's lock.
+OVERLAP = 300 * 10**9
+
+
+def unsent(rows, column, mark):
+    """The (time, row) pairs of ROWS that MARK does not hold, and the mark that holds them all.
+
+    MARK is each [time ns, id] of the last OVERLAP up to the newest event, so
+    an id that commits late, in the newest one's second or a little before, is
+    still new, and goes once (sd:16705). Before that a mark was the newest
+    [time, id] alone: all up to that pair counts as sent."""
+    old = bool(mark) and not isinstance(mark[0], list)
+    held = {(int(at), event) for at, event in ([mark] if old else mark or ())}
+    newest = max(held, default=None)
+    new, seen = [], set(held)
+    for row in rows:
+        at = ns(row[column])
+        if at is None:
+            continue
+        key = (int(at), row["id"])
+        seen.add(key)
+        if newest is None or (key > newest if old else key[0] >= newest[0] - OVERLAP and key not in held):
+            new.append((at, row))
+    floor = max(seen)[0] - OVERLAP if seen else 0
+    return new, [[str(at), event] for at, event in sorted(seen) if at >= floor]
 
 
 def pack_library():
@@ -161,36 +186,21 @@ def sd_sources(cursor, errors):
     sd_db, reads = pack_library()
     conn = sd_db.connect(DB, write=False)
     try:
-        mark = cursor.get("build")
-        last = mark
-        for row in conn.execute(
+        ended, moved["build"] = unsent(conn.execute(
                 "SELECT build.id, build.item, build.status, build.started, build.ended, item.repo "
                 "FROM build LEFT JOIN item ON item.id = build.item "
-                "WHERE build.scope = 'build' AND build.ended IS NOT NULL"):
-            start, end = ns(row["started"]), ns(row["ended"])
-            if end is None or not after((end, row["id"]), mark):
-                continue
+                "WHERE build.scope = 'build' AND build.ended IS NOT NULL"), "ended", cursor.get("build"))
+        for end, row in ended:
+            start = ns(row["started"])
             if start is not None:
                 lane.point("sd.build.duration", "s", (int(end) - int(start)) / 1e9, end,
                            build=row["id"], item=row["item"], status=row["status"], repo=row["repo"])
-            if last is None or after((end, row["id"]), last):
-                last = [end, row["id"]]
-        if last is not None:
-            moved["build"] = last
 
-        mark = cursor.get("shipped")
-        last = mark
-        shipped = {}
-        for row in conn.execute(
+        landed, moved["shipped"] = unsent(conn.execute(
                 "SELECT item.id, item.repo, item.shipped_at, MAX(build.ended) AS built FROM item "
                 "LEFT JOIN build ON build.item = item.id AND build.scope = 'build' AND build.status = 'done' "
-                "WHERE item.shipped_at IS NOT NULL GROUP BY item.id"):
-            at = ns(row["shipped_at"])
-            if at is None or not after((at, row["id"]), mark):
-                continue
-            shipped[row["id"]] = (at, row)
-            if last is None or after((at, row["id"]), last):
-                last = [at, row["id"]]
+                "WHERE item.shipped_at IS NOT NULL GROUP BY item.id"), "shipped_at", cursor.get("shipped"))
+        shipped = {row["id"]: (at, row) for at, row in landed}
         # An item the pack holds no run or pass for had no round and cost nothing.
         costs = reads.review_costs(conn, list(shipped)) if shipped else {}
         for item, (at, row) in shipped.items():
@@ -202,8 +212,6 @@ def sd_sources(cursor, errors):
                 lane.point(f"sd.item.review_rounds.{key}" if key != "rounds" else "sd.item.review_rounds", "1",
                            cost.get(key), at, item=item, repo=row["repo"])
             lane.point("sd.item.cost", "USD", cost.get("usd"), at, item=item, repo=row["repo"])
-        if last is not None:
-            moved["shipped"] = last
 
         mark = cursor.get("meter")
         for row in conn.execute(
@@ -240,6 +248,12 @@ def gate(source, errors):
             errors.append(f"sd gate status: no {key} list")
 
 
+def is_event(value):
+    """True for a [time ns, id] pair, the time a string of digits."""
+    return (isinstance(value, list) and len(value) == 2 and isinstance(value[0], str)
+            and value[0].isdecimal() and type(value[1]) is int)
+
+
 def read_cursor(path):
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
@@ -251,9 +265,9 @@ def read_cursor(path):
         sys.exit(f"local-telemetry: FAIL — {path} is not a JSON object; fix or remove it")
     for key in ("build", "shipped"):
         mark = value.get(key)
-        if mark is not None and not (isinstance(mark, list) and len(mark) == 2
-                                     and str(mark[0]).isdigit() and type(mark[1]) is int):
-            sys.exit(f"local-telemetry: FAIL — {path} {key} is not [time, id]; fix or remove it")
+        # The newest [time, id] alone is the shape before sd:16705.
+        if mark is not None and not (is_event(mark) or isinstance(mark, list) and all(map(is_event, mark))):
+            sys.exit(f"local-telemetry: FAIL — {path} {key} is not a list of [time, id]; fix or remove it")
     if value.get("meter") is not None and type(value["meter"]) is not int:
         sys.exit(f"local-telemetry: FAIL — {path} meter is not an id; fix or remove it")
     return value

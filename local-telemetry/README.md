@@ -46,7 +46,9 @@ Run it every ten minutes (sd:13542) with
 `<config>/cron-jobs/jobs/`. Build and ship events go once each:
 `state/push-cursor.json` moves only after the collector took the request
 and no source failed, so a failed run sends the same points again (same
-time, same labels). A satellite sends host readings alone: the hub's
+time, same labels). It lists the events of the last five minutes before
+the newest, so one that commits late still goes; one that commits later
+than that is lost. A satellite sends host readings alone: the hub's
 push covers the database.
 
 Host readings come from the Mac, not the collector's `hostmetrics`
