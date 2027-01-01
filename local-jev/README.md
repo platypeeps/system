@@ -254,9 +254,9 @@ installed copy (sd:3279). `jev.sh` still picks `PYTHON`, `SD_DB_PYTHON`, then
 the command pack's venv, then `python3`; the interpreter no longer decides
 which `sd_db` runs.
 
-Name yourself, or the row is named after the program that ran `jev`
-(`jev.sh` reads its command line with `ps`), and `unknown` only when that
-fails too:
+Name yourself, or the row is named after the program that ran `jev`: for a
+script its interpreter, as `jev.sh` asks `ps` for the program alone, never its
+arguments, which can hold a secret. It is `unknown` when that fails too:
 
     jev noul 'is it?' --caller local-adversarial-gate --stage JEV_ADVERSARIAL_GATE
 

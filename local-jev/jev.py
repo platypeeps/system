@@ -642,32 +642,9 @@ def whose(args, env, field: str) -> str:
     variable = {"caller": "JEV_CALLER", "stage": "JEV_STAGE"}[field]
     found = named(getattr(args, field, None)) or named(env.get(variable))
     if found is None and field == "caller":
-        found = named(program_of(parent_args()))
+        # `jev.sh` looks the program up before its `exec`; a login `-zsh` is `zsh`.
+        found = named(os.path.basename(env.get("JEV_PARENT_PROGRAM", "").strip().lstrip("-")))
     return found or UNNAMED
-
-
-#: Words that run a program rather than being one, skipped when naming it.
-RUNNERS = {"env", "sh", "bash", "zsh", "dash", "uv", "node", "nohup", "exec"}
-
-
-def parent_args() -> str | None:
-    """The command line of the process that ran `jev`, which `jev.sh` looks up
-    before its `exec` when the call names no caller, or nothing."""
-    return os.environ.get("JEV_PARENT_ARGS", "").strip() or None
-
-
-def program_of(args: str | None) -> str | None:
-    """The script a command line runs, else its interpreter: `python3 -u
-    /x/run.py --all` is `run.py`, a login `-zsh` is `zsh`."""
-    if not args:
-        return None
-    first, *rest = args.split()
-    for word in (first.lstrip("-"), *rest):
-        name = os.path.basename(word)
-        if word.startswith("-") or "=" in word or name in RUNNERS or name.startswith("python"):
-            continue
-        return name
-    return os.path.basename(first.lstrip("-"))
 
 
 def load_avg() -> float | None:

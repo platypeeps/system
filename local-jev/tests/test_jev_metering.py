@@ -1175,24 +1175,23 @@ class WhereTheCallCameFrom(MeteringCase):
         self.assertEqual(events[-1]["location"], "~/repos/thing")
 
     def test_an_unnamed_caller_is_named_after_its_parent_program(self):
-        with unittest.mock.patch.object(
-                jev, "parent_args", lambda: "/usr/bin/python3 -u /opt/x/trace-classifier.py --all"):
-            events = self.written(["noul", "is it?"], Path.cwd())
-        self.assertEqual(events[-1]["caller"], "trace-classifier.py")
+        for program, want in (("/opt/x/trace-classifier", "trace-classifier"),
+                              ("/Applications/An App.app/Contents/MacOS/app", "app"),
+                              ("/opt/An App", jev.UNNAMED)):
+            with self.subTest(program=program):
+                events = self.written(["noul", "is it?"], Path.cwd(), JEV_PARENT_PROGRAM=program)
+                self.assertEqual(events[-1]["caller"], want)
 
     def test_an_interactive_shell_is_named_as_the_shell(self):
-        with unittest.mock.patch.object(jev, "parent_args", lambda: "-zsh"):
-            events = self.written(["noul", "is it?"], Path.cwd())
+        events = self.written(["noul", "is it?"], Path.cwd(), JEV_PARENT_PROGRAM="-zsh")
         self.assertEqual(events[-1]["caller"], "zsh")
 
     def test_a_named_caller_is_kept(self):
-        with unittest.mock.patch.object(jev, "parent_args", lambda: "sh /x/other.sh"):
-            events = self.written(["noul", "is it?", "--caller", "sd-review"], Path.cwd())
+        events = self.written(["noul", "is it?", "--caller", "sd-review"], Path.cwd(), JEV_PARENT_PROGRAM="/bin/sh")
         self.assertEqual(events[-1]["caller"], "sd-review")
 
     def test_a_parent_that_cannot_be_read_is_unknown(self):
-        with unittest.mock.patch.object(jev, "parent_args", lambda: None):
-            events = self.written(["noul", "is it?"], Path.cwd())
+        events = self.written(["noul", "is it?"], Path.cwd(), JEV_PARENT_PROGRAM="")
         self.assertEqual(events[-1]["caller"], jev.UNNAMED)
 
 
