@@ -93,7 +93,7 @@ throttled away looks absent, and absent used to mean deleted from the state
 file, so the next run reported that thread as newly arrived. A digest that
 invents arrivals is worse than one that misses them.
 
-Three changes, because one was not enough:
+Four changes, because one was not enough:
 
 - **The batch is 10, not 25.** Measured: three consecutive runs at 10 returned
   104 messages and 0 throttled ids, every time.
@@ -102,6 +102,11 @@ Three changes, because one was not enough:
 - **State is merged, never replaced.** A thread this run did not see keeps its
   row. Absence is not evidence that a thread is gone, and the only cost of
   keeping a stale row is one line of CSV.
+- **A recorded message is replaced only by a newer one** (sd:16693). A fetch
+  that lost a thread's newest message still saw its older ones, saved one of
+  them, and the next full fetch reported the newest again. The check runs under
+  the state lock, so a slow fetch cannot undo a faster one either. Newer is the
+  `Date` header, then Gmail's growing message id.
 
 If ids are still throttled after the retries, the run says so and carries on.
 A transient rate limit must not exit non-zero: the same alarm-fatigue rule that
