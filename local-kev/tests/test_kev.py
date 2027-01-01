@@ -50,14 +50,15 @@ def free_port():
 
 
 def cards(run):
-    """What Kev d65de5c answers at /v1/models when it serves RUN."""
+    """What Kev d65de5c answers at /v1/models when it serves RUN, less the
+    second card, which has TypeSafe's model name and is the same otherwise."""
     card = {"description": f"Kev pointer head on example/base, serving {run} at temperature 1.00",
             "release_date": "2026-01-01", "run": run, "base": "example/base", "lora": True, "device": "mps",
             "backend": "torch", "dtype": "torch.bfloat16", "temperature": 1.0, "max_state_tokens": 32768,
             "truncate_states": False, "cuda_graphs": None,
             "prefix_cache": {"size": 4, "hits": 0, "misses": 0, "cached_states": 0},
             "batches": {"count": 0, "requests": 0, "queued": 0}}
-    return json.dumps({"models": [{"name": name, **card} for name in ("kev-latest", "jev-latest")]}).encode()
+    return json.dumps({"models": [{"name": "kev-latest", **card}]}).encode()
 
 
 class Answer(http.server.BaseHTTPRequestHandler):
