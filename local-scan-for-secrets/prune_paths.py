@@ -8,11 +8,15 @@ A path goes from find to its deletion NUL-delimited, as a name may hold a
 newline. S4S_APPLY=1 deletes; anything else prints the plan alone.
 Exits 0 when there was nothing, 3 when there was something, 1 when a
 deletion failed or find could not read all of a folder (sd:16718); what it
-did read is still pruned.
+did read is still pruned. Errors of find, and of a session file's deletion,
+name the folder given and the system's reason, never the path: a name can hold
+a credential, `prune` reads no store to mask it by, and the nightly report
+quotes them.
 """
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import stat
@@ -20,6 +24,7 @@ import subprocess
 import sys
 
 BUILDS = (".build", ".next", ".nuxt", ".output")
+REASONS = {os.strerror(number) for number in errno.errorcode}
 
 
 def shown(path: str) -> str:
@@ -27,17 +32,19 @@ def shown(path: str) -> str:
     return path if path.isprintable() else ascii(path)
 
 
-def find(*args: str) -> tuple[list[str], bool]:
-    """What find names, and whether it read everything; it says what it did not."""
-    done = subprocess.run(["find", *args], capture_output=True, env={**os.environ, "LC_ALL": "C"})
+def find(folder: str, *args: str) -> tuple[list[str], bool]:
+    """What find names in `folder`, and whether it read everything; it says why not."""
+    done = subprocess.run(["find", folder, *args], capture_output=True, env={**os.environ, "LC_ALL": "C"})
     # An error can name a path that holds a newline: split before `find: ` only.
     said = [error for error in re.split(r"\n(?=find: )", os.fsdecode(done.stderr).strip()) if error]
     # Its tool deleted the path, or filled the empty folder, since find listed it.
     errors = [error for error in said if not error.endswith((": No such file or directory", ": Directory not empty"))]
     if done.returncode < 0 or (done.returncode and not said):
-        errors.append(f"find exited {done.returncode}")
-    for error in errors:
-        print(f"  could not read all: {shown(error)}", file=sys.stderr)
+        errors.append("")
+    # Only text that is a system reason whole is shown; any other can be a path.
+    reasons = [error.rpartition(": ")[2] for error in errors]
+    for why in dict.fromkeys(why if why in REASONS else f"find exited {done.returncode}" for why in reasons):
+        print(f"  could not read all of {folder}: {why}", file=sys.stderr)
     return [os.fsdecode(path) for path in done.stdout.split(b"\0") if path], not (done.returncode and errors)
 
 
@@ -59,8 +66,8 @@ def human(kib: float) -> str:
     return f"{kib:.1f}T"
 
 
-def failed(path: str, why: object) -> None:
-    print(f"  could not delete {shown(path)}: {why}", file=sys.stderr)
+def failed(what: str, why: object) -> None:
+    print(f"  could not delete {what}: {why}", file=sys.stderr)
 
 
 def logs(lines: list[str], apply: bool) -> int:
@@ -71,14 +78,14 @@ def logs(lines: list[str], apply: bool) -> int:
             dirs.append(folder)
             # No -L: a link planted in a session folder leads nowhere else.
             found, whole = find(folder, "-type", "f", "-mtime", f"+{int(days)}", "-print0")
-            old += found
+            old += [(folder, path) for path in found]
             complete = complete and whole
     if not old:
         print("  no prune dirs present" if not dirs else "  nothing past retention" if complete
               else "  found nothing past retention in what could be read")
         return 0 if complete else 1
     count = blocks = failures = 0
-    for path in old:
+    for folder, path in old:
         try:
             size = os.lstat(path).st_blocks
             if apply:
@@ -86,7 +93,7 @@ def logs(lines: list[str], apply: bool) -> int:
         except FileNotFoundError:
             continue  # its tool deleted it since
         except OSError as why:
-            failed(path, why.strerror)
+            failed(f"a file in {folder}", why.strerror)
             failures += 1
             continue
         count += 1
@@ -97,7 +104,7 @@ def logs(lines: list[str], apply: bool) -> int:
         return 1 if failures or not complete else 3
     # Folders not all readable: the scan said so once, and this would repeat it.
     if complete:
-        complete = find(*dirs, "-mindepth", "1", "-type", "d", "-empty", "-delete")[1]
+        complete = all([find(folder, "-mindepth", "1", "-type", "d", "-empty", "-delete")[1] for folder in dirs])
     print(f"  pruned {count} file(s), {size}")
     return 1 if failures or not complete else 3
 
@@ -118,7 +125,7 @@ def builds(root: str, apply: bool) -> int:
             continue
         done = subprocess.run(["rm", "-rf", path])  # names its own errors
         if done.returncode:
-            failed(path, f"rm exited {done.returncode}")
+            failed(shown(path), f"rm exited {done.returncode}")
             failures += 1
         else:
             print(f"  removed {shown(path)}")

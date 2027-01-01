@@ -41,11 +41,15 @@ class SessionPruneTest(Harness):
     def test_an_unreadable_session_folder_reaches_the_report(self):
         shutil.copytree(FOLDER.parent / "local-scan-for-secrets", self.tmp / "local-scan-for-secrets",
                         ignore=shutil.ignore_patterns("tests", "__pycache__"))
-        shut = self.tmp / "home/.codex/sessions/shut"
+        # The name holds a credential, which neither the log nor the report shows.
+        token = "ghp_" + "Zq7" * 12
+        shut = self.tmp / "home/.codex/sessions" / token
         shut.mkdir(parents=True)
         shut.chmod(0)
         self.addCleanup(shut.chmod, 0o755)
         for verb in ("check", "run"):
             with self.subTest(verb=verb):
                 run = self.maintenance("# nothing to check\n", verb)
-                self.assertRegex(run.stdout, r"- AI session logs: prune failed \(exit 1\): could not read all: .*shut")
+                self.assertIn("- AI session logs: prune failed (exit 1): could not read all of .codex/sessions: "
+                              "Permission denied\n", run.stdout)
+                self.assertNotIn(token, run.stdout + run.stderr)

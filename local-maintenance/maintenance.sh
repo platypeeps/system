@@ -1072,7 +1072,8 @@ if [ -x "$S4S" ]; then
     fi
   fi
   # The job log gets every error, the finding the last one, and the key
-  # none: the path in it can change each night (sd:16718).
+  # none: the folder in it can change each night (sd:16718). The pruner
+  # names no path in them, as one can hold a credential.
   if [ "$s4s_rc" -ne 0 ]; then
     cat "$TMPD/s4s.err" >&2
     finding "AI session logs: prune failed (exit $s4s_rc): $(sed -n '$s/^ *//p' "$TMPD/s4s.err")" \

@@ -157,7 +157,34 @@ class CleanupPaths(unittest.TestCase):
         applied = self.cleanup("prune", "--apply")
         self.assertEqual(applied.returncode, 1, applied.stdout)
         self.assertIn("  pruned 1 file(s)", applied.stdout)
-        self.assertIn("could not delete .codex/sessions/held/stays.jsonl", applied.stderr)
+        self.assertEqual(applied.stderr, "  could not delete a file in .codex/sessions: Permission denied\n")
+
+    def test_no_prune_error_shows_a_credential_a_path_holds(self) -> None:
+        # The nightly report quotes these errors. The second value has no known
+        # prefix and no export, so nothing could mask it by its text.
+        for key in ("ghp_" + "Zq7" * 12, "synthetic-store-value"):
+            with self.subTest(key=key):
+                self.shut(f".codex/sessions/{key}")
+                self.shut(f".codex/sessions/a\nfind: {key}")
+                held = self.file(f".gemini/tmp/{key}/{key}.jsonl", 40)
+                held.parent.chmod(0o555)
+                self.addCleanup(held.parent.chmod, 0o755)
+                for args in (("prune",), ("prune", "--apply")):
+                    result = self.cleanup(*args)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertNotIn(key, result.stdout + result.stderr)
+                    self.assertIn("could not read all of .codex/sessions: Permission denied\n", result.stderr)
+                self.assertIn("could not delete a file in .gemini/tmp: Permission denied\n", result.stderr)
+
+    def test_a_find_error_with_no_known_reason_shows_none_of_its_text(self) -> None:
+        self.file(".codex/sessions/new.jsonl")
+        stub = self.file("bin/find")
+        stub.write_text("#!/bin/sh\necho 'find: File system loop detected; synthetic-store-value' >&2\nexit 1\n")
+        stub.chmod(0o755)
+        self.env["PATH"] = f"{stub.parent}:{self.env['PATH']}"
+        result = self.cleanup("prune")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stderr, "  could not read all of .codex/sessions: find exited 1\n")
 
     def shut(self, name: str) -> Path:
         """A folder find cannot read, opened again for the cleanup."""
@@ -175,7 +202,7 @@ class CleanupPaths(unittest.TestCase):
                 result = self.cleanup(*args)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertNotIn("nothing past retention\n", result.stdout)
-                self.assertRegex(result.stderr, r"could not read all: find: .*\.codex/sessions/shut.*Permission denied")
+                self.assertRegex(result.stderr, r"could not read all of \.codex/sessions: Permission denied")
 
     def test_a_session_folder_under_an_unreadable_one_is_not_absent(self) -> None:
         self.file(".codex/sessions/old.jsonl", 40)
