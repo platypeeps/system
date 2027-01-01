@@ -198,19 +198,27 @@ send_ntfy() {
 # One MCP session with workspace-mcp: initialize (the session id rides a
 # response header), then notifications/initialized. Prints the session id.
 mcp_open_session() {
-  hdr=$(mktemp) || return 1
-  curl -fsS -X POST "$1" -D "$hdr" -o /dev/null --max-time 10 \
+  hdr=$(curl -fsS -X POST "$1" -D - -o /dev/null --max-time 10 \
     -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"notify-sh","version":"1.0"}}}' \
-    || { rm -f "$hdr"; return 1; }
-  msid=$(tr -d '\r' < "$hdr" | awk -F': ' 'tolower($1)=="mcp-session-id"{print $2}')
-  rm -f "$hdr"
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"notify-sh","version":"1.0"}}}') || return 1
+  msid=$(printf '%s\n' "$hdr" | tr -d '\r' | awk -F': ' 'tolower($1)=="mcp-session-id"{print $2}')
   [ -n "$msid" ] || { echo "notify.sh: workspace-mcp gave no session id" >&2; return 1; }
   curl -fsS -X POST "$1" -o /dev/null --max-time 10 \
     -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
     -H "mcp-session-id: $msid" \
     -d '{"jsonrpc":"2.0","method":"notifications/initialized"}' || return 1
   printf '%s\n' "$msid"
+}
+
+# mcp_call URL SESSION ID PAYLOAD: one tools/call, never repeated. Prints the
+# tool's text; fails with the reason on stderr unless the reply to request ID
+# reports success. The reply decides, not curl's exit: a stream cut after the
+# whole reply still says that the mail went out.
+mcp_call() {
+  { curl -fsS -X POST "$1" --max-time 30 \
+    -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    -H "mcp-session-id: $2" \
+    -d "$4" || :; } | python3 "$DIR/mcp_reply.py" "$3"
 }
 
 # Gmail through the google_workspace_mcp HTTP server already running on this
@@ -267,14 +275,7 @@ print(json.dumps({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
                "subject":os.environ["SUBJ"],
                "body":os.environ["BODY"],
                "body_format":os.environ["FMT"]}}}))') || return 1
-  resp=$(curl -fsS -X POST "$url" --max-time 30 \
-    -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-    -H "mcp-session-id: $sid" \
-    -d "$payload") || return 1
-  case "$resp" in
-    *'"isError":false'*) ;;
-    *) echo "notify.sh: workspace-mcp send failed: $(printf '%s' "$resp" | tail -c 300)" >&2; return 1 ;;
-  esac
+  sent=$(mcp_call "$url" "$sid" 2 "$payload") || return 1
 
   # Delivered. Everything below is decoration on a mail that already landed,
   # so every failure path here warns and returns 0 — see -F in the usage.
@@ -282,7 +283,7 @@ print(json.dumps({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
   # The server reports success as "Email sent! Message ID: <id>"; the id is the
   # only handle on the message, and there is no other way to get it without
   # searching the mailbox for a subject that may not be unique.
-  mid=$(printf '%s' "$resp" | sed -n 's/.*Email sent! Message ID: \([0-9a-f][0-9a-f]*\).*/\1/p' | head -1)
+  mid=$(printf '%s\n' "$sent" | sed -n 's/.*Email sent! Message ID: \([0-9a-f][0-9a-f]*\).*/\1/p' | head -1)
   if [ -z "$mid" ]; then
     echo "notify.sh: sent, but no message id in the reply — not labelled !Followup" >&2
     return 0
@@ -300,11 +301,7 @@ print(json.dumps({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
   labels='"IMPORTANT", "INBOX"'
   lid=""
   if [ -n "$FOLLOWUP_LABEL" ]; then
-    lresp=$(curl -fsS -X POST "$url" --max-time 30 \
-      -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-      -H "mcp-session-id: $sid" \
-      -d "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"list_gmail_labels\",\"arguments\":{\"user_google_email\":\"$EMAIL_FROM\"}}}" 2>/dev/null) || lresp=""
-    lid=$(printf '%s' "$lresp" | tr ',' '\n' \
+    lid=$(mcp_call "$url" "$sid" 3 "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"list_gmail_labels\",\"arguments\":{\"user_google_email\":\"$EMAIL_FROM\"}}}" \
       | sed -n "s/.*$(printf '%s' "$FOLLOWUP_LABEL" | sed 's/[][\.*^$/]/\\&/g') (ID: \(Label_[0-9A-Za-z_]*\)).*/\1/p" | head -1)
   fi
   if [ -n "$lid" ]; then
@@ -312,17 +309,8 @@ print(json.dumps({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
   else
     echo "notify.sh: label '$FOLLOWUP_LABEL' not found in this mailbox — marked Important only" >&2
   fi
-  mresp=$(curl -fsS -X POST "$url" --max-time 30 \
-    -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-    -H "mcp-session-id: $sid" \
-    -d "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"modify_gmail_message_labels\",\"arguments\":{\"user_google_email\":\"$EMAIL_FROM\",\"message_id\":\"$mid\",\"add_label_ids\":[$labels]}}}" 2>/dev/null) || {
-    echo "notify.sh: sent, but the !Followup labelling call failed" >&2
-    return 0
-  }
-  case "$mresp" in
-    *'"isError":false'*) ;;
-    *) echo "notify.sh: sent, but labelling was refused: $(printf '%s' "$mresp" | tail -c 200)" >&2 ;;
-  esac
+  mcp_call "$url" "$sid" 4 "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"modify_gmail_message_labels\",\"arguments\":{\"user_google_email\":\"$EMAIL_FROM\",\"message_id\":\"$mid\",\"add_label_ids\":[$labels]}}}" >/dev/null \
+    || echo "notify.sh: sent, but labelling failed" >&2
   return 0
 }
 

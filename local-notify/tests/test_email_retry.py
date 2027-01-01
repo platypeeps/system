@@ -23,10 +23,36 @@ from pathlib import Path
 NOTIFY = Path(__file__).resolve().parent.parent / "notify.sh"
 
 
-class Stub:
-    """Counts each MCP method and fails the first `fail_initialized` confirms."""
+SENT = "Email sent! Message ID: abc123"
+LABELS = "Found 2 labels:\n  \u2022 Bills (ID: Label_1)\n  \u2022 !Followup (ID: Label_22)"
+COMPACT = {"separators": (",", ":")}
 
-    def __init__(self, fail_initialized=0, fail_send=False):
+
+def said(text, error=False, **style):
+    """A reply with the tool's TEXT, as json.dumps writes it: with spaces."""
+    return lambda request: json.dumps(
+        {"jsonrpc": "2.0", "id": request,
+         "result": {"content": [{"type": "text", "text": text}], "isError": error}}, **style).encode()
+
+
+def stream(reply, end="\r\n"):
+    """REPLY as server-sent events, after a notification of the server's own."""
+    note = b'{"jsonrpc":"2.0","method":"notifications/message","params":{"data":"working"}}'
+    return lambda request: b"".join(
+        b"event: message" + end.encode() + b"data: " + data + 2 * end.encode()
+        for data in (note, reply(request)))
+
+
+class Stub:
+    """Counts each MCP method and fails the first `fail_initialized` confirms.
+
+    `replies` maps a tool to what it answers: a function of the request id
+    that returns the body's bytes."""
+
+    def __init__(self, fail_initialized=0, fail_send=False, cut_send=False, replies=None):
+        self.replies = {"send_gmail_message": said(SENT), "list_gmail_labels": said(LABELS),
+                        "modify_gmail_message_labels": said("Labels updated"), **(replies or {})}
+        self.added = []
         self.fail_initialized = fail_initialized
         self.fail_send = fail_send
         self.calls = []
@@ -53,10 +79,13 @@ class Stub:
                 self.send_response(200)
                 if method == "initialize":
                     self.send_header("mcp-session-id", f"s{len(stub.calls)}")
+                if name == "send_gmail_message" and cut_send:
+                    self.send_header("Content-Length", "9999")
                 self.end_headers()
                 if method == "tools/call":
-                    self.wfile.write(b'{"result":{"isError":false,"content":'
-                                     b'[{"text":"Email sent! Message ID: abc123"}]}}')
+                    if name == "modify_gmail_message_labels":
+                        stub.added.append(body["params"]["arguments"])
+                    self.wfile.write(stub.replies[name](body["id"]))
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -68,7 +97,7 @@ class Stub:
 
 
 class EmailRetryTest(unittest.TestCase):
-    def send(self, stub, recipient="operator@example.test"):
+    def send(self, stub, *options, recipient="operator@example.test"):
         env = {
             "HOME": os.environ.get("HOME", "/tmp"),
             "PATH": os.environ["PATH"],
@@ -84,7 +113,7 @@ class EmailRetryTest(unittest.TestCase):
         script = NOTIFY
         if recipient:
             env["NOTIFY_EMAIL_TO"] = recipient
-        return subprocess.run(["sh", str(script), "-t", "t", "-c", "email", "body"],
+        return subprocess.run(["sh", str(script), "-t", "t", "-c", "email", *options, "body"],
                               env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
 
     def stub(self, **kw):
@@ -123,6 +152,82 @@ class EmailRetryTest(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertEqual(stub.calls.count("send_gmail_message"), 1)
         self.assertEqual(stub.calls.count("initialize"), 1)
+
+    def test_every_way_to_write_a_success_counts_as_sent(self):
+        bare = {"content": [{"type": "text", "text": SENT}]}
+        shapes = {
+            "compact": said(SENT, **COMPACT),
+            "spaced": said(SENT),
+            "indented": said(SENT, indent=2),
+            "stream": stream(said(SENT, **COMPACT)),
+            "spaced stream": stream(said(SENT), end="\n"),
+            "stream with U+2028": stream(said(SENT + " \u2028 done", ensure_ascii=False)),
+            "lone surrogate": said(SENT + " \ud800"),
+            "no isError": lambda request: json.dumps({"id": request, "result": bare}).encode(),
+        }
+        for shape, reply in shapes.items():
+            with self.subTest(shape):
+                stub = self.stub(replies={"send_gmail_message": reply})
+                done = self.send(stub)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(stub.calls.count("send_gmail_message"), 1)
+
+    def test_a_reply_that_is_no_success_fails_and_is_not_sent_again(self):
+        def raw(text):
+            return lambda request: text.replace("ID", str(request)).encode()
+        shapes = {
+            "the tool failed: quota": said("quota", error=True),
+            # The words of a success inside a failure's text.
+            'the tool failed: "isError":false': said('"isError":false', error=True),
+            "the tool failed: stream": stream(said("stream", error=True)),
+            "error: ": raw('{"id": ID, "error": {"code": -32602, "message": "bad"}}'),
+            '"gone"': raw('{"id": "server-error", "error": {"code": -32600, "message": "gone"}}'),
+            "unknown: empty": raw(""),
+            "unknown: <html>": raw("<html>"),
+            "unknown: []": raw("[]"),
+            "unknown: {\"id\": 99": raw('{"id": 99, "result": {"content": [], "isError": false}}'),
+            '"isError": "false"': raw('{"id": ID, "result": {"content": [], "isError": "false"}}'),
+            '"content": "x"': raw('{"id": ID, "result": {"content": "x", "isError": false}}'),
+            '"result": null': raw('{"id": ID, "result": null}'),
+            '{"id": 2, "result": {"con': raw('{"id": ID, "result": {"con'),
+        }
+        for reason, reply in shapes.items():
+            with self.subTest(reason):
+                stub = self.stub(replies={"send_gmail_message": reply})
+                done = self.send(stub)
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertIn("failed channels: email", done.stderr)
+                self.assertIn(reason, done.stderr)
+                self.assertNotIn("Traceback", done.stderr)
+                self.assertEqual(stub.calls.count("send_gmail_message"), 1)
+
+    def test_a_whole_reply_on_a_cut_connection_counts_as_sent(self):
+        stub = self.stub(cut_send=True)
+        done = self.send(stub)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(stub.calls.count("send_gmail_message"), 1)
+
+    def test_a_followup_is_labelled_by_the_id_the_mailbox_gives(self):
+        for shape, wrap in {"json": lambda r: r, "stream": stream}.items():
+            with self.subTest(shape):
+                stub = self.stub(replies={"send_gmail_message": wrap(said(SENT)),
+                                          "list_gmail_labels": wrap(said(LABELS)),
+                                          "modify_gmail_message_labels": wrap(said("ok"))})
+                done = self.send(stub, "-F")
+                self.assertEqual((done.returncode, done.stderr), (0, ""))
+                self.assertEqual([(a["message_id"], a["add_label_ids"]) for a in stub.added],
+                                 [("abc123", ["Label_22", "IMPORTANT", "INBOX"])])
+
+    def test_a_labelling_error_leaves_the_mail_sent(self):
+        for tool, warning in {"list_gmail_labels": "not found in this mailbox",
+                              "modify_gmail_message_labels": "sent, but labelling failed"}.items():
+            for shape, reply in {"refused": said("no", error=True), "malformed": lambda _: b"<html>"}.items():
+                with self.subTest(tool=tool, shape=shape):
+                    stub = self.stub(replies={tool: reply})
+                    done = self.send(stub, "-F")
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertIn(warning, done.stderr)
+                    self.assertEqual(stub.calls.count("send_gmail_message"), 1)
 
     def test_an_unset_recipient_fails_the_channel_by_name_without_sending(self):
         stub = self.stub()
