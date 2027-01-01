@@ -503,11 +503,143 @@ class TestStateSurvivesAPartialRun(unittest.TestCase):
         state, conf = Path(self.tmp.name) / "state", Path(self.tmp.name) / "mail-intake.conf"
         conf.write_text(CONF, encoding="utf-8")
         mi.write_threads(state / "threads.csv", {"t1": self.make("m1", "t1", 1)}, "then")
-        with mock.patch.object(mi, "gather", return_value=([self.make("m5", "t1", 5)], [])), \
+        with mock.patch.object(mi, "gather", return_value=([self.make("m5", "t1", 5)], [], "")), \
                 mock.patch.object(mi, "append_arrivals", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 mi.cmd_fetch(conf, state, "http://127.0.0.1:9/mcp", io.StringIO())
         self.assertEqual(mi.read_threads(state / "threads.csv"), {"t1": "m1"})
+
+
+class FakeGmail:
+    """Answers `Mcp.call` from PAGES, each a list of (message id, thread id, September day).
+
+    Each page names the next one's token; LAST is what the last page names,
+    None for a search that ends there. A repeated token is LAST="p0".
+    """
+
+    def __init__(self, pages, last=None):
+        self.pages, self.last, self.searches = pages, last, 0
+        self.day = {mid: day for page in pages for mid, _, day in page}
+
+    def call(self, name, arguments):
+        if name == "search_gmail_messages":
+            self.searches += 1
+            at = int(arguments.get("page_token", "p0")[1:])
+            token = f"p{at + 1}" if at + 1 < len(self.pages) else self.last
+            text = "".join(f"  1. Message ID: {mid}\n     Thread ID: {tid}\n" for mid, tid, _ in self.pages[at])
+            return text + (f"call search_gmail_messages again with page_token='{token}'" if token else "")
+        return "\n---\n".join(
+            f"Message ID: {mid}\nSubject: s\nFrom: A <a@example.net>\nTo: board@example.org\n"
+            f"Date: {self.day[mid]:02d} Sep 2026 10:00:00 +0000" for mid in arguments["message_ids"])
+
+
+class TestThePageLimit(unittest.TestCase):
+    """sd:16704: a search stopped at the page limit ended like a complete one."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state = Path(self.tmp.name) / "state"
+        self.conf = Path(self.tmp.name) / "mail-intake.conf"
+        self.conf.write_text(CONF, encoding="utf-8")
+
+    def run_verb(self, gmail, *argv):
+        out = io.StringIO()
+        with mock.patch.object(mi.Mcp, "connect", return_value=None), \
+                mock.patch.object(mi.Mcp, "call", side_effect=gmail.call):
+            code = mi.main(list(argv), {"MAIL_INTAKE_CONFIG": str(self.conf),
+                                        "MAIL_INTAKE_STATE": str(self.state)}, out)
+        return code, out.getvalue()
+
+    def threads(self):
+        return mi.read_threads(self.state / "threads.csv")
+
+    def arrivals(self):
+        return [r["message_id"] for r in mi.read_arrivals(self.state / "mail-arrivals.csv")]
+
+    def known(self, **threads):
+        """Record each thread at message id `<thread>-old`, on the day given."""
+        mi.write_threads(self.state / "threads.csv", {
+            t: mi.Message(f"{t}-old", t, "s", "A", "a@example.net",
+                          datetime(2026, 9, day, tzinfo=timezone.utc), "board")
+            for t, day in threads.items()}, "then")
+
+    @staticmethod
+    def pages(count):
+        return [[(f"m{n}", f"t{n}", 20)] for n in range(count)]
+
+    def test_twenty_complete_pages_are_a_complete_search(self):
+        gmail = FakeGmail(self.pages(20))
+        code, said = self.run_verb(gmail, "fetch")
+        self.assertEqual((code, gmail.searches), (mi.EXIT_NONE, 20), said)
+        self.assertNotIn("partial", said)
+        self.assertEqual(len(self.threads()), 20)
+
+    def test_a_token_on_page_twenty_is_a_partial_search(self):
+        self.known(t0=1, t24=1)
+        gmail = FakeGmail(self.pages(25))
+        code, said = self.run_verb(gmail, "fetch")
+        self.assertEqual((code, gmail.searches), (mi.EXIT_ERROR, 20), said)
+        self.assertIn("error: partial search: stopped after 20 pages", said)
+        self.assertIn("fetch --pages 40", said)
+        # What it saw is recorded, and what it did not see keeps its row.
+        self.assertEqual(len(self.arrivals()), 20)
+        self.assertEqual(self.threads()["t24"], "t24-old")
+
+    def test_a_later_complete_fetch_reports_the_rest_once(self):
+        self.known(t0=1)
+        gmail = FakeGmail(self.pages(25))
+        self.run_verb(gmail, "fetch")
+        code, said = self.run_verb(gmail, "fetch", "--pages", "40")
+        self.assertEqual(code, mi.EXIT_FOUND, said)
+        self.assertEqual(sorted(self.arrivals()), sorted(f"m{n}" for n in range(25)))
+        self.assertEqual(self.run_verb(gmail, "fetch", "--pages", "40")[0], mi.EXIT_NONE)
+
+    def test_a_partial_first_run_records_no_baseline(self):
+        # A baseline with threads missing reports each of them as new later.
+        gmail = FakeGmail(self.pages(25))
+        code, said = self.run_verb(gmail, "fetch")
+        self.assertEqual(code, mi.EXIT_ERROR, said)
+        self.assertNotIn("baseline established", said)
+        self.assertFalse((self.state / "threads.csv").exists())
+        self.assertEqual(self.run_verb(gmail, "fetch", "--pages", "25")[0], mi.EXIT_NONE)
+        self.assertEqual((len(self.threads()), self.arrivals()), (25, []))
+
+    def test_a_repeated_token_stops_the_search_as_partial(self):
+        self.known(t0=1)
+        gmail = FakeGmail(self.pages(3), last="p1")
+        code, said = self.run_verb(gmail, "fetch")
+        self.assertEqual((code, gmail.searches), (mi.EXIT_ERROR, 3), said)
+        self.assertIn("partial search: the server repeated a page token", said)
+
+    def test_a_partial_search_does_not_move_a_thread_back(self):
+        self.known(t0=20)
+        code, said = self.run_verb(FakeGmail([[("older", "t0", 5)]] * 21), "fetch")
+        self.assertEqual(code, mi.EXIT_ERROR, said)
+        self.assertEqual((self.threads(), self.arrivals()), ({"t0": "t0-old"}, []))
+
+    def test_a_throttled_newest_message_does_not_move_its_thread_back(self):
+        self.known(t0=20)
+        older = mi.Message("older", "t0", "s", "A", "a@example.net",
+                           datetime(2026, 9, 5, tzinfo=timezone.utc), "board")
+        with mock.patch.object(mi, "gather", return_value=([older], ["newest"], "")):
+            code = mi.cmd_fetch(self.conf, self.state, "http://127.0.0.1:9/mcp", io.StringIO())
+        self.assertEqual((code, self.threads()), (mi.EXIT_NONE, {"t0": "t0-old"}))
+
+    def test_a_partial_peek_says_so_and_writes_nothing(self):
+        code, said = self.run_verb(FakeGmail(self.pages(25)), "peek")
+        self.assertEqual(code, mi.EXIT_ERROR, said)
+        self.assertIn("partial search", said)
+        self.assertFalse(self.state.exists())
+
+    def test_a_pages_value_that_is_no_count_is_refused(self):
+        for value in ("0", "x", "-1", "", "99999", "²"):
+            with self.subTest(value=value):
+                gmail = FakeGmail(self.pages(1))
+                code, said = self.run_verb(gmail, "fetch", "--pages", value)
+                self.assertEqual((code, gmail.searches), (mi.EXIT_ERROR, 0), said)
+                self.assertIn("--pages needs", said)
+        self.assertEqual(self.run_verb(gmail, "fetch", "--pages")[0], mi.EXIT_ERROR)
 
 
 class TestStateLock(unittest.TestCase):
@@ -548,7 +680,7 @@ class TestStateLock(unittest.TestCase):
 
     def test_fetch_waits_for_the_lock(self):
         mi.write_threads(self.state / "threads.csv", {"t1": self.message("m1", 1)}, "then")
-        with mock.patch.object(mi, "gather", return_value=([self.message("m5", 5)], [])):
+        with mock.patch.object(mi, "gather", return_value=([self.message("m5", 5)], [], "")):
             self.held(lambda: mi.cmd_fetch(self.conf, self.state, "http://127.0.0.1:9/mcp", io.StringIO()))
         self.assertEqual(mi.read_threads(self.state / "threads.csv"), {"t1": "m5"})
 

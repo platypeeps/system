@@ -32,8 +32,11 @@ usage: mail-intake.sh fetch|peek|report|stamp|status|test
   fetch     search both aliases, group by thread, and APPEND a row for every
             thread whose newest message is one we have not recorded. The first
             run records a baseline and logs nothing.
+            --pages N reads up to N search pages, default 20. A search that
+            stops there with more to read records what it saw, no baseline,
+            and exits 1.
             exit 0 changed, 3 unchanged, 1 error
-  peek      say what a fetch would find, and change nothing
+  peek      say what a fetch would find, and change nothing; takes --pages
   report    print undelivered threads, those waiting on you first.
             --all includes rows already delivered
   stamp     mark rows delivered, up to --through TIMESTAMP or Nh ago, default now

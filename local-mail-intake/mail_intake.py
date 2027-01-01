@@ -67,6 +67,7 @@ DEFAULT_URL = "http://127.0.0.1:8083/mcp"
 BATCH = 10
 RETRIES = 4     # attempts at a throttled id before this run gives up on it
 BACKOFF = 2.0   # seconds before the first retry, doubled each attempt
+PAGES = 20      # a hard ceiling, so a bad query cannot page forever; --pages sets another
 
 
 @dataclass(frozen=True)
@@ -522,6 +523,15 @@ def diff(latest: dict[str, Message], known: dict[str, str], config: Config,
     return rows
 
 
+def moves_back(message: Message, row: list[str] | None) -> bool:
+    """True when MESSAGE is older than the one the thread's ROW records."""
+    try:
+        recorded = datetime.fromisoformat(row[THREAD_COLUMNS.index("last_at")]) if row else None
+        return recorded is not None and (message.sent_at is None or message.sent_at < recorded)
+    except (TypeError, ValueError):  # a row with no time, or one without a zone
+        return False
+
+
 # -------------------------------------------------------------------- verbs
 
 
@@ -529,15 +539,16 @@ def now_iso() -> str:
     return datetime.now(tz=timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
-def gather(config: Config, url: str, out) -> tuple[list[Message], list[str]]:
+def gather(config: Config, url: str, out, pages: int = PAGES) -> tuple[list[Message], list[str], str]:
     """Search both aliases, then fetch headers for what came back.
 
     Headers, not bodies. The digest reports who wrote and about what; it has no
     use for the text, and not fetching it keeps homeowner correspondence out of
     every buffer this program touches.
 
-    Returns the messages and the ids Gmail throttled away even after retries.
-    The caller needs that second list: a run that could not see every message
+    Returns the messages, the ids Gmail throttled away even after retries, and
+    why the search stopped before its last page, "" when it did not.
+    The caller needs the last two: a run that could not see every message
     has not proved a thread is unchanged, so it must not overwrite that
     thread's state.
     """
@@ -553,7 +564,9 @@ def gather(config: Config, url: str, out) -> tuple[list[Message], list[str]]:
 
     pairs: list[tuple[str, str]] = []
     token = None
-    for _ in range(20):  # a hard ceiling, so a bad query cannot page forever
+    asked: set[str] = set()
+    partial = ""
+    for _ in range(pages):
         arguments = {"query": query, "user_google_email": config.account, "page_size": 25}
         if token:
             arguments["page_token"] = token
@@ -563,6 +576,13 @@ def gather(config: Config, url: str, out) -> tuple[list[Message], list[str]]:
         if not match:
             break
         token = match.group(1)
+        if token in asked:
+            partial = "the server repeated a page token, so the pages after it are out of reach"
+            break
+        asked.add(token)
+    else:
+        partial = (f"stopped after {pages} pages with more to read; run "
+                   f"`mail-intake.sh fetch --pages {pages * 2}`, or shorten the conf's window")
 
     # Same message can appear twice across pages; keep the first thread seen.
     unique: dict[str, str] = {}
@@ -570,7 +590,7 @@ def gather(config: Config, url: str, out) -> tuple[list[Message], list[str]]:
         unique.setdefault(message_id, thread_id)
     ids = list(unique)
     if not ids:
-        return [], []
+        return [], [], partial
 
     blocks: list[dict] = []
     pending = ids
@@ -595,7 +615,7 @@ def gather(config: Config, url: str, out) -> tuple[list[Message], list[str]]:
 
     messages = to_messages(list(unique.items()), blocks, config)
     # A message that reached neither alias is somebody else's mail.
-    return [m for m in messages if m.alias], pending
+    return [m for m in messages if m.alias], pending, partial
 
 
 def load_config(config_path: Path, out) -> Config | None:
@@ -626,7 +646,8 @@ def summarise(rows: list[dict]) -> str:
     return ", ".join(parts) or "no change"
 
 
-def cmd_fetch(config_path: Path, state_dir: Path, url: str, out, dry_run: bool = False) -> int:
+def cmd_fetch(config_path: Path, state_dir: Path, url: str, out, dry_run: bool = False,
+              pages: int = PAGES) -> int:
     # The state folder marks a machine that runs mail-intake, made before the
     # server is asked: a fetch that never reaches it still leaves the mark, so
     # status checks the server (review of sd:13940). A dry run writes nothing.
@@ -640,7 +661,7 @@ def cmd_fetch(config_path: Path, state_dir: Path, url: str, out, dry_run: bool =
     if config is None:
         return EXIT_ERROR
     try:
-        messages, throttled = gather(config, url, out)
+        messages, throttled, partial = gather(config, url, out, pages)
     except McpError as error:
         print(f"error: {error}", file=out)
         return EXIT_ERROR
@@ -649,6 +670,11 @@ def cmd_fetch(config_path: Path, state_dir: Path, url: str, out, dry_run: bool =
         # makes a partial run harmless, but say so rather than report silence.
         print(f"note: Gmail throttled {len(throttled)} message(s) after "
               f"{RETRIES} attempts; they will be picked up next run", file=out)
+    # What a partial search saw is recorded below, but it is never a quiet day:
+    # the threads on the pages it did not read are unchecked (sd:16704).
+    found, quiet = (EXIT_ERROR, EXIT_ERROR) if partial else (EXIT_FOUND, EXIT_NONE)
+    if partial:
+        print(f"error: partial search: {partial}", file=out)
 
     threads_path = state_dir / "threads.csv"
     log_path = state_dir / "mail-arrivals.csv"
@@ -658,8 +684,16 @@ def cmd_fetch(config_path: Path, state_dir: Path, url: str, out, dry_run: bool =
         latest = latest_per_thread(messages)
         carry = read_thread_rows(threads_path)
         known = read_threads(threads_path)
+        if partial or throttled:
+            # The newest message of a thread may be one this run did not see.
+            latest = {t: m for t, m in latest.items() if not moves_back(m, carry.get(t))}
         stamp = now_iso()
         rows = diff(latest, known, config, stamp)
+
+        if first_run and partial:
+            # A baseline with threads missing would report each of them as new later.
+            print("no baseline: a partial search records none", file=out)
+            return EXIT_ERROR
 
         if dry_run:
             if first_run:
@@ -667,11 +701,11 @@ def cmd_fetch(config_path: Path, state_dir: Path, url: str, out, dry_run: bool =
                 return EXIT_NONE
             if not rows:
                 print(f"no change: {len(latest)} threads in the last {config.window_days} days", file=out)
-                return EXIT_NONE
+                return quiet
             print(f"a fetch would record {len(rows)}: {summarise(rows)}", file=out)
             for row in rows:
                 print(f"  [{row['alias']}] {row['subject']}  — {row['who']} ({row['waiting_on']})", file=out)
-            return EXIT_FOUND
+            return found
 
         if first_run:
             # Baseline. Every open thread is technically new and none of it is news.
@@ -684,11 +718,11 @@ def cmd_fetch(config_path: Path, state_dir: Path, url: str, out, dry_run: bool =
         write_threads(threads_path, latest, stamp, carry)
         if not rows:
             print(f"no change: {len(latest)} threads in the last {config.window_days} days", file=out)
-            return EXIT_NONE
+            return quiet
         pending = len(read_arrivals(log_path))
         print(f"{len(rows)} changed: {summarise(rows)}", file=out)
         print(f"log: {log_path}  ({pending} undelivered)", file=out)
-        return EXIT_FOUND
+        return found
 
 
 def cmd_report(state_dir: Path, out, show_all: bool = False) -> int:
@@ -841,10 +875,15 @@ def main(argv: list[str], environ: dict[str, str] | None = None, out=None) -> in
 
     verb = argv[0] if argv else ""
     rest = argv[1:]
-    if verb == "fetch":
-        return cmd_fetch(config_path, state_dir, url, out)
-    if verb == "peek":
-        return cmd_fetch(config_path, state_dir, url, out, dry_run=True)
+    if verb in ("fetch", "peek"):
+        pages = PAGES
+        if "--pages" in rest:
+            value = "".join(rest[rest.index("--pages") + 1:][:1])
+            if not re.fullmatch(r"[1-9][0-9]{0,3}", value):
+                print("error: --pages needs a count of search pages, 1 to 9999", file=out)
+                return EXIT_ERROR
+            pages = int(value)
+        return cmd_fetch(config_path, state_dir, url, out, dry_run=verb == "peek", pages=pages)
     if verb == "report":
         return cmd_report(state_dir, out, show_all="--all" in rest)
     if verb == "stamp":
@@ -859,7 +898,7 @@ def main(argv: list[str], environ: dict[str, str] | None = None, out=None) -> in
         return cmd_stamp(state_dir, through, out)
     if verb == "status":
         return cmd_status(config_path, state_dir, url, out)
-    print("usage: mail-intake.sh fetch|peek|report [--all]|stamp [--through TS]|status|test", file=out)
+    print("usage: mail-intake.sh fetch|peek [--pages N]|report [--all]|stamp [--through TS]|status|test", file=out)
     return EXIT_ERROR
 
 

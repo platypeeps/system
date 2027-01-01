@@ -64,7 +64,13 @@ this path, so it keeps working through an outage that stops the agent jobs.
 ## How it decides what is new
 
 Gmail is searched once per run with a single query, `newer_than:{window}d`
-across `to:`, `from:` and `cc:` for both aliases, paged until exhausted.
+across `to:`, `from:` and `cc:` for both aliases, paged until exhausted or
+until 20 pages of 25 messages. A search that stops at that limit is partial: the
+run records the threads it saw, leaves every other row as it was, prints
+`error: partial search` and exits 1. `fetch --pages 40` reads the rest; a job
+that needs it daily takes the flag, or the conf a shorter `window`. A partial
+first run records no baseline, as each missing thread would later read as new.
+
 Messages are grouped by thread and only the newest message in each thread is
 kept. That newest message id is compared against
 `~/.local/share/mail-intake/threads.csv`.
