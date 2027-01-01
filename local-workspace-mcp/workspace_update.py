@@ -80,12 +80,14 @@ def name(commit: str) -> str:
 
 
 def status() -> tuple[int, str]:
+    """The probe's exit status, which alone says whether the server answers, and what it said."""
     done = run("sh", str(DIR / "workspace-mcp.sh"), "status")
-    return done.returncode, done.stdout.strip().removeprefix("workspace-mcp: ")
+    said = done.stdout.strip().removeprefix("workspace-mcp: ") or " ".join(done.stderr.split())[:300]
+    return done.returncode, said or f"status exited {done.returncode} and said nothing"
 
 
-def deploy(wait: int, poll: int) -> str:
-    """Sync, restart and probe the checked-out commit; the reason it does not serve, or ""."""
+def deploy(wait: int, poll: int) -> str | None:
+    """Sync, restart and probe the checked-out commit; the reason it does not serve, or None when it does."""
     try:
         step(600, "uv", "sync", "--frozen")
         step(120, str(REPO / "scripts/launchd/restart.sh"))
@@ -94,7 +96,7 @@ def deploy(wait: int, poll: int) -> str:
     for left in range(wait, -1, -poll):
         code, said = status()
         if code == 0:
-            return ""
+            return None
         if left:
             time.sleep(poll)
     return said
@@ -107,7 +109,7 @@ def settle(wait: int, poll: int) -> None:
     # A sync or restart ends what SERVED names, whether it fails or is killed.
     git("update-ref", "-d", SERVED)
     why = deploy(wait, poll)
-    if why:
+    if why is not None:
         failed = f"{name(head)} failed: {why}"
         # Only this tool's own merge goes: a commit made since is the operator's.
         if git("rev-parse", "HEAD") != pending:
@@ -115,7 +117,7 @@ def settle(wait: int, poll: int) -> None:
         before = git("rev-parse", f"{pending}^1")
         git("reset", "-q", "--keep", before)
         again = deploy(wait, poll)
-        if again:
+        if again is not None:
             raise Failed(f"{failed}; returned to {name(before)}, which fails too: {again}")
         proven(before)
         raise Failed(f"{failed}; rolled back to {name(before)}, which answers")
