@@ -1,5 +1,5 @@
-# Nightly copy of this config folder (~/.config/system) to a backup disk,
-# as a dated tarball in SYSTEM_CONFIG_BACKUP_DESTINATION. Set it in
+# Nightly copy of this config folder (SYSTEM_TOOLS_CONFIG, default
+# ~/.config/system) to a backup disk, as a dated tarball in SYSTEM_CONFIG_BACKUP_DESTINATION. Set it in
 # ~/.config/shell/env.sh or in this file; the change-me placeholder refuses.
 #
 # The folder holds the private half of the system repo: job definitions, repo

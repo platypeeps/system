@@ -64,8 +64,11 @@ which files a failure report that Today shows.
 snapshot that succeeded and offsite-verify's preflight, it copies each
 local snapshot the NAS folder `Backup/sd-backups-hourly` does not hold
 proven whole, newest first, with no pair list (sd:4009, sd:13184). Proven
-whole is a dated folder with a marker in `.whole/`, which the job writes
-only after the copy finished; a manifest or a name alone proves nothing. A
+whole is a dated folder with a marker `.whole/<name>@<run id>`, which the job
+writes only after the copy finished; a manifest or a name alone proves nothing.
+When the name on the NAS holds another run, or has a marker but no manifest
+to name its run, the job changes neither copy,
+copies the rest and fails, until one of the two goes (sd:16743). A
 new copy is finished in `.incoming/<name>` and then moved to its name, so a
 copy stopped at its bound never adds a partial dated folder (sd:11061). A
 dated folder with no marker is completed where it stands and then marked; it
@@ -213,7 +216,10 @@ It does this twice: for the newest nightly snapshot in `sd-backups/`, which
 may be 36 hours old, and for the newest hourly copy in `sd-backups-hourly/`,
 which may be 3 hours old, counted from the end of a nas-full-copy run that
 held the share while it went stale (sd:14470): the hourly copy skips while
-that run writes. A missing hourly folder fails the run, as a missing
+that run writes. The age is the time of the run's checkpoint row in the
+copied database, not the file's time on the share, which a copy or a touch
+renews (sd:16744). A copy with no such row has an unknown age and fails, and
+so does one dated more than an hour ahead. A missing hourly folder fails the run, as a missing
 nightly one does. Schedule the run away from :50, when the hourly copy is
 writing its newest directory.
 
@@ -311,12 +317,16 @@ The backup jobs call tracked scripts here, not inline shell:
   sd-db snapshots to the NAS, each whole or not at all, for
   `sd-db-backup.job` and `sd-db-backup-hourly.job`.
 - `system-config-backup.sh run` writes the config folder tarball for
-  `system-config-backup.job`.
+  `system-config-backup.job`. It takes the folder the tools read
+  (`SYSTEM_TOOLS_CONFIG`, else the XDG default), holds it as `system/`, and
+  fails when the folder is missing (sd:16745).
 
 `backup-verify.py run` checks each target in
 `<config>/mirror-sync/backup-verify.conf` (format in
 `backup-verify.conf.example`): the newest copy exists, is inside its
-age bound, is not dated ahead of the clock, and reads. It exits 0 when
+age bound, is not dated ahead of the clock, and reads. A `.tar.gz` or
+`.tgz` must be a whole tar with members, and a `system-config-*` one must
+hold a file under `system/` (sd:16746). It exits 0 when
 all pass, 1 when one fails, 3 with nothing configured. The example job
 is `backup-verify-daily.job`.
 

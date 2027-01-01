@@ -53,7 +53,9 @@ services:
       - "127.0.0.1:${GRAPHITI_UI_PORT:-3004}:3000"        # FalkorDB web UI
       - "127.0.0.1:${GRAPHITI_MCP_PORT:-8085}:8000"       # MCP server HTTP (8083: google_workspace_mcp on the host; 8084: local-llama-cpp)
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli -p 6379 -a \"$$FALKORDB_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      # The database answers before /start-services.sh starts the MCP server, so
+      # healthy needs both (sd:16734). The image's own Python: curl is not a given.
+      test: ["CMD-SHELL", "redis-cli -p 6379 -a \"$$FALKORDB_PASSWORD\" --no-auth-warning ping | grep -q PONG && /app/mcp/.venv/bin/python -c 'import http.client, sys; c = http.client.HTTPConnection(\"127.0.0.1\", 8000, timeout=3); c.request(\"GET\", \"/health\"); sys.exit(c.getresponse().status != 200)'"]
       interval: 10s
       timeout: 5s
       retries: 5

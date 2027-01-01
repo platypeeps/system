@@ -12,6 +12,7 @@ import os
 import pathlib
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -81,6 +82,7 @@ if [ "$1" = -c ]; then
   [ "$hf" = no ] || echo "gate ${FAKE_GATE:-ok}"
   exit 0
 fi
+case "$1" in */output_path.py) exec "$FAKE_REAL_PYTHON" "$@" ;; esac
 printf '%%s\\n' "$*" > "$FAKE_LOG"
 PYFAKE
 chmod +x .venv/bin/python
@@ -186,6 +188,7 @@ class Trellis(unittest.TestCase):
              "PATH": f"{self.stubs}:{os.environ.get('PATH', '/usr/bin:/bin')}",
              "FAKE_UV_LOG": str(self.uv_log),
              "TRELLIS_PINS": str(self.pin_file), "FAKE_LOG": str(self.log),
+             "FAKE_REAL_PYTHON": sys.executable,
              "FAKE_ENV_LOG": str(self.env_log), "HF_HUB_CACHE": str(self.cache),
              "TRELLIS_ENV_FILE": str(self.env_file),
              "SD_PACK_ROOT": str(self.base / "no-pack"), "LANG": "en_US.UTF-8",
@@ -615,6 +618,27 @@ class Trellis(unittest.TestCase):
         self.assertEqual(self.log.read_text().strip(),
                          f"{self.dest}/generate.py in.png --output out/model")
 
+    def test_generate_makes_a_missing_output_folder_first(self):
+        # sd:16726: generate.py writes its files after the model ran, so a
+        # missing folder lost the mesh.
+        self.install()
+        r = self.run_sh("generate", "in.png", "--output", "new out/deep er/model")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((self.base / "new out/deep er").is_dir())
+        self.assertEqual(self.log.read_text().strip(),
+                         f"{self.dest}/generate.py in.png --output new out/deep er/model")
+
+    def test_generate_stops_at_a_bad_output_folder_before_the_model(self):
+        self.install()
+        locked = self.base / "locked"
+        locked.mkdir(mode=0o555)
+        for output in ("locked/model", "locked/new/model", "pins/model"):
+            with self.subTest(output):
+                r = self.run_sh("generate", "in.png", "--output", output)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("--output", r.stderr)
+                self.assertFalse(self.log.exists())
+
     def test_generate_without_an_image_is_usage(self):
         self.install()
         r = self.run_sh("generate")
@@ -713,6 +737,53 @@ class Trellis(unittest.TestCase):
         r = self.run_sh()
         self.assertEqual(r.returncode, 1)
         self.assertIn("usage", r.stderr)
+
+
+class OutputPath(unittest.TestCase):
+    """output_path.py reads --output as generate.py's argparse does."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = pathlib.Path(tmp.name)
+
+    def check(self, *args):
+        return subprocess.run([sys.executable, str(HERE.parent / "output_path.py"), *args],
+                              cwd=self.base, capture_output=True, text=True)
+
+    def test_every_spelling_argparse_takes_makes_the_folder(self):
+        for n, args in enumerate((["--output", "{}/m"], ["--output={}/m"], ["--out", "{}/m"],
+                                  ["--output", "first/m", "--seed", "1", "--output", "{}/m"])):
+            with self.subTest(args):
+                r = self.check("in.png", *(a.format(f"d{n}") for a in args))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertTrue((self.base / f"d{n}").is_dir())
+        self.assertFalse((self.base / "first").exists())
+
+    def test_no_output_checks_the_current_folder(self):
+        self.assertEqual(self.check("in.png").returncode, 0)
+        self.assertEqual(list(self.base.iterdir()), [])
+        self.base.chmod(0o555)
+        self.addCleanup(self.base.chmod, 0o755)
+        self.assertEqual(self.check("in.png").returncode, 1)
+
+    def test_help_and_a_missing_value_are_left_to_generate_py(self):
+        for args in (["--help", "--output", "d/m"], ["in.png", "--output"]):
+            with self.subTest(args):
+                r = self.check(*args)
+                self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+        self.assertEqual(list(self.base.iterdir()), [])
+
+    def test_an_output_file_that_cannot_be_replaced_fails(self):
+        (self.base / "a.glb").mkdir()
+        (self.base / "b.obj").write_text("old")
+        (self.base / "b.obj").chmod(0o444)
+        (self.base / "c.obj").write_text("old")
+        for output, code in (("a", 1), ("b", 1), ("c", 0)):
+            with self.subTest(output):
+                r = self.check("in.png", "--output", output)
+                self.assertEqual(r.returncode, code, r.stderr)
+        self.assertEqual((self.base / "c.obj").read_text(), "old")
 
 
 if __name__ == "__main__":

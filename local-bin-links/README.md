@@ -99,7 +99,7 @@ this repo, so anything you hand-wrote survives.
 | `mac-utils` | macOS | `flushdns` and `resetvideo` call `sudo`. |
 | `notify` | `curl`, macOS | ntfy channel needs `NTFY_TOPIC` — see `local-notify/.env.example`. |
 | `ha-mcp` | `npx` (Node), `HA_TOKEN` | Bridges Home Assistant's MCP endpoint to stdio. `HA_TOKEN` normally comes from `~/.config/shell/env.sh`; `ha-mcp check` verifies the connection. |
-| `llama-cpp` | `cmake`, a checkout at `~/repos/ai/llama.cpp` (repo-sync) | `llama-cpp build` compiles it with Metal + RPC. `rpc` and `cluster` need the Thunderbolt bridge IPs from `network-testing`. |
+| `llama-cpp` | `cmake`, a checkout at `~/repos/ai/llama.cpp` (repo-sync) | `llama-cpp build` compiles it with Metal + RPC. `rpc` and `cluster` meet over Tailscale: set the two nodes' addresses, or override them, as the [cluster section](../local-llama-cpp/README.md#two-machine-cluster) says. |
 
 ## Gotchas
 
