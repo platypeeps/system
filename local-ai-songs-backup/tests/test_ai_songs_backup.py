@@ -84,6 +84,57 @@ class AiSongsBackupTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertRegex(result.stderr, r"(?s)AI_SONGS_SOURCE.*Export.*\.env\.example")
 
+    def test_one_folder_under_two_names_is_refused_before_rsync(self):
+        """sd:16688: the checks compared text, so a link to the source, or a
+        `..` path, passed them and rsync would have deleted from the source."""
+        root = pathlib.Path(self.tmp.name)
+        stubs = root / "bin"
+        stubs.mkdir()
+        (stubs / "rsync").write_text(f"#!/bin/sh\necho ran >> '{root}/rsync-ran'\n")
+        (stubs / "rsync").chmod(0o755)
+        (root / "alias").symlink_to(self.source)
+        (root / "parent").symlink_to(root)
+        inner = self.source / "song-one"
+        dotted = f"{self.destination}/../source"
+        cases = {
+            "equal": (self.source, self.source),
+            "trailing slash": (self.source, f"{self.source}/"),
+            "destination links to source": (self.source, root / "alias"),
+            "source links to destination": (root / "alias", self.source),
+            "dotted": (self.source, dotted),
+            "destination inside source": (self.source, inner),
+            "destination inside a linked source": (root / "alias", inner),
+            "destination inside source by dots": (self.source, f"{dotted}/song-one"),
+            "source inside destination": (inner, self.source),
+            "source inside a linked destination": (inner, root / "alias"),
+            "source below a link to its root": (self.source, root / "parent"),
+        }
+        for mode in ("list", "plan", "sync"):
+            for name, (source, destination) in cases.items():
+                with self.subTest(mode=mode, case=name):
+                    result = self.run_script(
+                        mode, AI_SONGS_SOURCE=str(source), AI_SONGS_DESTINATION=str(destination),
+                        PATH=f"{stubs}:{os.environ['PATH']}")
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertRegex(result.stderr, "source equals destination|is inside")
+        self.assertFalse((root / "rsync-ran").exists())
+        self.assertEqual((self.source / "notes/readme.txt").read_text(), "ignore\n")
+
+    def test_a_disjoint_plan_through_links_still_runs_and_deletes_nothing(self):
+        root = pathlib.Path(self.tmp.name)
+        (root / "backup").symlink_to(self.destination)
+        # A name that starts with the source's is beside it, not inside it.
+        beside = root / "source-copy"
+        beside.mkdir()
+        for destination in (root / "backup", beside):
+            with self.subTest(destination=destination.name):
+                result = self.run_script("plan", AI_SONGS_SOURCE=str(self.source),
+                                         AI_SONGS_DESTINATION=str(destination))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("plan complete: 3 media file(s)", result.stdout)
+        self.assertTrue((self.destination / "unrelated.txt").exists())
+        self.assertEqual(list(beside.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -52,22 +52,34 @@ DESTINATION="$AI_SONGS_DESTINATION"
   echo "ai-songs-backup.sh: destination missing: $DESTINATION" >&2
   exit 1
 }
-[ "$SOURCE" != "$DESTINATION" ] || {
-  echo "ai-songs-backup.sh: source equals destination" >&2
-  exit 1
+# Everything below uses the physical paths: a link, a `..` or another letter
+# case can name the source again, and rsync --delete would empty it (sd:16688).
+SOURCE="$(CDPATH='' cd -P -- "$SOURCE" && pwd -P)"
+DESTINATION="$(CDPATH='' cd -P -- "$DESTINATION" && pwd -P)"
+
+# Is the folder $1 the folder $2, or below it? Each parent is compared by
+# device and inode, which a second name for one folder shares.
+within() {
+  at="$1"
+  while [ -n "$at" ]; do
+    # shellcheck disable=SC3013 # every sh this runs under has -ef
+    [ "$at" -ef "$2" ] && return 0
+    at="${at%/*}"
+  done
+  [ "$2" = / ]
 }
-case "$DESTINATION/" in
-  "$SOURCE/"*)
+if within "$DESTINATION" "$SOURCE"; then
+  if within "$SOURCE" "$DESTINATION"; then
+    echo "ai-songs-backup.sh: source equals destination" >&2
+  else
     echo "ai-songs-backup.sh: destination is inside source" >&2
-    exit 1
-    ;;
-esac
-case "$SOURCE/" in
-  "$DESTINATION/"*)
-    echo "ai-songs-backup.sh: source is inside destination" >&2
-    exit 1
-    ;;
-esac
+  fi
+  exit 1
+fi
+if within "$SOURCE" "$DESTINATION"; then
+  echo "ai-songs-backup.sh: source is inside destination" >&2
+  exit 1
+fi
 
 MATCH_COUNT=$(find "$SOURCE" -type f \
   \( -iname '*.wav' -o -iname '*.mp3' -o -iname '*.mp4' \) \
