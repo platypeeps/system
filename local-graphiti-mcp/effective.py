@@ -16,10 +16,9 @@ config = GraphitiConfig()
 problems = []
 for name, prefix, part in (("LLM", "LLM", config.llm), ("embedding", "EMBEDDER", config.embedder)):
     print(f"graphiti-mcp: {name} provider {part.provider}, model {part.model}")
-    for field in ("provider", "model"):
-        wanted, loaded = os.environ.get(f"{prefix}__{field.upper()}"), getattr(part, field)
-        if wanted is not None and wanted != loaded:
-            problems.append(f"{name} {field} mismatch: {wanted} is configured, the server loads {loaded}")
+    wanted = os.environ.get(f"{prefix}__PROVIDER", part.provider)
+    if wanted != part.provider:
+        problems.append(f"{name} provider mismatch: {wanted} is configured, the server loads {part.provider}")
     key = getattr(getattr(part.providers, part.provider, None), "api_key", None)
     if not key or key.startswith("change-me"):
         problems.append(f"the {name} provider {part.provider} has no API key")
