@@ -113,7 +113,8 @@ Built in, no conf needed: `softwareupdate -l`, `mas outdated`, AI session
 logs past their retention (`scan-for-secrets.sh prune`, which owns the
 retention and the directory list — 30 days for the transcripts, 7 for the
 codex shell-snapshot cache, and `~/.claude/projects` deliberately not in the
-list because Claude Code deletes its own), on Sundays `docker system prune -f` (containers
+list because Claude Code deletes its own; a prune that exits nonzero is a
+finding, sd:16718), on Sundays `docker system prune -f` (containers
 and dangling images only — volumes are never pruned, several local services
 keep state in them), and idle build output in checkouts (sd:5994).
 

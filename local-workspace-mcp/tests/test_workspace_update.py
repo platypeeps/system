@@ -15,7 +15,9 @@ import shutil
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
+import workspace_update
 from tests.test_workspace_mcp import DOUBLES, TOOL, WorkspaceMcpCase
 
 RESTART = """#!/bin/sh
@@ -75,7 +77,9 @@ class UpdateCase(WorkspaceMcpCase):
         return self.git(self.repo, "for-each-ref", "--format=%(objectname)", PENDING)
 
     def update(self) -> subprocess.CompletedProcess:
-        return self.run_sh("update", WORKSPACE_MCP_RESTART_WAIT="0")
+        # One probe a deploy: the fake clock's poll spends the whole limit.
+        return self.run_sh("update", WORKSPACE_MCP_RESTART_WAIT="60", WORKSPACE_MCP_POLL="60",
+                           PYTHON=str(DOUBLES / "python-clock"))
 
     def served(self) -> list[str]:
         """What the update did to the server, in order."""
@@ -305,13 +309,14 @@ class SilentProbeTests(UpdateCase):
         (tool / "workspace-mcp.sh").write_text(
             '#!/bin/sh\ncase "$(cat "$FAKE_DIR/curl_mode")" in\n'
             "  ok) echo 'workspace-mcp: healthy'; exit 0 ;;\n"
-            "  stderr) printf 'probe:\\n  no such tool\\n' >&2 ;;\nesac\nexit 1\n")
+            "  stderr) printf 'probe:\\n  no such tool\\n' >&2 ;;\n"
+            "  stuck) /bin/sleep 300 ;;\nesac\nexit 1\n")
         self.script = tool / "workspace_update.py"
 
-    def update(self) -> subprocess.CompletedProcess:
+    def update(self, python: str = str(DOUBLES / "python-clock"), wait: int = 60) -> subprocess.CompletedProcess:
         env = {"PATH": f"{DOUBLES}{os.pathsep}{os.environ['PATH']}", "HOME": str(self.tmp / "home"),
                "TMPDIR": str(self.tmp), "FAKE_DIR": str(self.fake), "GIT_CONFIG_NOSYSTEM": "1"}
-        return subprocess.run([sys.executable, str(self.script), "0", "1"], env=env,
+        return subprocess.run([python, str(self.script), str(wait), str(wait)], env=env,
                               capture_output=True, text=True, timeout=60)
 
     def test_a_silent_failed_probe_is_rolled_back_not_served(self) -> None:
@@ -336,6 +341,54 @@ class SilentProbeTests(UpdateCase):
         r = self.update()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((self.git(self.repo, "rev-parse", SERVED), self.pending()), (self.head(), ""))
+
+    def test_a_probe_that_never_ends_is_cut_at_the_limit(self) -> None:
+        # Real time: the bound that ends the probe is a real timer.
+        self.release("v1.10.0", server="stuck\n")
+        r = self.update(sys.executable, wait=5)
+        self.assert_failed(r, "v1.10.0 failed: no answer within 5s; rolled back to v1.9.0")
+        self.assertEqual((self.head(), self.pending()), (self.before, ""))
+
+
+class WaitLimitTests(unittest.TestCase):
+    """sd:16736: the limit counted sleeps, so slow probes outlasted it."""
+
+    def deploy(self, *probes: tuple[int, int], wait: int = 150, poll: int = 10) -> tuple[str | None, int, int]:
+        """(why, elapsed, probe count); each probe is (seconds it takes, exit status), the last one repeats."""
+        now, asked = [0], []
+
+        def status(left: float | None = None) -> tuple[int, str]:
+            took, code = probes[min(len(asked), len(probes) - 1)]
+            asked.append(left)
+            # A success may still come back late: the bound and the clock are two timers.
+            if code and left is not None and took > left:
+                took, code = left, 124
+            now[0] += took
+            return code, f"said {code}"
+
+        clock = mock.Mock(monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds))
+        with mock.patch.multiple(workspace_update, time=clock, status=status, step=mock.Mock()):
+            return workspace_update.deploy(wait, poll), now[0], len(asked)
+
+    def test_the_limit_bounds_fast_and_slow_probes(self) -> None:
+        for took, probes in ((0, 15), (20, 5), (200, 1)):
+            with self.subTest(took=took):
+                why, elapsed, asked = self.deploy((took, 1))
+                self.assertEqual((elapsed, asked), (150, probes))
+                self.assertEqual(why, "no answer within 150s" if took == 200 else "said 1")
+
+    def test_a_probe_cut_at_the_limit_keeps_the_reason_before_it(self) -> None:
+        self.assertEqual(self.deploy((5, 1), (200, 1)), ("said 1", 150, 2))
+
+    def test_a_prompt_answer_ends_the_wait(self) -> None:
+        self.assertEqual(self.deploy((2, 0)), (None, 2, 1))
+        self.assertEqual(self.deploy((2, 1), (2, 0)), (None, 14, 2))
+
+    def test_an_answer_after_the_limit_proves_nothing(self) -> None:
+        self.assertEqual(self.deploy((151, 0)), ("no answer within 150s", 151, 1))
+
+    def test_a_limit_of_zero_still_probes(self) -> None:
+        self.assertEqual(self.deploy((0, 0), wait=0), (None, 0, 1))
 
 
 if __name__ == "__main__":
