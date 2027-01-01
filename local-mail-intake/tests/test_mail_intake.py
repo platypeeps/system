@@ -574,12 +574,22 @@ class TestAThreadNeverRollsBack(unittest.TestCase):
                 self.assertEqual(self.fetch(old, throttled=["100"]), mi.EXIT_NONE)
                 self.assertEqual(self.arrivals(), [("100", "you")])
 
-    def test_a_date_in_the_future_does_not_silence_the_thread(self):
-        # A sender's wrong clock: once that message ages out, a real reply must still arrive.
-        self.fetch(self.message(1, sent_at=datetime(2099, 1, 1, tzinfo=timezone.utc)))
-        reply = self.message(2, sent_at=datetime.now(tz=timezone.utc) + timedelta(seconds=5))
-        self.assertEqual(self.fetch(reply), mi.EXIT_FOUND)
-        self.assertEqual(self.arrivals(), [("m2", "you")])
+    def test_a_wrong_clock_never_silences_a_later_reply(self):
+        # Each fetch of the future-dated message renewed its seen_at, which then outranked the reply (sd:16693).
+        now = datetime.now(tz=timezone.utc)
+        future = self.message(1, sent_at=datetime(2099, 1, 1, tzinfo=timezone.utc))
+        reply = self.message(2, sent_at=now - timedelta(minutes=5))
+        slow = self.message(3, sent_at=now - timedelta(days=1))
+        for gathered in ([future, reply], [reply]):
+            with self.subTest(still_in_the_window=future in gathered):
+                (self.state / "threads.csv").unlink(missing_ok=True)
+                (self.state / "mail-arrivals.csv").unlink(missing_ok=True)
+                self.fetch(future)
+                self.assertEqual(self.fetch(future), mi.EXIT_NONE)
+                self.assertEqual(self.fetch(*gathered), mi.EXIT_FOUND)
+                self.assertEqual(self.fetch(*gathered), mi.EXIT_NONE)
+                self.assertEqual(self.fetch(*gathered, slow), mi.EXIT_FOUND)
+                self.assertEqual(self.arrivals(), [("m2", "you"), ("m3", "you")])
 
 
 class TestStateLock(unittest.TestCase):

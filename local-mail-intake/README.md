@@ -105,8 +105,9 @@ Four changes, because one was not enough:
 - **A recorded message is replaced only by a newer one** (sd:16693). A fetch
   that lost a thread's newest message still saw its older ones, saved one of
   them, and the next full fetch reported the newest again. The check runs under
-  the state lock, so a slow fetch cannot undo a faster one either. Newer is the
-  `Date` header, then Gmail's growing message id.
+  the state lock, so a slow fetch cannot undo a faster one either. Newer is
+  Gmail's message id, which grows with the time Gmail got the message, and
+  never the `Date` header: that is the sender's clock.
 
 If ids are still throttled after the retries, the run says so and carries on.
 A transient rate limit must not exit non-zero: the same alarm-fatigue rule that

@@ -342,14 +342,17 @@ def to_messages(pairs: list[tuple[str, str]], blocks: list[dict], config: Config
     return out
 
 
-def age_key(sent_at: datetime | None, message_id: str) -> tuple[datetime, int, str]:
-    """Orders a thread's messages, oldest first. Gmail's hex ids grow, so they settle equal or missing dates."""
-    return sent_at or datetime.min.replace(tzinfo=timezone.utc), len(message_id), message_id
+def age_key(message_id: str) -> tuple[int, str]:
+    """Orders a thread's messages, oldest first, by Gmail's hex id, which grows with the time it got the message.
+
+    Not by `Date`: that is the sender's clock, and a wrong one outranks every later reply (sd:16693).
+    """
+    return len(message_id), message_id
 
 
 def latest_per_thread(messages: list[Message]) -> dict[str, Message]:
     """The newest message in each thread. That is the one that decides who waits."""
-    return {m.thread_id: m for m in sorted(messages, key=lambda m: age_key(m.sent_at, m.message_id))}
+    return {m.thread_id: m for m in sorted(messages, key=lambda m: age_key(m.message_id))}
 
 
 def not_stale(latest: dict[str, Message], recorded: dict[str, list[str]]) -> dict[str, Message]:
@@ -358,16 +361,8 @@ def not_stale(latest: dict[str, Message], recorded: dict[str, list[str]]) -> dic
     A throttled fetch, or one that gathered before another saved, can see only
     a thread's older messages. Call it under the state lock, on the rows read there.
     """
-    def stale(message: Message) -> bool:
-        row = recorded.get(message.thread_id)
-        if row is None or row[1] == message.message_id:
-            return False
-        # A Date past the time we saw it is a wrong clock; it must not outrank every later reply.
-        times = [t for t in map(instant, row[2:4]) if t]
-        last_at = min(times) if instant(row[2]) else None
-        return age_key(message.sent_at, message.message_id) < age_key(last_at, row[1])
-
-    return {thread_id: message for thread_id, message in latest.items() if not stale(message)}
+    return {thread_id: message for thread_id, message in latest.items()
+            if thread_id not in recorded or age_key(message.message_id) >= age_key(recorded[thread_id][1])}
 
 
 def waiting_on(message: Message, config: Config) -> str:
