@@ -44,8 +44,10 @@ share() { rc=0; st_bounded "${MIRROR_SYNC_PROBE_TIMEOUT:-60}" "$@" || rc=$?
 day="[0-9]{4}-[0-9]{2}-[0-9]{2}([.][0-9]+)?"
 # Print the run a manifest on stdin names, its own top-level key alone, or
 # "unknown". It reads stdin, as launchd may refuse python a path on a volume.
+# An object that names a key twice reads as null: json keeps the last one.
 run='import json, re, sys
-try: m = json.loads(sys.stdin.buffer.read())
+once = lambda pairs: dict(pairs) if len(dict(pairs)) == len(pairs) else None
+try: m = json.loads(sys.stdin.buffer.read(), object_pairs_hook=once)
 except (ValueError, RecursionError): m = None
 r = m.get("run_id") if isinstance(m, dict) else None
 print(r if isinstance(r, str) and re.fullmatch("[0-9a-f]{32}", r) else "unknown")'

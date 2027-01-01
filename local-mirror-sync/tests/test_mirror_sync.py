@@ -2493,6 +2493,11 @@ class SnapshotPublish(Fixture):
             capture_output=True, text=True, env={**environment, **extra},
         )
 
+    @staticmethod
+    def twice(first: str, last: str, key: str = "run_id") -> str:
+        """A manifest that names its run twice; a JSON reader keeps the last."""
+        return f'{{"run_id": "{first}", "counts": {{}}, "{key}": "{last}"}}\n'
+
     def assert_collision(self, result: subprocess.CompletedProcess, held: Path) -> None:
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(f"{held} holds run {self.OTHER}, not {self.HERE}", result.stderr)
@@ -2654,6 +2659,29 @@ class HourlyPublish(SnapshotPublish):
                    json.dumps({"run_id": self.OTHER, "store": {"run_id": self.HERE}}))
 
         self.assert_collision(self.publish(), held)
+
+    def test_a_run_id_named_twice_proves_no_match(self) -> None:
+        # REGRESSION (sd:16820 review): the last of two keys read as the run.
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        held = self.snapshot(self.nas / self.NAME, self.OTHER, "the older good copy")
+        self.write(held / "backup-manifest.json", self.twice(self.OTHER, self.HERE))
+
+        result = self.publish()
+
+        self.assertEqual((held / "sd.db").read_text(), "the older good copy")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"{held} holds run unknown, not {self.HERE}", result.stderr)
+
+    def test_a_local_run_id_named_twice_is_not_copied(self) -> None:
+        source = self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        self.write(source / "backup-manifest.json", self.twice(self.HERE, self.OTHER))
+        held = self.snapshot(self.nas / self.NAME, self.OTHER, "the older good copy")
+
+        result = self.publish()
+
+        self.assertEqual((held / "sd.db").read_text(), "the older good copy")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"{source} has no run id in its manifest", result.stderr)
 
     def test_a_marker_whose_copy_is_gone_proves_nothing(self) -> None:
         self.snapshot(self.root / self.NAME, self.HERE, "this run")
@@ -2834,6 +2862,36 @@ class NightlyPublish(SnapshotPublish):
                    json.dumps({"run_id": self.HERE, "store": {"run_id": self.OTHER}}))
 
         self.assert_collision(self.publish(), held)
+
+    def test_a_run_id_named_twice_proves_no_match(self) -> None:
+        # REGRESSION (sd:16820 review): the last of two keys read as the run.
+        for text in (self.twice(self.OTHER, self.HERE), self.twice(self.HERE, self.HERE),
+                     self.twice(self.OTHER, self.HERE, key="run\\u005fid")):
+            for folder in (self.nas, self.nas / ".incoming"):
+                with self.subTest(text=text, folder=folder.name):
+                    shutil.rmtree(self.nas)
+                    held = self.snapshot(folder / self.NEWEST, self.OTHER, "the older good copy")
+                    self.write(held / "backup-manifest.json", text)
+
+                    result = self.publish()
+
+                    self.assertEqual((held / "sd.db").read_text(), "the older good copy")
+                    self.assertEqual(held.joinpath("backup-manifest.json").read_text(), text)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn(f"{held} holds run unknown, not {self.HERE}", result.stderr)
+                    self.assert_copied(self.SUFFIXED, self.OLDER)
+
+    def test_a_local_run_id_named_twice_proves_no_match(self) -> None:
+        held = self.snapshot(self.nas / self.OLDER, self.OTHER, "the older good copy")
+        self.write(self.root / self.OLDER / "backup-manifest.json",
+                   self.twice(self.HERE, self.OTHER))
+
+        result = self.publish()
+
+        self.assertEqual((held / "sd.db").read_text(), "the older good copy")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"{held} holds run {self.OTHER}, not unknown", result.stderr)
+        self.assert_copied(self.NEWEST, self.SUFFIXED)
 
     def test_two_manifests_with_no_run_prove_no_match(self) -> None:
         for folder in (self.root, self.nas):
