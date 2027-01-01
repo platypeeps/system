@@ -70,7 +70,8 @@ The weekly `machine-setup.sh upgrade-report` runs `update` (sd:16253):
    names the files and changes nothing; resolve that merge by hand, and the
    next run syncs, restarts and checks it. `update` by hand does so at once.
 3. Run `uv sync --frozen`, restart the agent through the checkout's
-   `scripts/launchd/restart.sh`, and wait for `status` 0.
+   `scripts/launchd/restart.sh`, and wait for `status` 0,
+   for at most 150 s on the clock, probes included.
 4. When a part of step 3 fails, go back to the commit before, sync, restart,
    and exit 1 naming the reason. The next week tries again.
 

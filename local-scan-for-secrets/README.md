@@ -146,7 +146,10 @@ deletes its own transcripts on its own `cleanupPeriodDays` schedule. No masking
 (that rewrites files a live session may still be appending to) and no build
 dirs (removing a `.next` mid-workday is not maintenance). `local-maintenance`
 runs it nightly, so the retention and the directory list stay defined here,
-in one place.
+in one place. A folder it cannot read, or a deletion that fails, ends the run
+with exit 1, after the rest is pruned; `mask` still masks first (sd:16718).
+stderr names the session folder and the reason, not the path, as a name can
+hold a credential: run `find <folder> > /dev/null` from `$HOME` to see which.
 
 `refresh` mode is the inverse of `mask`: after you rotate a key and update
 `~/.bash_profile`, it pushes the new value into the files that are *allowed*
