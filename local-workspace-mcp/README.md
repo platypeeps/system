@@ -53,9 +53,9 @@ wait, the run ends with exit 0 and neither restarts nor notifies. When
 the server still does not answer, the first run of the outage notifies through
 `local-notify` with `-c local,ntfy -p high`, and the job exits 1. Email is not
 among the channels: `notify.sh` sends mail through this same server. The
-notifier runs under a 30s watchdog (`WORKSPACE_MCP_NOTIFY_TIMEOUT`), because its
-ntfy push has no deadline of its own. A stalled notifier and its children are
-killed, and the next run tries again. Later runs
+notifier runs under a 30s bound (`WORKSPACE_MCP_NOTIFY_TIMEOUT`, `st_bounded` in
+`lib/bounded.sh`), so no stalled channel holds the job. A stalled notifier and
+its children are killed, and the next run tries again. Later runs
 of the same outage restart again without a second notice; the cron wrapper
 still reports each exit 1. A healthy probe clears the marker, so the next
 outage notifies again. The marker lives in `~/.local/state/workspace-mcp/`.

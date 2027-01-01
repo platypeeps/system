@@ -80,6 +80,93 @@ class RelativeInvocation(unittest.TestCase):
         self.assert_clean_run(result)
 
 
+class CleanupPaths(unittest.TestCase):
+    """sd:16696: the plan split find's output on newlines, so one file named
+    `old<newline>name` was two entries: the counts were wrong, and the
+    deletion took another file of the name on the second line."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        # Fixture scratch roots too: without them `mask --apply` rewrites the
+        # machine's real agent scratchpads, which are not under $HOME.
+        (self.home / "scratch").mkdir()
+        self.env = {**os.environ, "HOME": str(self.home), "SYSTEM_TOOLS_CONFIG": str(self.home / "config"),
+                    "S4S_SCRATCH_ROOTS": str(self.home / "scratch")}
+        self.env.pop("S4S_CONF", None)
+
+    def cleanup(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["sh", str(SCRIPT), *args], env=self.env, capture_output=True, text=True, timeout=60)
+
+    def file(self, name: str, days: int = 0) -> Path:
+        path = self.home / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("synthetic\n")
+        os.utime(path, (time.time() - days * 86400,) * 2)
+        return path
+
+    def test_retention_counts_and_deletes_each_whole_name(self) -> None:
+        # The second line of the newline name is a path of its own, which a
+        # split plan deleted though it is in no session folder.
+        old = [self.file(f".codex/sessions/{name}", 40) for name in
+               ("plain.jsonl", "with space.jsonl", "a\nkeep.txt", "sub/deep\n\nname.jsonl")]
+        kept = [self.file("keep.txt", 40), self.file(".codex/sessions/new.jsonl", 1)]
+        dry = self.cleanup("prune")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertRegex(dry.stdout, r"would prune 4 file\(s\), \d+K \(dry run")
+        self.assertTrue(all(path.exists() for path in old + kept))
+        applied = self.cleanup("prune", "--apply")
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertRegex(applied.stdout, r"  pruned 4 file\(s\), \d+K\n")
+        self.assertEqual([path for path in old if path.exists()], [])
+        self.assertTrue(all(path.exists() for path in kept))
+        self.assertFalse((self.home / ".codex/sessions/sub").exists(), "an emptied folder stays")
+
+    def test_each_folder_keeps_its_own_retention(self) -> None:
+        self.file(".codex/sessions/ten.jsonl", 10)
+        self.file(".codex/shell_snapshots/ten.sh", 10)
+        self.assertIn("would prune 1 file(s)", self.cleanup("prune").stdout)
+
+    def test_derived_build_dirs_are_named_and_removed_whole(self) -> None:
+        built = [self.file(f"repos/{name}/.next/out.js").parent for name in ("plain", "with space", "a\nrepos/mine")]
+        # What a split plan named in place of the third: `repos/mine/.next`
+        # is a build directory too, but this one is the link's target's.
+        mine = self.file("elsewhere/source.txt")
+        (self.home / "repos/mine").mkdir()
+        (self.home / "repos/mine/.next").symlink_to(mine.parent)
+        vendored = self.file("repos/plain/node_modules/pkg/.next/out.js")
+        dry = self.cleanup("mask")
+        self.assertEqual(dry.returncode, 2, dry.stderr)
+        named = [line for line in dry.stdout.splitlines() if "would remove" in line]
+        self.assertEqual(len(named), 3, dry.stdout)
+        self.assertRegex(dry.stdout, r"  would remove repos/with space/\.next \([\d.]+\w\)\n")
+        self.assertRegex(dry.stdout, r"  would remove 'repos/a\\nrepos/mine/\.next' \([\d.]+\w\)\n")
+        applied = self.cleanup("mask", "--apply")
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertIn("  removed 'repos/a\\nrepos/mine/.next'\n", applied.stdout)
+        self.assertEqual([path for path in built if path.exists()], [])
+        self.assertTrue((self.home / "repos/mine/.next").is_symlink())
+        self.assertTrue(mine.exists() and vendored.exists())
+
+    def test_a_deletion_that_fails_is_reported_and_not_counted(self) -> None:
+        self.file(".codex/sessions/gone.jsonl", 40)
+        held = self.file(".codex/sessions/held/stays.jsonl", 40)
+        held.parent.chmod(0o555)
+        self.addCleanup(held.parent.chmod, 0o755)
+        applied = self.cleanup("prune", "--apply")
+        self.assertEqual(applied.returncode, 1, applied.stdout)
+        self.assertIn("  pruned 1 file(s)", applied.stdout)
+        self.assertIn("could not delete .codex/sessions/held/stays.jsonl", applied.stderr)
+
+    def test_nothing_to_clean_exits_zero(self) -> None:
+        self.file(".codex/sessions/new.jsonl", 1)
+        clean = self.cleanup("mask")
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+        self.assertIn("nothing past retention", clean.stdout)
+        self.assertIn("none found", clean.stdout)
+
+
 class UrlCredentials(unittest.TestCase):
     """A URL's userinfo cannot hold `[` or `]` (RFC 3986, 3.2.1), so the
     bracketed grammar line `scheme://[user[:password]@]host` is not a
