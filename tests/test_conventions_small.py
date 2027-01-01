@@ -247,6 +247,10 @@ def GraphitiConfig():
 
 
 class LlamaDir(Scratch):
+    def setUp(self):
+        super().setUp()
+        self.stub("tailscale")  # the real one takes seconds a run
+
     def test_the_checkout_is_overridable(self):
         checkout = self.root / "llama.cpp"
         checkout.mkdir()
@@ -256,6 +260,64 @@ class LlamaDir(Scratch):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         cwds = (self.root / "cmake.cwd").read_text().split()
         self.assertEqual(set(cwds), {os.path.realpath(checkout)})
+
+    #: preset: the repository its extra file comes from, the file, and the
+    #: arguments it gives llama-server, FILE for its path.
+    FILES = {
+        "gpt-oss-20b": ("ggml-org--gpt-oss-20b-GGUF", "eagle3-gpt-oss-20b-Q8_0.gguf",
+                        ["-md", "FILE", "-ngld", "99"]),
+        "qwen3.8-27b": ("unsloth--Qwen3.8-27B-GGUF", "mmproj-F16.gguf", ["--mmproj", "FILE"]),
+        **{preset: ("peculiar-ragdoll--Tiel-Coder-35B-A3B-GGUF", "mmproj-BF16.gguf", ["--mmproj", "FILE"])
+           for preset in ("tiel-coder", "tiel-coder-small", "tiel-coder-mtp")},
+    }
+
+    def served(self, verb, preset, cache):
+        """The arguments the fake llama-server gets, one a line."""
+        server = self.root / "llama.cpp" / "build" / "bin" / "llama-server"
+        server.parent.mkdir(parents=True, exist_ok=True)
+        server.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+        server.chmod(0o755)
+        self.stub("nc")
+        self.stub("sleep")
+        # An exported name of the script's own must not reach the server.
+        env = dict(self.env, LLAMA_DIR=str(self.root / "llama.cpp"), HF_HOME=str(cache),
+                   LLAMA_RPC_PEER="192.0.2.7:50052", MMPROJ="/stray", DRAFT="/stray")
+        done = run(["sh", str(REPO_ROOT / "local-llama-cpp/llama-cpp.sh"), verb, preset], env, self.root)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.splitlines()
+
+    def test_a_cached_file_reaches_the_server_as_one_argument(self):
+        """sd:16720: a space in HF_HOME cut a projector's path in two."""
+        for cache in (self.root / "plain", self.root / "a cache  with * spaces"):
+            for preset, (repo, name, extra) in self.FILES.items():
+                path = cache / "hub" / f"models--{repo}" / "snapshots" / "abc" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+                for verb in ("serve", "cluster"):
+                    with self.subTest(cache=cache.name, preset=preset, verb=verb):
+                        args = self.served(verb, preset, cache)
+                        at = args.index(extra[0])
+                        self.assertEqual(args[at:at + len(extra)],
+                                         [str(path) if a == "FILE" else a for a in extra])
+                        rpc = ["--rpc", "192.0.2.7:50052"] if verb == "cluster" else []
+                        self.assertEqual(args[:5 if rpc else 3], ["--port", "8084", *rpc, args[len(rpc) + 2]])
+                        self.assertEqual([a for a in args if not a.strip() or a == "/stray"], [])
+                        self.assertEqual(len(args), len(self.served(verb, preset, self.root / "none")) + len(extra))
+
+    def test_a_missing_file_leaves_its_option_out(self):
+        for preset in self.FILES:
+            for verb in ("serve", "cluster"):
+                with self.subTest(preset=preset, verb=verb):
+                    args = self.served(verb, preset, self.root / "none")
+                    self.assertIn("-hf", args)
+                    self.assertEqual({"--mmproj", "-md", "-ngld", "", "/stray"} & set(args), set())
+
+    def test_an_unknown_preset_names_the_known_ones(self):
+        done = run(["sh", str(REPO_ROOT / "local-llama-cpp/llama-cpp.sh"), "serve", "nope"], self.env, self.root)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("unknown preset 'nope'", done.stderr)
+        for preset in self.FILES:
+            self.assertIn(f" {preset} ", done.stderr)
 
 
 class Entrypoints(Scratch):

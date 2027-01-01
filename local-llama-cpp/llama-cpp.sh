@@ -124,31 +124,32 @@ TIEL_MTP_MMPROJ="$(hf_cached peculiar-ragdoll--Tiel-Coder-35B-A3B-GGUF-MTP mmpro
 # if it refuses to load, drop the --mmproj and serve text-only.
 [ -n "$TIEL_MTP_MMPROJ" ] || TIEL_MTP_MMPROJ="$TIEL_MMPROJ"
 
+# Sets ARGS, options with no spaces in them, and the cached file a preset adds:
+# a path may hold a space, so each goes to the server quoted (sd:16720).
 preset_args() {
+  MMPROJ="" DRAFT=""
   case "$1" in
-    gemma-e2b)        echo "--host 0.0.0.0 -hf ggml-org/gemma-4-E2B-it-GGUF -ngl 99 --load-mode mmap+mlock --flash-attn on" ;;
-    embeddinggemma)   echo "-hf ggml-org/embeddinggemma-300M-GGUF -ngl 99 --load-mode mmap+mlock --flash-attn on" ;;
+    gemma-e2b)        ARGS="--host 0.0.0.0 -hf ggml-org/gemma-4-E2B-it-GGUF -ngl 99 --load-mode mmap+mlock --flash-attn on" ;;
+    embeddinggemma)   ARGS="-hf ggml-org/embeddinggemma-300M-GGUF -ngl 99 --load-mode mmap+mlock --flash-attn on" ;;
     gpt-oss-20b)
-      a="--host 0.0.0.0 -hf ggml-org/gpt-oss-20b-GGUF -c 0 --jinja -ub 2048 -b 2048"
-      [ -n "$GPT_OSS_DRAFT" ] && a="$a -md $GPT_OSS_DRAFT -ngld 99"
-      echo "$a" ;;
-    gemma-26b)        echo "-hf unsloth/gemma-4-26B-A4B-it-GGUF -ngl 99 --load-mode mmap+mlock --flash-attn on" ;;
-    qwen3-coder-next) echo "-hf unsloth/Qwen3-Coder-Next-GGUF:BF16 -ngl 99 --load-mode mmap+mlock --flash-attn on" ;;
-    qwen3.5-9b)       echo "-hf unsloth/Qwen3.5-9B-GGUF:Q8_0 -ngl 99 --load-mode mmap+mlock --flash-attn on" ;;
+      ARGS="--host 0.0.0.0 -hf ggml-org/gpt-oss-20b-GGUF -c 0 --jinja -ub 2048 -b 2048"
+      DRAFT="$GPT_OSS_DRAFT" ;;
+    gemma-26b)        ARGS="-hf unsloth/gemma-4-26B-A4B-it-GGUF -ngl 99 --load-mode mmap+mlock --flash-attn on" ;;
+    qwen3-coder-next) ARGS="-hf unsloth/Qwen3-Coder-Next-GGUF:BF16 -ngl 99 --load-mode mmap+mlock --flash-attn on" ;;
+    qwen3.5-9b)       ARGS="-hf unsloth/Qwen3.5-9B-GGUF:Q8_0 -ngl 99 --load-mode mmap+mlock --flash-attn on" ;;
     # NOT CACHED: these weights were deleted to reclaim 21 GiB when
     # tiel-coder-small replaced this preset as the default. Invoking it
     # re-downloads them. The tg128/pp128 figures quoted below and in the
     # launch agent were measured on it before the deletion.
-    qwen3.6-35b)      echo "-hf unsloth/Qwen3.6-35B-A3B-GGUF -ngl 99 --load-mode mmap+mlock --flash-attn on" ;;
+    qwen3.6-35b)      ARGS="-hf unsloth/Qwen3.6-35B-A3B-GGUF -ngl 99 --load-mode mmap+mlock --flash-attn on" ;;
     # Dense 27B with vision. Q6_K_XL rather than a Q4: 128 GB makes the
     # smaller quant pointless here. The mmproj does NOT come down with the
     # weights despite what -hf's help text implies -- fetch it separately:
     #   llama-cpp.sh download unsloth/Qwen3.8-27B-GGUF mmproj-F16.gguf
     # Without it the model still serves, text-only.
     qwen3.8-27b)
-      a="-hf unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL -ngl 99 --load-mode mmap+mlock --flash-attn on"
-      [ -n "$Q38_MMPROJ" ] && a="$a --mmproj $Q38_MMPROJ"
-      echo "$a" ;;
+      ARGS="-hf unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL -ngl 99 --load-mode mmap+mlock --flash-attn on"
+      MMPROJ="$Q38_MMPROJ" ;;
     # Agentic-coding MoE, same 35B-A3B shape as qwen3.6-35b, so it inherits
     # that preset's measured speed profile. Also vision-capable; same
     # separate-mmproj caveat as qwen3.8-27b.
@@ -157,16 +158,14 @@ preset_args() {
     # tiel-coder-small below is the cached tier of the same weights.
     # Invoking this preset re-downloads them, so expect a long first run.
     tiel-coder)
-      a="-hf peculiar-ragdoll/Tiel-Coder-35B-A3B-GGUF:UD-Q4_K_XL -ngl 99 --load-mode mmap+mlock --flash-attn on"
-      [ -n "$TIEL_MMPROJ" ] && a="$a --mmproj $TIEL_MMPROJ"
-      echo "$a" ;;
+      ARGS="-hf peculiar-ragdoll/Tiel-Coder-35B-A3B-GGUF:UD-Q4_K_XL -ngl 99 --load-mode mmap+mlock --flash-attn on"
+      MMPROJ="$TIEL_MMPROJ" ;;
     # Same weights as tiel-coder at a smaller 4-bit tier: 16.5 GiB against
     # 20.8, for context headroom. The publisher benchmarks UD-Q4_K_XL, not
     # this tier, so its quality is interpolated rather than measured.
     tiel-coder-small)
-      a="-hf peculiar-ragdoll/Tiel-Coder-35B-A3B-GGUF:UD-IQ4_XS -ngl 99 --load-mode mmap+mlock --flash-attn on"
-      [ -n "$TIEL_MMPROJ" ] && a="$a --mmproj $TIEL_MMPROJ"
-      echo "$a" ;;
+      ARGS="-hf peculiar-ragdoll/Tiel-Coder-35B-A3B-GGUF:UD-IQ4_XS -ngl 99 --load-mode mmap+mlock --flash-attn on"
+      MMPROJ="$TIEL_MMPROJ" ;;
     # tiel-coder's weights plus a trained multi-token-prediction head, which
     # llama.cpp uses as a self-draft model. The publisher measures 77.4 ->
     # 94.4 tok/s (1.22x) at 83.3% acceptance on their own box, and an
@@ -182,10 +181,9 @@ preset_args() {
     # Tune with --spec-draft-n-max / --spec-draft-p-min and judge by tok/s;
     # a higher acceptance rate measured slower than a lower one.
     tiel-coder-mtp)
-      a="-hf peculiar-ragdoll/Tiel-Coder-35B-A3B-GGUF-MTP:UD-Q4_K_XL -ngl 99 --load-mode mmap+mlock --flash-attn on"
-      a="$a --spec-type draft-mtp --spec-draft-n-max 1 --spec-draft-p-min 0.0"
-      [ -n "$TIEL_MTP_MMPROJ" ] && a="$a --mmproj $TIEL_MTP_MMPROJ"
-      echo "$a" ;;
+      ARGS="-hf peculiar-ragdoll/Tiel-Coder-35B-A3B-GGUF-MTP:UD-Q4_K_XL -ngl 99 --load-mode mmap+mlock --flash-attn on"
+      ARGS="$ARGS --spec-type draft-mtp --spec-draft-n-max 1 --spec-draft-p-min 0.0"
+      MMPROJ="$TIEL_MTP_MMPROJ" ;;
     # Qwen3.8-generation MoE, 177B total / A3B active. NOT CACHED: the
     # weights were measured, then deleted to reclaim 78 GiB. Invoking this
     # preset re-downloads them, so expect a long first run.
@@ -203,11 +201,11 @@ preset_args() {
     #     flash-next (177B-A3B, IQ3_XXS)  tg128 38.90  pp128  397.64
     #     qwen3.6-35b (35B-A3B, Q4_K_M)   tg128 85.36  pp128 1028.38
     # It also pins 76 GiB resident, so nothing else runs beside it.
-    flash-next)       echo "-hf unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ3_XXS -ngl 99 -c 65536 --flash-attn on" ;;
+    flash-next)       ARGS="-hf unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ3_XXS -ngl 99 -c 65536 --flash-attn on" ;;
     # Reranker for the retrieval pair. --pooling rank is what turns the model
     # into a scorer; --rerank exposes /v1/rerank. Serve beside `embed`, not
     # instead of it: embeddings retrieve, this reorders what they return.
-    rerank)           echo "-hf ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF --rerank --pooling rank -ngl 99 --flash-attn on" ;;
+    rerank)           ARGS="-hf ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF --rerank --pooling rank -ngl 99 --flash-attn on" ;;
     *)                return 1 ;;
   esac
 }
@@ -287,7 +285,7 @@ case "$1" in
     fi
     ;;
   serve|cluster)
-    ARGS="$(preset_args "${2:-$DEFAULT_PRESET}")" || {
+    preset_args "${2:-$DEFAULT_PRESET}" || {
       echo "unknown preset '$2' — one of: $PRESETS" >&2
       exit 1
     }
@@ -300,7 +298,8 @@ case "$1" in
     fi
     cd "$LLAMA_DIR"
     # shellcheck disable=SC2086
-    "$BIN/llama-server" --port "$PORT" $RPC_ARGS $ARGS
+    "$BIN/llama-server" --port "$PORT" $RPC_ARGS $ARGS \
+      ${MMPROJ:+--mmproj "$MMPROJ"} ${DRAFT:+-md "$DRAFT" -ngld 99}
     ;;
   embed)
     RPC_ARGS=""
