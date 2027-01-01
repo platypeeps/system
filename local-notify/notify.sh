@@ -197,17 +197,28 @@ send_ntfy() {
 
 # One MCP session with workspace-mcp: initialize (the session id rides a
 # response header), then notifications/initialized. Prints the session id.
+# A session the server opened before a step failed is closed here.
 mcp_open_session() {
   hdr=$(curl -fsS -X POST "$1" -D - -o /dev/null --max-time 10 \
     -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"notify-sh","version":"1.0"}}}') || return 1
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"notify-sh","version":"1.0"}}}') && irc=0 || irc=$?
   msid=$(printf '%s\n' "$hdr" | tr -d '\r' | awk -F': ' 'tolower($1)=="mcp-session-id"{print $2}')
-  [ -n "$msid" ] || { echo "notify.sh: workspace-mcp gave no session id" >&2; return 1; }
-  curl -fsS -X POST "$1" -o /dev/null --max-time 10 \
+  if [ -z "$msid" ]; then
+    [ "$irc" != 0 ] || echo "notify.sh: workspace-mcp gave no session id" >&2
+    return 1
+  fi
+  [ "$irc" = 0 ] && curl -fsS -X POST "$1" -o /dev/null --max-time 10 \
     -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
     -H "mcp-session-id: $msid" \
-    -d '{"jsonrpc":"2.0","method":"notifications/initialized"}' || return 1
+    -d '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+    || { mcp_close_session "$1" "$msid"; return 1; }
   printf '%s\n' "$msid"
+}
+
+# mcp_close_session URL SESSION: best effort and bounded. Its failure says
+# nothing about the mail, so it is neither reported nor returned.
+mcp_close_session() {
+  curl -s -o /dev/null -X DELETE --max-time 3 -H "mcp-session-id: $2" "$1" || :
 }
 
 # mcp_call URL SESSION ID PAYLOAD: one tools/call, never repeated. Prints the
@@ -266,6 +277,13 @@ send_email() {
     echo "notify.sh: workspace-mcp session setup failed (try $tries of 3); retrying" >&2
     sleep "${NOTIFY_MCP_RETRY_WAIT:-3}"
   done
+  mail_in_session && mrc=0 || mrc=$?
+  mcp_close_session "$url" "$sid"
+  return "$mrc"
+}
+
+# The send, then the labels, in the session send_email opened and closes.
+mail_in_session() {
   payload=$(EMAIL_FROM="$EMAIL_FROM" EMAIL_TO="$EMAIL_TO" SUBJ="$SUBJECT" BODY="$MESSAGE" FMT="$FORMAT" python3 -c '
 import json, os
 print(json.dumps({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{

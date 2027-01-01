@@ -49,10 +49,16 @@ class Stub:
     `replies` maps a tool to what it answers: a function of the request id
     that returns the body's bytes."""
 
-    def __init__(self, fail_initialized=0, fail_send=False, cut_send=False, replies=None):
+    def __init__(self, fail_initialized=0, fail_send=False, cut_send=False, replies=None,
+                 fail_initialize=0, close_status=200):
         self.replies = {"send_gmail_message": said(SENT), "list_gmail_labels": said(LABELS),
                         "modify_gmail_message_labels": said("Labels updated"), **(replies or {})}
         self.added = []
+        self.opened, self.closed = [], []
+        #: What a close answers; None never answers.
+        self.close_status = close_status
+        self.fail_initialize = fail_initialize
+        self.over = threading.Event()
         self.fail_initialized = fail_initialized
         self.fail_send = fail_send
         self.calls = []
@@ -61,6 +67,14 @@ class Stub:
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
+
+            def do_DELETE(self):
+                stub.closed.append(self.headers["mcp-session-id"])
+                if stub.close_status is None:
+                    stub.over.wait(30)
+                    return
+                self.send_response(stub.close_status)
+                self.end_headers()
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -76,9 +90,12 @@ class Stub:
                     self.send_response(500)
                     self.end_headers()
                     return
-                self.send_response(200)
+                failing = method == "initialize" and stub.fail_initialize > 0
+                stub.fail_initialize -= failing
+                self.send_response(500 if failing else 200)
                 if method == "initialize":
-                    self.send_header("mcp-session-id", f"s{len(stub.calls)}")
+                    stub.opened.append(f"s{len(stub.calls)}")
+                    self.send_header("mcp-session-id", stub.opened[-1])
                 if name == "send_gmail_message" and cut_send:
                     self.send_header("Content-Length", "9999")
                 self.end_headers()
@@ -92,6 +109,7 @@ class Stub:
         self.url = f"http://127.0.0.1:{self.server.server_port}/mcp"
 
     def close(self):
+        self.over.set()
         self.server.shutdown()
         self.server.server_close()
 
@@ -228,6 +246,36 @@ class EmailRetryTest(unittest.TestCase):
                     self.assertEqual(done.returncode, 0, done.stderr)
                     self.assertIn(warning, done.stderr)
                     self.assertEqual(stub.calls.count("send_gmail_message"), 1)
+
+    def test_every_session_opened_is_closed_once(self):
+        """sd:16719: each mail left its session open in the server."""
+        refused = {"send_gmail_message": said("quota", error=True)}
+        for why, code, options, setup in (
+                ("sent", 0, (), {}),
+                ("labelled", 0, ("-F",), {}),
+                ("labelling refused", 0, ("-F",),
+                 {"replies": {"modify_gmail_message_labels": said("no", error=True)}}),
+                ("refused", 1, (), {"replies": refused}),
+                ("send failed", 1, (), {"fail_send": True}),
+                ("initialize failed after its header", 0, (), {"fail_initialize": 2}),
+                ("initialized failed", 1, (), {"fail_initialized": 3})):
+            with self.subTest(why):
+                stub = self.stub(**setup)
+                done = self.send(stub, *options)
+                self.assertEqual(done.returncode, code, done.stderr)
+                self.assertEqual(stub.closed, stub.opened)
+                self.assertLessEqual(stub.calls.count("send_gmail_message"), 1)
+
+    def test_a_close_that_fails_changes_nothing(self):
+        for status in (405, 501, None):
+            for code, replies in ((0, {}), (1, {"send_gmail_message": said("no", error=True)})):
+                with self.subTest(status=status, code=code):
+                    stub = self.stub(close_status=status, replies=replies)
+                    done = self.send(stub)
+                    self.assertEqual(done.returncode, code, done.stderr)
+                    self.assertNotIn("curl", done.stderr)
+                    self.assertEqual(stub.calls.count("send_gmail_message"), 1)
+                    self.assertEqual(stub.closed, stub.opened)
 
     def test_an_unset_recipient_fails_the_channel_by_name_without_sending(self):
         stub = self.stub()

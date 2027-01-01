@@ -30,6 +30,7 @@ from __future__ import annotations
 import contextlib
 import csv
 import fcntl
+import http.client
 import io
 import json
 import os
@@ -67,6 +68,7 @@ DEFAULT_URL = "http://127.0.0.1:8083/mcp"
 BATCH = 10
 RETRIES = 4     # attempts at a throttled id before this run gives up on it
 BACKOFF = 2.0   # seconds before the first retry, doubled each attempt
+CLOSE_TIMEOUT = 3  # seconds to end the server's session; it expires there anyway
 PAGES = 20      # a hard ceiling, so a bad query cannot page forever; --pages sets another
 
 
@@ -146,7 +148,7 @@ class Mcp:
         self.session: str | None = None
         self._id = 0
 
-    def _post(self, body: dict, want_headers: bool = False):
+    def _post(self, body: dict) -> str:
         self._id += 1
         body.setdefault("jsonrpc", "2.0")
         if "method" in body and body.get("id") is None and "id" not in body:
@@ -162,27 +164,38 @@ class Mcp:
         request = urllib.request.Request(self.url, data=data, headers=headers)
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                payload = response.read().decode("utf-8", "replace")
-                if want_headers:
-                    return payload, dict(response.headers)
-                return payload, {}
-        except urllib.error.URLError as error:
+                # Kept before the body is read: a reply that fails from here
+                # on has still opened a session to close.
+                self.session = self.session or response.headers.get("mcp-session-id")
+                return response.read().decode("utf-8", "replace")
+        except (OSError, http.client.HTTPException) as error:
+            if isinstance(error, urllib.error.HTTPError):
+                self.session = self.session or error.headers.get("mcp-session-id")
             raise McpError(f"cannot reach {self.url}: {error}") from error
 
     def connect(self) -> None:
-        payload, headers = self._post({
+        self._post({
             "id": 1, "method": "initialize",
             "params": {"protocolVersion": "2025-03-26", "capabilities": {},
                        "clientInfo": {"name": "mail-intake", "version": "1.0"}},
-        }, want_headers=True)
-        self.session = headers.get("mcp-session-id") or headers.get("Mcp-Session-Id")
+        })
         if not self.session:
             raise McpError("workspace-mcp gave no session id")
         self._post({"method": "notifications/initialized"})
 
+    def close(self) -> None:
+        """End the session in the server. Best effort: a server that refuses
+        or never answers changes nothing in what the run reports."""
+        if not self.session:
+            return
+        request = urllib.request.Request(self.url, method="DELETE",
+                                         headers={"mcp-session-id": self.session})
+        with contextlib.suppress(OSError, http.client.HTTPException):
+            urllib.request.urlopen(request, timeout=CLOSE_TIMEOUT).close()
+
     def call(self, name: str, arguments: dict) -> str:
         """One tools/call. Returns the text payload the server produced."""
-        payload, _ = self._post({
+        payload = self._post({
             "method": "tools/call",
             "params": {"name": name, "arguments": arguments},
         })
@@ -552,9 +565,12 @@ def gather(config: Config, url: str, out, pages: int = PAGES) -> tuple[list[Mess
     has not proved a thread is unchanged, so it must not overwrite that
     thread's state.
     """
-    client = Mcp(url)
-    client.connect()
+    with contextlib.closing(Mcp(url)) as client:
+        client.connect()
+        return _search(client, config, pages)
 
+
+def _search(client: Mcp, config: Config, pages: int) -> tuple[list[Message], list[str], str]:
     terms = []
     for address in sorted(set(config.aliases.values())):
         terms.append(f"to:{address}")
@@ -839,9 +855,9 @@ def _status(config_path: Path, state_dir: Path, url: str, out) -> int:
         print(f"alias  : {label}  {address}", file=out)
     print(f"window : {config.window_days} days", file=out)
 
-    client = Mcp(url, timeout=10)
     try:
-        client.connect()
+        with contextlib.closing(Mcp(url, timeout=10)) as client:
+            client.connect()
         print(f"server : ok      {url}", file=out)
     except McpError as error:
         print(f"server : ERROR   {error}", file=out)

@@ -8,6 +8,7 @@ real format.
 
 import fcntl
 import io
+import json
 import sys
 import tempfile
 import threading
@@ -15,6 +16,7 @@ import time
 import unittest
 from unittest import mock
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -640,6 +642,86 @@ class TestThePageLimit(unittest.TestCase):
                 self.assertEqual((code, gmail.searches), (mi.EXIT_ERROR, 0), said)
                 self.assertIn("--pages needs", said)
         self.assertEqual(self.run_verb(gmail, "fetch", "--pages")[0], mi.EXIT_ERROR)
+
+
+class FakeServer(ThreadingHTTPServer):
+    """A workspace-mcp that keeps sessions. FAIL names the method it fails, CUT
+    the one whose reply ends early; CLOSE is the status of a DELETE, None to
+    never answer one."""
+
+    daemon_threads = True
+
+    def __init__(self, fail="", cut="", close=200):
+        self.fail, self.cut, self.close_status = fail, cut, close
+        self.opened, self.closed, self.over = [], [], threading.Event()
+        super().__init__(("127.0.0.1", 0), FakeSession)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.over.set()
+        self.shutdown()
+        self.server_close()
+
+
+class FakeSession(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_DELETE(self):
+        self.server.closed.append(self.headers["mcp-session-id"])
+        if self.server.close_status is None:
+            self.server.over.wait(30)
+            return
+        self.send_response(self.server.close_status)
+        self.end_headers()
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        method = body["method"]
+        self.send_response(500 if method == self.server.fail else 200)
+        if method == "initialize":
+            self.server.opened.append(f"s{len(self.server.opened)}")
+            self.send_header("mcp-session-id", self.server.opened[-1])
+        if method == self.server.cut:
+            self.send_header("Content-Length", "999")
+        self.end_headers()
+        self.wfile.write(json.dumps({"id": body["id"], "result": {
+            "content": [{"type": "text", "text": "No messages found"}]}}).encode())
+
+
+class TestTheSessionIsClosed(unittest.TestCase):
+    """sd:16719: each run left its session open in workspace-mcp."""
+
+    def run_verb(self, verb, **how):
+        server = FakeServer(**how)
+        self.addCleanup(server.stop)
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "mail-intake.conf"
+            conf.write_text(CONF, encoding="utf-8")
+            (Path(tmp) / "state").mkdir()
+            out = io.StringIO()
+            code = mi.main([verb], {"MAIL_INTAKE_CONFIG": str(conf), "MAIL_INTAKE_STATE": f"{tmp}/state",
+                                    "WORKSPACE_MCP_URL": f"http://127.0.0.1:{server.server_port}/mcp"}, out)
+        return code, out.getvalue(), server
+
+    def test_after_success_and_after_each_failure(self):
+        for verb, error, how in (
+                ("fetch", False, {}),
+                ("status", True, {}),  # the server answers, but no fetch finished here
+                ("fetch", True, {"fail": "initialize"}), ("status", True, {"fail": "initialize"}),
+                ("fetch", True, {"cut": "initialize"}),
+                ("fetch", True, {"fail": "notifications/initialized"}),
+                ("fetch", True, {"fail": "tools/call"}), ("fetch", True, {"cut": "tools/call"})):
+            with self.subTest(verb=verb, **how):
+                code, said, server = self.run_verb(verb, **how)
+                self.assertEqual(code == mi.EXIT_ERROR, error, said)
+                self.assertEqual((server.opened, server.closed), (["s0"], ["s0"]))
+
+    def test_a_close_that_fails_changes_nothing(self):
+        expected = self.run_verb("fetch")[:2]
+        for status in (405, 501, None):
+            with self.subTest(status), mock.patch.object(mi, "CLOSE_TIMEOUT", 0.3):
+                self.assertEqual(self.run_verb("fetch", close=status)[:2], expected)
 
 
 class TestStateLock(unittest.TestCase):
