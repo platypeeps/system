@@ -13,6 +13,7 @@ set only in the fixture's env.sh.
 """
 
 import fnmatch
+import hashlib
 import json
 import os
 import pathlib
@@ -22,6 +23,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -595,6 +597,11 @@ MIRROR_RECORD = ('#!/bin/sh\nprintf "mirror %s %s %s\\n" "${MIRROR_SYNC_PAIRS:-$
                  ' >> "$CHAIN_MARKER"\n[ -z "$MIRROR_SLEEP" ] || sleep "$MIRROR_SLEEP"\nexit "${MIRROR_RC:-0}"\n')
 
 
+def run_of(name):
+    """A synthetic run id for the snapshot `name`, 32 hex digits as sd-db writes."""
+    return hashlib.md5(name.encode(), usedforsecurity=False).hexdigest()
+
+
 class HourlyBackupJobTest(unittest.TestCase):
     """The hourly snapshot, then its copy to the NAS and the NAS prune, in one job (sd:4009, sd:4011).
 
@@ -696,10 +703,10 @@ class HourlyBackupJobTest(unittest.TestCase):
     def snapshot(self, root, name, proven=False):
         """A snapshot folder; `proven` adds the NAS marker of a whole copy."""
         (root / name).mkdir(parents=True)
-        (root / name / "backup-manifest.json").write_text("{}\n")
+        (root / name / "backup-manifest.json").write_text(json.dumps({"run_id": run_of(name)}) + "\n")
         if proven:
             (root / ".whole").mkdir(exist_ok=True)
-            (root / ".whole" / name).write_text("")
+            (root / ".whole" / f"{name}@{run_of(name)}").write_text("")
 
     def stage(self, name):
         return f"mirror {self.backups}/{name}|{self.nas}/.incoming/{name} 1 sync"
@@ -708,7 +715,10 @@ class HourlyBackupJobTest(unittest.TestCase):
         return sorted(p.name for p in self.nas.iterdir() if p.name[0].isdigit())
 
     def proven(self):
-        return sorted(p.name for p in (self.nas / ".whole").iterdir())
+        """The names marked whole, each marker holding its snapshot's run (sd:16743)."""
+        marks = sorted(p.name.partition("@")[::2] for p in (self.nas / ".whole").iterdir())
+        self.assertEqual([run for _, run in marks], [run_of(name) for name, _ in marks])
+        return [name for name, _ in marks]
 
     def test_old_snapshots_the_nas_holds_or_pruned_are_not_copied_again(self):
         """REGRESSION (sd:13184). Each hour walked every local snapshot
@@ -849,6 +859,23 @@ class HourlyBackupJobTest(unittest.TestCase):
         self.assertEqual(calls[2], self.place("2026-01-01.1"))
         self.assertTrue((self.nas / ".incoming" / "2026-01-01.1").is_dir())
         self.assertEqual(self.proven(), ["2026-01-01.1"])
+
+    def test_a_nas_name_that_holds_another_run_fails_and_prunes_nothing(self):
+        """REGRESSION (sd:16743): the marker of a NAS folder named no run,
+        so a folder of another run passed for this hour's copy."""
+        def collided(fx):
+            self.snapshot(fx.tmp / "backups", "2026-01-01.1")
+            self.snapshot(fx.tmp / "nas", "2026-01-01.1")
+            (fx.tmp / "nas/2026-01-01.1/backup-manifest.json").write_text(json.dumps({"run_id": run_of("other")}))
+            (fx.tmp / "nas/.whole").mkdir()
+            (fx.tmp / "nas/.whole/2026-01-01.1").write_text("")
+        self.prepare = collided
+        result, calls = self.run_job()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual([call.split()[0] for call in calls], ["sd", "python"])
+        log = result.stdout + result.stderr + "".join(p.read_text() for p in (self.fx.logs).glob("*.log"))
+        self.assertIn(f"holds run {run_of('other')}, not {run_of('2026-01-01.1')}", log)
+        self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: NAS copy", log)
 
     def test_a_marker_whose_snapshot_the_prune_deleted_goes(self):
         # sd:13184 round 3: markers are the job's own files; one whose dated
@@ -1611,7 +1638,12 @@ class BackupDestinationTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, dest, True)
         fx, result = self.run_job("system-config-backup", SYSTEM_CONFIG_BACKUP_DESTINATION=str(dest / "system-config"))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(1, len(list((dest / "system-config").glob("system-config-*.tar.gz"))))
+        [archive] = (dest / "system-config").glob("system-config-*.tar.gz")
+        # The run's own SYSTEM_TOOLS_CONFIG, not ~/.config/system (sd:16745).
+        with tarfile.open(archive) as tar:
+            names = tar.getnames()
+        self.assertIn("system/cron-jobs/jobs/system-config-backup.job", names)
+        self.assertNotIn("system/marker", names)
 
     def test_system_config_backup_reads_a_destination_set_in_the_job_file(self):
         """REGRESSION (sd:11267 lead review): the header says to set the
@@ -1968,7 +2000,7 @@ class HourlyBackupGradeTest(unittest.TestCase):
         python.chmod(0o755)
         snapshot = fx.tmp / "backups" / "2026-01-01.1"
         snapshot.mkdir(parents=True)
-        (snapshot / "backup-manifest.json").write_text("{}\n")
+        (snapshot / "backup-manifest.json").write_text(json.dumps({"run_id": run_of("2026-01-01.1")}) + "\n")
         fx.write_job(self.JOB.stem, self.JOB.read_text())
         result = fx.exec_job(self.JOB.stem, {
             "SNAPSHOT_RC": str(snapshot_rc), "PREFLIGHT_RC": str(preflight_rc),
@@ -2024,7 +2056,7 @@ class HourlyBackupGradeTest(unittest.TestCase):
         backups = fx.tmp / "backups"
         for name in ("2026-01-01.1", "2026-01-01.2"):
             (backups / name).mkdir(parents=True)
-            (backups / name / "backup-manifest.json").write_text("{}\n")
+            (backups / name / "backup-manifest.json").write_text(json.dumps({"run_id": run_of(name)}) + "\n")
             (backups / name / "sd.db").write_text(name + "\n")
         self.nas = fx.tmp / "nas"
         (self.nas / "2026-01-01.1").mkdir(parents=True)
@@ -2032,7 +2064,7 @@ class HourlyBackupGradeTest(unittest.TestCase):
             (self.nas / "2026-01-01.1" / name).write_text((backups / "2026-01-01.1" / name).read_text())
         # Proven whole by an earlier run's marker (sd:13184).
         (self.nas / ".whole").mkdir()
-        (self.nas / ".whole" / "2026-01-01.1").write_text("")
+        (self.nas / ".whole" / f"2026-01-01.1@{run_of('2026-01-01.1')}").write_text("")
         fixed_week(fx)
         if stale:
             # A copy an earlier hour's bound stopped, of a snapshot since

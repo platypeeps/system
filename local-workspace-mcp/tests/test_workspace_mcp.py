@@ -57,10 +57,10 @@ class WorkspaceMcpCase(unittest.TestCase):
             "WORKSPACE_MCP_NOTIFY_TIMEOUT": "2",
             **extra,
         }
-        # The stub sleep skips the poll sleep; keep it apart from NOTIFY_TIMEOUT's.
+        # The stub sleep skips the poll sleep.
         env["FAKE_POLL_SLEEP"] = env["WORKSPACE_MCP_POLL"]
         # 60s is a hang guard, not a speed check: a watch here sleeps for real
-        # only in its 2s watchdog, so the rest is process work, which a loaded
+        # only in the notifier's 2s bound, so the rest is process work, which a loaded
         # gate machine slows past 20s. It stays well under a stalled
         # notifier's 300s, so a notifier that is not bounded, or a child of it
         # left holding stdout, still times out here.
@@ -364,8 +364,8 @@ class WatchTests(WorkspaceMcpCase):
         r = self.run_sh("watch", WORKSPACE_MCP_POLL="30", WORKSPACE_MCP_GRACE="60",
                         WORKSPACE_MCP_RESTART_WAIT="60")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        # Four poll sleeps (GRACE / POLL, then RESTART_WAIT / POLL), then the notifier's 2s watchdog.
-        self.assertEqual(self.journal("sleep"), ["sleep 30"] * 4 + ["sleep 2"])
+        # Four poll sleeps: GRACE / POLL, then RESTART_WAIT / POLL.
+        self.assertEqual(self.journal("sleep"), ["sleep 30"] * 4)
         self.assertEqual(len(self.journal("curl")), 5)
 
     def test_recovery_clears_the_outage_marker(self) -> None:
@@ -392,16 +392,31 @@ class WatchTests(WorkspaceMcpCase):
         self.assertEqual(len(self.journal("notify")), 2)
         self.assertTrue((self.state / "alerted").exists())
 
-    def test_a_cancelled_watchdog_does_not_mark_a_timeout(self) -> None:
-        # The watchdog's sleep dies by a signal before the notifier ends, as
-        # when notify_bounded cancels it. A killed sleep is no deadline: the
-        # notifier must finish and the outage count as notified.
+    def test_the_bound_needs_no_process_listing(self) -> None:
+        # sd:16697: the old watchdog found the notifier's children with
+        # pgrep. Where that is denied, the child lived on and held the
+        # job's output open past every bound.
+        denied = self.tmp / "denied"
+        denied.mkdir()
+        (denied / "pgrep").write_text("#!/bin/sh\necho 'pgrep: Cannot get process list' >&2\nexit 3\n")
+        (denied / "pgrep").chmod(0o755)
         self.given(curl="hang")
-        (self.fake / "sleep_killed").write_text("2\n")
+        (self.fake / "notify_stall").touch()
+        r = self.run_sh("watch", PATH=f"{denied}{os.pathsep}{DOUBLES}{os.pathsep}/usr/bin{os.pathsep}/bin")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("notify did not finish within 2s", r.stdout)
+        for pid in (self.fake / "notify_pids").read_text().split():
+            with self.assertRaises(ProcessLookupError, msg=f"pid {pid} survived"):
+                os.kill(int(pid), 0)
+
+    def test_a_slow_notifier_inside_the_bound_counts_as_notified(self) -> None:
+        self.given(curl="hang")
         (self.fake / "notify_delay").write_text("1\n")
-        r = self.run_sh("watch")
+        r = self.run_sh("watch", WORKSPACE_MCP_NOTIFY_TIMEOUT="20")
         self.assertNotIn("notify did not finish", r.stdout)
         self.assertTrue((self.state / "alerted").exists(), r.stdout + r.stderr)
+        self.run_sh("watch")
+        self.assertEqual(len(self.journal("notify")), 1)
 
     def test_failed_notify_is_retried_next_run(self) -> None:
         self.given(curl="hang", notify_rc=1)

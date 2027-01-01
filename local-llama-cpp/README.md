@@ -19,7 +19,7 @@ llama-cpp embed [home|work]      # embeddings server, optional RPC offload peer
 llama-cpp download <hf-repo>     # fetch model via -hf
 llama-cpp rpc                    # ggml-rpc-server, offload target for the other machine
 llama-cpp peer                   # print the rpc peer this profile offloads to
-llama-cpp test                   # curl smoke test against :8084
+llama-cpp test                   # ask :8084 for a completion; exit 1 without one
 ```
 
 Presets: run `llama-cpp --help`, which reads them out of `preset_args` at

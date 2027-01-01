@@ -92,10 +92,11 @@ A blind batch shows no proposal, so every label is a relabel.
 
 ## Status
 
-`status` asks `GET /v1/models`. An answer with a model list is healthy (0).
+`status` asks `GET /v1/models`. A card whose `run` is `KEV_MODEL` is healthy (0).
 No checkout, or nothing listening, is nothing to check (3), so a machine that
 never installed Kev stays silent in `local-health-check`. A port that answers
-something else, an error, or no answer within 5 seconds is broken (1).
+something else, an error, or no answer within 5 seconds is broken (1). So is
+another model: Kev loads a fallback run when the one it was given is missing.
 
 ## Tests
 

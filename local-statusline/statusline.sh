@@ -180,7 +180,23 @@ except Exception: pass' "$stdin_file" 2>/dev/null || true)
     | awk -v e="$email" -v l="$cpu" -v w="$warn" -v sep="$SEP" -v clabel="$COMPACTIONS_LABEL" -v tlabel="$TOKENS_LABEL" '
         # claude-hud hardcodes the "Weekly" usage label (i18n has no user
         # override); shorten it, and the "Fable weekly" window name, to W.
-        { gsub(/[Ww]eekly/, "W"); line[NR] = $0 }
+        # Only a whole word with a usage bar or a percentage after it is that
+        # label: a project or an account may be named weekly too (sd:16725).
+        # shortcut: default bar glyphs only; add a configured barFilled here.
+        BEGIN {
+          sgr = "\033\\[[0-9;]*m"
+          weekly = "(^| |" sgr ")[Ww]eekly:?(" sgr "| )+(█|░|[0-9]+%|--)"
+        }
+        {
+          out = ""
+          while (match($0, weekly)) {
+            hit = substr($0, RSTART, RLENGTH)
+            sub(/[Ww]eekly/, "W", hit)
+            out = out substr($0, 1, RSTART - 1) hit
+            $0 = substr($0, RSTART + RLENGTH)
+          }
+          line[NR] = out $0
+        }
         END {
           n = NR
           if (n >= 2) {

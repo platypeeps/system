@@ -12,6 +12,9 @@ cp .env.example ~/.config/system/graphiti-mcp/.env   # once, fill in GOOGLE_API_
 ./graphiti-mcp.sh start|stop|update
 ```
 
+`start` returns once the container runs. `docker ps` shows `healthy` only when
+FalkorDB and the MCP server's `/health` both answer.
+
 ## Gotchas
 
 - Published on `127.0.0.1` only. These are local dev services, several with a

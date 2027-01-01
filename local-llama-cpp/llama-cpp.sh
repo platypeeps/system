@@ -324,13 +324,18 @@ case "$1" in
     echo "$RPC_PEER"
     ;;
   test)
-    curl "http://localhost:$PORT/v1/chat/completions" \
+    # 120 s: a large preset split over the peer is slow, and 100 tokens fit.
+    reply=$(curl -sS --fail-with-body --max-time 120 "http://localhost:$PORT/v1/chat/completions" \
       -H "Content-Type: application/json" \
       -d '{
         "messages": [{"role": "user", "content": "Hello!"}],
         "temperature": 0.7,
         "max_tokens": 100
-      }'
+      }') || {
+      printf 'llama-cpp: no completion from :%s: %.300s\n' "$PORT" "$reply" >&2
+      exit 1
+    }
+    printf '%s\n' "$reply" | python3 -I "$DIR/completion.py"
     ;;
   -h|--help|help)
     cat <<HELPEOF
@@ -344,7 +349,7 @@ usage: llama-cpp.sh build|download <repo>[:quant] [file]|serve [preset]|cluster 
   embed        embeddings server, optional RPC offload peer home|work
   rpc          run ggml-rpc-server on $RPC_BIND:$RPC_PORT (be an offload target)
   peer         print the rpc peer this profile ($PROFILE) offloads to
-  test         smoke-test chat completion against :8084
+  test         smoke-test chat completion against :8084; exit 1 without one
 
 Peer addresses come from $SYSTEM_TOOLS_CONFIG/llama-cpp/.env
 (copy .env.example there) or the environment:

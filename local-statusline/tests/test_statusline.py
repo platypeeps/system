@@ -92,6 +92,31 @@ class StatuslineTest(unittest.TestCase):
         self.assertEqual(len(lines), 2, proc.stdout)
         return lines
 
+    def usage(self, line):
+        """The third HUD line as the script prints it."""
+        proc = self.run_script("render", FAKE_HUD_LINE3=line)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout.splitlines()[2]
+
+    def test_only_a_usage_label_is_shortened(self):
+        """REGRESSION (sd:16725): each "weekly" on every line became "W", so
+        a project named weekly-report showed as W-report."""
+        names = "weekly-report ~/src/Weekly/app biweekly git:(feat/weekly) ops+weekly@example.test"
+        dim, green, off = "\033[2m", "\033[32m", "\033[0m"
+        bar = green + "█" + dim + "░" + off
+        for label, short in (("Weekly", "W"), ("Fable weekly", "Fable W"), ("Weekly ", "W ")):
+            for value in (" %s %s8%%%s (resets in 3d)" % (bar, green, off), " %s8%%%s" % (green, off), " --"):
+                with self.subTest(label=label, value=value):
+                    before, after = names + SEP + dim, off + value
+                    self.assertEqual(self.usage(before + label + after), before + short + after)
+        self.assertEqual(self.usage("Usage 5h: 3% │ Weekly 42% │ Fable weekly: 8%"),
+                         "Usage 5h: 3% │ W 42% │ Fable W: 8%")
+
+    def test_a_project_named_weekly_keeps_its_name(self):
+        for line in ("[Model] │ \033[33mweekly\033[0m \033[2mgit:(main)\033[0m", "weekly │ 42%", "Weekly"):
+            with self.subTest(line=line):
+                self.assertEqual(self.usage(line), line)
+
     def test_cpu_below_70_is_uncoloured(self):
         line1, line2 = self.render()
         self.assertEqual(line1, HUD_LINE_1 + SEP + "cpu 20%")

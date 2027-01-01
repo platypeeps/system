@@ -5,10 +5,16 @@ tools on PATH, so nothing real is read or started. Stdlib and git only, so it
 runs in the `tests/ci-native.sh` preflight.
 """
 
+import http.server
+import json
 import os
 import re
+import shutil
+import socket
 import subprocess
+import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -186,6 +192,62 @@ class GraphitiPassword(Scratch):
         self.assertEqual((self.root / "password").read_text().strip(), "exported-example")
 
 
+class GraphitiHealth(Scratch):
+    """sd:16734: the container's health asked only the database, which
+    answers while a migration or the MCP server's start is still pending."""
+
+    def setUp(self):
+        super().setUp()
+        self.stub("redis-cli", "echo PONG")
+        # Bound but not listening: a connect is refused and the port stays ours.
+        self.mcp = http.server.HTTPServer(("127.0.0.1", 0), None, bind_and_activate=False)
+        self.mcp.server_bind()
+        self.addCleanup(self.mcp.server_close)
+
+    def serve(self, status):
+        class Answer(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(status if self.path == "/health" else 404)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        self.mcp.RequestHandlerClass = Answer
+        self.mcp.server_activate()
+        threading.Thread(target=self.mcp.serve_forever, daemon=True).start()
+        self.addCleanup(self.mcp.shutdown)
+
+    def healthy(self):
+        """The compose file's own check, the container's Python and port
+        swapped for this test's."""
+        text = (REPO_ROOT / "local-graphiti-mcp/docker-compose.yml").read_text()
+        kind, check = json.loads(re.search(r"^ +test: (\[.*\])$", text, re.M)[1])
+        self.assertEqual(kind, "CMD-SHELL")
+        check = (check.replace("$$", "$").replace("/app/mcp/.venv/bin/python", sys.executable)
+                 .replace("8000", str(self.mcp.server_port)))
+        return run(["sh", "-c", check], dict(self.env, FALKORDB_PASSWORD="example"),
+                   self.root).returncode == 0
+
+    def test_a_pending_migration_is_not_ready_until_mcp_answers(self):
+        self.assertFalse(self.healthy())
+        self.serve(200)
+        self.assertTrue(self.healthy())
+
+    def test_an_mcp_error_is_not_ready(self):
+        self.serve(503)
+        self.assertFalse(self.healthy())
+
+    def test_an_mcp_server_that_never_answers_is_not_ready(self):
+        self.mcp.server_activate()
+        self.assertFalse(self.healthy())
+
+    def test_a_silent_database_is_not_ready(self):
+        self.serve(200)
+        self.stub("redis-cli", "echo NOAUTH")
+        self.assertFalse(self.healthy())
+
+
 class LlamaDir(Scratch):
     def test_the_checkout_is_overridable(self):
         checkout = self.root / "llama.cpp"
@@ -196,6 +258,80 @@ class LlamaDir(Scratch):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         cwds = (self.root / "cmake.cwd").read_text().split()
         self.assertEqual(set(cwds), {os.path.realpath(checkout)})
+
+
+class LlamaSmokeTest(Scratch):
+    """sd:16701: `test` exited 0 on any answer and waited for ever on none."""
+
+    def setUp(self):
+        super().setUp()
+        self.stub("tailscale")  # the real one can wait seconds for its daemon
+
+    def smoke(self, port):
+        return subprocess.run(["sh", str(REPO_ROOT / "local-llama-cpp/llama-cpp.sh"), "test"],
+                              env=dict(self.env, PORT=str(port)), cwd=self.root, capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL, timeout=15)
+
+    def answer(self, status, body):
+        class Llama(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802 - the handler's API
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Llama)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            return self.smoke(server.server_port)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    @staticmethod
+    def completion(**message):
+        return json.dumps({"object": "chat.completion", "choices": [
+            {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", **message}}]}).encode()
+
+    def test_a_completion_passes_and_is_shown(self):
+        for message in ({"content": "Hello there"}, {"content": "", "reasoning_content": "Hello there"}):
+            with self.subTest(message=message):
+                done = self.answer(200, self.completion(**message))
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(done.stdout, "Hello there\n")
+
+    def test_anything_else_fails_and_shows_the_answer(self):
+        for status, body, shown in (
+                (500, self.completion(content="Hello there"), "500"),
+                (503, b'{"error": {"message": "Loading model"}}', "Loading model"),
+                (200, b'{"error": {"message": "out of memory"}}', "out of memory"),
+                (200, b'{"choices": [', "choices"),
+                (200, b'{"choices": []}', "choices"),
+                (200, b'{"choices": [{"message": null}]}', "choices"),
+                (200, self.completion(content=" "), "choices"),
+                (200, self.completion(content=["Hello"]), "choices"),
+                (200, b"[" * 200000, "[["),
+                (200, b"\xff", "xff"),
+                (200, b"", "no completion")):
+            with self.subTest(status=status, body=body[:50]):
+                done = self.answer(status, body)
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertEqual(done.stdout, "")
+                self.assertIn(shown, done.stderr)
+                self.assertNotIn("Traceback", done.stderr)
+                self.assertLess(len(done.stderr), 1500)
+
+    def test_a_server_that_never_answers_fails(self):
+        # The real curl, its deadline cut to 1 s; a call with none keeps none.
+        self.stub("curl", 'for a in "$@"; do shift; [ "$last" != --max-time ] || a=1; set -- "$@" "$a"; last=$a; done\n'
+                          f'exec {shutil.which("curl")} "$@"')
+        with socket.create_server(("127.0.0.1", 0)) as hung:
+            done = self.smoke(hung.getsockname()[1])
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("no completion", done.stderr)
 
 
 class Entrypoints(Scratch):
