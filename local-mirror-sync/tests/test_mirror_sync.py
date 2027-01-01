@@ -2597,6 +2597,35 @@ class HourlyPublish(Fixture):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.nas / self.NAME / "sd.db").read_text(), "this run")
 
+    def test_a_marked_copy_that_lost_its_manifest_is_not_overwritten(self) -> None:
+        # The marker proves a whole copy; no manifest says which run's.
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        for marker in (self.NAME, f"{self.NAME}@{self.OTHER}"):
+            with self.subTest(marker=marker):
+                shutil.rmtree(self.nas)
+                held = self.snapshot(self.nas / self.NAME, self.OTHER, "the older good copy")
+                (held / "backup-manifest.json").unlink()
+                self.write(self.marks / marker, "")
+
+                result = self.publish()
+
+                self.assertEqual((held / "sd.db").read_text(), "the older good copy")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"{held} holds run unknown, not {self.HERE}", result.stderr)
+                self.assertEqual([p.name for p in held.iterdir()], ["sd.db"])
+                self.assertEqual(self.marked(), [marker])
+
+    def test_a_gone_marker_does_not_hold_back_a_new_copy(self) -> None:
+        # The copy went, so its marker says nothing of the empty new stage.
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        self.write(self.marks / f"{self.NAME}@{self.OTHER}", "")
+
+        result = self.publish()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.nas / self.NAME / "sd.db").read_text(), "this run")
+        self.assertEqual(self.marked(), [f"{self.NAME}@{self.HERE}"])
+
     def test_a_manifest_with_no_run_id_is_reported_on_either_side(self) -> None:
         self.snapshot(self.root / self.NAME, self.HERE, "this run")
         held = self.snapshot(self.nas / self.NAME, "not a run id", "the older good copy")

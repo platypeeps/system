@@ -103,7 +103,8 @@ SD_DB_BACKUP_HOURLY_NAS_FOLDER="${SD_DB_BACKUP_HOURLY_NAS_FOLDER-/Volumes/change
 # Each local snapshot with a manifest, newest first, so a stop leaves the
 # newest whole and a later hour finishes the rest:
 #   dated and marked with this run: skipped;
-#   dated or staged, holding another run: reported, neither copy changed,
+#   dated or staged, holding another run, or dated and marked with its
+#     manifest gone (run unknown): reported, neither copy changed,
 #     the rest copied, and the step fails, each hour until one of the two
 #     is pruned or moved;
 #   dated, holding this run, marked by name only (a marker from before

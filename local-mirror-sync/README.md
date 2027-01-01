@@ -66,7 +66,8 @@ local snapshot the NAS folder `Backup/sd-backups-hourly` does not hold
 proven whole, newest first, with no pair list (sd:4009, sd:13184). Proven
 whole is a dated folder with a marker `.whole/<name>@<run id>`, which the job
 writes only after the copy finished; a manifest or a name alone proves nothing.
-When the name on the NAS holds another run, the job changes neither copy,
+When the name on the NAS holds another run, or has a marker but no manifest
+to name its run, the job changes neither copy,
 copies the rest and fails, until one of the two goes (sd:16743). A
 new copy is finished in `.incoming/<name>` and then moved to its name, so a
 copy stopped at its bound never adds a partial dated folder (sd:11061). A

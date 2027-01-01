@@ -17,7 +17,8 @@ usage: sd-backup-publish.sh nightly|hourly SNAPSHOT_ROOT NAS_FOLDER
   hourly    copy each local snapshot the NAS folder does not hold proven
             whole (a .whole/<name>@<run id> marker), newest first, under
             7 days old; exits 1, after the rest, when the name there
-            holds another run, and changes neither copy
+            holds another run, or is marked and has no manifest, and
+            changes neither copy
 
 Share steps outside mirror-sync run under MIRROR_SYNC_PROBE_TIMEOUT
 (default 60 s); past it the run exits 75, the share-down skip.
@@ -87,6 +88,8 @@ case "$mode" in
         at=$2/$n; ! has "$marks" "$n" || old=1
       else at=$2/.incoming/$n; share mkdir -p "$at"; fi
       there=$(held_run "$at")
+      # A marked copy is whole; without its manifest its run is unknown, not none.
+      [ "$at$there" != "$2/${n}none" ] || ! has "$(printf "%s\n" "$marks" | sed "s/@.*//")" "$n" || there=unknown
       case "$there" in
         "$id"|none) ;;
         *) echo "!!! $at holds run $there, not $id of $1/$n; both kept, nothing copied" >&2; bad=1; continue ;;
