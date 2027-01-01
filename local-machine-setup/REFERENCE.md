@@ -83,10 +83,6 @@ copy does not run, as there is nothing to compare the new one with:
   a new one that fails once in use, move to `build/.bin.old-copy/`, as an MCP
   server's do, and go after the same 14 days. It waits a week while load5 is
   above 24 or `llama-server` runs.
-- prism: the newest upstream `vX.Y.Z` tag merged into `local/patches`, tested
-  and built in a temporary worktree. A conflict or a failed test changes neither
-  branch nor binary; after a conflict merged by hand, the next run builds it.
-  Anything but a regular file that names a prism version is refused.
 
 A step that fails because sudo has no terminal (a cask with a pkg installer,
 `mas upgrade`) is deferred, not failed: the report names each leftover as a
@@ -292,7 +288,7 @@ Delegates to: `local-bin-links`.
 
 ### `dotfiles`
 
-Install `.zshrc`, `.bash_aliases`, `.gitconfig`, `.gitignore_global`, `.ssh/config`, `.config/gh/config.yml`, `.prism/.env`, `.gito/.env`, `.aws/config`, `.vale.ini`, `.config/ponytail/config.json`, `.local/bin/sdm-login` from `dotfiles/<profile>/`, falling back to `dotfiles/common/`.
+Install `.zshrc`, `.bash_aliases`, `.gitconfig`, `.gitignore_global`, `.ssh/config`, `.config/gh/config.yml`, `.gito/.env`, `.aws/config`, `.vale.ini`, `.config/ponytail/config.json`, `.local/bin/sdm-login` from `dotfiles/<profile>/`, falling back to `dotfiles/common/`.
 
 ### `envs`
 
@@ -481,9 +477,8 @@ The directory used to be flat, which made `capture` a cross-machine hazard: one
 machine's 158-line `.zshrc` would have overwritten another's 31-line one, and
 nothing in the output would have said so.
 
-`DOTFILES` also carries `~/.prism/.env` and `~/.gito/.env`, the provider
-configuration for the two code-review wrappers (`local-prism`, `local-gito`).
-They are `.env` files by name only: every key is a `${VAR}` reference into
+`DOTFILES` also carries `~/.gito/.env`, the provider configuration for the
+code-review wrapper `local-gito`. It is an `.env` file by name only: every key is a `${VAR}` reference into
 `~/.config/shell/env.sh`, never a literal, so a new machine gets the model and
 endpoint choices while the credentials stay in the one place they belong.
 
@@ -496,7 +491,7 @@ Two things had to give way for that:
 - A `.env` ignore rule in the config checkout, if it has one, shadows the
   captured copies silently. Re-include `dotfiles/**/.env` there.
 
-`DOTFILES_PRIVATE` (`.prism/.env`, `.gito/.env`, `.ssh/config`, `.zshenv`,
+`DOTFILES_PRIVATE` (`.gito/.env`, `.ssh/config`, `.zshenv`,
 `.aws/config`) installs 0600 instead of taking `cp`'s default mode — not
 because they hold secrets, but because they sit where a secret would, and
 `~/.gito/.env` was found world-readable once already.

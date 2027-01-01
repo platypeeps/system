@@ -37,7 +37,7 @@ bare call print usage, and sd:11294 moves the script to it (sd:11478).
 — it is the key source and would match itself), `~/bin` and `~/repos`
 recursively, the tool config dirs in `HOME_CONFIG_DIRS` — the scan's own
 banner line lists them, which is the copy that cannot go stale; this sentence
-used to name them and was still saying `~/.prism`, `~/.gito` after a third was
+used to name them and went stale when one was
 added — and the AI-assistant session stores (`~/.claude/projects`,
 `~/.codex`, OpenCode, `~/.gemini`, Claude Desktop's session dirs) where
 pasted keys and tool output accumulate, plus the agent scratchpad dirs

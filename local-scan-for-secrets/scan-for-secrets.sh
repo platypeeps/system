@@ -176,8 +176,8 @@ case "$MODE" in critical|mask|prune) cd "$HOME" ;; esac
 # Tool config DIRECTORIES under $HOME that hold real credentials. Both halves
 # of this script used to miss them: critical mode's loop below takes regular
 # files only (`[ -f "$f" ]`), so a dot-directory was skipped outright, and
-# refresh globs under ~/repos, which these are not in. ~/.prism/.env and
-# ~/.gito/.env each held a live 164-character key that neither mode could see.
+# refresh globs under ~/repos, which these are not in. ~/.gito/.env
+# held a live 164-character key that neither mode could see.
 # Listed as directories, not filenames, so any .env/.envrc that appears in one
 # later is picked up without editing this list again.
 # .google_workspace_mcp holds one OAuth token file per Google account, and is
@@ -189,8 +189,7 @@ case "$MODE" in critical|mask|prune) cd "$HOME" ;; esac
 # a .bak or a hand-renamed leftover is a live refresh token nothing rotates.
 # Note the glob is a PATH, so it only takes effect under rg; the grep fallback
 # matches basenames only. Same limitation as **/.auth/user.json above it.
-HOME_CONFIG_DIRS='.prism
-.gito
+HOME_CONFIG_DIRS='.gito
 .google_workspace_mcp'
 
 AI_LOG_DIRS='.claude/projects
@@ -1324,7 +1323,7 @@ rg_args() { # shared ripgrep flags: unignored + hidden (secrets live in
 
 if [ "$MODE" = critical ]; then
   # Built from HOME_CONFIG_DIRS rather than spelled out. The literal list this
-  # replaces still read "~/.prism + ~/.gito" after .google_workspace_mcp was
+  # replaces named two directories after .google_workspace_mcp was
   # added, so the banner told you a directory was not being scanned while it
   # was. A recited inventory drifts; an enumerated one cannot.
   WHAT="~ dotfiles + ~/bin + ~/repos"

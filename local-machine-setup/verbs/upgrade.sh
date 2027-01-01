@@ -463,7 +463,7 @@ workspace_update() {
   return "$w_rc"
 }
 
-# The MCP servers, kev, llama.cpp and prism (sd:16256), after the workspace
+# The MCP servers, kev and llama.cpp (sd:16256), after the workspace
 # server in both paths. Adds its section to $tmp/workspace and one line per
 # failed tool to $tmp/workspace.finding; returns its code. A run the bound
 # ends leaves nothing broken: the next one puts back what it finds.
