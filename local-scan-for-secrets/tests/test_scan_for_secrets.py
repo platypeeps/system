@@ -157,7 +157,97 @@ class CleanupPaths(unittest.TestCase):
         applied = self.cleanup("prune", "--apply")
         self.assertEqual(applied.returncode, 1, applied.stdout)
         self.assertIn("  pruned 1 file(s)", applied.stdout)
-        self.assertIn("could not delete .codex/sessions/held/stays.jsonl", applied.stderr)
+        self.assertEqual(applied.stderr, "  could not delete a file in .codex/sessions: Permission denied\n")
+
+    def test_no_prune_error_shows_a_credential_a_path_holds(self) -> None:
+        # The nightly report quotes these errors. The second value has no known
+        # prefix and no export, so nothing could mask it by its text.
+        for key in ("ghp_" + "Zq7" * 12, "synthetic-store-value"):
+            with self.subTest(key=key):
+                self.shut(f".codex/sessions/{key}")
+                self.shut(f".codex/sessions/a\nfind: {key}")
+                held = self.file(f".gemini/tmp/{key}/{key}.jsonl", 40)
+                held.parent.chmod(0o555)
+                self.addCleanup(held.parent.chmod, 0o755)
+                for args in (("prune",), ("prune", "--apply")):
+                    result = self.cleanup(*args)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertNotIn(key, result.stdout + result.stderr)
+                    self.assertIn("could not read all of .codex/sessions: Permission denied\n", result.stderr)
+                self.assertIn("could not delete a file in .gemini/tmp: Permission denied\n", result.stderr)
+
+    def test_a_find_error_with_no_known_reason_shows_none_of_its_text(self) -> None:
+        self.file(".codex/sessions/new.jsonl")
+        stub = self.file("bin/find")
+        stub.write_text("#!/bin/sh\necho 'find: File system loop detected; synthetic-store-value' >&2\nexit 1\n")
+        stub.chmod(0o755)
+        self.env["PATH"] = f"{stub.parent}:{self.env['PATH']}"
+        result = self.cleanup("prune")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stderr, "  could not read all of .codex/sessions: find exited 1\n")
+
+    def shut(self, name: str) -> Path:
+        """A folder find cannot read, opened again for the cleanup."""
+        folder = self.home / name
+        folder.mkdir(parents=True)
+        folder.chmod(0)
+        self.addCleanup(folder.chmod, 0o755)
+        return folder
+
+    def test_a_folder_it_cannot_read_is_not_nothing_to_prune(self) -> None:
+        # sd:16718: find's errors went to /dev/null, so this read as clean.
+        self.shut(".codex/sessions/shut")
+        for args in (("prune",), ("prune", "--apply")):
+            with self.subTest(args=args):
+                result = self.cleanup(*args)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn("nothing past retention\n", result.stdout)
+                self.assertRegex(result.stderr, r"could not read all of \.codex/sessions: Permission denied")
+
+    def test_a_session_folder_under_an_unreadable_one_is_not_absent(self) -> None:
+        self.file(".codex/sessions/old.jsonl", 40)
+        (self.home / ".codex").chmod(0)
+        self.addCleanup((self.home / ".codex").chmod, 0o755)
+        result = self.cleanup("prune")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn("no prune dirs present", result.stdout)
+
+    def test_what_could_be_read_is_still_pruned(self) -> None:
+        old = self.file(".codex/sessions/old.jsonl", 40)
+        self.shut(".codex/sessions/shut")
+        applied = self.cleanup("prune", "--apply")
+        self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+        self.assertIn("  pruned 1 file(s)", applied.stdout)
+        self.assertFalse(old.exists())
+        self.assertEqual(applied.stderr.count("could not read all"), 1, applied.stderr)
+
+    def test_a_file_gone_during_the_scan_is_no_error(self) -> None:
+        # A live tool deletes its own files; the stub find reports one gone.
+        self.file(".codex/sessions/old.jsonl", 40)
+        stub = self.file("bin/find")
+        stub.write_text("#!/bin/sh\n/usr/bin/find \"$@\"\n"
+                        "printf 'find: .codex/sessions/a\\nb: No such file or directory\\n' >&2\nexit 1\n")
+        stub.chmod(0o755)
+        self.env["PATH"] = f"{stub.parent}:{self.env['PATH']}"
+        result = self.cleanup("prune", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        stub.write_text("#!/bin/sh\nkill -9 $$\n")
+        self.assertEqual(self.cleanup("prune").returncode, 1)
+
+    def test_an_unreadable_folder_fails_mask_after_it_masked(self) -> None:
+        token = "ghp_" + "Zq7" * 12
+        session = self.file(".codex/sessions/new.jsonl")
+        session.write_text(token + "\n")
+        self.shut("repos/shut")
+        dry = self.cleanup("mask")
+        self.assertEqual(dry.returncode, 1, dry.stdout + dry.stderr)
+        self.assertIn("would mask", dry.stdout)
+        self.assertNotIn("none found", dry.stdout)
+        applied = self.cleanup("mask", "--apply")
+        self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+        self.assertNotIn(token, session.read_text())
+        # Nothing left to mask: the run still fails for the folder.
+        self.assertEqual(self.cleanup("mask", "--apply").returncode, 1)
 
     def test_nothing_to_clean_exits_zero(self) -> None:
         self.file(".codex/sessions/new.jsonl", 1)
@@ -964,13 +1054,13 @@ class MaskRewrite(unittest.TestCase):
     def run_main(self, paths, apply):
         env = dict(os.environ, S4S_PATTERNS=self.PATTERN, S4S_PAIRS="", S4S_APPLY="1" if apply else "0")
         return subprocess.run([sys.executable, str(FOLDER / "mask_files.py")],
-                              input="\n".join(str(p) for p in paths) + "\n",
+                              input="".join("%s\0" % p for p in paths),
                               env=env, capture_output=True, text=True, timeout=60)
 
     def main_in_process(self, path: Path, pairs: str = "") -> tuple[int, str]:
         env = {"S4S_PATTERNS": self.PATTERN, "S4S_PAIRS": pairs, "S4S_APPLY": "1"}
         err = io.StringIO()
-        with mock.patch.dict(os.environ, env), mock.patch.object(sys, "stdin", io.StringIO("%s\n" % path)), \
+        with mock.patch.dict(os.environ, env), mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"%s\0" % os.fsencode(path)))), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             code = self.mod.main()
         return code, err.getvalue()
@@ -1185,7 +1275,7 @@ class MaskRewrite(unittest.TestCase):
         env = dict(os.environ, S4S_PATTERNS="", S4S_APPLY="1",
                    S4S_PAIRS="secret:x=123456789012\nsecret:t=" + self.TOKEN)
         result = subprocess.run([sys.executable, str(FOLDER / "mask_files.py")],
-                                input="%s\n%s\n" % (held, left), env=env,
+                                input="%s\0%s\0" % (held, left), env=env,
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         out = result.stdout.splitlines()
@@ -1213,6 +1303,16 @@ class MaskRewrite(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("  failed %s/rollout-%s.jsonl: not writable" % (self.root, self.MASKED),
                       result.stdout)
+
+    def test_a_failed_file_named_with_a_newline_keeps_its_reason_on_one_line(self):
+        # The reason was cut at the first newline, which the name held (sd:16786).
+        held = self.log("held\n  failed other.jsonl: forged")
+        held.chmod(0o444)
+        result = self.run_main([held], apply=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.splitlines()[1:], [
+            "  failed %s: not writable; 1 match(es) found, none masked" % ascii(str(held))])
+        self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
 
     # Row 6: links and dry runs.
     def test_a_hard_link_sees_the_mask(self):
@@ -1279,6 +1379,36 @@ class ManualMask(unittest.TestCase):
                                  env=self.env, capture_output=True, text=True, timeout=120)
         self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
         self.assertNotIn(self.TOKEN, (self.home / ".codex/sessions/rollout.jsonl").read_text())
+
+    def test_a_file_whose_name_holds_a_newline_is_masked(self):
+        # sd:16786: the list was split on newlines, so the file was two
+        # missing ones, never masked, and the run exited 0. The name's second
+        # line is a path outside the targets, which must stay as it is.
+        names = [".codex/sessions/a\nkeep.txt", ".codex/sessions/b\rc\u2028d.jsonl", ".codex/sessions/plain.jsonl"]
+        for searcher, path in UrlCredentials.SEARCHERS.items():
+            with self.subTest(searcher=searcher):
+                env = dict(self.env, PATH=path)
+                for name in (*names, "keep.txt"):
+                    self.plant(name)
+                dry = subprocess.run(["sh", str(SCRIPT), "mask", "--no-prune"], cwd=self.root, env=env,
+                                     capture_output=True, text=True, timeout=120)
+                self.assertEqual(dry.returncode, 2, dry.stdout + dry.stderr)
+                self.assertIn("3 pattern match(es) in 3 file(s)", dry.stdout)
+                self.assertIn("  '.codex/sessions/a\\nkeep.txt': 0 your-key", dry.stdout)
+                applied = subprocess.run(["sh", str(SCRIPT), "mask", "--apply", "--no-prune"], cwd=self.root,
+                                         env=env, capture_output=True, text=True, timeout=120)
+                self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+                self.assertNotIn("skip", applied.stderr)
+                for name in names:
+                    self.assertNotIn(self.TOKEN, (self.home / name).read_text())
+                self.assertIn(self.TOKEN, (self.home / "keep.txt").read_text())
+
+    def test_nothing_to_mask_says_so_and_exits_zero(self):
+        (self.home / ".zsh_history").write_text("ls\n")
+        result = subprocess.run(["sh", str(SCRIPT), "mask", "--apply", "--no-prune"], cwd=self.root, env=self.env,
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("nothing to mask", result.stdout)
 
     def test_mask_with_no_targets_touches_nothing(self):
         # A home with no history, no AI store and no scratchpad: mask must not
@@ -1538,7 +1668,7 @@ class StoreValues(unittest.TestCase):
             left = Path(tmp) / ("left-%s.jsonl" % self.SECRET)
             left.write_bytes(b'{"n": 123456789012345}\n')
             missing = Path(tmp) / ("gone-%s.txt" % self.SECRET)
-            done = subprocess.run([sys.executable, str(mod.__file__)], input="%s\n%s\n" % (left, missing),
+            done = subprocess.run([sys.executable, str(mod.__file__)], input="%s\0%s\0" % (left, missing),
                                   capture_output=True, text=True, timeout=30, check=False,
                                   env=dict(os.environ, S4S_APPLY="1", S4S_PATTERNS="",
                                            S4S_PAIRS="secret:x=123456789012\nsecret:line-1=" + self.SECRET))
@@ -1993,7 +2123,7 @@ class JsonAwareMask(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "a.jsonl"
             path.write_bytes(b'{"n": 123456789012345}\n')
-            done = subprocess.run([sys.executable, str(FOLDER / "mask_files.py")], input=str(path) + "\n",
+            done = subprocess.run([sys.executable, str(FOLDER / "mask_files.py")], input=str(path) + "\0",
                                   capture_output=True, text=True, timeout=30, check=False,
                                   env=dict(os.environ, S4S_APPLY="1", S4S_PAIRS="secret:x=123456789012",
                                            S4S_PATTERNS=""))

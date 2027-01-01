@@ -192,6 +192,66 @@ class GraphitiPassword(Scratch):
         self.assertEqual((self.root / "password").read_text().strip(), "exported-example")
 
 
+class GraphitiProviders(Scratch):
+    """sd:16715: the server ignored GRAPHITI_LLM_PROVIDER and loaded openai.
+
+    The `docker` stub stands in for the image: it passes compose's variables
+    on and runs the piped check against a config loader of the same shape."""
+
+    SCHEMA = """
+import os
+from types import SimpleNamespace as N
+def GraphitiConfig():
+    get = os.environ.get
+    keys = N(openai=N(api_key=get("OPENAI_API_KEY")), gemini=N(api_key=get("GOOGLE_API_KEY")))
+    return N(llm=N(provider=LLM, model=get("LLM__MODEL", "gpt-default"), providers=keys),
+             embedder=N(provider=get("EMBEDDER__PROVIDER", "openai"),
+                        model=get("EMBEDDER__MODEL", "embed-default"), providers=keys))
+"""
+
+    def start(self, loads='get("LLM__PROVIDER", "openai")', **env):
+        image = self.root / "image" / "src" / "config"
+        image.mkdir(parents=True, exist_ok=True)
+        (image / "schema.py").write_text(self.SCHEMA.replace("LLM,", f"{loads},", 1))
+        compose = (REPO_ROOT / "local-graphiti-mcp/docker-compose.yml").read_text()
+        given = re.search(r"- (LLM__PROVIDER=\S+)", compose)
+        self.stub("docker", f'echo "$4" >> "{self.root}/verbs"\n'
+                            f'[ "$4" = run ] || exit 0\ncd "{self.root}/image"\n'
+                            f'export {given[1] if given else "NONE=1"}\nexec python3 -')
+        (self.root / "verbs").unlink(missing_ok=True)
+        keys = {"GOOGLE_API_KEY": "example-google", "OPENAI_API_KEY": "example-openai"}
+        done = run(["sh", str(REPO_ROOT / "local-graphiti-mcp/graphiti-mcp.sh"), "start"],
+                   {**self.env, "FALKORDB_PASSWORD": "exported-example", **keys, **env}, self.root)
+        self.assertNotIn("example-", done.stdout + done.stderr)
+        verbs = self.root / "verbs"
+        return done, verbs.read_text().split() if verbs.exists() else []
+
+    def test_start_names_the_providers_the_server_loads(self):
+        for env, llm in (({}, "gemini, model gemini-3.6-flash"),
+                         ({"GRAPHITI_LLM_PROVIDER": "gemini", "LLM__MODEL": "other"}, "gemini, model other"),
+                         ({"GRAPHITI_LLM_PROVIDER": "openai"}, "openai, model gpt-default"),
+                         ({"GRAPHITI_LLM_PROVIDER": "openai", "LLM__MODEL": ""}, "openai, model gpt-default")):
+            with self.subTest(env):
+                done, verbs = self.start(**env)
+                self.assertEqual((done.returncode, verbs), (0, ["run", "up"]), done.stderr)
+                self.assertIn(f"LLM provider {llm}\n", done.stdout)
+                self.assertIn("embedding provider openai, model embed-default\n", done.stdout)
+
+    def test_a_mismatch_or_a_missing_key_starts_nothing(self):
+        for env, said in (({"loads": '"openai"'}, "gemini is configured, the server loads openai"),
+                          ({"GOOGLE_API_KEY": ""}, "LLM provider gemini has no API key"),
+                          ({"OPENAI_API_KEY": "change-me"}, "embedding provider openai has no API key")):
+            with self.subTest(env):
+                done, verbs = self.start(**env)
+                self.assertEqual((done.returncode, verbs), (1, ["run"]), done.stderr)
+                self.assertIn(said, done.stderr)
+
+    def test_an_unsupported_provider_is_refused(self):
+        done, verbs = self.start(GRAPHITI_LLM_PROVIDER="groq")
+        self.assertEqual((done.returncode, verbs), (1, []))
+        self.assertIn("GRAPHITI_LLM_PROVIDER", done.stderr)
+
+
 class GraphitiHealth(Scratch):
     """sd:16734: the container's health asked only the database, which
     answers while a migration or the MCP server's start is still pending."""
@@ -249,6 +309,10 @@ class GraphitiHealth(Scratch):
 
 
 class LlamaDir(Scratch):
+    def setUp(self):
+        super().setUp()
+        self.stub("tailscale")  # the real one takes seconds a run
+
     def test_the_checkout_is_overridable(self):
         checkout = self.root / "llama.cpp"
         checkout.mkdir()
@@ -258,6 +322,64 @@ class LlamaDir(Scratch):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         cwds = (self.root / "cmake.cwd").read_text().split()
         self.assertEqual(set(cwds), {os.path.realpath(checkout)})
+
+    #: preset: the repository its extra file comes from, the file, and the
+    #: arguments it gives llama-server, FILE for its path.
+    FILES = {
+        "gpt-oss-20b": ("ggml-org--gpt-oss-20b-GGUF", "eagle3-gpt-oss-20b-Q8_0.gguf",
+                        ["-md", "FILE", "-ngld", "99"]),
+        "qwen3.8-27b": ("unsloth--Qwen3.8-27B-GGUF", "mmproj-F16.gguf", ["--mmproj", "FILE"]),
+        **{preset: ("peculiar-ragdoll--Tiel-Coder-35B-A3B-GGUF", "mmproj-BF16.gguf", ["--mmproj", "FILE"])
+           for preset in ("tiel-coder", "tiel-coder-small", "tiel-coder-mtp")},
+    }
+
+    def served(self, verb, preset, cache):
+        """The arguments the fake llama-server gets, one a line."""
+        server = self.root / "llama.cpp" / "build" / "bin" / "llama-server"
+        server.parent.mkdir(parents=True, exist_ok=True)
+        server.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+        server.chmod(0o755)
+        self.stub("nc")
+        self.stub("sleep")
+        # An exported name of the script's own must not reach the server.
+        env = dict(self.env, LLAMA_DIR=str(self.root / "llama.cpp"), HF_HOME=str(cache),
+                   LLAMA_RPC_PEER="192.0.2.7:50052", MMPROJ="/stray", DRAFT="/stray")
+        done = run(["sh", str(REPO_ROOT / "local-llama-cpp/llama-cpp.sh"), verb, preset], env, self.root)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.splitlines()
+
+    def test_a_cached_file_reaches_the_server_as_one_argument(self):
+        """sd:16720: a space in HF_HOME cut a projector's path in two."""
+        for cache in (self.root / "plain", self.root / "a cache  with * spaces"):
+            for preset, (repo, name, extra) in self.FILES.items():
+                path = cache / "hub" / f"models--{repo}" / "snapshots" / "abc" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+                for verb in ("serve", "cluster"):
+                    with self.subTest(cache=cache.name, preset=preset, verb=verb):
+                        args = self.served(verb, preset, cache)
+                        at = args.index(extra[0])
+                        self.assertEqual(args[at:at + len(extra)],
+                                         [str(path) if a == "FILE" else a for a in extra])
+                        rpc = ["--rpc", "192.0.2.7:50052"] if verb == "cluster" else []
+                        self.assertEqual(args[:5 if rpc else 3], ["--port", "8084", *rpc, args[len(rpc) + 2]])
+                        self.assertEqual([a for a in args if not a.strip() or a == "/stray"], [])
+                        self.assertEqual(len(args), len(self.served(verb, preset, self.root / "none")) + len(extra))
+
+    def test_a_missing_file_leaves_its_option_out(self):
+        for preset in self.FILES:
+            for verb in ("serve", "cluster"):
+                with self.subTest(preset=preset, verb=verb):
+                    args = self.served(verb, preset, self.root / "none")
+                    self.assertIn("-hf", args)
+                    self.assertEqual({"--mmproj", "-md", "-ngld", "", "/stray"} & set(args), set())
+
+    def test_an_unknown_preset_names_the_known_ones(self):
+        done = run(["sh", str(REPO_ROOT / "local-llama-cpp/llama-cpp.sh"), "serve", "nope"], self.env, self.root)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("unknown preset 'nope'", done.stderr)
+        for preset in self.FILES:
+            self.assertIn(f" {preset} ", done.stderr)
 
 
 class LlamaSmokeTest(Scratch):

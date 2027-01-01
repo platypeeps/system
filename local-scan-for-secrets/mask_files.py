@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The rewrite half of `scan-for-secrets.sh mask`: one file path per stdin line.
+"""The rewrite half of `scan-for-secrets.sh mask`: NUL-ended file paths on stdin.
 
 Your key values arrive in S4S_PAIRS (NAME=value lines) and the credential
 patterns in S4S_PATTERNS, both through the environment, never argv or disk.
@@ -385,12 +385,12 @@ def mask_file(path: str, pairs, pats, apply: bool) -> Result:
         if not (count or pcount) or not apply:
             return Result(count, pcount, left)
         if not writable:
-            raise WriteFailed("%s: not writable; %d match(es) found, none masked" % (path, count + pcount))
+            raise WriteFailed("not writable; %d match(es) found, none masked" % (count + pcount))
 
         def stop(reason: str, left: list[tuple[int, int]]) -> WriteFailed:
             lines = ["    offset %d length %d" % (start, end - start) for start, end in left]
-            return WriteFailed("%s: %s; %d match span(s) not fully masked (a second run cannot find a"
-                               " half-masked value; rotate its key):\n%s" % (path, reason, len(left), "\n".join(lines)))
+            return WriteFailed("%s; %d match span(s) not fully masked (a second run cannot find a"
+                               " half-masked value; rotate its key):\n%s" % (reason, len(left), "\n".join(lines)))
 
         for i, (start, end) in enumerate(spans):
             try:
@@ -441,38 +441,46 @@ def main() -> int:
     def say(text: str, **kwargs) -> None:   # each line names a path
         print(redact(text, pairs, pats), **kwargs)
 
+    def shown(path: str) -> str:   # one line, whatever the name holds
+        name = redact(path, pairs, pats)
+        return name if name.isprintable() else ascii(name)
+
     total = ptotal = files = 0
     # (path, reason) per failed file: the count line names each (sd:13932).
     failures: list[tuple[str, str]] = []
-    for path in sys.stdin.read().splitlines():
-        if not path:
-            continue
+    # Both searches can list a file, and a name can hold a newline (sd:16786).
+    paths = sorted({os.fsdecode(path) for path in sys.stdin.buffer.read().split(b"\0") if path})
+    if not paths:
+        print("nothing to mask — no target file contains your keys or known patterns")
+        return 0
+    for path in paths:
+        name = shown(path)
         try:
             result = mask_file(path, pairs, pats, apply)
         except OSError as e:
-            say("  skip %s: %s" % (path, e), file=sys.stderr)
+            say("  skip %s: %s" % (name, e), file=sys.stderr)
             continue
         except WriteFailed as e:
-            say("  FAILED %s" % e, file=sys.stderr)
-            failures.append((path, str(e).split("\n", 1)[0][len(path) + 2:]))
+            say("  FAILED %s: %s" % (name, e), file=sys.stderr)
+            failures.append((name, str(e).split("\n", 1)[0]))
             continue
         count, pcount = result.count, result.pcount
         if result.left:
             # Named by offset, never by text: the match is a secret.
             lines = ["    offset %d length %d" % (start, end - start) for start, end in sorted(result.left)]
             reason = "%d match(es) a mask would break the JSON at; edit or rotate" % len(result.left)
-            say("  LEFT %s: %s:\n%s" % (path, reason, "\n".join(lines)), file=sys.stderr)
-            failures.append((path, reason))
+            say("  LEFT %s: %s:\n%s" % (name, reason, "\n".join(lines)), file=sys.stderr)
+            failures.append((name, reason))
         if count or pcount:
             files += 1
             total += count
             ptotal += pcount
-            say("  %s: %d your-key value(s), %d pattern match(es)" % (path, count, pcount))
+            say("  %s: %d your-key value(s), %d pattern match(es)" % (name, count, pcount))
     if apply:
         say("== masked %d your-key value(s) + %d pattern match(es) in %d file(s); %d failed"
             % (total, ptotal, files, len(failures)))
-        for path, reason in failures:
-            say("  failed %s: %s" % (path, reason))
+        for name, reason in failures:
+            say("  failed %s: %s" % (name, reason))
         return 1 if failures else 0
     say("== would mask %d your-key value(s) + %d pattern match(es) in %d file(s)"
         " (dry run; add --apply)" % (total, ptotal, files))

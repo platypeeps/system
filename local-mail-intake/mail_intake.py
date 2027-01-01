@@ -30,6 +30,7 @@ from __future__ import annotations
 import contextlib
 import csv
 import fcntl
+import http.client
 import io
 import json
 import os
@@ -67,6 +68,8 @@ DEFAULT_URL = "http://127.0.0.1:8083/mcp"
 BATCH = 10
 RETRIES = 4     # attempts at a throttled id before this run gives up on it
 BACKOFF = 2.0   # seconds before the first retry, doubled each attempt
+CLOSE_TIMEOUT = 3  # seconds to end the server's session
+PAGES = 20      # a hard ceiling, so a bad query cannot page forever; --pages sets another
 
 
 @dataclass(frozen=True)
@@ -145,7 +148,7 @@ class Mcp:
         self.session: str | None = None
         self._id = 0
 
-    def _post(self, body: dict, want_headers: bool = False):
+    def _post(self, body: dict) -> str:
         self._id += 1
         body.setdefault("jsonrpc", "2.0")
         if "method" in body and body.get("id") is None and "id" not in body:
@@ -161,27 +164,38 @@ class Mcp:
         request = urllib.request.Request(self.url, data=data, headers=headers)
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                payload = response.read().decode("utf-8", "replace")
-                if want_headers:
-                    return payload, dict(response.headers)
-                return payload, {}
-        except urllib.error.URLError as error:
+                # Kept before the body is read: a reply that fails from here
+                # on has still opened a session to close.
+                self.session = self.session or response.headers.get("mcp-session-id")
+                return response.read().decode("utf-8", "replace")
+        except (OSError, http.client.HTTPException) as error:
+            if isinstance(error, urllib.error.HTTPError):
+                self.session = self.session or error.headers.get("mcp-session-id")
             raise McpError(f"cannot reach {self.url}: {error}") from error
 
     def connect(self) -> None:
-        payload, headers = self._post({
+        self._post({
             "id": 1, "method": "initialize",
             "params": {"protocolVersion": "2025-03-26", "capabilities": {},
                        "clientInfo": {"name": "mail-intake", "version": "1.0"}},
-        }, want_headers=True)
-        self.session = headers.get("mcp-session-id") or headers.get("Mcp-Session-Id")
+        })
         if not self.session:
             raise McpError("workspace-mcp gave no session id")
         self._post({"method": "notifications/initialized"})
 
+    def close(self) -> None:
+        """End the session in the server. Best effort: a server that refuses
+        or never answers changes nothing in what the run reports."""
+        if not self.session:
+            return
+        request = urllib.request.Request(self.url, method="DELETE",
+                                         headers={"mcp-session-id": self.session})
+        with contextlib.suppress(OSError, http.client.HTTPException):
+            urllib.request.urlopen(request, timeout=CLOSE_TIMEOUT).close()
+
     def call(self, name: str, arguments: dict) -> str:
         """One tools/call. Returns the text payload the server produced."""
-        payload, _ = self._post({
+        payload = self._post({
             "method": "tools/call",
             "params": {"name": name, "arguments": arguments},
         })
@@ -541,21 +555,25 @@ def now_iso() -> str:
     return datetime.now(tz=timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
-def gather(config: Config, url: str, out) -> tuple[list[Message], list[str]]:
+def gather(config: Config, url: str, out, pages: int = PAGES) -> tuple[list[Message], list[str], str]:
     """Search both aliases, then fetch headers for what came back.
 
     Headers, not bodies. The digest reports who wrote and about what; it has no
     use for the text, and not fetching it keeps homeowner correspondence out of
     every buffer this program touches.
 
-    Returns the messages and the ids Gmail throttled away even after retries.
-    The caller needs that second list: a run that could not see every message
+    Returns the messages, the ids Gmail throttled away even after retries, and
+    why the search stopped before its last page, "" when it did not.
+    The caller needs the last two: a run that could not see every message
     has not proved a thread is unchanged, so it must not overwrite that
     thread's state.
     """
-    client = Mcp(url)
-    client.connect()
+    with contextlib.closing(Mcp(url)) as client:
+        client.connect()
+        return _search(client, config, pages)
 
+
+def _search(client: Mcp, config: Config, pages: int) -> tuple[list[Message], list[str], str]:
     terms = []
     for address in sorted(set(config.aliases.values())):
         terms.append(f"to:{address}")
@@ -565,7 +583,9 @@ def gather(config: Config, url: str, out) -> tuple[list[Message], list[str]]:
 
     pairs: list[tuple[str, str]] = []
     token = None
-    for _ in range(20):  # a hard ceiling, so a bad query cannot page forever
+    asked: set[str] = set()
+    partial = ""
+    for _ in range(pages):
         arguments = {"query": query, "user_google_email": config.account, "page_size": 25}
         if token:
             arguments["page_token"] = token
@@ -575,6 +595,13 @@ def gather(config: Config, url: str, out) -> tuple[list[Message], list[str]]:
         if not match:
             break
         token = match.group(1)
+        if token in asked:
+            partial = "the server repeated a page token, so the pages after it are out of reach"
+            break
+        asked.add(token)
+    else:
+        partial = (f"stopped after {pages} pages with more to read; run "
+                   f"`mail-intake.sh fetch --pages {pages * 2}`, or shorten the conf's window")
 
     # Same message can appear twice across pages; keep the first thread seen.
     unique: dict[str, str] = {}
@@ -582,7 +609,7 @@ def gather(config: Config, url: str, out) -> tuple[list[Message], list[str]]:
         unique.setdefault(message_id, thread_id)
     ids = list(unique)
     if not ids:
-        return [], []
+        return [], [], partial
 
     blocks: list[dict] = []
     pending = ids
@@ -607,7 +634,7 @@ def gather(config: Config, url: str, out) -> tuple[list[Message], list[str]]:
 
     messages = to_messages(list(unique.items()), blocks, config)
     # A message that reached neither alias is somebody else's mail.
-    return [m for m in messages if m.alias], pending
+    return [m for m in messages if m.alias], pending, partial
 
 
 def load_config(config_path: Path, out) -> Config | None:
@@ -638,7 +665,8 @@ def summarise(rows: list[dict]) -> str:
     return ", ".join(parts) or "no change"
 
 
-def cmd_fetch(config_path: Path, state_dir: Path, url: str, out, dry_run: bool = False) -> int:
+def cmd_fetch(config_path: Path, state_dir: Path, url: str, out, dry_run: bool = False,
+              pages: int = PAGES) -> int:
     # The state folder marks a machine that runs mail-intake, made before the
     # server is asked: a fetch that never reaches it still leaves the mark, so
     # status checks the server (review of sd:13940). A dry run writes nothing.
@@ -652,7 +680,7 @@ def cmd_fetch(config_path: Path, state_dir: Path, url: str, out, dry_run: bool =
     if config is None:
         return EXIT_ERROR
     try:
-        messages, throttled = gather(config, url, out)
+        messages, throttled, partial = gather(config, url, out, pages)
     except McpError as error:
         print(f"error: {error}", file=out)
         return EXIT_ERROR
@@ -661,6 +689,11 @@ def cmd_fetch(config_path: Path, state_dir: Path, url: str, out, dry_run: bool =
         # makes a partial run harmless, but say so rather than report silence.
         print(f"note: Gmail throttled {len(throttled)} message(s) after "
               f"{RETRIES} attempts; they will be picked up next run", file=out)
+    # What a partial search saw is recorded below, but it is never a quiet day:
+    # the threads on the pages it did not read are unchecked (sd:16704).
+    found, quiet = (EXIT_ERROR, EXIT_ERROR) if partial else (EXIT_FOUND, EXIT_NONE)
+    if partial:
+        print(f"error: partial search: {partial}", file=out)
 
     threads_path = state_dir / "threads.csv"
     log_path = state_dir / "mail-arrivals.csv"
@@ -673,17 +706,22 @@ def cmd_fetch(config_path: Path, state_dir: Path, url: str, out, dry_run: bool =
         stamp = now_iso()
         rows = diff(latest, known, config, stamp)
 
+        if first_run and partial:
+            # A baseline with threads missing would report each of them as new later.
+            print("no baseline: a partial search records none", file=out)
+            return EXIT_ERROR
+
         if dry_run:
             if first_run:
                 print(f"no state yet: a fetch would record {len(latest)} threads as a baseline", file=out)
                 return EXIT_NONE
             if not rows:
                 print(f"no change: {len(latest)} threads in the last {config.window_days} days", file=out)
-                return EXIT_NONE
+                return quiet
             print(f"a fetch would record {len(rows)}: {summarise(rows)}", file=out)
             for row in rows:
                 print(f"  [{row['alias']}] {row['subject']}  — {row['who']} ({row['waiting_on']})", file=out)
-            return EXIT_FOUND
+            return found
 
         if first_run:
             # Baseline. Every open thread is technically new and none of it is news.
@@ -696,11 +734,11 @@ def cmd_fetch(config_path: Path, state_dir: Path, url: str, out, dry_run: bool =
         write_threads(threads_path, latest, stamp, carry)
         if not rows:
             print(f"no change: {len(latest)} threads in the last {config.window_days} days", file=out)
-            return EXIT_NONE
+            return quiet
         pending = len(read_arrivals(log_path))
         print(f"{len(rows)} changed: {summarise(rows)}", file=out)
         print(f"log: {log_path}  ({pending} undelivered)", file=out)
-        return EXIT_FOUND
+        return found
 
 
 def cmd_report(state_dir: Path, out, show_all: bool = False) -> int:
@@ -817,9 +855,9 @@ def _status(config_path: Path, state_dir: Path, url: str, out) -> int:
         print(f"alias  : {label}  {address}", file=out)
     print(f"window : {config.window_days} days", file=out)
 
-    client = Mcp(url, timeout=10)
     try:
-        client.connect()
+        with contextlib.closing(Mcp(url, timeout=10)) as client:
+            client.connect()
         print(f"server : ok      {url}", file=out)
     except McpError as error:
         print(f"server : ERROR   {error}", file=out)
@@ -853,10 +891,15 @@ def main(argv: list[str], environ: dict[str, str] | None = None, out=None) -> in
 
     verb = argv[0] if argv else ""
     rest = argv[1:]
-    if verb == "fetch":
-        return cmd_fetch(config_path, state_dir, url, out)
-    if verb == "peek":
-        return cmd_fetch(config_path, state_dir, url, out, dry_run=True)
+    if verb in ("fetch", "peek"):
+        pages = PAGES
+        if "--pages" in rest:
+            value = "".join(rest[rest.index("--pages") + 1:][:1])
+            if not re.fullmatch(r"[1-9][0-9]{0,3}", value):
+                print("error: --pages needs a count of search pages, 1 to 9999", file=out)
+                return EXIT_ERROR
+            pages = int(value)
+        return cmd_fetch(config_path, state_dir, url, out, dry_run=verb == "peek", pages=pages)
     if verb == "report":
         return cmd_report(state_dir, out, show_all="--all" in rest)
     if verb == "stamp":
@@ -871,7 +914,7 @@ def main(argv: list[str], environ: dict[str, str] | None = None, out=None) -> in
         return cmd_stamp(state_dir, through, out)
     if verb == "status":
         return cmd_status(config_path, state_dir, url, out)
-    print("usage: mail-intake.sh fetch|peek|report [--all]|stamp [--through TS]|status|test", file=out)
+    print("usage: mail-intake.sh fetch|peek [--pages N]|report [--all]|stamp [--through TS]|status|test", file=out)
     return EXIT_ERROR
 
 

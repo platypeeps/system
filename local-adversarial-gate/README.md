@@ -150,7 +150,7 @@ the same switch: an explicit verb does not override it.
 
 Every failure — the stage switched off, Jev off or unkeyed, no `jev.sh` beside this folder, a
 request that fails, a response that does not cover every finding, an output this
-cannot parse — leaves the file exactly as the reviewer wrote it and says why on
+cannot parse, as one where the end of a code block is unclear — leaves the file exactly as the reviewer wrote it and says why on
 stderr. It is never silent and never fatal: **`run`'s exit code does not change**,
 because ordering is a courtesy and the reviewer's result is the thing that matters.
 A file that was ordered once is not ordered again.

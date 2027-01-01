@@ -1,7 +1,7 @@
 """workspace-mcp.sh update: merge the server's newest upstream release and prove it serves (sd:16253).
 
 Usage: workspace_update.py WAIT POLL, the seconds to wait for a restarted
-server and between probes. The entrypoint passes its own.
+server, its probes included, and between probes. The entrypoint passes its own.
 
 Local git calls end on their own; fetch, sync and restart run bounded. The
 merge is built beside the checkout (`git merge-tree`), so a conflict touches
@@ -28,6 +28,8 @@ REPO = Path.home() / "repos/ai/google_workspace_mcp"
 PENDING = "refs/workspace-mcp/pending"
 SERVED = "refs/workspace-mcp/served"
 RELEASE = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
+# The prefix that runs st_step or st_bounded, whose bound ends a command's children too.
+BOUNDED = ("sh", "-c", '. "$1"; shift; "$@"', "sh", str(DIR.parent / "lib/bounded.sh"))
 
 
 class Failed(Exception):
@@ -57,13 +59,12 @@ def proven(commit: str) -> None:
 
 
 def step(seconds: int, *cmd: str) -> None:
-    """Run CMD in the checkout under st_step, whose bound ends its children too.
+    """Run CMD in the checkout under st_step.
 
     Its stdout is dropped: restart.sh prints the server's log, which names
     mail accounts, and this output goes into a report.
     """
-    code = subprocess.run(["sh", "-c", '. "$1"; shift; st_step "$@"', "sh", str(DIR.parent / "lib/bounded.sh"),
-                           str(seconds), *cmd],
+    code = subprocess.run([*BOUNDED, "st_step", str(seconds), *cmd],
                           cwd=REPO, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL).returncode
     if code:
         raise Failed(f"{' '.join([Path(cmd[0]).name, *cmd[1:3]])} exited {code}")
@@ -79,9 +80,13 @@ def name(commit: str) -> str:
     return newest("--merged", commit) or commit[:12]
 
 
-def status() -> tuple[int, str]:
-    """The probe's exit status, which alone says whether the server answers, and what it said."""
-    done = run("sh", str(DIR / "workspace-mcp.sh"), "status")
+def status(left: float | None = None) -> tuple[int, str]:
+    """The probe's exit status, which alone says whether the server answers, and what it said.
+
+    LEFT seconds bound the probe, which then exits 124. An alarm of 0 arms none.
+    """
+    bound = () if left is None else (*BOUNDED, "st_bounded", f"{max(left, 0.1):.1f}")
+    done = run(*bound, "sh", str(DIR / "workspace-mcp.sh"), "status")
     said = done.stdout.strip().removeprefix("workspace-mcp: ") or " ".join(done.stderr.split())[:300]
     return done.returncode, said or f"status exited {done.returncode} and said nothing"
 
@@ -93,13 +98,18 @@ def deploy(wait: int, poll: int) -> str | None:
         step(120, str(REPO / "scripts/launchd/restart.sh"))
     except Failed as why:
         return str(why)
-    for left in range(wait, -1, -poll):
-        code, said = status()
-        if code == 0:
+    wait = max(1, wait)   # a limit of 0 still probes
+    why = f"no answer within {wait}s"
+    deadline = time.monotonic() + wait
+    while (left := deadline - time.monotonic()) > 0:
+        code, said = status(left)
+        left = deadline - time.monotonic()
+        if code == 0 and left > 0:
             return None
-        if left:
-            time.sleep(poll)
-    return said
+        if code not in (0, 124):   # a probe cut at the limit, or late, says less than one before it
+            why = said
+        time.sleep(max(0, min(poll, left)))
+    return why
 
 
 def settle(wait: int, poll: int) -> None:

@@ -118,7 +118,9 @@ outside the checkout (`<config>` is `$SYSTEM_TOOLS_CONFIG`, default
 
 `test_email_retry.py` runs real curl against a stub workspace-mcp on a local
 port. It checks that a failed session setup is retried in a fresh session and
-that a failed send is never repeated.
+that a failed send is never repeated. It also covers how
+`mcp_reply.py` reads a reply: JSON or an event stream, in any spacing. The
+reply decides whether the mail was sent, and labelling never changes that.
 
 Offline and sends nothing: each case copies `notify.sh` into a temp
 directory and puts stub `osascript` and `curl` on `PATH`, so a delivery is a

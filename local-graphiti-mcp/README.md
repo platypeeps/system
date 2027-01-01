@@ -32,6 +32,14 @@ FalkorDB and the MCP server's `/health` both answer.
   reads no env file, and a `./.env` here is ignored. Start refuses without a
   `FALKORDB_PASSWORD`. A variable the container needs goes in that list.
 
+- `GRAPHITI_LLM_PROVIDER` is `gemini` (default) or `openai`; compose passes it
+  as `LLM__PROVIDER`, the name the server reads. Embeddings stay on OpenAI
+  unless `EMBEDDER__PROVIDER` and `EMBEDDER__MODEL` are set, so the default
+  needs both keys. Set them only on an empty graph: vectors do not mix.
+- Start runs `effective.py` in the image first. It prints the LLM and
+  embedding provider and model the server loads, and starts nothing on a
+  mismatch or a missing key: the server itself falls back to OpenAI.
+
 ## Auth
 
 `FALKORDB_PASSWORD` in that `.env` protects the embedded FalkorDB (published on

@@ -1,0 +1,12 @@
+#!/bin/sh
+# Stub python3 for workspace_update.py: a sleep moves the script's own
+# monotonic clock and costs no time, so a run that waits out its limit ends at
+# once and a loaded machine cannot spend that limit (sd:16736).
+exec python3 -c '
+import runpy, sys, time
+now = [0.0]
+time.monotonic = lambda: now[0]
+time.sleep = lambda seconds: now.__setitem__(0, now[0] + seconds)
+del sys.argv[0]
+runpy.run_path(sys.argv[0], run_name="__main__")
+' "$@"
