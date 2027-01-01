@@ -49,9 +49,24 @@ check_password() {
   esac
 }
 
+# Without a model of its own, gemini would get the image's OpenAI default.
+need_providers() {
+  [ -n "${LLM__MODEL:-}" ] || unset LLM__MODEL
+  case "${GRAPHITI_LLM_PROVIDER:-gemini}" in
+    gemini) export LLM__MODEL="${LLM__MODEL:-gemini-3.6-flash}" ;;
+    openai) ;;
+    *) echo "$(basename "$0"): GRAPHITI_LLM_PROVIDER must be gemini or openai" >&2; exit 1 ;;
+  esac
+  compose run --rm -T --entrypoint /app/mcp/.venv/bin/python graphiti-falkordb - < effective.py || {
+    echo "$(basename "$0"): the image does not load the configured providers; started nothing" >&2
+    exit 1
+  }
+}
+
 case "$1" in
   start)
     need_env
+    need_providers
     compose up -d
     ;;
   stop)
@@ -69,7 +84,9 @@ usage: graphiti-mcp.sh start|stop|update
   start        docker compose up -d (needs FALKORDB_PASSWORD, exported or
                in <config>/graphiti-mcp/.env, where <config> is
                $SYSTEM_TOOLS_CONFIG, default ~/.config/system; copy
-               .env.example there; @secret: references resolve)
+               .env.example there; @secret: references resolve).
+               First asks the image which LLM and embedding provider it
+               loads, prints them, and stops on a mismatch or missing key
   stop         docker compose down
   update       compose down, delete the knowledge-graph-mcp images by image
                ID, compose pull (next start runs the fresh image)

@@ -168,6 +168,85 @@ class Push(unittest.TestCase):
         points = self.metrics()[("sd-workflow", "sd.build.duration")]
         self.assertEqual([p["asDouble"] for p in points], [600.0])
 
+    # sd:16705: the cursor was the last [time, id], so an older id that
+    # ended in the same second, committed after the poll, sorted behind it.
+    LAST = "2026-12-01T10:30:00+00:00"
+
+    def add_build(self, build, ended):
+        self.db.execute("INSERT INTO build (id, item, role, scope, status, started, ended) VALUES "
+                        "(?, 11, 'author', 'build', 'done', '2026-12-01T10:00:00+00:00', ?)", (build, ended))
+        self.db.commit()
+
+    def sent(self, name="sd.build.duration", label="build"):
+        """The LABEL of each point the last request held."""
+        return sorted(int(a["value"]["intValue"])
+                      for p in self.metrics().get(("sd-workflow", name), ())
+                      for a in p["attributes"] if a["key"] == label)
+
+    def test_a_lower_id_of_the_same_second_is_sent_once(self):
+        self.add_build(50, self.LAST)
+        self.push()
+        self.assertEqual(self.sent(), [1, 50])
+        self.add_build(40, self.LAST)
+        self.push()
+        self.assertEqual(self.sent(), [40])
+        self.push()
+        self.assertEqual(self.sent(), [])
+
+    def test_a_late_commit_of_an_earlier_second_is_sent_once(self):
+        self.push()
+        self.add_build(40, "2026-12-01T10:28:00+00:00")
+        self.push()
+        self.assertEqual(self.sent(), [40])
+        self.push()
+        self.assertEqual(self.sent(), [])
+
+    def test_a_lower_item_shipped_in_the_same_second_is_sent_once(self):
+        self.push()
+        self.assertEqual(self.sent("sd.item.cost", "item"), [10])
+        self.db.execute("INSERT INTO item (id, kind, title, status, created_at, updated_at, repo, shipped_at) "
+                        "SELECT 9, kind, title, status, created_at, updated_at, repo, shipped_at "
+                        "FROM item WHERE id = 10")
+        self.db.commit()
+        self.push()
+        self.assertEqual(self.sent("sd.item.cost", "item"), [9])
+        self.push()
+        self.assertEqual(self.sent("sd.item.cost", "item"), [])
+
+    def test_a_late_id_survives_a_refused_request(self):
+        self.add_build(50, self.LAST)
+        self.push()
+        self.add_build(40, self.LAST)
+        before = (self.state / "push-cursor.json").read_text(encoding="utf-8")
+        self.server.code = 500
+        self.push(expect=1)
+        self.assertEqual((self.state / "push-cursor.json").read_text(encoding="utf-8"), before)
+        self.server.code = 200
+        self.push()
+        self.assertEqual(self.sent(), [40])
+
+    def test_a_cursor_of_the_old_shape_sends_nothing_again(self):
+        # Before sd:16705 a mark was the last event's [time, id] alone.
+        self.add_build(5, "2026-12-01T10:29:00+00:00")
+        self.push()
+        path = self.state / "push-cursor.json"
+        value = json.loads(path.read_text(encoding="utf-8"))
+        at = "1796121000000000000"
+        value["build"] = [at, 1]
+        path.write_text(json.dumps(value), encoding="utf-8")
+        self.push()
+        self.assertEqual(self.sent(), [])
+        self.add_build(4, "2026-12-01T10:29:00+00:00")
+        self.push()
+        self.assertEqual(self.sent(), [4])
+
+    def test_the_cursor_holds_the_last_minutes_alone(self):
+        for build in range(100, 120):
+            self.add_build(build, f"2026-12-01T09:{build - 100:02d}:00+00:00")
+        self.push()
+        held = json.loads((self.state / "push-cursor.json").read_text(encoding="utf-8"))["build"]
+        self.assertEqual([build for _, build in held], [1])
+
     # sd:16691: a task sd-ship closes has a delivery note and no shipped_at,
     # so none of 480 deliveries in a week reached the collector.
     SHA = {name: name * 40 for name in "abcdef"}
@@ -384,10 +463,12 @@ class Push(unittest.TestCase):
 
     def test_a_cursor_of_another_shape_is_refused(self):
         self.state.mkdir()
-        (self.state / "push-cursor.json").write_text('{"build": "x"}', encoding="utf-8")
-        done = self.push(expect=1)
-        self.assertIn("not [time, id]", done.stderr)
-        self.assertEqual(self.server.got, [])
+        for mark in ('"x"', '[["1", 2], ["x", 3]]', '[["1", "2"]]', '[1]', '{"1": 2}', '["²", 1]', '[["²", 1]]'):
+            with self.subTest(mark=mark):
+                (self.state / "push-cursor.json").write_text('{"build": ' + mark + '}', encoding="utf-8")
+                done = self.push(expect=1)
+                self.assertIn("is not a list of [time, id]", done.stderr)
+                self.assertEqual(self.server.got, [])
 
     def test_the_wrapper_sends_nothing_in_mode_off(self):
         config = self.root / "config" / "telemetry"

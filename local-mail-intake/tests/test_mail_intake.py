@@ -8,6 +8,7 @@ real format.
 
 import fcntl
 import io
+import json
 import sys
 import tempfile
 import threading
@@ -15,6 +16,7 @@ import time
 import unittest
 from unittest import mock
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -503,11 +505,215 @@ class TestStateSurvivesAPartialRun(unittest.TestCase):
         state, conf = Path(self.tmp.name) / "state", Path(self.tmp.name) / "mail-intake.conf"
         conf.write_text(CONF, encoding="utf-8")
         mi.write_threads(state / "threads.csv", {"t1": self.make("m1", "t1", 1)}, "then")
-        with mock.patch.object(mi, "gather", return_value=([self.make("m5", "t1", 5)], [])), \
+        with mock.patch.object(mi, "gather", return_value=([self.make("m5", "t1", 5)], [], "")), \
                 mock.patch.object(mi, "append_arrivals", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 mi.cmd_fetch(conf, state, "http://127.0.0.1:9/mcp", io.StringIO())
         self.assertEqual(mi.read_threads(state / "threads.csv"), {"t1": "m1"})
+
+
+class FakeGmail:
+    """Answers `Mcp.call` from PAGES, each a list of (message id, thread id, September day).
+
+    Each page names the next one's token; LAST is what the last page names,
+    None for a search that ends there. A repeated token is LAST="p0".
+    """
+
+    def __init__(self, pages, last=None):
+        self.pages, self.last, self.searches = pages, last, 0
+        self.day = {mid: day for page in pages for mid, _, day in page}
+
+    def call(self, name, arguments):
+        if name == "search_gmail_messages":
+            self.searches += 1
+            at = int(arguments.get("page_token", "p0")[1:])
+            token = f"p{at + 1}" if at + 1 < len(self.pages) else self.last
+            text = "".join(f"  1. Message ID: {mid}\n     Thread ID: {tid}\n" for mid, tid, _ in self.pages[at])
+            return text + (f"call search_gmail_messages again with page_token='{token}'" if token else "")
+        return "\n---\n".join(
+            f"Message ID: {mid}\nSubject: s\nFrom: A <a@example.net>\nTo: board@example.org\n"
+            f"Date: {self.day[mid]:02d} Sep 2026 10:00:00 +0000" for mid in arguments["message_ids"])
+
+
+class TestThePageLimit(unittest.TestCase):
+    """sd:16704: a search stopped at the page limit ended like a complete one."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state = Path(self.tmp.name) / "state"
+        self.conf = Path(self.tmp.name) / "mail-intake.conf"
+        self.conf.write_text(CONF, encoding="utf-8")
+
+    def run_verb(self, gmail, *argv):
+        out = io.StringIO()
+        with mock.patch.object(mi.Mcp, "connect", return_value=None), \
+                mock.patch.object(mi.Mcp, "call", side_effect=gmail.call):
+            code = mi.main(list(argv), {"MAIL_INTAKE_CONFIG": str(self.conf),
+                                        "MAIL_INTAKE_STATE": str(self.state)}, out)
+        return code, out.getvalue()
+
+    def threads(self):
+        return mi.read_threads(self.state / "threads.csv")
+
+    def arrivals(self):
+        return [r["message_id"] for r in mi.read_arrivals(self.state / "mail-arrivals.csv")]
+
+    def known(self, **threads):
+        """Record each thread at the message id given; "m" is older than any of `pages`."""
+        mi.write_threads(self.state / "threads.csv", {
+            t: mi.Message(mid, t, "s", "A", "a@example.net",
+                          datetime(2026, 9, 1, tzinfo=timezone.utc), "board")
+            for t, mid in threads.items()}, "then")
+
+    @staticmethod
+    def pages(count):
+        return [[(f"m{n}", f"t{n}", 20)] for n in range(count)]
+
+    def test_twenty_complete_pages_are_a_complete_search(self):
+        gmail = FakeGmail(self.pages(20))
+        code, said = self.run_verb(gmail, "fetch")
+        self.assertEqual((code, gmail.searches), (mi.EXIT_NONE, 20), said)
+        self.assertNotIn("partial", said)
+        self.assertEqual(len(self.threads()), 20)
+
+    def test_a_token_on_page_twenty_is_a_partial_search(self):
+        self.known(t0="m", t24="m")
+        gmail = FakeGmail(self.pages(25))
+        code, said = self.run_verb(gmail, "fetch")
+        self.assertEqual((code, gmail.searches), (mi.EXIT_ERROR, 20), said)
+        self.assertIn("error: partial search: stopped after 20 pages", said)
+        self.assertIn("fetch --pages 40", said)
+        # What it saw is recorded, and what it did not see keeps its row.
+        self.assertEqual(len(self.arrivals()), 20)
+        self.assertEqual(self.threads()["t24"], "m")
+
+    def test_a_later_complete_fetch_reports_the_rest_once(self):
+        self.known(t0="m")
+        gmail = FakeGmail(self.pages(25))
+        self.run_verb(gmail, "fetch")
+        code, said = self.run_verb(gmail, "fetch", "--pages", "40")
+        self.assertEqual(code, mi.EXIT_FOUND, said)
+        self.assertEqual(sorted(self.arrivals()), sorted(f"m{n}" for n in range(25)))
+        self.assertEqual(self.run_verb(gmail, "fetch", "--pages", "40")[0], mi.EXIT_NONE)
+
+    def test_a_partial_first_run_records_no_baseline(self):
+        # A baseline with threads missing reports each of them as new later.
+        gmail = FakeGmail(self.pages(25))
+        code, said = self.run_verb(gmail, "fetch")
+        self.assertEqual(code, mi.EXIT_ERROR, said)
+        self.assertNotIn("baseline established", said)
+        self.assertFalse((self.state / "threads.csv").exists())
+        self.assertEqual(self.run_verb(gmail, "fetch", "--pages", "25")[0], mi.EXIT_NONE)
+        self.assertEqual((len(self.threads()), self.arrivals()), (25, []))
+
+    def test_a_repeated_token_stops_the_search_as_partial(self):
+        self.known(t0="m")
+        gmail = FakeGmail(self.pages(3), last="p1")
+        code, said = self.run_verb(gmail, "fetch")
+        self.assertEqual((code, gmail.searches), (mi.EXIT_ERROR, 3), said)
+        self.assertIn("partial search: the server repeated a page token", said)
+
+    def test_a_partial_search_does_not_move_a_thread_back(self):
+        self.known(t0="m9")
+        code, said = self.run_verb(FakeGmail([[("m5", "t0", 20)]] * 21), "fetch")
+        self.assertEqual(code, mi.EXIT_ERROR, said)
+        self.assertEqual((self.threads(), self.arrivals()), ({"t0": "m9"}, []))
+
+    def test_a_partial_peek_says_so_and_writes_nothing(self):
+        code, said = self.run_verb(FakeGmail(self.pages(25)), "peek")
+        self.assertEqual(code, mi.EXIT_ERROR, said)
+        self.assertIn("partial search", said)
+        self.assertFalse(self.state.exists())
+
+    def test_a_pages_value_that_is_no_count_is_refused(self):
+        for value in ("0", "x", "-1", "", "99999", "²"):
+            with self.subTest(value=value):
+                gmail = FakeGmail(self.pages(1))
+                code, said = self.run_verb(gmail, "fetch", "--pages", value)
+                self.assertEqual((code, gmail.searches), (mi.EXIT_ERROR, 0), said)
+                self.assertIn("--pages needs", said)
+        self.assertEqual(self.run_verb(gmail, "fetch", "--pages")[0], mi.EXIT_ERROR)
+
+
+class FakeServer(ThreadingHTTPServer):
+    """A workspace-mcp that keeps sessions. FAIL names the method it fails, CUT
+    the one whose reply ends early; CLOSE is the status of a DELETE, None to
+    never answer one."""
+
+    daemon_threads = True
+
+    def __init__(self, fail="", cut="", close=200):
+        self.fail, self.cut, self.close_status = fail, cut, close
+        self.opened, self.closed, self.over = [], [], threading.Event()
+        super().__init__(("127.0.0.1", 0), FakeSession)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.over.set()
+        self.shutdown()
+        self.server_close()
+
+
+class FakeSession(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_DELETE(self):
+        self.server.closed.append(self.headers["mcp-session-id"])
+        if self.server.close_status is None:
+            self.server.over.wait(30)
+            return
+        self.send_response(self.server.close_status)
+        self.end_headers()
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        method = body["method"]
+        self.send_response(500 if method == self.server.fail else 200)
+        if method == "initialize":
+            self.server.opened.append(f"s{len(self.server.opened)}")
+            self.send_header("mcp-session-id", self.server.opened[-1])
+        if method == self.server.cut:
+            self.send_header("Content-Length", "999")
+        self.end_headers()
+        self.wfile.write(json.dumps({"id": body["id"], "result": {
+            "content": [{"type": "text", "text": "No messages found"}]}}).encode())
+
+
+class TestTheSessionIsClosed(unittest.TestCase):
+    """sd:16719: each run left its session open in workspace-mcp."""
+
+    def run_verb(self, verb, **how):
+        server = FakeServer(**how)
+        self.addCleanup(server.stop)
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "mail-intake.conf"
+            conf.write_text(CONF, encoding="utf-8")
+            (Path(tmp) / "state").mkdir()
+            out = io.StringIO()
+            code = mi.main([verb], {"MAIL_INTAKE_CONFIG": str(conf), "MAIL_INTAKE_STATE": f"{tmp}/state",
+                                    "WORKSPACE_MCP_URL": f"http://127.0.0.1:{server.server_port}/mcp"}, out)
+        return code, out.getvalue(), server
+
+    def test_after_success_and_after_each_failure(self):
+        for verb, error, how in (
+                ("fetch", False, {}),
+                ("status", True, {}),  # the server answers, but no fetch finished here
+                ("fetch", True, {"fail": "initialize"}), ("status", True, {"fail": "initialize"}),
+                ("fetch", True, {"cut": "initialize"}),
+                ("fetch", True, {"fail": "notifications/initialized"}),
+                ("fetch", True, {"fail": "tools/call"}), ("fetch", True, {"cut": "tools/call"})):
+            with self.subTest(verb=verb, **how):
+                code, said, server = self.run_verb(verb, **how)
+                self.assertEqual(code == mi.EXIT_ERROR, error, said)
+                self.assertEqual((server.opened, server.closed), (["s0"], ["s0"]))
+
+    def test_a_close_that_fails_changes_nothing(self):
+        expected = self.run_verb("fetch")[:2]
+        for status in (405, 501, None):
+            with self.subTest(status), mock.patch.object(mi, "CLOSE_TIMEOUT", 0.3):
+                self.assertEqual(self.run_verb("fetch", close=status)[:2], expected)
 
 
 class TestAThreadNeverRollsBack(unittest.TestCase):
@@ -527,7 +733,7 @@ class TestAThreadNeverRollsBack(unittest.TestCase):
         return mi.Message(mid or f"m{number}", "t1", "subj", "Who", sender, sent_at, "board")
 
     def fetch(self, *messages, throttled=(), verb=mi.cmd_fetch, **options):
-        with mock.patch.object(mi, "gather", return_value=(list(messages), list(throttled))):
+        with mock.patch.object(mi, "gather", return_value=(list(messages), list(throttled), "")):
             return verb(self.conf, self.state, "http://127.0.0.1:9/mcp", io.StringIO(), **options)
 
     def arrivals(self):
@@ -550,9 +756,9 @@ class TestAThreadNeverRollsBack(unittest.TestCase):
 
         def gather(*_):
             # Another fetch runs whole between this one's read and its lock.
-            with mock.patch.object(mi, "gather", return_value=([one, two, three], [])):
+            with mock.patch.object(mi, "gather", return_value=([one, two, three], [], "")):
                 mi.cmd_fetch(self.conf, self.state, "http://127.0.0.1:9/mcp", io.StringIO())
-            return [one, two], []
+            return [one, two], [], ""
 
         with mock.patch.object(mi, "gather", side_effect=gather):
             self.assertEqual(mi.cmd_fetch(self.conf, self.state, "http://127.0.0.1:9/mcp", io.StringIO()),
@@ -630,7 +836,7 @@ class TestStateLock(unittest.TestCase):
 
     def test_fetch_waits_for_the_lock(self):
         mi.write_threads(self.state / "threads.csv", {"t1": self.message("m1", 1)}, "then")
-        with mock.patch.object(mi, "gather", return_value=([self.message("m5", 5)], [])):
+        with mock.patch.object(mi, "gather", return_value=([self.message("m5", 5)], [], "")):
             self.held(lambda: mi.cmd_fetch(self.conf, self.state, "http://127.0.0.1:9/mcp", io.StringIO()))
         self.assertEqual(mi.read_threads(self.state / "threads.csv"), {"t1": "m5"})
 
