@@ -12,7 +12,8 @@ passes when that entry exists, is no older than the bound, is not dated
 more than an hour ahead of this clock, and can be read: a file is opened
 and its first byte read (an empty file fails), a folder is listed.
 Its content is checked too (sd:13700): a .gz or .tgz copy decompresses
-to its end; a snapshot's backup-manifest.json is an object with
+to its end; a .tar.gz or .tgz is a whole tar with members, and a
+system-config-* one holds a file under system/ (sd:16746); a snapshot's backup-manifest.json is an object with
 non-empty counts and entries, and its sd.db hashes to the manifest's
 sha256 for it.
 
@@ -29,6 +30,7 @@ import json
 import math
 import os
 import sys
+import tarfile
 import time
 import zlib
 from pathlib import Path
@@ -108,6 +110,32 @@ def newest(path: Path, glob: str) -> Path | None:
 SNAPSHOT_PARTS = ("sd.db", "backup-manifest.json")
 
 
+def tar_damage(entry: Path) -> str | None:
+    """None when `entry` is a whole gzip'd tar, and a config backup holds config files.
+
+    tarfile stops without an error at bytes that are no member, past the
+    first one, so the zero block that ends an archive is checked here.
+    """
+    try:
+        with tarfile.open(entry, "r:gz") as tar:
+            members = tar.getmembers()
+            # shortcut: this rewinds the gzip, one more pass; stream it if a target grows large.
+            tar.fileobj.seek(tar.offset)
+            ended = tar.fileobj.read(tarfile.BLOCKSIZE) == tarfile.NUL * tarfile.BLOCKSIZE
+    except (tarfile.TarError, EOFError, ValueError) as exc:
+        return f"{entry} is no whole tar ({exc})"
+    if not ended:
+        return f"{entry} is no whole tar (its end is missing)"
+    if not members:
+        return f"{entry} is no whole tar (it holds no members)"
+    # `._name` is macOS metadata, not a file of the folder.
+    if entry.name.startswith("system-config-") and not any(
+            m.isfile() and m.name.startswith("system/") and not os.path.basename(m.name).startswith("._")
+            for m in members):
+        return f"{entry} holds no file under system/"
+    return None
+
+
 def damage(entry: Path) -> str | None:
     """None when the copy's content checks out, else what is wrong.
 
@@ -140,6 +168,8 @@ def damage(entry: Path) -> str | None:
                     pass
         except (EOFError, gzip.BadGzipFile, zlib.error) as exc:
             return f"{entry} is no whole gzip ({exc or 'cut short'})"
+    if entry.name.endswith((".tar.gz", ".tgz")):
+        return tar_damage(entry)
     return None
 
 

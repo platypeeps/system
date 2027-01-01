@@ -92,15 +92,23 @@ SD_DB_BACKUP_HOURLY_NAS_FOLDER="${SD_DB_BACKUP_HOURLY_NAS_FOLDER-/Volumes/change
 # share, timed out on old snapshots, and copied back the ones the NAS
 # prune had deleted.
 # Proven whole is a dated NAS folder with a marker, <NAS folder>/.whole/
-# <name>. This job writes the marker only after mirror-sync finished the
-# snapshot. Nothing else proves it: a manifest arrives before sd.db, and
-# a name says nothing of who wrote the folder. No new copy is written
+# <name>@<run id>. This job writes the marker only after mirror-sync
+# finished the snapshot. Nothing else proves it: a manifest arrives before
+# sd.db, and a name says nothing of which run wrote the folder, so the
+# marker holds the run id of the manifest (sd:16743). No new copy is written
 # under a dated name: it is finished in .incoming and renamed.
 # Two listings read the state (dated names, markers), with no
 # stat per snapshot: the share answers about ten a second when busy.
+# Only a snapshot with no marker of its run has its NAS manifest read.
 # Each local snapshot with a manifest, newest first, so a stop leaves the
 # newest whole and a later hour finishes the rest:
-#   dated and marked: skipped;
+#   dated and marked with this run: skipped;
+#   dated or staged, holding another run, or dated and marked with its
+#     manifest gone (run unknown): reported, neither copy changed,
+#     the rest copied, and the step fails, each hour until one of the two
+#     is pruned or moved;
+#   dated, holding this run, marked by name only (a marker from before
+#     sd:16743): marked with its run, not copied again;
 #   absent: staged in .incoming/<name>, a stage a stopped run left too,
 #     completed there, moved to its name, marked;
 #   dated, not marked (an earlier job's copy, or a stop before the
