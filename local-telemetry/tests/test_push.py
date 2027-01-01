@@ -6,6 +6,7 @@ pack's `sd_db` makes (`SD_ACCEPTANCE_PACK`, else `.ci/pack`: run this with
 server in the collector's place that keeps each request it takes.
 """
 
+import datetime
 import http.server
 import json
 import os
@@ -105,6 +106,7 @@ class Push(unittest.TestCase):
         (stubs / "sd").chmod(0o755)
         (stubs / "vm_stat").write_text(VM_STAT, encoding="utf-8")
         (stubs / "vm_stat").chmod(0o755)
+        self.now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
         self.state = self.root / "state"
         self.server = http.server.HTTPServer(("127.0.0.1", 0), Collector)
         self.server.got, self.server.code, self.server.answer = [], 200, b"{}"
@@ -165,6 +167,103 @@ class Push(unittest.TestCase):
         self.push()
         points = self.metrics()[("sd-workflow", "sd.build.duration")]
         self.assertEqual([p["asDouble"] for p in points], [600.0])
+
+    # sd:16691: a task sd-ship closes has a delivery note and no shipped_at,
+    # so none of 480 deliveries in a week reached the collector.
+    SHA = {name: name * 40 for name in "abcdef"}
+
+    def item(self, number, *notes, shipped=None, built=None):
+        """Item NUMBER with (age, kind, body) NOTES; an age is hours before now."""
+        self.db.execute("INSERT OR IGNORE INTO item (id, kind, title, status, created_at, updated_at, repo) VALUES "
+                        "(?, 'task', 'delivered', 'done', ?, ?, '~/repos/example')", (number, self.ago(99), self.ago(99)))
+        if shipped is not None:
+            self.db.execute("UPDATE item SET shipped_at = ? WHERE id = ?", (self.ago(shipped), number))
+        if built is not None:
+            self.db.execute("INSERT INTO build (item, role, scope, status, started, ended) VALUES "
+                            "(?, 'author', 'build', 'done', ?, ?)", (number, self.ago(built + 1), self.ago(built)))
+        for age, kind, body in notes:
+            self.db.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, ?, ?)",
+                            (number, self.ago(age), kind, body))
+        self.db.commit()
+
+    def ago(self, hours):
+        return (self.now - datetime.timedelta(hours=hours)).isoformat(timespec="seconds")
+
+    def merged(self, age, sha):
+        return age, "comment", f"Code delivery https://example.test/o/r/pull/7 at {self.SHA[sha]}"
+
+    def done(self, age, sha):
+        return age, "status_change", f"in_progress -> done by sd-ship: delivered at {self.SHA[sha]}"
+
+    def points(self, name, skip=10):
+        """The last request's NAME points as {item: [(hours before now, value)]}, without the fixture's item."""
+        out = {}
+        for point in self.metrics().get(("sd-workflow", name), []):
+            item = next(int(a["value"]["intValue"]) for a in point["attributes"] if a["key"] == "item")
+            if item != skip:
+                age = (self.now.timestamp() - int(point["timeUnixNano"]) / 1e9) / 3600
+                out.setdefault(item, []).append((round(age, 3), point["asDouble"]))
+        return out
+
+    def test_a_delivery_with_no_shipped_at_is_sent_once(self):
+        self.item(20, self.merged(5, "a"), built=6)                       # a merged pull request
+        self.item(21, self.done(4, "b"), built=7)                         # a verified completion
+        self.item(22, (3, "status_change", "ready -> done by operator: no longer needed"))  # closed by hand
+        self.item(23, shipped=2, built=3)                                 # an explicit shipment
+        self.item(24, self.merged(9, "c"), self.done(9, "c"), shipped=8, built=10)          # both records
+        self.item(25, self.merged(24 * 40, "d"))                          # before the replay's bound
+        self.push()
+        self.assertEqual(self.points("sd.item.lane_wait"),
+                         {20: [(5, 3600)], 21: [(4, 10800)], 23: [(2, 3600)], 24: [(8, 7200)]})
+        for name in ("sd.item.review_rounds", "sd.item.review_rounds.lane", "sd.item.cost"):
+            self.assertEqual(sorted(self.points(name)), [20, 21, 23, 24], name)
+        self.push()
+        self.assertEqual(self.points("sd.item.lane_wait"), {})
+        self.assertEqual(self.points("sd.item.review_rounds"), {})
+
+    def test_later_evidence_of_one_delivery_is_not_a_second_one(self):
+        self.item(20, self.merged(5, "a"), built=6)
+        self.item(21, self.merged(5, "b"))
+        self.push()
+        self.assertEqual(sorted(self.points("sd.item.cost")), [20, 21])
+        self.item(20, self.done(1, "a"), (0.5, "status_change", "ready -> done by operator: checked"))
+        self.item(21, shipped=1)
+        self.push()
+        self.assertEqual(self.points("sd.item.cost"), {})
+        # Another commit is another delivery. A build that ended after it is not what it waited on.
+        self.item(20, self.merged(0.4, "c"), built=0.1)
+        self.push()
+        self.assertEqual(self.points("sd.item.lane_wait"), {20: [(0.4, 5.6 * 3600)]})
+
+    def test_a_cursor_from_before_deliveries_replays_them_and_no_shipment(self):
+        self.item(20, self.merged(5, "a"))
+        self.item(23, shipped=2)
+        mark = [str(int((self.now.timestamp() - 3600)) * 10**9), 999]
+        self.state.mkdir()
+        (self.state / "push-cursor.json").write_text(json.dumps({"build": mark, "shipped": mark, "meter": 1}))
+        self.server.code = 500
+        self.push(expect=1)
+        self.server.code = 200
+        self.push()
+        self.assertEqual(sorted(self.points("sd.item.cost")), [20])
+        self.push()
+        self.assertEqual(self.points("sd.item.cost"), {})
+
+    def test_a_remembered_delivery_ages_out_of_the_cursor(self):
+        self.item(20, self.merged(5, "a"))
+        self.state.mkdir()
+        old = str(int(self.now.timestamp() - 40 * 86400) * 10**9)
+        (self.state / "push-cursor.json").write_text(json.dumps({"delivered": {"9": [old, self.SHA["b"]]}}))
+        self.push()
+        cursor = json.loads((self.state / "push-cursor.json").read_text())
+        self.assertEqual(list(cursor["delivered"]), ["20"])
+
+    def test_a_delivered_cursor_of_another_shape_is_refused(self):
+        self.state.mkdir()
+        for value in ([], {"20": "x"}, {"20": ["1"]}, {"20": ["x", "a"]}, {"20": ["1", 2]}):
+            with self.subTest(value=value):
+                (self.state / "push-cursor.json").write_text(json.dumps({"delivered": value}))
+                self.assertIn("delivered", self.push(expect=1).stderr)
 
     def test_a_refused_request_keeps_the_cursor(self):
         self.server.code = 500
