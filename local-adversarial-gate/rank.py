@@ -41,7 +41,8 @@ CONFIDENCE = re.compile(r"\b(CERTAIN|LIKELY|SPECULATIVE)\b")
 HEADING = re.compile(r"^(#{1,6})\s+\S")
 # The heading the lenses ask for on each finding: `### 1. The done check ...`.
 NUMBERED = re.compile(r"^#+\s+\d+[.)]\s")
-FENCE = re.compile(r"^\s*(```|~~~)")
+# A backtick fence holds no backtick after it: "```x```" is a code span.
+FENCE = re.compile(r"^[ \t]*(`{3,}(?!.*`)|~{3,})(.*)")
 # Written into the file when a run labels it, and read back before a second
 # run: ranking an already-ranked file would stack a second label on every
 # finding and sort an order that is no longer the reviewer's.
@@ -70,23 +71,50 @@ def warn(message: str) -> None:
     sys.stderr.write(f"adversarial-gate: rank: {message}\n")
 
 
+def headings(lines):
+    """((level, line) per ATX heading outside a code block, whether that is sure).
+
+    A bare fence of the opening character, as long or longer, ends a block. This
+    reads no lists, so it cannot always tell where an indented fence ends: text
+    left of it may end its list, a fence right of it may be code. Then, and for
+    a block left open, the headings are a best guess (sd:16729).
+    """
+    heads = []
+    sure = True
+    fence = ""
+    inset = 0  # the column the open fence starts at
+    for i, line in enumerate(lines):
+        text = line.lstrip(" \t")
+        if not text:
+            continue
+        column = len(line[:-len(text)].expandtabs(4))
+        f = FENCE.match(line)
+        m = HEADING.match(line)
+        if fence:
+            sure = sure and column >= inset
+            closes = f and f.group(1).startswith(fence) and not f.group(2).strip(" \t")
+            if closes and (inset or column <= 3):
+                sure = sure and column <= max(inset, 3)
+                fence = ""
+                continue
+            # A heading or a fence at column 0 ends an indented block.
+            if not inset or column or not (f or m):
+                continue
+            fence = ""
+        if f:
+            fence, inset = f.group(1), column
+        elif m:
+            heads.append((len(m.group(1)), i))
+    return heads, sure and not fence
+
+
 def blocks(lines):
     """(level, start, end) per ATX heading, the block holding its subheadings.
 
     A block runs to the next heading of the same level or shallower, so moving
     one moves what sits under it. Headings inside a fenced code block are text.
     """
-    heads = []
-    fenced = False
-    for i, line in enumerate(lines):
-        if FENCE.match(line):
-            fenced = not fenced
-            continue
-        if fenced:
-            continue
-        m = HEADING.match(line)
-        if m:
-            heads.append((len(m.group(1)), i))
+    heads, _ = headings(lines)
     out = []
     for n, (level, start) in enumerate(heads):
         end = len(lines)
@@ -267,6 +295,9 @@ def rank_text(text, jev, subject):
         warn("this file was ordered by Jev already; leaving it as it is")
         return None
     lines = text.split("\n")
+    if not headings(lines)[1]:
+        warn("cannot tell where a code block ends; the order is the reviewer's own")
+        return None
     found = finding_blocks(lines)
     if len(found) < 2:
         warn(f"{len(found)} finding(s) found with a CERTAIN/LIKELY/SPECULATIVE tag: "

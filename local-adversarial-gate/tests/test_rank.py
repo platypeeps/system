@@ -119,6 +119,13 @@ def stub(body):
     return "#!/bin/sh\n" + body
 
 
+def load_rank():
+    spec = importlib.util.spec_from_file_location("rank", HERE.parent / "rank.py")
+    rank = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rank)
+    return rank
+
+
 class RankAgainstAStubJev(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="adversarial-gate-rank."))
@@ -337,6 +344,66 @@ class RankAgainstAStubJev(unittest.TestCase):
         self.assertEqual(self.result.read_text(), before)
         self.assertFalse(self.questions_log.exists())
 
+    # --- a code block in a finding (sd:16729) -----------------------------
+
+    def with_block(self, block):
+        """RESULT with `block` inside its first finding."""
+        return RESULT.replace("Tripled against what year?", block + "\n\nWhat year?")
+
+    def test_only_a_matching_fence_closes_a_code_block(self):
+        for name, block in {
+            "four backticks hold three": "````md\n```\n### an example\n```\n````",
+            "four backticks hold one fence": "````\n```\n### an example\n````",
+            "tildes hold backticks": "~~~\n```\n### an example\n~~~",
+            "a longer closer": "```\n### an example\n`````  ",
+            "an info string closes nothing": "```\n```sh\n### an example\n```",
+            "a no-break space is an info string": "```\n```\u00a0\n### an example\n```",
+            "a closer three columns in": "```\n### an example\n   ```",
+            "a fence four columns in closes nothing": "```\n    ```\n\t```\n### an example\n```",
+            "a code span opens nothing": "```not a fence```",
+            "a list fence": "1. step\n\n   ```sh\n   # a comment\n\n   ```",
+            "a list fence in tabs and spaces": "- step\n\t```\n\tcode\n    ```",
+            "a list fence closed by spaces and a tab": "10. step\n\n    ~~~\n\tcode\n  \t~~~",
+        }.items():
+            with self.subTest(name):
+                self.result.write_text(self.with_block(block))
+                result = self.rank()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                ranked = self.result.read_text()
+                self.assertEqual([h for h in self.headings(ranked) if h[4].isdigit()],
+                                 [self.headings(RESULT)[i] for i in (1, 2, 0)], result.stderr)
+                self.assertIn(block, ranked)
+
+    def test_a_code_block_it_cannot_place_leaves_the_file_byte_for_byte(self):
+        findings = self.headings(RESULT)
+        example = "### 9. An example"
+        # The example takes finding 1's tag with it.
+        guess = [example, *findings[1:]]
+        for name, block, found in (
+            ("never closed", "```\ncode", findings[:1]),
+            ("closed by a shorter fence", "````\ncode\n```", findings[:1]),
+            ("indented, never closed", "- step\n  ```\n  code", findings),
+            ("an indented one holds a heading", f"  ```\n{example}\n  ```", guess),
+            ("an indented one closed at column 0", "- step\n  ```\n  code\n```", findings),
+            ("an indented one ended by a block", "- step\n  ```\n  code\n~~~\n### x\n~~~", findings),
+            # Text left of the fence can end the list, and the code with it.
+            ("text ends the list", f"- a\n  ```\n  b\n\ntext\n  ```\n{example}\n  ```\n  ```\n  ```", guess),
+            # Four columns in, a fence line is code and the block goes on.
+            ("a closer too far in", f"  ```\n    ```\n{example}\n  ```\n  ```\n  ```", guess),
+        ):
+            with self.subTest(name):
+                text = self.with_block(block)
+                self.result.write_text(text)
+                result = self.rank()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.result.read_text(), text)
+                self.assertIn("code block", result.stderr)
+                self.assertFalse(self.questions_log.exists(), "jev was asked")
+                # The dashboard still gets the best guess (sd:16729).
+                lines = text.split("\n")
+                titles = [lines[start] for start, _ in load_rank().finding_blocks(lines)]
+                self.assertEqual(titles, found)
+
     def test_an_empty_result_file_is_left_alone(self):
         self.result.write_text("")
         result = self.rank()
@@ -371,10 +438,7 @@ class TheFindingIsTheLensHeading(unittest.TestCase):
         lines = []
         for heading in headings:
             lines += [heading.rstrip("!"), "", "Confidence: LIKELY" if heading[-1] == "!" else "Text.", ""]
-        spec = importlib.util.spec_from_file_location("rank", HERE.parent / "rank.py")
-        rank = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(rank)
-        return [lines[start] for start, _ in rank.finding_blocks(lines)]
+        return [lines[start] for start, _ in load_rank().finding_blocks(lines)]
 
     def test_one_finding_under_a_parent_is_the_finding(self):
         self.assertEqual(self.titles("# Review", "## Assessment", "### 1. The check cannot fail!"),
