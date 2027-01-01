@@ -83,7 +83,12 @@ case "$mode" in
       parts=$(share ls -1 "$2/.incoming")
       part=$2/.incoming/$n
       if has "$held" "$n"; then :
-      elif has "$parts" "$n" && ! same_run "$1/$n" "$part"; then bad=1; skip="$skip,/$n"
+      # Disown the part before the check: no cleanup, tonight's or a later one,
+      # may delete a part reported as kept. Staging writes the owner file again.
+      elif has "$parts" "$n" && {
+        share sh -c "[ ! -e \"\$1.owner\" ] || { o=\$(cat \"\$1.owner\") || exit 1
+          [ \"\$o\" != \"\$2\" ] || rm -f \"\$1.owner\"; }" sh "$part" "$1" || stop $?
+        ! same_run "$1/$n" "$part"; }; then bad=1; skip="$skip,/$n"
       else
         share sh -c "printf %s \"\$2\" > \"\$1.owner\" && mkdir -p \"\$1\"" sh "$part" "$1"
         MIRROR_SYNC_PAIRS="$1/$n|$part|runner-journal/*.lock" sh "$M" sync

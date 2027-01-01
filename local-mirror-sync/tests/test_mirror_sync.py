@@ -2782,16 +2782,34 @@ class NightlyPublish(SnapshotPublish):
         self.assertFalse((self.nas / self.NEWEST).exists())
         self.assert_copied(self.SUFFIXED, self.OLDER)
 
-    def test_an_own_stage_of_another_run_costs_one_retry(self) -> None:
-        self.snapshot(self.nas / ".incoming" / self.NEWEST, self.OTHER, "a stopped part")
+    def test_an_own_stage_of_another_run_is_kept_by_every_later_night(self) -> None:
+        # The cleanup deleted it in the run that reported both copies kept.
+        stage = self.snapshot(self.nas / ".incoming" / self.NEWEST, self.OTHER,
+                              "the older good copy")
         self.write(self.nas / ".incoming" / f"{self.NEWEST}.owner", str(self.root))
 
-        first = self.publish()
-        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+        self.assert_collision(self.publish(), stage)
+        self.assert_collision(self.publish(), stage)
         self.assertFalse((self.nas / self.NEWEST).exists())
-        second = self.publish()
-        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
-        self.assert_copied(*self.NAMES)
+
+        # A later night stages another name, and its cleanup runs to the end.
+        later = "2026-01-04"
+        self.snapshot(self.root / later, self.HERE, f"this run {later}")
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((stage / "sd.db").read_text(), "the older good copy")
+        self.assert_copied(later, *self.NAMES)
+
+    def test_an_owner_file_that_cannot_be_read_stops_before_the_cleanup(self) -> None:
+        stage = self.snapshot(self.nas / ".incoming" / self.NEWEST, self.OTHER,
+                              "the older good copy")
+        owner = self.write(self.nas / ".incoming" / f"{self.NEWEST}.owner", str(self.root))
+        owner.chmod(0)
+
+        result = self.publish()
+
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((stage / "sd.db").read_text(), "the older good copy")
 
     def test_a_nested_run_id_proves_no_match(self) -> None:
         nested = {"run_id": self.HERE}
