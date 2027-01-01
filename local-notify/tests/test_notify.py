@@ -5,12 +5,15 @@ fixture copies `notify.sh` into a throwaway tree and puts stub `osascript`
 and `curl` on PATH, so a "delivery" is a line in a log file.
 """
 
+import http.server
 import json
 import os
 import pathlib
 import shutil
+import socket
 import subprocess
 import tempfile
+import threading
 import unittest
 
 FOLDER = pathlib.Path(__file__).resolve().parent.parent
@@ -283,6 +286,70 @@ esac
             argv = self.fx.read(self.fx.curl_log).rstrip("\n").split("\t")
             self.assertEqual(argv[argv.index(body) - 1], "--data-raw", argv)
             self.assertFalse({"-d", "--data", "--data-ascii", "--data-binary"} & set(argv), argv)
+
+class StalledNtfyTest(NotifyTestCase):
+    """sd:16699: neither ntfy request had a deadline, so a server that
+    accepted one and never answered held the job and every later channel."""
+
+    # The real curl, its deadline cut to 1 s; a call with none keeps none.
+    SHORT_CURL = """#!/bin/sh
+for a in "$@"; do
+  shift
+  [ "${last:-}" = --max-time ] && { echo "$a" >> "$CURL_LOG"; a=1; }
+  set -- "$@" "$a"
+  last=$a
+done
+exec %s "$@"
+"""
+
+    def setUp(self):
+        super().setUp()
+        self.fx._write(self.fx.bin_dir / "curl", self.SHORT_CURL % shutil.which("curl"))
+
+    def send(self, port, token, *flags):
+        done = subprocess.run(
+            ["sh", str(self.fx.script), "-c", "ntfy,local", *flags, "hello"],
+            env=self.fx.environ({"NTFY_SERVER": f"http://127.0.0.1:{port}", "NTFY_TOKEN": token}),
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+        return done
+
+    def test_a_server_that_never_answers_fails_ntfy_alone(self):
+        hung = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(hung.close)
+        for token in (TOKEN, ""):
+            with self.subTest(token=bool(token)):
+                self.fx.osascript_log.unlink(missing_ok=True)
+                done = self.send(hung.getsockname()[1], token)
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertIn("failed channels: ntfy\n", done.stderr)
+                self.assertTrue(self.banner_sent(), "the channel after ntfy did not run")
+                self.assertEqual(self.send(hung.getsockname()[1], token, "-b").returncode, 0)
+        # workspace-mcp ends a notifier after 30 s: ntfy has to fail before.
+        self.assertEqual(set(self.fx.read(self.fx.curl_log).split()), {"20"})
+
+    def test_a_server_that_answers_gets_the_message(self):
+        seen = []
+
+        class Ntfy(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802 - the handler's API
+                body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+                seen.append((self.path, self.headers.get("Authorization"), body))
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Ntfy)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        for token, sent in ((TOKEN, f"Bearer {TOKEN}"), ("", None)):
+            with self.subTest(token=bool(token)):
+                done = self.send(server.server_port, token)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(seen.pop(), (f"/{TOPIC}", sent, "hello"))
+
 
 class PluginChannelTest(NotifyTestCase):
     """The `sys` plugin's ntfy channel runs this script (sd:15947).
