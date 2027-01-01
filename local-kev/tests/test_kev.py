@@ -8,6 +8,7 @@ arguments, so no case asks the real launchd anything or downloads anything.
 """
 
 import http.server
+import json
 import os
 import pathlib
 import shutil
@@ -48,9 +49,20 @@ def free_port():
         return sock.getsockname()[1]
 
 
+def cards(run):
+    """What Kev d65de5c answers at /v1/models when it serves RUN."""
+    card = {"description": f"Kev pointer head on example/base, serving {run} at temperature 1.00",
+            "release_date": "2026-01-01", "run": run, "base": "example/base", "lora": True, "device": "mps",
+            "backend": "torch", "dtype": "torch.bfloat16", "temperature": 1.0, "max_state_tokens": 32768,
+            "truncate_states": False, "cuda_graphs": None,
+            "prefix_cache": {"size": 4, "hits": 0, "misses": 0, "cached_states": 0},
+            "batches": {"count": 0, "requests": 0, "queued": 0}}
+    return json.dumps({"models": [{"name": name, **card} for name in ("kev-latest", "jev-latest")]}).encode()
+
+
 class Answer(http.server.BaseHTTPRequestHandler):
     status = 200
-    body = b'{"object": "list", "models": [{"id": "kev-latest"}]}'
+    body = cards("jaredpalmer/kev-4b@v1.0")
     seen = []
 
     def do_GET(self):  # noqa: N802 - the handler's API
@@ -71,6 +83,7 @@ class KevCase(unittest.TestCase):
         folder = self.tmp / "local-kev"
         folder.mkdir()
         shutil.copy(SCRIPT, folder / "kev.sh")
+        shutil.copy(FOLDER / "served.py", folder)
         shutil.copy(TEMPLATE, folder / "kev.plist.template")
         (self.tmp / "lib").mkdir()
         shutil.copy(LIB_CONFIG, self.tmp / "lib" / "config.sh")
@@ -312,6 +325,37 @@ class TheStatus(KevCase):
         result = self.run_script("status")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(handler.seen, [("/v1/models", None)])
+
+    def test_the_model_the_config_asks_for_is_healthy(self):
+        self.installed()
+        self.serve(body=cards("example/kev-other"))
+        result = self.run_script("status", env={"KEV_MODEL": "example/kev-other"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("model=example/kev-other", result.stdout)
+
+    def test_another_model_is_broken_and_named(self):
+        # sd:16700: any reply that said "models" was healthy, whatever ran.
+        # Kev serves runs/smoke when the run it was given does not exist.
+        self.installed()
+        self.serve(body=cards("runs/smoke\n"))
+        result = self.run_script("status")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stdout, f"kev: http://127.0.0.1:{self.port} serves 'runs/smoke\\n', "
+                                        "not 'jaredpalmer/kev-4b@v1.0'\n")
+
+    def test_a_reply_that_names_no_run_is_broken(self):
+        self.installed()
+        handler = self.serve()
+        for body in (b'{"models": []}', b'{"models": [', b'{"models": null}', b'{"models": {"run": "x"}}',
+                     b'["models"]', b'"models"', b'{"models": ["jaredpalmer/kev-4b@v1.0"]}',
+                     b'{"models": [{"name": "kev-latest"}]}', b'{"models": [{"run": ["x"]}]}',
+                     b'{"models": "\xff"}', b'{"models": ' + b"[" * 200000, b""):
+            with self.subTest(body=body[:50]):
+                handler.body = body
+                result = self.run_script("status")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("names no served model", result.stdout)
+                self.assertNotIn("Traceback", result.stderr)
 
     def test_a_listener_that_never_answers_is_broken(self):
         # Accepted but never answered: curl times out (exit 28), and a hung
