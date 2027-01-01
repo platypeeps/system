@@ -45,8 +45,10 @@ usage: drive-intake.sh fetch|peek|report|stamp|status|test
             anything delivered. --all includes rows already delivered.
             exit 0 something to show, 3 nothing, 1 no log yet
   stamp     mark arrivals delivered, up to --through TIMESTAMP, default now.
+            TIMESTAMP is ISO 8601 with an offset; any other value is refused
+            and nothing is stamped.
             The digest calls this after the mail is actually sent.
-            exit 0 stamped, 3 nothing to stamp, 1 no log
+            exit 0 stamped, 3 nothing to stamp, 1 no log or a bad TIMESTAMP
   status    config soundness, each root's presence, undelivered count, and how
             old the state is
             exit 0 fresh, 3 stale or never run here (no state folder,

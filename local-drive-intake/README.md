@@ -88,7 +88,9 @@ same.
 between the moment the digest reads the log and the moment it stamps. Stamping
 the lot would mark rows that were never mailed, and those rows are then
 invisible forever. The digest writes the newest `detected_at` it included to a
-cutoff file and passes it to `stamp --through`.
+cutoff file and passes it to `stamp --through`. The cutoff is a time with an
+offset, compared as an instant, so a daylight saving change moves nothing; an
+empty or malformed one exits 1 and stamps nothing (sd:16694).
 
 ## Moves are detected, so a reorganisation does not read as 300 new documents
 

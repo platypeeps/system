@@ -434,6 +434,42 @@ class TestArrivalsLog(Harness):
         pending = [r["rel_path"] for r in di.read_arrivals(log)]
         self.assertEqual(pending, ["late.pdf"])
 
+    def log_at(self, *stamps):
+        di.append_arrivals(self.state / "arrivals.csv", [{
+            "detected_at": at, "root": "test", "rel_path": f"{number}.pdf", "route": "document",
+            "change": "new", "size": 1, "mtime": at, "from_path": "", "reported_at": "",
+        } for number, at in enumerate(stamps)])
+
+    def pending(self):
+        return [r["rel_path"] for r in di.read_arrivals(self.state / "arrivals.csv")]
+
+    def test_stamp_compares_instants_across_a_daylight_saving_change(self):
+        """sd:16694: 01:05 MST is ten minutes after 01:55 MDT, and sorts before it as text."""
+        self.log_at("2026-11-01T01:55:00-06:00", "2026-11-01T01:05:00-07:00")
+        self.assertEqual(self.run_verb("stamp", "--through", "2026-11-01T01:55:00-06:00")[0], di.EXIT_FOUND)
+        self.assertEqual(self.pending(), ["1.pdf"])
+        # The same instant in another offset stamps it, once.
+        self.assertEqual(self.run_verb("stamp", "--through", "2026-11-01T08:05:00+00:00")[0], di.EXIT_FOUND)
+        self.assertEqual(self.pending(), [])
+        self.assertEqual(self.run_verb("stamp", "--through", "2026-11-01T08:05:00+00:00")[0], di.EXIT_NONE)
+
+    def test_a_cutoff_that_is_no_instant_leaves_the_log_unchanged(self):
+        self.log_at("2026-11-01T01:55:00-06:00")
+        log = self.state / "arrivals.csv"
+        before = log.read_bytes()
+        # An empty cutoff file must not read as "now"; a time with no offset names no instant.
+        for cutoff in ("", "yesterday", "2099-13-01T00:00:00+00:00", "2099-01-01", "2099-01-01T00:00:00", "9" * 5000):
+            with self.subTest(cutoff=cutoff[:30]):
+                code, text = self.run_verb("stamp", "--through", cutoff)
+                self.assertEqual(code, di.EXIT_ERROR, text)
+                self.assertIn("--through", text)
+                self.assertEqual(log.read_bytes(), before)
+
+    def test_a_row_with_no_readable_time_stays_pending(self):
+        self.log_at("", "garbled", "2026-11-01T01:55:00-06:00")
+        self.run_verb("stamp")
+        self.assertEqual(self.pending(), ["0.pdf", "1.pdf"])
+
 
 class TestArrivalsBeforeState(Harness):
     def test_a_failed_append_leaves_the_arrival_for_the_next_fetch(self):

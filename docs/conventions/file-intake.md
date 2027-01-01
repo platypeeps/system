@@ -122,7 +122,9 @@ Stamping the lot marks rows that were never delivered, and they are then
 invisible forever. The consumer records the newest `detected_at` it included
 and passes it to `stamp --through`. A consumer that reads two logs keeps one
 cutoff per log. `stamp` rewrites through a temporary file, so an interrupted
-stamp cannot truncate the log.
+stamp cannot truncate the log. Compare the two as instants, not text: the log
+mixes offsets across a daylight saving change. Refuse a cutoff that does not
+parse before writing.
 
 The log also answers "what arrived in August", which a replaced report never
 could. `report --all` reads the whole history.

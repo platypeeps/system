@@ -426,8 +426,21 @@ def read_arrivals(path: Path, unreported_only: bool = True) -> list[dict]:
     return rows
 
 
+def instant(text: str) -> datetime | None:
+    """An ISO time with an offset, or None: without one it names no instant."""
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else None
+
+
 def stamp_arrivals(path: Path, through: str, stamped_at: str) -> int:
     """Mark every unreported row detected at or before `through`. Returns how many.
+
+    Compared as instants: the log mixes two offsets across a daylight saving
+    change, and as text 01:05 MST sorts before the 01:55 MDT ten minutes
+    earlier (sd:16694). A row whose time does not parse stays pending.
 
     Bounded by a cutoff rather than stamping everything unreported, because a
     `fetch` can append between the moment a consumer reads the log and the
@@ -442,11 +455,13 @@ def stamp_arrivals(path: Path, through: str, stamped_at: str) -> int:
     with path.open(newline="", encoding="utf-8") as handle:
         rows = list(csv.DictReader(handle))
 
+    cutoff = instant(through)
     count = 0
     for row in rows:
         if (row.get("reported_at") or "").strip():
             continue
-        if (row.get("detected_at") or "") <= through:
+        detected = instant(row.get("detected_at") or "")
+        if cutoff and detected and detected <= cutoff:
             row["reported_at"] = stamped_at
             count += 1
 
@@ -691,6 +706,11 @@ def cmd_stamp(state_dir: Path, through: str | None, out) -> int:
     sent. Without it a fetch racing the digest would have its rows marked
     delivered without ever being mailed.
     """
+    # Only an absent cutoff is "now": an empty one is a consumer's lost value.
+    cutoff = now_iso() if through is None else through
+    if instant(cutoff) is None:
+        print("error: --through needs an ISO timestamp with an offset, as 2026-11-01T01:55:00-06:00", file=out)
+        return EXIT_ERROR
     log = state_dir / "arrivals.csv"
     if not log.exists():
         if (state_dir / "intake-state.csv").exists():
@@ -698,7 +718,6 @@ def cmd_stamp(state_dir: Path, through: str | None, out) -> int:
             return EXIT_NONE
         print(f"no arrivals log at {log}; run fetch first", file=out)
         return EXIT_ERROR
-    cutoff = through or now_iso()
     with state_lock(state_dir):
         count = stamp_arrivals(log, cutoff, now_iso())
     if not count:
