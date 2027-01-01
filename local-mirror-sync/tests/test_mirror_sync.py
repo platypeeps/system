@@ -2701,11 +2701,13 @@ class OffsiteVerify(Fixture):
             json.dumps(
                 {
                     "format": "sd-db-backup",
+                    "database": "sd.db",
                     "counts": counts,
                     "entries": self._entries(snapshot),
                 }
             )
         )
+        self.taken(snapshot, 0)
         # The hourly mirror's copy of a later run, as rsync leaves it: the
         # same files, with their times kept.
         shutil.copytree(snapshot, root / "sd-backups-hourly" / "2026-09-21.5")
@@ -2730,6 +2732,26 @@ class OffsiteVerify(Fixture):
             env=environment,
         )
 
+    def taken(self, snapshot: Path, hours: float, *, version: int | None = None) -> None:
+        """Date `snapshot` as the writer does: its run's checkpoint row."""
+        from sd_db import database, writes
+
+        run_id = os.urandom(16).hex()
+        when = datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=hours)
+        # A store of an older schema opens for writes only as its own build.
+        with unittest.mock.patch.object(database, "SCHEMA_VERSION",
+                                        version or database.SCHEMA_VERSION):
+            connection = database.connect(snapshot / "sd.db", home=self.work / "no-home")
+            try:
+                writes.record_state(connection, "checkpoint", key=run_id,
+                                    body={"at": when.isoformat()})
+                connection.execute("PRAGMA journal_mode = DELETE")
+            finally:
+                connection.close()
+        self.rewrite_manifest(snapshot, run_id=run_id,
+                              counts=self._writer_counts(snapshot / "sd.db"),
+                              entries=self._entries(snapshot))
+
     def age(self, path: Path, hours: float) -> None:
         when = time.time() - hours * 3600
         os.utime(path, (when, when))
@@ -2749,12 +2771,73 @@ class OffsiteVerify(Fixture):
         # The hourly mirror is the 1-hour recovery point (sd:4009). A copy
         # that stalled is reported the next run, not when a failover needs it.
         root = self.build_share()
-        self.age(root / "sd-backups-hourly" / "2026-09-21.5" / "sd.db", 4)
+        self.taken(root / "sd-backups-hourly" / "2026-09-21.5", 4)
 
         result = self.run_verify(root)
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("newest sd-backups-hourly snapshot is 4.0h old (limit 3h)", result.stderr)
+
+    def test_a_fresh_file_time_does_not_make_a_stale_copy_pass(self) -> None:
+        # REGRESSION (sd:16744): the age came from the mtime of sd.db on the
+        # share, which a copy or a touch renews, so a stalled copy passed.
+        for folder, name, hours, limit in (("sd-backups", "2026-09-21", 40, 36),
+                                           ("sd-backups-hourly", "2026-09-21.5", 4, 3)):
+            with self.subTest(folder):
+                shutil.rmtree(self.work / "share", ignore_errors=True)
+                shutil.rmtree(self.work / "home", ignore_errors=True)
+                root = self.build_share()
+                self.taken(root / folder / name, hours)
+                self.age(root / folder / name / "sd.db", 0)
+
+                result = self.run_verify(root)
+
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"newest {folder} snapshot is {hours}.0h old (limit {limit}h)",
+                              result.stderr)
+
+    def test_an_old_file_time_does_not_fail_a_recent_copy(self) -> None:
+        root = self.build_share()
+        self.age(root / "sd-backups-hourly" / "2026-09-21.5" / "sd.db", 400)
+
+        result = self.run_verify(root)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("newest sd-backups-hourly snapshot is 0.0h old (limit 3h)", result.stdout)
+
+    def test_a_checkpoint_in_the_future_fails_past_an_hour_of_skew(self) -> None:
+        root = self.build_share()
+        hourly = root / "sd-backups-hourly" / "2026-09-21.5"
+        self.taken(hourly, -0.5)
+        result = self.run_verify(root)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        self.taken(hourly, -5)
+        result = self.run_verify(root)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("newest sd-backups-hourly snapshot is dated 5.0h in the future",
+                      result.stderr)
+
+    def test_a_copy_with_no_checkpoint_evidence_has_an_unknown_age(self) -> None:
+        # A legacy record, a manifest that names no run, and a snapshot taken
+        # read-only before a migration: none falls back to the file's time.
+        cases = {"no row for its run": {"run_id": "f" * 32}, "no run id": {"run_id": None},
+                 "no database name": {"database": None},
+                 "read-only": {"run_id": "f" * 32, "checkpoint": False}}
+        root = self.build_share()
+        for name, changes in cases.items():
+            with self.subTest(name):
+                hourly = root / "sd-backups-hourly" / "2026-09-21.5"
+                self.rewrite_manifest(hourly, **{"database": "sd.db", **changes})
+
+                result = self.run_verify(root)
+
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("newest sd-backups-hourly snapshot's age is unknown: ", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                # The restore checks still run, and still answer.
+                self.assertIn("a full restore of 2026-09-21.5 into a throwaway home",
+                              result.stdout + result.stderr)
 
     def full_copy_ran(self, started_hours: float, ended_hours: float) -> None:
         """nas-full-copy's state as its run leaves it: `target` written as
@@ -2770,7 +2853,7 @@ class OffsiteVerify(Fixture):
         # sd:14470: the hourly NAS copy skips while nas-full-copy writes
         # (23:00-05:00), so at 05:12 the copy is about 6 h old every night.
         root = self.build_share()
-        self.age(root / "sd-backups-hourly" / "2026-09-21.5" / "sd.db", 6.4)
+        self.taken(root / "sd-backups-hourly" / "2026-09-21.5", 6.4)
         self.full_copy_ran(started_hours=6.2, ended_hours=0.2)
 
         result = self.run_verify(root)
@@ -2791,7 +2874,7 @@ class OffsiteVerify(Fixture):
                 shutil.rmtree(self.work / "share", ignore_errors=True)
                 shutil.rmtree(self.work / "home", ignore_errors=True)
                 root = self.build_share()
-                self.age(root / "sd-backups-hourly" / "2026-09-21.5" / "sd.db", 6.4)
+                self.taken(root / "sd-backups-hourly" / "2026-09-21.5", 6.4)
                 if window:
                     self.full_copy_ran(*window)
                 result = self.run_verify(root)
@@ -2804,7 +2887,7 @@ class OffsiteVerify(Fixture):
         # verify at 02:00. The copy went stale at 01:50, long after the
         # window ended, so the window explains nothing.
         root = self.build_share()
-        self.age(root / "sd-backups-hourly" / "2026-09-21.5" / "sd.db", 3.17)
+        self.taken(root / "sd-backups-hourly" / "2026-09-21.5", 3.17)
         self.full_copy_ran(started_hours=3.0, ended_hours=2.75)
 
         result = self.run_verify(root)
@@ -2816,7 +2899,7 @@ class OffsiteVerify(Fixture):
     def test_the_nightly_copy_keeps_its_own_limit(self) -> None:
         # A nightly snapshot 30 hours old is one missed night, not a stall.
         root = self.build_share()
-        self.age(root / "sd-backups" / "2026-09-21" / "sd.db", 30)
+        self.taken(root / "sd-backups" / "2026-09-21", 30)
 
         result = self.run_verify(root)
 
@@ -3115,8 +3198,7 @@ class OffsiteVerify(Fixture):
         (snapshot / "sd.db").unlink()
         self.make_database(snapshot / "sd.db", version=SCHEMA_VERSION - 1)
         # The writer that took it counted the tables that version had.
-        self.rewrite_manifest(snapshot, counts=self._writer_counts(snapshot / "sd.db"),
-                              entries=self._entries(snapshot))
+        self.taken(snapshot, 0, version=SCHEMA_VERSION - 1)
 
         result = self.run_verify(root)
 
