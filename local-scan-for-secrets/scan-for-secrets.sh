@@ -628,14 +628,14 @@ PRUNE_EOF
     # containing regex metacharacters (+ is common in base64) went unmasked.
     MATCH_MODE=$1
     if [ "$HAVE_RG" = 1 ]; then
-      set -- --no-config --no-ignore --hidden -l -f -
+      set -- --no-config --no-ignore --hidden -l --null -f -
       [ "$MATCH_MODE" = fixed ] && set -- "$@" -F
       for d in $MASK_EXCLUDE_DIRS;  do set -- "$@" -g "!$d/"; done
       for g in $EXCLUDE_GLOBS;      do set -- "$@" -g "!$g"; done
       for g in $MASK_EXCLUDE_GLOBS; do set -- "$@" -g "!$g"; done
       for p in $MASK_EXCLUDE_PATHS; do set -- "$@" -g "!$p" -g "!$p/**"; done
     else
-      if [ "$MATCH_MODE" = fixed ]; then set -- -rIlF -f -; else set -- -rIlE -f -; fi
+      if [ "$MATCH_MODE" = fixed ]; then set -- -rIlF --null -f -; else set -- -rIlE --null -f -; fi
       for d in $MASK_EXCLUDE_DIRS;  do set -- "$@" "--exclude-dir=$d"; done
       for g in $EXCLUDE_GLOBS;      do set -- "$@" "--exclude=$g"; done
       for g in $MASK_EXCLUDE_GLOBS; do set -- "$@" "--exclude=$g"; done
@@ -654,23 +654,17 @@ TARGETS_EOF
     if [ "$HAVE_RG" = 1 ]; then rg "$@" 2>/dev/null || true
     else grep "$@" 2>/dev/null || true; fi
   }
-  # No values, no literal pass: an empty line is an empty pattern, and an
-  # empty pattern matches every file.
-  FILES=""
-  if [ -n "$VALS" ]; then FILES=$(printf '%s\n' "$VALS" | mask_file_list regex); fi
-  if [ "$HAVE_RG" = 1 ]; then PFILES=$(printf '%s\n' "$PATTERNS" | mask_file_list regex)
-  else PFILES=$(ere_patterns | mask_file_list regex); fi
-  ALLFILES=$(printf '%s\n%s\n' "$FILES" "$PFILES" | awk 'NF' | sort -u)
-  if [ -z "$ALLFILES" ]; then
-    echo "nothing to mask — no target file contains your keys or known patterns"
-    [ "$PRUNE_FAILED" = 0 ] || exit 1
-    [ "$APPLY" = 0 ] && [ "$PRUNE_FOUND" = 1 ] && exit 2
-    exit 0
-  fi
   # The rewrite lives in mask_files.py, which says how it masks and why a
   # same-length mask in place keeps a live session's appends. Values reach python only via the environment, never
-  # argv or disk.
-  printf '%s\n' "$ALLFILES" | S4S_APPLY="$APPLY" S4S_PATTERNS="$PATTERNS" \
+  # argv or disk. The list goes to it NUL-delimited and through no variable,
+  # as a file name can hold a newline (sd:16786).
+  {
+    # No values, no literal pass: an empty line is an empty pattern, and an
+    # empty pattern matches every file.
+    if [ -n "$VALS" ]; then printf '%s\n' "$VALS" | mask_file_list regex; fi
+    if [ "$HAVE_RG" = 1 ]; then printf '%s\n' "$PATTERNS" | mask_file_list regex
+    else ere_patterns | mask_file_list regex; fi
+  } | S4S_APPLY="$APPLY" S4S_PATTERNS="$PATTERNS" \
     python3 "$DIR/mask_files.py" || MASK_RC=$?
   MASK_RC=${MASK_RC:-0}
   [ "$MASK_RC" != 0 ] && [ "$MASK_RC" != 2 ] && exit "$MASK_RC"

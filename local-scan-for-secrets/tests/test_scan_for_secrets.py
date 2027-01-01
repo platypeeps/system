@@ -1027,13 +1027,13 @@ class MaskRewrite(unittest.TestCase):
     def run_main(self, paths, apply):
         env = dict(os.environ, S4S_PATTERNS=self.PATTERN, S4S_PAIRS="", S4S_APPLY="1" if apply else "0")
         return subprocess.run([sys.executable, str(FOLDER / "mask_files.py")],
-                              input="\n".join(str(p) for p in paths) + "\n",
+                              input="".join("%s\0" % p for p in paths),
                               env=env, capture_output=True, text=True, timeout=60)
 
     def main_in_process(self, path: Path, pairs: str = "") -> tuple[int, str]:
         env = {"S4S_PATTERNS": self.PATTERN, "S4S_PAIRS": pairs, "S4S_APPLY": "1"}
         err = io.StringIO()
-        with mock.patch.dict(os.environ, env), mock.patch.object(sys, "stdin", io.StringIO("%s\n" % path)), \
+        with mock.patch.dict(os.environ, env), mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"%s\0" % os.fsencode(path)))), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             code = self.mod.main()
         return code, err.getvalue()
@@ -1248,7 +1248,7 @@ class MaskRewrite(unittest.TestCase):
         env = dict(os.environ, S4S_PATTERNS="", S4S_APPLY="1",
                    S4S_PAIRS="secret:x=123456789012\nsecret:t=" + self.TOKEN)
         result = subprocess.run([sys.executable, str(FOLDER / "mask_files.py")],
-                                input="%s\n%s\n" % (held, left), env=env,
+                                input="%s\0%s\0" % (held, left), env=env,
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         out = result.stdout.splitlines()
@@ -1276,6 +1276,16 @@ class MaskRewrite(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("  failed %s/rollout-%s.jsonl: not writable" % (self.root, self.MASKED),
                       result.stdout)
+
+    def test_a_failed_file_named_with_a_newline_keeps_its_reason_on_one_line(self):
+        # The reason was cut at the first newline, which the name held (sd:16786).
+        held = self.log("held\n  failed other.jsonl: forged")
+        held.chmod(0o444)
+        result = self.run_main([held], apply=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.splitlines()[1:], [
+            "  failed %s: not writable; 1 match(es) found, none masked" % ascii(str(held))])
+        self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
 
     # Row 6: links and dry runs.
     def test_a_hard_link_sees_the_mask(self):
@@ -1342,6 +1352,36 @@ class ManualMask(unittest.TestCase):
                                  env=self.env, capture_output=True, text=True, timeout=120)
         self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
         self.assertNotIn(self.TOKEN, (self.home / ".codex/sessions/rollout.jsonl").read_text())
+
+    def test_a_file_whose_name_holds_a_newline_is_masked(self):
+        # sd:16786: the list was split on newlines, so the file was two
+        # missing ones, never masked, and the run exited 0. The name's second
+        # line is a path outside the targets, which must stay as it is.
+        names = [".codex/sessions/a\nkeep.txt", ".codex/sessions/b\rc\u2028d.jsonl", ".codex/sessions/plain.jsonl"]
+        for searcher, path in UrlCredentials.SEARCHERS.items():
+            with self.subTest(searcher=searcher):
+                env = dict(self.env, PATH=path)
+                for name in (*names, "keep.txt"):
+                    self.plant(name)
+                dry = subprocess.run(["sh", str(SCRIPT), "mask", "--no-prune"], cwd=self.root, env=env,
+                                     capture_output=True, text=True, timeout=120)
+                self.assertEqual(dry.returncode, 2, dry.stdout + dry.stderr)
+                self.assertIn("3 pattern match(es) in 3 file(s)", dry.stdout)
+                self.assertIn("  '.codex/sessions/a\\nkeep.txt': 0 your-key", dry.stdout)
+                applied = subprocess.run(["sh", str(SCRIPT), "mask", "--apply", "--no-prune"], cwd=self.root,
+                                         env=env, capture_output=True, text=True, timeout=120)
+                self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+                self.assertNotIn("skip", applied.stderr)
+                for name in names:
+                    self.assertNotIn(self.TOKEN, (self.home / name).read_text())
+                self.assertIn(self.TOKEN, (self.home / "keep.txt").read_text())
+
+    def test_nothing_to_mask_says_so_and_exits_zero(self):
+        (self.home / ".zsh_history").write_text("ls\n")
+        result = subprocess.run(["sh", str(SCRIPT), "mask", "--apply", "--no-prune"], cwd=self.root, env=self.env,
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("nothing to mask", result.stdout)
 
     def test_mask_with_no_targets_touches_nothing(self):
         # A home with no history, no AI store and no scratchpad: mask must not
@@ -1601,7 +1641,7 @@ class StoreValues(unittest.TestCase):
             left = Path(tmp) / ("left-%s.jsonl" % self.SECRET)
             left.write_bytes(b'{"n": 123456789012345}\n')
             missing = Path(tmp) / ("gone-%s.txt" % self.SECRET)
-            done = subprocess.run([sys.executable, str(mod.__file__)], input="%s\n%s\n" % (left, missing),
+            done = subprocess.run([sys.executable, str(mod.__file__)], input="%s\0%s\0" % (left, missing),
                                   capture_output=True, text=True, timeout=30, check=False,
                                   env=dict(os.environ, S4S_APPLY="1", S4S_PATTERNS="",
                                            S4S_PAIRS="secret:x=123456789012\nsecret:line-1=" + self.SECRET))
@@ -2056,7 +2096,7 @@ class JsonAwareMask(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "a.jsonl"
             path.write_bytes(b'{"n": 123456789012345}\n')
-            done = subprocess.run([sys.executable, str(FOLDER / "mask_files.py")], input=str(path) + "\n",
+            done = subprocess.run([sys.executable, str(FOLDER / "mask_files.py")], input=str(path) + "\0",
                                   capture_output=True, text=True, timeout=30, check=False,
                                   env=dict(os.environ, S4S_APPLY="1", S4S_PAIRS="secret:x=123456789012",
                                            S4S_PATTERNS=""))
