@@ -24,6 +24,7 @@ machine rather than trusting that it was only the findings.
 """
 
 import hashlib
+import importlib.util
 import json
 import pathlib
 import subprocess
@@ -355,6 +356,54 @@ class RankAgainstAStubJev(unittest.TestCase):
                 result = self.rank()
                 self.assertUnchanged(result)
                 self.assertIn("did not answer for f1", result.stderr)
+
+
+class TheFindingIsTheLensHeading(unittest.TestCase):
+    """Which headings `finding_blocks` takes for the findings.
+
+    REGRESSION (sd:16721): one finding under a parent heading tied with its
+    parent, and the parent's title became the finding. The dashboard takes its
+    queue subject from the same first line.
+    """
+
+    def titles(self, *headings):
+        """The selected titles; a heading ending in `!` carries its own tag."""
+        lines = []
+        for heading in headings:
+            lines += [heading.rstrip("!"), "", "Confidence: LIKELY" if heading[-1] == "!" else "Text.", ""]
+        spec = importlib.util.spec_from_file_location("rank", HERE.parent / "rank.py")
+        rank = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rank)
+        return [lines[start] for start, _ in rank.finding_blocks(lines)]
+
+    def test_one_finding_under_a_parent_is_the_finding(self):
+        self.assertEqual(self.titles("# Review", "## Assessment", "### 1. The check cannot fail!"),
+                         ["### 1. The check cannot fail"])
+
+    def test_a_parent_that_names_a_confidence_is_still_the_parent(self):
+        self.assertEqual(self.titles("## Assessment!", "### 1. The check cannot fail!"),
+                         ["### 1. The check cannot fail"])
+
+    def test_one_finding_under_each_of_two_parents(self):
+        self.assertEqual(self.titles("## Code", "### 1. A!", "## Tests", "### 2. B!"),
+                         ["### 1. A", "### 2. B"])
+
+    def test_several_findings_under_a_parent(self):
+        self.assertEqual(self.titles("## Assessment", "### 1. A!", "### 2. B!", "## Patterns"),
+                         ["### 1. A", "### 2. B"])
+
+    def test_a_finding_keeps_its_tagged_subsections(self):
+        self.assertEqual(self.titles("## Assessment", "### 1. A", "#### Evidence!", "#### Confidence!"),
+                         ["### 1. A"])
+
+    def test_a_finding_without_a_number_beside_numbered_ones_is_kept(self):
+        self.assertEqual(self.titles("## Assessment", "### 1. A!", "### One more!"),
+                         ["### 1. A", "### One more"])
+
+    def test_second_level_findings_keep_their_evidence_headings(self):
+        self.assertEqual(self.titles("## 1. A", "### Evidence!"), ["## 1. A"])
+        self.assertEqual(self.titles("## 1. A!", "### 1. Step one!", "## 2. B!"), ["## 1. A", "## 2. B"])
+        self.assertEqual(self.titles("## A", "### Evidence!"), ["## A"])
 
 
 class TheWriteIsWholeOrNothing(unittest.TestCase):
