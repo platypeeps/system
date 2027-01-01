@@ -444,7 +444,7 @@ def stamp_arrivals(path: Path, through: str, stamped_at: str) -> int:
     """Mark every unreported row detected at or before `through`. Returns how many.
 
     Compared as instants: the log mixes two offsets across a daylight saving
-    change, and as text 01:05 MST sorts before the 01:55 MDT ten minutes
+    change, and as text 01:05-07:00 sorts before the 01:55-06:00 ten minutes
     earlier (sd:16694). A row whose time does not parse stays pending.
 
     Bounded by a cutoff rather than stamping everything unreported, because a

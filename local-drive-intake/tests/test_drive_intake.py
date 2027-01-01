@@ -444,7 +444,7 @@ class TestArrivalsLog(Harness):
         return [r["rel_path"] for r in di.read_arrivals(self.state / "arrivals.csv")]
 
     def test_stamp_compares_instants_across_a_daylight_saving_change(self):
-        """sd:16694: 01:05 MST is ten minutes after 01:55 MDT, and sorts before it as text."""
+        """sd:16694: 01:05-07:00 is ten minutes after 01:55-06:00, and sorts before it as text."""
         self.log_at("2026-11-01T01:55:00-06:00", "2026-11-01T01:05:00-07:00")
         self.assertEqual(self.run_verb("stamp", "--through", "2026-11-01T01:55:00-06:00")[0], di.EXIT_FOUND)
         self.assertEqual(self.pending(), ["1.pdf"])
