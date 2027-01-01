@@ -5,10 +5,14 @@ tools on PATH, so nothing real is read or started. Stdlib and git only, so it
 runs in the `tests/ci-native.sh` preflight.
 """
 
+import http.server
+import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -184,6 +188,62 @@ class GraphitiPassword(Scratch):
                    dict(self.env, FALKORDB_PASSWORD="exported-example"), self.root)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual((self.root / "password").read_text().strip(), "exported-example")
+
+
+class GraphitiHealth(Scratch):
+    """sd:16734: the container's health asked only the database, which
+    answers while a migration or the MCP server's start is still pending."""
+
+    def setUp(self):
+        super().setUp()
+        self.stub("redis-cli", "echo PONG")
+        # Bound but not listening: a connect is refused and the port stays ours.
+        self.mcp = http.server.HTTPServer(("127.0.0.1", 0), None, bind_and_activate=False)
+        self.mcp.server_bind()
+        self.addCleanup(self.mcp.server_close)
+
+    def serve(self, status):
+        class Answer(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(status if self.path == "/health" else 404)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        self.mcp.RequestHandlerClass = Answer
+        self.mcp.server_activate()
+        threading.Thread(target=self.mcp.serve_forever, daemon=True).start()
+        self.addCleanup(self.mcp.shutdown)
+
+    def healthy(self):
+        """The compose file's own check, the container's Python and port
+        swapped for this test's."""
+        text = (REPO_ROOT / "local-graphiti-mcp/docker-compose.yml").read_text()
+        kind, check = json.loads(re.search(r"^ +test: (\[.*\])$", text, re.M)[1])
+        self.assertEqual(kind, "CMD-SHELL")
+        check = (check.replace("$$", "$").replace("/app/mcp/.venv/bin/python", sys.executable)
+                 .replace("8000", str(self.mcp.server_port)))
+        return run(["sh", "-c", check], dict(self.env, FALKORDB_PASSWORD="example"),
+                   self.root).returncode == 0
+
+    def test_a_pending_migration_is_not_ready_until_mcp_answers(self):
+        self.assertFalse(self.healthy())
+        self.serve(200)
+        self.assertTrue(self.healthy())
+
+    def test_an_mcp_error_is_not_ready(self):
+        self.serve(503)
+        self.assertFalse(self.healthy())
+
+    def test_an_mcp_server_that_never_answers_is_not_ready(self):
+        self.mcp.server_activate()
+        self.assertFalse(self.healthy())
+
+    def test_a_silent_database_is_not_ready(self):
+        self.serve(200)
+        self.stub("redis-cli", "echo NOAUTH")
+        self.assertFalse(self.healthy())
 
 
 class LlamaDir(Scratch):
