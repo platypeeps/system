@@ -40,9 +40,11 @@ missing root exits 1 and names the root. It is never walked as an empty tree.
 Google Drive for Desktop signed out looks exactly like every file deleted.
 Reporting that as "nothing new" is a silent failure on the one day it matters.
 
-**One bad entry does not stop the walk.** A read error on one file mid-walk
-skips that file. A mounted Drive raises on an entry the daemon is evicting, and
-one transient error must not hide the other three thousand files.
+**One bad entry does not stop the walk.** A mounted Drive raises on an entry
+the daemon is evicting, and one transient error must not hide the other three
+thousand files. The walk goes on and logs what it can read. It names the unread
+paths, keeps their rows in the state and exits 1. A dropped row makes an
+unchanged file arrive again once access returns.
 
 **Never write to a source.** Open a source path only with read operations.
 Prove it with a test, not by reading the code: snapshot a fixture tree's paths,
@@ -71,7 +73,7 @@ instance keys on thread id and compares the newest message id.
 
 **Absent state means first run, and the first run is a baseline.** It records
 the state, logs nothing, and exits 3. Three thousand files being new is not
-news.
+news. A first run that cannot read every path records no state and exits 1.
 
 **Replace it atomically**: write a sibling and rename it. A fetch interrupted
 halfway through a direct write leaves a truncated state, and the next run
@@ -122,7 +124,9 @@ Stamping the lot marks rows that were never delivered, and they are then
 invisible forever. The consumer records the newest `detected_at` it included
 and passes it to `stamp --through`. A consumer that reads two logs keeps one
 cutoff per log. `stamp` rewrites through a temporary file, so an interrupted
-stamp cannot truncate the log.
+stamp cannot truncate the log. Compare the two as instants, not text: the log
+mixes offsets across a daylight saving change. Refuse a cutoff that does not
+parse before writing.
 
 The log also answers "what arrived in August", which a replaced report never
 could. `report --all` reads the whole history.
@@ -218,6 +222,7 @@ real error. They follow repository convention 6 in `AGENTS.md`.
 | Situation | Exit |
 |---|---|
 | A root is missing or unreachable | 1 |
+| A path under a root could not be read | 1 |
 | The config is unreadable or names no root | 1 |
 | The source is reachable and nothing changed | 3 |
 | First run: baseline recorded | 3 |

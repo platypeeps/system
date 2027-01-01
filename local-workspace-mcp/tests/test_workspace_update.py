@@ -11,10 +11,12 @@ from __future__ import annotations
 import fcntl
 import os
 import pathlib
+import shutil
 import subprocess
+import sys
 import unittest
 
-from tests.test_workspace_mcp import WorkspaceMcpCase
+from tests.test_workspace_mcp import DOUBLES, TOOL, WorkspaceMcpCase
 
 RESTART = """#!/bin/sh
 cd "$(dirname "$0")/../.." || exit 1
@@ -27,7 +29,7 @@ PENDING = "refs/workspace-mcp/pending"
 SERVED = "refs/workspace-mcp/served"
 
 
-class UpdateTests(WorkspaceMcpCase):
+class UpdateCase(WorkspaceMcpCase):
     def setUp(self) -> None:
         super().setUp()
         self.given()
@@ -86,6 +88,8 @@ class UpdateTests(WorkspaceMcpCase):
         for text in ("workspace-mcp: ", *said):
             self.assertIn(text, last, r.stderr)
 
+
+class UpdateTests(UpdateCase):
     def test_up_to_date_changes_nothing(self) -> None:
         r = self.update()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -283,6 +287,55 @@ class UpdateTests(WorkspaceMcpCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("is not loaded; no update", r.stdout)
         self.assertEqual(self.head(), self.before)
+
+
+class SilentProbeTests(UpdateCase):
+    """sd:16689: a probe that failed with nothing on stdout read as served.
+
+    workspace_update.py runs from a copy beside a stub entrypoint, whose
+    `status` fails as a wrapper that broke before its own message does.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        tool = self.tmp / "tools/local-workspace-mcp"
+        tool.mkdir(parents=True)
+        shutil.copy(TOOL / "workspace_update.py", tool)
+        shutil.copytree(TOOL.parent / "lib", self.tmp / "tools/lib", ignore=shutil.ignore_patterns("tests"))
+        (tool / "workspace-mcp.sh").write_text(
+            '#!/bin/sh\ncase "$(cat "$FAKE_DIR/curl_mode")" in\n'
+            "  ok) echo 'workspace-mcp: healthy'; exit 0 ;;\n"
+            "  stderr) printf 'probe:\\n  no such tool\\n' >&2 ;;\nesac\nexit 1\n")
+        self.script = tool / "workspace_update.py"
+
+    def update(self) -> subprocess.CompletedProcess:
+        env = {"PATH": f"{DOUBLES}{os.pathsep}{os.environ['PATH']}", "HOME": str(self.tmp / "home"),
+               "TMPDIR": str(self.tmp), "FAKE_DIR": str(self.fake), "GIT_CONFIG_NOSYSTEM": "1"}
+        return subprocess.run([sys.executable, str(self.script), "0", "1"], env=env,
+                              capture_output=True, text=True, timeout=60)
+
+    def test_a_silent_failed_probe_is_rolled_back_not_served(self) -> None:
+        for number, (server, said) in enumerate((("silent\n", "status exited 1"),
+                                                 ("stderr\n", "probe: no such tool"))):
+            with self.subTest(server=server):
+                self.release(f"v1.10.{number}", server=server)
+                self.assert_failed(self.update(), f"v1.10.{number} failed: ", said, "rolled back to v1.9.0")
+                self.assertEqual((self.head(), self.pending()), (self.before, ""))
+                self.assertEqual(self.git(self.repo, "rev-parse", SERVED), self.before)
+
+    def test_a_silent_rollback_keeps_the_pending_merge_unproven(self) -> None:
+        self.commit(self.repo, server="silent\n")
+        self.serve()
+        self.release("v1.10.0", notes="second\n")
+        self.assert_failed(self.update(), "returned to v1.9.0, which fails too: status exited 1")
+        self.assertNotEqual(self.pending(), "")
+        self.assertEqual(self.git(self.repo, "for-each-ref", SERVED), "")
+
+    def test_exit_zero_is_served(self) -> None:
+        self.release("v1.10.0", notes="second\n")
+        r = self.update()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.git(self.repo, "rev-parse", SERVED), self.pending()), (self.head(), ""))
 
 
 if __name__ == "__main__":
