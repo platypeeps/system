@@ -434,6 +434,42 @@ class TestArrivalsLog(Harness):
         pending = [r["rel_path"] for r in di.read_arrivals(log)]
         self.assertEqual(pending, ["late.pdf"])
 
+    def log_at(self, *stamps):
+        di.append_arrivals(self.state / "arrivals.csv", [{
+            "detected_at": at, "root": "test", "rel_path": f"{number}.pdf", "route": "document",
+            "change": "new", "size": 1, "mtime": at, "from_path": "", "reported_at": "",
+        } for number, at in enumerate(stamps)])
+
+    def pending(self):
+        return [r["rel_path"] for r in di.read_arrivals(self.state / "arrivals.csv")]
+
+    def test_stamp_compares_instants_across_a_daylight_saving_change(self):
+        """sd:16694: 01:05-07:00 is ten minutes after 01:55-06:00, and sorts before it as text."""
+        self.log_at("2026-11-01T01:55:00-06:00", "2026-11-01T01:05:00-07:00")
+        self.assertEqual(self.run_verb("stamp", "--through", "2026-11-01T01:55:00-06:00")[0], di.EXIT_FOUND)
+        self.assertEqual(self.pending(), ["1.pdf"])
+        # The same instant in another offset stamps it, once.
+        self.assertEqual(self.run_verb("stamp", "--through", "2026-11-01T08:05:00+00:00")[0], di.EXIT_FOUND)
+        self.assertEqual(self.pending(), [])
+        self.assertEqual(self.run_verb("stamp", "--through", "2026-11-01T08:05:00+00:00")[0], di.EXIT_NONE)
+
+    def test_a_cutoff_that_is_no_instant_leaves_the_log_unchanged(self):
+        self.log_at("2026-11-01T01:55:00-06:00")
+        log = self.state / "arrivals.csv"
+        before = log.read_bytes()
+        # An empty cutoff file must not read as "now"; a time with no offset names no instant.
+        for cutoff in ("", "yesterday", "2099-13-01T00:00:00+00:00", "2099-01-01", "2099-01-01T00:00:00", "9" * 5000):
+            with self.subTest(cutoff=cutoff[:30]):
+                code, text = self.run_verb("stamp", "--through", cutoff)
+                self.assertEqual(code, di.EXIT_ERROR, text)
+                self.assertIn("--through", text)
+                self.assertEqual(log.read_bytes(), before)
+
+    def test_a_row_with_no_readable_time_stays_pending(self):
+        self.log_at("", "garbled", "2026-11-01T01:55:00-06:00")
+        self.run_verb("stamp")
+        self.assertEqual(self.pending(), ["0.pdf", "1.pdf"])
+
 
 class TestArrivalsBeforeState(Harness):
     def test_a_failed_append_leaves_the_arrival_for_the_next_fetch(self):
@@ -450,6 +486,86 @@ class TestArrivalsBeforeState(Harness):
         self.assertEqual(code, di.EXIT_FOUND)
         pending = [r["rel_path"] for r in di.read_arrivals(self.state / "arrivals.csv")]
         self.assertEqual(pending, ["late.pdf"])
+
+
+class TestPartialScan(Harness):
+    """sd:16692. A folder that could not be read walked as empty, so its files
+    left the baseline and came back as arrivals once access returned."""
+
+    def deny(self, rel, mode=0o000):
+        path = self.source / rel
+        path.chmod(mode)
+        self.addCleanup(path.chmod, 0o700)
+        return path
+
+    def baseline(self):
+        self.make("top.pdf")
+        self.make("Board/kept.pdf")
+        self.make("Board/deep/kept.pdf")
+        self.make("Board-2/beside.pdf")
+        self.assertEqual(self.run_verb("fetch")[0], di.EXIT_NONE)
+
+    def arrivals(self):
+        return [(r["rel_path"], r["change"]) for r in di.read_arrivals(self.state / "arrivals.csv")]
+
+    def test_files_behind_a_denied_folder_do_not_arrive_when_it_returns(self):
+        # 0o400 lists the names and refuses each stat; the others refuse the listing.
+        for rel, mode in ((".", 0o000), ("Board", 0o000), ("Board", 0o400), ("Board/deep", 0o000)):
+            with self.subTest(rel=rel, mode=oct(mode)):
+                self.setUp()
+                self.baseline()
+                before = di.read_state(self.state / "intake-state.csv")
+                path = self.deny(rel, mode)
+                for verb in ("peek", "fetch"):
+                    code, text = self.run_verb(verb)
+                    self.assertEqual(code, di.EXIT_ERROR, text)
+                    self.assertIn("incomplete scan", text)
+                    self.assertIn(f"[test] {rel}", text)
+                self.assertEqual(di.read_state(self.state / "intake-state.csv"), before)
+                path.chmod(0o700)
+                self.assertEqual(self.run_verb("fetch")[0], di.EXIT_NONE)
+                self.assertEqual(self.arrivals(), [])
+
+    def test_real_changes_still_arrive_on_both_sides_of_a_partial_scan(self):
+        self.baseline()
+        path = self.deny("Board")
+        self.make("readable.pdf")
+        (self.source / "Board-2/beside.pdf").unlink()
+        code, text = self.run_verb("fetch")
+        self.assertEqual(code, di.EXIT_ERROR, text)
+        self.assertIn("1 changed", text)
+        self.assertEqual(self.arrivals(), [("readable.pdf", "new")])
+        path.chmod(0o700)
+        self.make("Board/kept.pdf", "edited while denied")
+        self.make("Board/new.pdf")
+        self.assertEqual(self.run_verb("fetch")[0], di.EXIT_FOUND)
+        self.assertEqual(self.arrivals(), [("readable.pdf", "new"), ("Board/kept.pdf", "modified"),
+                                           ("Board/new.pdf", "new")])
+        # What a readable folder lost is gone; only the denied one's rows were kept.
+        self.assertNotIn(("test", "Board-2/beside.pdf"), di.read_state(self.state / "intake-state.csv"))
+
+    def test_a_file_behind_a_denied_folder_is_no_move(self):
+        self.baseline()
+        kept = self.source / "Board/kept.pdf"
+        copy = self.make("Inbox/kept.pdf")
+        os.utime(copy, ns=(kept.stat().st_atime_ns, kept.stat().st_mtime_ns))
+        self.deny("Board")
+        self.run_verb("fetch")
+        self.assertEqual(self.arrivals(), [("Inbox/kept.pdf", "new")])
+
+    def test_an_incomplete_first_scan_records_no_baseline(self):
+        self.make("top.pdf")
+        self.make("Board/kept.pdf")
+        path = self.deny("Board")
+        for verb in ("peek", "fetch"):
+            code, text = self.run_verb(verb)
+            self.assertEqual(code, di.EXIT_ERROR, text)
+            self.assertIn("no baseline", text)
+        self.assertFalse((self.state / "intake-state.csv").exists())
+        path.chmod(0o700)
+        code, text = self.run_verb("fetch")
+        self.assertEqual(code, di.EXIT_NONE)
+        self.assertIn("baseline established: 2 files", text)
 
 
 class TestStateLock(Harness):

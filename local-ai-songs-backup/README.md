@@ -8,7 +8,9 @@ or export them. A missing value fails with its name and both remedies.
 
 Relative paths are preserved. The destination is an exact selective mirror:
 files absent from the source, and files with other extensions, are deleted.
-The script refuses to run when no matching source files exist.
+The script refuses to run when no matching source files exist, and when the
+two folders are one folder or one holds the other, under any name: it compares
+the folders themselves, past links and `..`.
 
 ```sh
 ./ai-songs-backup.sh list
