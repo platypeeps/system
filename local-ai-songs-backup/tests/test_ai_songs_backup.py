@@ -6,6 +6,7 @@ Every case runs against temporary folders and an empty config root, so a real
 
 import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -33,12 +34,12 @@ class AiSongsBackupTest(unittest.TestCase):
         (self.destination / "removed/old.mp3").write_text("delete\n")
         (self.destination / "unrelated.txt").write_text("delete\n")
 
-    def run_script(self, *args, **env):
+    def run_script(self, *args, cwd=None, **env):
         base = {k: v for k, v in os.environ.items()
                 if k not in ("AI_SONGS_SOURCE", "AI_SONGS_DESTINATION")}
         base["SYSTEM_TOOLS_CONFIG"] = str(self.config)
         base.update(env)
-        return subprocess.run(["sh", str(SCRIPT), *args], env=base,
+        return subprocess.run(["sh", str(SCRIPT), *args], env=base, cwd=cwd,
                               capture_output=True, text=True)
 
     def sync(self, source=None):
@@ -119,6 +120,32 @@ class AiSongsBackupTest(unittest.TestCase):
                     self.assertRegex(result.stderr, "source equals destination|is inside")
         self.assertFalse((root / "rsync-ran").exists())
         self.assertEqual((self.source / "notes/readme.txt").read_text(), "ignore\n")
+
+    def test_a_folder_name_is_never_read_as_another_folder(self):
+        """sd:16688: `$(...)` drops trailing newlines, so the sync emptied a
+        folder nobody named; `-` is an option to cd, not a folder."""
+        root = pathlib.Path(self.tmp.name)
+        bystander = root / "bystander"
+        for odd in ("bystander\n", "bystander\n\n", "-"):
+            for role in ("AI_SONGS_SOURCE", "AI_SONGS_DESTINATION"):
+                with self.subTest(name=odd, role=role):
+                    shutil.rmtree(bystander, ignore_errors=True)
+                    bystander.mkdir()
+                    (bystander / "keep.mp3").write_text("bystander\n")
+                    (root / odd).mkdir(exist_ok=True)
+                    (root / odd / "song.mp3").write_text("named\n")
+                    target = root / "target"
+                    shutil.rmtree(target, ignore_errors=True)
+                    target.mkdir()
+                    (target / "song.mp3").write_text("target\n")
+                    folders = {"AI_SONGS_SOURCE": str(target), "AI_SONGS_DESTINATION": str(target),
+                               role: odd if odd == "-" else str(root / odd)}
+                    result = self.run_script("sync", cwd=root, **folders)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    want = "named\n" if role == "AI_SONGS_SOURCE" else "target\n"
+                    for folder in (target, root / odd):
+                        self.assertEqual((folder / "song.mp3").read_text(), want)
+                    self.assertEqual([f.name for f in bystander.iterdir()], ["keep.mp3"])
 
     def test_a_disjoint_plan_through_links_still_runs_and_deletes_nothing(self):
         root = pathlib.Path(self.tmp.name)

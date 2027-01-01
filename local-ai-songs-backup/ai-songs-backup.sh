@@ -54,8 +54,16 @@ DESTINATION="$AI_SONGS_DESTINATION"
 }
 # Everything below uses the physical paths: a link, a `..` or another letter
 # case can name the source again, and rsync --delete would empty it (sd:16688).
-SOURCE="$(CDPATH='' cd -P -- "$SOURCE" && pwd -P)"
-DESTINATION="$(CDPATH='' cd -P -- "$DESTINATION" && pwd -P)"
+# `$(...)` drops trailing newlines, which a folder name can end in, and then
+# names another folder: a dot guards them. `./` keeps `-` and CDPATH out of cd.
+physical() {
+  case "$1" in /*) at="$1" ;; *) at="./$1" ;; esac
+  cd -P "$at" && pwd -P && printf .
+}
+SOURCE="$(physical "$SOURCE")"
+SOURCE="${SOURCE%?.}"
+DESTINATION="$(physical "$DESTINATION")"
+DESTINATION="${DESTINATION%?.}"
 
 # Is the folder $1 the folder $2, or below it? Each parent is compared by
 # device and inode, which a second name for one folder shares.
