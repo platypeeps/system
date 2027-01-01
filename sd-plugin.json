@@ -1,7 +1,7 @@
 {
   "prefix": "sys",
   "name": "Machines",
-  "interface": 1,
+  "interface": 2,
   "description": "Adds the rows that hold scheduled Claude prompts, or routines, and the setting that keeps every machine on one Claude account. For the operator who runs these tools on several Macs.",
   "config": {
     "cswap_account": {

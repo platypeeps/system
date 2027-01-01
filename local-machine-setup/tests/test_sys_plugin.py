@@ -289,7 +289,7 @@ class RoutineKind(unittest.TestCase):
         self.home = tmp.name
         self.env = {"HOME": self.home, "XDG_CONFIG_HOME": self.home, "PATH": "/usr/bin:/bin",
                     "LANG": "en_US.UTF-8", "OBSIDIAN_VAULT": self.home}
-        self.sd("plugin", "add", str(MANIFEST.parent))
+        self.added = self.sd("plugin", "add", str(MANIFEST.parent))
         self.listing = self.sd("plugin", "list", "--json").stdout
 
     def sd(self, *args, code=0):
@@ -306,6 +306,11 @@ class RoutineKind(unittest.TestCase):
         self.assertEqual(sys_row["store"], {"driver": "db"}, self.listing)
         self.assertEqual(sys_row["workflow"]["routine"]["status"],
                          {"active": "done", "paused": "done"})
+
+    def test_the_manifest_names_the_interface_the_pack_is_at(self):
+        # The pack warns on an older interface it still serves, then drops
+        # it; a drop refuses `sys.cswap_account` on every machine.
+        self.assertNotIn("interface", self.added.stderr)
 
     def test_the_pack_reads_the_name_and_the_ntfy_channel(self):
         # pack sd:15772: Settings lists the plugin by `name`, and the pack
