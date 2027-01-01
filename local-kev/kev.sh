@@ -225,11 +225,16 @@ cmd_status() {
       ;;
   esac
   status=$(printf '%s\n' "$body" | tail -n 1)
-  if [ "$status" = 200 ] && printf '%s\n' "$body" | grep -q '"models"'; then
+  if [ "$status" != 200 ]; then
+    echo "kev: $URL answered HTTP $status"
+    exit 1
+  fi
+  if said=$(printf '%s\n' "$body" | sed '$d' | python3 -I "$DIR/served.py" "$KEV_MODEL"); then
     echo "kev: ok  $URL  model=$KEV_MODEL"
     exit 0
   fi
-  echo "kev: $URL answered HTTP $status without a model list"
+  # printf: sh's echo turns an escaped newline in a run's name into one.
+  printf 'kev: %s %s\n' "$URL" "${said:-gave a reply that could not be checked}"
   exit 1
 }
 
@@ -256,8 +261,8 @@ Kev's own server on 127.0.0.1:$KEV_PORT, from the git-ignored checkout in $KEV_D
   agent-install    install and start the LaunchAgent $LABEL
                    (RunAtLoad and KeepAlive: it starts at login)
   agent-uninstall  stop and remove the LaunchAgent
-  status           GET /v1/models: exit 0 healthy, 3 not installed or not
-                   running, 1 up and broken.
+  status           GET /v1/models: exit 0 serving KEV_MODEL, 3 not installed
+                   or not running, 1 up and broken or serving another model.
                    local-health-check reads these codes
   test             run the unittest suite in tests/
 

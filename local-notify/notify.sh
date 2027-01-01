@@ -181,15 +181,17 @@ send_ntfy() {
     return 2
   fi
   server="${NTFY_SERVER:-https://ntfy.sh}"
+  # --max-time: a server that never answers must not hold the job and the
+  # channels after this one (sd:16699).
   # --data-raw, not -d: -d reads a message that starts with @ as the
   # name of a file to post (sd:15947 review).
   if [ -n "${NTFY_TOKEN:-}" ]; then
-    curl -fsS -o /dev/null \
+    curl -fsS -o /dev/null --max-time 20 \
       -H "Authorization: Bearer $NTFY_TOKEN" \
       -H "Title: $TITLE" -H "Priority: $PRIORITY" \
       --data-raw "$MESSAGE" "$server/$NTFY_TOPIC"
   else
-    curl -fsS -o /dev/null \
+    curl -fsS -o /dev/null --max-time 20 \
       -H "Title: $TITLE" -H "Priority: $PRIORITY" \
       --data-raw "$MESSAGE" "$server/$NTFY_TOPIC"
   fi

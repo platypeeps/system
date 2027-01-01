@@ -582,55 +582,21 @@ Library/Application Support/Claude/claude-code-sessions|30'
   # one aborted `mask --no-prune` the moment there was nothing left to mask —
   # exactly the run that confirms a sweep is clean.
   PRUNE_FOUND=0
+  # Paths stay in prune_paths.py: a shell variable cannot hold a list of
+  # names that may contain newlines (sd:16696). 3 is "found something";
+  # any other nonzero is a failure, and the run stops on it.
+  prune_paths() {
+    prune_rc=0
+    S4S_APPLY="$APPLY" python3 "$DIR/prune_paths.py" "$@" || prune_rc=$?
+    case $prune_rc in 0) ;; 3) PRUNE_FOUND=1 ;; *) exit 1 ;; esac
+  }
   if [ "$NO_PRUNE" = 1 ]; then
     echo "== prune: skipped (--no-prune)"
   else
   echo "== prune: AI session log files past their directory's retention"
-  # Two lists, built in one pass: OLD is the files to delete, and the
-  # positional parameters are the directories, kept for the empty-directory
-  # sweep after the deletion. The find is per directory because the window
-  # is, and it is `-type f` with no -L on purpose: find does not descend a
-  # symlinked directory unless asked, so a link planted under a session dir
-  # cannot walk the deletion out of the tree it was pointed at.
-  OLD=""
-  set --
-  while IFS= read -r spec; do
-    [ -n "$spec" ] || continue
-    d=${spec%|*}
-    days=${spec##*|}
-    [ -d "$d" ] || continue
-    set -- "$@" "$d"
-    HIT=$(find "$d" -type f -mtime "+$days" 2>/dev/null || true)
-    # if, not an AND-list: the last statement in a while body is subject to
-    # set -e, and a directory with nothing past retention would end the body
-    # false and take the script down — the same trap documented at the
-    # MASK_TARGETS assembly above.
-    if [ -n "$HIT" ]; then
-      OLD="$OLD$HIT
-"
-    fi
-  done <<PRUNE_EOF
+  prune_paths logs <<PRUNE_EOF
 $PRUNE_DIRS
 PRUNE_EOF
-  OLD=$(printf '%s' "$OLD" | sed '/^$/d')
-  if [ $# -gt 0 ]; then
-    if [ -n "$OLD" ]; then
-      PRUNE_FOUND=1
-      N=$(printf '%s\n' "$OLD" | wc -l | tr -d ' ')
-      SZ=$(printf '%s\n' "$OLD" | tr '\n' '\0' | xargs -0 du -ch 2>/dev/null | tail -1 | awk '{print $1}')
-      if [ "$APPLY" = 1 ]; then
-        printf '%s\n' "$OLD" | tr '\n' '\0' | xargs -0 rm -f
-        find "$@" -type d -mindepth 1 -empty -delete 2>/dev/null || true
-        echo "  pruned $N file(s), $SZ"
-      else
-        echo "  would prune $N file(s), $SZ (dry run; add --apply)"
-      fi
-    else
-      echo "  nothing past retention"
-    fi
-  else
-    echo "  no prune dirs present"
-  fi
   fi
 
   # prune stops here: it is the half of mask that is safe to run unattended.
@@ -647,24 +613,7 @@ PRUNE_EOF
     echo "== derived build dirs: skipped (--no-prune)"
   else
   echo "== derived build dirs under ~/repos (.build/.next/.nuxt/.output)"
-  BUILD_DIRS=""
-  [ -d repos ] && BUILD_DIRS=$(find repos \( -name node_modules -o -name .git \) -prune \
-    -o -type d \( -name .build -o -name .next -o -name .nuxt -o -name .output \) -prune -print 2>/dev/null || true)
-  if [ -n "$BUILD_DIRS" ]; then
-    PRUNE_FOUND=1
-    if [ "$APPLY" = 1 ]; then
-      printf '%s\n' "$BUILD_DIRS" | while IFS= read -r d; do
-        [ -n "$d" ] && rm -rf "$d" && echo "  removed $d"
-      done
-    else
-      printf '%s\n' "$BUILD_DIRS" | while IFS= read -r d; do
-        [ -n "$d" ] && echo "  would remove $d ($(du -sh "$d" 2>/dev/null | awk '{print $1}'))"
-      done
-      echo "  (dry run; add --apply)"
-    fi
-  else
-    echo "  none found"
-  fi
+  prune_paths builds repos
   fi
   echo "== mask: your key values + known credential patterns"
   VALS=$(printf '%s\n' "$S4S_PAIRS" | sed 's/^[^=]*=//' | python3 "$DIR/mask_files.py" --patterns)

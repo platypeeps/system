@@ -798,12 +798,12 @@ class ToolUpdates(unittest.TestCase):
 
     # kev
 
-    def kev(self) -> tuple[pathlib.Path, pathlib.Path, str]:
+    def kev(self, server: str = "0\n") -> tuple[pathlib.Path, pathlib.Path, str]:
         origin, repo = self.tmp / "kev-origin", self.home / ".local/share/system/kev"
         self.git(self.tmp, "init", "-q", "-b", "main", str(origin))
-        before = self.commit(origin, server="0\n")
+        before = self.commit(origin, **{"server": server, "pyproject.toml": ""})
         self.git(self.tmp, "clone", "-q", str(origin), str(repo))
-        (self.fake / "kev_code").write_text("0\n")
+        (self.fake / "kev_code").write_text(server)
         return origin, repo, before
 
     def kev_state(self, repo: pathlib.Path) -> tuple[str, str, str]:
@@ -825,6 +825,23 @@ class ToolUpdates(unittest.TestCase):
         said = self.update(1)
         self.assertIn(f"FAILED kev: says 1; rolled back to {before[:9]}, which answers\n", said)
         self.assertEqual(self.kev_state(repo), (before, "", "0\n"))
+
+    def test_a_kev_that_serves_another_model_goes_back_to_the_old_commit(self) -> None:
+        # sd:16700, with the real `kev.sh status`: a restart that left Kev on
+        # its fallback run answered 200, and the update counted as done.
+        origin, repo, before = self.kev("example/kev@v1\n")
+        self.commit(origin, server="runs/smoke\n")
+        curl = """#!/bin/sh
+printf '{"models": [{"name": "kev-latest", "run": "%s"}]}\\n200' "$(cat "$FAKE/kev_code")"
+"""
+        self.program(self.tmp / "stubs/curl", curl)
+        script = HERE.parents[1] / "local-kev/kev.sh"
+        self.program(self.tmp / "root/local-kev/kev.sh",
+                     KEV.replace('case "$1" in', f'[ "$1" != status ] || exec sh "{script}" status\ncase "$1" in', 1))
+        with mock.patch.dict(os.environ, {"KEV_MODEL": "example/kev@v1", "KEV_DIR": str(repo)}):
+            said = self.update(1)
+        self.assertIn(f"serves 'runs/smoke', not 'example/kev@v1'; rolled back to {before[:9]}, which answers\n", said)
+        self.assertEqual(self.kev_state(repo), (before, "", "example/kev@v1\n"))
 
     def test_a_kev_rollback_that_fails_is_tried_again(self) -> None:
         origin, repo, before = self.kev()

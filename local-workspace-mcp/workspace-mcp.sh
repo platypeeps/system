@@ -11,6 +11,8 @@ set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/config.sh
 . "$DIR/../lib/config.sh"
+# shellcheck source=../lib/bounded.sh
+. "$DIR/../lib/bounded.sh"
 
 URL="${WORKSPACE_MCP_URL:-http://127.0.0.1:8083/mcp}"
 # launchd label prefix shared by every agent from this repository; override per machine.
@@ -202,36 +204,12 @@ poll_until_healthy() { # $1 = LIMIT seconds
   return 1
 }
 
-# Signal a process and all its descendants, children first, so a killed
-# notifier leaves no curl behind holding the job's output open.
-kill_tree() { # $1 = pid
-  for child in $(pgrep -P "$1" 2>/dev/null); do
-    kill_tree "$child"
-  done
-  kill "$1" 2>/dev/null || :
-}
-
-# Run the notifier with a deadline: notify.sh's ntfy curl has none, and a
-# push that stalls would hold this run, and the cron job's lock, forever.
-# No GNU timeout on macOS, so a background watchdog kills the tree. Returns
-# the notifier's status, or 124 when the watchdog killed it. The watchdog
-# acts only when its sleep ends normally: cancelling it kills the sleep first,
-# and a killed sleep must not mark a timeout.
+# Run the notifier with a deadline: a channel that stalls would hold this run,
+# and the cron job's lock, forever. st_bounded ends the notifier's whole
+# process group, so it needs no process listing, which a machine can deny
+# (sd:16697). Returns the notifier's status, or 124 on the deadline.
 notify_bounded() {
-  flag="$STATE_DIR/notify.timedout"
-  rm -f "$flag"
-  sh "$NOTIFY" "$@" &
-  npid=$!
-  ( sleep "$NOTIFY_TIMEOUT" && : > "$flag" && kill_tree "$npid" ) &
-  wpid=$!
-  wait "$npid" && nrc=0 || nrc=$?
-  kill_tree "$wpid"
-  wait "$wpid" 2>/dev/null || :
-  if [ -e "$flag" ]; then
-    rm -f "$flag"
-    return 124
-  fi
-  return "$nrc"
+  st_bounded "$NOTIFY_TIMEOUT" sh "$NOTIFY" "$@"
 }
 
 watch() {
