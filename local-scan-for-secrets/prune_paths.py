@@ -73,12 +73,10 @@ def logs(lines: list[str], apply: bool) -> int:
             found, whole = find(folder, "-type", "f", "-mtime", f"+{int(days)}", "-print0")
             old += found
             complete = complete and whole
-    if not old and not complete:
-        print("  found nothing past retention in what could be read")
-        return 1
     if not old:
-        print("  nothing past retention" if dirs else "  no prune dirs present")
-        return 0
+        print("  no prune dirs present" if not dirs else "  nothing past retention" if complete
+              else "  found nothing past retention in what could be read")
+        return 0 if complete else 1
     count = blocks = failures = 0
     for path in old:
         try:
@@ -108,12 +106,9 @@ def builds(root: str, apply: bool) -> int:
     names = [word for name in BUILDS for word in ("-o", "-name", name)][1:]
     found, complete = find(root, "(", "-name", "node_modules", "-o", "-name", ".git", ")", "-prune",
                            "-o", "-type", "d", "(", *names, ")", "-prune", "-print0") if present(root) else ([], True)
-    if not found and not complete:
-        print("  found none in what could be read")
-        return 1
     if not found:
-        print("  none found")
-        return 0
+        print("  none found" if complete else "  found none in what could be read")
+        return 0 if complete else 1
     failures = 0
     for path in found:
         if not apply:
