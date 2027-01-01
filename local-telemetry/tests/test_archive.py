@@ -11,6 +11,7 @@ test_status.py.
 
 import gzip
 import re
+import sys
 import unittest
 
 from .test_status import FOLDER, StatusCase
@@ -86,27 +87,44 @@ class Archive(StatusCase):
         done = self.run_verb("archive", expect=1)
         self.assertIn("disk", done.stdout)
 
-    def test_every_nas_step_runs_bounded(self):
-        # Codex review: the existence checks and the rename ran unbounded, so
-        # a share that stops answering hung the run. st_bounded runs each in
-        # a process group of its own; these stubs record whether they were.
+    def nas_calls(self):
+        """Archive once; each mv and test call, and whether it led a process
+        group of its own. The kernel answers, not ps: a sandbox denies ps,
+        and every bounded call then read as unbounded (sd:16728)."""
         stubs = self.root / "bin"
         log = self.root / "bounded.log"
         for name, real in (("mv", "/bin/mv"), ("test", "/bin/test")):
             (stubs / name).write_text(
                 '#!/bin/sh\n'
-                f'[ "$(ps -o pgid= -p $$ | tr -d " ")" = "$$" ] && b=bounded || b=unbounded\n'
+                f'b=$("{sys.executable}" -c \'import os, sys; '
+                'print("bounded" if os.getpgrp() == int(sys.argv[1]) else "unbounded")\' $$)\n'
                 f'echo "{name} $b" >> "{log}"\nexec {real} "$@"\n', encoding="utf-8")
             (stubs / name).chmod(0o755)
         self.configure(self.archive)
         self.run_verb("archive", expect=0)
-        calls = log.read_text(encoding="utf-8").splitlines()
+        return log.read_text(encoding="utf-8").splitlines()
+
+    def test_every_nas_step_runs_bounded(self):
+        # Codex review: the existence checks and the rename ran unbounded, so
+        # a share that stops answering hung the run. st_bounded runs each in
+        # a process group of its own.
+        calls = self.nas_calls()
         self.assertIn("mv bounded", calls)
         self.assertIn("test bounded", calls)
         self.assertNotIn("mv unbounded", calls)
         self.assertNotIn("test unbounded", calls)
         # One check of the folder, one of each archive name.
         self.assertEqual(calls.count("test bounded"), 1 + len(ROTATED), calls)
+
+    def test_a_step_without_its_bound_reads_as_unbounded(self):
+        with (self.root / "lib" / "bounded.sh").open("a", encoding="utf-8") as lib:
+            # env, as a bare `test` is the shell's builtin and misses the stub.
+            lib.write('st_bounded() { shift; env "$@"; }\n')
+        calls = self.nas_calls()
+        self.assertIn("mv unbounded", calls)
+        self.assertIn("test unbounded", calls)
+        self.assertNotIn("mv bounded", calls)
+        self.assertNotIn("test bounded", calls)
 
     def test_nothing_in_the_archive_is_deleted_or_overwritten(self):
         older = self.archive / "traces-2026-01-01T00-00-00.000.jsonl.gz"

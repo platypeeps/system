@@ -54,6 +54,35 @@ class WorldmonitorTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"npm run lint in {app.resolve()}", result.stdout)
 
+    def dev(self, *args, **env):
+        """`dev` with a stub npm that prints its arguments and VITE_VARIANT."""
+        npm = Path(self.tmp.name) / "npm"
+        npm.write_text('#!/bin/sh\necho "$* VITE_VARIANT=${VITE_VARIANT-unset}"\n')
+        npm.chmod(0o755)
+        return self.run_script("dev", *args, SYSTEM_TOOLS_CONFIG=str(self.config),
+                               WORLDMONITOR_DIR=self.tmp.name,
+                               PATH=f"{self.tmp.name}:{os.environ['PATH']}", **env)
+
+    def test_an_explicit_full_wins_over_an_inherited_variant(self):
+        result = self.dev("full", VITE_VARIANT="finance")
+        self.assertEqual(result.stdout, "run dev VITE_VARIANT=full\n", result.stderr)
+
+    def test_no_variant_keeps_an_inherited_one(self):
+        result = self.dev(VITE_VARIANT="finance")
+        self.assertEqual(result.stdout, "run dev VITE_VARIANT=finance\n", result.stderr)
+
+    def test_a_named_variant_runs_its_own_script(self):
+        # Each dev:<variant> script sets VITE_VARIANT itself.
+        for name in ("tech", "finance", "happy", "commodity", "energy"):
+            with self.subTest(name):
+                result = self.dev(name, VITE_VARIANT="full")
+                self.assertTrue(result.stdout.startswith(f"run dev:{name} "), result.stdout)
+
+    def test_an_invalid_variant_starts_nothing(self):
+        result = self.dev("sports", VITE_VARIANT="finance")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn("unknown variant 'sports'", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

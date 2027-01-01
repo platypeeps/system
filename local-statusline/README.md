@@ -60,6 +60,8 @@ each machine gets the same labels.
 - claude-hud is resolved as the highest-numbered version under
   `~/.claude/plugins/cache/*/claude-hud/*/` — a plugin update needs no change
   here, but an uninstall makes `render` exit 1 with a message.
+- When claude-hud fails, `render` prints no line, names the exit code on
+  stderr and exits with it.
 - HUD display options (which lines exist at all) live in
   `~/.claude/plugins/claude-hud/config.json`, not here. The machine-setup
   `tooling` stage seeds it from `claude-hud.config.example.json` when the file

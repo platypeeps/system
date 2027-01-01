@@ -13,11 +13,13 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 FOLDER = Path(__file__).resolve().parent.parent
 ENTRYPOINT = FOLDER / "telemetry.sh"
@@ -88,6 +90,19 @@ def run_grouped(argv, env, timeout):
         err.seek(0)
         return subprocess.CompletedProcess(argv, proc.returncode, out.read().decode(),
                                            err.read().decode())
+
+
+def running(pid):
+    """Whether pid lives: a zombie, killed and not yet reaped, does not.
+    Asks the kernel, not ps, which a sandbox denies; a refused question
+    raises PermissionError and never reads as a survivor (sd:16728)."""
+    try:
+        os.getpgid(pid)  # macOS answers ESRCH for a zombie, Linux does not
+        if sys.platform == "linux":
+            return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] != "Z"
+    except (ProcessLookupError, FileNotFoundError):
+        return False
+    return True
 
 
 class Answer(http.server.BaseHTTPRequestHandler):
@@ -336,31 +351,33 @@ class TheHarness(StatusCase):
         return self.root / "child-pid"
 
     def assert_gone(self, pid_file, bound=5.0):
-        # A SIGKILLed child stays a zombie until launchd reaps it, and
-        # kill(pid, 0) answers for a zombie: poll, and count a zombie as
-        # gone, until the bound.
         pid = int(pid_file.read_text())
         deadline = time.monotonic() + bound
-        while True:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                return
-            state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
-                                   capture_output=True, text=True, timeout=10).stdout
-            if state.strip().startswith("Z"):
-                return
+        while running(pid):
             if time.monotonic() > deadline:
-                break
+                os.kill(pid, signal.SIGKILL)
+                self.fail(f"pid {pid} outlived run_verb")
             time.sleep(0.05)
-        os.kill(pid, signal.SIGKILL)
-        self.fail(f"pid {pid} outlived run_verb")
 
     def test_a_child_left_behind_ends_with_the_verb(self):
         pid_file = self.stub_python(
             f'sleep 300 &\necho $! > "{self.root}/child-pid"\n')
         self.run_verb("push", expect=0)
         self.assert_gone(pid_file)
+
+    def test_a_live_child_fails_and_a_denied_inspection_says_so(self):
+        # sd:16728: a sandbox that refused the inspection read as a survivor.
+        child = subprocess.Popen(["sleep", "300"])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        pid_file = self.root / "child-pid"
+        pid_file.write_text(str(child.pid))
+        with mock.patch("os.getpgid", side_effect=PermissionError("denied")):
+            with self.assertRaisesRegex(PermissionError, "denied"):
+                self.assert_gone(pid_file, bound=0.1)
+        self.assertIsNone(child.poll())
+        with self.assertRaisesRegex(AssertionError, "outlived run_verb"):
+            self.assert_gone(pid_file, bound=0.1)
 
     def test_a_verb_past_its_timeout_takes_its_children_with_it(self):
         pid_file = self.stub_python(
