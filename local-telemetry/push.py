@@ -17,9 +17,8 @@ satellite reads the hub's rows, and both sending them would count twice.
 
 state/push-cursor.json holds how far each event source got: for builds and
 shipped items the events of the last minutes, so one that commits late still
-goes (`unsent`). It moves only
-after the collector took every point and no source failed, so a failed or stopped run sends the
-same points again; a point is the same point twice (same time, same
+goes (`unsent`). It moves only after the collector took every point and no
+source failed, so a failed or stopped run sends the same points again; a point is the same point twice (same time, same
 attributes), so a reader keeps one. A lock keeps two runs from both sending.
 Exit 0 sent, 1 failed. Stdlib only, as agent-meter: the cron job runs
 `python3 -I`.
