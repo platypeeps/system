@@ -68,7 +68,7 @@ DEFAULT_URL = "http://127.0.0.1:8083/mcp"
 BATCH = 10
 RETRIES = 4     # attempts at a throttled id before this run gives up on it
 BACKOFF = 2.0   # seconds before the first retry, doubled each attempt
-CLOSE_TIMEOUT = 3  # seconds to end the server's session; it expires there anyway
+CLOSE_TIMEOUT = 3  # seconds to end the server's session
 PAGES = 20      # a hard ceiling, so a bad query cannot page forever; --pages sets another
 
 
