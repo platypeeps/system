@@ -51,6 +51,13 @@ the newest, so one that commits late still goes; one that commits later
 than that is lost. A satellite sends host readings alone: the hub's
 push covers the database.
 
+An item ships once: at its `shipped_at`, which a publication has, or else
+when its code landed, as the pack's `today.delivered` reads the delivery
+notes (sd:16691). A close by hand ships nothing. Each run looks back 30
+days and sends the deliveries the cursor does not list, so the first run
+with this rule, or one after an outage, replays at most 30 days. A later
+delivery of another commit is sent again, at its own time.
+
 Host readings come from the Mac, not the collector's `hostmetrics`
 receiver: inside Docker Desktop that receiver reads the Linux VM, not
 the load the builder cap and the gate's start limit read.

@@ -9,7 +9,9 @@ to storage/raw/metrics.jsonl. Sources, each its own resource (service.name):
   builder cap and the gate's start limit read.
 - sd-workflow: from the workflow database, no new store. Per build that
   ended, its duration; per item that shipped, its review rounds, cost and
-  lane wait (build end to ship); now, the gate's holders and waiters.
+  lane wait (build end to ship); now, the gate's holders and waiters. An item
+  ships at its `shipped_at`, a publication's, or else when the pack's
+  `today.delivered` says its code landed (sd:16691).
 - agent-meter: each plan-window reading (`cost` rows of source `meter`).
 
 The database sources run on the hub alone (no ~/.config/sd/hub.json): a
@@ -18,8 +20,13 @@ satellite reads the hub's rows, and both sending them would count twice.
 state/push-cursor.json holds how far each event source got: for builds and
 shipped items the events of the last minutes, so one that commits late still
 goes (`unsent`). It moves only after the collector took every point and no
-source failed, so a failed or stopped run sends the same points again; a point is the same point twice (same time, same
-attributes), so a reader keeps one. A lock keeps two runs from both sending.
+source failed, so a failed or stopped run sends the same points again; a point
+is the same point twice (same time, same attributes), so a reader keeps one. A
+lock keeps two runs from both sending.
+Deliveries have no mark: each run reads the last DELIVERED_DAYS and sends what
+the cursor's `delivered` map, item to [landed ns, commit], does not hold. That
+replays what a first run or an outage missed, and the second note of one
+delivery, often days later, sends nothing.
 Exit 0 sent, 1 failed. Stdlib only, as agent-meter: the cron job runs
 `python3 -I`.
 """
@@ -42,6 +49,8 @@ PACK_LIB = Path(os.environ.get("SD_PACK_ROOT") or Path.home() / "repos/platypeep
 DB = Path.home() / ".local/share/sd/sd.db"
 HUB_JSON = Path.home() / ".config/sd/hub.json"
 SCOPE = {"name": "local-telemetry"}
+#: How far back a run looks for deliveries: the bound on a replay.
+DELIVERED_DAYS = 30
 
 
 def ns(stamp):
@@ -171,18 +180,19 @@ def pack_library():
     """The pack's `sd_db`, from SD_PACK_ROOT's lib/ (else the home clone), as agent-meter loads it.
 
     This repository opens no database of its own (tests/test_one_store.py):
-    the pack's library opens it, read-only, and computes the review rounds."""
+    the pack's library opens it, read-only, and computes the review rounds and
+    the deliveries."""
     sys.path.insert(0, str(PACK_LIB))
     import sd_db
-    from sd_db import reads
-    return sd_db, reads
+    from sd_db import reads, today
+    return sd_db, reads, today
 
 
 def sd_sources(cursor, errors):
     """The sd-workflow and agent-meter sources, and the cursor they move to."""
     lane, meter = Source("sd-workflow"), Source("agent-meter")
     moved = dict(cursor)
-    sd_db, reads = pack_library()
+    sd_db, reads, today = pack_library()
     conn = sd_db.connect(DB, write=False)
     try:
         ended, moved["build"] = unsent(conn.execute(
@@ -195,22 +205,38 @@ def sd_sources(cursor, errors):
                 lane.point("sd.build.duration", "s", (int(end) - int(start)) / 1e9, end,
                            build=row["id"], item=row["item"], status=row["status"], repo=row["repo"])
 
-        landed, moved["shipped"] = unsent(conn.execute(
-                "SELECT item.id, item.repo, item.shipped_at, MAX(build.ended) AS built FROM item "
-                "LEFT JOIN build ON build.item = item.id AND build.scope = 'build' AND build.status = 'done' "
-                "WHERE item.shipped_at IS NOT NULL GROUP BY item.id"), "shipped_at", cursor.get("shipped"))
-        shipped = {row["id"]: (at, row) for at, row in landed}
+        rows = conn.execute("SELECT id, repo, shipped_at FROM item WHERE shipped_at IS NOT NULL").fetchall()
+        explicit = {row["id"] for row in rows if ns(row["shipped_at"]) is not None}
+        landed, moved["shipped"] = unsent(rows, "shipped_at", cursor.get("shipped"))
+        sent = dict(cursor.get("delivered") or {})
+        # A delivery already sent is the same work: one set of points per item.
+        shipped = {row["id"]: (at, row["repo"]) for at, row in landed if str(row["id"]) not in sent}
+        for row in today.delivered(conn, hours=DELIVERED_DAYS * 24):
+            at, key = ns(row["landed"]), str(row["id"])
+            if at is None or row["id"] in explicit or (key in sent and sent[key][1] == row["commit"]):
+                continue
+            shipped[row["id"]] = (at, row["repo"])
+            sent[key] = [at, row["commit"]]
+        # A day past the window, so no delivery the next run can still read is forgotten.
+        oldest = int(now_ns()) - (DELIVERED_DAYS + 1) * 86400 * 10**9
+        moved["delivered"] = {key: value for key, value in sent.items() if int(value[0]) >= oldest}
+        # The build each item waited on: the newest that ended before it shipped.
+        built = {}
+        for row in conn.execute("SELECT item, ended FROM build "
+                                "WHERE scope = 'build' AND status = 'done' AND ended IS NOT NULL"):
+            end = ns(row["ended"])
+            if row["item"] in shipped and end is not None and int(end) <= int(shipped[row["item"]][0]):
+                built[row["item"]] = max(built.get(row["item"], 0), int(end))
         # An item the pack holds no run or pass for had no round and cost nothing.
         costs = reads.review_costs(conn, list(shipped)) if shipped else {}
-        for item, (at, row) in shipped.items():
-            built = ns(row["built"])
-            if built is not None:
-                lane.point("sd.item.lane_wait", "s", (int(at) - int(built)) / 1e9, at, item=item, repo=row["repo"])
+        for item, (at, repo) in shipped.items():
+            if item in built:
+                lane.point("sd.item.lane_wait", "s", (int(at) - built[item]) / 1e9, at, item=item, repo=repo)
             cost = costs.get(item) or {"rounds": 0, "blocking": 0, "lane": 0, "usd": 0.0}
             for key in ("rounds", "blocking", "lane"):
                 lane.point(f"sd.item.review_rounds.{key}" if key != "rounds" else "sd.item.review_rounds", "1",
-                           cost.get(key), at, item=item, repo=row["repo"])
-            lane.point("sd.item.cost", "USD", cost.get("usd"), at, item=item, repo=row["repo"])
+                           cost.get(key), at, item=item, repo=repo)
+            lane.point("sd.item.cost", "USD", cost.get("usd"), at, item=item, repo=repo)
 
         mark = cursor.get("meter")
         for row in conn.execute(
@@ -267,6 +293,11 @@ def read_cursor(path):
         # The newest [time, id] alone is the shape before sd:16705.
         if mark is not None and not (is_event(mark) or isinstance(mark, list) and all(map(is_event, mark))):
             sys.exit(f"local-telemetry: FAIL — {path} {key} is not a list of [time, id]; fix or remove it")
+    sent = value.get("delivered")
+    if sent is not None and not (isinstance(sent, dict) and all(
+            isinstance(entry, list) and len(entry) == 2 and str(entry[0]).isdigit() and isinstance(entry[1], str)
+            for entry in sent.values())):
+        sys.exit(f"local-telemetry: FAIL — {path} delivered is not item to [time, commit]; fix or remove it")
     if value.get("meter") is not None and type(value["meter"]) is not int:
         sys.exit(f"local-telemetry: FAIL — {path} meter is not an id; fix or remove it")
     return value

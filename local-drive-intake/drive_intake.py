@@ -36,7 +36,7 @@ import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import system_tools_config  # noqa: E402
@@ -193,16 +193,19 @@ def rule_route(rel_path: str, rules: list[Rule]) -> str | None:
 # ------------------------------------------------------------------- walk
 
 
-def walk(root: Root) -> list[Entry]:
-    """Every file under one root, as Entry rows.
+def walk(root: Root) -> tuple[list[Entry], list[str]]:
+    """Every file under one root, and each path that could not be read.
 
     `os.scandir` rather than `Path.rglob` because it returns the stat with the
     directory entry on macOS, which halves the syscalls over 3,281 files, and
     because a mounted Drive can raise on an entry mid-walk when the daemon is
-    evicting a cached file. Such an entry is skipped, not fatal: a transient
-    read error on one file must not stop the other 3,280 being reported.
+    evicting a cached file. Such an entry does not stop the walk: a transient
+    read error on one file must not stop the other 3,280 being reported. It is
+    returned as unread, `.` for the root itself, because a folder that refuses
+    a read is not an empty folder (sd:16692).
     """
     found: list[Entry] = []
+    unread: list[str] = []
     base = str(root.path)
     stack = [base]
     while stack:
@@ -210,10 +213,12 @@ def walk(root: Root) -> list[Entry]:
         try:
             with os.scandir(current) as it:
                 entries = list(it)
-        except (PermissionError, FileNotFoundError, OSError):
+        except OSError:
+            unread.append(os.path.relpath(current, base))
             continue
         for item in entries:
             name = item.name
+            rel = os.path.relpath(item.path, base)
             try:
                 if item.is_dir(follow_symlinks=False):
                     if name in SKIP_DIRS or name.startswith("."):
@@ -226,11 +231,11 @@ def walk(root: Root) -> list[Entry]:
                     continue
                 info = item.stat(follow_symlinks=False)
             except OSError:
+                unread.append(rel)
                 continue
-            rel = os.path.relpath(item.path, base)
             found.append(Entry(root.label, rel, info.st_size, info.st_mtime_ns))
     found.sort(key=lambda e: (e.root, e.rel_path))
-    return found
+    return found, unread
 
 
 # ------------------------------------------------------------------ state
@@ -426,8 +431,21 @@ def read_arrivals(path: Path, unreported_only: bool = True) -> list[dict]:
     return rows
 
 
+def instant(text: str) -> datetime | None:
+    """An ISO time with an offset, or None: without one it names no instant."""
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else None
+
+
 def stamp_arrivals(path: Path, through: str, stamped_at: str) -> int:
     """Mark every unreported row detected at or before `through`. Returns how many.
+
+    Compared as instants: the log mixes two offsets across a daylight saving
+    change, and as text 01:05-07:00 sorts before the 01:55-06:00 ten minutes
+    earlier (sd:16694). A row whose time does not parse stays pending.
 
     Bounded by a cutoff rather than stamping everything unreported, because a
     `fetch` can append between the moment a consumer reads the log and the
@@ -442,11 +460,13 @@ def stamp_arrivals(path: Path, through: str, stamped_at: str) -> int:
     with path.open(newline="", encoding="utf-8") as handle:
         rows = list(csv.DictReader(handle))
 
+    cutoff = instant(through)
     count = 0
     for row in rows:
         if (row.get("reported_at") or "").strip():
             continue
-        if (row.get("detected_at") or "") <= through:
+        detected = instant(row.get("detected_at") or "")
+        if cutoff and detected and detected <= cutoff:
             row["reported_at"] = stamped_at
             count += 1
 
@@ -550,14 +570,32 @@ def load_roots(config_path: Path, out) -> tuple[list[Root], list[Rule]] | None:
     return roots, rules
 
 
-def survey(roots: list[Root], state_dir: Path) -> tuple[list[Entry], list[tuple[Entry, str, str]], bool]:
-    """Walk, then diff against the state. Shared by fetch and peek."""
+def survey(
+    roots: list[Root], state_dir: Path, out,
+) -> tuple[list[Entry], list[tuple[Entry, str, str]], bool, bool]:
+    """Walk, then diff against the state. Shared by fetch and peek.
+
+    The last value says whether every path was read. A file at or below an
+    unread path keeps its last known row, so it neither vanishes from the
+    baseline nor arrives again when access returns (sd:16692).
+    """
     entries: list[Entry] = []
+    unread: set[tuple[str, str]] = set()
     for root in roots:
-        entries.extend(walk(root))
+        found, missed = walk(root)
+        entries.extend(found)
+        unread.update((root.label, rel) for rel in missed)
     state_path = state_dir / "intake-state.csv"
     first_run = not state_path.exists()
-    return entries, diff(entries, read_state(state_path)), first_run
+    state = read_state(state_path)
+    if unread:
+        print(f"error: incomplete scan, {len(unread)} path(s) could not be read:", file=out)
+        for label, rel in sorted(unread)[:5]:
+            print(f"  [{label}] {rel}", file=out)
+        entries.extend(
+            Entry(label, rel, size, mtime) for (label, rel), (size, mtime) in state.items()
+            if any((label, str(p)) in unread for p in (PurePosixPath(rel), *PurePosixPath(rel).parents)))
+    return entries, diff(entries, state), first_run, not unread
 
 
 def summarise(rows: list[dict]) -> str:
@@ -583,7 +621,10 @@ def cmd_fetch(config_path: Path, state_dir: Path, out) -> int:
     roots, rules = loaded
 
     with state_lock(state_dir):
-        entries, changes, first_run = survey(roots, state_dir)
+        entries, changes, first_run, complete = survey(roots, state_dir, out)
+        if first_run and not complete:
+            print("no baseline recorded: the first scan must read every path", file=out)
+            return EXIT_ERROR
         stamp = now_iso()
         rows = [] if first_run else arrival_rows(changes, rules, stamp)
         # The arrivals first (sd:8806, as mail since sd:4191): a run stopped
@@ -600,14 +641,14 @@ def cmd_fetch(config_path: Path, state_dir: Path, out) -> int:
 
     if not rows:
         print(f"no change: {len(entries)} files across {len(roots)} roots", file=out)
-        return EXIT_NONE
+        return EXIT_NONE if complete else EXIT_ERROR
 
     moved = sum(1 for r in rows if r["change"] == "moved")
     tail = f" ({moved} of them moved, not new)" if moved else ""
     print(f"{len(rows)} changed: {summarise(rows)}{tail}", file=out)
     pending = len(read_arrivals(state_dir / "arrivals.csv"))
     print(f"log: {state_dir / 'arrivals.csv'}  ({pending} undelivered)", file=out)
-    return EXIT_FOUND
+    return EXIT_FOUND if complete else EXIT_ERROR
 
 
 def cmd_peek(config_path: Path, state_dir: Path, out) -> int:
@@ -622,7 +663,10 @@ def cmd_peek(config_path: Path, state_dir: Path, out) -> int:
         return EXIT_ERROR
     roots, rules = loaded
 
-    entries, changes, first_run = survey(roots, state_dir)
+    entries, changes, first_run, complete = survey(roots, state_dir, out)
+    if first_run and not complete:
+        print("no baseline yet: a fetch would record none until every path reads", file=out)
+        return EXIT_ERROR
     if first_run:
         print(f"no state yet: a fetch would record {len(entries)} files as a baseline", file=out)
         return EXIT_NONE
@@ -630,7 +674,7 @@ def cmd_peek(config_path: Path, state_dir: Path, out) -> int:
     rows = arrival_rows(changes, rules, now_iso())
     if not rows:
         print(f"no change: {len(entries)} files across {len(roots)} roots", file=out)
-        return EXIT_NONE
+        return EXIT_NONE if complete else EXIT_ERROR
     print(f"a fetch would record {len(rows)}: {summarise(rows)}", file=out)
     for route in ROUTES:
         # One walk diffs each file once, so this collapses nothing today. It
@@ -644,7 +688,7 @@ def cmd_peek(config_path: Path, state_dir: Path, out) -> int:
         print(f"\n  {route} ({len(group)})", file=out)
         for line in group_for_report(group):
             print(line, file=out)
-    return EXIT_FOUND
+    return EXIT_FOUND if complete else EXIT_ERROR
 
 
 def cmd_report(config_path: Path, state_dir: Path, out, show_all: bool = False) -> int:
@@ -691,6 +735,11 @@ def cmd_stamp(state_dir: Path, through: str | None, out) -> int:
     sent. Without it a fetch racing the digest would have its rows marked
     delivered without ever being mailed.
     """
+    # Only an absent cutoff is "now": an empty one is a consumer's lost value.
+    cutoff = now_iso() if through is None else through
+    if instant(cutoff) is None:
+        print("error: --through needs an ISO timestamp with an offset, as 2026-11-01T01:55:00-06:00", file=out)
+        return EXIT_ERROR
     log = state_dir / "arrivals.csv"
     if not log.exists():
         if (state_dir / "intake-state.csv").exists():
@@ -698,7 +747,6 @@ def cmd_stamp(state_dir: Path, through: str | None, out) -> int:
             return EXIT_NONE
         print(f"no arrivals log at {log}; run fetch first", file=out)
         return EXIT_ERROR
-    cutoff = through or now_iso()
     with state_lock(state_dir):
         count = stamp_arrivals(log, cutoff, now_iso())
     if not count:

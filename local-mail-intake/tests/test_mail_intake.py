@@ -560,11 +560,11 @@ class TestThePageLimit(unittest.TestCase):
         return [r["message_id"] for r in mi.read_arrivals(self.state / "mail-arrivals.csv")]
 
     def known(self, **threads):
-        """Record each thread at message id `<thread>-old`, on the day given."""
+        """Record each thread at the message id given; "m" is older than any of `pages`."""
         mi.write_threads(self.state / "threads.csv", {
-            t: mi.Message(f"{t}-old", t, "s", "A", "a@example.net",
-                          datetime(2026, 9, day, tzinfo=timezone.utc), "board")
-            for t, day in threads.items()}, "then")
+            t: mi.Message(mid, t, "s", "A", "a@example.net",
+                          datetime(2026, 9, 1, tzinfo=timezone.utc), "board")
+            for t, mid in threads.items()}, "then")
 
     @staticmethod
     def pages(count):
@@ -578,7 +578,7 @@ class TestThePageLimit(unittest.TestCase):
         self.assertEqual(len(self.threads()), 20)
 
     def test_a_token_on_page_twenty_is_a_partial_search(self):
-        self.known(t0=1, t24=1)
+        self.known(t0="m", t24="m")
         gmail = FakeGmail(self.pages(25))
         code, said = self.run_verb(gmail, "fetch")
         self.assertEqual((code, gmail.searches), (mi.EXIT_ERROR, 20), said)
@@ -586,10 +586,10 @@ class TestThePageLimit(unittest.TestCase):
         self.assertIn("fetch --pages 40", said)
         # What it saw is recorded, and what it did not see keeps its row.
         self.assertEqual(len(self.arrivals()), 20)
-        self.assertEqual(self.threads()["t24"], "t24-old")
+        self.assertEqual(self.threads()["t24"], "m")
 
     def test_a_later_complete_fetch_reports_the_rest_once(self):
-        self.known(t0=1)
+        self.known(t0="m")
         gmail = FakeGmail(self.pages(25))
         self.run_verb(gmail, "fetch")
         code, said = self.run_verb(gmail, "fetch", "--pages", "40")
@@ -608,25 +608,17 @@ class TestThePageLimit(unittest.TestCase):
         self.assertEqual((len(self.threads()), self.arrivals()), (25, []))
 
     def test_a_repeated_token_stops_the_search_as_partial(self):
-        self.known(t0=1)
+        self.known(t0="m")
         gmail = FakeGmail(self.pages(3), last="p1")
         code, said = self.run_verb(gmail, "fetch")
         self.assertEqual((code, gmail.searches), (mi.EXIT_ERROR, 3), said)
         self.assertIn("partial search: the server repeated a page token", said)
 
     def test_a_partial_search_does_not_move_a_thread_back(self):
-        self.known(t0=20)
-        code, said = self.run_verb(FakeGmail([[("older", "t0", 5)]] * 21), "fetch")
+        self.known(t0="m9")
+        code, said = self.run_verb(FakeGmail([[("m5", "t0", 20)]] * 21), "fetch")
         self.assertEqual(code, mi.EXIT_ERROR, said)
-        self.assertEqual((self.threads(), self.arrivals()), ({"t0": "t0-old"}, []))
-
-    def test_a_throttled_newest_message_does_not_move_its_thread_back(self):
-        self.known(t0=20)
-        older = mi.Message("older", "t0", "s", "A", "a@example.net",
-                           datetime(2026, 9, 5, tzinfo=timezone.utc), "board")
-        with mock.patch.object(mi, "gather", return_value=([older], ["newest"], "")):
-            code = mi.cmd_fetch(self.conf, self.state, "http://127.0.0.1:9/mcp", io.StringIO())
-        self.assertEqual((code, self.threads()), (mi.EXIT_NONE, {"t0": "t0-old"}))
+        self.assertEqual((self.threads(), self.arrivals()), ({"t0": "m9"}, []))
 
     def test_a_partial_peek_says_so_and_writes_nothing(self):
         code, said = self.run_verb(FakeGmail(self.pages(25)), "peek")
@@ -722,6 +714,88 @@ class TestTheSessionIsClosed(unittest.TestCase):
         for status in (405, 501, None):
             with self.subTest(status), mock.patch.object(mi, "CLOSE_TIMEOUT", 0.3):
                 self.assertEqual(self.run_verb("fetch", close=status)[:2], expected)
+
+
+class TestAThreadNeverRollsBack(unittest.TestCase):
+    """sd:16693. A throttled fetch saw only an older message, saved it over the
+    newer one, and the next full fetch reported the newer one again."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name) / "state"
+        self.conf = Path(tmp.name) / "mail-intake.conf"
+        self.conf.write_text(CONF, encoding="utf-8")
+
+    def message(self, number, sender="x@y.com", sent_at="by number", mid=None):
+        if sent_at == "by number":
+            sent_at = datetime(2026, 9, number, tzinfo=timezone.utc)
+        return mi.Message(mid or f"m{number}", "t1", "subj", "Who", sender, sent_at, "board")
+
+    def fetch(self, *messages, throttled=(), verb=mi.cmd_fetch, **options):
+        with mock.patch.object(mi, "gather", return_value=(list(messages), list(throttled), "")):
+            return verb(self.conf, self.state, "http://127.0.0.1:9/mcp", io.StringIO(), **options)
+
+    def arrivals(self):
+        return [(r["message_id"], r["waiting_on"]) for r in mi.read_arrivals(self.state / "mail-arrivals.csv")]
+
+    def test_only_the_new_reply_arrives_after_a_throttled_fetch(self):
+        one, two = self.message(1), self.message(2, sender="owner@example.com")
+        self.fetch(one, two)
+        self.assertEqual(self.fetch(one, throttled=["m2"]), mi.EXIT_NONE)
+        self.assertEqual(self.fetch(one, throttled=["m2"], dry_run=True), mi.EXIT_NONE)
+        self.assertEqual(mi.read_threads(self.state / "threads.csv"), {"t1": "m2"})
+        self.assertEqual(self.fetch(one, two), mi.EXIT_NONE)
+        self.assertEqual(self.arrivals(), [])
+        self.assertEqual(self.fetch(one, two, self.message(3)), mi.EXIT_FOUND)
+        self.assertEqual(self.arrivals(), [("m3", "you")])
+
+    def test_a_poll_that_gathered_before_a_newer_one_saved_is_stale(self):
+        one, two, three = self.message(1), self.message(2), self.message(3, sender="owner@example.com")
+        self.fetch(one)
+
+        def gather(*_):
+            # Another fetch runs whole between this one's read and its lock.
+            with mock.patch.object(mi, "gather", return_value=([one, two, three], [], "")):
+                mi.cmd_fetch(self.conf, self.state, "http://127.0.0.1:9/mcp", io.StringIO())
+            return [one, two], [], ""
+
+        with mock.patch.object(mi, "gather", side_effect=gather):
+            self.assertEqual(mi.cmd_fetch(self.conf, self.state, "http://127.0.0.1:9/mcp", io.StringIO()),
+                             mi.EXIT_NONE)
+        self.assertEqual(mi.read_threads(self.state / "threads.csv"), {"t1": "m3"})
+        self.assertEqual(self.arrivals(), [("m3", "them")])
+
+    def test_messages_of_one_second_or_no_date_keep_one_order(self):
+        # Gmail's ids grow, so they settle what the Date header cannot; the fetch order, which a retry changes, never does.
+        noon = datetime(2026, 9, 2, 12, tzinfo=timezone.utc)
+        for sent_at in (noon, None):
+            with self.subTest(sent_at=sent_at):
+                (self.state / "threads.csv").unlink(missing_ok=True)
+                (self.state / "mail-arrivals.csv").unlink(missing_ok=True)
+                old, new = (self.message(2, sent_at=sent_at, mid=mid) for mid in ("ff", "100"))
+                self.fetch(old)
+                self.assertEqual(self.fetch(new, old), mi.EXIT_FOUND)
+                self.assertEqual(self.fetch(old, new), mi.EXIT_NONE)
+                self.assertEqual(self.fetch(old, throttled=["100"]), mi.EXIT_NONE)
+                self.assertEqual(self.arrivals(), [("100", "you")])
+
+    def test_a_wrong_clock_never_silences_a_later_reply(self):
+        # Each fetch of the future-dated message renewed its seen_at, which then outranked the reply (sd:16693).
+        now = datetime.now(tz=timezone.utc)
+        future = self.message(1, sent_at=datetime(2099, 1, 1, tzinfo=timezone.utc))
+        reply = self.message(2, sent_at=now - timedelta(minutes=5))
+        slow = self.message(3, sent_at=now - timedelta(days=1))
+        for gathered in ([future, reply], [reply]):
+            with self.subTest(still_in_the_window=future in gathered):
+                (self.state / "threads.csv").unlink(missing_ok=True)
+                (self.state / "mail-arrivals.csv").unlink(missing_ok=True)
+                self.fetch(future)
+                self.assertEqual(self.fetch(future), mi.EXIT_NONE)
+                self.assertEqual(self.fetch(*gathered), mi.EXIT_FOUND)
+                self.assertEqual(self.fetch(*gathered), mi.EXIT_NONE)
+                self.assertEqual(self.fetch(*gathered, slow), mi.EXIT_FOUND)
+                self.assertEqual(self.arrivals(), [("m2", "you"), ("m3", "you")])
 
 
 class TestStateLock(unittest.TestCase):

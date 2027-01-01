@@ -37,16 +37,20 @@ usage: drive-intake.sh fetch|peek|report|stamp|status|test
             path, size and modification time, and APPEND what is new, modified
             or moved to the arrivals log. The first run records a baseline and
             logs nothing, because 2,892 files being new is not news.
-            exit 0 changed, 3 unchanged, 1 error
+            A path it cannot read keeps its last known state and exits 1;
+            a first run that cannot read every path records no baseline.
+            exit 0 changed, 3 unchanged, 1 error or an incomplete scan
   peek      say what a fetch would find, and change nothing. This is the verb
             to type when you only want to look, because fetch advances state.
-            exit 0 something to find, 3 nothing, 1 error
+            exit 0 something to find, 3 nothing, 1 error or an incomplete scan
   report    print undelivered arrivals grouped by route. Reading never marks
             anything delivered. --all includes rows already delivered.
             exit 0 something to show, 3 nothing, 1 no log yet
   stamp     mark arrivals delivered, up to --through TIMESTAMP, default now.
+            TIMESTAMP is ISO 8601 with an offset; any other value is refused
+            and nothing is stamped.
             The digest calls this after the mail is actually sent.
-            exit 0 stamped, 3 nothing to stamp, 1 no log
+            exit 0 stamped, 3 nothing to stamp, 1 no log or a bad TIMESTAMP
   status    config soundness, each root's presence, undelivered count, and how
             old the state is
             exit 0 fresh, 3 stale or never run here (no state folder,

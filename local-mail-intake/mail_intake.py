@@ -356,19 +356,27 @@ def to_messages(pairs: list[tuple[str, str]], blocks: list[dict], config: Config
     return out
 
 
+def age_key(message_id: str) -> tuple[int, str]:
+    """Orders a thread's messages, oldest first, by Gmail's hex id, which grows with the time it got the message.
+
+    Not by `Date`: that is the sender's clock, and a wrong one outranks every later reply (sd:16693).
+    """
+    return len(message_id), message_id
+
+
 def latest_per_thread(messages: list[Message]) -> dict[str, Message]:
     """The newest message in each thread. That is the one that decides who waits."""
-    best: dict[str, Message] = {}
-    for message in messages:
-        current = best.get(message.thread_id)
-        if current is None:
-            best[message.thread_id] = message
-            continue
-        a = message.sent_at or datetime.min.replace(tzinfo=timezone.utc)
-        b = current.sent_at or datetime.min.replace(tzinfo=timezone.utc)
-        if a > b:
-            best[message.thread_id] = message
-    return best
+    return {m.thread_id: m for m in sorted(messages, key=lambda m: age_key(m.message_id))}
+
+
+def not_stale(latest: dict[str, Message], recorded: dict[str, list[str]]) -> dict[str, Message]:
+    """`latest` without the threads whose recorded message is newer (sd:16693).
+
+    A throttled fetch, or one that gathered before another saved, can see only
+    a thread's older messages. Call it under the state lock, on the rows read there.
+    """
+    return {thread_id: message for thread_id, message in latest.items()
+            if thread_id not in recorded or age_key(message.message_id) >= age_key(recorded[thread_id][1])}
 
 
 def waiting_on(message: Message, config: Config) -> str:
@@ -471,15 +479,19 @@ def append_arrivals(path: Path, rows: list[dict]) -> None:
             writer.writerow(row)
 
 
+def instant(text: str) -> datetime | None:
+    """An ISO time with an offset, or None."""
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else None
+
+
 def not_after(detected: str, through: str) -> bool:
     """`detected <= through` as instants: the log mixes -06:00 and -07:00 across a DST change. Text when either does not parse."""
-    try:
-        a, b = datetime.fromisoformat(detected), datetime.fromisoformat(through)
-        if a.tzinfo and b.tzinfo:
-            return a <= b
-    except ValueError:
-        pass
-    return detected <= through
+    a, b = instant(detected), instant(through)
+    return a <= b if a and b else detected <= through
 
 
 def stamp_arrivals(path: Path, through: str, stamped_at: str) -> int:
@@ -534,15 +546,6 @@ def diff(latest: dict[str, Message], known: dict[str, str], config: Config,
         })
     rows.sort(key=lambda r: r["sent_at"], reverse=True)
     return rows
-
-
-def moves_back(message: Message, row: list[str] | None) -> bool:
-    """True when MESSAGE is older than the one the thread's ROW records."""
-    try:
-        recorded = datetime.fromisoformat(row[THREAD_COLUMNS.index("last_at")]) if row else None
-        return recorded is not None and (message.sent_at is None or message.sent_at < recorded)
-    except (TypeError, ValueError):  # a row with no time, or one without a zone
-        return False
 
 
 # -------------------------------------------------------------------- verbs
@@ -697,12 +700,9 @@ def cmd_fetch(config_path: Path, state_dir: Path, url: str, out, dry_run: bool =
     # A dry run writes nothing, not even the lock file.
     with contextlib.nullcontext() if dry_run else state_lock(state_dir):
         first_run = not threads_path.exists()
-        latest = latest_per_thread(messages)
         carry = read_thread_rows(threads_path)
+        latest = not_stale(latest_per_thread(messages), carry)
         known = read_threads(threads_path)
-        if partial or throttled:
-            # The newest message of a thread may be one this run did not see.
-            latest = {t: m for t, m in latest.items() if not moves_back(m, carry.get(t))}
         stamp = now_iso()
         rows = diff(latest, known, config, stamp)
 
