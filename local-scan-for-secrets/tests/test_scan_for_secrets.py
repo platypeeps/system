@@ -159,6 +159,69 @@ class CleanupPaths(unittest.TestCase):
         self.assertIn("  pruned 1 file(s)", applied.stdout)
         self.assertIn("could not delete .codex/sessions/held/stays.jsonl", applied.stderr)
 
+    def shut(self, name: str) -> Path:
+        """A folder find cannot read, opened again for the cleanup."""
+        folder = self.home / name
+        folder.mkdir(parents=True)
+        folder.chmod(0)
+        self.addCleanup(folder.chmod, 0o755)
+        return folder
+
+    def test_a_folder_it_cannot_read_is_not_nothing_to_prune(self) -> None:
+        # sd:16718: find's errors went to /dev/null, so this read as clean.
+        self.shut(".codex/sessions/shut")
+        for args in (("prune",), ("prune", "--apply")):
+            with self.subTest(args=args):
+                result = self.cleanup(*args)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn("nothing past retention\n", result.stdout)
+                self.assertRegex(result.stderr, r"could not read all: find: .*\.codex/sessions/shut.*Permission denied")
+
+    def test_a_session_folder_under_an_unreadable_one_is_not_absent(self) -> None:
+        self.file(".codex/sessions/old.jsonl", 40)
+        (self.home / ".codex").chmod(0)
+        self.addCleanup((self.home / ".codex").chmod, 0o755)
+        result = self.cleanup("prune")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn("no prune dirs present", result.stdout)
+
+    def test_what_could_be_read_is_still_pruned(self) -> None:
+        old = self.file(".codex/sessions/old.jsonl", 40)
+        self.shut(".codex/sessions/shut")
+        applied = self.cleanup("prune", "--apply")
+        self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+        self.assertIn("  pruned 1 file(s)", applied.stdout)
+        self.assertFalse(old.exists())
+        self.assertEqual(applied.stderr.count("could not read all"), 1, applied.stderr)
+
+    def test_a_file_gone_during_the_scan_is_no_error(self) -> None:
+        # A live tool deletes its own files; the stub find reports one gone.
+        self.file(".codex/sessions/old.jsonl", 40)
+        stub = self.file("bin/find")
+        stub.write_text("#!/bin/sh\n/usr/bin/find \"$@\"\n"
+                        "printf 'find: .codex/sessions/a\\nb: No such file or directory\\n' >&2\nexit 1\n")
+        stub.chmod(0o755)
+        self.env["PATH"] = f"{stub.parent}:{self.env['PATH']}"
+        result = self.cleanup("prune", "--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        stub.write_text("#!/bin/sh\nkill -9 $$\n")
+        self.assertEqual(self.cleanup("prune").returncode, 1)
+
+    def test_an_unreadable_folder_fails_mask_after_it_masked(self) -> None:
+        token = "ghp_" + "Zq7" * 12
+        session = self.file(".codex/sessions/new.jsonl")
+        session.write_text(token + "\n")
+        self.shut("repos/shut")
+        dry = self.cleanup("mask")
+        self.assertEqual(dry.returncode, 1, dry.stdout + dry.stderr)
+        self.assertIn("would mask", dry.stdout)
+        self.assertNotIn("none found", dry.stdout)
+        applied = self.cleanup("mask", "--apply")
+        self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+        self.assertNotIn(token, session.read_text())
+        # Nothing left to mask: the run still fails for the folder.
+        self.assertEqual(self.cleanup("mask", "--apply").returncode, 1)
+
     def test_nothing_to_clean_exits_zero(self) -> None:
         self.file(".codex/sessions/new.jsonl", 1)
         clean = self.cleanup("mask")

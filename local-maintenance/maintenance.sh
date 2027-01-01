@@ -1057,16 +1057,26 @@ if [ -x "$S4S" ]; then
   # if, not `[ -n "$x" ] && action ...`: under set -e an AND-list that ends
   # false at statement level takes the whole script with it, and on a night
   # with nothing to prune that would kill the report before it is printed.
+  s4s_rc=0
   if [ "$APPLY" -eq 1 ]; then
-    pruned=$(sh "$S4S" prune --apply 2>&1 | sed -n 's/^  pruned //p')
+    sh "$S4S" prune --apply > "$TMPD/s4s" 2> "$TMPD/s4s.err" || s4s_rc=$?
+    pruned=$(sed -n 's/^  pruned //p' "$TMPD/s4s")
     if [ -n "$pruned" ]; then
       action "AI session logs: pruned $pruned"
     fi
   else
-    pruned=$(sh "$S4S" prune 2>&1 | sed -n 's/^  would prune \(.*\) (dry run.*/\1/p')
+    sh "$S4S" prune > "$TMPD/s4s" 2> "$TMPD/s4s.err" || s4s_rc=$?
+    pruned=$(sed -n 's/^  would prune \(.*\) (dry run.*/\1/p' "$TMPD/s4s")
     if [ -n "$pruned" ]; then
       action "[dry-run] would prune $pruned of AI session logs"
     fi
+  fi
+  # The job log gets every error, the finding the last one, and the key
+  # none: the path in it can change each night (sd:16718).
+  if [ "$s4s_rc" -ne 0 ]; then
+    cat "$TMPD/s4s.err" >&2
+    finding "AI session logs: prune failed (exit $s4s_rc): $(sed -n '$s/^ *//p' "$TMPD/s4s.err")" \
+      "AI session logs: prune failed"
   fi
 fi
 
