@@ -7,6 +7,7 @@ import hashlib
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -29,6 +30,21 @@ def real_db(path: Path, rows: int = 1) -> None:
         {"counts": {"items": rows}, "entries": {"sd.db": hashlib.sha256(body).hexdigest()}}))
 
 
+def tarball(*names: str, body: bytes = b"x") -> bytes:
+    """A gzip'd tar of `names`, as system-config-backup.sh lays them out; a name ending `/` is a folder."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz") as tar:
+        for name in names:
+            member = tarfile.TarInfo(name.rstrip("/"))
+            member.type = tarfile.DIRTYPE if name.endswith("/") else tarfile.REGTYPE
+            member.size = 0 if member.isdir() else len(body)
+            tar.addfile(member, None if member.isdir() else io.BytesIO(body))
+    return out.getvalue()
+
+
+CONFIG = tarball("system/", "system/shared.env", "system/notify/notify.conf")
+
+
 class Targets(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="backup-verify-"))
@@ -46,7 +62,7 @@ class Targets(unittest.TestCase):
             rc = bv.main(list(argv), self.env)
         return rc, out.getvalue()
 
-    def copy(self, name: str, age_hours: float, body: bytes = gzip.compress(b"x")) -> Path:
+    def copy(self, name: str, age_hours: float, body: bytes = CONFIG) -> Path:
         path = self.tmp / "roots" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(body)
@@ -90,7 +106,7 @@ class Targets(unittest.TestCase):
     def test_a_damaged_newest_copy_fails(self) -> None:
         """sd:13700: a one-byte gzip, a truncated sd.db or a {} manifest
         passed, as only a byte was read; a real copy passes."""
-        whole = gzip.compress(b"payload" * 1000)
+        whole = CONFIG
         self.copy("cut/system-config-a.tar.gz", 1, whole[: len(whole) // 2])
         self.copy("byte/system-config-a.tar.gz", 1, whole[:1])
         self.copy("good/system-config-a.tar.gz", 1, whole)
@@ -112,6 +128,43 @@ class Targets(unittest.TestCase):
             self.assertIn(f"FAIL  {name}: ", out)
         self.assertIn("ok    good\n", out)
         self.assertIn("ok    s-good\n", out)
+
+    def test_a_config_tarball_must_be_a_whole_tar_of_the_config_folder(self) -> None:
+        """REGRESSION (sd:16746): any whole gzip passed, so an empty
+        payload, plain text or half a tar was reported as a backup."""
+        inner = gzip.decompress(tarball("system/", "system/a", "system/b", body=b"y" * 2000))
+        cases = {
+            "nopayload": (b"", "is no whole tar"),
+            "nomembers": (gzip.decompress(tarball()), "is no whole tar (it holds no members)"),
+            "text": (b"payload" * 1000, "is no whole tar"),
+            "midfile": (inner[:5 * 512], "is no whole tar"),
+            "atheader": (inner[:6 * 512], "is no whole tar (its end is missing)"),
+            "garbage": (inner[:6 * 512] + b"payload" * 1000, "is no whole tar (its end is missing)"),
+            "layout": (gzip.decompress(tarball("etc/", "etc/hosts")), "holds no file under system/"),
+            "folderonly": (gzip.decompress(tarball("system/", "system/._a")), "holds no file under system/"),
+        }
+        for name, (body, _) in cases.items():
+            self.copy(f"{name}/system-config-a-2026-12-03.tar.gz", 1, gzip.compress(body))
+        self.copy("good/system-config-a-2026-12-03.tar.gz", 1, gzip.compress(inner))
+        self.conf("".join(f"{n}|{self.tmp}/roots/{n}|30\n" for n in (*cases, "good")))
+        rc, out = self.run_main()
+        self.assertEqual(rc, 1, out)
+        for name, (_, reason) in cases.items():
+            with self.subTest(name):
+                [line] = [line for line in out.splitlines() if f" {name}" in line.partition(": ")[0]]
+                self.assertTrue(line.startswith("FAIL  "), line)
+                self.assertIn(reason, line)
+        self.assertIn("ok    good\n", out)
+
+    def test_another_tarball_has_its_own_layout_and_a_plain_gzip_none(self) -> None:
+        self.copy("other/site-2026-12-03.tgz", 1, tarball("www/index.html"))
+        self.copy("dump/mail-2026-12-03.gz", 1, gzip.compress(b"payload"))
+        self.copy("broken/site-2026-12-03.tgz", 1, gzip.compress(b"payload"))
+        self.conf("".join(f"{n}|{self.tmp}/roots/{n}|30\n" for n in ("other", "dump", "broken")))
+        rc, out = self.run_main()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("ok    other\nok    dump\n", out)
+        self.assertIn("FAIL  broken: ", out)
 
     def test_a_snapshot_db_must_match_its_manifest_digest(self) -> None:
         """sd:13700: one byte changed past the header, the size kept, is

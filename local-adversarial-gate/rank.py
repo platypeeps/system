@@ -39,6 +39,8 @@ import tempfile
 # means this cannot identify findings, and it declines rather than guessing.
 CONFIDENCE = re.compile(r"\b(CERTAIN|LIKELY|SPECULATIVE)\b")
 HEADING = re.compile(r"^(#{1,6})\s+\S")
+# The heading the lenses ask for on each finding: `### 1. The done check ...`.
+NUMBERED = re.compile(r"^#+\s+\d+[.)]\s")
 FENCE = re.compile(r"^\s*(```|~~~)")
 # Written into the file when a run labels it, and read back before a second
 # run: ranking an already-ranked file would stack a second label on every
@@ -99,8 +101,10 @@ def blocks(lines):
 def finding_blocks(lines):
     """The heading level that carries findings, and the findings at it.
 
-    The level with the most confidence-tagged blocks wins; a tie goes to the
-    shallower level, which is the whole finding rather than a section of one.
+    A numbered `###` heading is the finding heading the lenses ask for, so
+    that level wins: a parent only holds its finding's confidence (sd:16721).
+    Else the level with the most confidence-tagged blocks wins; a tie goes to
+    the shallower level, the whole finding rather than a section of one.
     """
     tagged = {}
     for level, start, end in blocks(lines):
@@ -108,6 +112,9 @@ def finding_blocks(lines):
             tagged.setdefault(level, []).append((start, end))
     if not tagged:
         return []
+    numbered = [lv for lv in tagged if any(NUMBERED.match(lines[start]) for start, _ in tagged[lv])]
+    if min(numbered, default=0) == 3:
+        return tagged[3]
     level = min(tagged, key=lambda lv: (-len(tagged[lv]), lv))
     return tagged[level]
 

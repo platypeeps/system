@@ -424,15 +424,42 @@ class TestEntrypoint(StubServer):
     def test_only_a_caller_argument_skips_the_parent_lookup(self):
         """sd:2952: a question that mentions `--caller` still names its parent."""
         python = Path(tempfile.mkdtemp()) / "python"
-        python.write_text('#!/bin/sh\nprintf "%s\\n" "${JEV_PARENT_ARGS:+looked up}"\n')
+        python.write_text('#!/bin/sh\nprintf "%s\\n" "${JEV_PARENT_PROGRAM:+looked up}"\n')
         python.chmod(0o755)
         for args, want in ((["noul", "Does --caller mean this?"], "looked up"),
                            (["noul", "is it?", "--caller", "me"], ""),
                            (["noul", "is it?", "--caller=me"], "")):
             with self.subTest(args=args):
                 done = self.sh(args, env={"PYTHON": str(python), "JEV_CALLER": "",
-                                          "JEV_PARENT_ARGS": ""})
+                                          "JEV_PARENT_PROGRAM": ""},
+                               path_first=self.stub_ps("echo /bin/zsh"))
                 self.assertEqual(done.stdout, want + "\n")
+
+    def stub_ps(self, body):
+        where = Path(tempfile.mkdtemp())
+        (where / "ps").write_text(f"#!/bin/sh\n{body}\n")
+        (where / "ps").chmod(0o755)
+        return where
+
+    def test_a_parent_lookup_that_fails_breaks_no_command(self):
+        """sd:16698: under `set -e` a denied `ps` ended jev.sh before Python,
+        so an unconfigured `status` exited 1, broken, and not 3."""
+        for name, body in (("denied", "echo 'ps: Operation not permitted' >&2; exit 126"),
+                           ("no such process", "exit 1"), ("empty", "exit 0")):
+            with self.subTest(ps=name):
+                where = self.stub_ps(body)
+                env = {"JEV_CALLER": "", "JEV_ENABLED": "0", "SYSTEM_TOOLS_CONFIG": tempfile.mkdtemp()}
+                status = self.sh(["status"], env=env, path_first=where)
+                self.assertEqual(status.returncode, 3, status.stdout + status.stderr)
+                named = self.sh(["noul", "is it?", "--caller", "me", "--fallback", "yes", "--state", "/dev/null"],
+                                env=env, path_first=where)
+                self.assertEqual((named.returncode, named.stdout), (0, "yes\n"), named.stderr)
+
+    def test_the_parent_lookup_reads_no_arguments(self):
+        """An argument list can hold a secret, so only the program is asked for."""
+        log = Path(tempfile.mkdtemp()) / "ps.log"
+        self.sh(["enabled"], env={"JEV_CALLER": ""}, path_first=self.stub_ps(f'echo "$*" >> "{log}"; echo zsh'))
+        self.assertRegex(log.read_text(), r"^-o comm= -p \d+\n$")
 
     def test_no_argument_prints_usage_to_stderr_and_exits_one(self):
         done = self.sh([])

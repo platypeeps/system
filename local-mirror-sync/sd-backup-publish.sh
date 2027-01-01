@@ -15,7 +15,10 @@ usage: sd-backup-publish.sh nightly|hourly SNAPSHOT_ROOT NAS_FOLDER
             rename it, then copy the root additively and delete the
             .incoming parts this root owns
   hourly    copy each local snapshot the NAS folder does not hold proven
-            whole (a .whole/<name> marker), newest first, under 7 days old
+            whole (a .whole/<name>@<run id> marker), newest first, under
+            7 days old; exits 1, after the rest, when the name there
+            holds another run, or is marked and has no manifest, and
+            changes neither copy
 
 Share steps outside mirror-sync run under MIRROR_SYNC_PROBE_TIMEOUT
 (default 60 s); past it the run exits 75, the share-down skip.
@@ -58,25 +61,43 @@ case "$mode" in
     [ $c -ne 124 ] || { echo "warning: .incoming cleanup stopped at its 600 s bound; it goes on tomorrow"; c=0; }
     exit $c    ;;
   hourly)
-    dated() { grep -E "^[0-9]{4}-[0-9]{2}-[0-9]{2}([.][0-9]+)?\$" | sort -t. -k1,1$1 -k2,2n$1; }
+    day="[0-9]{4}-[0-9]{2}-[0-9]{2}([.][0-9]+)?"
+    run='s/.*"run_id": *"\([0-9a-f]\{32\}\)".*/\1/p'
+    dated() { grep -E "^$day\$" | sort -t. -k1,1r -k2,2nr; }
     has() { printf "%s\n" "$1" | grep -qxF -- "$2"; }
+    # The run a NAS copy holds: "none" with no manifest, "unknown" when its
+    # manifest names none. A listing that fails ends the run; it is not "none".
+    held_run() { share sh -c "l=\$(ls -1 \"\$1\") || exit 1
+      printf \"%s\n\" \"\$l\" | grep -qx backup-manifest.json || { echo none; exit 0; }
+      r=\$(sed -n \"\$2\" \"\$1/backup-manifest.json\") || exit 1; echo \"\${r:-unknown}\"" sh "$1" "$run"; }
     cut=$(date -u -v-7d +%Y-%m-%d 2>/dev/null || date -u -d "7 days ago" +%Y-%m-%d)
     held=$(share sh -c "mkdir -p \"\$1/.whole\" \"\$1/.incoming\" && ls -1 \"\$1\"" sh "$2")
     marks=$(share ls -1 "$2/.whole")
     gone=
-    for n in $(printf "%s\n" "$marks" | dated); do has "$held" "$n" || gone="$gone $n"; done
+    for m in $(printf "%s\n" "$marks" | grep -E "^$day(@[0-9a-f]{32})?\$"); do has "$held" "${m%%@*}" || gone="$gone $m"; done
     [ -z "$gone" ] || share sh -c "cd \"\$1/.whole\" && shift && rm -f -- \"\$@\"" sh "$2" $gone
-    for n in $(ls -1 "$1" 2>/dev/null | dated r); do
+    bad=0
+    for n in $(ls -1 "$1" 2>/dev/null | dated); do
       [ -f "$1/$n/backup-manifest.json" ] || continue
       expr "x${n%%.*}" ">" "x$cut" > /dev/null || continue
+      id=$(sed -n "$run" "$1/$n/backup-manifest.json")
+      [ -n "$id" ] || { echo "!!! $1/$n has no run id in its manifest; not copied" >&2; bad=1; continue; }
+      old=
       if has "$held" "$n"; then
-        ! has "$marks" "$n" || continue
-        MIRROR_SYNC_PAIRS="$1/$n|$2/$n" sh "$M" sync
-      else
-        share mkdir -p "$2/.incoming/$n"
-        MIRROR_SYNC_PAIRS="$1/$n|$2/.incoming/$n" sh "$M" sync
-        share mv "$2/.incoming/$n" "$2/$n"
-      fi
-      share touch "$2/.whole/$n"
-    done    ;;
+        ! has "$marks" "$n@$id" || continue
+        at=$2/$n; ! has "$marks" "$n" || old=1
+      else at=$2/.incoming/$n; share mkdir -p "$at"; fi
+      there=$(held_run "$at")
+      # A marked copy is whole; without its manifest its run is unknown, not none.
+      [ "$at$there" != "$2/${n}none" ] || ! has "$(printf "%s\n" "$marks" | sed "s/@.*//")" "$n" || there=unknown
+      case "$there" in
+        "$id"|none) ;;
+        *) echo "!!! $at holds run $there, not $id of $1/$n; both kept, nothing copied" >&2; bad=1; continue ;;
+      esac
+      # A name-only marker over this run needs no sync: local may be compressed since.
+      [ "$old$there" = "1$id" ] || MIRROR_SYNC_PAIRS="$1/$n|$at" sh "$M" sync
+      [ "$at" = "$2/$n" ] || share mv "$at" "$2/$n"
+      share sh -c ": > \"\$1@\$2\" && rm -f \"\$1\"" sh "$2/.whole/$n" "$id"
+    done
+    exit $bad    ;;
 esac
