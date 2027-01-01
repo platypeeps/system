@@ -103,8 +103,7 @@ case "$mode" in
       [ \"\$(cat \"\$f\")\" = \"\$2\" ] || continue
       rm -rf \"\$1/.incoming/\$x\" && rm -f \"\$f\" || r=1; done; exit \$r" sh "$2" "$1" || c=$?
     [ $c -ne 124 ] || { echo "warning: .incoming cleanup stopped at its 600 s bound; it goes on tomorrow"; c=0; }
-    [ $c -ne 0 ] || c=$bad
-    exit $c    ;;
+    stop $c    ;;
   hourly)
     cut=$(date -u -v-7d +%Y-%m-%d 2>/dev/null || date -u -d "7 days ago" +%Y-%m-%d)
     held=$(share sh -c "mkdir -p \"\$1/.whole\" \"\$1/.incoming\" && ls -1 \"\$1\"" sh "$2")
