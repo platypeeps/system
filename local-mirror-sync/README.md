@@ -323,7 +323,9 @@ The backup jobs call tracked scripts here, not inline shell:
 `backup-verify.py run` checks each target in
 `<config>/mirror-sync/backup-verify.conf` (format in
 `backup-verify.conf.example`): the newest copy exists, is inside its
-age bound, is not dated ahead of the clock, and reads. It exits 0 when
+age bound, is not dated ahead of the clock, and reads. A `.tar.gz` or
+`.tgz` must be a whole tar with members, and a `system-config-*` one must
+hold a file under `system/` (sd:16746). It exits 0 when
 all pass, 1 when one fails, 3 with nothing configured. The example job
 is `backup-verify-daily.job`.
 
