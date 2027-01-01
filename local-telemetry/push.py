@@ -153,6 +153,17 @@ def host_source(errors):
 OVERLAP = 300 * 10**9
 
 
+def pairs(mark):
+    """MARK's (time ns, id) pairs; before sd:16705 a mark was the newest [time, id] alone."""
+    return {(int(at), event) for at, event in ([mark] if mark and not isinstance(mark[0], list) else mark or ())}
+
+
+def since(mark):
+    """The Unix second the overlap of MARK starts in, None without a mark: `unsent` needs no older row."""
+    newest = max(pairs(mark), default=None)
+    return None if newest is None else (newest[0] - OVERLAP) // 10**9
+
+
 def unsent(rows, column, mark):
     """The (time, row) pairs of ROWS that MARK does not hold, and the mark that holds them all.
 
@@ -161,7 +172,7 @@ def unsent(rows, column, mark):
     still new, and goes once (sd:16705). Before that a mark was the newest
     [time, id] alone: all up to that pair counts as sent."""
     old = bool(mark) and not isinstance(mark[0], list)
-    held = {(int(at), event) for at, event in ([mark] if old else mark or ())}
+    held = pairs(mark)
     newest = max(held, default=None)
     new, seen = [], set(held)
     for row in rows:
@@ -195,10 +206,13 @@ def sd_sources(cursor, errors):
     sd_db, reads, today = pack_library()
     conn = sd_db.connect(DB, write=False)
     try:
+        # The range is SQL's (sd:16724). A time SQLite does not read, or no mark,
+        # makes the comparison NULL: the row comes, and `ns` judges it.
         ended, moved["build"] = unsent(conn.execute(
                 "SELECT build.id, build.item, build.status, build.started, build.ended, item.repo "
                 "FROM build LEFT JOIN item ON item.id = build.item "
-                "WHERE build.scope = 'build' AND build.ended IS NOT NULL"), "ended", cursor.get("build"))
+                "WHERE build.scope = 'build' AND build.ended IS NOT NULL AND ifnull(unixepoch(build.ended) >= ?, 1)",
+                (since(cursor.get("build")),)), "ended", cursor.get("build"))
         for end, row in ended:
             start = ns(row["started"])
             if start is not None:
@@ -223,9 +237,10 @@ def sd_sources(cursor, errors):
         # The build each item waited on: the newest that ended before it shipped.
         built = {}
         for row in conn.execute("SELECT item, ended FROM build "
-                                "WHERE scope = 'build' AND status = 'done' AND ended IS NOT NULL"):
+                                "WHERE scope = 'build' AND status = 'done' AND ended IS NOT NULL "
+                                "AND item IN (SELECT value FROM json_each(?))", (json.dumps(list(shipped)),)):
             end = ns(row["ended"])
-            if row["item"] in shipped and end is not None and int(end) <= int(shipped[row["item"]][0]):
+            if end is not None and int(end) <= int(shipped[row["item"]][0]):
                 built[row["item"]] = max(built.get(row["item"], 0), int(end))
         # An item the pack holds no run or pass for had no round and cost nothing.
         costs = reads.review_costs(conn, list(shipped)) if shipped else {}
