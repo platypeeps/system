@@ -198,6 +198,22 @@ class StatuslineTest(unittest.TestCase):
         self.assertEqual(lines[0], HUD_LINE_1 + SEP + "cpu 20%")
         self.assertEqual(lines[2], tokens + SEP + "two")
 
+    def test_a_failed_renderer_fails_the_render_with_its_code(self):
+        # sd:16732: awk ended the pipe with 0, so a crash read as an empty line.
+        for partial in ("", "echo half a line\n"):
+            with self.subTest(partial):
+                write_exec(self.bun, "#!/bin/sh\ncat > /dev/null\n%secho boom >&2\nexit 9\n" % partial)
+                proc = self.run_script("render")
+                self.assertEqual(proc.returncode, 9, proc.stderr)
+                self.assertEqual(proc.stdout, "")
+                self.assertIn("boom", proc.stderr)
+                self.assertIn("claude-hud exited 9", proc.stderr)
+
+    def test_a_render_with_no_lines_stays_empty(self):
+        write_exec(self.bun, "#!/bin/sh\ncat > /dev/null\n")
+        proc = self.run_script("render")
+        self.assertEqual((proc.returncode, proc.stdout), (0, ""), proc.stderr)
+
     def test_missing_claude_hud_exits_1(self):
         proc = self.run_script(
             "render", CLAUDE_CONFIG_DIR=str(self.root / "empty")

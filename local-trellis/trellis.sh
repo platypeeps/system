@@ -59,6 +59,8 @@ usage: trellis.sh install|status|generate <image> [--output path]|test|help
   generate   generate <image> [--output path] [generate.py options]: run
              trellis-mac's generate.py in the venv; --output is a path
              without extension (default output_3d in the current folder).
+             Its folder is made when missing; one that cannot be written
+             stops the run before the model loads.
   test       run the unittest suite (tests/); extra arguments go to
              unittest (-v).
 
@@ -550,6 +552,7 @@ cmd_generate() {
   [ "$#" -ge 1 ] || { usage >&2; exit 1; }
   [ -x "$TRELLIS_HOME/.venv/bin/python" ] ||
     die "no venv at $TRELLIS_HOME/.venv; run: trellis.sh install"
+  "$TRELLIS_HOME/.venv/bin/python" "$DIR/output_path.py" "$@"
   token_from_env
   cache_from_root || die "$WHY"
   cache_mounted || die "$WHY"

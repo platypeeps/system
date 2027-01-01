@@ -15,7 +15,8 @@ git checkout pinned by commit.
 `generate` runs trellis-mac's `generate.py` in the venv and passes every
 option through (`--seed`, `--pipeline-type`, `--texture-size`,
 `--no-texture`, `--steps`). `--output` takes a path without extension; the
-`.glb` and `.obj` land there.
+`.glb` and `.obj` land there. A missing folder is made; one that cannot be
+written stops the run before the model loads.
 
 ## What install does
 
