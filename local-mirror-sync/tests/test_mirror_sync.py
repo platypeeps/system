@@ -2466,6 +2466,176 @@ class PruneReplaced(Fixture):
         self.assertTrue(stale.exists())
 
 
+class HourlyPublish(Fixture):
+    """`sd-backup-publish.sh hourly` skips a NAS copy only for the run it holds.
+
+    REGRESSION (sd:16743): a marker under the same dated name was proof
+    enough, so a folder of another run passed for this one's copy.
+    """
+
+    NAME = f"{datetime.datetime.now(datetime.UTC):%Y-%m-%d}.1"
+    HERE, OTHER = "a" * 32, "b" * 32
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.root, self.nas = self.work / "local root", self.work / "the nas"
+        self.nas.mkdir()
+        self.marks = self.nas / ".whole"
+
+    def snapshot(self, folder: Path, run: str, body: str) -> Path:
+        self.write(folder / "backup-manifest.json",
+                   json.dumps({"counts": {}, "run_id": run, "version": 1}) + "\n")
+        self.write(folder / "sd.db", body)
+        return folder
+
+    def publish(self, **extra: str) -> subprocess.CompletedProcess:
+        environment = {k: v for k, v in os.environ.items() if k not in SET_BY_CASE}
+        return subprocess.run(
+            ["/bin/sh", str(FOLDER / "sd-backup-publish.sh"), "hourly",
+             str(self.root), str(self.nas)],
+            capture_output=True, text=True, env={**environment, **extra},
+        )
+
+    def marked(self) -> list[str]:
+        return sorted(p.name for p in self.marks.iterdir())
+
+    def assert_collision(self, result: subprocess.CompletedProcess, held: Path) -> None:
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"{held} holds run {self.OTHER}, not {self.HERE}", result.stderr)
+        self.assertEqual((held / "sd.db").read_text(), "the older good copy")
+        self.assertIn(self.OTHER, (held / "backup-manifest.json").read_text())
+
+    def test_a_new_snapshot_is_marked_with_its_run_and_then_skipped(self) -> None:
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+
+        first = self.publish()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual((self.nas / self.NAME / "sd.db").read_text(), "this run")
+        self.assertEqual(self.marked(), [f"{self.NAME}@{self.HERE}"])
+
+        # The marker alone answers the next hour: no copy is read or synced.
+        (self.nas / self.NAME / "backup-manifest.json").unlink()
+        second = self.publish()
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertFalse((self.nas / self.NAME / "backup-manifest.json").exists())
+
+    def test_a_legacy_marker_over_another_run_fails_and_keeps_both(self) -> None:
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        held = self.snapshot(self.nas / self.NAME, self.OTHER, "the older good copy")
+        self.write(self.marks / self.NAME, "")
+
+        self.assert_collision(self.publish(), held)
+        self.assertEqual(self.marked(), [self.NAME])
+        # It is not silent the next hour either.
+        self.assert_collision(self.publish(), held)
+
+    def test_a_marker_of_another_run_fails_and_keeps_both(self) -> None:
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        held = self.snapshot(self.nas / self.NAME, self.OTHER, "the older good copy")
+        self.write(self.marks / f"{self.NAME}@{self.OTHER}", "")
+
+        self.assert_collision(self.publish(), held)
+        self.assertEqual(self.marked(), [f"{self.NAME}@{self.OTHER}"])
+
+    def test_an_unmarked_copy_of_another_run_is_not_overwritten(self) -> None:
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        held = self.snapshot(self.nas / self.NAME, self.OTHER, "the older good copy")
+
+        self.assert_collision(self.publish(), held)
+        self.assertEqual(self.marked(), [])
+
+    def test_a_stage_of_another_run_is_not_mixed_into(self) -> None:
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        held = self.snapshot(self.nas / ".incoming" / self.NAME, self.OTHER,
+                             "the older good copy")
+
+        self.assert_collision(self.publish(), held)
+        self.assertFalse((self.nas / self.NAME).exists())
+
+    def test_a_collision_does_not_hold_back_the_other_snapshots(self) -> None:
+        older = self.NAME
+        newest = self.NAME[:-1] + "2"
+        self.snapshot(self.root / newest, self.HERE, "this run")
+        self.snapshot(self.root / older, "c" * 32, "an older run")
+        held = self.snapshot(self.nas / newest, self.OTHER, "the older good copy")
+
+        self.assert_collision(self.publish(), held)
+        self.assertEqual((self.nas / older / "sd.db").read_text(), "an older run")
+        self.assertEqual(self.marked(), [f"{older}@{'c' * 32}"])
+
+    def test_a_legacy_marker_over_the_same_run_is_renewed_without_a_copy(self) -> None:
+        # The local snapshot was compressed since: a sync would put
+        # sd.db.zst beside the copy's sd.db.
+        source = self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        (source / "sd.db").rename(source / "sd.db.zst")
+        self.snapshot(self.nas / self.NAME, self.HERE, "this run")
+        self.write(self.marks / self.NAME, "")
+
+        result = self.publish()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.marked(), [f"{self.NAME}@{self.HERE}"])
+        self.assertFalse((self.nas / self.NAME / "sd.db.zst").exists())
+
+    def test_an_unmarked_copy_of_the_same_run_is_completed_and_marked(self) -> None:
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        self.snapshot(self.nas / self.NAME, self.HERE, "x")
+        (self.nas / self.NAME / "sd.db").unlink()
+
+        result = self.publish()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.nas / self.NAME / "sd.db").read_text(), "this run")
+        self.assertEqual(self.marked(), [f"{self.NAME}@{self.HERE}"])
+
+    def test_a_copy_stopped_before_its_manifest_is_completed(self) -> None:
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        (self.nas / self.NAME).mkdir()
+
+        result = self.publish()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.nas / self.NAME / "sd.db").read_text(), "this run")
+
+    def test_a_manifest_with_no_run_id_is_reported_on_either_side(self) -> None:
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        held = self.snapshot(self.nas / self.NAME, "not a run id", "the older good copy")
+        self.write(self.marks / self.NAME, "")
+        result = self.publish()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"{held} holds run unknown, not {self.HERE}", result.stderr)
+
+        self.snapshot(self.root / self.NAME, "", "this run")
+        result = self.publish()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"{self.root / self.NAME} has no run id in its manifest", result.stderr)
+        self.assertEqual((held / "sd.db").read_text(), "the older good copy")
+
+    def test_a_marker_whose_copy_is_gone_proves_nothing(self) -> None:
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        stage = self.nas / ".incoming" / self.NAME
+        for marker in (self.NAME, f"{self.NAME}@{self.HERE}"):
+            with self.subTest(marker=marker):
+                shutil.rmtree(self.nas)
+                self.write(self.marks / marker, "")
+                # A stopped stage of this run, its database not there yet.
+                (self.snapshot(stage, self.HERE, "") / "sd.db").unlink()
+
+                result = self.publish()
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual((self.nas / self.NAME / "sd.db").read_text(), "this run")
+
+    def test_markers_of_both_kinds_go_with_their_pruned_snapshot(self) -> None:
+        for name in ("2026-01-01.1", f"2026-01-01.2@{self.OTHER}", "notes@home"):
+            self.write(self.marks / name, "")
+
+        result = self.publish()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.marked(), ["notes@home"])
+
+
 class OffsiteVerify(Fixture):
     """The check that has to report an absence nobody else would notice."""
 
