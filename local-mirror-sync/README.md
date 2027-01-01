@@ -316,7 +316,9 @@ The backup jobs call tracked scripts here, not inline shell:
   sd-db snapshots to the NAS, each whole or not at all, for
   `sd-db-backup.job` and `sd-db-backup-hourly.job`.
 - `system-config-backup.sh run` writes the config folder tarball for
-  `system-config-backup.job`.
+  `system-config-backup.job`. It takes the folder the tools read
+  (`SYSTEM_TOOLS_CONFIG`, else the XDG default), holds it as `system/`, and
+  fails when the folder is missing (sd:16745).
 
 `backup-verify.py run` checks each target in
 `<config>/mirror-sync/backup-verify.conf` (format in

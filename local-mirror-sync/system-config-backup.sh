@@ -1,9 +1,11 @@
 #!/bin/sh
-# Copy the config folder (~/.config/system) to a backup disk as a dated
-# tarball named for this host; moved out of system-config-backup.job
-# (sd:13528), whose comments give the why of each step.
+# Copy the config folder the tools read (SYSTEM_TOOLS_CONFIG, resolved by
+# lib/config.sh; sd:16745) to a backup disk as a dated tarball named
+# for this host; moved out of system-config-backup.job (sd:13528), whose
+# comments give the why of each step.
 # Usage: system-config-backup.sh run
 set -e
+DIR="$(cd "$(dirname "$0")" && pwd)"
 
 case "${1:-}" in
   run) ;;
@@ -11,9 +13,11 @@ case "${1:-}" in
     cat <<'HELPEOF'
 usage: system-config-backup.sh run
 
-  run   tar ~/.config/system to SYSTEM_CONFIG_BACKUP_DESTINATION as
+  run   tar the config folder to SYSTEM_CONFIG_BACKUP_DESTINATION as
         system-config-<host>-<date>.tar.gz, written to a temp name and
-        renamed; prune this host's tarballs over 90 days old, in that
+        renamed. The folder is SYSTEM_TOOLS_CONFIG, default
+        ${XDG_CONFIG_HOME:-$HOME/.config}/system; it is system/ in the
+        tarball, and a missing one fails. Then prune this host's tarballs over 90 days old, in that
         folder only. Refuses the change-me placeholder, and a /Volumes
         path that is on the boot disk.
 HELPEOF
@@ -37,12 +41,20 @@ case "$D" in
       exit 1
     fi ;;
 esac
+. "$DIR/../lib/config.sh"
+C=$(cd "$SYSTEM_TOOLS_CONFIG" >/dev/null 2>&1 && pwd -P) || {
+  echo "no config folder at $SYSTEM_TOOLS_CONFIG (SYSTEM_TOOLS_CONFIG); nothing backed up" >&2
+  exit 1
+}
 H=$(hostname -s | tr "[:upper:]" "[:lower:]")
 DD="20[0-9][0-9]-[0-1][0-9]-[0-3][0-9]"
 OUT="$D/system-config-$H-$(date +%Y-%m-%d).tar.gz"
 mkdir -p "$D"
 T="$D/.partial-$$.tar.gz"
-tar -czf "$T" -C "$HOME/.config" system
+trap 'rm -f "$T"' EXIT # a stopped tar leaves no part with secrets in it
+# Any root is system/ in the tarball; S leaves symlink targets alone.
+if tar --version 2>/dev/null | grep -q GNU; then set -- --transform 's,^\.,system,S'; else set -- -s ',^\.,system,S'; fi
+tar -czf "$T" -C "$C" "$@" .
 mv "$T" "$OUT"
 find "$D" -maxdepth 1 -name "system-config-$H-$DD.tar.gz" -mtime +90 -delete
 ls -l "$OUT"

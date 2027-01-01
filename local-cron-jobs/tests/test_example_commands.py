@@ -23,6 +23,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -1637,7 +1638,12 @@ class BackupDestinationTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, dest, True)
         fx, result = self.run_job("system-config-backup", SYSTEM_CONFIG_BACKUP_DESTINATION=str(dest / "system-config"))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(1, len(list((dest / "system-config").glob("system-config-*.tar.gz"))))
+        [archive] = (dest / "system-config").glob("system-config-*.tar.gz")
+        # The run's own SYSTEM_TOOLS_CONFIG, not ~/.config/system (sd:16745).
+        with tarfile.open(archive) as tar:
+            names = tar.getnames()
+        self.assertIn("system/cron-jobs/jobs/system-config-backup.job", names)
+        self.assertNotIn("system/marker", names)
 
     def test_system_config_backup_reads_a_destination_set_in_the_job_file(self):
         """REGRESSION (sd:11267 lead review): the header says to set the

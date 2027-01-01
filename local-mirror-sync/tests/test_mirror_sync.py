@@ -2636,6 +2636,88 @@ class HourlyPublish(Fixture):
         self.assertEqual(self.marked(), ["notes@home"])
 
 
+class SystemConfigBackup(Fixture):
+    """`system-config-backup.sh` archives the folder the tools read.
+
+    REGRESSION (sd:16745): it always took `$HOME/.config/system`, so a machine
+    that moved its config root backed up a stale folder or none.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.home, self.out = self.work / "home", self.work / "the disk"
+        self.home.mkdir()
+
+    def backup(self, **extra: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["/bin/sh", str(FOLDER / "system-config-backup.sh"), "run"],
+            capture_output=True, text=True, cwd=self.work,
+            env={"PATH": os.environ["PATH"], "HOME": str(self.home),
+                 "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+                 "SYSTEM_CONFIG_BACKUP_DESTINATION": str(self.out), **extra},
+        )
+
+    def fill(self, root: Path, body: str) -> Path:
+        self.write(root / "a tool" / "pairs.conf", body)
+        self.write(root / ".hidden", body)
+        (root / "a tool" / "up").symlink_to("../.hidden")
+        (root / "a tool" / "here").symlink_to("./pairs.conf")
+        return root
+
+    def extracted(self) -> Path:
+        [archive] = self.out.iterdir()
+        back = self.work / "back"
+        shutil.rmtree(back, ignore_errors=True)
+        back.mkdir()
+        subprocess.run(["tar", "-xzf", str(archive), "-C", str(back)], check=True)
+        return back
+
+    def test_the_active_root_is_archived_under_system(self) -> None:
+        default = self.home / ".config" / "system"
+        cases = {
+            "default": (default, {}),
+            "xdg": (self.work / "xdg" / "system", {"XDG_CONFIG_HOME": str(self.work / "xdg")}),
+            "explicit": (self.work / "my config", {"SYSTEM_TOOLS_CONFIG": str(self.work / "my config"),
+                                                   "XDG_CONFIG_HOME": str(self.work / "xdg")}),
+            "relative": (self.work / "near", {"SYSTEM_TOOLS_CONFIG": "near"}),
+        }
+        for name, (root, _) in cases.items():
+            self.fill(root, name)
+        (self.work / "linked").symlink_to(self.work / "my config")
+        cases["linked"] = (self.work / "my config", {"SYSTEM_TOOLS_CONFIG": str(self.work / "linked")})
+        for name, (root, extra) in cases.items():
+            with self.subTest(name):
+                result = self.backup(**extra)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                back = self.extracted()
+                self.assertEqual([p.name for p in back.iterdir()], ["system"])
+                body = (root / ".hidden").read_text()
+                self.assertEqual((back / "system/.hidden").read_text(), body)
+                self.assertEqual((back / "system/a tool/pairs.conf").read_text(), body)
+                self.assertEqual(os.readlink(back / "system/a tool/up"), "../.hidden")
+                self.assertEqual(os.readlink(back / "system/a tool/here"), "./pairs.conf")
+
+    def test_a_missing_root_fails_by_name_and_writes_nothing(self) -> None:
+        self.fill(self.home / ".config" / "system", "stale")
+        for missing in (self.work / "gone", self.home / ".config/system/.hidden"):
+            with self.subTest(missing.name):
+                result = self.backup(SYSTEM_TOOLS_CONFIG=str(missing))
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"no config folder at {missing}", result.stderr)
+                self.assertFalse(self.out.exists())
+
+    def test_a_tar_that_fails_leaves_no_partial_file(self) -> None:
+        self.fill(self.home / ".config" / "system", "x")
+        stub = self.write(self.work / "bin" / "tar", '#!/bin/sh\n[ "$1" = --version ] && exit 0\n'
+                          'echo secret > "$2"\nexit 1\n')
+        stub.chmod(0o755)
+
+        result = self.backup(PATH=f"{stub.parent}:{os.environ['PATH']}")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(list(self.out.iterdir()), [])
+
+
 class OffsiteVerify(Fixture):
     """The check that has to report an absence nobody else would notice."""
 
