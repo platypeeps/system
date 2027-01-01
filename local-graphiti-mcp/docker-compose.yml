@@ -31,7 +31,12 @@ services:
       - PATH=/root/.local/bin:${PATH}
 
       # LLM — keys come from <config>/graphiti-mcp/.env, see .env.example
-      - GRAPHITI_LLM_PROVIDER=${GRAPHITI_LLM_PROVIDER:-gemini}
+      # The server reads <section>__<field> (pydantic-settings), not
+      # GRAPHITI_LLM_PROVIDER (sd:16715). A bare name passes only when set.
+      - LLM__PROVIDER=${GRAPHITI_LLM_PROVIDER:-gemini}
+      - LLM__MODEL
+      - EMBEDDER__PROVIDER
+      - EMBEDDER__MODEL
       - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
     volumes:

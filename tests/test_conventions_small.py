@@ -186,6 +186,66 @@ class GraphitiPassword(Scratch):
         self.assertEqual((self.root / "password").read_text().strip(), "exported-example")
 
 
+class GraphitiProviders(Scratch):
+    """sd:16715: the server ignored GRAPHITI_LLM_PROVIDER and loaded openai.
+
+    The `docker` stub stands in for the image: it passes compose's variables
+    on and runs the piped check against a config loader of the same shape."""
+
+    SCHEMA = """
+import os
+from types import SimpleNamespace as N
+def GraphitiConfig():
+    get = os.environ.get
+    keys = N(openai=N(api_key=get("OPENAI_API_KEY")), gemini=N(api_key=get("GOOGLE_API_KEY")))
+    return N(llm=N(provider=LLM, model=get("LLM__MODEL", "gpt-default"), providers=keys),
+             embedder=N(provider=get("EMBEDDER__PROVIDER", "openai"),
+                        model=get("EMBEDDER__MODEL", "embed-default"), providers=keys))
+"""
+
+    def start(self, loads='get("LLM__PROVIDER", "openai")', **env):
+        image = self.root / "image" / "src" / "config"
+        image.mkdir(parents=True, exist_ok=True)
+        (image / "schema.py").write_text(self.SCHEMA.replace("LLM,", f"{loads},", 1))
+        compose = (REPO_ROOT / "local-graphiti-mcp/docker-compose.yml").read_text()
+        given = re.search(r"- (LLM__PROVIDER=\S+)", compose)
+        self.stub("docker", f'echo "$4" >> "{self.root}/verbs"\n'
+                            f'[ "$4" = run ] || exit 0\ncd "{self.root}/image"\n'
+                            f'export {given[1] if given else "NONE=1"}\nexec python3 -')
+        (self.root / "verbs").unlink(missing_ok=True)
+        keys = {"GOOGLE_API_KEY": "example-google", "OPENAI_API_KEY": "example-openai"}
+        done = run(["sh", str(REPO_ROOT / "local-graphiti-mcp/graphiti-mcp.sh"), "start"],
+                   {**self.env, "FALKORDB_PASSWORD": "exported-example", **keys, **env}, self.root)
+        self.assertNotIn("example-", done.stdout + done.stderr)
+        verbs = self.root / "verbs"
+        return done, verbs.read_text().split() if verbs.exists() else []
+
+    def test_start_names_the_providers_the_server_loads(self):
+        for env, llm in (({}, "gemini, model gemini-3.6-flash"),
+                         ({"GRAPHITI_LLM_PROVIDER": "gemini", "LLM__MODEL": "other"}, "gemini, model other"),
+                         ({"GRAPHITI_LLM_PROVIDER": "openai"}, "openai, model gpt-default"),
+                         ({"GRAPHITI_LLM_PROVIDER": "openai", "LLM__MODEL": ""}, "openai, model gpt-default")):
+            with self.subTest(env):
+                done, verbs = self.start(**env)
+                self.assertEqual((done.returncode, verbs), (0, ["run", "up"]), done.stderr)
+                self.assertIn(f"LLM provider {llm}\n", done.stdout)
+                self.assertIn("embedding provider openai, model embed-default\n", done.stdout)
+
+    def test_a_mismatch_or_a_missing_key_starts_nothing(self):
+        for env, said in (({"loads": '"openai"'}, "gemini is configured, the server loads openai"),
+                          ({"GOOGLE_API_KEY": ""}, "LLM provider gemini has no API key"),
+                          ({"OPENAI_API_KEY": "change-me"}, "embedding provider openai has no API key")):
+            with self.subTest(env):
+                done, verbs = self.start(**env)
+                self.assertEqual((done.returncode, verbs), (1, ["run"]), done.stderr)
+                self.assertIn(said, done.stderr)
+
+    def test_an_unsupported_provider_is_refused(self):
+        done, verbs = self.start(GRAPHITI_LLM_PROVIDER="groq")
+        self.assertEqual((done.returncode, verbs), (1, []))
+        self.assertIn("GRAPHITI_LLM_PROVIDER", done.stderr)
+
+
 class LlamaDir(Scratch):
     def test_the_checkout_is_overridable(self):
         checkout = self.root / "llama.cpp"
