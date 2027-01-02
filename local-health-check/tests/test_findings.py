@@ -39,6 +39,10 @@ class Findings(unittest.TestCase):
         (self.tmp / "bin").mkdir()
         (self.tmp / "tools").mkdir()
         self.stub("log", "exit 0")
+        # The network probes stay off the real network.
+        self.stub("route", 'echo "    gateway: 192.0.2.1"')
+        self.stub("ping", "exit 0")
+        self.stub("dscacheutil", 'echo "ip_address: 192.0.2.2"')
         self.swap("120.00M", free=89, swapins=(5, 5))
 
     def stub(self, name, body):

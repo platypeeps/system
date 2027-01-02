@@ -81,7 +81,7 @@ going forward again needs no step. To go back:
    runs, and leaves `delivered` and `meter` as they are:
 
    ```sh
-   cd ~/.local/state/system/telemetry && python3 -I - <<'EOF'
+   (cd ~/.local/state/system/telemetry && python3 -I - <<'EOF'
    import fcntl, json, os
    lock = open("push.lock", "w")
    fcntl.flock(lock, fcntl.LOCK_EX)
@@ -96,9 +96,10 @@ going forward again needs no step. To go back:
        json.dump(cursor, out)
    os.replace("push-cursor.json.tmp", "push-cursor.json")
    EOF
+   )
    ```
 
-3. Run `./telemetry.sh push`. `local-telemetry: OK — sent N point(s)`
+3. In this folder, run `./telemetry.sh push`. `local-telemetry: OK — sent N point(s)`
    confirms it; the next cron run then works too.
 
 This replays nothing, and the first push sends the builds, shipments and
