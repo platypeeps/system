@@ -7,6 +7,8 @@ volume.
             or "unknown"
   database  manifest: print "<sha256> <file>" for the database it names, in
             the form it names: `sd.db`, or `sd.db.zst` once compressed
+  sums      manifest: print "<sha256>  ./<name>" for each file it names, as
+            `shasum -c` reads it; nothing when an entry is none it can check
   differs   manifest, a NUL, then the folder's `find . -mindepth 1`: print
             one line per name the two disagree on, nothing when they agree
               twin <file>   the database's other form, raw or compressed
@@ -61,6 +63,19 @@ def database(manifest):
     return (stored, other, entries[stored]) if matches("[0-9a-f]{64}", entries.get(stored)) else None
 
 
+def sums(manifest):
+    """A line per file the manifest names, or none: a name that leaves the folder or breaks a line proves nothing."""
+    if database(manifest) is None:
+        return []
+    lines = []
+    for name, digest in manifest["entries"].items():
+        if re.search(r"[\\\r\n]|\A/|(?:\A|/)\.\.(?:/|\Z)", name) or not (digest is None or matches("[0-9a-f]{64}", digest)):
+            return []
+        if digest and not IGNORED.fullmatch(name):
+            lines.append(f"{digest}  ./{name}")
+    return lines
+
+
 def differs(manifest, listing):
     named = database(manifest)
     if named is None:
@@ -92,12 +107,16 @@ def unpacks(raw, packed):
 def main(argv):
     if argv == ["unpacks"]:
         return 0 if unpacks(sys.stdin.buffer, os.fdopen(3, "rb")) else 1
-    data, _, listing = sys.stdin.buffer.read().partition(b"\0")
+    data, listing = sys.stdin.buffer.read(), b""
+    if argv == ["differs"]:
+        data, _, listing = data.partition(b"\0")
     manifest = read(data)
     if argv == ["run"]:
         print(run_of(manifest))
     elif argv == ["database"] and (named := database(manifest)):
         print(named[2], named[0])
+    elif argv == ["sums"]:
+        sys.stdout.buffer.write(b"".join(os.fsencode(line) + b"\n" for line in sums(manifest)))
     elif argv == ["differs"]:
         sys.stdout.buffer.write(b"".join(os.fsencode(line) + b"\n" for line in differs(manifest, os.fsdecode(listing))))
     else:

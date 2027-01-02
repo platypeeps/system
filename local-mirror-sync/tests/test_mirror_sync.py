@@ -2826,6 +2826,69 @@ class HourlyPublish(SnapshotPublish):
 
                         self.assert_unmarked(self.publish(), held, f"damaged {stored}")
 
+    def with_companion(self, folder: Path) -> Path:
+        """`folder` with a companion file and its folder, both in the manifest."""
+        manifest = folder / "backup-manifest.json"
+        value = json.loads(manifest.read_text())
+        self.write(folder / "config" / "commands.yaml", "good")
+        value["entries"] |= {"config": None, "config/commands.yaml": hashlib.sha256(b"good").hexdigest()}
+        self.write(manifest, json.dumps(value) + "\n")
+        return folder
+
+    def test_a_damaged_local_companion_never_replaces_the_nas_copy(self) -> None:
+        # REGRESSION (sd:16821 lane review): only the database was hashed, so
+        # a damaged companion replaced the good one and the copy was marked.
+        for make, _ in self.both_forms():
+            for marker in (None, self.NAME):
+                for held in self.unmarked_copies():
+                    with self.subTest(make=make, marker=marker, held=held):
+                        source = self.with_companion(self.local(make))
+                        shutil.copytree(source, held)
+                        self.write(held / "sd.db", "this run")
+                        self.write(source / "config" / "commands.yaml", "rotted")
+                        if marker and held.parent == self.nas:
+                            (held / "config" / "commands.yaml").unlink()
+                            self.write(self.marks / marker, "")
+                        before = {n: (held / n).read_bytes() for n in self.files(held) if (held / n).is_file()}
+
+                        self.assert_unmarked(self.publish(), source, "damaged config/commands.yaml")
+                        self.assertEqual({n: (held / n).read_bytes() for n in before}, before)
+
+    def test_a_damaged_nas_companion_is_never_marked(self) -> None:
+        for make, _ in self.both_forms():
+            for marker in (None, self.NAME):
+                for held in self.unmarked_copies():
+                    if marker and held.parent != self.nas:
+                        continue
+                    with self.subTest(make=make, marker=marker, held=held):
+                        source = self.with_companion(self.local(make))
+                        shutil.copytree(source, held)
+                        good, bad = (f / "config" / "commands.yaml" for f in (source, held))
+                        bad.write_text("evil")
+                        os.utime(bad, ns=(good.stat().st_atime_ns, good.stat().st_mtime_ns))
+                        if marker:
+                            self.write(self.marks / marker, "")
+
+                        self.assert_unmarked(self.publish(), held, "damaged config/commands.yaml")
+
+    def test_a_manifest_with_bytes_after_its_end_names_no_run(self) -> None:
+        # REGRESSION (sd:16821 lane review): all after a NUL was dropped, so a
+        # malformed NAS manifest named this run and its files were replaced.
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        for tail in (b"\0", b"\0rest"):
+            for held in self.unmarked_copies():
+                with self.subTest(tail=tail, held=held):
+                    self.snapshot(held, self.HERE, "the older good copy")
+                    with (held / "backup-manifest.json").open("ab") as manifest:
+                        manifest.write(tail)
+
+                    result = self.publish()
+
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn(f"{held} holds run unknown, not {self.HERE}", result.stderr)
+                    self.assertEqual((held / "sd.db").read_text(), "the older good copy")
+                    self.assertEqual(self.marked(), [])
+
     def test_a_compressed_database_damaged_on_its_way_keeps_the_raw_copy(self) -> None:
         self.compressed(self.root / self.NAME, self.HERE)
         stub = self.work / "damage"

@@ -20,14 +20,18 @@ held_run() { share sh -c "l=\$(ls -1 \"\$1\") || exit 1
 differs() { m=$(share cat "$1/backup-manifest.json") || exit $?
   l=$(within 600 sh -c "cd \"\$1\" && find . -mindepth 1" sh "$2") || exit $?
   printf '%s\0%s\n' "$m" "$l" | python3 -I "$P" differs; }
-# Set d to "damaged <file>" unless folder $2 holds the database the manifest in folder $1 names, by its hash.
+# Set db to the database the manifest in folder $1 names, and d to "damaged
+# <file>" for the first file it names that folder $2 does not hold by its hash.
 hashed() {
   m=$(share cat "$1/backup-manifest.json")
   db=$(printf %s "$m" | python3 -I "$P" database)
-  sum=$(within 600 sh -c "shasum -a 256 < \"\$1\"" sh "$2/${db#* }")
-  d=; [ "${sum%% *}" = "${db%% *}" ] || d="damaged ${db#* }"
+  sums=$(printf %s "$m" | python3 -I "$P" sums)
+  [ -n "$sums" ] || { d="no usable manifest"; return 0; }
+  rc=0; out=$(printf "%s\n" "$sums" | within 600 sh -c "cd \"\$1\" && shasum -a 256 -c -" sh "$2") || rc=$?
+  [ $rc -ne 75 ] || exit 75
+  d=; [ $rc -eq 0 ] || { d=$(printf "%s\n" "$out" | sed -n "s/^\.\/\(.*\): FAILED.*/\1/p" | head -n 1); d="damaged ${d:-files}"; }
 }
-# Set d to how folder $1 disagrees with its own manifest: its names, then its database.
+# Set d to how folder $1 disagrees with its own manifest: its names, then its files.
 check() { d=$(differs "$1" "$1"); [ -n "$d" ] || hashed "$1" "$1"; }
 
 unlike() { bad=1; echo "!!! $1 does not match its manifest ($(printf "%s\n" "$2" | head -n 1)); not marked" >&2; }
