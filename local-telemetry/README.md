@@ -33,7 +33,7 @@ experiment --OTLP grpc :4337 / http :4338--> collector --> Phoenix :6016 (traces
 | codex | logs, traces, metrics | machine-setup's `[otel]` table in `config.toml`: `exporter`, `trace_exporter`, `metrics_exporter` |
 | Gen-AI experiments, `local-jev` | traces | `endpoint`; see [What exports here](#what-exports-here) |
 | host (`service.name` `host`) | load 1/5/15, memory, disk free | `push`, every machine |
-| sd lane (`sd-workflow`) | build duration, review rounds, cost, lane wait, gate holders and waiters | `push`, on the hub, from the workflow database |
+| sd lane (`sd-workflow`) | build duration, review rounds, cost and its unpriced count, lane wait, gate holders and waiters | `push`, on the hub, from the workflow database |
 | plan windows (`agent-meter`) | `agent.plan.used_percent` per provider and window | `push`, on the hub, from the `meter` rows `local-agent-meter` writes |
 
 Every metric lands in `storage/raw/metrics.jsonl`; Phoenix shows traces
@@ -57,6 +57,10 @@ notes (sd:16691). A close by hand ships nothing. Each run looks back 30
 days and sends the deliveries the cursor does not list, so the first run
 with this rule, or one after an outage, replays at most 30 days. A later
 delivery of another commit is sent again, at its own time.
+
+`sd.item.cost.unpriced` counts an item's runs and lane passes with no
+price. Above 0, `sd.item.cost` is a floor; with nothing priced there is
+no `sd.item.cost` point, as the cost is unknown, not zero.
 
 Host readings come from the Mac, not the collector's `hostmetrics`
 receiver: inside Docker Desktop that receiver reads the Linux VM, not
