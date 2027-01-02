@@ -3568,6 +3568,24 @@ class NightlyPublish(SnapshotPublish):
                 self.assertIn(f"{held} does not match its manifest ({why})", result.stderr)
                 self.assertEqual(self.files(held), before)
 
+    def test_a_mixed_copy_no_restore_takes_keeps_its_raw_database(self) -> None:
+        # REGRESSION (sd:16890 review): the raw file went before the proof
+        # the restore asks for, as its hash and its bytes had agreed.
+        for field, value in (("raw_sha256", "0" * 64), ("packed_size", 1)):
+            with self.subTest(field):
+                shutil.rmtree(self.nas)
+                held = self.mixed(self.PRUNED)
+                manifest = held / "backup-manifest.json"
+                self.write(manifest, json.dumps(json.loads(manifest.read_text()) | {field: value}))
+
+                for _night in range(2):
+                    result = self.publish()
+
+                    self.assertEqual(self.files(held), ["backup-manifest.json", "sd.db", "sd.db.zst"])
+                    self.assertEqual((held / "sd.db").read_text(), "this run")
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn(f"{held} does not match its manifest (no proof of sd.db.zst)", result.stderr)
+
     def test_a_settled_copy_is_not_hashed_again(self) -> None:
         self.compressed_here(self.SUFFIXED, self.OLDER)
         for name in (self.SUFFIXED, self.PRUNED):

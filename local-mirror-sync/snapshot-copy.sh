@@ -39,10 +39,10 @@ hashed() {
   [ -n "$sums" ] || { d="no usable manifest"; return 0; }
   verify "$2" damaged "$sums"
 }
-# Set d to how folder $1 disagrees with its own manifest: its names, its files,
-# then what the manifest says of a compressed database.
-check() {
-  d=$(differs "$1" "$1"); [ -z "$d" ] || return 0
+# Set d to how folder $1 disagrees with its own manifest: its names, then in
+# prove its files and what the manifest says of a compressed database.
+check() { d=$(differs "$1" "$1"); [ -n "$d" ] || prove "$1"; }
+prove() {
   hashed "$1" "$1"; [ -z "$d" ] || return 0
   rc=0; within 600 sh -c "python3 -I \"\$1\" proven < \"\$2/backup-manifest.json\" 3< \"\$2/\$3\"" sh "$P" "$1" "${db#* }" || rc=$?
   [ $rc -ne 75 ] || exit 75
@@ -117,18 +117,18 @@ settle() {
 
 # Nightly: settle NAS copy $1, which holds the database in both forms, by its
 # own manifest: no local snapshot may be left to settle it from (sd:16890).
+# The raw file goes after the proof a restore asks: it may be the last good one.
 settle_alone() {
   d=$(differs "$1" "$1")
   twin=$(printf "%s\n" "$d" | sed -n "s/^twin //p")
   d=$(printf "%s\n" "$d" | grep -v "^twin " || :)
-  [ -n "$d" ] || hashed "$1" "$1"
-  [ -n "$d" ] || { drop "$1" "$1" "$twin"; check "$1"; }
+  [ -n "$d" ] || prove "$1"
+  [ -n "$d" ] || { drop "$1" "$1" "$twin"; d=$(differs "$1" "$1"); }
   [ -z "$d" ] || unlike "$1" "$d"
 }
 
-# Nightly, last, as a copy takes several reads of a database over the share:
-# settle each dated copy in NAS folder $2, newest first. Root $1 holds the
-# snapshots `due` names; a copy `skip` names and `due` does not is not touched.
+# Nightly, last, as it is slow: settle each dated copy in NAS folder $2, newest first. Root
+# $1 holds the snapshots `due` names; a copy `skip` names and `due` does not is not touched.
 settle_all() {
   end=$(($(date +%s) + 1200))
   for n in $(printf "%s\n" "$held" | dated); do
