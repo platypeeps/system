@@ -39,6 +39,7 @@ FalkorDB and the MCP server's `/health` both answer.
 - Start runs `effective.py` in the image first. It prints the LLM and
   embedding provider and model the server loads, and starts nothing on a
   mismatch or a missing key: the server itself falls back to OpenAI.
+  A check that cannot run, as with Docker stopped, is reported as that.
 
 ## Auth
 
