@@ -383,7 +383,14 @@ class RankAgainstAStubJev(unittest.TestCase):
             ("never closed", "```\ncode", findings[:1]),
             ("closed by a shorter fence", "````\ncode\n```", findings[:1]),
             ("indented, never closed", "- step\n  ```\n  code", findings),
-            ("an indented one holds a heading", f"  ```\n{example}\n  ```", guess),
+            ("an indented one holds a heading", f"  ```\n{example}\n  ```", findings),
+            ("an indented one holds a tagged example", f"  ```\n{example}\nLIKELY\n  ```", findings),
+            # A comment in the code is no heading (sd:16841).
+            ("an indented one holds a comment", "- step\n  ```sh\n# why\n  ```", findings),
+            ("a comment, closed at column 0", "- step\n  ```sh\n# why\n```", findings),
+            ("a comment, closed further in", "- step\n  ```sh\n# why\n     ```", findings),
+            ("a comment and another fence", "- step\n  ```sh\n# why\n~~~\n  ```", findings),
+            ("a comment, never closed", "- step\n  ```sh\n# why\n  code", findings),
             ("an indented one closed at column 0", "- step\n  ```\n  code\n```", findings),
             ("an indented one ended by a block", "- step\n  ```\n  code\n~~~\n### x\n~~~", findings),
             # Text left of the fence can end the list, and the code with it.
@@ -403,6 +410,19 @@ class RankAgainstAStubJev(unittest.TestCase):
                 lines = text.split("\n")
                 titles = [lines[start] for start, _ in load_rank().finding_blocks(lines)]
                 self.assertEqual(titles, found)
+
+    def test_the_best_guess_keeps_the_findings_around_an_indented_block(self):
+        # Two readings: the block runs on to its closer, or a heading ends it.
+        code = "- step\n  ```\n# why\n  ```"
+        for name, blocks in (
+            ("a comment in every finding", [code, code, code]),
+            ("a block left open before another block", ["- step\n  ```\n  code", "  ```\n  code\n  ```", ""]),
+        ):
+            with self.subTest(name):
+                lines = "\n\n".join(f"### {n}. A\n\n{block}\n\nConfidence: LIKELY"
+                                    for n, block in enumerate(blocks, 1)).split("\n")
+                self.assertEqual([lines[start] for start, _ in load_rank().finding_blocks(lines)],
+                                 ["### 1. A", "### 2. A", "### 3. A"])
 
     def test_an_empty_result_file_is_left_alone(self):
         self.result.write_text("")
