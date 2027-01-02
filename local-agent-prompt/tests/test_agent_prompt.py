@@ -991,24 +991,24 @@ class SharedPolicy(unittest.TestCase):
         self.assertIn("`sd task note N", claim)
         self.assertIn("refuse in_progress", claim)
         self.assertNotIn("sd task status N in_progress", claim)
-        # Lane review: --resolve-followups closes every open followup, so it means the fix is done.
+        # Lane review: --resolve-actions closes every open action, so it means the fix is done.
         # An alert with only an item filed stays open, citing the item: plain `acknowledge`
-        # refuses while the ingest's followup is open.
-        fixed = next((line for line in rules if "--resolve-followups" in line), "")
+        # refuses while the ingest's action is open.
+        fixed = next((line for line in rules if "--resolve-actions" in line), "")
         self.assertIn("fixed", fixed)
         self.assertIn("only filed", fixed)
         self.assertIn("leave the alert open", fixed)
-        self.assertNotIn("then run `sd reports acknowledge N --resolve-followups`", source)
-        # Second lane review: it also closes followups the operator wrote, so the session lists
+        self.assertNotIn("then run `sd reports acknowledge N --resolve-actions`", source)
+        # Second lane review: it also closes actions the operator wrote, so the session lists
         # them first and resolves only when it fixed each open one, or explained it in a note
         # with evidence (operator 2026-11-07).
         self.assertIn("`sd note list N`", fixed)
-        self.assertIn("only when this session fixed each open followup or explained it in a note "
+        self.assertIn("only when this session fixed each open action or explained it in a note "
                       "with evidence", fixed)
-        self.assertNotIn("only when every open followup is one this session fixed", fixed)
-        # Review of d432a8f8: "an expected change" must not close a followup the operator wrote.
-        self.assertIn("a followup the operator wrote needs a fix or a passing check", fixed)
-        self.assertNotIn("Once fixed, run `sd reports acknowledge N --resolve-followups`", source)
+        self.assertNotIn("only when every open action is one this session fixed", fixed)
+        # Review of d432a8f8: "an expected change" must not close an action the operator wrote.
+        self.assertIn("an action the operator wrote needs a fix or a passing check", fixed)
+        self.assertNotIn("Once fixed, run `sd reports acknowledge N --resolve-actions`", source)
 
     def test_hub_sessions_leave_alerts_night_triage_holds(self):
         # sd:13539 (operator 2026-12-11, grill Q20): night-triage owns routine triage.
@@ -1145,7 +1145,7 @@ class SharedPolicy(unittest.TestCase):
         self.assertNotIn("work-<repo>", source)
         lines = source.splitlines()
         lane = next((line for line in lines if "lane failure" in line.lower()), "")
-        self.assertIn("followup", lane)
+        self.assertIn("open action", lane)
         self.assertNotIn("SendMessage", lane)
         general = next((line for line in lines if line.startswith("Reach another machine")), "")
         self.assertIn("database", general)
