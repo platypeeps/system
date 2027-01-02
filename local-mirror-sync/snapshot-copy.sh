@@ -1,7 +1,7 @@
 # shellcheck shell=sh
-# shellcheck disable=SC2154,SC2034 # sd-backup-publish.sh sets M and P, and reads bad, d and whole
+# shellcheck disable=SC2154,SC2034 # sd-backup-publish.sh sets M, P, omit, held, due and skip, and reads bad, d and whole
 # The share steps of sd-backup-publish.sh, which sources this; it defines
-# functions only. P is snapshot_manifest.py, M is mirror-sync.sh.
+# functions only. P is snapshot_manifest.py, M is mirror-sync.sh, omit a pair's excludes.
 
 # A share step under the probe bound, or its own; past it, the share-down exit 75.
 share() { within "${MIRROR_SYNC_PROBE_TIMEOUT:-60}" "$@"; }
@@ -49,7 +49,7 @@ check() {
   [ $rc -eq 0 ] || d="no proof of ${db#* }"
 }
 
-unlike() { bad=1; echo "!!! $1 does not match its manifest ($(printf "%s\n" "$2" | head -n 1)); not marked" >&2; }
+unlike() { bad=1; echo "!!! $1 does not match its manifest ($(printf "%s\n" "$2" | head -n 1)); not settled" >&2; }
 
 # Delete $2/$3, the raw database beside its compressed form, only when the
 # compressed one of $1, which hashed names in db, unpacks to exactly its bytes.
@@ -79,7 +79,7 @@ agrees() {
   printf "%s\0%s" "$m" "$theirs" | python3 -I "$P" agrees || d="another backup-manifest.json"
 }
 
-# Hourly: make NAS copy $2 the local snapshot $1 of the same run, in the form
+# Make NAS copy $2 the local snapshot $1 of the same run, in the form
 # its manifest names, and set `whole` only once the two agree (sd:16821).
 # Every stop leaves a manifest whose database is there. When the pack has
 # compressed $1 since, the copy may be the only whole one: its manifest stays
@@ -98,11 +98,11 @@ settle() {
   d=$(printf "%s\n" "$d" | grep -v "^twin \|^lacks " || :)
   [ -z "$d" ] || { unlike "$2" "$d"; return 0; }
   if [ -n "$twin" ]; then
-    MIRROR_SYNC_PAIRS="$1|$2|/backup-manifest.json" sh "$M" sync
+    MIRROR_SYNC_PAIRS="$1|$2|/backup-manifest.json,$omit" sh "$M" sync
     hashed "$1" "$2"
     [ -z "$d" ] || { unlike "$2" "$d"; return 0; }
   fi
-  MIRROR_SYNC_PAIRS="$1|$2" sh "$M" sync
+  MIRROR_SYNC_PAIRS="$1|$2|$omit" sh "$M" sync
   if [ -n "$twin" ]; then
     # Proven again, as that sync wrote too: the raw form may be the last good one.
     hashed "$1" "$2"
@@ -113,4 +113,38 @@ settle() {
   check "$2"
   [ -z "$d" ] || { unlike "$2" "$d"; return 0; }
   whole=1
+}
+
+# Nightly: settle NAS copy $1, which holds the database in both forms, by its
+# own manifest: no local snapshot may be left to settle it from (sd:16890).
+settle_alone() {
+  d=$(differs "$1" "$1")
+  twin=$(printf "%s\n" "$d" | sed -n "s/^twin //p")
+  d=$(printf "%s\n" "$d" | grep -v "^twin " || :)
+  [ -n "$d" ] || hashed "$1" "$1"
+  [ -n "$d" ] || { drop "$1" "$1" "$twin"; check "$1"; }
+  [ -z "$d" ] || unlike "$1" "$d"
+}
+
+# Nightly, last, as a copy takes several reads of a database over the share:
+# settle each dated copy in NAS folder $2, newest first. Root $1 holds the
+# snapshots `due` names; a copy `skip` names and `due` does not is not touched.
+settle_all() {
+  end=$(($(date +%s) + 1200))
+  for n in $(printf "%s\n" "$held" | dated); do
+    from=
+    case " $due ,$skip," in
+      *" $n "*) from=$1/$n ;;
+      *",/$n,"*) continue ;;
+      *) l=$(share ls -1 "$2/$n") || { c=$?; [ $c -ne 75 ] || stop 75; bad=1; continue; }
+         has "$l" sd.db && has "$l" sd.db.zst || continue ;;
+    esac
+    [ "$(date +%s)" -lt $end ] || { echo "--- settling stopped at its 1200 s bound; it goes on tomorrow"; break; }
+    # A shell of its own, outside any condition: a failed step ends this copy's settling alone.
+    set +e
+    (set -e; if [ -n "$from" ]; then settle "$from" "$2/$n"; else settle_alone "$2/$n"; fi; exit $bad)
+    c=$?; set -e
+    [ $c -ne 75 ] || stop 75
+    [ $c -eq 0 ] || bad=1
+  done
 }

@@ -15,7 +15,10 @@ usage: sd-backup-publish.sh nightly|hourly SNAPSHOT_ROOT NAS_FOLDER
             rename it, then copy the root additively and delete the
             .incoming parts this root owns; exits 1, after the rest,
             when a dated name there holds another run, or files and no
-            run id, and changes neither copy
+            run id, and changes neither copy. Last, it settles each dated
+            copy that holds sd.db beside sd.db.zst, newest first: the raw
+            file goes once the compressed one unpacks to its bytes. It
+            starts none after 1200 s; the next night goes on
   hourly    copy each local snapshot the NAS folder does not hold proven
             whole (a .whole/<name>@<run id> marker), newest first, under
             7 days old; exits 1, after the rest, when the name there
@@ -41,7 +44,7 @@ export MIRROR_SYNC_ADDITIVE=1
 day="[0-9]{4}-[0-9]{2}-[0-9]{2}([.][0-9]+)?"
 dated() { grep -E "^$day\$" | sort -t. -k1,1r -k2,2nr; }
 has() { printf "%s\n" "$1" | grep -qxF -- "$2"; }
-bad=0
+bad=0 omit=
 # Nightly: end with code $1, or 1 after a conflict: the job passes a 75 as a skip.
 stop() { [ "$bad" -eq 0 ] || exit 1; exit "$1"; }
 # Nightly: whether NAS copy $2 may take local snapshot $1: it holds the same
@@ -57,7 +60,7 @@ same_run() {
 
 case "$mode" in
   nightly)
-    skip="runner-journal/*.lock"
+    omit="runner-journal/*.lock" skip=$omit held='' due=''
     n=$(ls -1 "$1" 2>/dev/null | dated | head -n 1)
     if [ -n "$n" ]; then
       held=$(share sh -c "mkdir -p \"\$1/.incoming\" && ls -1 \"\$1\"" sh "$2")
@@ -84,7 +87,13 @@ case "$mode" in
         if [ ! -f "$1/$d/backup-manifest.json" ]; then
           # No snapshot: a stopped one, or a name promote holds as an empty folder.
           echo "--- $1/$d has no manifest; the NAS copy stays as it is"
-        elif same_run "$1/$d" "$2/$d"; then continue
+        elif same_run "$1/$d" "$2/$d"; then
+          # Compressed here since: the root copy would put sd.db.zst beside
+          # the copy's sd.db, under a manifest no check has proven (sd:16890).
+          [ -e "$1/$d/sd.db.zst" ] || [ ! -e "$1/$d/sd.db" ] || continue
+          l=$(share ls -1 "$2/$d") || stop $?
+          has "$l" sd.db || continue
+          due="$due $d"
         else bad=1; fi
         skip="$skip,/$d"
       done
@@ -95,7 +104,9 @@ case "$mode" in
       [ \"\$(cat \"\$f\")\" = \"\$2\" ] || continue
       rm -rf \"\$1/.incoming/\$x\" && rm -f \"\$f\" || r=1; done; exit \$r" sh "$2" "$1" || c=$?
     [ $c -ne 124 ] || { echo "warning: .incoming cleanup stopped at its 600 s bound; it goes on tomorrow"; c=0; }
-    stop $c    ;;
+    [ $c -eq 0 ] || stop $c
+    settle_all "$1" "$2"
+    stop 0    ;;
   hourly)
     cut=$(date -u -v-7d +%Y-%m-%d 2>/dev/null || date -u -d "7 days ago" +%Y-%m-%d)
     held=$(share sh -c "mkdir -p \"\$1/.whole\" \"\$1/.incoming\" && ls -1 \"\$1\"" sh "$2")

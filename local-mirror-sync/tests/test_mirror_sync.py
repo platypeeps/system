@@ -2510,6 +2510,9 @@ class SnapshotPublish(Fixture):
             capture_output=True, text=True, env={**environment, **extra},
         )
 
+    def files(self, folder: Path) -> list[str]:
+        return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*"))
+
     @staticmethod
     def twice(first: str, last: str, key: str = "run_id") -> str:
         """A manifest that names its run twice; a JSON reader keeps the last."""
@@ -2723,9 +2726,6 @@ class HourlyPublish(SnapshotPublish):
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.marked(), ["notes@home"])
-
-    def files(self, folder: Path) -> list[str]:
-        return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*"))
 
     def assert_compressed_copy(self, result: subprocess.CompletedProcess) -> None:
         held = self.nas / self.NAME
@@ -3442,6 +3442,204 @@ class NightlyPublish(SnapshotPublish):
 
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((held / "sd.db").read_text(), "the older good copy")
+
+    # A name the local root no longer has: its snapshot went with its age.
+    PRUNED = "2025-12-01"
+    SETTLED = ["backup-manifest.json", "sd.db.zst"]
+
+    def mixed(self, name: str, raw: str = "this run", run: str = SnapshotPublish.HERE) -> Path:
+        """The NAS copy `name` as the nightly copy before sd:16890 left it: both forms, a compressed manifest."""
+        held = self.compressed(self.nas / name, run)
+        self.write(held / "sd.db", raw)
+        return held
+
+    def compressed_here(self, *names: str) -> None:
+        for name in names:
+            self.compressed(self.root / name, self.HERE)
+
+    def test_a_mixed_copy_keeps_only_the_form_its_manifest_names(self) -> None:
+        # REGRESSION (sd:16890): the root copy put sd.db.zst beside sd.db,
+        # and nothing removed the raw file.
+        self.compressed_here(self.SUFFIXED, self.OLDER)
+        copies = [self.mixed(name) for name in (self.SUFFIXED, self.OLDER, self.PRUNED)]
+
+        result = self.publish()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for held in copies:
+            self.assertEqual(self.files(held), self.SETTLED)
+        self.assert_copied(self.NEWEST)
+
+    def test_a_copy_of_a_snapshot_compressed_since_takes_its_form(self) -> None:
+        self.assertEqual(self.publish().returncode, 0)
+        for name in (self.SUFFIXED, self.OLDER):
+            self.write(self.root / name / "sd.db", "this run")
+            self.snapshot(self.nas / name, self.HERE, "this run")
+        self.compressed_here(self.SUFFIXED, self.OLDER)
+        self.write(self.root / self.OLDER / "runner-journal" / f"{'c' * 32}.lock", "")
+        for folder in (self.root, self.nas):
+            manifest = folder / self.OLDER / "backup-manifest.json"
+            value = json.loads(manifest.read_text())
+            value["entries"]["runner-journal"] = None
+            self.write(manifest, json.dumps(value))
+
+        result = self.publish()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.files(self.nas / self.SUFFIXED), self.SETTLED)
+        # The pair keeps the journal's locks off the NAS (sd:6048).
+        self.assertEqual(self.files(self.nas / self.OLDER), ["backup-manifest.json", "runner-journal", "sd.db.zst"])
+
+    def test_a_raw_database_with_other_bytes_stays_and_is_named(self) -> None:
+        self.compressed_here(self.OLDER, self.SUFFIXED)
+        for name in (self.OLDER, self.PRUNED):
+            for body in ("the older good copy", "thi", ""):
+                with self.subTest(name=name, body=body):
+                    shutil.rmtree(self.nas)
+                    held, good = self.mixed(name, body), self.mixed(self.SUFFIXED)
+
+                    for _night in range(2):
+                        result = self.publish()
+
+                        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                        self.assertIn(f"{held} does not match its manifest (twin sd.db)", result.stderr)
+                        self.assertEqual((held / "sd.db").read_text(), body)
+                        self.assertEqual(self.files(held), ["backup-manifest.json", "sd.db", "sd.db.zst"])
+                        # One bad copy holds back neither the others nor the copy.
+                        self.assertEqual(self.files(good), self.SETTLED)
+                        self.assert_copied(self.NEWEST)
+
+    def test_a_raw_database_beside_a_damaged_compressed_one_stays(self) -> None:
+        for name in (self.OLDER, self.PRUNED):
+            with self.subTest(name=name):
+                shutil.rmtree(self.nas)
+                self.compressed_here(self.OLDER)
+                held = self.mixed(name)
+                (held / "sd.db.zst").write_bytes(b"rotted")
+
+                result = self.publish()
+
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"{held} does not match its manifest", result.stderr)
+                self.assertEqual((held / "sd.db").read_text(), "this run")
+                self.assertEqual((held / "sd.db.zst").read_bytes(), b"rotted")
+
+    def test_a_damaged_local_snapshot_leaves_the_raw_copy_as_it_is(self) -> None:
+        for lost in (False, True):
+            with self.subTest(lost=lost):
+                shutil.rmtree(self.nas)
+                self.compressed_here(self.OLDER)
+                packed = self.root / self.OLDER / "sd.db.zst"
+                packed.unlink() if lost else packed.write_bytes(b"rotted")
+                held = self.snapshot(self.nas / self.OLDER, self.HERE, "this run")
+
+                result = self.publish()
+
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"{self.root / self.OLDER} does not match its manifest", result.stderr)
+                self.assertEqual(self.files(held), ["backup-manifest.json", "sd.db"])
+                self.assertNotIn("compressed", (held / "backup-manifest.json").read_text())
+
+    def test_a_mixed_copy_that_is_not_this_snapshots_is_not_touched(self) -> None:
+        self.compressed_here(self.SUFFIXED, self.OLDER)
+        (self.root / self.SUFFIXED / "backup-manifest.json").unlink()
+        copies = [self.mixed(self.SUFFIXED), self.mixed(self.OLDER, run=self.OTHER)]
+
+        result = self.publish()
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for held in copies:
+            self.assertEqual(self.files(held), ["backup-manifest.json", "sd.db", "sd.db.zst"])
+
+    def test_a_mixed_copy_its_own_manifest_does_not_describe_is_kept(self) -> None:
+        cases = {"extra 'a note.txt'": lambda held: self.write(held / "a note.txt", "mine"),
+                 "no usable manifest": lambda held: self.write(held / "backup-manifest.json", "{}"),
+                 "twin sd.db.zst": lambda held: self.manifest(held, self.HERE, "sd.db")}
+        for why, change in cases.items():
+            with self.subTest(why):
+                shutil.rmtree(self.nas)
+                held = self.mixed(self.PRUNED)
+                change(held)
+                before = self.files(held)
+
+                result = self.publish()
+
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"{held} does not match its manifest ({why})", result.stderr)
+                self.assertEqual(self.files(held), before)
+
+    def test_a_settled_copy_is_not_hashed_again(self) -> None:
+        self.compressed_here(self.SUFFIXED, self.OLDER)
+        for name in (self.SUFFIXED, self.PRUNED):
+            self.mixed(name)
+        log = self.work / "hashed"
+        path = self.stub("shasum", f'pwd >> "{log}"')
+
+        first = self.publish(PATH=path)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        for name in (self.SUFFIXED, self.PRUNED):
+            self.assertIn(f"/{name}\n", log.read_text())
+        log.unlink()
+        second = self.publish(PATH=path)
+
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertFalse(log.exists(), log.exists() and log.read_text())
+
+    def test_one_night_settles_only_what_fits_its_bound(self) -> None:
+        self.compressed_here(self.SUFFIXED, self.OLDER)
+        copies = [self.snapshot(self.nas / self.SUFFIXED, self.HERE, "this run"),
+                  self.snapshot(self.nas / self.OLDER, self.HERE, "this run"), self.mixed(self.PRUNED)]
+        clock = self.write(self.work / "clock", "1000")
+        # Each look at the clock finds it 700 s on: one copy fits in 1200 s.
+        path = self.stub("date", f'if [ "$*" = +%s ]; then t=$(cat "{clock}"); echo $((t + 700)) | tee "{clock}"; exit; fi')
+        for done in (1, 2, 3):
+            result = self.publish(PATH=path)
+
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual([self.files(held) == self.SETTLED for held in copies], [n < done for n in range(3)])
+            self.assertEqual("settling stopped at its 1200 s bound" in result.stdout, done < 3, result.stdout)
+            # A copy left for a later night is still whole, its manifest its own.
+            if done == 1:
+                self.assertEqual(self.files(copies[1]), ["backup-manifest.json", "sd.db"])
+                self.assertNotIn("compressed", (copies[1] / "backup-manifest.json").read_text())
+
+    def test_a_copy_that_cannot_be_listed_holds_back_no_other(self) -> None:
+        shut = self.mixed("2025-12-02")
+        shut.chmod(0)
+        self.addCleanup(shut.chmod, 0o755)
+        held = self.mixed(self.PRUNED)
+
+        result = self.publish()
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.files(held), self.SETTLED)
+        self.assert_copied(*self.NAMES)
+
+    def test_a_settling_that_stops_keeps_the_raw_copy_and_goes_on_next_night(self) -> None:
+        self.compressed_here(self.OLDER)
+        # The first pass of a settling leaves the manifest out.
+        for error, code in (("rsync(1): error: poll: timeout", 75), ("rsync(1): error: no space", 1)):
+            with self.subTest(error):
+                shutil.rmtree(self.nas)
+                held = self.snapshot(self.nas / self.OLDER, self.HERE, "this run")
+                other = self.mixed(self.PRUNED)
+                path = self.stub("rsync", 
+                                 'for a; do ! grep -qsx /backup-manifest.json -- "$a" || '
+                                 f'{{ echo "{error}" >&2; exit 1; }}; done')
+
+                result = self.publish(PATH=path)
+
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertEqual((held / "sd.db").read_text(), "this run")
+                self.assertNotIn("compressed", (held / "backup-manifest.json").read_text())
+                self.assert_copied(self.NEWEST, self.SUFFIXED)
+                # A failure is that copy's alone; a silent share ends the night.
+                self.assertEqual(self.files(other) == self.SETTLED, code == 1)
+
+                result = self.publish()
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual([self.files(held), self.files(other)], [self.SETTLED] * 2)
 
 
 class SystemConfigBackup(Fixture):

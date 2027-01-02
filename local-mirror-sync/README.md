@@ -339,7 +339,13 @@ The backup jobs call tracked scripts here, not inline shell:
   `nightly` compares run ids for each dated name the NAS holds. When the copy
   there holds another run, or files and no run id, it changes neither copy,
   copies the rest and exits 1, each night until one of the two goes
-  (sd:16820).
+  (sd:16820). `sd-db` compresses an older snapshot after the NAS has its
+  `sd.db`, so the root copy leaves such a name out. Last, `nightly` settles
+  it with the hourly job's steps and its rule for `sd.db` (sd:16890). A NAS
+  copy that holds both forms and has no local snapshot is settled by its own
+  manifest. A copy it cannot settle keeps its files, and the run exits 1 and
+  names it each night. Settling goes newest first and starts no copy after
+  1200 s; the next night goes on. A copy with one form is not hashed.
 - `system-config-backup.sh run` writes the config folder tarball for
   `system-config-backup.job`. It takes the folder the tools read
   (`SYSTEM_TOOLS_CONFIG`, else the XDG default), holds it as `system/`, and
