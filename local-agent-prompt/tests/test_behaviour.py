@@ -1,7 +1,7 @@
-"""`agent-prompt.sh behaviour`: the eval file, the scores, the store and the runs (sd:16884).
+"""`agent-prompt.sh behaviour`: the eval file, the scores, the store and the runs (sd:16884, sd:16887).
 
-No test calls the real claude: the unit tests inject a runner, and the
-entrypoint tests put a stub claude first on PATH.
+No test calls a real model: the unit tests inject a runner, and the
+entrypoint tests put a stub of each tool first on PATH.
 """
 
 import importlib.util
@@ -205,6 +205,22 @@ class Runs(Fixture):
                 bh.behaviour(found, ARMS, store, 10, self.runner(self.answer))
         self.assertEqual(10, len(self.asked))
 
+    def test_a_reply_is_kept_per_tool_and_the_old_claude_keys_stay(self):
+        # sha256 of ["m", "p", "s"]: replies recorded before --target existed are paid for.
+        self.assertEqual("d82d77fc2344dddb", bh.Call("m", "p", "s").key()[:16])
+        self.assertEqual(5, len({bh.Call("m", "p", "s", tool=tool).key() for tool in bh.TOOLS}))
+
+    def test_another_tool_answers_and_claude_judges(self):
+        found = {**self.load(judge_file()), "tool": "codex", "model": "x"}
+        beats, report = bh.behaviour(found, ARMS, self.store(), 20, self.runner(self.answer))
+        self.assertTrue(beats, report)
+        self.assertIn("answers: codex, model x", report)
+        self.assertEqual({(False, "codex", "x"), (True, "claude", "m")},
+                         {(call.judge, call.tool, call.model) for call in self.asked})
+
+    def test_a_tool_that_reports_no_tokens_is_named_so(self):
+        self.assertEqual("tokens, installed: not reported", bh.token_line("installed", [{"tokens": {}}]))
+
     def test_a_second_run_at_once_is_refused(self):
         store = self.store()
         self.assertEqual(0o700, store.folder.stat().st_mode & 0o777)
@@ -226,6 +242,50 @@ printf '{"result": "%s", "is_error": %s, "usage": {"input_tokens": 1, "cache_cre
 """
 
 
+#: Each tool's stub prints what the real one printed for a recorded run (sd:16887). It files its argv, the
+#: names in its folder, the files in its config home, and the instructions file it was given.
+TOOL_STUB = """#!/bin/sh
+at=$(mktemp "$STUB_LOG/call.XXXXXX")
+for word in "$@"; do printf '%s\\n' "$word"; done > "$at"
+case ${0##*/} in
+  codex) home=$CODEX_HOME file=AGENTS.md ;;
+  gemini) home=$GEMINI_CLI_HOME/.gemini file=GEMINI.md ;;
+  copilot) home=$COPILOT_HOME file=copilot-instructions.md ;;
+  opencode) home=$XDG_CONFIG_HOME/opencode file=AGENTS.md ;;
+esac
+cp "$home/$file" "$at.system"
+printf '%s|%s|%s\\n' "$(ls -A | wc -l | tr -d ' ')" "$(wc -c | tr -d ' ')" "$(ls -A "$home" | tr '\\n' ' ')" > "$at.env"
+for name in config.json settings.json opencode.json; do [ ! -f "$home/$name" ] || cp "$home/$name" "$at.$name"; done
+# A tool renews its sign-in: the write must reach the real file.
+[ ! -f "$home/auth.json" ] || echo renewed > "$home/auth.json"
+if grep -q "$STUB_BEST" "$home/$file"; then answer=best; else answer=plain; fi
+case ${STUB_BAD:-} in
+  exit) echo "bad key"; exit 1 ;;
+  empty) exit 0 ;;
+  text) echo "no JSON"; exit 0 ;;
+esac
+case ${0##*/} in
+  codex) cat <<EOF
+{"type":"thread.started","thread_id":"t"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"a warning","severity":"warning"}}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"a first word"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"$answer"}}
+{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":40,"cache_write_input_tokens":0,"output_tokens":7}}
+EOF
+  ;;
+  gemini) echo '{"response": "'$answer'", "stats": {"models": {"m": {"tokens": {"input": 60, "prompt": 100, "candidates": 5, "cached": 40, "thoughts": 2}}}}}' ;;
+  copilot) echo "$answer" ;;
+  opencode) cat <<EOF
+{"type":"step_start","part":{"type":"step-start"}}
+{"type":"text","part":{"type":"text","text":"${answer%??}"}}
+{"type":"text","part":{"type":"text","text":"${answer#${answer%??}}"}}
+{"type":"step_finish","part":{"type":"step-finish","tokens":{"input":60,"output":5,"reasoning":2,"cache":{"read":40,"write":0}}}}
+EOF
+  ;;
+esac
+"""
+
+
 class Entrypoint(Fixture):
     """The real agent-prompt.sh in a copied component, with a stub claude."""
 
@@ -239,6 +299,9 @@ class Entrypoint(Fixture):
             folder.mkdir()
         (stubs / "claude").write_text(STUB)
         (stubs / "claude").chmod(0o755)
+        for name in ("codex", "gemini", "copilot", "opencode"):
+            (stubs / name).write_text(TOOL_STUB)
+            (stubs / name).chmod(0o755)
         home = self.root / "home"
         self.installed = home / ".claude/CLAUDE.md"
         self.installed.parent.mkdir(parents=True)
@@ -337,6 +400,131 @@ class Entrypoint(Fixture):
         self.run_verb(self.file, "--max-runs", "10", expected=0, OTEL_RESOURCE_ATTRIBUTES=named)
         self.assertEqual({f"0|0|{named}\n".encode()}, set(self.calls(".env")))
 
+    TARGETS = {"codex": ".codex/AGENTS.md", "gemini": ".gemini/GEMINI.md",
+               "copilot": ".copilot/copilot-instructions.md", "opencode": ".config/opencode/AGENTS.md"}
+
+    def install(self, tool):
+        """The tool's target file, with the block this checkout renders for it and hand-written text."""
+        shared = (self.component / "prompt/shared.md").read_bytes()
+        whole = self.block()
+        target = self.root / "home" / self.TARGETS[tool]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        start = whole[:whole.index(shared)]
+        target.write_bytes(b"# By hand\n\n" + start + shared + b"<!-- shared-prompt:end -->\n\ncaf\xe9\n")
+        return target
+
+    def test_each_other_target_gets_its_own_file_in_a_home_of_its_own(self):
+        # A claude-only extra must not reach another tool.
+        self.extra.write_text("#!/bin/sh\necho '# Claude hook text'\n")
+        self.extra.chmod(0o755)
+        before = {tool: self.install(tool) for tool in self.TARGETS}
+        before = {tool: (path, path.read_bytes()) for tool, path in before.items()}
+        self.change_prompt()
+        tokens = "input 300, cache_creation_input 0, cache_read_input 200, output 35"
+        want = {
+            "codex": (["exec", "--model", "m2", "--ignore-user-config", "--ignore-rules", "--ephemeral",
+                       "--skip-git-repo-check", "--sandbox", "read-only", "--json"], "AGENTS.md ", tokens),
+            "gemini": (["--model", "m2", "--output-format", "json", "--skip-trust", "--extensions", "none"],
+                       "GEMINI.md settings.json ", tokens),
+            "copilot": (["--model", "m2", "--silent", "--no-color", "--no-auto-update", "--disable-builtin-mcps",
+                         "--no-ask-user", "--available-tools=ask_user"], "copilot-instructions.md ", "not reported"),
+            "opencode": (["run", "--standalone", "--archived", "--title", "agent-prompt behaviour", "--format", "json",
+                          "--model", "m2"], "AGENTS.md opencode.json ", tokens),
+        }
+        for tool, (argv, files, counted) in want.items():
+            with self.subTest(tool):
+                for old in self.log.iterdir():
+                    old.unlink()
+                done = self.run_verb(self.file, "--target", tool, "--model", "m2", "--max-runs", "10", expected=0)
+                self.assertIn("beats the installed prompt", done.stdout)
+                self.assertIn(f"answers: {tool}, model m2", done.stdout)
+                self.assertIn(f"tokens, candidate: {counted}\n", done.stdout)
+                calls = [call.decode().splitlines() for call in self.calls()]
+                self.assertEqual(10, len(calls))
+                for call in calls:
+                    self.assertEqual(argv, call[:len(argv)])
+                    self.assertRegex("\n".join(call[len(argv):]), r"(?:^|\n)ask \d$")
+                    self.assertNotIn("whole solution", "\n".join(call))
+                # An empty folder, nothing on stdin, and no file of the real home but the sign-in.
+                self.assertEqual({f"0|0|{files}\n".encode()}, set(self.calls(".env")))
+                path, installed = before[tool]
+                self.assertEqual(installed, path.read_bytes())
+                candidate = installed.replace(b"<!-- shared-prompt:end -->",
+                                              b"Lead with the whole solution.\n<!-- shared-prompt:end -->")
+                self.assertEqual({installed, candidate}, set(self.calls(".system")))
+                # Recorded under this tool alone.
+                self.run_verb(self.file, "--target", tool, "--model", "m2", expected=0, STUB_BAD="exit")
+        self.assertIn("10 answers", self.run_verb(self.file, expected=1).stderr)
+
+    def test_the_sign_in_is_linked_and_a_renewed_one_reaches_the_real_file(self):
+        target = self.install("codex")
+        (target.parent / "auth.json").write_text("old")
+        (target.parent / "config.toml").write_text("model = 'x'")
+        (self.install("copilot").parent / "config.json").write_text('{"user": "operator"}')
+        self.change_prompt()
+        self.run_verb(self.file, "--target", "codex", "--model", "m", "--max-runs", "10", expected=0)
+        self.assertEqual({b"0|0|AGENTS.md auth.json \n"}, set(self.calls(".env")))
+        self.assertEqual("renewed\n", (target.parent / "auth.json").read_text())
+        self.run_verb(self.file, "--target", "copilot", "--model", "m", "--max-runs", "10", expected=0)
+        self.assertEqual({b'{"user": "operator"}'}, set(self.calls(".config.json")))
+
+    def test_gemini_keeps_only_the_sign_in_and_privacy_settings(self):
+        home = self.install("gemini").parent
+        self.change_prompt()
+        kept = {"security": {"auth": {"selectedType": "oauth-personal"}}, "privacy": {"usageStatisticsEnabled": False}}
+        (home / "settings.json").write_text(json.dumps({**kept, "mcpServers": {"x": {"command": "x"}}, "hooks": {}}))
+        (home / "oauth_creds.json").write_text("{}")
+        args = (self.file, "--target", "gemini", "--model", "m", "--max-runs", "10")
+        self.run_verb(*args, expected=0)
+        self.assertEqual({b"0|0|GEMINI.md oauth_creds.json settings.json \n"}, set(self.calls(".env")))
+        for text in self.calls(".settings.json"):
+            given = json.loads(text)
+            self.assertEqual(kept, {name: given[name] for name in kept})
+            self.assertEqual([], given["tools"]["core"])
+            self.assertNotIn("mcpServers", given)
+        asked = len(self.calls())
+        self.file.write_text(json.dumps(patterns_file(6)))
+        for bad in ("{ // a comment\n}", "[]"):
+            (home / "settings.json").write_text(bad)
+            with self.subTest(bad):
+                self.assertIn("settings.json is not a JSON object", self.run_verb(*args, expected=1).stderr)
+        self.assertEqual(asked, len(self.calls()))
+
+    def test_opencode_has_no_tools(self):
+        self.install("opencode")
+        self.change_prompt()
+        self.run_verb(self.file, "--target", "opencode", "--model", "p/m", "--max-runs", "10", expected=0)
+        for text in self.calls(".opencode.json"):
+            self.assertEqual([{"action": "*", "resource": "*", "effect": "deny"}], json.loads(text)["permissions"])
+
+    def test_a_tool_with_no_answer_exits_1_and_keeps_nothing(self):
+        for tool in self.TARGETS:
+            self.install(tool)
+        self.change_prompt()
+        for tool in self.TARGETS:
+            for bad in ("exit", "empty", "text"):
+                if (tool, bad) == ("copilot", "text"):
+                    continue  # its answer is plain text
+                with self.subTest(tool=tool, bad=bad):
+                    done = self.run_verb(self.file, "--target", tool, "--model", "m", "--max-runs", "10",
+                                         expected=1, STUB_BAD=bad)
+                    self.assertIn(f"the {tool} run exited {int(bad == 'exit')} with no answer", done.stderr)
+                    if bad == "exit":
+                        self.assertIn("bad key", done.stderr)
+        self.assertEqual([], list((self.root / "state").rglob("*.json")))
+
+    def test_bad_targets_and_a_missing_model_exit_1(self):
+        self.install("codex")
+        for args, message in ((("--target", "codex"), "--target codex needs --model"),
+                              (("--target", "cursor", "--model", "m"), "unknown target 'cursor'"),
+                              (("--target", ".*", "--model", "m"), "unknown target '.*'"),
+                              (("--target",), "unknown target ''"),
+                              (("--target", "codex", "--model=-x"), "`--model` starts with '-'"),
+                              (("--target=gemini", "--model", "m"), ".gemini/GEMINI.md does not exist")):
+            with self.subTest(args=args):
+                self.assertIn(message, self.run_verb(self.file, *args, expected=1).stderr)
+        self.assertEqual([], self.calls())
+
     def test_extras_reach_both_arms_once(self):
         self.change_prompt()
         self.extra.write_text(f"#!/bin/sh\necho ran >> '{self.root}/ran'\necho '# Mode rules'\n")
@@ -374,7 +562,7 @@ class Entrypoint(Fixture):
 
     def test_help_lists_the_verb(self):
         done = self.run_verb("--help", expected=0)
-        self.assertIn("behaviour FILE [--max-runs N]", done.stdout)
+        self.assertIn("behaviour FILE [--target TOOL --model NAME] [--max-runs N]", done.stdout)
         self.assertIn("p <= 0.05", done.stdout)
 
 
@@ -413,7 +601,7 @@ class Processes(Fixture):
         self.addCleanup(setattr, bh, "RUN_SECONDS", bh.RUN_SECONDS)
         bh.RUN_SECONDS = 6
         with self.assertRaisesRegex(bh.BehaviourError, "did not finish in 6 s"):
-            bh.ask_claude(bh.Call("m", "p", "s"))
+            bh.ask_model(bh.Call("m", "p", "s"), self.root)
         self.assertTrue(self.children())
         self.assert_gone(self.children())
 
@@ -423,7 +611,8 @@ class Processes(Fixture):
             (self.root / name).write_text(name)
         run = subprocess.Popen([sys.executable, str(FOLDER / "behaviour.py"), str(self.file), "--max-runs", "10",
                                 "--installed", str(self.root / "installed"), "--candidate", str(self.root / "candidate"),
-                                "--extra", str(self.root / "extra"), "--store", str(self.root / "store")])
+                                "--extra", str(self.root / "extra"), "--store", str(self.root / "store"),
+                                "--home", str(self.root)])
         self.addCleanup(run.wait)
         self.addCleanup(run.kill)
         end = time.monotonic() + 60
