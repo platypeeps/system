@@ -26,7 +26,7 @@ stage_repos() {
   else
     echo "  local-repo-sync missing from the repo"
   fi
-  config_clone
+  [ -n "$CONFIG_SYNCED" ] || config_clone
   local_blocks
   work_identity
   leak_guards
