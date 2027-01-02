@@ -30,7 +30,7 @@ File an issue in an unmanaged repo only once the operator agrees; map it to one 
 Without `sd today` output in context, run `sd today | head -40` before the first task.
 On the hub, an operator-started session triages open job alerts (`sd reports list --open`) first; builders, teammates and scheduled runs do not. Skip an alert whose latest `night-triage on` note is under 24 h old and starts `claims it`, `filed as` or `waits until`: a run holds or settled it; any other leaves it yours.
 Claim each alert with `sd task note N "claimed: triaging"`: `sd reports` items refuse in_progress; skip one claimed under 24 h ago. Fix it or file an item in its repo; note which.
-`sd reports acknowledge N --resolve-followups` closes every open followup: list them with `sd note list N` and run it only when this session fixed each open followup or explained it in a note with evidence; a followup the operator wrote needs a fix or a passing check. If you only filed an item, cite it and leave the alert open.
+`sd reports acknowledge N --resolve-actions` closes every open action: list them with `sd note list N` and run it only when this session fixed each open action or explained it in a note with evidence; an action the operator wrote needs a fix or a passing check. If you only filed an item, cite it and leave the alert open.
 
 # Verification
 
@@ -92,7 +92,7 @@ Use Archify for diagrams that clarify a key relationship, never as decoration; e
 
 Reach another machine through the database (an item, a note, a setting row or a plugin key), never SSH or a remote session: no reply path; settle a question from local evidence first.
 One exception: ask a live satellite session for a read-only diagnosis; it posts a note on the item, never the record, and changes nothing.
-The session that builds an item enqueues and watches it on its lane host; a hub session does not enqueue a satellite-hosted lane; a lane failure there stays an open followup for a session there.
+The session that builds an item enqueues and watches it on its lane host; a hub session does not enqueue a satellite-hosted lane; a lane failure there stays an open action for a session there.
 A satellite that needs a step on the hub files `sd task add "<request>" --kind followup --ref hub:<host>-<slug>`; a hub session sets it in_progress, does it, notes the answer, closes it; the satellite reads `sd task show N`.
 A satellite session files system or pack work `--belongs-to` that checkout and does not implement it.
 Run a one-off satellite step as a machine-setup stage or job that `refresh.request` runs, its result in the job's report, never by hand.
