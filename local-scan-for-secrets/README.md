@@ -154,6 +154,9 @@ in one place. A folder it cannot read, or a deletion that fails, ends the run
 with exit 1, after the rest is pruned; `mask` still masks first (sd:16718).
 stderr names the session folder and the reason, not the path, as a name can
 hold a credential: run `find <folder> > /dev/null` from `$HOME` to see which.
+`mask` reports build dirs the same way, as a count, a size and a reason: their
+paths name private projects (sd:16828). To list those of one name, run
+`find repos -name node_modules -prune -o -type d -name .next -prune -print`.
 
 `refresh` mode is the inverse of `mask`: after you rotate a key and update
 `~/.bash_profile`, it pushes the new value into the files that are *allowed*

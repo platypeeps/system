@@ -35,6 +35,40 @@ REPO = FOLDER.parent
 SCRIPT = FOLDER / "scan-for-secrets.sh"
 
 
+def setUpModule() -> None:
+    """Every run inherits an empty scratch root, so none reaches a live
+    session's scratchpad; a test that plants one names its own (sd:16827)."""
+    scratch = tempfile.TemporaryDirectory(prefix="s4s-scratch.")
+    unittest.addModuleCleanup(scratch.cleanup)
+    unittest.enterModuleContext(mock.patch.dict(os.environ, S4S_SCRATCH_ROOTS=scratch.name))
+
+
+class ScratchRoots(unittest.TestCase):
+    """sd:16827: `mask --apply` with no S4S_SCRATCH_ROOTS rewrites every live
+    session's scratchpad, as those are not under $HOME (sd:16789)."""
+
+    def test_an_invocation_that_names_no_roots_stays_in_a_disposable_one(self) -> None:
+        # First, as a mask run without it would reach this machine's sessions.
+        default = Path(os.environ.get("S4S_SCRATCH_ROOTS", "/"))
+        self.assertTrue(default.name.startswith("s4s-scratch."), default)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            (root / "home").mkdir()
+            outside = root / "outside/claude-501/project/session/scratchpad/notes.md"
+            outside.parent.mkdir(parents=True)
+            before = "token ghp_" + "Zq7" * 12 + "\n"
+            outside.write_text(before, encoding="utf-8")
+            # $TMPDIR is a root of the script's own default.
+            env = dict(os.environ, HOME=str(root / "home"), SYSTEM_TOOLS_CONFIG=str(root / "config"),
+                       TMPDIR=str(root / "outside"))
+            for roots, kept in (({}, True), ({"S4S_SCRATCH_ROOTS": str(root / "outside")}, False)):
+                with self.subTest(roots=roots):
+                    done = subprocess.run(["sh", str(SCRIPT), "mask", "--apply"], cwd=root, env={**env, **roots},
+                                          capture_output=True, text=True, timeout=120)
+                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                    self.assertEqual(outside.read_text() == before, kept, done.stdout)
+
+
 class RelativeInvocation(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -89,11 +123,7 @@ class CleanupPaths(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name).resolve()
-        # Fixture scratch roots too: without them `mask --apply` rewrites the
-        # machine's real agent scratchpads, which are not under $HOME.
-        (self.home / "scratch").mkdir()
-        self.env = {**os.environ, "HOME": str(self.home), "SYSTEM_TOOLS_CONFIG": str(self.home / "config"),
-                    "S4S_SCRATCH_ROOTS": str(self.home / "scratch")}
+        self.env = {**os.environ, "HOME": str(self.home), "SYSTEM_TOOLS_CONFIG": str(self.home / "config")}
         self.env.pop("S4S_CONF", None)
 
     def cleanup(self, *args: str) -> subprocess.CompletedProcess:
@@ -128,7 +158,7 @@ class CleanupPaths(unittest.TestCase):
         self.file(".codex/shell_snapshots/ten.sh", 10)
         self.assertIn("would prune 1 file(s)", self.cleanup("prune").stdout)
 
-    def test_derived_build_dirs_are_named_and_removed_whole(self) -> None:
+    def test_derived_build_dirs_are_counted_and_removed_whole(self) -> None:
         built = [self.file(f"repos/{name}/.next/out.js").parent for name in ("plain", "with space", "a\nrepos/mine")]
         # What a split plan named in place of the third: `repos/mine/.next`
         # is a build directory too, but this one is the link's target's.
@@ -138,16 +168,34 @@ class CleanupPaths(unittest.TestCase):
         vendored = self.file("repos/plain/node_modules/pkg/.next/out.js")
         dry = self.cleanup("mask")
         self.assertEqual(dry.returncode, 2, dry.stderr)
-        named = [line for line in dry.stdout.splitlines() if "would remove" in line]
-        self.assertEqual(len(named), 3, dry.stdout)
-        self.assertRegex(dry.stdout, r"  would remove repos/with space/\.next \([\d.]+\w\)\n")
-        self.assertRegex(dry.stdout, r"  would remove 'repos/a\\nrepos/mine/\.next' \([\d.]+\w\)\n")
+        self.assertRegex(dry.stdout, r"  would remove 3 build dir\(s\), \d+K \(dry run; add --apply\)\n")
         applied = self.cleanup("mask", "--apply")
         self.assertEqual(applied.returncode, 0, applied.stderr)
-        self.assertIn("  removed 'repos/a\\nrepos/mine/.next'\n", applied.stdout)
+        self.assertIn("  removed 3 build dir(s)\n", applied.stdout)
         self.assertEqual([path for path in built if path.exists()], [])
         self.assertTrue((self.home / "repos/mine/.next").is_symlink())
         self.assertTrue(mine.exists() and vendored.exists())
+
+    def test_no_build_dir_message_shows_the_path_above_it(self) -> None:
+        # sd:16828: a project's folder names are private, and shared output
+        # quoted them, from this script's lines and from rm's own errors.
+        label = "private-label"
+        self.file(f"repos/{label}/gone/.build/out.o")
+        held = self.file(f"repos/{label}/held\nrm: {label}/.next/sub/{label}.js").parent
+        held.chmod(0o555)
+        self.addCleanup(held.chmod, 0o755)
+        dry = self.cleanup("mask")
+        self.assertEqual(dry.returncode, 2, dry.stderr)
+        self.assertRegex(dry.stdout, r"  would remove 2 build dir\(s\), \d+K \(dry run")
+        applied = self.cleanup("mask", "--apply")
+        self.assertEqual(applied.returncode, 1, applied.stdout)
+        self.assertIn("  removed 1 build dir(s)\n", applied.stdout)
+        self.assertRegex(applied.stderr, r"  could not delete a \.next dir in repos: Permission denied")
+        held.chmod(0)
+        unread = self.cleanup("mask")
+        self.assertRegex(unread.stdout, r"  would remove 1 build dir\(s\), at least \d+K \(dry run")
+        for result in (dry, applied, unread):
+            self.assertNotIn(label, result.stdout + result.stderr)
 
     def test_a_deletion_that_fails_is_reported_and_not_counted(self) -> None:
         self.file(".codex/sessions/gone.jsonl", 40)
@@ -719,7 +767,7 @@ class CriticalExcludeNamesADotfile(unittest.TestCase):
             conf = home / "scan.conf"
             conf.write_text(f'S4S_EXTRA_CRITICAL_EXCLUDE_PATHS="{exclude}"\n', encoding="utf-8")
             env = dict(os.environ, HOME=str(home), SYSTEM_TOOLS_CONFIG=str(home / "config"), PATH=path,
-                       S4S_CONF=str(conf), S4S_SCRATCH_ROOTS=str(home / "scratch"))
+                       S4S_CONF=str(conf))
             return subprocess.run(["sh", str(SCRIPT), "critical"], cwd=home, env=env,
                                   capture_output=True, text=True, timeout=300)
 
@@ -762,8 +810,7 @@ class CriticalExcludeKeepsAGlobsOwnReach(unittest.TestCase):
                 for name in self.KEPT + self.SKIPPED:
                     (home / name).parent.mkdir(parents=True, exist_ok=True)
                     (home / name).write_text(f'key = "{self.FAKE}"\n', encoding="utf-8")
-                env = dict(os.environ, HOME=str(home), SYSTEM_TOOLS_CONFIG=str(home / "config"), PATH=path,
-                           S4S_SCRATCH_ROOTS=str(home / "scratch"))
+                env = dict(os.environ, HOME=str(home), SYSTEM_TOOLS_CONFIG=str(home / "config"), PATH=path)
                 env.pop("S4S_CONF", None)
                 result = subprocess.run(["sh", str(SCRIPT), "critical"], cwd=home, env=env,
                                         capture_output=True, text=True, timeout=300)
@@ -851,13 +898,11 @@ class CriticalTargetsAfterAMissingDir(unittest.TestCase):
         for searcher, path in UrlCredentials.SEARCHERS.items():
             with self.subTest(searcher=searcher), tempfile.TemporaryDirectory() as temporary:
                 home = Path(temporary).resolve()
-                (home / "scratch").mkdir()
                 # A target before the config dirs: with none, the list was empty and grep searched all of $HOME.
                 (home / "repos").mkdir()
                 (home / ".codex" / "log").mkdir(parents=True)
                 (home / ".codex" / "log" / "codex-tui.log").write_text(f'key = "{self.FAKE}"\n')
-                env = dict(os.environ, HOME=str(home), SYSTEM_TOOLS_CONFIG=str(home / "config"), PATH=path,
-                           S4S_SCRATCH_ROOTS=str(home / "scratch"))
+                env = dict(os.environ, HOME=str(home), SYSTEM_TOOLS_CONFIG=str(home / "config"), PATH=path)
                 env.pop("S4S_CONF", None)
                 result = subprocess.run(["sh", str(SCRIPT), "critical"], cwd=home, env=env,
                                         capture_output=True, text=True, timeout=300)
@@ -885,12 +930,10 @@ class CriticalSkipsTranscripts(unittest.TestCase):
             home = Path(temporary).resolve()
             (home / ".config" / "shell").mkdir(parents=True)
             (home / ".config" / "shell" / "env.sh").write_text(f'export EXAMPLE_API_KEY="{self.VALUE}"\n')
-            (home / "scratch").mkdir()
             for name in self.TRANSCRIPTS + self.KEPT:
                 (home / name).parent.mkdir(parents=True, exist_ok=True)
                 (home / name).write_text(f'{{"key": "{self.FAKE}", "pasted": "{self.VALUE}"}}\n')
-            env = dict(os.environ, HOME=str(home), SYSTEM_TOOLS_CONFIG=str(home / "config"), PATH=path,
-                       S4S_SCRATCH_ROOTS=str(home / "scratch"))
+            env = dict(os.environ, HOME=str(home), SYSTEM_TOOLS_CONFIG=str(home / "config"), PATH=path)
             env.pop("S4S_CONF", None)
             return subprocess.run(["sh", str(SCRIPT), "critical"], cwd=home, env=env,
                                   capture_output=True, text=True, timeout=300)
@@ -923,12 +966,10 @@ class CriticalAntigravityStepsAreTransient(unittest.TestCase):
     def scan(self, names: list[str], path: str) -> subprocess.CompletedProcess:
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary).resolve()
-            (home / "scratch").mkdir()
             for name in names:
                 (home / name).parent.mkdir(parents=True, exist_ok=True)
                 (home / name).write_text(f"token = {self.FAKE}\n")
-            env = dict(os.environ, HOME=str(home), SYSTEM_TOOLS_CONFIG=str(home / "config"), PATH=path,
-                       S4S_SCRATCH_ROOTS=str(home / "scratch"))
+            env = dict(os.environ, HOME=str(home), SYSTEM_TOOLS_CONFIG=str(home / "config"), PATH=path)
             env.pop("S4S_CONF", None)
             return subprocess.run(["sh", str(SCRIPT), "critical"], cwd=home, env=env,
                                   capture_output=True, text=True, timeout=300)
@@ -1343,8 +1384,7 @@ class MaskRewrite(unittest.TestCase):
 
 class ManualMask(unittest.TestCase):
     """`mask`, which the operator runs by hand, on homes with less in them
-    (sd:1254). A fixture $HOME and fixture scratch roots only: no live file
-    is read or rewritten."""
+    (sd:1254). A fixture $HOME only: no live file is read or rewritten."""
 
     #: Joined here, so this file is not a finding of the repository scan.
     TOKEN = "ghp_" + "Zq7" * 12
@@ -1353,10 +1393,8 @@ class ManualMask(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name).resolve()
         self.home = self.root / "home"
-        (self.root / "scratch").mkdir()
         self.home.mkdir()
-        self.env = dict(os.environ, HOME=str(self.home), SYSTEM_TOOLS_CONFIG=str(self.root / "config"),
-                        S4S_SCRATCH_ROOTS=str(self.root / "scratch"))
+        self.env = dict(os.environ, HOME=str(self.home), SYSTEM_TOOLS_CONFIG=str(self.root / "config"))
         self.env.pop("S4S_CONF", None)
 
     def tearDown(self):
@@ -1558,7 +1596,6 @@ class StoreValues(unittest.TestCase):
         self.root = Path(self._tmp.name).resolve()
         self.home = self.root / "home"
         (self.home / ".config" / "shell").mkdir(parents=True)
-        (self.root / "scratch").mkdir()
         (self.root / "tree").mkdir()
         registry = self.root / "config" / "secrets" / "secrets.list"
         registry.parent.mkdir(parents=True)
@@ -1588,8 +1625,7 @@ class StoreValues(unittest.TestCase):
             else:
                 (self.stub / tool).unlink(missing_ok=True)
         env = dict(os.environ, HOME=str(self.home), SYSTEM_TOOLS_CONFIG=str(self.root / "config"),
-                   PATH=f"{self.stub}:{searcher_path}", S4S_SCRATCH_ROOTS=str(self.root / "scratch"),
-                   FAKE_STORE_VALUE=self.value)
+                   PATH=f"{self.stub}:{searcher_path}", FAKE_STORE_VALUE=self.value)
         env.pop("S4S_CONF", None)
         env.pop("S4S_PAIRS", None)
         env.pop("OP_SERVICE_ACCOUNT_TOKEN", None)

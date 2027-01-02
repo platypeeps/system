@@ -12,6 +12,7 @@ anywhere; the examples below use the in-folder form.
 ./agent-prompt.sh diff                # what each target's block differs by
 ./agent-prompt.sh capture --apply     # pull an in-place edit back into the repo
 ./agent-prompt.sh targets             # resolved paths
+./agent-prompt.sh behaviour FILE      # does this checkout's prompt beat the installed one
 ```
 
 Dry run without `--apply`, like everything else in this repo.
@@ -73,6 +74,37 @@ Run `./agent-prompt.sh refresh` from this folder to preview actual target change
 Back up the listed targets and hash records before an approved `refresh --apply`.
 After applying, run `./agent-prompt.sh status` and confirm each expected target reports `ok`.
 Do not use `--force` to resolve a conflict without separate approval.
+
+## Behaviour check
+
+`behaviour FILE [--max-runs N]` tests whether a prompt change changes what Claude does.
+Run it from the checkout whose prompt you changed.
+Each prompt in FILE is answered once per arm: `installed` is `~/.claude/CLAUDE.md` as it is, `candidate` is the same file with the block this checkout would write.
+`behaviour/design-best-first.json` is the first eval file.
+
+FILE is JSON: `model`, and `prompts`, at least five distinct ones, each an object with `prompt`.
+Score it in one of two ways; a file with both is refused.
+
+- Patterns: each prompt has `must` and `must_not`, lists of regular expressions (case ignored, `^` and `$` match at each line). The arm that passes more checks is better on that prompt.
+- Judge: a top-level `criterion` question, and an optional `judge_model` (default `model`). The judge sees both answers and replies A, B or SAME, then sees them swapped. Only two orders that name the same arm count; else the prompt is `same`. Any other reply is an error.
+
+The candidate beats the installed prompt when a one-sided sign test over the better and worse prompts gives p <= 0.05; `same` prompts are left out.
+Five better and none worse is the least that passes.
+
+Each answer and each judge reply is one paid model run.
+Without `--max-runs` the verb makes none: it prints how many are missing and exits 1.
+It also asks nothing when more are missing than `--max-runs` allows.
+Replies are kept in `~/.local/state/system/agent-prompt/behaviour/` (under `XDG_STATE_HOME` when set), one file each, and a kept one is never asked again.
+They can hold your private rules: do not commit them.
+After a failed run the finished replies stay; run it again to ask for the rest.
+
+Exit codes: 0 beats, 2 not shown to beat, 3 nothing to compare, 1 an error or missing replies.
+
+The runs use `--safe-mode`, which leaves out the text session hooks add.
+To test with that text, copy `behaviour-extra.example` to `<config>/agent-prompt/behaviour-extra`, keep it executable, and print the text there; both arms get it.
+
+Limits: the Claude target only, and the global prompt only, with no project CLAUDE.md.
+The prompt arrives as appended system text, not as the memory file a session loads.
 
 ## Targets
 
