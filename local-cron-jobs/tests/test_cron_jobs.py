@@ -5181,7 +5181,9 @@ class StalledFolderTest(unittest.TestCase):
                 result, runs, log = self.run_job(0, STALL_HANG="1")
                 self.assertEqual((result.returncode, runs), (1, ""), log)
                 self.assertIn(f"\n{line} (macOS holds", log)
-                self.assertIn(f"SD_REPORT_ATTENTION: last error line: {line}", log)
+                # Up to the folder: the alert cuts a long line, and a macOS temporary path is long.
+                shown = line.partition(str(self.vault))[0]
+                self.assertIn(f"SD_REPORT_ATTENTION: last error line: {shown}", log)
 
     def signalled(self, send):
         """The log of a run whose wait hangs until send(runner, bound's pid)."""
