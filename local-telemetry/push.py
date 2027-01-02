@@ -8,7 +8,8 @@ to storage/raw/metrics.jsonl. Sources, each its own resource (service.name):
   hostmetrics receiver would read Docker Desktop's VM, not the load the
   builder cap and the gate's start limit read.
 - sd-workflow: from the workflow database, no new store. Per build that
-  ended, its duration; per item that shipped, its review rounds, cost and
+  ended, its duration; per item that shipped, its review rounds, cost, the
+  count of runs and lane passes with no price (`sd.item.cost.unpriced`), and
   lane wait (build end to ship); now, the gate's holders and waiters. An item
   ships at its `shipped_at`, a publication's, or else when the pack's
   `today.delivered` says its code landed (sd:16691).
@@ -247,11 +248,13 @@ def sd_sources(cursor, errors):
         for item, (at, repo) in shipped.items():
             if item in built:
                 lane.point("sd.item.lane_wait", "s", (int(at) - built[item]) / 1e9, at, item=item, repo=repo)
-            cost = costs.get(item) or {"rounds": 0, "blocking": 0, "lane": 0, "usd": 0.0}
+            cost = costs.get(item) or {"rounds": 0, "blocking": 0, "lane": 0, "usd": 0.0, "unpriced": 0}
             for key in ("rounds", "blocking", "lane"):
                 lane.point(f"sd.item.review_rounds.{key}" if key != "rounds" else "sd.item.review_rounds", "1",
                            cost.get(key), at, item=item, repo=repo)
             lane.point("sd.item.cost", "USD", cost.get("usd"), at, item=item, repo=repo)
+            # The runs and lane passes the amount leaves out: above 0 it is a floor.
+            lane.point("sd.item.cost.unpriced", "1", cost.get("unpriced"), at, item=item, repo=repo)
 
         mark = cursor.get("meter")
         for row in conn.execute(

@@ -41,6 +41,8 @@ class SessionPruneTest(Harness):
     def test_an_unreadable_session_folder_reaches_the_report(self):
         shutil.copytree(FOLDER.parent / "local-scan-for-secrets", self.tmp / "local-scan-for-secrets",
                         ignore=shutil.ignore_patterns("tests", "__pycache__"))
+        # The real script: its scratch roots are this fixture's, not the machine's (sd:16827).
+        self.env["S4S_SCRATCH_ROOTS"] = str(self.tmp / "scratch")
         # The name holds a credential, which neither the log nor the report shows.
         token = "ghp_" + "Zq7" * 12
         shut = self.tmp / "home/.codex/sessions" / token

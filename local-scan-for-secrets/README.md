@@ -128,6 +128,10 @@ fails when it holds a match and passes when it holds none. The count line
 on stdout ends `; N failed`, and one `failed <path>: <reason>` line
 follows it for each such file (sd:13932). The rewrite is in `mask_files.py`.
 
+When `rg` or `grep` fails or cannot read a target, `mask` still masks what it
+found, prints one `== INCOMPLETE` line that names no path, and exits 1, in a
+dry run too (sd:16826).
+
 With no key-like export, `mask` still masks the known patterns and says so on
 stderr. With no target present at all (no history, AI store or scratchpad),
 it searches nothing; it never falls back to the current directory (sd:1254).
@@ -150,6 +154,9 @@ in one place. A folder it cannot read, or a deletion that fails, ends the run
 with exit 1, after the rest is pruned; `mask` still masks first (sd:16718).
 stderr names the session folder and the reason, not the path, as a name can
 hold a credential: run `find <folder> > /dev/null` from `$HOME` to see which.
+`mask` reports build dirs the same way, as a count, a size and a reason: their
+paths name private projects (sd:16828). To list those of one name, run
+`find repos -name node_modules -prune -o -type d -name .next -prune -print`.
 
 `refresh` mode is the inverse of `mask`: after you rotate a key and update
 `~/.bash_profile`, it pushes the new value into the files that are *allowed*

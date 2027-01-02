@@ -15,6 +15,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import unittest
 from pathlib import Path
@@ -46,6 +47,15 @@ echo 'Mach Virtual Memory Statistics: (page size of 16384 bytes)'
 echo 'Pages free:                               10.'
 echo 'Pages inactive:                           5.'
 """
+
+# The cursor check of push.py before sd:16705, at commit 0514b3e1, word for word.
+OLD_CHECK = '''
+for key in ("build", "shipped"):
+    mark = value.get(key)
+    if mark is not None and not (isinstance(mark, list) and len(mark) == 2
+                                 and str(mark[0]).isdigit() and type(mark[1]) is int):
+        sys.exit(f"local-telemetry: FAIL — {path} {key} is not [time, id]; fix or remove it")
+'''
 
 
 class Collector(http.server.BaseHTTPRequestHandler):
@@ -94,8 +104,8 @@ class Push(unittest.TestCase):
                         "(2, 11, 'author', 'build', 'running', '2026-12-01T11:00:00+00:00')")
         self.db.execute("INSERT INTO cost (id, timestamp, provider, bill, window_minutes, used_percent, source) "
                         "VALUES (1, '2026-12-01T09:00:00+00:00', 'codex', 'openai', 10080, 47.0, 'meter')")
-        self.db.execute("INSERT INTO cost (id, timestamp, provider, bill, tokens_in, usd, source) "
-                        "VALUES (2, '2026-12-01T09:00:00+00:00', 'codex', 'openai', 1, 0.01, 'run')")
+        self.db.execute("INSERT INTO cost (id, timestamp, provider, bill, tokens_in, usd, source, pass) "
+                        "VALUES (2, '2026-12-01T09:00:00+00:00', 'codex', 'openai', 1, 0.01, 'run', 'run-1')")
         # One build run that left two blocking review rounds.
         self.db.execute("INSERT INTO runner_run (id, build, run, branch, owner, work_path, retained_path, "
                         "created_at, updated_at, review_round, released_at) VALUES "
@@ -157,6 +167,26 @@ class Push(unittest.TestCase):
         self.assertEqual(got[("sd-workflow", "sd.gate.waiters")][0]["asDouble"], 2.0)
         self.assertEqual(got[("agent-meter", "agent.plan.used_percent")][0]["asDouble"], 47.0)
         self.assertEqual(len(got[("agent-meter", "agent.plan.used_percent")]), 1)
+
+    def test_a_cost_goes_with_the_count_of_its_unpriced_runs(self):
+        # Each item's runs, by what each cost: None is a run with no price.
+        runs = {20: [1.5, 0.5], 21: [1.5, None], 22: [0.0], 23: [None, None]}
+        for item, costs in runs.items():
+            self.item(item, shipped=1, built=2)
+            build = self.db.execute("SELECT id FROM build WHERE item = ?", (item,)).fetchone()["id"]
+            for run, usd in enumerate(costs, 1):
+                self.db.execute("INSERT INTO runner_run (id, build, run, branch, owner, work_path, retained_path, "
+                                "created_at, updated_at, released_at) VALUES "
+                                "(?, ?, ?, 'build/example', 'operator', '/w', '/r', ?, ?, ?)",
+                                (f"{item}-{run}", build, run, *[self.ago(2)] * 3))
+                self.db.execute("INSERT INTO cost (timestamp, provider, bill, tokens_in, usd, source, pass) "
+                                "VALUES (?, 'codex', 'openai', 1, ?, 'run', ?)", (self.ago(2), usd, f"{item}-{run}"))
+        self.db.commit()
+        self.push()
+        # Nothing priced sends no dollar amount: $0 would read as free.
+        self.assertEqual(self.points("sd.item.cost"), {20: [(1.0, 2.0)], 21: [(1.0, 1.5)], 22: [(1.0, 0.0)]})
+        self.assertEqual(self.points("sd.item.cost.unpriced"),
+                         {20: [(1.0, 0.0)], 21: [(1.0, 1.0)], 22: [(1.0, 0.0)], 23: [(1.0, 2.0)]})
 
     def test_a_second_run_sends_no_event_twice(self):
         self.push()
@@ -242,6 +272,40 @@ class Push(unittest.TestCase):
         self.add_build(4, "2026-12-01T10:29:00+00:00")
         self.push()
         self.assertEqual(self.sent(), [4])
+
+    def test_the_readme_rollback_gives_older_code_a_cursor_it_reads(self):
+        self.state = self.home / ".local/state/system/telemetry"
+        path = self.state / "push-cursor.json"
+
+        def old_check():
+            exec(OLD_CHECK, {"value": json.loads(path.read_text(encoding="utf-8")), "path": path, "sys": sys})
+
+        section = (FOLDER / "README.md").read_text(encoding="utf-8").partition("## Rolling back push.py")[2]
+        command = textwrap.dedent(section.partition("```sh\n")[2].partition("   ```")[0])
+        self.item(20, self.merged(5, "a"))
+        # Of one second, the higher id is the newest.
+        self.add_build(9, self.LAST)
+        self.add_build(10, self.LAST)
+        self.push()
+        before = json.loads(path.read_text(encoding="utf-8"))
+        with self.assertRaisesRegex(SystemExit, "build is not \\[time, id\\]"):
+            old_check()
+        # Twice: a second run finds the old shape and changes nothing.
+        for _ in range(2):
+            subprocess.run(["/bin/sh", "-c", command], check=True, env=self.env, timeout=60)
+            old_check()
+            after = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(after, dict(before, build=before["build"][-1], shipped=before["shipped"][-1]))
+        self.assertEqual(after["build"][1], 10)
+        self.assertEqual(list(after["delivered"]), ["20"])
+        self.assertEqual(after["meter"], 1)
+        self.push()
+        self.assertEqual(self.sent() + self.sent("sd.item.cost", "item"), [])
+        # A source with no event yet has an empty list.
+        path.write_text(json.dumps(dict(before, shipped=[])), encoding="utf-8")
+        subprocess.run(["/bin/sh", "-c", command], check=True, env=self.env, timeout=60)
+        old_check()
+        self.assertNotIn("shipped", json.loads(path.read_text(encoding="utf-8")))
 
     def test_the_cursor_holds_the_last_minutes_alone(self):
         for build in range(100, 120):

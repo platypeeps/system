@@ -395,6 +395,11 @@ class RankAgainstAStubJev(unittest.TestCase):
             ("an indented one ended by a block", "- step\n  ```\n  code\n~~~\n### x\n~~~", findings),
             # Text left of the fence can end the list, and the code with it.
             ("text ends the list", f"- a\n  ```\n  b\n\ntext\n  ```\n{example}\n  ```\n  ```\n  ```", guess),
+            # A list item wrapped back to column 0 holds a fence that closes
+            # further in, or further out, than it opened (sd:16792).
+            ("a wrapped item, closed further in", "- a claim that\nwraps\n  ```sh\n  code\n    ```", findings),
+            ("a wrapped item, closed by a tab", "1. a claim that\nwraps\n   ```sh\n   code\n\t```", findings),
+            ("a wrapped item, closed further out", "- a claim that\nwraps\n    ```sh\n    code\n  ```", findings),
             # Four columns in, a fence line is code and the block goes on.
             ("a closer too far in", f"  ```\n    ```\n{example}\n  ```\n  ```\n  ```", guess),
         ):
