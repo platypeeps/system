@@ -104,7 +104,7 @@ VERBS="setup update capture status doctor test upgrade upgrade-report decommissi
 # session, while 700 on the parent keeps the whole subtree unreachable to other
 # local accounts no matter what mode the tool picks. Paths are relative to
 # $HOME and skipped when absent, so the list can cover both machines.
-HARDEN_DIRS=".codex .claude .gemini .aws .config/gh .config/gcloud .ssh .prism .gito .copilot"
+HARDEN_DIRS=".codex .claude .gemini .aws .config/gh .config/gcloud .ssh .gito .copilot"
 
 # Spotlight's privacy list (System Settings > Spotlight > Search Privacy) is
 # the `Exclusions` array in the data volume's VolumeConfiguration.plist. Apple
@@ -166,12 +166,12 @@ FORCE=0
 # A command under .local/bin/ is a per-profile extra, not an entry here:
 # dotfile_list adds each one the profile's or common's folder carries
 # (sd:11269); examples/dotfiles/work/.local/bin/sdm-login is one.
-DOTFILES=".zshrc .zshenv .zprofile .bash_aliases .gitconfig .gitignore_global .ssh/config .config/gh/config.yml .prism/.env .gito/.env .aws/config .vale.ini .config/ponytail/config.json"
+DOTFILES=".zshrc .zshenv .zprofile .bash_aliases .gitconfig .gitignore_global .ssh/config .config/gh/config.yml .gito/.env .aws/config .vale.ini .config/ponytail/config.json"
 # Dotfiles installed 0600 rather than with cp's default mode. Not because
 # they hold secrets — capture refuses those — but because they sit where a
 # secret would go, and a world-readable ~/.gito/.env is how the last one
 # started.
-DOTFILES_PRIVATE=".prism/.env .gito/.env .ssh/config .zshenv .aws/config"
+DOTFILES_PRIVATE=".gito/.env .ssh/config .zshenv .aws/config"
 DOTFILES_DENY=".bash_profile"
 
 # Per-folder .env files this repo's tools read. Unlike DOTFILES these are not
@@ -755,8 +755,8 @@ for a in "$@"; do
   upgrade-report   cron flavor of upgrade: always applies, prints what got
                    upgraded / what failed / what is still outdated, with the
                    ai-apps inventory capture, the workspace server's
-                   update, the updates of the MCP servers, kev, llama.cpp
-                   and prism, and the Claude Code and python paths that moved
+                   update, the updates of the MCP servers, kev and
+                   llama.cpp, and the Claude Code and python paths that moved
                    and drop their macOS grants; when nothing is outdated
                    it only runs the capture and those updates;
                    each leftover or failed step prints one

@@ -658,8 +658,8 @@ class EnvFile(unittest.TestCase):
         self.assertEqual(set(), snapshots, out)
         sourced, out = files(r'^[^#]*(^|[;&|[:space:]])\. "?\$[^ ]*(ENV_FILE|\.env)\b')
         allowed = {
-            # Third-party tools' own files, outside the config root (CLAUDE.md deviations).
-            "local-gito/gito.sh", "local-prism/prism.sh",
+            # A third-party tool's own file, outside the config root (CLAUDE.md deviations).
+            "local-gito/gito.sh",
         }
         self.assertLessEqual(sourced, allowed, out)
 

@@ -71,13 +71,22 @@ def warn(message: str) -> None:
     sys.stderr.write(f"adversarial-gate: rank: {message}\n")
 
 
-def headings(lines):
+def closes(fence, line):
+    """Whether `line` is a bare fence of `fence`'s character, as long or longer."""
+    f = FENCE.match(line)
+    return bool(f) and f.group(1).startswith(fence) and not f.group(2).strip(" \t")
+
+
+def headings(lines, past=False):
     """((level, line) per ATX heading outside a code block, whether that is sure).
 
     A bare fence of the opening character, as long or longer, ends a block. This
     reads no lists, so it cannot always tell where an indented fence ends: text
     left of it may end its list, a fence right of it may be code. Then, and for
     a block left open, the headings are a best guess (sd:16729).
+
+    A heading or a fence at column 0 ends an indented block. With `past`, it is
+    code if the block's closer follows, and so is a `# comment` (sd:16841).
     """
     heads = []
     sure = True
@@ -92,13 +101,13 @@ def headings(lines):
         m = HEADING.match(line)
         if fence:
             sure = sure and column >= inset
-            closes = f and f.group(1).startswith(fence) and not f.group(2).strip(" \t")
-            if closes and (inset or column <= 3):
+            if closes(fence, line) and (inset or column <= 3):
                 sure = sure and column <= max(inset, 3)
                 fence = ""
                 continue
-            # A heading or a fence at column 0 ends an indented block.
             if not inset or column or not (f or m):
+                continue
+            if past and (m and m.group(1) == "#" or any(closes(fence, later) for later in lines[i + 1:])):
                 continue
             fence = ""
         if f:
@@ -108,13 +117,13 @@ def headings(lines):
     return heads, sure and not fence
 
 
-def blocks(lines):
+def blocks(lines, past=False):
     """(level, start, end) per ATX heading, the block holding its subheadings.
 
     A block runs to the next heading of the same level or shallower, so moving
     one moves what sits under it. Headings inside a fenced code block are text.
     """
-    heads, _ = headings(lines)
+    heads, _ = headings(lines, past)
     out = []
     for n, (level, start) in enumerate(heads):
         end = len(lines)
@@ -127,7 +136,16 @@ def blocks(lines):
 
 
 def finding_blocks(lines):
-    """The heading level that carries findings, and the findings at it.
+    """The findings, by the reading of indented code blocks that keeps the most.
+
+    The two readings of `headings` differ only where it is not sure. A tie goes
+    to the one that reads past a heading: an example is no finding (sd:16841).
+    """
+    return max((findings_read(lines, past) for past in (True, False)), key=len)
+
+
+def findings_read(lines, past):
+    """The findings at the heading level that carries them.
 
     A numbered `###` heading is the finding heading the lenses ask for, so
     that level wins: a parent only holds its finding's confidence (sd:16721).
@@ -135,7 +153,7 @@ def finding_blocks(lines):
     the shallower level, the whole finding rather than a section of one.
     """
     tagged = {}
-    for level, start, end in blocks(lines):
+    for level, start, end in blocks(lines, past):
         if CONFIDENCE.search("\n".join(lines[start:end])):
             tagged.setdefault(level, []).append((start, end))
     if not tagged:

@@ -319,10 +319,12 @@ print(json.dumps({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
   # message has already been delivered and filtered. Racing it would be
   # unreliable; re-adding after the fact cannot lose.
   labels='"IMPORTANT", "INBOX"'
+  # The whole line, "  • <name> (ID: <id>)": a nested label may end in the same
+  # name (sd:16853).
   lid=""
   if [ -n "$FOLLOWUP_LABEL" ]; then
     lid=$(mcp_call "$url" "$sid" 3 "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"list_gmail_labels\",\"arguments\":{\"user_google_email\":\"$EMAIL_FROM\"}}}" \
-      | sed -n "s/.*$(printf '%s' "$FOLLOWUP_LABEL" | sed 's/[][\.*^$/]/\\&/g') (ID: \(Label_[0-9A-Za-z_]*\)).*/\1/p" | head -1)
+      | sed -n "s/^ *• $(printf '%s' "$FOLLOWUP_LABEL" | sed 's/[][\.*^$/]/\\&/g') (ID: \(Label_[0-9A-Za-z_]*\))\$/\1/p" | head -1)
   fi
   if [ -n "$lid" ]; then
     labels="\"$lid\", $labels"

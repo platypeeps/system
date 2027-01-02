@@ -1,6 +1,6 @@
 """The weekly tool updates of machine-setup.sh upgrade-report (sd:16256).
 
-MCP servers in ~/.local/mcp-servers, kev, llama.cpp and prism: each new copy
+MCP servers in ~/.local/mcp-servers, kev and llama.cpp: each new copy
 is proven before it replaces the one in use; kev, which has one checkout,
 goes back to its old commit instead. A tool this machine lacks says nothing.
 Each other tool prints `<tool>: <what happened>`, or `FAILED <tool>: <why>`,
@@ -42,7 +42,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 import system_tools_config  # noqa: E402
 
-RELEASE = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 #: Oldest first; initialize asks for the last.
 #: shortcut: 2026-07-28 has no initialize, so a server that speaks only that stays; ask server/discover then.
 PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18")
@@ -54,7 +53,6 @@ MAX_LOAD = 24
 KEV_WAIT, KEV_POLL = 300, 5
 #: The commit kev ran before an update that no run has proven yet.
 KEV_BEFORE = "refs/kev/before"
-PRISM_BRANCH = "refs/heads/local/patches"
 #: perl replaces the shell, so a TERM to the child ends the command's group.
 BOUNDED = ('. "$1/lib/bounded.sh"; . "$1/lib/github_https.sh"; st_github_https; limit=$2; shift 2; '
            'exec perl -e "$ST_BOUNDED" "$limit" "$ST_BOUNDED_DEFAULT_GRACE" "$@"')
@@ -116,10 +114,10 @@ def discard(path: Path) -> None:
         path.unlink(missing_ok=True)
 
 
-def recover(live: Path, keep: bool = False) -> None:
+def recover(live: Path) -> None:
     """Put back the copy an unproven swap() set aside, and drop LIVE's box.
 
-    With KEEP the unproven copy is set aside too: it was in use, so it may hold state.
+    The unproven copy is set aside too: it was in use, so it may hold state.
     """
     box = live.with_name(f".{live.name}{BOX}")
     if not os.path.lexists(box):
@@ -134,16 +132,14 @@ def recover(live: Path, keep: bool = False) -> None:
     if os.path.lexists(old):
         if os.path.lexists(live):
             # A file written into the copy in use moves its mtime, so only the inode, first, tells.
-            known = slice(1 if keep else 2)
-            if identity(live).split()[known] != (box / "placed").read_text().split()[known]:
+            if identity(live).split()[0] != (box / "placed").read_text().split()[0]:
                 raise Failed(f"{live} is not the copy an unproven update put there; the old copy is {old}")
             try:
-                aside = set_aside(live) if keep else box / "new"
+                aside = set_aside(live)
             except Failed as why:
                 raise Failed(f"{why}; until then the old copy is in {box.name}/old") from None
             live.rename(aside)
-            if keep:
-                print(f"{live}: the unproven copy that was in use is now {aside}{until(aside)}", flush=True)
+            print(f"{live}: the unproven copy that was in use is now {aside}{until(aside)}", flush=True)
         old.rename(live)
     # The mark goes last: without it the next run would refuse what is left.
     for entry in box.iterdir():
@@ -154,7 +150,7 @@ def recover(live: Path, keep: bool = False) -> None:
 
 
 @contextlib.contextmanager
-def staged(live: Path, keep: bool = False) -> Iterator[Path]:
+def staged(live: Path) -> Iterator[Path]:
     """A new box beside LIVE; recover() ends it, swapped or not."""
     box = live.with_name(f".{live.name}{BOX}")
     box.mkdir()
@@ -162,7 +158,7 @@ def staged(live: Path, keep: bool = False) -> Iterator[Path]:
         (box / MARK).touch()
         yield box
     finally:
-        recover(live, keep)
+        recover(live)
 
 
 def set_aside(live: Path) -> Path:
@@ -175,18 +171,17 @@ def set_aside(live: Path) -> Path:
     return Path(tempfile.mkdtemp(prefix=time.strftime("%Y-%m-%d-"), dir=kept))
 
 
-def swap(live: Path, box: Path, check: Callable[[], object], keep: bool = False) -> Path:
+def swap(live: Path, box: Path, check: Callable[[], object]) -> Path:
     """Move BOX's new copy to LIVE; until CHECK passes, recover() undoes it.
 
-    Returns where the old copy is: set aside with KEEP, else in BOX, which goes.
+    Returns where the old copy is set aside.
     """
-    if keep:
-        set_aside(live).rmdir()  # a refusal comes here, before anything moved
+    set_aside(live).rmdir()  # a refusal comes here, before anything moved
     (box / "placed").write_text(identity(box / "new"))
     live.rename(box / "old")
     (box / "new").rename(live)
     check()
-    aside = set_aside(live) if keep else box / "done"
+    aside = set_aside(live)
     # Renamed first: recover() must never put back a half-deleted copy.
     (box / "old").rename(aside)
     return aside
@@ -395,7 +390,7 @@ def venv_install(folder: Path, new: Path, moves: list[tuple[str, str, str]]) -> 
 
 
 def mcp_server(state: Path, folder: Path) -> str:
-    recover(folder, keep=True)
+    recover(folder)
     held = {entry.name for entry in folder.iterdir()} - {".DS_Store"}
     if "package.json" in held:
         find, install, own = npm_moves, npm_install, {"package.json", "package-lock.json", "node_modules"}
@@ -439,13 +434,13 @@ def mcp_server(state: Path, folder: Path) -> str:
         loses_nothing(box / "old")
 
     try:
-        with staged(folder, keep=True) as box:
+        with staged(folder) as box:
             (box / "new").mkdir()
             install(folder, box / "new", moves)
             prove(box / "new")
             # Read again: the old copy, started above or by a client, may have written its state here.
             loses_nothing(folder)
-            aside = swap(folder, box, prove_in_place, keep=True)
+            aside = swap(folder, box, prove_in_place)
     except Failed as why:
         if os.path.lexists(box):  # recover() refused
             raise Failed(f"{move} not proven and not undone: {why}") from None
@@ -557,7 +552,7 @@ def llama() -> str:
     live = repo / "build/bin"
     if not live.parent.is_dir():
         return ""
-    recover(live, keep=True)
+    recover(live)
     if not (live / "llama-server").exists():
         return ""
     head = git(repo, "rev-parse", "HEAD")
@@ -582,14 +577,14 @@ def llama() -> str:
             raise Failed(f"these devices are gone: {', '.join(sorted(devices - found))}")
 
     try:
-        with staged(live, keep=True) as box:
+        with staged(live) as box:
             run(3600, "nice", "-n", "19", "env", f"LLAMA_DIR={repo}", f"LLAMA_BUILD_DIR={box / 'build'}",
                 "LLAMA_BUILD_JOBS=6", "sh", ROOT / "local-llama-cpp/llama-cpp.sh", "build")
             (box / "build/bin").rename(box / "new")
             keep_rest(live, box / "new")
             prove(box / "new")
             # What is written there after keep_rest() is only in the copy set aside.
-            aside = swap(live, box, lambda: prove(live), keep=True)
+            aside = swap(live, box, lambda: prove(live))
     except Failed as why:
         if os.path.lexists(box):  # recover() refused
             raise Failed(f"{move} not proven and not undone: {why}") from None
@@ -597,88 +592,11 @@ def llama() -> str:
     return f"updated {move}; {aside_note(aside)}"
 
 
-# prism
-
-def prism_version(binary: Path) -> str:
-    said = re.fullmatch(r"prism version (\S+)", run(60, binary, "version").strip())
-    if not said:
-        raise Failed(f"{binary.name} names no prism version")
-    return said[1]
-
-
-def prism_merge(repo: Path, before: str, tag: str) -> str:
-    """TAG merged into the local branch, as a commit no ref holds yet."""
-    if f"branch {PRISM_BRANCH}" in git(repo, "worktree", "list", "--porcelain").splitlines():
-        raise Failed("local/patches is checked out, so its files would not follow the merge")
-    tree = subprocess.run(["git", "-C", str(repo), "merge-tree", "--write-tree", "--name-only", "--no-messages",
-                           before, f"refs/tags/{tag}"], capture_output=True, encoding="utf-8", errors="replace")
-    lines = tree.stdout.splitlines()
-    if tree.returncode == 1:
-        raise Failed(f"it conflicts in {', '.join(lines[1:])}")
-    if tree.returncode:
-        raise Failed(f"git merge-tree exited {tree.returncode}", tree.stderr)
-    return git(repo, "commit-tree", lines[0], "-p", before, "-p", f"refs/tags/{tag}^{{commit}}",
-               "-m", f"chore: merge upstream {tag} into local/patches")
-
-
-def prism() -> str:
-    binary = Path(os.environ.get("PRISM_BIN") or Path.home() / "repos/ai/prism/prism")
-    repo = binary.parent
-    if not (repo / ".git").exists():
-        return ""
-    recover(binary)
-    before = ref(repo, PRISM_BRANCH)
-    if not before or not binary.exists():
-        return ""
-    # The swap deletes what is here, so it must be a prism.
-    if binary.is_symlink() or not binary.is_file():
-        raise Failed(f"{binary} is no regular file; no update")
-    git(repo, "fetch", "-q", "--tags", "upstream")
-    tags = [tag for tag in git(repo, "tag").split() if RELEASE.fullmatch(tag)]
-    if not tags:
-        raise Failed("its checkout has no vX.Y.Z tag")
-    tag = max(tags, key=lambda name: [int(part) for part in name[1:].split(".")])
-    merged = tag in git(repo, "tag", "--merged", before).split()
-    try:
-        old = prism_version(binary)
-    except Failed as why:
-        raise Failed(f"the binary in use gives nothing to compare with; build it by hand: {why}") from None
-    # A merge made by hand, or a run that died after it, leaves an old binary.
-    if merged and old == tag[1:]:
-        return f"up to date at {old}"
-
-    def prove(place: Path) -> None:
-        said = prism_version(place)
-        if said != tag[1:]:
-            raise Failed(f"the new build says version {said}")
-
-    try:
-        after = before if merged else prism_merge(repo, before, tag)
-        with staged(binary) as box:
-            tree, new = box / "tree", box / "new"
-            git(repo, "worktree", "add", "-q", "--force", "--detach", str(tree), after)
-            try:
-                run(1800, "nice", "-n", "19", "go", "test", "-p", "6", "./...", cwd=tree)
-                run(900, "nice", "-n", "19", "go", "build", "-p", "6", "-o", new, "./cmd/prism", cwd=tree)
-            finally:
-                git(repo, "worktree", "remove", "--force", str(tree))
-            prove(new)
-            git(repo, "update-ref", PRISM_BRANCH, after, before)
-            try:
-                swap(binary, box, lambda: prove(binary))
-            except BaseException:
-                git(repo, "update-ref", PRISM_BRANCH, before, after)
-                raise
-    except Failed as why:
-        raise Failed(f"{old} -> {tag[1:]} not installed, branch and binary stay: {why}", why.output) from None
-    return f"updated {old} -> {tag[1:]}"
-
-
 def update_all(state: Path) -> int:
     updates: list[tuple[str, Callable[[], str]]] = [
         ("old copies", expire),
         *((f"mcp {folder.name}", partial(mcp_server, state, folder)) for folder in mcp_folders()),
-        ("kev", kev), ("llama.cpp", llama), ("prism", prism)]
+        ("kev", kev), ("llama.cpp", llama)]
     code = 0
     for tool, update in updates:
         try:
