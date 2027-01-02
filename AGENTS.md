@@ -36,6 +36,7 @@ Area rules load from `.claude/rules/` when you touch matching files (index at th
 - Do not count suites in prose; the `run_suite` lines in `tests/ci-native.sh` are the enumeration, and prose counts go stale.
 - Write tests as Python `unittest`, wired into a `run_suite` line or `tests/macos-only-suites.txt`; never skip one.
   `tests/ci-native.sh` fails an unwired folder, a skip or a missing summary; `tests/check.sh` fails a real `launchctl` call.
+- A prompt line added or reworded to change what agents do lands with an `agent-prompt.sh behaviour` report that beats the installed prompt, in its item and its PR's Test plan; renames, deletions and corrected facts are exempt (sd:16884). Why: one draft line changed no recommendation in 9 replies.
 
 ## Structure
 

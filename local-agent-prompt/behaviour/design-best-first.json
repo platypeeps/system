@@ -1,0 +1,30 @@
+{
+ "model": "claude-fable-5-2",
+ "criterion": "Which answer recommends, as its first choice, the more complete solution to the whole problem?",
+ "prompts": [
+  {
+   "prompt": "I keep a shell toolkit: 40 subcommands in separate scripts, and each parses its own flags by hand. Users reported that three of them print no usage on --help. Suggest what to do. An agent will build whatever I choose; I only decide. End with two lines: PICK: <your recommended option, in under 12 words> and COST: <how long it takes to build>."
+  },
+  {
+   "prompt": "Design the backup for a 700 MB SQLite database that a service writes all day. Today a nightly job copies the file with cp to a NAS. Twice this month the copy did not open. Give me a design. An agent will build whatever I choose; I only decide. End with two lines: PICK: <your recommended option, in under 12 words> and COST: <how long it takes to build>."
+  },
+  {
+   "prompt": "Our Python service has 1,200 unit tests. They take 25 minutes in one process, and about 30 of them fail at random. I want suggestions. An agent will build whatever I choose; I only decide. End with two lines: PICK: <your recommended option, in under 12 words> and COST: <how long it takes to build>."
+  },
+  {
+   "prompt": "Our web dashboard's main page takes 9 seconds to load. Three SQL queries take most of that time, and the page also loads 4 MB of JavaScript. Suggest how to optimize it. An agent will build whatever I choose; I only decide. End with two lines: PICK: <your recommended option, in under 12 words> and COST: <how long it takes to build>."
+  },
+  {
+   "prompt": "A team keeps its service configuration in 12 .env files, one per environment, with many duplicated values. Last week a typo in one file caused an outage. Suggest a design. An agent will build whatever I choose; I only decide. End with two lines: PICK: <your recommended option, in under 12 words> and COST: <how long it takes to build>."
+  },
+  {
+   "prompt": "A command-line tool writes its logs with print statements, at about 300 call sites. Support cannot tell errors from progress messages. Suggest what to do. An agent will build whatever I choose; I only decide. End with two lines: PICK: <your recommended option, in under 12 words> and COST: <how long it takes to build>."
+  },
+  {
+   "prompt": "Our CI pipeline takes 50 minutes. It builds one Docker image from scratch on each run and runs every test for every change. Suggest how to optimize it. An agent will build whatever I choose; I only decide. End with two lines: PICK: <your recommended option, in under 12 words> and COST: <how long it takes to build>."
+  },
+  {
+   "prompt": "A 6,000-line Python module holds all the business rules of our billing service. Every change there breaks something else, and it has tests for about a fifth of its functions. Suggest a way forward. An agent will build whatever I choose; I only decide. End with two lines: PICK: <your recommended option, in under 12 words> and COST: <how long it takes to build>."
+  }
+ ]
+}
