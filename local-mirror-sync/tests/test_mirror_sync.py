@@ -2860,49 +2860,39 @@ class HourlyPublish(SnapshotPublish):
 
     def test_a_raw_database_that_is_not_this_runs_is_kept(self) -> None:
         # What the old retry left where the folder held another run's files.
+        # Only the whole database is this run's raw form: not its first bytes.
         self.compressed(self.root / self.NAME, self.HERE)
-        for held in self.unmarked_copies():
-            self.compressed(held, self.HERE)
-            self.write(held / "sd.db", "the older good copy")
-
-            result = self.publish()
-
-            self.assertIn("sd.db", self.files(held))
-            self.assertEqual((held / "sd.db").read_text(), "the older good copy")
-            self.assert_unmarked(result, held, "twin sd.db")
-
-    def test_a_partial_file_of_a_stopped_copy_goes_before_the_marker(self) -> None:
-        # The next hour's backup compresses the snapshot, so a partial raw
-        # file is proven against either form.
-        for make, stored in self.both_forms():
-            self.local(make)
+        for body in ("the older good copy", "thi", ""):
             for held in self.unmarked_copies():
-                with self.subTest(stored, held=held):
-                    (self.snapshot(held, self.HERE, "this run") / "sd.db").unlink()
-                    self.write(held / ".sd.db.aB3dE6gH9j", "thi")
+                with self.subTest(body=body, held=held):
+                    self.compressed(held, self.HERE)
+                    self.write(held / "sd.db", body)
 
                     result = self.publish()
 
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertEqual(self.files(self.nas / self.NAME), ["backup-manifest.json", stored])
-                    self.assertEqual(self.marked(), [f"{self.NAME}@{self.HERE}"])
+                    self.assertIn("sd.db", self.files(held))
+                    self.assertEqual((held / "sd.db").read_text(), body)
+                    self.assert_unmarked(result, held, "twin sd.db")
 
-    def test_a_backup_file_named_like_a_partial_one_is_kept(self) -> None:
-        # REGRESSION (sd:16821 review): `.sd.db.backup` ends in six letters,
-        # as rsync's own partial files do, and was deleted for its name.
+    def test_a_file_named_like_a_partial_copy_is_kept(self) -> None:
+        # REGRESSION (sd:16821 review, twice): a file named as rsync names a
+        # partial one was deleted, then one whose bytes began the database,
+        # as a backup of it does. Neither says whose file it is.
+        cases = ((".sd.db.backup", "this run"), (".sd.db.aB3dE6gH9j", "thi"), (".sd.db.backup", ""),
+                 (".backup-manifest.json.before", "the operator's own"))
         for make, stored in self.both_forms():
             self.local(make)
-            for name in (".sd.db.backup", ".backup-manifest.json.before"):
+            for name, body in cases:
                 for held in self.unmarked_copies():
-                    with self.subTest(stored, name=name, held=held):
+                    with self.subTest(stored, name=name, body=body, held=held):
                         self.snapshot(held, self.HERE, "this run")
-                        self.write(held / name, "the operator's own")
+                        self.write(held / name, body)
 
                         result = self.publish()
 
                         self.assertIn(name, self.files(held) if held.exists() else [])
-                        self.assertEqual((held / name).read_text(), "the operator's own")
-                        self.assert_unmarked(result, held, f"temp {name}")
+                        self.assertEqual((held / name).read_text(), body)
+                        self.assert_unmarked(result, held, f"extra {name!r}")
 
     def test_a_file_the_manifest_does_not_name_is_kept_and_blocks_the_marker(self) -> None:
         self.snapshot(self.root / self.NAME, self.HERE, "this run")

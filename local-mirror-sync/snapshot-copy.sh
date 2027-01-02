@@ -32,13 +32,12 @@ check() { d=$(differs "$1" "$1"); [ -n "$d" ] || hashed "$1" "$1"; }
 
 unlike() { bad=1; echo "!!! $1 does not match its manifest ($(printf "%s\n" "$2" | head -n 1)); not marked" >&2; }
 
-# Delete $2/$3, the database's other form or what a stopped rsync left, only
-# when its bytes begin the file of $1 it was made from: a name proves nothing,
-# and a file with any other byte may be the only one (sd:16821).
+# Delete $2/$3, the raw database beside its compressed form, only when the
+# compressed one of $1, which hashed names in db, unpacks to exactly its bytes.
+# A name proves nothing, nor do first bytes: any other file may be the only
+# copy of something, so the job deletes no other file (sd:16821).
 drop() {
-  from=$(python3 -I "$P" source "$3" < "$1/backup-manifest.json") || return 0
-  within 600 sh -c "python3 -I \"\$1\" begins \"\$2\" < \"\$3\" 3< \"\$4\"" \
-    sh "$P" "${from%% *}" "$2/$3" "$1/${from#* }" || return 0
+  within 600 sh -c "python3 -I \"\$1\" unpacks < \"\$2\" 3< \"\$3\"" sh "$P" "$2/$3" "$1/${db#* }" || return 0
   share rm -f "$2/$3"
 }
 
@@ -52,14 +51,14 @@ settle() {
   check "$1"
   [ -z "$d" ] || { unlike "$1" "$d"; return 0; }
   d=$(differs "$1" "$2")
-  spare=$(printf "%s\n" "$d" | sed -nE "s/^(twin|temp) //p")
-  case "$d" in *"twin "*)
+  twin=$(printf "%s\n" "$d" | sed -n "s/^twin //p")
+  if [ -n "$twin" ]; then
     MIRROR_SYNC_PAIRS="$1|$2|/backup-manifest.json" sh "$M" sync
     hashed "$1" "$2"
-    [ -z "$d" ] || { unlike "$2" "$d"; return 0; } ;;
-  esac
+    [ -z "$d" ] || { unlike "$2" "$d"; return 0; }
+  fi
   MIRROR_SYNC_PAIRS="$1|$2" sh "$M" sync
-  [ -z "$spare" ] || printf "%s\n" "$spare" | while IFS= read -r f; do drop "$1" "$2" "$f"; done
+  [ -z "$twin" ] || drop "$1" "$2" "$twin"
   check "$2"
   [ -z "$d" ] || { unlike "$2" "$d"; return 0; }
   whole=1

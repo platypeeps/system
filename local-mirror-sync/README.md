@@ -80,12 +80,15 @@ the same way before it copies (sd:16821). `sd-db` compresses an older
 snapshot, so the next try can find `sd.db` on the NAS and `sd.db.zst` on the
 local disk. The job then copies `sd.db.zst`, checks it against the manifest's
 hash, replaces the manifest and deletes `sd.db` last, so a stop at any step
-keeps a usable copy. It deletes that `sd.db`, or the partial file of a
-stopped rsync, only when its bytes begin this snapshot's own file; a name
-alone proves nothing. Any other file the manifest does not name stays, and
-the job fails without a marker, as it does for a folder that holds files and
-no manifest. The job skips a
-snapshot named 7 days back or more, which the NAS prune deletes. The
+keeps a usable copy. It deletes that `sd.db` only when `sd.db.zst` unpacks
+to exactly its bytes, and it deletes no other file: a name proves nothing,
+nor do a file's first bytes. Any other file the manifest does not name
+stays, and the job fails without a marker, as it does for a folder that
+holds files and no manifest. That includes a partial `.sd.db.<random>` file,
+which rsync leaves only when it is killed outright or the share drops;
+delete it by hand, and the next run marks the copy. The job skips a
+snapshot named 7 days back or more, which the NAS prune deletes. That
+`sd.db` apart, the
 job deletes nothing in `.incoming`, and its share steps outside mirror-sync
 run under `MIRROR_SYNC_PROBE_TIMEOUT`, exiting 75 when the share hangs. That
 copy is the 1-hour recovery point a failover restores from; the nightly copy
