@@ -17,7 +17,6 @@ Linked tools:
 | --- | --- |
 | `repo-sync` | `local-repo-sync/repo-sync.sh` |
 | `gito` | `local-gito/gito.sh` |
-| `prism` | `local-prism/prism.sh` |
 | `mac-utils` | `local-mac-utils/mac-utils.sh` |
 | `notify` | `local-notify/notify.sh` |
 | `agent-prompt` | `local-agent-prompt/agent-prompt.sh` |
@@ -95,7 +94,6 @@ this repo, so anything you hand-wrote survives.
 | --- | --- | --- |
 | `repo-sync` | `git`, an SSH key on GitHub | Clones over `git@github.com:`. Run `mac-utils addkey` once; it keeps the passphrase in the keychain, so `repo-sync nightly` can load the key after a reboot. Check the machine profile with `repo-sync list` before the first `repo-sync sync`. |
 | `gito` | [`uv`](https://docs.astral.sh/uv/) (for `uvx`) | Credentials go in `~/.gito/.env`, or export `OPENAI_API_KEY`. Run `gito setup` for the interactive path. |
-| `prism` | a checkout at `~/repos/ai/prism` with a built `prism` binary | Override the location with `PRISM_BIN`. Config in `~/.prism/.env`. |
 | `mac-utils` | macOS | `flushdns` and `resetvideo` call `sudo`. |
 | `notify` | `curl`, macOS | ntfy channel needs `NTFY_TOPIC` — see `local-notify/.env.example`. |
 | `ha-mcp` | `npx` (Node), `HA_TOKEN` | Bridges Home Assistant's MCP endpoint to stdio. `HA_TOKEN` normally comes from `~/.config/shell/env.sh`; `ha-mcp check` verifies the connection. |
@@ -103,8 +101,8 @@ this repo, so anything you hand-wrote survives.
 
 ## Gotchas
 
-- Secrets stay out of this repo: `~/.gito/.env` and `~/.prism/.env` are read at
-  runtime from `$HOME` and are never tracked here.
+- Secrets stay out of this repo: `~/.gito/.env` is read at
+  runtime from `$HOME` and is never tracked here.
 - `repo-sync` picks its profile automatically — the profile machine-setup
   recorded, else `work` if `REPO_SYNC_WORK_ROOT` (or `SYSTEM_TOOLS_WORK_ROOT`)
   names an existing directory, else `personal`. On a new machine that is

@@ -95,7 +95,7 @@ Deliberate deviations: each ends with its reason (`Why:`); conform a tool once t
 - No-arg runs the action: `local-ha-mcp` serves; `local-agent-meter` records a reading; `local-scan-for-secrets` scans the cwd. Why: MCP clients, installed cron job copies and the operator's shell aliases run the bare command from their own config.
 - Bash, not POSIX sh: `local-cswap` and `tests/ci-native.sh`. Why: both need arrays and `pipefail`.
 - Compose, not `--rm` and `docker run`: `local-telemetry` and `local-graphiti-mcp`. Why: local-telemetry needs `restart: unless-stopped`; graphiti runs upstream's multi-container stack.
-- Config outside `<root>/<tool>/`: `local-gito` sources `~/.gito/.env`; `local-prism` reads `~/.prism/.env`; `local-trellis` reads one key from `TRELLIS_ENV_FILE` (the shell's `env.sh`). Why: each reads the file that already holds its value; a copy would be a second store.
+- Config outside `<root>/<tool>/`: `local-gito` sources `~/.gito/.env`; `local-trellis` reads one key from `TRELLIS_ENV_FILE` (the shell's `env.sh`). Why: each reads the file that already holds its value; a copy would be a second store.
 - `local-cswap` reads the tracked `cswap-auto.conf`. Why: it holds defaults only, and the environment overrides each.
 - `local-cron-jobs` keeps its install state (accepted plists, install locks) in `~/.local/state/cron-jobs/`, not under `system/`. Why: every checkout's install and uninstall share it (sd:9826), and moving live lock and accept files under running jobs risks more than the odd path costs.
 - `local-cron-jobs` uses `local`. Why: every `sh` it runs under has it, and its helpers recurse.

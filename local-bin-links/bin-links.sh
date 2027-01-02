@@ -31,7 +31,6 @@ SD_PACK_ROOT="${SD_PACK_ROOT:-$HOME/repos/platypeeps/sd-workflow}"
 LINKS="
 repo-sync  local-repo-sync/repo-sync.sh
 gito       local-gito/gito.sh
-prism      local-prism/prism.sh
 mac-utils  local-mac-utils/mac-utils.sh
 notify     local-notify/notify.sh
 agent-prompt  local-agent-prompt/agent-prompt.sh
@@ -290,7 +289,7 @@ usage: bin-links.sh install|status|remove|test
   remove    delete only the symlinks that point into this repo or the pack
   test      run the unittest suite in tests/
 
-Linked tools: repo-sync, gito, prism, mac-utils, notify, agent-prompt,
+Linked tools: repo-sync, gito, mac-utils, notify, agent-prompt,
 adversarial-gate, ha-mcp, llama-cpp, secrets; jev only when
 BIN_LINKS_OPTIONAL names it (opt-in: it calls a hosted service). The
 sd-workflow's commands (sd, sd-status, ...) are not linked: its

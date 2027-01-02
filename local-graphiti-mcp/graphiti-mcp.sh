@@ -57,10 +57,14 @@ need_providers() {
     openai) ;;
     *) echo "$(basename "$0"): GRAPHITI_LLM_PROVIDER must be gemini or openai" >&2; exit 1 ;;
   esac
-  compose run --rm -T --entrypoint /app/mcp/.venv/bin/python graphiti-falkordb - < effective.py || {
-    echo "$(basename "$0"): the image does not load the configured providers; started nothing" >&2
-    exit 1
-  }
+  compose run --rm -T --entrypoint /app/mcp/.venv/bin/python graphiti-falkordb - < effective.py && return 0 || n_rc=$?
+  # Only effective.py exits 4; any other code means that it gave no verdict.
+  case "$n_rc" in
+    4) n_why="the image does not load the configured providers" ;;
+    *) n_why="docker compose run failed (exit $n_rc), so the providers are unchecked" ;;
+  esac
+  echo "$(basename "$0"): $n_why; started nothing" >&2
+  exit 1
 }
 
 case "$1" in

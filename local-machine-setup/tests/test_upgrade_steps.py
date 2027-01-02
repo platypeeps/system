@@ -692,8 +692,8 @@ class UpgradeStepTest(unittest.TestCase):
         self.assertNotIn("weekly tool updates", self.run_verb("upgrade-report", BREW_QUIET="1").stdout)
 
     def test_each_failed_tool_update_needs_attention_and_the_grant_droppers_are_still_read(self):
-        said = "  --- FAIL: TestReview\nFAILED prism: 1 -> 2 not installed\nkev: up to date\nFAILED kev: says 1\n"
-        named = ["weekly update failed: prism: 1 -> 2 not installed", "weekly update failed: kev: says 1"]
+        said = "  --- FAIL: TestReview\nFAILED llama.cpp: 1 -> 2 not installed\nkev: up to date\nFAILED kev: says 1\n"
+        named = ["weekly update failed: llama.cpp: 1 -> 2 not installed", "weekly update failed: kev: says 1"]
         for quiet, code in (("", 0), ("1", 1)):
             for out, rc, findings in ((said, "1", named),
                                       ("Traceback\n", "1", ["weekly tool updates ended early (exit 1)"]),

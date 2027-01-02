@@ -1,9 +1,10 @@
-"""Print the LLM and embedding provider the server will load; exit 1 on a mismatch.
+"""Print the LLM and embedding provider the server will load; exit 4 on a mismatch.
 
 `graphiti-mcp.sh start` pipes this into the image, so the image's own config
 loader answers, not our reading of it (sd:16715). The server never read
 GRAPHITI_LLM_PROVIDER, and without a key it falls back to OpenAI in silence.
-No key is printed. Stdlib and the server's own modules only.
+Docker and a Python traceback exit 1, so a mismatch has a code of its own
+(sd:16853). No key is printed. Stdlib and the server's own modules only.
 """
 
 import os
@@ -24,4 +25,4 @@ for name, prefix, part in (("LLM", "LLM", config.llm), ("embedding", "EMBEDDER",
         problems.append(f"the {name} provider {part.provider} has no API key")
 for problem in problems:
     print(f"graphiti-mcp: {problem}", file=sys.stderr)
-sys.exit(1 if problems else 0)
+sys.exit(4 if problems else 0)

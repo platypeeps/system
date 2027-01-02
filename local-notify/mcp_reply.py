@@ -16,8 +16,8 @@ import sys
 def messages(raw):
     """Each JSON value of RAW, one JSON text or the data of its events."""
     # Only these three end a line of a stream; str.splitlines also cuts at
-    # U+2028, which JSON may hold unescaped.
-    events = re.split(r"(?:\r\n|\r|\n){2}", raw)
+    # U+2028, which JSON may hold unescaped. A CRLF is one end, not two (sd:16853).
+    events = re.split(r"(?:\r\n|\r(?!\n)|\n){2}", raw)
     data = ["\n".join(line[5:] for line in re.split(r"\r\n|\r|\n", event) if line.startswith("data:"))
             for event in events]
     for text in [raw, *data]:
