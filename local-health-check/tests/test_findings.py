@@ -102,22 +102,65 @@ echo "Swapouts:                                 9." """)
         self.assertEqual(sorted(heads[0].partition(": ")[2].split()),
                          ["gtimeout(1)", "lookalike(1)", "selfabort(1)"])
 
-    def test_a_process_that_crashed_once_is_a_note(self):
-        """One report of a process is nothing to act on, and each night's
-        other one-off changed the report's reason, so it opened anew
-        (sd:15853). A process that crashed again within the day is the
-        finding; the others go to the notes, which the job log keeps."""
-        self.crash("once", "mygtimeout")
-        self.crash("twice", "mygtimeout")
-        self.crash("twice", "mygtimeout", ago=120)
-        self.check("app crash report(s)", "run")
+    def parts(self):
+        """The last run's findings, notes and attention lines."""
         findings, _, rest = self.out.partition("\nnotes:\n")
         notes, _, attention = rest.partition("SD_REPORT_ATTENTION: ")
-        self.assertIn("- app crash report(s) in the last day: twice(2) \n", findings)
-        self.assertNotIn("once", findings)
-        self.assertIn("- app crash report(s) in the last day, one of a process: once(1) \n", notes)
-        self.assertIn("app crash report(s) in the last day: twice\n", attention)
-        self.assertNotIn("once", attention)
+        return findings, notes, attention
+
+    def test_a_process_is_a_finding_once_it_crashed_on_two_nights(self):
+        """One night's crashes are nothing to act on, however many, and each
+        night's other one-off opened the report anew (sd:15853, sd:16806)."""
+        day = 86400
+        self.crash("one night", "mygtimeout")
+        self.crash("one night", "mygtimeout", ago=120)
+        self.crash("two nights", "mygtimeout")
+        self.crash("two nights", "mygtimeout", ago=2 * day)
+        self.crash("two nights", "mygtimeout", ago=3 * day)
+        # No crash in the last day, and none but this night's within the week.
+        self.crash("over", "mygtimeout", ago=2 * day)
+        self.crash("long ago", "mygtimeout")
+        self.crash("long ago", "mygtimeout", ago=8 * day)
+        # A report that is no crash tonight is none on an earlier night.
+        self.crash("bounded", "mygtimeout")
+        self.crash("bounded", "gtimeout", ago=2 * day)
+        self.crash("gtimeout", "gtimeout", pid=400, by=400)
+        self.crash("gtimeout", "gtimeout", pid=100, by=100, ago=2 * day)
+        self.crash("child", "child", ago=2 * day)
+        # A name is text, not a pattern, and one name can start another.
+        self.crash("a.b", "mygtimeout")
+        self.crash("axb", "mygtimeout", ago=2 * day)
+        self.crash("two", "mygtimeout")
+        # Twice: a second run the same night says the same.
+        for _ in range(2):
+            self.check("app crash report(s)", "run")
+            findings, notes, attention = self.parts()
+            self.assertIn("- app crash report(s) in the last day, and on an earlier night this week: "
+                          "two nights(1) \n", findings)
+            self.assertEqual(findings.count("app crash report(s)"), 1)
+            line, = [l for l in notes.splitlines() if "app crash" in l]
+            self.assertEqual(sorted(line.partition(": ")[2].replace(") ", ")\n").split("\n")[:-1]),
+                             ["a.b(1)", "bounded(1)", "gtimeout(1)", "long ago(1)", "one night(2)", "two(1)"])
+            self.assertIn("on one night only", line)
+            self.assertIn("app crash report(s) in the last day: two nights\n", attention)
+            self.assertEqual(attention.count("app crash"), 1)
+
+    def test_a_panic_memory_pressure_and_a_failed_job_need_one_night(self):
+        stamp = time.strftime("%Y-%m-%d-%H%M%S")
+        (self.reports / f"panic-full-{stamp}.panic").write_text("panic")
+        agents = self.tmp / "home/Library/LaunchAgents"
+        agents.mkdir(parents=True)
+        (agents / "example.test.job.plist").write_text("")
+        self.stub("launchctl", 'echo "	last exit code = 1"')
+        stub = self.tmp / "bin/sysctl"
+        stub.write_text(stub.read_text().replace("level*) echo 1", "level*) echo 2"))
+        self.check("kernel panic", "run", SYSTEM_TOOLS_LABEL_PREFIX="example.test")
+        findings, _, attention = self.parts()
+        for head in ("kernel panic report(s)", "memory pressure level 2",
+                     "launchd: example.test.job last exited 1"):
+            with self.subTest(head=head):
+                self.assertIn(f"- {head}", findings)
+                self.assertIn(head, attention)
 
     def faulthandler_crash(self, name, *below, sender=200, code=6):
         """A report whose faulthandler raised signal `code` again, with the
@@ -238,6 +281,10 @@ echo "Swapouts:                                 9." """)
         self.assertEqual(heads, ["log faults jumped: 50001 in 24h (baseline 100); "
                                  "top: Some App(50001)"])
         self.assertRegex(counts, r"\A100\n\d{4}-\d\d-\d\d 50001\n\Z")
+        # A jump is a note: no one acts on a count (sd:16806).
+        findings, notes, attention = self.parts()
+        self.assertIn(heads[0], notes)
+        self.assertNotIn("log fault", findings + attention)
 
     def test_a_usual_night_after_a_quiet_one_is_no_jump(self):
         """One quiet day made the next usual one a jump (sd:16041)."""

@@ -48,15 +48,15 @@ usage: health-check.sh run|check|test
 
 checks:
   - app crash reports (.ips) from the last day, one count per process, no
-    JetsamEvent and no abort a timeout sent; a process with one report is
-    a note; kernel panics from the last week (~/Library and /Library
-    DiagnosticReports)
+    JetsamEvent and no abort a timeout sent; a process that crashed on one
+    night only is a note, on two nights within a week a finding; kernel
+    panics from the last week (~/Library and /Library DiagnosticReports)
   - launchd: every loaded $SYSTEM_TOOLS_LABEL_PREFIX.* (default
     local.system-tools.*) job/agent whose last exit was nonzero
   - disk0 SMART status, NVMe wear/media errors via smartctl if installed
   - memory pressure level, and swap over 8192 MB while under 50% of memory
     is free or pages come back from swap
-  - unified-log fault volume: flagged when it more than doubles against
+  - unified-log fault volume: a note when it more than doubles against
     the median of the last 5 nights (the raw count is noise on macOS);
     `run` only, bounded at 10 minutes
   - new files in /Library/LaunchDaemons, /Library/LaunchAgents and
@@ -220,6 +220,7 @@ self_signalled() { # <file>: byPid is the report's own pid, left in _p
 timeout_abort() ( # <file>
   grep -Eq '"byProc"[[:space:]]*:[[:space:]]*"g?timeout"' "$1" 2>/dev/null && ! self_signalled "$1"
 )
+ECHO_CUT=$CUT_DAY ECHO_DAYS=1
 echoed_child() { # <file>: byPid is the report's pid, and a child's finding names it
   self_signalled "$1" || return 1
   for _d in "$HOME/Library/Logs/DiagnosticReports" "$SYSTEM_REPORTS"; do
@@ -227,7 +228,7 @@ echoed_child() { # <file>: byPid is the report's pid, and a child's finding name
     _c=$(find "$_d" -maxdepth 1 -name '*.ips' ! -name 'JetsamEvent*' -exec grep -El \
       "\"parentPid\"[[:space:]]*:[[:space:]]*$_p([^0-9]|\$)" {} + 2>/dev/null) || :
     while IFS= read -r _f; do
-      [ -n "$_f" ] && recent_report "$_f" "$CUT_DAY" 1 || continue
+      [ -n "$_f" ] && recent_report "$_f" "$ECHO_CUT" "$ECHO_DAYS" || continue
       ! grep -Eq "$TIMEOUT_PROC_RE" "$_f" 2>/dev/null || continue
       crash_report "$_f" && [ "$(report_bucket "$_f")" != cargo-tests ] && return 0
     done <<EOF
@@ -288,17 +289,33 @@ if [ -s "$TMPD/panics" ]; then
     "$(sed 's|.*/||; s/^/kernel panic report(s) in the last 7 days: /' "$TMPD/panics")"
 fi
 if [ -s "$TMPD/crashes" ]; then
-  # A process that crashed again within the day is the finding. One report
-  # of a process is nothing to act on, and each night's other one-off
-  # changed the report's reason: a note, which the job log keeps (sd:15853).
+  # A process that also crashed on an earlier night this week is the
+  # finding. One night's crashes, however many, are nothing to act on, and
+  # each night's other one-off changed the report's reason: a note, which
+  # the job log keeps (sd:15853, sd:16806). The earlier night is read from
+  # its reports, which macOS keeps longer than a week: no state of our own.
+  : > "$TMPD/crashed-before"
+  ECHO_CUT=$CUT_WEEK ECHO_DAYS=7
+  for d in "$HOME/Library/Logs/DiagnosticReports" "$SYSTEM_REPORTS"; do
+    [ -d "$d" ] || continue
+    find "$d" -maxdepth 1 -name '*.ips' ! -name 'JetsamEvent*' 2>/dev/null | while read -r p; do
+      _n=$(report_name "$p")
+      grep -Fxq -- "$_n" "$TMPD/crashes" && ! grep -Fxq -- "$_n" "$TMPD/crashed-before" || continue
+      recent_report "$p" "$CUT_WEEK" 7 && ! recent_report "$p" "$CUT_DAY" 1 || continue
+      crash_report "$p" && [ "$(report_bucket "$p")" = crashes ] || continue
+      printf '%s\n' "$_n" >> "$TMPD/crashed-before"
+    done
+  done
   # The whole name: a process name can hold spaces.
   sort "$TMPD/crashes" | uniq -c | sort -rn | sed 's/^ *//' > "$TMPD/crash-counts"
-  apps=$(awk '$1 > 1 { n = $1; sub(/^[0-9]+ /, ""); printf "%s(%s) ", $0, n }' "$TMPD/crash-counts")
-  once=$(awk '$1 == 1 { sub(/^[0-9]+ /, ""); printf "%s(1) ", $0 }' "$TMPD/crash-counts")
-  [ -z "$apps" ] || finding "app crash report(s) in the last day: $apps" \
+  grep -Fxf "$TMPD/crashed-before" "$TMPD/crashes" | sort | uniq -c | sort -rn | sed 's/^ *//' > "$TMPD/crash-again" || :
+  apps=$(awk '{ n = $1; sub(/^[0-9]+ /, ""); printf "%s(%s) ", $0, n }' "$TMPD/crash-again")
+  once=$(grep -Fxvf "$TMPD/crash-again" "$TMPD/crash-counts" |
+    awk '{ n = $1; sub(/^[0-9]+ /, ""); printf "%s(%s) ", $0, n }')
+  [ -z "$apps" ] || finding "app crash report(s) in the last day, and on an earlier night this week: $apps" \
     "read the report in Console.app > Crash Reports; update or reinstall the app" \
-    "$(awk '$1 > 1 { sub(/^[0-9]+ /, ""); print "app crash report(s) in the last day: " $0 }' "$TMPD/crash-counts")"
-  [ -z "$once" ] || info "app crash report(s) in the last day, one of a process: $once"
+    "$(sed 's/^[0-9]* /app crash report(s) in the last day: /' "$TMPD/crash-again")"
+  [ -z "$once" ] || info "app crash report(s) in the last day, on one night only: $once"
 fi
 # An upstream codex defect nothing here can fix: a note with the names and
 # counts, no finding, so it raises no nightly alert (sd:12006).
@@ -462,8 +479,8 @@ fi
 
 # Absolute fault counts are meaningless on macOS (a healthy day logs six
 # figures), so only a big jump against the median of the last nights is a
-# finding: against the last night alone, one quiet day made the next usual
-# one a jump (sd:16041).
+# note, and never a finding (sd:16806): against the last night alone, one
+# quiet day made the next usual one a jump (sd:16041).
 # Reading the day of log takes minutes, so a hand `check` leaves it to `run`
 # (sd:15255). A read that fails or hits the bound leaves the counts alone.
 # Each line is `<date> <count>`; one from before sd:16041 is a bare count. A
@@ -498,9 +515,7 @@ elif [ "$faults" -gt $(( prev * 2 )) ] && [ "$faults" -gt 50000 ]; then
   top=$(sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:.]+ +[A-Za-z]+ +(.+)\[[0-9a-f]+:[0-9a-f]+\].*/\1/' \
     "$TMPD/faults" | sort | uniq -c | sort -rn \
     | head -3 | awk '{ n=$1; $1=""; sub(/^ /,""); printf "%s(%s) ", $0, n }')
-  finding "log faults jumped: $faults in 24h (baseline $prev); top: $top" \
-    "the top process is misbehaving — check for an update, or restart it and watch tomorrow's count" \
-    "log faults jumped; top: $(printf '%s' "$top" | sed 's/([0-9]*) /\n/g' | sort | tr '\n' ' ')"
+  info "log faults jumped: $faults in 24h (baseline $prev); top: $top"
 fi
 if [ "$REPORT" -eq 1 ] && [ "$rc" -eq 0 ]; then
   # Renamed into place: a run cut short here keeps the earlier nights.
