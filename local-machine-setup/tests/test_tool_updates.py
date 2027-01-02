@@ -144,14 +144,6 @@ case "$1" in
   --list-devices) echo "Available devices:"; cat "$here/devices" ;;
 esac
 """
-GO = r"""#!/bin/sh
-echo "go $*" >> "$FAKE/calls"
-case "$1" in
-  test) [ ! -e test_fails ] || { echo "--- FAIL: TestReview (0.00s)"; echo "    review_test.go:7: broken"; exit 1; } ;;
-  build) printf '#!/bin/sh\necho "prism version %s"\n' "$(cat VERSION)" > "$5"; chmod +x "$5" ;;
-esac
-"""
-
 
 class ToolUpdates(unittest.TestCase):
     def setUp(self) -> None:
@@ -166,7 +158,7 @@ class ToolUpdates(unittest.TestCase):
         root.mkdir()
         for name in ("lib", "local-llama-cpp"):
             (root / name).symlink_to(HERE.parents[1] / name)
-        for path, body in ((stubs / "npm", NPM), (stubs / "uv", UV), (stubs / "cmake", CMAKE), (stubs / "go", GO),
+        for path, body in ((stubs / "npm", NPM), (stubs / "uv", UV), (stubs / "cmake", CMAKE),
                            (stubs / "pgrep", '#!/bin/sh\necho "pgrep $*" >> "$FAKE/calls"\n[ -e "$FAKE/runs" ]\n'),
                            (root / "local-kev/kev.sh", KEV)):
             self.program(path, body)
@@ -485,14 +477,14 @@ class ToolUpdates(unittest.TestCase):
         (self.fake / "needs").write_text("new")
         real = tool_updates.swap
 
-        def swap(live, box, check, keep):
+        def swap(live, box, check):
             def late() -> None:
                 kept = live.with_name(f".{live.name}.old-copy")
                 shutil.rmtree(kept, ignore_errors=True)
                 kept.mkdir()
                 (kept / "mine").touch()
                 check()
-            return real(live, box, late, keep)
+            return real(live, box, late)
 
         with mock.patch.object(tool_updates, "swap", swap):
             said = self.update(1)
@@ -565,14 +557,14 @@ class ToolUpdates(unittest.TestCase):
                     folder = self.server(kind).parents[2]
                     real = tool_updates.swap
 
-                    def swap(live, box, check, keep):
+                    def swap(live, box, check):
                         def late() -> None:  # a client's server, whose folder moved under it
                             (box / "old/state.db").write_text("mine")
                             check()
 
                         if when == "before the rename":
                             (live / "state.db").write_text("mine")
-                        return real(live, box, check if when == "before the rename" else late, keep)
+                        return real(live, box, check if when == "before the rename" else late)
 
                     with mock.patch.object(tool_updates, "swap", swap):
                         self.assertIn("FAILED mcp example-mcp: 1.0.0 -> 1.1.0 not installed, "
@@ -674,11 +666,9 @@ class ToolUpdates(unittest.TestCase):
         folder = self.server("npm").parents[2]
         self.llama()
         self.commit(self.repo, source="new\n")
-        repo = self.prism()
-        self.release("v0.10.0")
         mine = [place.with_name(f".{place.name}.{kind}") / "mine"
-                for place in (folder, self.repo / "build/bin", repo / "prism") for kind in ("new", "done")]
-        mine += [self.repo / "build-weekly/mine", self.home / ".local/state/system/machine-setup/prism-build/mine"]
+                for place in (folder, self.repo / "build/bin") for kind in ("new", "done")]
+        mine.append(self.repo / "build-weekly/mine")
         for file in mine:
             file.parent.mkdir(parents=True)
             file.touch()
@@ -689,15 +679,13 @@ class ToolUpdates(unittest.TestCase):
         folder = self.server("npm").parents[2]
         self.llama()
         self.commit(self.repo, source="new\n")
-        repo = self.prism()
-        self.release("v0.10.0")
         mine = [place.with_name(f".{place.name}.tool-updates") / "old/mine"
-                for place in (folder, self.repo / "build/bin", repo / "prism")]
+                for place in (folder, self.repo / "build/bin")]
         for file in mine:
             file.parent.mkdir(parents=True)
             file.touch()
         said = self.update(1)
-        for tool, file in zip(("mcp example-mcp", "llama.cpp", "prism"), mine):
+        for tool, file in zip(("mcp example-mcp", "llama.cpp"), mine):
             self.assertIn(f"FAILED {tool}: {file.parents[1]} is not this updater's; move it away\n", said)
             self.assertTrue(file.exists())
 
@@ -950,7 +938,7 @@ printf '{"models": [{"name": "kev-latest", "run": "%s"}]}\\n200' "$(cat "$FAKE/k
                 new = self.commit(self.repo, source="new\n")
                 real = tool_updates.swap
 
-                def swap(live, box, check, keep=False):
+                def swap(live, box, check):
                     def write(place) -> None:  # a benchmark, after keep_rest() copied what was there
                         (place / "results").mkdir()
                         (place / "results/run.json").write_text("mine")
@@ -961,7 +949,7 @@ printf '{"models": [{"name": "kev-latest", "run": "%s"}]}\\n200' "$(cat "$FAKE/k
 
                     if when == "before the rename":
                         write(live)
-                    return real(live, box, check if when == "before the rename" else late, keep)
+                    return real(live, box, check if when == "before the rename" else late)
 
                 with mock.patch.object(tool_updates, "swap", swap):
                     said = self.update()
@@ -1034,119 +1022,6 @@ printf '{"models": [{"name": "kev-latest", "run": "%s"}]}\\n200' "$(cat "$FAKE/k
         self.assertIn("waits a week: llama-server runs", self.update())
         self.assertEqual(self.calls("cmake", "pgrep"), ["pgrep -x llama-server"])
         self.assertEqual(self.llama_commit(), old[:9])
-
-    # prism
-
-    def prism(self) -> pathlib.Path:
-        """A checkout on main, its local/patches at v0.9.0 with one commit of its own, and that build."""
-        self.upstream, repo = self.tmp / "prism-upstream", self.home / "repos/ai/prism"
-        self.git(self.tmp, "init", "-q", "-b", "main", str(self.upstream))
-        self.release("v0.9.0", notes="first\n", **{".gitignore": "/prism\n"})
-        self.git(self.tmp, "clone", "-q", "-o", "upstream", str(self.upstream), str(repo))
-        self.git(repo, "checkout", "-q", "-b", "local/patches")
-        self.before = self.commit(repo, local="kept\n")
-        self.git(repo, "checkout", "-q", "main")
-        self.program(repo / "prism", '#!/bin/sh\necho "prism version 0.9.0"\n')
-        return repo
-
-    def release(self, tag: str, **files: str) -> None:
-        self.commit(self.upstream, **{"VERSION": tag[1:] + "\n", **files})
-        self.git(self.upstream, "tag", tag)
-
-    def prism_state(self, repo: pathlib.Path) -> tuple[str, str]:
-        """The local branch's commit and the binary's version; nothing else may be left."""
-        self.assertEqual(self.git(repo, "status", "--porcelain"), "")
-        self.assertEqual(len(self.git(repo, "worktree", "list").splitlines()), 1)
-        return self.git(repo, "rev-parse", "local/patches"), tool_updates.prism_version(repo / "prism")
-
-    def test_prism_merges_the_newest_release_and_replaces_the_binary(self) -> None:
-        repo = self.prism()
-        self.assertEqual(self.update(), "prism: up to date at 0.9.0\n")
-        # v0.10.0 is newer than v0.9.9 by number, not by text.
-        for tag in ("v0.9.9", "v0.10.0"):
-            self.release(tag, notes=tag)
-        self.git(self.upstream, "tag", "v0.11.0-rc1")
-        self.assertEqual(self.update(), "prism: updated 0.9.0 -> 0.10.0\n")
-        branch, version = self.prism_state(repo)
-        self.assertEqual(version, "0.10.0")
-        self.assertEqual(self.git(repo, "rev-parse", f"{branch}^1", f"{branch}^2").split(),
-                         [self.before, self.git(self.upstream, "rev-parse", "v0.10.0")])
-        self.assertEqual(self.git(repo, "show", f"{branch}:local"), "kept")
-        self.assertEqual(self.update(), "prism: up to date at 0.10.0\n")
-        self.assertEqual(len(self.calls("go build")), 1)
-
-    def test_a_prism_release_that_fails_changes_neither_branch_nor_binary(self) -> None:
-        for files, why in (({"local": "theirs\n"}, "it conflicts in local"),
-                           ({"test_fails": ""}, "    review_test.go:7: broken\nFAILED prism: 0.9.0 -> 0.10.0 not"),
-                           ({"VERSION": "0.0.1\n"}, "the new build says version 0.0.1")):
-            with self.subTest(files=files):
-                self.setUp()
-                repo = self.prism()
-                self.release("v0.10.0", **files)
-                self.assertIn(why, self.update(1))
-                self.assertEqual(self.prism_state(repo), (self.before, "0.9.0"))
-
-    def test_a_prism_binary_that_fails_in_place_takes_the_branch_back_too(self) -> None:
-        repo = self.prism()
-        self.release("v0.10.0")
-        with mock.patch.object(tool_updates, "swap", side_effect=tool_updates.Failed("it does not run here")):
-            self.assertIn("it does not run here", self.update(1))
-        self.assertEqual(self.prism_state(repo), (self.before, "0.9.0"))
-
-    def test_a_prism_conflict_merged_by_hand_is_built_by_the_next_run(self) -> None:
-        repo = self.prism()
-        self.release("v0.10.0", local="theirs\n")
-        self.assertIn("conflicts in local", self.update(1))
-        self.git(repo, "checkout", "-q", "local/patches")
-        self.git(repo, "merge", "-q", "--no-edit", "-X", "ours", "v0.10.0")
-        merged = self.git(repo, "rev-parse", "HEAD")
-        # Checked out or not: there is nothing left to merge.
-        self.assertEqual(self.update(), "prism: updated 0.9.0 -> 0.10.0\n")
-        self.assertEqual(self.prism_state(repo), (merged, "0.10.0"))
-
-    def test_a_prism_branch_that_is_checked_out_is_not_moved(self) -> None:
-        repo = self.prism()
-        self.release("v0.10.0")
-        self.git(repo, "checkout", "-q", "local/patches")
-        self.assertIn("local/patches is checked out", self.update(1))
-        self.assertEqual(self.prism_state(repo), (self.before, "0.9.0"))
-
-    def test_what_is_no_prism_binary_is_not_replaced(self) -> None:
-        def folder(place: pathlib.Path) -> None:
-            place.mkdir()
-            (place / "mine").write_text("notes")
-
-        def link(place: pathlib.Path) -> None:
-            self.program(self.tmp / "elsewhere", '#!/bin/sh\necho "prism version 0.9.0"\n')
-            place.symlink_to(self.tmp / "elsewhere")
-
-        for make, why in ((folder, "is no regular file"), (link, "is no regular file"),
-                          (lambda place: place.write_text("notes"), "gives nothing to compare with"),
-                          (lambda place: self.program(place, "#!/bin/sh\necho my own tool\n"),
-                           "names no prism version")):
-            with self.subTest(why=why):
-                self.setUp()
-                binary = self.prism() / "prism"
-                self.release("v0.10.0")
-                binary.unlink()
-                make(binary)
-                before = tool_updates.identity(binary)
-                self.assertIn(why, self.update(1))
-                self.assertEqual(tool_updates.identity(binary), before)
-                self.assertEqual(self.git(binary.parent, "rev-parse", "local/patches"), self.before)
-                self.assertEqual(self.calls("go"), [])
-
-    def test_a_worktree_an_ended_run_left_is_replaced(self) -> None:
-        repo = self.prism()
-        self.release("v0.10.0")
-        box = repo / ".prism.tool-updates"
-        box.mkdir()
-        (box / "made-by-tool-updates").touch()
-        left = box / "tree"
-        self.git(repo, "worktree", "add", "-q", "--detach", str(left), "main")
-        (left / "half").write_text("built")
-        self.assertEqual(self.update(), "prism: updated 0.9.0 -> 0.10.0\n")
-        self.assertEqual(self.prism_state(repo)[1], "0.10.0")
 
 
 if __name__ == "__main__":
