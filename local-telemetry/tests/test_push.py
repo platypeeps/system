@@ -15,6 +15,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import unittest
 from pathlib import Path
@@ -46,6 +47,15 @@ echo 'Mach Virtual Memory Statistics: (page size of 16384 bytes)'
 echo 'Pages free:                               10.'
 echo 'Pages inactive:                           5.'
 """
+
+# The cursor check of push.py before sd:16705, at commit 0514b3e1, word for word.
+OLD_CHECK = '''
+for key in ("build", "shipped"):
+    mark = value.get(key)
+    if mark is not None and not (isinstance(mark, list) and len(mark) == 2
+                                 and str(mark[0]).isdigit() and type(mark[1]) is int):
+        sys.exit(f"local-telemetry: FAIL — {path} {key} is not [time, id]; fix or remove it")
+'''
 
 
 class Collector(http.server.BaseHTTPRequestHandler):
@@ -242,6 +252,40 @@ class Push(unittest.TestCase):
         self.add_build(4, "2026-12-01T10:29:00+00:00")
         self.push()
         self.assertEqual(self.sent(), [4])
+
+    def test_the_readme_rollback_gives_older_code_a_cursor_it_reads(self):
+        self.state = self.home / ".local/state/system/telemetry"
+        path = self.state / "push-cursor.json"
+
+        def old_check():
+            exec(OLD_CHECK, {"value": json.loads(path.read_text(encoding="utf-8")), "path": path, "sys": sys})
+
+        section = (FOLDER / "README.md").read_text(encoding="utf-8").partition("## Rolling back push.py")[2]
+        command = textwrap.dedent(section.partition("```sh\n")[2].partition("   ```")[0])
+        self.item(20, self.merged(5, "a"))
+        # Of one second, the higher id is the newest.
+        self.add_build(9, self.LAST)
+        self.add_build(10, self.LAST)
+        self.push()
+        before = json.loads(path.read_text(encoding="utf-8"))
+        with self.assertRaisesRegex(SystemExit, "build is not \\[time, id\\]"):
+            old_check()
+        # Twice: a second run finds the old shape and changes nothing.
+        for _ in range(2):
+            subprocess.run(["/bin/sh", "-c", command], check=True, env=self.env, timeout=60)
+            old_check()
+            after = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(after, dict(before, build=before["build"][-1], shipped=before["shipped"][-1]))
+        self.assertEqual(after["build"][1], 10)
+        self.assertEqual(list(after["delivered"]), ["20"])
+        self.assertEqual(after["meter"], 1)
+        self.push()
+        self.assertEqual(self.sent() + self.sent("sd.item.cost", "item"), [])
+        # A source with no event yet has an empty list.
+        path.write_text(json.dumps(dict(before, shipped=[])), encoding="utf-8")
+        subprocess.run(["/bin/sh", "-c", command], check=True, env=self.env, timeout=60)
+        old_check()
+        self.assertNotIn("shipped", json.loads(path.read_text(encoding="utf-8")))
 
     def test_the_cursor_holds_the_last_minutes_alone(self):
         for build in range(100, 120):

@@ -65,6 +65,44 @@ the load the builder cap and the gate's start limit read.
 No Prometheus or Grafana: add one only when a named reader needs metrics
 over time.
 
+## Rolling back push.py
+
+Since sd:16705 the cursor's `build` and `shipped` are lists of events.
+Older code knows one `[time, id]` and refuses a list, so every push fails
+with `is not [time, id]` and sends nothing. Newer code reads both shapes:
+going forward again needs no step. To go back:
+
+1. Check out the older commit.
+2. Keep each list's newest event alone. This waits for a push that still
+   runs, and leaves `delivered` and `meter` as they are:
+
+   ```sh
+   cd ~/.local/state/system/telemetry && python3 -I - <<'EOF'
+   import fcntl, json, os
+   lock = open("push.lock", "w")
+   fcntl.flock(lock, fcntl.LOCK_EX)
+   cursor = json.load(open("push-cursor.json"))
+   for key in ("build", "shipped"):
+       mark = cursor.get(key)
+       if mark == []:
+           del cursor[key]
+       elif mark and isinstance(mark[0], list):
+           cursor[key] = max(mark, key=lambda event: (int(event[0]), event[1]))
+   with open("push-cursor.json.tmp", "w") as out:
+       json.dump(cursor, out)
+   os.replace("push-cursor.json.tmp", "push-cursor.json")
+   EOF
+   ```
+
+3. Run `./telemetry.sh push`. `local-telemetry: OK — sent N point(s)`
+   confirms it; the next cron run then works too.
+
+This replays nothing, and the first push sends the builds, shipments and
+plan windows of the gap; its host readings are lost. Older code skips an
+event that commits behind the newest one. Do not delete the cursor
+instead: that replays every build, shipment and plan-window reading the
+database holds, and 30 days of deliveries.
+
 ## Renamed from local-genai-traces
 
 This folder was `local-genai-traces` until sd:12652. What stays the same:
