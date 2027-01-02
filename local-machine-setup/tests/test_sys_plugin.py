@@ -240,6 +240,42 @@ class ResearchPlugin(PluginStage):
         self.assertEqual(self.adds(), [f"plugin add {self.research}"])
 
 
+class SkillsPlugin(PluginStage):
+    """The pack's sibling sd-plugins/skills registers too (sd:16850).
+
+    The pack finds `sd skill` and `sd skill-adopt` only through it: a
+    machine that never added the plugin refuses both.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.skills = self.home / "sd-plugins/skills"
+        self.skills.mkdir(parents=True)
+        (self.skills / "sd-plugin.json").write_text('{\n  "prefix": "skills"\n}\n')
+        self.rows.write_text(f"sys  {os.path.realpath(self.repo)}  config: cswap_account\n")
+
+    def test_the_missing_skills_plugin_is_added_once(self):
+        out = self.run_repos("--apply")
+
+        self.assertIn(f"MISSING skills sd plugin: {self.skills} is not registered", out)
+        self.assertEqual(self.adds(), [f"plugin add {self.skills}"])
+
+        again = self.run_repos("--apply")
+
+        self.assertIn(f"ok      skills sd plugin from {self.skills}", again)
+        self.assertEqual(len(self.adds()), 1)
+
+    def test_no_sibling_checkout_skips_and_adds_nothing(self):
+        (self.skills / "sd-plugin.json").unlink()
+        self.skills.rmdir()
+
+        out = self.run_repos("--apply")
+
+        self.assertIn(f"SKIP    skills sd plugin: {self.skills} has no sd-plugin.json", out)
+        self.assertNotIn("MISSING", out)
+        self.assertEqual(self.adds(), [])
+
+
 PACK = pathlib.Path(os.environ.get("SD_ACCEPTANCE_PACK") or pathlib.Path(__file__).resolve().parents[2] / ".ci/pack")
 
 

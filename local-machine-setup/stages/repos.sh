@@ -194,7 +194,9 @@ EOF
 # remove verb, and the operator picks the checkout. A failed list is SKIP,
 # never MISSING. The research plugin, at the pack's sibling sd-plugins
 # checkout, registers the same way (sd:15434): its manifest bin links
-# sd-research-kit; a machine without that checkout skips it.
+# sd-research-kit; a machine without that checkout skips it. The skills
+# plugin beside it is the same (sd:16850): the pack finds `sd skill` (all but
+# `scan`) and `sd skill-adopt` only through it.
 sys_plugin() {
   . "$ROOT/lib/config.sh"
   if sp_main=$(st_main_checkout "$ROOT"); then
@@ -203,6 +205,7 @@ sys_plugin() {
     echo "  SKIP    sys sd plugin: git cannot name the main checkout of $ROOT"
   fi
   plugin_ensure research "$(dirname "$SD_PACK_ROOT")/sd-plugins/research"
+  plugin_ensure skills "$(dirname "$SD_PACK_ROOT")/sd-plugins/skills"
 }
 
 # Registers the plugin at <dir> unless `sd plugin list` has it. <label>
