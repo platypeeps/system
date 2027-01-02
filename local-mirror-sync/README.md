@@ -75,8 +75,11 @@ dated folder with no marker is completed where it stands and then marked; it
 never leaves its name, and a stop leaves it unmarked for the next run.
 
 The job marks a copy only when its file names match its own manifest and
-every file matches the manifest's hash, and it checks the local snapshot
-the same way before it copies (sd:16821). `sd-db` compresses an older
+every file matches the manifest's hash, the manifest holds the fields a
+restore reads, and a compressed database unpacks to its recorded digest. It
+checks the local snapshot the same way before it copies (sd:16821). A marker
+says the copy is whole, not that it restores: `offsite-verify` opens the
+newest copy and compares its table counts. `sd-db` compresses an older
 snapshot, so the next try can find `sd.db` on the NAS and `sd.db.zst` on the
 local disk. The job then copies `sd.db.zst`, checks it against the manifest's
 hash, replaces the manifest and deletes `sd.db` last, so a stop at any step

@@ -2689,6 +2689,8 @@ refresh_answer() {
       if [ "$r_code" -eq 0 ]; then r_line=$r_skipped; else r_line="$r_skipped; the update also failed: see its log on this machine"; fi
     fi
   fi
+  # The row is read on another machine: a path there keeps its last part only.
+  r_line=$(printf '%s\n' "$r_line" | LC_ALL=C sed -E "s#(^|[[:space:]\"'=(])/([^[:space:]\"'():]*/)?#\\1#g")
   if ! refresh_ask finish "$r_id" "$r_attempt" "$r_code" "$r_step" "$r_line" 2> "$TMPD/ask.err"; then
     flag "!!! failed: refresh request $r_id: $r_step exited $r_code, not recorded: $(tail -1 "$TMPD/ask.err"); the row still reads running, so the next run runs it again"
     return 1

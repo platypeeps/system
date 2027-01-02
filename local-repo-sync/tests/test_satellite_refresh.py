@@ -473,6 +473,21 @@ class RefreshTest(unittest.TestCase):
         row = f.result()
         self.assertEqual((1, f"{self.SKIPPED}; the update also failed: see its log on this machine"), (row["exit"], row["line"]))
 
+    def test_a_failure_line_reaches_the_hub_without_its_folders(self):
+        """sd:16843 review: a config fetch that fails is named with the root's
+        whole path, which is the operator's. Its last part says enough."""
+        for rc, line, told in (
+                ("1", "    git -C /home/operator/.config/system fetch -q origin", "git -C system fetch -q origin"),
+                ("0", "  FAILED  cannot write '/home/operator/state/a.log' (exit 1)", "FAILED  cannot write 'a.log' (exit 1)"),
+                ("1", "    HOME=/home/operator sh /x/y.sh", "HOME=operator sh y.sh")):
+            with self.subTest(line):
+                f = self.fixture()
+                f.ask()
+
+                f.run("follow", expect=1, extra_env={"FULL_RC": rc, "FULL_LINE": line})
+
+                self.assertEqual(told, f.result()["line"].strip())
+
     def test_other_drift_leaves_the_result_line_alone(self):
         f = self.fixture()
         f.ask()
