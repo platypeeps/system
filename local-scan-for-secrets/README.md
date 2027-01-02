@@ -128,6 +128,10 @@ fails when it holds a match and passes when it holds none. The count line
 on stdout ends `; N failed`, and one `failed <path>: <reason>` line
 follows it for each such file (sd:13932). The rewrite is in `mask_files.py`.
 
+When `rg` or `grep` fails or cannot read a target, `mask` still masks what it
+found, prints one `== INCOMPLETE` line that names no path, and exits 1, in a
+dry run too (sd:16826).
+
 With no key-like export, `mask` still masks the known patterns and says so on
 stderr. With no target present at all (no history, AI store or scratchpad),
 it searches nothing; it never falls back to the current directory (sd:1254).
