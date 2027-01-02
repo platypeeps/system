@@ -8,17 +8,20 @@ server in the collector's place that keeps each request it takes.
 
 import datetime
 import http.server
+import importlib.util
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import sd_db
-from sd_db import reads
+from sd_db import reads, today
 from sd_db.migrate import initialise
 
 FOLDER = Path(__file__).resolve().parent.parent
@@ -246,6 +249,62 @@ class Push(unittest.TestCase):
         self.push()
         held = json.loads((self.state / "push-cursor.json").read_text(encoding="utf-8"))["build"]
         self.assertEqual([build for _, build in held], [1])
+
+    def read(self, cursor, **patches):
+        """`sd_sources` on CURSOR: what it exports, its next cursor, and each build end it read into Python."""
+        spec = importlib.util.spec_from_file_location("push_under_test", FOLDER / "push.py")
+        push = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(push)
+        ends, connect = [], sd_db.connect
+
+        def counting(path, **options):
+            conn = connect(path, **options)
+
+            def row(cursor, values):
+                made = sqlite3.Row(cursor, values)
+                if "ended" in made.keys():
+                    ends.append(made["ended"])
+                return made
+            conn.row_factory = row
+            return conn
+
+        with mock.patch.multiple(push, DB=self.home / ".local/share/sd/sd.db", gate=lambda *_: None,
+                                 pack_library=lambda: (sd_db, reads, today), **patches), \
+                mock.patch.object(sd_db, "connect", counting):
+            sources, moved = push.sd_sources(cursor, [])
+        return [source.otlp("host.example.test") for source in sources], moved, ends
+
+    def history(self):
+        """400 old builds, then ends in and near the overlap, in each form a row can hold."""
+        for build in range(1000, 1400):
+            self.add_build(build, f"2026-11-{build % 28 + 1:02d}T08:00:00+00:00")
+        for build, ended in ((40, "2026-12-01T10:25:00+00:00"), (41, "2026-12-01T10:24:59+00:00"),
+                             (42, "2026-12-01T12:26:00+02:00"), (43, "2026-12-01T10:29:59.999999+00:00"),
+                             (44, "2026-12-01T10:30:00Z"), (45, "2026-12-01T10:31:00"), (46, "yesterday"),
+                             (47, "2026-12-01T05:24:00-05:00"), (48, "2026-12-02T09:25:30+23:00")):
+            self.add_build(build, ended)
+
+    MARK = "1796121000000000000"  # LAST, build 1's end
+
+    # sd:16724: each run read every ended build, 4418 of them, twice.
+    def test_old_builds_stay_in_the_database(self):
+        self.history()
+        _, moved, ends = self.read({"build": [[self.MARK, 1]], "shipped": [["1796126400000000000", 10]]})
+        self.assertEqual([end for end in ends if end.startswith("2026-11")], [])
+        self.assertLessEqual(len(ends), 10)
+        # An item that ships reads its own builds alone.
+        _, _, ends = self.read(dict(moved, shipped=[]))
+        self.assertEqual([end for end in ends if end.startswith("2026-11")], [])
+
+    def test_the_range_sends_what_the_whole_history_did(self):
+        self.history()
+        for mark in (None, [], [self.MARK, 1], [[self.MARK, 1]], [["1796120700000000000", 40], [self.MARK, 1]]):
+            with self.subTest(mark=mark):
+                cursor = {"build": mark, "shipped": None}
+                got, moved, _ = self.read(cursor)
+                whole, whole_moved, _ = self.read(cursor, since=lambda mark: None)
+                self.assertEqual(got, whole)
+                self.assertEqual(moved, whole_moved)
 
     # sd:16691: a task sd-ship closes has a delivery note and no shipped_at,
     # so none of 480 deliveries in a week reached the collector.
