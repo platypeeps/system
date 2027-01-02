@@ -213,10 +213,11 @@ class Runs(Fixture):
 
 
 STUB = """#!/bin/sh
-# One file per call: its argv, its folder and the system text it was given.
+# Files per call: its argv, its stdin, its folder and the system text it was given.
 at=$(mktemp "$STUB_LOG/call.XXXXXX")
 for word in "$@"; do printf '%s\\n' "$word"; done > "$at"
-printf '%s|%s|%s\\n' "$(ls -A | wc -l | tr -d ' ')" "$(cat | wc -c | tr -d ' ')" "$OTEL_RESOURCE_ATTRIBUTES" > "$at.env"
+cat > "$at.stdin"
+printf '%s|%s|%s\\n' "$(ls -A | wc -l | tr -d ' ')" "$(wc -c < "$at.stdin" | tr -d ' ')" "$OTEL_RESOURCE_ATTRIBUTES" > "$at.env"
 for last in "$@"; do :; done
 cp "$last" "$at.system"
 [ -z "${STUB_SLEEP:-}" ] || { sleep "$STUB_SLEEP" & echo $! > "$at.child"; wait; }
@@ -304,17 +305,25 @@ class Entrypoint(Fixture):
         self.run_verb(self.file, expected=2, STUB_ERROR="true")
         self.assertEqual(20, len(self.calls()))
 
-    def test_the_judge_gets_its_own_system_prompt_and_no_arm_text(self):
+    def test_the_judge_reads_the_answers_on_stdin_never_on_argv(self):
+        # Other processes can read argv, and an answer can hold private rules.
         self.change_prompt()
         self.file.write_text(json.dumps(judge_file(judge_model="j")))
-        done = self.run_verb(self.file, "--max-runs", "20", expected=1)
-        self.assertIn("the judge replied 'plain'", done.stderr)
-        judged = [call.decode() for call in self.calls() if b"<answer_a>" in call]
+        done = self.run_verb(self.file, "--max-runs", "20", expected=1, STUB_ELSE="private-answer")
+        self.assertIn("the judge replied 'private-answer'", done.stderr)
+        for call in self.calls():
+            self.assertNotIn(b"private-answer", call)
+        judged = [path for path in self.log.glob("call.??????") if b"\n--system-prompt-file\n" in path.read_bytes()]
         self.assertTrue(judged)
-        for call in judged:
-            self.assertIn("\n--system-prompt-file\n", call)
-            self.assertIn("\n--model\nj\n", call)
-            self.assertNotIn("Lead with the whole solution", call)
+        for path in judged:
+            argv = path.read_text().splitlines()
+            self.assertTrue(argv.pop().endswith("/system.md"))
+            self.assertEqual(["-p", "--model", "j", "--safe-mode", "--restricted", "--tools", "",
+                              "--no-session-persistence", "--output-format", "json", "--system-prompt-file"], argv)
+            request = Path(f"{path}.stdin").read_text()
+            self.assertRegex(request, r"<request>\nask \d\n</request>")
+            self.assertIn("\nprivate-answer\n</answer_", request)
+            self.assertNotIn("Lead with the whole solution", request + Path(f"{path}.system").read_text())
 
     def test_a_model_error_exits_1(self):
         self.change_prompt()

@@ -161,22 +161,23 @@ def run_env() -> dict[str, str]:
 def ask_claude(call: Call) -> dict[str, Any]:
     """One `claude -p` with no tools and no customizations, in an empty folder: the answer and its tokens."""
     with tempfile.TemporaryDirectory(prefix="agent-prompt-behaviour-") as made:
-        # A file, never argv: other processes can read argv, and the arm holds private rules.
+        # Other processes can read argv, and an arm or an answer can hold private rules:
+        # the system text goes in a file, and the judge's request, which holds answers, on stdin.
         system, empty = Path(made, "system.md"), Path(made, "empty")
         system.write_bytes(call.system.encode("utf-8", "surrogateescape"))
         empty.mkdir()
-        argv = ["claude", "-p", call.prompt, "--model", call.model, "--safe-mode", "--restricted", "--tools", "",
-                "--no-session-persistence", "--output-format", "json",
+        argv = ["claude", "-p", *([] if call.judge else [call.prompt]), "--model", call.model, "--safe-mode",
+                "--restricted", "--tools", "", "--no-session-persistence", "--output-format", "json",
                 "--system-prompt-file" if call.judge else "--append-system-prompt-file", str(system)]
         try:
-            child = subprocess.Popen(argv, cwd=empty, env=run_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                     stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-                                     start_new_session=True)
+            child = subprocess.Popen(argv, cwd=empty, env=run_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     stdin=subprocess.PIPE if call.judge else subprocess.DEVNULL,
+                                     text=True, encoding="utf-8", errors="replace", start_new_session=True)
         except (OSError, ValueError) as error:
             raise BehaviourError(f"the model run did not start: {error}") from None
         RUNNING.add(child)
         try:
-            out, err = child.communicate(timeout=RUN_SECONDS)
+            out, err = child.communicate(call.prompt if call.judge else None, timeout=RUN_SECONDS)
         except subprocess.TimeoutExpired:
             stop(child)
             child.communicate()
