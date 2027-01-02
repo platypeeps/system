@@ -2871,6 +2871,22 @@ class HourlyPublish(SnapshotPublish):
 
                         self.assert_unmarked(self.publish(), held, "damaged config/commands.yaml")
 
+    def test_another_file_under_the_new_forms_name_is_not_overwritten(self) -> None:
+        # REGRESSION (sd:16821 review): the copy held this run's raw database
+        # and someone else's sd.db.zst, which the compressed form replaced.
+        self.compressed(self.root / self.NAME, self.HERE)
+        for marker in (None, self.NAME):
+            for held in self.unmarked_copies():
+                with self.subTest(marker=marker, held=held):
+                    self.snapshot(held, self.HERE, "this run")
+                    self.write(held / "sd.db.zst", "the older good copy")
+                    if marker and held.parent == self.nas:
+                        self.write(self.marks / marker, "")
+
+                    self.assert_unmarked(self.publish(), held, "another sd.db.zst")
+                    self.assertEqual((held / "sd.db.zst").read_text(), "the older good copy")
+                    self.assertEqual((held / "sd.db").read_text(), "this run")
+
     def test_a_link_in_place_of_a_file_never_stands_in_for_it(self) -> None:
         # REGRESSION (sd:16821 review): the hash followed a link out of the
         # snapshot, so the link was copied and the NAS's own database deleted.

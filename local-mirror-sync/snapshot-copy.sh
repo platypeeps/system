@@ -59,6 +59,9 @@ settle() {
   d=$(differs "$1" "$2")
   twin=$(printf "%s\n" "$d" | sed -n "s/^twin //p")
   if [ -n "$twin" ]; then
+    # A file already under the new form's name with other bytes is not this run's to replace.
+    sum=$(within 600 sh -c "[ ! -e \"\$1\" ] || shasum -a 256 < \"\$1\"" sh "$2/${db#* }")
+    case "${sum%% *}" in ""|"${db%% *}") ;; *) unlike "$2" "another ${db#* }"; return 0 ;; esac
     MIRROR_SYNC_PAIRS="$1|$2|/backup-manifest.json" sh "$M" sync
     hashed "$1" "$2"
     [ -z "$d" ] || { unlike "$2" "$d"; return 0; }
