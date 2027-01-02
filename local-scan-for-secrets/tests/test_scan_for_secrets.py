@@ -158,7 +158,7 @@ class CleanupPaths(unittest.TestCase):
         self.file(".codex/shell_snapshots/ten.sh", 10)
         self.assertIn("would prune 1 file(s)", self.cleanup("prune").stdout)
 
-    def test_derived_build_dirs_are_named_and_removed_whole(self) -> None:
+    def test_derived_build_dirs_are_counted_and_removed_whole(self) -> None:
         built = [self.file(f"repos/{name}/.next/out.js").parent for name in ("plain", "with space", "a\nrepos/mine")]
         # What a split plan named in place of the third: `repos/mine/.next`
         # is a build directory too, but this one is the link's target's.
@@ -168,16 +168,34 @@ class CleanupPaths(unittest.TestCase):
         vendored = self.file("repos/plain/node_modules/pkg/.next/out.js")
         dry = self.cleanup("mask")
         self.assertEqual(dry.returncode, 2, dry.stderr)
-        named = [line for line in dry.stdout.splitlines() if "would remove" in line]
-        self.assertEqual(len(named), 3, dry.stdout)
-        self.assertRegex(dry.stdout, r"  would remove repos/with space/\.next \([\d.]+\w\)\n")
-        self.assertRegex(dry.stdout, r"  would remove 'repos/a\\nrepos/mine/\.next' \([\d.]+\w\)\n")
+        self.assertRegex(dry.stdout, r"  would remove 3 build dir\(s\), \d+K \(dry run; add --apply\)\n")
         applied = self.cleanup("mask", "--apply")
         self.assertEqual(applied.returncode, 0, applied.stderr)
-        self.assertIn("  removed 'repos/a\\nrepos/mine/.next'\n", applied.stdout)
+        self.assertIn("  removed 3 build dir(s)\n", applied.stdout)
         self.assertEqual([path for path in built if path.exists()], [])
         self.assertTrue((self.home / "repos/mine/.next").is_symlink())
         self.assertTrue(mine.exists() and vendored.exists())
+
+    def test_no_build_dir_message_shows_the_path_above_it(self) -> None:
+        # sd:16828: a project's folder names are private, and shared output
+        # quoted them, from this script's lines and from rm's own errors.
+        label = "private-label"
+        self.file(f"repos/{label}/gone/.build/out.o")
+        held = self.file(f"repos/{label}/held\nrm: {label}/.next/sub/{label}.js").parent
+        held.chmod(0o555)
+        self.addCleanup(held.chmod, 0o755)
+        dry = self.cleanup("mask")
+        self.assertEqual(dry.returncode, 2, dry.stderr)
+        self.assertRegex(dry.stdout, r"  would remove 2 build dir\(s\), \d+K \(dry run")
+        applied = self.cleanup("mask", "--apply")
+        self.assertEqual(applied.returncode, 1, applied.stdout)
+        self.assertIn("  removed 1 build dir(s)\n", applied.stdout)
+        self.assertRegex(applied.stderr, r"  could not delete a \.next dir in repos: Permission denied")
+        held.chmod(0)
+        unread = self.cleanup("mask")
+        self.assertRegex(unread.stdout, r"  would remove 1 build dir\(s\), at least \d+K \(dry run")
+        for result in (dry, applied, unread):
+            self.assertNotIn(label, result.stdout + result.stderr)
 
     def test_a_deletion_that_fails_is_reported_and_not_counted(self) -> None:
         self.file(".codex/sessions/gone.jsonl", 40)
