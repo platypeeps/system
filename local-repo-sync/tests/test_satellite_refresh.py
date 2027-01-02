@@ -460,7 +460,7 @@ class RefreshTest(unittest.TestCase):
         self.assertEqual(("done", 0, "machine-setup", self.SKIPPED), (row["state"], row["exit"], row["step"], row["line"]))
 
     SKIPPED = ("config not delivered: config root is 2 commit(s) behind origin/main; "
-               "push its local work or return it to main, then refresh again")
+               "commit its local work, rebase it on origin/main and push, then refresh again")
 
     def test_a_failure_beside_a_skipped_config_pull_keeps_both(self):
         f = self.fixture()

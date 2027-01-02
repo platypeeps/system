@@ -2685,7 +2685,7 @@ refresh_answer() {
     r_behind=$(LC_ALL=C sed -nE 's/^  DIFFERS config root .* is (.* commit\(s\) behind origin\/main);.*/\1/p' \
       "$TMPD/setup" | tail -1)
     if [ -n "$r_behind" ]; then
-      r_skipped="config not delivered: config root is $r_behind; push its local work or return it to main, then refresh again"
+      r_skipped="config not delivered: config root is $r_behind; commit its local work, rebase it on origin/main and push, then refresh again"
       if [ "$r_code" -eq 0 ]; then r_line=$r_skipped; else r_line="$r_skipped; $r_line"; fi
     fi
   fi

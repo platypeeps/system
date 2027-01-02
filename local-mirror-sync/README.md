@@ -82,7 +82,8 @@ local disk. The job then copies `sd.db.zst`, checks it against the manifest's
 hash, replaces the manifest and deletes `sd.db` last, so a stop at any step
 keeps a usable copy. It deletes that `sd.db` only when `sd.db.zst` unpacks
 to exactly its bytes, and it deletes no other file: a name proves nothing,
-nor do a file's first bytes. Any other file the manifest does not name
+nor do a file's first bytes. A link in a snapshot counts as damage, as its
+bytes are elsewhere. Any other file the manifest does not name
 stays, and the job fails without a marker, as it does for a folder that
 holds files and no manifest. That includes a partial `.sd.db.<random>` file,
 which rsync leaves only when it is killed outright or the share drops;

@@ -9,8 +9,10 @@ volume.
             the form it names: `sd.db`, or `sd.db.zst` once compressed
   sums      manifest: print "<sha256>  ./<name>" for each file it names, as
             `shasum -c` reads it; nothing when an entry is none it can check
-  differs   manifest, a NUL, then the folder's `find . -mindepth 1`: print
+  differs   manifest, a NUL, then the folder's names, a folder's with one
+            slash after it and a link's or special file's with two: print
             one line per name the two disagree on, nothing when they agree
+              no plain file <name, quoted>
               twin <file>   the database's other form, raw or compressed
               lacks|extra <name, quoted>
               no usable manifest
@@ -80,10 +82,12 @@ def differs(manifest, listing):
     named = database(manifest)
     if named is None:
         return ["no usable manifest"]
-    listed = set(manifest["entries"])
+    listed = {name if digest else f"{name}/" for name, digest in manifest["entries"].items()}
     found = {name.removeprefix("./") for name in listing.split("\n") if name} - {MANIFEST}
-    lines = []
-    for name in sorted(found - listed):
+    # A link passes a hash check, yet its bytes are elsewhere.
+    odd = {name for name in found if name.endswith("//")}
+    lines = [f"no plain file {name[:-2]!r}" for name in sorted(odd)]
+    for name in sorted(found - listed - odd):
         if name == named[1]:
             lines.append(f"twin {name}")
         elif not IGNORED.fullmatch(name):

@@ -16,9 +16,11 @@ held_run() { share sh -c "l=\$(ls -1 \"\$1\") || exit 1
     f=\$(find \"\$1\" ! -type d -print -quit) || exit 1
     [ -z \"\$f\" ] && echo none || echo unknown; exit 0; }
   exec python3 -I \"\$2\" run < \"\$1/backup-manifest.json\"" sh "$1" "$P"; }
-# How folder $2 disagrees with the manifest in folder $1, a line per name; nothing when it agrees.
+# How folder $2 disagrees with the manifest in folder $1, a line per name; nothing
+# when it agrees. A folder is listed as name/, and what is no plain file as name//.
 differs() { m=$(share cat "$1/backup-manifest.json") || exit $?
-  l=$(within 600 sh -c "cd \"\$1\" && find . -mindepth 1" sh "$2") || exit $?
+  l=$(within 600 sh -c "cd \"\$1\" && find . -mindepth 1 \\( -type f -print \
+    -o -type d -exec printf '%s/\n' {} \\; -o -exec printf '%s//\n' {} \\; \\)" sh "$2") || exit $?
   printf '%s\0%s\n' "$m" "$l" | python3 -I "$P" differs; }
 # Set db to the database the manifest in folder $1 names, and d to "damaged
 # <file>" for the first file it names that folder $2 does not hold by its hash.

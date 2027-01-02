@@ -2871,6 +2871,36 @@ class HourlyPublish(SnapshotPublish):
 
                         self.assert_unmarked(self.publish(), held, "damaged config/commands.yaml")
 
+    def test_a_link_in_place_of_a_file_never_stands_in_for_it(self) -> None:
+        # REGRESSION (sd:16821 review): the hash followed a link out of the
+        # snapshot, so the link was copied and the NAS's own database deleted.
+        outside = self.work / "outside"
+        for make, stored in self.both_forms():
+            for held in self.unmarked_copies():
+                with self.subTest(stored, held=held):
+                    source = self.local(make)
+                    outside.write_bytes((source / stored).read_bytes())
+                    (source / stored).unlink()
+                    (source / stored).symlink_to(outside)
+                    self.snapshot(held, self.HERE, "this run")
+
+                    self.assert_unmarked(self.publish(), source, f"no plain file '{stored}'")
+                    self.assert_raw_copy_kept(held)
+                    self.assertFalse((held / stored).is_symlink())
+
+    def test_a_file_in_place_of_a_folder_blocks_the_marker(self) -> None:
+        for make, _ in self.both_forms():
+            for held in self.unmarked_copies():
+                with self.subTest(make=make, held=held):
+                    source = self.with_companion(self.local(make))
+                    shutil.rmtree(source / "config")
+                    self.write(source / "config", "")
+                    value = json.loads((source / "backup-manifest.json").read_text())
+                    del value["entries"]["config/commands.yaml"]
+                    self.write(source / "backup-manifest.json", json.dumps(value))
+
+                    self.assert_unmarked(self.publish(), source, "extra 'config'")
+
     def test_a_manifest_with_bytes_after_its_end_names_no_run(self) -> None:
         # REGRESSION (sd:16821 lane review): all after a NUL was dropped, so a
         # malformed NAS manifest named this run and its files were replaced.
