@@ -2677,6 +2677,20 @@ refresh_answer() {
       r_line=$(tail -1 "$TMPD/setup.failed" 2>/dev/null | sed 's/^[[:space:]]*//' || :)
       [ -n "$r_line" ] || r_line="machine-setup update --apply: its output could not be read"
     fi
+    # The row is read on another machine: a path in the update's output keeps
+    # its last part only. A follow's line keeps its own: they are commands.
+    r_line=$(printf '%s\n' "$r_line" | LC_ALL=C sed -E "s#(^|[[:space:]\"'=(])/([^[:space:]\"'():]*/)?#\\1#g")
+    # Local work in the config root stops its pull, and the run still exits
+    # 0 (sd:16843). The result says so in its own words, as the repos
+    # stage's line names a path; it is no failure, and goes before one, whose
+    # own line may name a path too: $TMPD/setup, printed above, has it. LC_ALL=C: macOS's sed stops at a byte
+    # that is no UTF-8.
+    r_behind=$(LC_ALL=C sed -nE 's/^  DIFFERS config root .* is (.* commit\(s\) behind origin\/main);.*/\1/p' \
+      "$TMPD/setup" | tail -1)
+    if [ -n "$r_behind" ]; then
+      r_skipped="config not delivered: config root is $r_behind; commit its local work, rebase it on origin/main and push, then refresh again"
+      if [ "$r_code" -eq 0 ]; then r_line=$r_skipped; else r_line="$r_skipped; the update also failed: see its log on this machine"; fi
+    fi
   fi
   if ! refresh_ask finish "$r_id" "$r_attempt" "$r_code" "$r_step" "$r_line" 2> "$TMPD/ask.err"; then
     flag "!!! failed: refresh request $r_id: $r_step exited $r_code, not recorded: $(tail -1 "$TMPD/ask.err"); the row still reads running, so the next run runs it again"

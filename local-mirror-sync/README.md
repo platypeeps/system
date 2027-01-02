@@ -66,15 +66,35 @@ local snapshot the NAS folder `Backup/sd-backups-hourly` does not hold
 proven whole, newest first, with no pair list (sd:4009, sd:13184). Proven
 whole is a dated folder with a marker `.whole/<name>@<run id>`, which the job
 writes only after the copy finished; a manifest or a name alone proves nothing.
-When the name on the NAS holds another run, or has a marker but no manifest
+When the name on the NAS holds another run, or has files but no manifest
 to name its run, the job changes neither copy,
 copies the rest and fails, until one of the two goes (sd:16743). A
 new copy is finished in `.incoming/<name>` and then moved to its name, so a
 copy stopped at its bound never adds a partial dated folder (sd:11061). A
 dated folder with no marker is completed where it stands and then marked; it
-never leaves its name, and a stop leaves it unmarked for the next run. It
-skips a
-snapshot named 7 days back or more, which the NAS prune deletes. The
+never leaves its name, and a stop leaves it unmarked for the next run.
+
+The job marks a copy only when its file names match its own manifest and
+every file matches the manifest's hash, the manifest holds the fields a
+restore reads, and a compressed database unpacks to its recorded digest. It
+checks the local snapshot the same way before it copies (sd:16821). A marker
+says the copy is whole, not that it restores: `offsite-verify` opens the
+newest copy and compares its table counts. `sd-db` compresses an older
+snapshot, so the next try can find `sd.db` on the NAS and `sd.db.zst` on the
+local disk. The job then copies `sd.db.zst`, checks it against the manifest's
+hash, replaces the manifest and deletes `sd.db` last, so a stop at any step
+keeps a usable copy. It deletes that `sd.db` only when `sd.db.zst` unpacks
+to exactly its bytes, and it deletes no other file: a name proves nothing,
+nor do a file's first bytes. A link in a snapshot counts as damage, as its
+bytes are elsewhere, and the job never replaces a NAS file that has
+other bytes: delete it by hand if it is only damaged. It replaces the manifest
+only with one that says the same of the run, the database's form apart. Any other file the manifest does not name
+stays, and the job fails without a marker, as it does for a folder that
+holds files and no manifest. That includes a partial `.sd.db.<random>` file,
+which rsync leaves only when it is killed outright or the share drops;
+delete it by hand, and the next run marks the copy. The job skips a
+snapshot named 7 days back or more, which the NAS prune deletes. That
+`sd.db` apart, the
 job deletes nothing in `.incoming`, and its share steps outside mirror-sync
 run under `MIRROR_SYNC_PROBE_TIMEOUT`, exiting 75 when the share hangs. That
 copy is the 1-hour recovery point a failover restores from; the nightly copy

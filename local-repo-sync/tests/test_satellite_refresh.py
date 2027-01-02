@@ -15,6 +15,7 @@ and seen to fail against the script without it; PIN keeps a decision.
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -173,6 +174,18 @@ class RefreshTest(unittest.TestCase):
         self.assertEqual(("done", 1, "follow"), (row["state"], row["exit"], row["step"]))
         self.assertIn("uncommitted changes", row["line"])
         self.assertEqual([], f.full_updates())
+
+    def test_a_follow_line_keeps_the_path_its_command_by_hand_needs(self):
+        """sd:16843 review: without its folder the command names no script."""
+        f = self.fixture()
+        f.set_hub_pin(f.system, f.head(f.system), pack=f.advance_origin(f.pack))
+        f.ask()
+
+        f.run("follow", expect=1, extra_env={"MAKE_RC": "2"})
+
+        row = f.result()
+        self.assertEqual("follow", row["step"], row)
+        self.assertRegex(row["line"], r"by hand: .*'/[^']+'")
 
     def test_a_run_stopped_between_start_and_finish_runs_again_once(self):
         """NEW. Steps: a run killed during machine-setup leaves the row
@@ -437,6 +450,66 @@ class RefreshTest(unittest.TestCase):
         row = f.result()
         self.assertEqual(("done", 1, "machine-setup", failed.strip()),
                          (row["state"], row["exit"], row["step"], row["line"]))
+
+    def config_behind(self):
+        """The repos stage's line for a config root it did not pull, as its source words it."""
+        text = (FOLDER.parent / "local-machine-setup/stages/repos.sh").read_text()
+        (line,) = re.findall(r'echo "(  DIFFERS config root [^"]* behind origin/main[^"]*)"', text)
+        return line.replace("$cc_root", "/home/operator/.config/system").replace("$cc_behind", "2")
+
+    def test_a_config_pull_that_was_skipped_is_the_result_line(self):
+        """sd:16843. Failures: the config root was left behind origin/main
+        for a local edit, and the row read exit 0 with an unrelated last line.
+        The line says so with no path; drift alone is still no failure. A
+        byte that is no UTF-8, which stops macOS's sed, does not hide it."""
+        f = self.fixture()
+        f.ask()
+
+        f.run("follow", expect=0, extra_env={"LC_ALL": "en_US.UTF-8", "FULL_HOOK":
+              f"printf '\\377\\n'; echo '{self.config_behind()}'"})
+
+        row = f.result()
+        self.assertEqual(("done", 0, "machine-setup", self.SKIPPED), (row["state"], row["exit"], row["step"], row["line"]))
+
+    SKIPPED = ("config not delivered: config root is 2 commit(s) behind origin/main; "
+               "commit its local work, rebase it on origin/main and push, then refresh again")
+
+    def test_a_failure_beside_a_skipped_config_pull_keeps_both(self):
+        """The failure's own line may name a path, so the row only says there is one."""
+        f = self.fixture()
+        f.ask()
+
+        f.run("follow", expect=1, extra_env={"FULL_HOOK": f"echo '{self.config_behind()}'",
+                                             "FULL_RC": "1", "FULL_LINE": "  FAILED  cannot write /home/operator/record"})
+
+        row = f.result()
+        self.assertEqual((1, f"{self.SKIPPED}; the update also failed: see its log on this machine"), (row["exit"], row["line"]))
+
+    def test_a_failure_line_reaches_the_hub_without_its_folders(self):
+        """sd:16843 review: a config fetch that fails is named with the root's
+        whole path, which is the operator's. Its last part says enough."""
+        for rc, line, told in (
+                ("1", "    git -C /home/operator/.config/system fetch -q origin", "git -C system fetch -q origin"),
+                ("0", "  FAILED  cannot write '/home/operator/state/a.log' (exit 1)", "FAILED  cannot write 'a.log' (exit 1)"),
+                ("1", "    HOME=/home/operator sh /x/y.sh", "HOME=operator sh y.sh")):
+            with self.subTest(line):
+                f = self.fixture()
+                f.ask()
+
+                f.run("follow", expect=1, extra_env={"FULL_RC": rc, "FULL_LINE": line})
+
+                self.assertEqual(told, f.result()["line"].strip())
+
+    def test_other_drift_leaves_the_result_line_alone(self):
+        f = self.fixture()
+        f.ask()
+        drift = ("  DIFFERS config root /home/operator/.config/system has 1 uncommitted change(s); commit them there\n"
+                 "  DIFFERS a-job is 3 lines behind its example")
+
+        f.run("follow", expect=0, extra_env={"FULL_HOOK": f"echo '{drift}'"})
+
+        row = f.result()
+        self.assertEqual((0, "done: 0 failures"), (row["exit"], row["line"]))
 
     def test_the_request_verb_writes_a_new_request(self):
         """NEW (sd:6949). `request`, which the hub's refresh asks after a pin

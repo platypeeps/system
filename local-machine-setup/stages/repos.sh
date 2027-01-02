@@ -756,10 +756,11 @@ cc_origin() {
 }
 
 # cc_fetch: fetch origin; one that fails over https too is one failure. Only
-# an --apply run calls it.
+# an --apply run calls it. cc_fetched holds the last one's code.
 cc_fetch() {
   ccf_rc=0
   cc_origin fetch -q origin || ccf_rc=$?
+  cc_fetched=$ccf_rc
   [ "$ccf_rc" -eq 0 ] || note_failure "git -C $cc_root fetch -q origin" "$ccf_rc"
   return "$ccf_rc"
 }
@@ -767,6 +768,7 @@ cc_fetch() {
 config_clone() {
   cc_root=$SYSTEM_TOOLS_CONFIG
   cc_remote=${MACHINE_SETUP_CONFIG_REMOTE:-}
+  cc_fetched=
   if [ ! -e "$cc_root/.git" ]; then
     [ -n "$cc_remote" ] || return 0
     if [ "$APPLY" -ne 1 ]; then
@@ -873,5 +875,14 @@ config_clone() {
     else
       echo "  ok      config root $cc_root committed ($cc_seeds seeded job file(s) untracked)"
     fi
+  fi
+  # Config origin/main holds and this root does not never reached this
+  # machine; no line above says so (sd:16843). repo-sync's refresh_answer
+  # reads this one. A failed fetch is its own FAILED line.
+  if [ "$APPLY" -eq 1 ]; then
+    [ -n "$cc_fetched" ] || cc_fetch || :
+    cc_behind=$(git -C "$cc_root" rev-list --count HEAD..origin/main 2>/dev/null) || cc_behind="an unknown number of"
+    [ "$cc_fetched" != 0 ] || [ "$cc_behind" = 0 ] \
+      || echo "  DIFFERS config root $cc_root is $cc_behind commit(s) behind origin/main; this run did not pull them"
   fi
 }

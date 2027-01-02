@@ -592,14 +592,26 @@ def fixed_week(fx):
 # mirror-sync.sh: each records its call and exits with its own code.
 RECORD = '#!/bin/sh\nprintf "%s %s\\n" "{name}" "$*" >> "$CHAIN_MARKER"\nexit "${{{rc}:-0}}"\n'
 # MIRROR_SLEEP holds the copy the way the share did under nas-full-copy (sd:4912).
-# A staged copy names its pair in MIRROR_SYNC_PAIRS, and the record shows it.
+# A staged copy names its pair in MIRROR_SYNC_PAIRS, and the record shows it;
+# one that exits 0 copied the pair, as the job marks only what is there (sd:16821).
 MIRROR_RECORD = ('#!/bin/sh\nprintf "mirror %s %s %s\\n" "${MIRROR_SYNC_PAIRS:-$MIRROR_SYNC_CONF}" "$MIRROR_SYNC_ADDITIVE" "$*"'
-                 ' >> "$CHAIN_MARKER"\n[ -z "$MIRROR_SLEEP" ] || sleep "$MIRROR_SLEEP"\nexit "${MIRROR_RC:-0}"\n')
+                 ' >> "$CHAIN_MARKER"\n[ -z "$MIRROR_SLEEP" ] || sleep "$MIRROR_SLEEP"\n[ "${MIRROR_RC:-0}" = 0 ] || exit "$MIRROR_RC"\n'
+                 '[ -z "$MIRROR_SYNC_PAIRS" ] || cp -R "${MIRROR_SYNC_PAIRS%%|*}/." "${MIRROR_SYNC_PAIRS#*|}/"\n')
 
 
 def run_of(name):
     """A synthetic run id for the snapshot `name`, 32 hex digits as sd-db writes."""
     return hashlib.md5(name.encode(), usedforsecurity=False).hexdigest()
+
+
+def write_snapshot(folder):
+    """A whole snapshot in `folder`, named for it: the database and the manifest that lists it."""
+    folder.mkdir(parents=True)
+    (folder / "sd.db").write_text(folder.name + "\n")
+    (folder / "backup-manifest.json").write_text(json.dumps({
+        "format": "sd-db-backup", "version": 1, "counts": {"state": 1},
+        "run_id": run_of(folder.name), "database": "sd.db",
+        "entries": {"sd.db": hashlib.sha256((folder / "sd.db").read_bytes()).hexdigest()}}) + "\n")
 
 
 class HourlyBackupJobTest(unittest.TestCase):
@@ -702,8 +714,7 @@ class HourlyBackupJobTest(unittest.TestCase):
 
     def snapshot(self, root, name, proven=False):
         """A snapshot folder; `proven` adds the NAS marker of a whole copy."""
-        (root / name).mkdir(parents=True)
-        (root / name / "backup-manifest.json").write_text(json.dumps({"run_id": run_of(name)}) + "\n")
+        write_snapshot(root / name)
         if proven:
             (root / ".whole").mkdir(exist_ok=True)
             (root / ".whole" / f"{name}@{run_of(name)}").write_text("")
@@ -1998,9 +2009,7 @@ class HourlyBackupGradeTest(unittest.TestCase):
         python = fx.tmp / "preflight"
         python.write_text('#!/bin/sh\nexit "$PREFLIGHT_RC"\n')
         python.chmod(0o755)
-        snapshot = fx.tmp / "backups" / "2026-01-01.1"
-        snapshot.mkdir(parents=True)
-        (snapshot / "backup-manifest.json").write_text(json.dumps({"run_id": run_of("2026-01-01.1")}) + "\n")
+        write_snapshot(fx.tmp / "backups" / "2026-01-01.1")
         fx.write_job(self.JOB.stem, self.JOB.read_text())
         result = fx.exec_job(self.JOB.stem, {
             "SNAPSHOT_RC": str(snapshot_rc), "PREFLIGHT_RC": str(preflight_rc),
@@ -2055,9 +2064,7 @@ class HourlyBackupGradeTest(unittest.TestCase):
         sd_db.chmod(0o755)
         backups = fx.tmp / "backups"
         for name in ("2026-01-01.1", "2026-01-01.2"):
-            (backups / name).mkdir(parents=True)
-            (backups / name / "backup-manifest.json").write_text(json.dumps({"run_id": run_of(name)}) + "\n")
-            (backups / name / "sd.db").write_text(name + "\n")
+            write_snapshot(backups / name)
         self.nas = fx.tmp / "nas"
         (self.nas / "2026-01-01.1").mkdir(parents=True)
         for name in ("backup-manifest.json", "sd.db"):

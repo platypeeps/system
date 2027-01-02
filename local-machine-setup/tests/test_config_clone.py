@@ -219,6 +219,52 @@ class ConfigClone(base.SyntheticHome):
         self.assertIn("is on join/host, not main", out)
         self.assertEqual(self.head(self.config_root), before)
 
+    def behind(self, n):
+        return (f"  DIFFERS config root {self.config_root} is {n} commit(s) behind origin/main;"
+                " this run did not pull them\n")
+
+    def test_apply_names_a_root_its_pull_left_behind(self):
+        """sd:16843: the DIFFERS line of a local edit does not say that
+        origin/main holds config this machine did not get."""
+        self.committed_root()
+        self.push_from_elsewhere("other")
+        edited = self.config_root / "shared.env"
+        edited.write_text("A=edited\n")
+        self.assertIn(self.behind(1), self.run_repos("--apply"))
+        self.assertEqual(edited.read_text(), "A=edited\n")
+        self.assertFalse((self.config_root / "new.txt").exists())
+
+        self.git(self.config_root, "commit", "-q", "-am", "local edit")
+        self.push_from_elsewhere("another")
+        self.assertIn(self.behind(2), self.run_repos("--apply"))
+
+        self.git(self.config_root, "reset", "-q", "--hard", "HEAD~1")
+        self.git(self.config_root, "switch", "-q", "-c", "join/host")
+        self.push_from_elsewhere("third")
+        self.assertIn(self.behind(3), self.run_repos("--apply"))
+
+    def test_a_root_that_holds_all_of_origin_main_is_not_behind(self):
+        self.committed_root()
+        self.push_from_elsewhere("other")
+        self.assertNotIn("behind origin/main", self.run_repos())
+        self.assertNotIn("behind origin/main", self.run_repos("--apply"))
+
+        (self.config_root / "shared.env").write_text("A=edited\n")
+        out = self.run_repos("--apply")
+        self.assertIn("1 uncommitted change(s)", out)
+        self.assertNotIn("behind origin/main", out)
+
+    def test_an_unpushed_root_whose_fetch_fails_fails_once(self):
+        """What origin/main holds is unknown then, never "not behind"."""
+        self.committed_root()
+        (self.config_root / "shared.env").write_text("A=edited\n")
+        self.git(self.config_root, "commit", "-q", "-am", "local edit")
+        self.remote.rename(self.remote.with_suffix(".gone"))
+
+        out = self.run_repos("--apply")
+        self.assertEqual(len([line for line in self.failed(out) if "fetch" in line and "exit" in line]), 1, out)
+        self.assertNotIn("behind origin/main", out)
+
     def status(self):
         return subprocess.run(["git", "-C", str(self.config_root), "status", "--porcelain", "-uall"],
                               check=True, capture_output=True, text=True).stdout
