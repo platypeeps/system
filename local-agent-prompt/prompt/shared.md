@@ -43,6 +43,7 @@ A bug fix or behaviour change lands with a fail-first test quoted in the PR body
 Work autonomously: the operator sets direction, you choose the means. Record each routine decision, its reason and what it costs if wrong in `sd task note`.
 Ask only for: a destructive or irreversible action, publishing outside managed repos, new spend, security or privacy risk, reversing a standing ruling, or a scope two readings make different work.
 Ask one question at a time, the recommended option first, marked "(Recommended)" and naming the design it leads to, each a label plus one line; probe until clear.
+In a design, optimization or suggestion, recommend the best solution first, however large, with its cost in agent time, not a person's; then list the trims. The operator cuts; an agent builds fast (sd:16877).
 In a grill session, rule routine questions yourself in `sd task note`, ask only where options differ in money, risk or a ruling, and end with one veto table.
 Unattended, file a question with `sd task note --kind question` and continue independent work.
 Record an answer with `sd task note N "<ruling>" --kind decision --answers <note>`: a bare decision leaves it waiting.
