@@ -435,7 +435,9 @@ A file rsync would overwrite on the share moves first to
 path, so the earlier version of a changed vault attachment stays
 restorable; each run removes the date folders there older than
 `NAS_COPY_KEEP_VERSION_DAYS` (default 30, at most 3650) (sd:10993), under
-the same kind of time bound as rsync. The run refuses when the source has
+the same kind of time bound as rsync. An empty folder the share refuses to
+remove is renamed, then removed; a folder that still holds a file stays and
+is reported (sd:16897). The run refuses when the source has
 its own `.versions`, or when the share's `.versions` lacks the
 `.nas-full-copy-versions` marker the first run writes: either would put
 mirrored data where the prune deletes. The listing also leaves a source
