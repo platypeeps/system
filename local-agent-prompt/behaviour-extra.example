@@ -1,8 +1,9 @@
 #!/bin/sh
 # Copy to <config>/agent-prompt/behaviour-extra and keep it executable.
 # `agent-prompt.sh behaviour` runs it once, with a 60 s limit, and adds its
-# stdout to both prompts it compares. Print the text your session hooks add
-# to each session (a mode's rules, a skill's body): --safe-mode leaves
-# hooks out, so without it the check tests a prompt no session has.
+# stdout to both prompts it compares, for the claude target alone. Print
+# the text your session hooks add to each session (a mode's rules, a
+# skill's body): --safe-mode leaves hooks out, so without it the check
+# tests a prompt no session has.
 # A non-zero exit stops the check. This example prints nothing.
 exit 0

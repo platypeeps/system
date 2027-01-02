@@ -77,9 +77,9 @@ Do not use `--force` to resolve a conflict without separate approval.
 
 ## Behaviour check
 
-`behaviour FILE [--max-runs N]` tests whether a prompt change changes what Claude does.
+`behaviour FILE [--target TOOL --model NAME] [--max-runs N]` tests whether a prompt change changes what an agent does.
 Run it from the checkout whose prompt you changed.
-Each prompt in FILE is answered once per arm: `installed` is `~/.claude/CLAUDE.md` as it is, `candidate` is the same file with the block this checkout would write.
+Each prompt in FILE is answered once per arm: `installed` is the target file as it is (`~/.claude/CLAUDE.md` without `--target`), `candidate` is the same file with the block this checkout would write.
 `behaviour/design-best-first.json` is the first eval file.
 
 FILE is JSON: `model`, and `prompts`, at least five distinct ones, each an object with `prompt`.
@@ -103,8 +103,27 @@ Exit codes: 0 beats, 2 not shown to beat, 3 nothing to compare, 1 an error or mi
 The runs use `--safe-mode`, which leaves out the text session hooks add.
 To test with that text, copy `behaviour-extra.example` to `<config>/agent-prompt/behaviour-extra`, keep it executable, and print the text there; both arms get it.
 
-Limits: the Claude target only, and the global prompt only, with no project CLAUDE.md.
-The prompt arrives as appended system text, not as the memory file a session loads.
+Limits: the global prompt only, with no project CLAUDE.md or AGENTS.md.
+Claude gets the prompt as appended system text, not as the memory file a session loads.
+
+### Other targets
+
+`--target codex|gemini|copilot|opencode` tests that tool's file instead, with the tool's own CLI.
+It needs `--model`, a name that CLI takes: `model` in FILE names a Claude model. opencode's is `provider/model`.
+`--model` picks the model that answers. The judge is always Claude, so `model` or `judge_model` in FILE still names it.
+Replies are kept per tool, so the same model under two tools is asked twice.
+
+Each run gets a config home of its own with the arm as the tool's instructions file, and no tools, hooks, MCP servers or skills.
+The sign-in is the one the tool already has; a tool that is not signed in fails with its own message, and nothing is scored.
+
+| Tool | Sign-in the run uses | Limit |
+| --- | --- | --- |
+| codex | a link to `auth.json` | a sign-in kept in the keychain is not found; its tool to ask the user stays, and no one answers it |
+| gemini | links to `oauth_creds.json`, `google_accounts.json` and `.env`, and the `security` and `privacy` settings | `settings.json` must be JSON without comments |
+| copilot | a link to `config.json`; the token stays in the keychain | reports no token counts |
+| opencode | its own data folder | keeps each run there as an archived session; a provider set up in `opencode.json` is not found |
+
+`behaviour-extra` is for Claude alone: no other tool gets its text.
 
 ## Targets
 

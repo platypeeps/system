@@ -291,6 +291,11 @@ esac
 # line rsync must not run, as --backup-dir would make an unmarked .versions
 # or write into another's. An empty unmarked .versions is a first run
 # stopped before its marker; it holds no data, so this run takes it.
+# clear_empty: two nights the share kept an empty folder rm could not remove,
+# and its parents with it, until it had another name (sd:16897). It removes
+# the empty folders under $1, deepest first, then $1, and renames one only
+# when rmdir refuses it. The new name is date-shaped, so the next prune takes
+# a folder a stop left under it. rmdir alone: a folder with a file stays.
 # ponytail: 600 s bound; a share that slow fails rsync's bound too.
 bound=$secs; [ "$bound" -le 600 ] || bound=600
 prune_out=$("$TIMEOUT" --kill-after=30 "$bound" sh -c '
@@ -303,11 +308,24 @@ prune_out=$("$TIMEOUT" --kill-after=30 "$bound" sh -c '
   fi
   [ -f "$mark" ] || exit 3
   echo marked
+  clear_empty() {
+    for sub in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+      if [ -d "$sub" ] && [ ! -L "$sub" ]; then clear_empty "$sub"; fi
+    done
+    rmdir "$1" 2>/dev/null && return
+    [ -z "$(ls -A "$1")" ] || return 1
+    aside=${1%/*}/0000-00-00
+    [ ! -e "$aside" ] || aside=${1%/*}/0000-00-01
+    [ ! -e "$aside" ] && mv "$1" "$aside" || return 1
+    rmdir "$aside" && return
+    mv "$aside" "$1"
+    return 1
+  }
   pruned=0 rc=0
   for old in "$v"/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]; do
     [ -d "$old" ] && [ ! -L "$old" ] || continue
     [ "$(printf "%s" "${old##*/}" | tr -d -)" -lt "$cutoff" ] || continue
-    if rm -rf "$old"; then pruned=$((pruned + 1)); else echo "not pruned: $old"; rc=1; fi
+    if rm -rf "$old" || clear_empty "$old"; then pruned=$((pruned + 1)); else echo "not pruned: $old"; rc=1; fi
   done
   echo "pruned $pruned"
   exit "$rc"' sh "$VERSIONS" "$cutoff" "$VERSIONS_MARK")

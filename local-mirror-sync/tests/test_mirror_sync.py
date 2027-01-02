@@ -5254,6 +5254,66 @@ class NasFullCopy(unittest.TestCase):
         self.assertIn("--backup", call)
         self.assertTrue(any(word.startswith(f"--backup-dir={versions}/") for word in call), call)
 
+    def stuck_folders(self) -> Path:
+        """An old version folder on a share that keeps some folders (sd:16897).
+
+        `rm` and `rmdir` refuse each folder whose name matches STUB_STUCK, as
+        the share did, until it has another name. STUB_RM_KEEPS: `rm` removes
+        nothing. STUB_MV_KILLS: the prune is killed right after a rename.
+        """
+        self.stub(self.stubs / "rm", '#!/bin/sh\ncase "$2" in */.versions/*) ;; *) exec /bin/rm "$@";; esac\n'
+                                     '[ -z "${STUB_RM_KEEPS:-}" ] || exit 1\n'
+                                     'find "$2" -type f -exec /bin/rm -f {} +\n'
+                                     'find "$2" -depth -type d ! -name "$STUB_STUCK" -exec /bin/rmdir {} \\; 2>/dev/null\n'
+                                     '[ ! -e "$2" ] || { echo "rm: $2: Directory not empty" >&2; exit 1; }\n')
+        self.stub(self.stubs / "rmdir", '#!/bin/sh\ncase "${1##*/}" in $STUB_STUCK) '
+                                        'echo "rmdir: $1: No such file or directory" >&2; exit 1;; esac\n'
+                                        'exec /bin/rmdir "$@"\n')
+        self.stub(self.stubs / "mv", '#!/bin/sh\n/bin/mv "$@" || exit\n'
+                                     '[ -z "${STUB_MV_KILLS:-}" ] || kill -KILL "$PPID"\n')
+        nested = self.owned_versions() / "2000-01-01/2000-01-01T230000-1/Backup Local"
+        nested.mkdir(parents=True)
+        (nested / "f").write_text("old")
+        return nested
+
+    def test_an_empty_folder_the_share_will_not_remove_is_renamed_first(self) -> None:
+        """sd:16897: two nights the share kept one empty folder, and its
+        parents with it; a rename, then rmdir, cleared it by hand."""
+        self.stuck_folders()
+        result = self.run_copy(STUB_STUCK="Backup Local")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([path.name for path in (self.dst / ".versions").iterdir()], [".nas-full-copy-versions"])
+        self.assertIn("pruned 1 version folders", result.stdout)
+        self.assertNotIn("SD_REPORT_ATTENTION: nas-full-copy: a version", result.stdout)
+
+    def test_a_version_folder_that_still_holds_a_file_stays_and_is_reported(self) -> None:
+        nested = self.stuck_folders()
+        result = self.run_copy(STUB_STUCK="Backup Local", STUB_RM_KEEPS="1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((nested / "f").read_text(), "old")
+        self.assertIn(f"not pruned: {self.dst}/.versions/2000-01-01\n", result.stdout)
+        self.assertIn("SD_REPORT_ATTENTION: nas-full-copy: a version folder was not pruned", result.stdout)
+
+    def test_a_folder_the_rename_does_not_free_gets_its_name_back(self) -> None:
+        nested = self.stuck_folders()
+        result = self.run_copy(STUB_STUCK="*")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(list(nested.parent.iterdir()), [nested])
+        self.assertIn(f"not pruned: {self.dst}/.versions/2000-01-01\n", result.stdout)
+
+    def test_a_prune_stopped_after_its_rename_is_finished_by_the_next_run(self) -> None:
+        # The version folder itself is renamed beside the others: a name the
+        # next prune does not match would stay on the share for good.
+        self.stuck_folders()
+        stopped = self.run_copy(STUB_STUCK="2000-01-01", STUB_MV_KILLS="1")
+        self.assertIn("SD_REPORT_ATTENTION: nas-full-copy: the version prune timed out", stopped.stdout)
+        self.assertFalse((self.dst / ".versions/2000-01-01").exists())
+        self.assertEqual(len(list((self.dst / ".versions").iterdir())), 2, "the renamed folder is left")
+        # The new name can stick as well: it is renamed once more.
+        again = self.run_copy(STUB_STUCK="0000-00-00")
+        self.assertEqual([path.name for path in (self.dst / ".versions").iterdir()], [".nas-full-copy-versions"])
+        self.assertIn("pruned 1 version folders", again.stdout)
+
     def owned_versions(self) -> Path:
         versions = self.dst / ".versions"
         versions.mkdir()
