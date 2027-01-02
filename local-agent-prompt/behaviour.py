@@ -296,9 +296,8 @@ def opencode_reply(out: str) -> dict[str, Any]:
                               used["output"] + used["reasoning"])}
 
 
-Starter = Callable[[Call, Path, Path], Run]
-Reader = Callable[[str], dict[str, Any]]
-TOOLS: dict[str, tuple[Starter, Reader]] = {
+#: How each tool is started, and how its output is read.
+TOOLS: dict[str, tuple[Callable[[Call, Path, Path], Run], Callable[[str], dict[str, Any]]]] = {
     "claude": (claude_run, claude_reply), "codex": (codex_run, codex_reply), "gemini": (gemini_run, gemini_reply),
     "copilot": (copilot_run, copilot_reply), "opencode": (opencode_run, opencode_reply)}
 
