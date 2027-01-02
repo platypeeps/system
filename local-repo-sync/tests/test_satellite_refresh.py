@@ -175,6 +175,18 @@ class RefreshTest(unittest.TestCase):
         self.assertIn("uncommitted changes", row["line"])
         self.assertEqual([], f.full_updates())
 
+    def test_a_follow_line_keeps_the_path_its_command_by_hand_needs(self):
+        """sd:16843 review: without its folder the command names no script."""
+        f = self.fixture()
+        f.set_hub_pin(f.system, f.head(f.system), pack=f.advance_origin(f.pack))
+        f.ask()
+
+        f.run("follow", expect=1, extra_env={"MAKE_RC": "2"})
+
+        row = f.result()
+        self.assertEqual("follow", row["step"], row)
+        self.assertRegex(row["line"], r"by hand: .*'/[^']+'")
+
     def test_a_run_stopped_between_start_and_finish_runs_again_once(self):
         """NEW. Steps: a run killed during machine-setup leaves the row
         `running`. The next run finds it, runs the update again as attempt 2,
