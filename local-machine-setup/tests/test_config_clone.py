@@ -37,16 +37,19 @@ class ConfigClone(base.SyntheticHome):
         cmd = ["git"] + (["-C", str(cwd)] if cwd else []) + list(args)
         subprocess.run(cmd, check=True, env={**os.environ, **GIT_ENV}, capture_output=True)
 
-    def run_repos(self, *flags, remote=True, **extra):
+    def run_update(self, *args, remote=True, **extra):
         env = {"HOME": str(self.home), "PATH": f"{self.stubs}:/usr/bin:/bin:/usr/sbin:/sbin",
                "LANG": "en_US.UTF-8", "MACHINE_SETUP_STATE": str(self.state),
                **fixture_config.env(self.config_root), **GIT_ENV,
                "SYSTEM_TOOLS_LABEL_PREFIX": fixture_config.LABEL_PREFIX,
                "SD_PACK_ROOT": str(self.home / "no-pack"),
                "MACHINE_SETUP_CONFIG_REMOTE": str(self.remote) if remote else "", **extra}
-        result = subprocess.run([str(self.folder / "machine-setup.sh"), "update", "repos", *flags],
-                                env=env, capture_output=True, text=True, cwd=self.cwd,
-                                stdin=subprocess.DEVNULL, timeout=120)
+        return subprocess.run([str(self.folder / "machine-setup.sh"), "update", *args],
+                              env=env, capture_output=True, text=True, cwd=self.cwd,
+                              stdin=subprocess.DEVNULL, timeout=120)
+
+    def run_repos(self, *flags, **extra):
+        result = self.run_update("repos", *flags, **extra)
         return result.stdout + result.stderr
 
     def test_a_dry_run_names_the_missing_clone_and_writes_nothing(self):
@@ -689,15 +692,7 @@ class ConfigClone(base.SyntheticHome):
             base.write_exec(self.stubs / name, brew.EXIT_1_STUB)
 
     def update(self, *args):
-        env = {"HOME": str(self.home), "PATH": f"{self.stubs}:/usr/bin:/bin:/usr/sbin:/sbin",
-               "LANG": "en_US.UTF-8", "MACHINE_SETUP_STATE": str(self.state),
-               **fixture_config.env(self.config_root), **GIT_ENV,
-               "SYSTEM_TOOLS_LABEL_PREFIX": fixture_config.LABEL_PREFIX,
-               "SD_PACK_ROOT": str(self.home / "no-pack"), "PINS": str(self.log),
-               "FORMULAE": "jq", "INSTALLS_STICK": "1"}
-        return subprocess.run([str(self.folder / "machine-setup.sh"), "update", *args],
-                              env=env, capture_output=True, text=True, cwd=self.cwd,
-                              stdin=subprocess.DEVNULL, timeout=120)
+        return self.run_update(*args, PINS=str(self.log), FORMULAE="jq", INSTALLS_STICK="1")
 
     def installs(self):
         lines = self.log.read_text().splitlines() if self.log.exists() else []
