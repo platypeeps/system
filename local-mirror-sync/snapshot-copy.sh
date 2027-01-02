@@ -47,6 +47,18 @@ drop() {
   share rm -f "$2/$3"
 }
 
+# After check of the local snapshot, which sets sums: set d to a file in NAS copy
+# $1 that a sync would replace, though the copy's own manifest does not name it
+# with those bytes: it may be the only copy of something (sd:16821).
+foreign() {
+  m=$(share sh -c "[ ! -e \"\$1\" ] || cat \"\$1\"" sh "$1/backup-manifest.json")
+  theirs=$(printf %s "$m" | python3 -I "$P" sums)
+  new=$(printf "%s\n" "$sums" | grep -vxF -- "$theirs" || :)
+  rc=0; out=$(printf "%s\n" "$new" | within 600 sh -c "cd \"\$1\" && shasum -a 256 --ignore-missing -c - 2>/dev/null" sh "$1") || rc=$?
+  [ $rc -ne 75 ] || exit 75
+  d=$(printf "%s\n" "$out" | sed -n "s/^\.\/\(.*\): FAILED.*/another \1/p" | head -n 1)
+}
+
 # Hourly: make NAS copy $2 the local snapshot $1 of the same run, in the form
 # its manifest names, and set `whole` only once the two agree (sd:16821).
 # Every stop leaves a manifest whose database is there. When the pack has
@@ -56,12 +68,14 @@ settle() {
   whole=
   check "$1"
   [ -z "$d" ] || { unlike "$1" "$d"; return 0; }
+  foreign "$2"
+  [ -z "$d" ] || { unlike "$2" "$d"; return 0; }
   d=$(differs "$1" "$2")
   twin=$(printf "%s\n" "$d" | sed -n "s/^twin //p")
+  # A copy that holds anything else can never be marked, and a sync could replace it.
+  d=$(printf "%s\n" "$d" | grep -v "^twin \|^lacks " || :)
+  [ -z "$d" ] || { unlike "$2" "$d"; return 0; }
   if [ -n "$twin" ]; then
-    # A file already under the new form's name with other bytes is not this run's to replace.
-    sum=$(within 600 sh -c "[ ! -e \"\$1\" ] || shasum -a 256 < \"\$1\"" sh "$2/${db#* }")
-    case "${sum%% *}" in ""|"${db%% *}") ;; *) unlike "$2" "another ${db#* }"; return 0 ;; esac
     MIRROR_SYNC_PAIRS="$1|$2|/backup-manifest.json" sh "$M" sync
     hashed "$1" "$2"
     [ -z "$d" ] || { unlike "$2" "$d"; return 0; }
