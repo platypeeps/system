@@ -5141,7 +5141,8 @@ class StalledFolderTest(unittest.TestCase):
         script = self.fx.folder / "cron-jobs.sh"
         text = script.read_text()
         self.assertEqual(text.count("\nFOLDER_BOUND=300\n"), 1, "cron-jobs.sh sets no FOLDER_BOUND")
-        script.write_text(text.replace("\nFOLDER_BOUND=300\n", "\nFOLDER_BOUND=3\n"))
+        script.write_text(text.replace("\nFOLDER_BOUND=300\n", "\nFOLDER_BOUND=3\n")
+                              .replace("\nDIALOG_BOUND=10\n", "\nDIALOG_BOUND=2\n"))
 
     def test_a_folder_that_answers_the_third_read_runs_the_job_once(self):
         result, runs, log = self.run_job(2)
@@ -5159,6 +5160,28 @@ class StalledFolderTest(unittest.TestCase):
                 self.assertIn(f"\n{cause}", log)
                 self.assertIn(f"SD_REPORT_ATTENTION: last error line: {cause}", log)
                 self.assertIn("SD_REPORT_ATTENTION: data safe, one step failed: job setup", log)
+
+    def test_an_open_access_dialog_leads_the_failure_line_with_its_cure(self):
+        """sd:16926: 17 jobs hung behind three dialogs and none named them."""
+        self.short_bound()
+        cause = f"cannot read JOB_DIR {self.vault}: no answer in 3s"
+        cure = "answer the access dialogs on Fixture-Host's screen"
+        for name, windows, line in (
+                ("one", "echo Dock; echo UserNotificationCenter; echo UserNotificationCenter",
+                 f"{cure} (UserNotificationCenter open): {cause}"),
+                ("both", "echo CoreServicesUIAgent; echo; echo UserNotificationCenter",
+                 f"{cure} (UserNotificationCenter, CoreServicesUIAgent open): {cause}"),
+                ("no dialog", "echo Dock; echo 'Not UserNotificationCenter'; printf '\\377\\n'", cause),
+                ("the list fails", "echo UserNotificationCenter; echo 'execution error' >&2; exit 1", cause),
+                ("the list hangs", "echo UserNotificationCenter; sleep 60", cause)):
+            with self.subTest(name):
+                (self.fx.logs / "demo.log").unlink(missing_ok=True)
+                (self.fx.quiet / "osascript").write_text(
+                    f'#!/bin/sh\n[ "$1" = -l ] || exit 0\n{windows}\n')
+                result, runs, log = self.run_job(0, STALL_HANG="1")
+                self.assertEqual((result.returncode, runs), (1, ""), log)
+                self.assertIn(f"\n{line} (macOS holds", log)
+                self.assertIn(f"SD_REPORT_ATTENTION: last error line: {line}", log)
 
     def signalled(self, send):
         """The log of a run whose wait hangs until send(runner, bound's pid)."""

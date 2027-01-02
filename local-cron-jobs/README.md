@@ -428,7 +428,10 @@ Before a job starts, the runner reads its `JOB_DIR` until it answers, up to
 300 s (`folder_ready.py`, sd:16059): macOS can hold that read and end it with
 `Interrupted system call`. The job runs once, after the folder answered. A
 folder that never answers fails the run with `cannot read JOB_DIR <folder>`,
-its data safe. A read the job makes elsewhere is the job's own.
+its data safe. With a macOS access dialog open, which nothing under launchd can
+answer, that line starts with the cure: `answer the access dialogs on <host>'s
+screen (UserNotificationCenter open)` (sd:16926). A read the job makes elsewhere
+is the job's own.
 
 One failure pushes to the phone: one that puts data at risk (sd:5997). A
 failed run that proved its data safe prints

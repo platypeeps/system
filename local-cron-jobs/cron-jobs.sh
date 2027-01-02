@@ -1423,6 +1423,8 @@ exit 124;'
 # Seconds a job's folder gets to answer its first read (folder_ready.py).
 # The recorded stalls outlasted 60 s (sd:16059).
 FOLDER_BOUND=300
+# Seconds the look for an open access dialog gets after that (sd:16926).
+DIALOG_BOUND=10
 EXEC_IN_JOB=""
 INTERRUPTED="interrupted by a signal to the runner (shutdown, unload or ^C)"
 run_bounded() { # job, seconds, command...
@@ -2061,12 +2063,17 @@ cmd_exec() { # invoked by launchd (and by `run`)
   # once. The bound's own 124 fails the run, and so does a signal (^C on a
   # hand run); a helper that could not run at all leaves the job as it was.
   # EXEC_IN_JOB: a signal to the runner ends this wait as it ends a job.
-  local ready=0
+  local ready=0 dialogs=""
   EXEC_IN_JOB=1
   st_bounded "$FOLDER_BOUND" python3 "$ROOT/folder_ready.py" "${JOB_DIR:-$HOME}" || ready=$?
+  if [ "$ready" -eq 124 ]; then
+    dialogs="$(st_bounded "$DIALOG_BOUND" python3 "$ROOT/folder_ready.py" --dialogs)" || dialogs=""
+  fi
   EXEC_IN_JOB=""
   if [ "$ready" -eq 124 ]; then
-    echo "cannot read JOB_DIR ${JOB_DIR:-$HOME}: no answer in ${FOLDER_BOUND}s (macOS holds the read or ends it with 'Interrupted system call'); the job did not start" >&2
+    # The cure leads: an alert cuts a long line at its end (last_error.py).
+    [ -z "$dialogs" ] || dialogs="answer the access dialogs on $(hostname -s)'s screen ($dialogs open): "
+    echo "${dialogs}cannot read JOB_DIR ${JOB_DIR:-$HOME}: no answer in ${FOLDER_BOUND}s (macOS holds the read or ends it with 'Interrupted system call'); the job did not start" >&2
     exit 1
   fi
   [ "$ready" -le 128 ] || exit "$ready"
