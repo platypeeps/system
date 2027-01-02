@@ -66,7 +66,7 @@ local snapshot the NAS folder `Backup/sd-backups-hourly` does not hold
 proven whole, newest first, with no pair list (sd:4009, sd:13184). Proven
 whole is a dated folder with a marker `.whole/<name>@<run id>`, which the job
 writes only after the copy finished; a manifest or a name alone proves nothing.
-When the name on the NAS holds another run, or has a marker but no manifest
+When the name on the NAS holds another run, or has files but no manifest
 to name its run, the job changes neither copy,
 copies the rest and fails, until one of the two goes (sd:16743). A
 new copy is finished in `.incoming/<name>` and then moved to its name, so a
@@ -74,14 +74,17 @@ copy stopped at its bound never adds a partial dated folder (sd:11061). A
 dated folder with no marker is completed where it stands and then marked; it
 never leaves its name, and a stop leaves it unmarked for the next run.
 
-The job marks a copy only when its file names match its own manifest
-(sd:16821). `sd-db` compresses an older snapshot, so the next try can find
-`sd.db` on the NAS and `sd.db.zst` on the local disk. The job then copies
-`sd.db.zst`, checks it against the manifest's hash, replaces the manifest and
-deletes `sd.db` last, so a stop at any step keeps a usable copy. It also
-deletes the partial file of a stopped rsync. Any other file the manifest does
-not name stays, and the job fails without a marker, as it does for a local
-snapshot that does not match its manifest. The job skips a
+The job marks a copy only when its file names match its own manifest and
+its database matches the manifest's hash, and it checks the local snapshot
+the same way before it copies (sd:16821). `sd-db` compresses an older
+snapshot, so the next try can find `sd.db` on the NAS and `sd.db.zst` on the
+local disk. The job then copies `sd.db.zst`, checks it against the manifest's
+hash, replaces the manifest and deletes `sd.db` last, so a stop at any step
+keeps a usable copy. It deletes that `sd.db`, or the partial file of a
+stopped rsync, only when its bytes begin this snapshot's own file; a name
+alone proves nothing. Any other file the manifest does not name stays, and
+the job fails without a marker, as it does for a folder that holds files and
+no manifest. The job skips a
 snapshot named 7 days back or more, which the NAS prune deletes. The
 job deletes nothing in `.incoming`, and its share steps outside mirror-sync
 run under `MIRROR_SYNC_PROBE_TIMEOUT`, exiting 75 when the share hangs. That
