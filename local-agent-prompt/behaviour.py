@@ -1,9 +1,10 @@
 """`agent-prompt.sh behaviour FILE`: does this checkout's prompt beat the installed one (sd:16884)?
 
 FILE holds the model and at least five distinct prompts. Each prompt is
-answered once per arm: the installed Claude target file, and the same file
-with its block as this checkout renders it. Patterns in FILE score the
-answers, or a judge model reads each pair twice, with the two swapped.
+answered once per arm: the installed target file, and the same file with its
+block as this checkout renders it. Patterns in FILE score the answers, or a
+judge model reads each pair twice, with the two swapped. The target is
+Claude, or the one --target names (sd:16887); the judge is always Claude.
 
 Answers and judge replies are kept in the state folder, keyed by all the text
 the model saw, so only a missing one is a paid run. They can hold the
@@ -18,6 +19,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import fcntl
+import functools
 import hashlib
 import json
 import math
@@ -61,9 +63,12 @@ class Call(NamedTuple):
     prompt: str
     system: str
     judge: bool = False
+    tool: str = "claude"
 
     def key(self) -> str:
-        return hashlib.sha256(json.dumps([self.model, self.prompt, self.system]).encode()).hexdigest()
+        # Claude's has no tool name: its replies were recorded before there was another tool.
+        seen = [self.model, self.prompt, self.system, *([] if self.tool == "claude" else [self.tool])]
+        return hashlib.sha256(json.dumps(seen).encode()).hexdigest()
 
 
 Runner = Callable[[Call], dict[str, Any]]
@@ -137,7 +142,7 @@ def judge_call(found: dict[str, Any], request: str, first: str, second: str) -> 
                 JUDGE.format(criterion=found["criterion"]), judge=True)
 
 
-#: The `claude` processes alive now, for an interrupt to end.
+#: The model processes alive now, for an interrupt to end.
 RUNNING: set[subprocess.Popen[str]] = set()
 
 
@@ -158,40 +163,178 @@ def run_env() -> dict[str, str]:
     return env
 
 
-def ask_claude(call: Call) -> dict[str, Any]:
-    """One `claude -p` with no tools and no customizations, in an empty folder: the answer and its tokens."""
+class Run(NamedTuple):
+    """How one tool is started."""
+
+    argv: list[str]
+    env: dict[str, str]
+    stdin: str | None = None
+
+
+def sign_in(home: Path, own: Path, names: tuple[str, ...]) -> None:
+    """A link, not a copy: a token the tool renews must not leave the operator's own file with the old one."""
+    for name in names:
+        if (home / name).exists():
+            (own / name).symlink_to(home / name)
+
+
+def claude_run(call: Call, made: Path, _home: Path) -> Run:
+    """`claude -p` with no tools and no customizations."""
+    # Other processes can read argv, and an arm or an answer can hold private rules:
+    # the system text goes in a file, and the judge's request, which holds answers, on stdin.
+    system = made / "system.md"
+    system.write_bytes(call.system.encode("utf-8", "surrogateescape"))
+    argv = ["claude", "-p", *([] if call.judge else [call.prompt]), "--model", call.model, "--safe-mode",
+            "--restricted", "--tools", "", "--no-session-persistence", "--output-format", "json",
+            "--system-prompt-file" if call.judge else "--append-system-prompt-file", str(system)]
+    return Run(argv, {}, call.prompt if call.judge else None)
+
+
+def claude_reply(out: str) -> dict[str, Any]:
+    reply = json.loads(out)
+    if reply.get("is_error"):
+        raise ValueError("an error reply")
+    return {"answer": reply["result"], "tokens": {name: reply["usage"][name] for name in TOKENS}}
+
+
+# The other tools have no flag that takes a file of instructions, so each run gets a config home of its own:
+# the arm under the name the tool reads, and the sign-in. What the operator set there (hooks, MCP servers,
+# skills) stays out, as --safe-mode keeps it out of claude.
+
+def config_home(call: Call, own: Path, name: str) -> Path:
+    own.mkdir(parents=True)
+    (own / name).write_bytes(call.system.encode("utf-8", "surrogateescape"))
+    return own
+
+
+def counted(fresh: int, written: int, cached: int, out: int) -> dict[str, int]:
+    return dict(zip(TOKENS, (fresh, written, cached, out)))
+
+
+def events(out: str, kind: str) -> list[dict[str, Any]]:
+    """The rows of one type in a JSON Lines reply. Not splitlines: a JSON string can hold U+2028."""
+    return [row for row in map(json.loads, filter(str.strip, out.split("\n"))) if row["type"] == kind]
+
+
+#: The features that give codex a tool or text of its own.
+CODEX_OFF = ("apps", "goals", "hooks", "image_generation", "multi_agent", "plugins", "shell_tool", "tool_suggest",
+             "unified_exec", "view_image")
+
+
+def codex_run(call: Call, made: Path, home: Path) -> Run:
+    own = config_home(call, made / "home", "AGENTS.md")
+    sign_in(home, own, ("auth.json",))
+    argv = ["codex", "exec", "--model", call.model, "--ignore-user-config", "--ignore-rules", "--ephemeral",
+            "--skip-git-repo-check", "--sandbox", "read-only", "--json", "--web-search", "disabled", "--no-subagents",
+            *(word for name in CODEX_OFF for word in ("--disable", name)),
+            "-c", 'approval_policy="never"', "-c", "project_doc_max_bytes=0", "-c", "skills.include_instructions=false"]
+    return Run([*argv, call.prompt], {"CODEX_HOME": str(own)})
+
+
+def codex_reply(out: str) -> dict[str, Any]:
+    said = [row["item"]["text"] for row in events(out, "item.completed") if row["item"]["type"] == "agent_message"]
+    used = events(out, "turn.completed")[-1]["usage"]
+    cached = used["cached_input_tokens"]  # part of `input_tokens` here, unlike in claude's
+    return {"answer": said[-1], "tokens": counted(used["input_tokens"] - cached, 0, cached, used["output_tokens"])}
+
+
+def gemini_run(call: Call, made: Path, home: Path) -> Run:
+    own = config_home(call, made / ".gemini", "GEMINI.md")
+    sign_in(home, own, ("oauth_creds.json", "google_accounts.json", ".env"))
+    try:
+        settings = json.loads((home / "settings.json").read_text(encoding="utf-8"))
+        # Which sign-in to use, and the operator's choice on usage statistics.
+        kept = {name: settings[name] for name in ("security", "privacy") if settings.get(name)}
+    except FileNotFoundError:
+        kept = {}
+    except (OSError, ValueError, AttributeError, RecursionError):
+        raise BehaviourError(f"{home / 'settings.json'} is not a JSON object without comments") from None
+    (own / "settings.json").write_text(json.dumps({
+        **kept, "tools": {"core": []}, "skills": {"enabled": False}, "experimental": {"enableAgents": False},
+        "general": {"enableAutoUpdate": False}}), encoding="utf-8")
+    return Run(["gemini", "--model", call.model, "--output-format", "json", "--skip-trust", "--extensions", "none",
+                "--prompt", call.prompt], {"GEMINI_CLI_HOME": str(made)})
+
+
+def gemini_reply(out: str) -> dict[str, Any]:
+    reply = json.loads(out)
+    used = [each["tokens"] for each in reply["stats"]["models"].values()]
+    return {"answer": reply["response"],
+            "tokens": counted(sum(each["input"] for each in used), 0, sum(each["cached"] for each in used),
+                              sum(each["candidates"] + each["thoughts"] for each in used))}
+
+
+def copilot_run(call: Call, made: Path, home: Path) -> Run:
+    own = config_home(call, made / "home", "copilot-instructions.md")
+    sign_in(home, own, ("config.json",))  # who is signed in; the token is in the keychain
+    # No flag says "no tools": the one tool it may use is the one --no-ask-user takes away.
+    return Run(["copilot", "--model", call.model, "--silent", "--no-color", "--no-auto-update",
+                "--disable-builtin-mcps", "--no-ask-user", "--available-tools=ask_user", "--prompt", call.prompt],
+               {"COPILOT_HOME": str(own)})
+
+
+def copilot_reply(out: str) -> dict[str, Any]:
+    """Plain text: GitHub documents no fields for its JSON, and --silent leaves the token counts out."""
+    return {"answer": out, "tokens": {}}
+
+
+def opencode_run(call: Call, made: Path, _home: Path) -> Run:
+    # The sign-in is in opencode's data folder, which stays the operator's.
+    own = config_home(call, made / "config/opencode", "AGENTS.md")
+    (own / "opencode.json").write_text(json.dumps({
+        "permissions": [{"action": "*", "resource": "*", "effect": "deny"}], "update": "disable"}), encoding="utf-8")
+    # Without a title it asks the model for one.
+    return Run(["opencode", "run", "--standalone", "--archived", "--title", "agent-prompt behaviour", "--format",
+                "json", "--model", call.model, call.prompt],
+               {"XDG_CONFIG_HOME": str(own.parent), "OPENCODE_DISABLE_CLAUDE_CODE": "1"})
+
+
+def opencode_reply(out: str) -> dict[str, Any]:
+    used = events(out, "step_finish")[-1]["part"]["tokens"]
+    return {"answer": "".join(row["part"]["text"] for row in events(out, "text")),
+            "tokens": counted(used["input"], used["cache"]["write"], used["cache"]["read"],
+                              used["output"] + used["reasoning"])}
+
+
+Starter = Callable[[Call, Path, Path], Run]
+Reader = Callable[[str], dict[str, Any]]
+TOOLS: dict[str, tuple[Starter, Reader]] = {
+    "claude": (claude_run, claude_reply), "codex": (codex_run, codex_reply), "gemini": (gemini_run, gemini_reply),
+    "copilot": (copilot_run, copilot_reply), "opencode": (opencode_run, opencode_reply)}
+
+
+def ask_model(call: Call, home: Path) -> dict[str, Any]:
+    """One run of `call.tool` in an empty folder: the answer and its tokens. `home` holds the tool's sign-in."""
+    start, read = TOOLS[call.tool]
     with tempfile.TemporaryDirectory(prefix="agent-prompt-behaviour-") as made:
-        # Other processes can read argv, and an arm or an answer can hold private rules:
-        # the system text goes in a file, and the judge's request, which holds answers, on stdin.
-        system, empty = Path(made, "system.md"), Path(made, "empty")
-        system.write_bytes(call.system.encode("utf-8", "surrogateescape"))
+        empty = Path(made, "empty")
         empty.mkdir()
-        argv = ["claude", "-p", *([] if call.judge else [call.prompt]), "--model", call.model, "--safe-mode",
-                "--restricted", "--tools", "", "--no-session-persistence", "--output-format", "json",
-                "--system-prompt-file" if call.judge else "--append-system-prompt-file", str(system)]
+        run = start(call, Path(made), home)
         try:
-            child = subprocess.Popen(argv, cwd=empty, env=run_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                     stdin=subprocess.PIPE if call.judge else subprocess.DEVNULL,
-                                     text=True, encoding="utf-8", errors="replace", start_new_session=True)
+            child = subprocess.Popen(run.argv, cwd=empty, env={**run_env(), **run.env}, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                                     stdin=subprocess.DEVNULL if run.stdin is None else subprocess.PIPE,
+                                     start_new_session=True)
         except (OSError, ValueError) as error:
-            raise BehaviourError(f"the model run did not start: {error}") from None
+            raise BehaviourError(f"the {call.tool} run did not start: {error}") from None
         RUNNING.add(child)
         try:
-            out, err = child.communicate(call.prompt if call.judge else None, timeout=RUN_SECONDS)
+            out, err = child.communicate(run.stdin, timeout=RUN_SECONDS)
         except subprocess.TimeoutExpired:
             stop(child)
             child.communicate()
-            raise BehaviourError(f"the model run did not finish in {RUN_SECONDS} s") from None
+            raise BehaviourError(f"the {call.tool} run did not finish in {RUN_SECONDS} s") from None
         finally:
             RUNNING.discard(child)
     try:
-        reply = json.loads(out)
-        kept = {"answer": reply["result"], "tokens": {name: reply["usage"][name] for name in TOKENS}}
-        good = child.returncode == 0 and not reply.get("is_error")
-    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        kept = read(out)
+        good = child.returncode == 0 and is_record(kept)
+    except (ValueError, LookupError, TypeError, AttributeError, RecursionError):
         good = False
-    if not good or not is_record(kept):
-        raise BehaviourError(f"the model run exited {child.returncode} with no answer: {(err or out)[-300:]!r}")
+    if not good:
+        # Both: codex writes a notice on stderr and the cause on stdout.
+        said = " | ".join(text.strip()[-300:] for text in (err, out) if text.strip())
+        raise BehaviourError(f"the {call.tool} run exited {child.returncode} with no answer: {said!r}")
     return kept
 
 
@@ -286,15 +429,17 @@ def by_judge(forward: str, swapped: str) -> tuple[str, str]:
 
 
 def token_line(name: str, rows: list[dict[str, Any]]) -> str:
+    if not any(row["tokens"] for row in rows):
+        return f"tokens, {name}: not reported"
     sums = (f"{each.removesuffix('_tokens')} {sum(row['tokens'].get(each, 0) for row in rows)}" for each in TOKENS)
     return f"tokens, {name}: {', '.join(sums)}"
 
 
 def behaviour(found: dict[str, Any], arms: tuple[str, str], store: Store, max_runs: int,
-              runner: Runner = ask_claude) -> tuple[bool, str]:
+              runner: Runner) -> tuple[bool, str]:
     """Whether the candidate beats the installed prompt, and the report."""
-    prompts = found["prompts"]
-    asked = [[Call(found["model"], row["prompt"], arm) for arm in arms] for row in prompts]
+    prompts, tool = found["prompts"], found.get("tool", "claude")
+    asked = [[Call(found["model"], row["prompt"], arm, tool=tool) for arm in arms] for row in prompts]
 
     def answers(pair: list[Call]) -> list[dict[str, Any]]:
         return [row for row in map(store.get, pair) if row is not None]
@@ -333,33 +478,41 @@ def behaviour(found: dict[str, Any], arms: tuple[str, str], store: Store, max_ru
              f"{'beats' if beats else 'not shown to beat'} the installed prompt"]
     lines += [f"  {number}. {result}: {detail} - {' '.join(row['prompt'].split())[:60]}"
               for number, (row, (result, detail)) in enumerate(zip(prompts, scored), 1)]
-    return beats, "\n".join([*lines, *tokens, f"model runs now: {runs}", f"replies: {store.folder}"])
+    return beats, "\n".join([*lines, f"answers: {tool}, model {found['model']}", *tokens, f"model runs now: {runs}", f"replies: {store.folder}"])
 
 
 class Parser(argparse.ArgumentParser):
     def error(self, message: str) -> Any:
         # Not argparse's 2, which says that the prompt was not shown to beat.
-        raise BehaviourError(f"{message}\nusage: agent-prompt.sh behaviour FILE [--max-runs N]")
+        raise BehaviourError(f"{message}\nusage: agent-prompt.sh behaviour FILE [--target TOOL --model NAME] "
+                             "[--max-runs N]")
 
 
 def main(argv: list[str]) -> int:
     parser = Parser(add_help=False, allow_abbrev=False)
     parser.add_argument("file", type=Path)
     parser.add_argument("--max-runs", type=int, default=0)
-    for name in ("--installed", "--candidate", "--extra", "--store"):
+    parser.add_argument("--target", choices=TOOLS, default="claude")
+    parser.add_argument("--model")
+    for name in ("--installed", "--candidate", "--extra", "--store", "--home"):
         parser.add_argument(name, type=Path, required=True)
     try:
         args = parser.parse_args(argv)
         if args.max_runs < 0:
             parser.error("--max-runs is less than 0")
-        found = load_eval(args.file)
+        found = {**load_eval(args.file), "tool": args.target}
+        if args.model is not None:
+            found["model"] = words_of(args.model, "`--model`")
+        elif args.target != "claude":
+            parser.error(f"--target {args.target} needs --model: `model` in {args.file} names a Claude model")
         installed, candidate, extra = (path.read_bytes().decode("utf-8", "surrogateescape")
                                        for path in (args.installed, args.candidate, args.extra))
         if installed == candidate:
             print("nothing to compare: this checkout's prompt is the installed one")
             return 3
         tail = f"\n{extra}" if extra.strip() else ""
-        beats, report = behaviour(found, (installed + tail, candidate + tail), Store(args.store), args.max_runs)
+        beats, report = behaviour(found, (installed + tail, candidate + tail), Store(args.store), args.max_runs,
+                                  functools.partial(ask_model, home=args.home))
     except (BehaviourError, OSError) as error:
         print(f"agent-prompt.sh: {error}", file=sys.stderr)
         return 1

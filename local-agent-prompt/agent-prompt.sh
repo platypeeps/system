@@ -2,7 +2,8 @@
 # Distribute one shared system prompt into every coding agent's global
 # instructions file.
 # Usage: agent-prompt.sh status|refresh|diff|capture|targets [--apply]
-#        | behaviour FILE [--max-runs N] | test [-v]
+#        | behaviour FILE [--target TOOL --model NAME] [--max-runs N]
+#        | test [-v]
 set -e
 
 # The repo convention is DIR="$(cd "$(dirname "$0")" && pwd)", but this script
@@ -387,7 +388,8 @@ record_hash() { # label, path
 # not be built must not replace the target's with nothing.
 write_block() {
   f="$1"
-  tmp=$(mktemp) || return 1
+  # A bare mktemp passes over TMPDIR on macOS.
+  tmp=$(mktemp "${TMPDIR:-/tmp}/agent-prompt.XXXXXX") || return 1
   block "$2" > "$tmp" || { rm -f "$tmp"; return 1; }
   python3 - "$f" "$BEGIN" "$END" "$tmp" <<'PYEOF'
 import os, sys, pathlib, tempfile
@@ -720,29 +722,37 @@ cmd_capture() {
   return 0
 }
 
-# Does this checkout's prompt change what Claude does, against the installed
+# Does this checkout's prompt change what an agent does, against the installed
 # one? behaviour.py holds the logic; write_block renders the candidate.
-cmd_behaviour() { # FILE [--max-runs N]
-  path=$(targets | grep '^claude|' | cut -d'|' -f2)
+cmd_behaviour() { # FILE [--target TOOL --model NAME] [--max-runs N]
+  label=claude last=""
+  for a in "$@"; do
+    case "$a" in --target=*) label=${a#--target=} ;; --target) label="" ;; esac
+    [ "$last" != --target ] || label=$a
+    last=$a
+  done
+  path=$(targets | awk -F'|' -v label="$label" '$1 == label { print $2 }')
+  [ -n "$path" ] || die "unknown target '$label' (see: agent-prompt.sh targets)"
   [ -f "$path" ] || die "$path does not exist; run refresh --apply first"
-  arms=$(mktemp -d)
+  arms=$(mktemp -d "${TMPDIR:-/tmp}/agent-prompt.XXXXXX")
   trap 'rm -rf "$arms"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' HUP TERM
   cp "$path" "$arms/installed"
-  st=$(state claude "$arms/installed")
+  st=$(state "$label" "$arms/installed")
   [ "$st" != absent ] || die "$path has no managed block; run refresh --apply first"
   cp "$arms/installed" "$arms/candidate"
-  write_block "$arms/candidate" claude || die "cannot render this checkout's prompt"
+  write_block "$arms/candidate" "$label" || die "cannot render this checkout's prompt"
   : > "$arms/extra"
   extra="$(st_config_dir agent-prompt)/behaviour-extra"
-  if [ -e "$extra" ]; then
+  # It prints what Claude's session hooks add, so no other tool gets it.
+  if [ "$label" = claude ] && [ -e "$extra" ]; then
     [ -x "$extra" ] || die "$extra is not executable: chmod +x it, or move it away"
     . "$DIR/../lib/bounded.sh"
     st_bounded 60 "$extra" > "$arms/extra" < /dev/null || die "$extra exited $?"
   fi
   python3 "$DIR/behaviour.py" "$@" --installed "$arms/installed" --candidate "$arms/candidate" \
-    --extra "$arms/extra" --store "$(st_state_dir agent-prompt)/behaviour"
+    --extra "$arms/extra" --home "$(dirname "$path")" --store "$(st_state_dir agent-prompt)/behaviour"
 }
 
 if [ "${1:-}" = behaviour ]; then
@@ -760,7 +770,7 @@ for a in "$@"; do
     --force) FORCE=1 ;;
     -h|--help|help)
       cat <<'HELPEOF'
-usage: agent-prompt.sh status|refresh [--apply] [--force]|diff|capture [target] [--apply]|targets|behaviour FILE [--max-runs N]|test [-v]
+usage: agent-prompt.sh status|refresh [--apply] [--force]|diff|capture [target] [--apply]|targets|behaviour FILE [--target TOOL --model NAME] [--max-runs N]|test [-v]
 
 One shared system prompt, distributed into every coding agent's global
 instructions file. The source of truth is prompt/shared.md in this folder;
@@ -779,7 +789,7 @@ that text into it.
   capture    pull a target's block back into prompt/shared.md, for when the
              prompt was edited in place (default target: claude)
   targets    list the resolved file paths
-  behaviour  ask Claude each prompt of an eval FILE twice, once with the
+  behaviour  ask an agent each prompt of an eval FILE twice, once with the
              installed prompt and once with this checkout's, and score them
   test       run isolated prompt-distribution tests; extra arguments go to unittest
 
@@ -803,8 +813,10 @@ $AGENT_PROMPT_STATE (default ~/.config/agent-prompt):
            the hash existed. Refused; the first `refresh --apply` records one
            for every target, including the ones already current.
 
-behaviour runs from the checkout whose prompt changed and covers the claude
-target alone. Each answer and judge reply is one paid model run, kept in
+behaviour runs from the checkout whose prompt changed. It tests the claude
+target with FILE's model, or the target --target names (codex, gemini,
+copilot, opencode) with the --model that tool knows; Claude is always the
+judge. Each answer and judge reply is one paid model run, kept in
 the state folder and never asked again. Without --max-runs it makes none: it
 prints how many are missing. The prompt beats the installed one when a
 one-sided sign test gives p <= 0.05 over the prompts that came out better or
@@ -836,7 +848,7 @@ case "$VERB" in
   capture) cmd_capture "$ARG" ;;
   targets) targets | sed 's/|/  /' ;;
   *)
-    echo "usage: $(basename "$0") status|refresh [--apply] [--force]|diff|capture [target]|targets|behaviour FILE [--max-runs N]|test [-v]" >&2
+    echo "usage: $(basename "$0") status|refresh [--apply] [--force]|diff|capture [target]|targets|behaviour FILE [--target TOOL --model NAME] [--max-runs N]|test [-v]" >&2
     exit 1
     ;;
 esac
