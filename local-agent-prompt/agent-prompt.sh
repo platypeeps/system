@@ -1,7 +1,8 @@
 #!/bin/sh
 # Distribute one shared system prompt into every coding agent's global
 # instructions file.
-# Usage: agent-prompt.sh status|refresh|diff|capture|targets [--apply] | test [-v]
+# Usage: agent-prompt.sh status|refresh|diff|capture|targets [--apply]
+#        | behaviour FILE [--max-runs N] | test [-v]
 set -e
 
 # The repo convention is DIR="$(cd "$(dirname "$0")" && pwd)", but this script
@@ -719,6 +720,38 @@ cmd_capture() {
   return 0
 }
 
+# Does this checkout's prompt change what Claude does, against the installed
+# one? behaviour.py holds the logic; write_block renders the candidate.
+cmd_behaviour() { # FILE [--max-runs N]
+  path=$(targets | grep '^claude|' | cut -d'|' -f2)
+  [ -f "$path" ] || die "$path does not exist; run refresh --apply first"
+  arms=$(mktemp -d)
+  trap 'rm -rf "$arms"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' HUP TERM
+  cp "$path" "$arms/installed"
+  st=$(state claude "$arms/installed")
+  [ "$st" != absent ] || die "$path has no managed block; run refresh --apply first"
+  cp "$arms/installed" "$arms/candidate"
+  write_block "$arms/candidate" claude || die "cannot render this checkout's prompt"
+  : > "$arms/extra"
+  extra="$(st_config_dir agent-prompt)/behaviour-extra"
+  if [ -e "$extra" ]; then
+    [ -x "$extra" ] || die "$extra is not executable: chmod +x it, or move it away"
+    . "$DIR/../lib/bounded.sh"
+    st_bounded 60 "$extra" > "$arms/extra" < /dev/null || die "$extra exited $?"
+  fi
+  python3 "$DIR/behaviour.py" "$@" --installed "$arms/installed" --candidate "$arms/candidate" \
+    --extra "$arms/extra" --store "$(st_state_dir agent-prompt)/behaviour"
+}
+
+if [ "${1:-}" = behaviour ]; then
+  case " $* " in
+    *" -h "*|*" --help "*|*" help "*) ;;  # the loop below prints the help
+    *) shift; cmd_behaviour "$@"; exit ;;
+  esac
+fi
+
 VERB=""
 ARG=""
 for a in "$@"; do
@@ -727,7 +760,7 @@ for a in "$@"; do
     --force) FORCE=1 ;;
     -h|--help|help)
       cat <<'HELPEOF'
-usage: agent-prompt.sh status|refresh [--apply] [--force]|diff|capture [target] [--apply]|targets|test [-v]
+usage: agent-prompt.sh status|refresh [--apply] [--force]|diff|capture [target] [--apply]|targets|behaviour FILE [--max-runs N]|test [-v]
 
 One shared system prompt, distributed into every coding agent's global
 instructions file. The source of truth is prompt/shared.md in this folder;
@@ -746,6 +779,8 @@ that text into it.
   capture    pull a target's block back into prompt/shared.md, for when the
              prompt was edited in place (default target: claude)
   targets    list the resolved file paths
+  behaviour  ask Claude each prompt of an eval FILE twice, once with the
+             installed prompt and once with this checkout's, and score them
   test       run isolated prompt-distribution tests; extra arguments go to unittest
 
   --apply    actually write. WITHOUT IT REFRESH AND CAPTURE ARE DRY RUNS.
@@ -767,6 +802,15 @@ $AGENT_PROMPT_STATE (default ~/.config/agent-prompt):
   UNKNOWN  it differs and nothing is recorded — a machine provisioned before
            the hash existed. Refused; the first `refresh --apply` records one
            for every target, including the ones already current.
+
+behaviour runs from the checkout whose prompt changed and covers the claude
+target alone. Each answer and judge reply is one paid model run, kept in
+the state folder and never asked again. Without --max-runs it makes none: it
+prints how many are missing. The prompt beats the installed one when a
+one-sided sign test gives p <= 0.05 over the prompts that came out better or
+worse; same prompts are left out, so 5 better and 0 worse is the least that
+passes. Exit: 0 beats, 2 not shown to beat, 3 nothing to compare, 1 an error
+or missing replies. README.md documents FILE and the behaviour-extra hook.
 
 The block is delimited by <!-- shared-prompt:start --> / <!-- shared-prompt:end -->.
 Content outside those markers is preserved byte for byte — every one of
@@ -792,7 +836,7 @@ case "$VERB" in
   capture) cmd_capture "$ARG" ;;
   targets) targets | sed 's/|/  /' ;;
   *)
-    echo "usage: $(basename "$0") status|refresh [--apply] [--force]|diff|capture [target]|targets|test [-v]" >&2
+    echo "usage: $(basename "$0") status|refresh [--apply] [--force]|diff|capture [target]|targets|behaviour FILE [--max-runs N]|test [-v]" >&2
     exit 1
     ;;
 esac
