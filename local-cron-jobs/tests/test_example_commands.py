@@ -609,6 +609,7 @@ def write_snapshot(folder):
     folder.mkdir(parents=True)
     (folder / "sd.db").write_text(folder.name + "\n")
     (folder / "backup-manifest.json").write_text(json.dumps({
+        "format": "sd-db-backup", "version": 1, "counts": {"state": 1},
         "run_id": run_of(folder.name), "database": "sd.db",
         "entries": {"sd.db": hashlib.sha256((folder / "sd.db").read_bytes()).hexdigest()}}) + "\n")
 

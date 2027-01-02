@@ -22,6 +22,14 @@ differs() { m=$(share cat "$1/backup-manifest.json") || exit $?
   l=$(within 600 sh -c "cd \"\$1\" && find . -mindepth 1 \\( -type f -print \
     -o -type d -exec printf '%s/\n' {} \\; -o -exec printf '%s//\n' {} \\; \\)" sh "$2") || exit $?
   printf '%s\0%s\n' "$m" "$l" | python3 -I "$P" differs; }
+# Set d to "$2 <file>" for the first file of the checksum lines $3 that folder $1
+# does not hold by its hash. A command that fails and names no file counts too.
+verify() {
+  d=; [ -n "$3" ] || return 0
+  rc=0; out=$(printf "%s\n" "$3" | within 600 sh -c "cd \"\$1\" && shasum -a 256 -c -" sh "$1") || rc=$?
+  [ $rc -ne 75 ] || exit 75
+  [ $rc -eq 0 ] || { d=$(printf "%s\n" "$out" | sed -n "s/^\.\/\(.*\): FAILED.*/\1/p" | head -n 1); d="$2 ${d:-file}"; }
+}
 # Set db to the database the manifest in folder $1 names, and d to "damaged
 # <file>" for the first file it names that folder $2 does not hold by its hash.
 hashed() {
@@ -29,12 +37,17 @@ hashed() {
   db=$(printf %s "$m" | python3 -I "$P" database)
   sums=$(printf %s "$m" | python3 -I "$P" sums)
   [ -n "$sums" ] || { d="no usable manifest"; return 0; }
-  rc=0; out=$(printf "%s\n" "$sums" | within 600 sh -c "cd \"\$1\" && shasum -a 256 -c -" sh "$2") || rc=$?
-  [ $rc -ne 75 ] || exit 75
-  d=; [ $rc -eq 0 ] || { d=$(printf "%s\n" "$out" | sed -n "s/^\.\/\(.*\): FAILED.*/\1/p" | head -n 1); d="damaged ${d:-files}"; }
+  verify "$2" damaged "$sums"
 }
-# Set d to how folder $1 disagrees with its own manifest: its names, then its files.
-check() { d=$(differs "$1" "$1"); [ -n "$d" ] || hashed "$1" "$1"; }
+# Set d to how folder $1 disagrees with its own manifest: its names, its files,
+# then what the manifest says of a compressed database.
+check() {
+  d=$(differs "$1" "$1"); [ -z "$d" ] || return 0
+  hashed "$1" "$1"; [ -z "$d" ] || return 0
+  rc=0; within 600 sh -c "python3 -I \"\$1\" proven < \"\$2/backup-manifest.json\" 3< \"\$2/\$3\"" sh "$P" "$1" "${db#* }" || rc=$?
+  [ $rc -ne 75 ] || exit 75
+  [ $rc -eq 0 ] || d="no proof of ${db#* }"
+}
 
 unlike() { bad=1; echo "!!! $1 does not match its manifest ($(printf "%s\n" "$2" | head -n 1)); not marked" >&2; }
 
@@ -47,24 +60,23 @@ drop() {
   share rm -f "$2/$3"
 }
 
-# After check of the local snapshot, which sets sums: set d to a file in NAS copy
-# $1 whose bytes a sync would replace with others. No manifest proves whose they
-# are, and they may be the only copy of something (sd:16821).
+# Set d to a file in NAS copy $2, one local snapshot $1 names, whose bytes a sync
+# would replace with others. No manifest proves whose they are, and they may be the only copy of something (sd:16821).
 foreign() {
-  rc=0; out=$(printf "%s\n" "$sums" | within 600 sh -c "cd \"\$1\" && shasum -a 256 --ignore-missing -c - 2>/dev/null" sh "$1") || rc=$?
-  [ $rc -ne 75 ] || exit 75
-  d=$(printf "%s\n" "$out" | sed -n "s/^\.\/\(.*\): FAILED.*/another \1/p" | head -n 1)
+  m=$(share cat "$1/backup-manifest.json")
+  l=$(within 600 sh -c "cd \"\$1\" && find . ! -type d" sh "$2")
+  there_sums=$(printf "%s\0%s\n" "$m" "$l" | python3 -I "$P" held)
+  verify "$2" another "$there_sums"
 }
 
-# After check of the local snapshot $1, which sets db: set d when NAS copy $2 has
-# a manifest that says something else of the run, the database's form apart. The
-# files of $1 all hash, so its manifest may still be the damaged one.
+# After check of the local snapshot $1: set d when NAS copy $2 has a manifest that
+# says something else of the run, the database's form apart. The files of $1 all
+# hash, so its manifest may still be the damaged one.
 agrees() {
   d=; theirs=$(share sh -c "[ ! -e \"\$1\" ] || cat \"\$1\"" sh "$2/backup-manifest.json")
   [ -n "$theirs" ] || return 0
   m=$(share cat "$1/backup-manifest.json")
-  size=$(share sh -c "wc -c < \"\$1\"" sh "$1/${db#* }" | tr -d " ")
-  printf "%s\0%s" "$m" "$theirs" | python3 -I "$P" agrees "$size" || d="another backup-manifest.json"
+  printf "%s\0%s" "$m" "$theirs" | python3 -I "$P" agrees || d="another backup-manifest.json"
 }
 
 # Hourly: make NAS copy $2 the local snapshot $1 of the same run, in the form
@@ -76,7 +88,7 @@ settle() {
   whole=
   check "$1"
   [ -z "$d" ] || { unlike "$1" "$d"; return 0; }
-  foreign "$2"
+  foreign "$1" "$2"
   [ -z "$d" ] || { unlike "$2" "$d"; return 0; }
   agrees "$1" "$2"
   [ -z "$d" ] || { unlike "$2" "$d"; return 0; }
@@ -91,7 +103,13 @@ settle() {
     [ -z "$d" ] || { unlike "$2" "$d"; return 0; }
   fi
   MIRROR_SYNC_PAIRS="$1|$2" sh "$M" sync
-  [ -z "$twin" ] || drop "$1" "$2" "$twin"
+  if [ -n "$twin" ]; then
+    # Proven again, as that sync wrote too: the raw form may be the last good one.
+    hashed "$1" "$2"
+    [ -n "$d" ] || share cmp -s "$1/backup-manifest.json" "$2/backup-manifest.json" || d="another backup-manifest.json"
+    [ -z "$d" ] || { unlike "$2" "$d"; return 0; }
+    drop "$1" "$2" "$twin"
+  fi
   check "$2"
   [ -z "$d" ] || { unlike "$2" "$d"; return 0; }
   whole=1

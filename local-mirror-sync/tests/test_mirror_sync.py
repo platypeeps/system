@@ -2487,7 +2487,7 @@ class SnapshotPublish(Fixture):
     def manifest(self, folder: Path, run: str, stored: str, **fields: object) -> None:
         digest = hashlib.sha256((folder / stored).read_bytes()).hexdigest()
         self.write(folder / "backup-manifest.json", json.dumps(
-            {"counts": {}, "run_id": run, "version": 1, "database": "sd.db",
+            {"format": "sd-db-backup", "counts": {"state": 1}, "run_id": run, "version": 1, "database": "sd.db",
              "entries": {stored: digest}, **fields}) + "\n")
 
     def compressed(self, folder: Path, run: str) -> Path:
@@ -2923,8 +2923,7 @@ class HourlyPublish(SnapshotPublish):
         self.compressed(self.root / self.NAME, self.HERE)
         source = self.root / self.NAME / "backup-manifest.json"
         good = json.loads(source.read_text())
-        for damage in ({"counts": None}, {"version": 2}, {"compressed": "gzip"}, {"packed_size": 1},
-                       {"packed_size": None}, {"raw_sha256": "0" * 64}, {"raw_sha256": None}):
+        for damage in ({"counts": {"state": 2}}, {"checkpoint": False}):
             self.write(source, json.dumps({**good, **damage}))
             for marker in (None, self.NAME):
                 for held in self.unmarked_copies():
@@ -2940,6 +2939,71 @@ class HourlyPublish(SnapshotPublish):
                             self.assert_unmarked(self.publish(), held, "another backup-manifest.json")
                         self.assertEqual((held / "backup-manifest.json").read_bytes(), before)
                         self.assertEqual(self.files(held), ["backup-manifest.json", "sd.db"])
+
+    def test_a_copy_no_restore_takes_is_never_marked(self) -> None:
+        # REGRESSION (sd:16821 lane review): with no other manifest to compare
+        # with, or under a name-only marker, a damaged field went unread.
+        for damage in ({"counts": None}, {"counts": {}}, {"counts": {"state": True}}, {"version": 2}, {"format": None},
+                       {"compressed": "gzip"}, {"packed_size": 1}, {"packed_size": None},
+                       {"raw_sha256": "0" * 64}, {"raw_sha256": None}):
+            for marker in (None, self.NAME):
+                with self.subTest(damage, marker=marker):
+                    shutil.rmtree(self.nas)
+                    self.nas.mkdir()
+                    source = self.local(self.compressed)
+                    good = json.loads((source / "backup-manifest.json").read_text())
+                    self.write(source / "backup-manifest.json", json.dumps({**good, **damage}))
+                    if marker:
+                        shutil.copytree(source, self.nas / self.NAME)
+                        self.write(self.marks / marker, "")
+
+                    self.assertEqual(self.publish().returncode, 1)
+                    self.assertEqual([name for name in self.marked() if "@" in name], [])
+
+    def test_a_check_that_fails_to_run_overwrites_nothing(self) -> None:
+        # REGRESSION (sd:16821 lane review): a checksum command that ended
+        # with an error and no word about a file passed for a good check.
+        stub = self.work / "broken"
+        self.write(stub / "shasum", '#!/bin/sh\ncase "$(pwd -P)" in *"the nas"*) exit 2 ;; esac\n'
+                                    f'exec {shutil.which("shasum")} "$@"\n')
+        (stub / "shasum").chmod(0o755)
+        self.with_companion(self.local(self.compressed))
+        for marker in (None, self.NAME):
+            for held in self.unmarked_copies():
+                with self.subTest(marker=marker, held=held):
+                    self.with_companion(self.compressed(held, self.HERE))
+                    self.write(held / "sd.db", "this run")
+                    self.write(held / "config" / "commands.yaml", "someone's own")
+                    if marker and held.parent == self.nas:
+                        self.write(self.marks / marker, "")
+
+                    result = self.publish(PATH=f"{stub}:{os.environ['PATH']}")
+
+                    self.assertEqual((held / "config" / "commands.yaml").read_text(), "someone's own")
+                    self.assertEqual((held / "sd.db").read_text(), "this run")
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertEqual([name for name in self.marked() if "@" in name], [])
+
+    def test_a_database_damaged_by_the_last_sync_keeps_the_raw_copy(self) -> None:
+        # REGRESSION (sd:16821 lane review): the compressed database was
+        # proven before the sync that copies the manifest, not after it.
+        self.compressed(self.root / self.NAME, self.HERE)
+        stub = self.work / "late"
+        self.write(stub / "rsync", f"#!/bin/sh\n{shutil.which('rsync')} \"$@\" || exit\n"
+                                   'for d in "$NAS"/2* "$NAS"/.incoming/2*; do\n'
+                                   '  ! grep -qs compressed "$d/backup-manifest.json" || echo "$ROT" > "$d/$WHAT"; done\n')
+        (stub / "rsync").chmod(0o755)
+        for what in ("sd.db.zst", "backup-manifest.json"):
+            for held in self.unmarked_copies():
+                with self.subTest(what, held=held):
+                    self.snapshot(held, self.HERE, "this run")
+
+                    result = self.publish(PATH=f"{stub}:{os.environ['PATH']}", NAS=str(self.nas), WHAT=what,
+                                          ROT="rotted compressed")
+
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertEqual((held / "sd.db").read_text(), "this run")
+                    self.assertEqual(self.marked(), [])
 
     def test_a_link_in_place_of_a_file_never_stands_in_for_it(self) -> None:
         # REGRESSION (sd:16821 review): the hash followed a link out of the
