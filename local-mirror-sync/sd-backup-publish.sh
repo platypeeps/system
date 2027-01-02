@@ -19,8 +19,8 @@ usage: sd-backup-publish.sh nightly|hourly SNAPSHOT_ROOT NAS_FOLDER
   hourly    copy each local snapshot the NAS folder does not hold proven
             whole (a .whole/<name>@<run id> marker), newest first, under
             7 days old; exits 1, after the rest, when the name there
-            holds another run, or is marked and has no manifest, and
-            changes neither copy
+            holds another run, or is marked and has no manifest, or when
+            a copy does not match its manifest, and marks none of these
 
 Share steps outside mirror-sync run under MIRROR_SYNC_PROBE_TIMEOUT
 (default 60 s); past it the run exits 75, the share-down skip.
@@ -33,38 +33,21 @@ case "${1:-}" in
   *) usage >&2; exit 1 ;;
 esac
 mode=$1; shift
-M="$DIR/mirror-sync.sh"
+M="$DIR/mirror-sync.sh" P="$DIR/snapshot_manifest.py"
 export MIRROR_SYNC_ADDITIVE=1
 . "$DIR/../lib/bounded.sh"
-
-# A share step under the probe bound; past it, the share-down exit 75.
-share() { rc=0; st_bounded "${MIRROR_SYNC_PROBE_TIMEOUT:-60}" "$@" || rc=$?
-  [ $rc -ne 124 ] || { echo "!!! NAS folder does not answer: $*" >&2; exit 75; }; return $rc; }
+. "$DIR/snapshot-copy.sh"
 
 day="[0-9]{4}-[0-9]{2}-[0-9]{2}([.][0-9]+)?"
-# Print the run a manifest on stdin names, its own top-level key alone, or
-# "unknown". It reads stdin, as launchd may refuse python a path on a volume.
-# An object that names a key twice reads as null: json keeps the last one.
-run='import json, re, sys
-once = lambda pairs: dict(pairs) if len(dict(pairs)) == len(pairs) else None
-try: m = json.loads(sys.stdin.buffer.read(), object_pairs_hook=once)
-except (ValueError, RecursionError): m = None
-r = m.get("run_id") if isinstance(m, dict) else None
-print(r if isinstance(r, str) and re.fullmatch("[0-9a-f]{32}", r) else "unknown")'
 dated() { grep -E "^$day\$" | sort -t. -k1,1r -k2,2nr; }
 has() { printf "%s\n" "$1" | grep -qxF -- "$2"; }
-# The run a NAS copy holds: "none" with no manifest, "unknown" when its
-# manifest names none. A listing that fails ends the run; it is not "none".
-held_run() { share sh -c "l=\$(ls -1 \"\$1\") || exit 1
-  printf \"%s\n\" \"\$l\" | grep -qx backup-manifest.json || { echo none; exit 0; }
-  exec python3 -I -c \"\$2\" < \"\$1/backup-manifest.json\"" sh "$1" "$run"; }
 bad=0
 # Nightly: end with code $1, or 1 after a conflict: the job passes a 75 as a skip.
 stop() { [ "$bad" -eq 0 ] || exit 1; exit "$1"; }
 # Nightly: whether NAS copy $2 may take local snapshot $1: it holds the same
 # run, or no file yet. Files with no manifest may be another run's only copy.
 same_run() {
-  id=$(python3 -I -c "$run" < "$1/backup-manifest.json") || id=unknown
+  id=$(python3 -I "$P" run < "$1/backup-manifest.json") || id=unknown
   there=$(held_run "$2") || stop $?
   if [ "$there" = none ]; then
     f=$(share find "$2" ! -type d -print -quit) || stop $?
@@ -127,7 +110,7 @@ case "$mode" in
     for n in $(ls -1 "$1" 2>/dev/null | dated); do
       [ -f "$1/$n/backup-manifest.json" ] || continue
       expr "x${n%%.*}" ">" "x$cut" > /dev/null || continue
-      id=$(python3 -I -c "$run" < "$1/$n/backup-manifest.json")
+      id=$(python3 -I "$P" run < "$1/$n/backup-manifest.json")
       [ "$id" != unknown ] || { echo "!!! $1/$n has no run id in its manifest; not copied" >&2; bad=1; continue; }
       old=
       if has "$held" "$n"; then
@@ -141,8 +124,11 @@ case "$mode" in
         "$id"|none) ;;
         *) echo "!!! $at holds run $there, not $id of $1/$n; both kept, nothing copied" >&2; bad=1; continue ;;
       esac
-      # A name-only marker over this run needs no sync: local may be compressed since.
-      [ "$old$there" = "1$id" ] || MIRROR_SYNC_PAIRS="$1/$n|$at" sh "$M" sync
+      # A name-only marker over this run needs no sync, unless an old retry mixed two forms there.
+      d=sync; [ "$old$there" != "1$id" ] || d=$(differs "$at" "$at")
+      # Alone on its line: in a condition the shell ignores a failed step inside it.
+      whole=1; [ -z "$d" ] || settle "$1/$n" "$at"
+      [ -n "$whole" ] || continue
       [ "$at" = "$2/$n" ] || share mv "$at" "$2/$n"
       share sh -c ": > \"\$1@\$2\" && rm -f \"\$1\"" sh "$2/.whole/$n" "$id"
     done

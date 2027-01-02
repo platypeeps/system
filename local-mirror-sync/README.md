@@ -72,8 +72,16 @@ copies the rest and fails, until one of the two goes (sd:16743). A
 new copy is finished in `.incoming/<name>` and then moved to its name, so a
 copy stopped at its bound never adds a partial dated folder (sd:11061). A
 dated folder with no marker is completed where it stands and then marked; it
-never leaves its name, and a stop leaves it unmarked for the next run. It
-skips a
+never leaves its name, and a stop leaves it unmarked for the next run.
+
+The job marks a copy only when its file names match its own manifest
+(sd:16821). `sd-db` compresses an older snapshot, so the next try can find
+`sd.db` on the NAS and `sd.db.zst` on the local disk. The job then copies
+`sd.db.zst`, checks it against the manifest's hash, replaces the manifest and
+deletes `sd.db` last, so a stop at any step keeps a usable copy. It also
+deletes the partial file of a stopped rsync. Any other file the manifest does
+not name stays, and the job fails without a marker, as it does for a local
+snapshot that does not match its manifest. The job skips a
 snapshot named 7 days back or more, which the NAS prune deletes. The
 job deletes nothing in `.incoming`, and its share steps outside mirror-sync
 run under `MIRROR_SYNC_PROBE_TIMEOUT`, exiting 75 when the share hangs. That

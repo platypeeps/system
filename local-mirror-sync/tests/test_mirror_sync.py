@@ -2480,9 +2480,21 @@ class SnapshotPublish(Fixture):
         self.marks = self.nas / ".whole"
 
     def snapshot(self, folder: Path, run: str, body: str) -> Path:
-        self.write(folder / "backup-manifest.json",
-                   json.dumps({"counts": {}, "run_id": run, "version": 1}) + "\n")
         self.write(folder / "sd.db", body)
+        self.manifest(folder, run, "sd.db")
+        return folder
+
+    def manifest(self, folder: Path, run: str, stored: str, **fields: str) -> None:
+        digest = hashlib.sha256((folder / stored).read_bytes()).hexdigest()
+        self.write(folder / "backup-manifest.json", json.dumps(
+            {"counts": {}, "run_id": run, "version": 1, "database": "sd.db",
+             "entries": {stored: digest}, **fields}) + "\n")
+
+    def compressed(self, folder: Path, run: str) -> Path:
+        """`folder` as the pack leaves a snapshot it compressed; no zstd in the fake."""
+        self.write(folder / "sd.db.zst", "packed")
+        self.manifest(folder, run, "sd.db.zst", compressed="zstd")
+        (folder / "sd.db").unlink(missing_ok=True)
         return folder
 
     def publish(self, **extra: str) -> subprocess.CompletedProcess:
@@ -2706,6 +2718,147 @@ class HourlyPublish(SnapshotPublish):
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.marked(), ["notes@home"])
+
+    def files(self, folder: Path) -> list[str]:
+        return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*"))
+
+    def assert_compressed_copy(self, result: subprocess.CompletedProcess) -> None:
+        held = self.nas / self.NAME
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.files(held), ["backup-manifest.json", "sd.db.zst"])
+        self.assertEqual(json.loads((held / "backup-manifest.json").read_text())["compressed"], "zstd")
+        self.assertEqual(self.marked(), [f"{self.NAME}@{self.HERE}"])
+
+    def assert_raw_copy_kept(self, held: Path) -> None:
+        self.assertEqual((held / "sd.db").read_text(), "this run")
+        self.assertNotIn("compressed", json.loads((held / "backup-manifest.json").read_text()))
+        self.assertEqual(self.marked(), [])
+
+    def unmarked_copies(self):
+        """Each place a stopped run leaves an unmarked copy: its name, and its stage."""
+        for place in (self.NAME, f".incoming/{self.NAME}"):
+            shutil.rmtree(self.nas)
+            self.nas.mkdir()
+            yield self.nas / place
+
+    def test_a_raw_copy_of_a_snapshot_compressed_since_becomes_the_compressed_one(self) -> None:
+        # REGRESSION (sd:16821): the retry put sd.db.zst beside sd.db and
+        # marked the mix whole; no prune takes a copy its manifest does not list.
+        self.compressed(self.root / self.NAME, self.HERE)
+        for held in self.unmarked_copies():
+            self.snapshot(held, self.HERE, "this run")
+
+            self.assert_compressed_copy(self.publish())
+
+    def test_a_mixed_copy_is_settled_and_then_marked(self) -> None:
+        # What a stop before the raw file goes leaves, and what the retry
+        # before sd:16821 left, which a name-only marker may call whole.
+        self.compressed(self.root / self.NAME, self.HERE)
+        for marker in (None, self.NAME):
+            for held in self.unmarked_copies():
+                self.compressed(held, self.HERE)
+                self.write(held / "sd.db", "this run")
+                if marker and held.parent == self.nas:
+                    self.write(self.marks / marker, "")
+
+                self.assert_compressed_copy(self.publish())
+
+    def test_a_stopped_retry_keeps_the_raw_copy_usable(self) -> None:
+        self.compressed(self.root / self.NAME, self.HERE)
+        stub = self.work / "stop"
+        self.write(stub / "rsync", f"#!/bin/sh\n{shutil.which('rsync')} \"$@\"\necho stopped >&2\nexit 20\n")
+        (stub / "rsync").chmod(0o755)
+        for held in self.unmarked_copies():
+            self.snapshot(held, self.HERE, "this run")
+
+            result = self.publish(PATH=f"{stub}:{os.environ['PATH']}")
+
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assert_raw_copy_kept(held)
+            self.assert_compressed_copy(self.publish())
+
+    def test_a_damaged_compressed_database_never_replaces_the_raw_copy(self) -> None:
+        source = self.compressed(self.root / self.NAME, self.HERE)
+        self.write(source / "sd.db.zst", "rotted")
+        for held in self.unmarked_copies():
+            self.snapshot(held, self.HERE, "this run")
+
+            result = self.publish()
+
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn(f"{held}/sd.db.zst is not the database", result.stderr)
+            self.assert_raw_copy_kept(held)
+
+    def test_a_partial_file_of_a_stopped_copy_goes_before_the_marker(self) -> None:
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        for held in self.unmarked_copies():
+            self.write(held / ".sd.db.aB3dE6gH9j", "thi")
+
+            result = self.publish()
+
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(self.files(self.nas / self.NAME), ["backup-manifest.json", "sd.db"])
+            self.assertEqual(self.marked(), [f"{self.NAME}@{self.HERE}"])
+
+    def test_a_file_the_manifest_does_not_name_is_kept_and_blocks_the_marker(self) -> None:
+        self.snapshot(self.root / self.NAME, self.HERE, "this run")
+        for held in self.unmarked_copies():
+            self.write(held / "a note.txt", "mine")
+
+            result = self.publish()
+
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn(f"{held} does not match its manifest (extra 'a note.txt')", result.stderr)
+            self.assertEqual((held / "a note.txt").read_text(), "mine")
+            self.assertEqual(self.marked(), [])
+
+    def test_a_local_snapshot_unlike_its_manifest_is_not_copied(self) -> None:
+        source = self.root / self.NAME
+        cases = {"twin sd.db": lambda: self.write(self.compressed(source, self.HERE) / "sd.db", "this run"),
+                 "lacks 'sd.db'": lambda: (self.snapshot(source, self.HERE, "") / "sd.db").unlink(),
+                 "no usable manifest": lambda: self.write(
+                     source / "backup-manifest.json",
+                     json.dumps({"run_id": self.HERE, "database": "../sd.db", "entries": {}}))}
+        for why, damage in cases.items():
+            with self.subTest(why):
+                shutil.rmtree(self.root, ignore_errors=True)
+                damage()
+                held = self.snapshot(self.nas / self.NAME, self.HERE, "this run")
+
+                result = self.publish()
+
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"{source} does not match its manifest ({why})", result.stderr)
+                self.assert_raw_copy_kept(held)
+
+    def test_a_real_snapshot_compressed_since_restores_from_its_copy(self) -> None:
+        from sd_db import testing
+
+        backup = importlib.import_module("sd_db.backup")
+        state = self.work / "hub/.local/share/sd"
+        state.mkdir(parents=True)
+        testing.make_store(state / "sd.db")
+        now = datetime.datetime.now(datetime.UTC)
+        first = backup.run(home=self.work / "hub", destination=self.root, when=now)
+        self.assertEqual(self.publish().returncode, 0)
+        shutil.rmtree(self.marks)
+        second = backup.run(home=self.work / "hub", destination=self.root, when=now)
+        self.assertEqual(second.compressed, [first.directory])
+
+        result = self.publish()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        held = self.nas / first.directory.name
+        self.assertEqual(self.files(held), self.files(first.directory))
+        verifier = _load_verifier()
+        report = verifier.Report()
+        verifier._prove_restore(held, report)
+        self.assertEqual(report.failures, [], report.lines)
+        # The prune's own check: it takes only a copy its manifest lists.
+        later = now + datetime.timedelta(days=30)
+        self.assertEqual(
+            {path.name for path in backup.prune_older(self.nas, 7, now=later, moved=True, dry_run=True)},
+            {first.directory.name, second.directory.name})
 
 
 class NightlyPublish(SnapshotPublish):
