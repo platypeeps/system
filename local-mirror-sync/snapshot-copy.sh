@@ -98,11 +98,11 @@ settle() {
   d=$(printf "%s\n" "$d" | grep -v "^twin \|^lacks " || :)
   [ -z "$d" ] || { unlike "$2" "$d"; return 0; }
   if [ -n "$twin" ]; then
-    MIRROR_SYNC_PAIRS="$1|$2|/backup-manifest.json,$omit" sh "$M" sync
+    MIRROR_SYNC_PAIRS="$1|$2|/backup-manifest.json${omit:+,$omit}" sh "$M" sync
     hashed "$1" "$2"
     [ -z "$d" ] || { unlike "$2" "$d"; return 0; }
   fi
-  MIRROR_SYNC_PAIRS="$1|$2|$omit" sh "$M" sync
+  MIRROR_SYNC_PAIRS="$1|$2${omit:+|$omit}" sh "$M" sync
   if [ -n "$twin" ]; then
     # Proven again, as that sync wrote too: the raw form may be the last good one.
     hashed "$1" "$2"
