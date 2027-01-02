@@ -2960,6 +2960,22 @@ class HourlyPublish(SnapshotPublish):
                     self.assertEqual(self.publish().returncode, 1)
                     self.assertEqual([name for name in self.marked() if "@" in name], [])
 
+    def test_an_entry_that_is_an_object_never_replaces_the_nas_manifest(self) -> None:
+        # REGRESSION (sd:16821 review): one that named a key twice was read as
+        # null, a folder's entry, so the raw database beside it was deleted.
+        source = self.with_companion(self.local(self.compressed))
+        good = (source / "backup-manifest.json").read_text()
+        self.assertIn('"config": null', good)
+        for entry in ('{"x": 1, "x": 2}', '{"x": 1}', '[]'):
+            self.write(source / "backup-manifest.json", good.replace('"config": null', f'"config": {entry}'))
+            for held in self.unmarked_copies():
+                with self.subTest(entry, held=held):
+                    self.with_companion(self.snapshot(held, self.HERE, "this run"))
+
+                    self.assertEqual(self.publish().returncode, 1)
+                    self.assert_raw_copy_kept(held)
+                    self.assertEqual(self.marked(), [])
+
     def test_a_check_that_fails_to_run_overwrites_nothing(self) -> None:
         # REGRESSION (sd:16821 lane review): a checksum command that ended
         # with an error and no word about a file passed for a good check.

@@ -45,7 +45,9 @@ IGNORED = re.compile(r"runner-journal/[0-9a-f]{32}\.lock|(?:.*/)?(?:\.DS_Store|\
 def read(data):
     """The manifest object; None when it is none, or an object in it names a key twice: json keeps the last."""
     def once(pairs):
-        return dict(pairs) if len(dict(pairs)) == len(pairs) else None
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("a key twice")
+        return dict(pairs)
     try:
         # From bytes json also takes a byte order mark and UTF-16; the restore check reads plain UTF-8.
         manifest = json.loads(data.decode("utf-8"), object_pairs_hook=once)
