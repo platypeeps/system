@@ -364,7 +364,7 @@ class Fixture:
             return subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     text=True, env=env, cwd=str(self.tmp))
         result = subprocess.run(
-            command, capture_output=True, text=True, env=env, cwd=str(self.tmp),
+            command, capture_output=True, text=True, errors="replace", env=env, cwd=str(self.tmp),
         )
         if expect is not None and result.returncode != expect:
             raise AssertionError(

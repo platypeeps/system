@@ -448,17 +448,19 @@ class RefreshTest(unittest.TestCase):
     def test_a_config_pull_that_was_skipped_is_the_result_line(self):
         """sd:16843. Failures: the config root was left behind origin/main
         for a local edit, and the row read exit 0 with an unrelated last line.
-        The line says so with no path; drift alone is still no failure."""
+        The line says so with no path; drift alone is still no failure. A
+        byte that is no UTF-8, which stops macOS's sed, does not hide it."""
         f = self.fixture()
         f.ask()
 
-        f.run("follow", expect=0, extra_env={"FULL_HOOK": f"echo '{self.config_behind()}'"})
+        f.run("follow", expect=0, extra_env={"LC_ALL": "en_US.UTF-8", "FULL_HOOK":
+              f"printf '\\377\\n'; echo '{self.config_behind()}'"})
 
         row = f.result()
         self.assertEqual(("done", 0, "machine-setup", self.SKIPPED), (row["state"], row["exit"], row["step"], row["line"]))
 
     SKIPPED = ("config not delivered: config root is 2 commit(s) behind origin/main; "
-               "commit and push its local work, then refresh again")
+               "push its local work or return it to main, then refresh again")
 
     def test_a_failure_beside_a_skipped_config_pull_keeps_both(self):
         f = self.fixture()

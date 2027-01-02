@@ -2680,11 +2680,12 @@ refresh_answer() {
     # Local work in the config root stops its pull, and the run still exits
     # 0 (sd:16843). The result says so in its own words, as the repos
     # stage's line names a path; it is no failure, and goes before one, as
-    # the row keeps 300 characters.
-    r_behind=$(sed -nE 's/^  DIFFERS config root .* is ([0-9]+|an unknown number of) commit\(s\) behind origin\/main;.*/\1/p' \
-      "$TMPD/setup" | tail -1 || :)
+    # the row keeps 300 characters. LC_ALL=C: macOS's sed stops at a byte
+    # that is no UTF-8.
+    r_behind=$(LC_ALL=C sed -nE 's/^  DIFFERS config root .* is (.* commit\(s\) behind origin\/main);.*/\1/p' \
+      "$TMPD/setup" | tail -1)
     if [ -n "$r_behind" ]; then
-      r_skipped="config not delivered: config root is $r_behind commit(s) behind origin/main; commit and push its local work, then refresh again"
+      r_skipped="config not delivered: config root is $r_behind; push its local work or return it to main, then refresh again"
       if [ "$r_code" -eq 0 ]; then r_line=$r_skipped; else r_line="$r_skipped; $r_line"; fi
     fi
   fi
