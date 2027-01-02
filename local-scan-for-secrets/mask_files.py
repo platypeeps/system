@@ -4,7 +4,7 @@
 Your key values arrive in S4S_PAIRS (NAME=value lines) and the credential
 patterns in S4S_PATTERNS, both through the environment, never argv or disk.
 S4S_APPLY=1 rewrites; anything else is a dry run that exits 2 when there is
-something to mask.
+something to mask. A failed file search exits 1 in both.
 
 Besides your literal values, the well-known credential patterns are masked
 too, with two adaptations: the URL-credentials class must not swallow quotes
@@ -448,11 +448,20 @@ def main() -> int:
     total = ptotal = files = 0
     # (path, reason) per failed file: the count line names each (sd:13932).
     failures: list[tuple[str, str]] = []
+    listed = sys.stdin.buffer.read().split(b"\0")
+    # A failed search ends its list with NUL, "/", NUL (sd:16826). "/" is no
+    # file, and the record before it is empty or a name cut short: dropped.
+    failed = listed.count(b"/")
+    if failed:
+        print("== INCOMPLETE: %d file search(es) failed, so a file that holds a key may be missing here;"
+              " run mask again, and if it repeats look for a file or folder you cannot read" % failed)
     # Both searches can list a file, and a name can hold a newline (sd:16786).
-    paths = sorted({os.fsdecode(path) for path in sys.stdin.buffer.read().split(b"\0") if path})
+    paths = sorted({os.fsdecode(path) for path, after in zip(listed, listed[1:])
+                    if path not in (b"", b"/") and after != b"/"})
     if not paths:
-        print("nothing to mask — no target file contains your keys or known patterns")
-        return 0
+        if not failed:
+            print("nothing to mask — no target file contains your keys or known patterns")
+        return 1 if failed else 0
     for path in paths:
         name = shown(path)
         try:
@@ -481,9 +490,11 @@ def main() -> int:
             % (total, ptotal, files, len(failures)))
         for name, reason in failures:
             say("  failed %s: %s" % (name, reason))
-        return 1 if failures else 0
+        return 1 if failures or failed else 0
     say("== would mask %d your-key value(s) + %d pattern match(es) in %d file(s)"
         " (dry run; add --apply)" % (total, ptotal, files))
+    if failed:
+        return 1
     return 2 if (total or ptotal or failures) else 0
 
 

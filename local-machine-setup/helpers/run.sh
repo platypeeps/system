@@ -13,6 +13,15 @@ do_stages() {
     esac
   fi
   FAILED_LOG=$(mktemp)
+  # A full run pulls a config clone before the stages read its profile, so
+  # brew installs a formula new upstream in the same run (sd:16844). repos
+  # then skips its sync. A root that is no clone yet still joins there.
+  if [ -z "$ds_want" ] && [ "$APPLY" -eq 1 ] && [ -e "$SYSTEM_TOOLS_CONFIG/.git" ]; then
+    echo "== config"
+    config_clone
+    CONFIG_SYNCED=1
+    echo
+  fi
   for ds_stage in $STAGES; do
     if [ -n "$ds_want" ] && [ "$ds_want" != "$ds_stage" ]; then continue; fi
     "stage_$ds_stage"
