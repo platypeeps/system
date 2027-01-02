@@ -261,6 +261,9 @@ report_bucket() { # <file>: crashes, codex-sandbox or cargo-tests
     ! grep -Eq "\"coalitionName\"[[:space:]]*:[[:space:]]*\"$DISPATCH_RE\"" "$1" || _to=cargo-tests
   printf '%s\n' "$_to"
 }
+tally() { # lines on stdin: "<line>(<count>) " each; the whole line, as a process name can hold spaces
+  sort | uniq -c | sort -rn | awk '{ n = $1; sub(/^ *[0-9]+ /, ""); printf "%s(%s) ", $0, n }'
+}
 DISPATCH_RE=$(printf '%s' "$LABEL_PREFIX.cron.build-dispatch" | sed 's/[][\\.*^$+?(){}|]/\\&/g')
 for d in "$HOME/Library/Logs/DiagnosticReports" "$SYSTEM_REPORTS"; do
   [ -d "$d" ] || continue
@@ -306,21 +309,17 @@ if [ -s "$TMPD/crashes" ]; then
       printf '%s\n' "$_n" >> "$TMPD/crashed-before"
     done
   done
-  # The whole name: a process name can hold spaces.
-  sort "$TMPD/crashes" | uniq -c | sort -rn | sed 's/^ *//' > "$TMPD/crash-counts"
-  grep -Fxf "$TMPD/crashed-before" "$TMPD/crashes" | sort | uniq -c | sort -rn | sed 's/^ *//' > "$TMPD/crash-again" || :
-  apps=$(awk '{ n = $1; sub(/^[0-9]+ /, ""); printf "%s(%s) ", $0, n }' "$TMPD/crash-again")
-  once=$(grep -Fxvf "$TMPD/crash-again" "$TMPD/crash-counts" |
-    awk '{ n = $1; sub(/^[0-9]+ /, ""); printf "%s(%s) ", $0, n }')
+  apps=$(grep -Fxf "$TMPD/crashed-before" "$TMPD/crashes" | tally)
+  once=$(grep -Fxvf "$TMPD/crashed-before" "$TMPD/crashes" | tally)
   [ -z "$apps" ] || finding "app crash report(s) in the last day, and on an earlier night this week: $apps" \
     "read the report in Console.app > Crash Reports; update or reinstall the app" \
-    "$(sed 's/^[0-9]* /app crash report(s) in the last day: /' "$TMPD/crash-again")"
+    "$(sort "$TMPD/crashed-before" | sed 's/^/app crash report(s) in the last day: /')"
   [ -z "$once" ] || info "app crash report(s) in the last day, on one night only: $once"
 fi
 # An upstream codex defect nothing here can fix: a note with the names and
 # counts, no finding, so it raises no nightly alert (sd:12006).
 [ ! -s "$TMPD/codex-sandbox" ] ||
-  info "codex sandbox blocked a child's library load in the last day: $(sort "$TMPD/codex-sandbox" | uniq -c | sort -rn | awk '{ n = $1; sub(/^ *[0-9]+ /, ""); printf "%s(%s) ", $0, n }')"
+  info "codex sandbox blocked a child's library load in the last day: $(tally < "$TMPD/codex-sandbox")"
 
 [ ! -s "$TMPD/cargo-tests" ] ||
   info "test binary abort(s) under cargo in the last day: $(wc -l < "$TMPD/cargo-tests" | tr -d ' ')"
