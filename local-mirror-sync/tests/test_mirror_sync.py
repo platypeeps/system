@@ -2989,6 +2989,23 @@ class HourlyPublish(SnapshotPublish):
                     self.assertEqual((held / "sd.db").read_text(), "the older good copy")
                     self.assertEqual(self.marked(), [])
 
+    def test_a_manifest_no_restore_check_can_decode_names_no_run(self) -> None:
+        # REGRESSION (sd:16821 review): json reads bytes with a mark or in
+        # UTF-16, a text reader does not, so such a manifest replaced a good one.
+        source = self.compressed(self.root / self.NAME, self.HERE)
+        good = (source / "backup-manifest.json").read_text()
+        for encoding in ("utf-8-sig", "utf-16", "utf-16-le", "utf-32"):
+            (source / "backup-manifest.json").write_bytes(good.encode(encoding))
+            for held in self.unmarked_copies():
+                with self.subTest(encoding, held=held):
+                    self.snapshot(held, self.HERE, "this run")
+
+                    result = self.publish()
+
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn(f"{source} has no run id in its manifest", result.stderr)
+                    self.assert_raw_copy_kept(held)
+
     def test_a_compressed_database_damaged_on_its_way_keeps_the_raw_copy(self) -> None:
         self.compressed(self.root / self.NAME, self.HERE)
         stub = self.work / "damage"

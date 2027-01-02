@@ -43,7 +43,8 @@ def read(data):
     def once(pairs):
         return dict(pairs) if len(dict(pairs)) == len(pairs) else None
     try:
-        manifest = json.loads(data, object_pairs_hook=once)
+        # From bytes json also takes a byte order mark and UTF-16; the restore check reads plain UTF-8.
+        manifest = json.loads(data.decode("utf-8"), object_pairs_hook=once)
     except (ValueError, RecursionError):
         return None
     return manifest if isinstance(manifest, dict) else None
