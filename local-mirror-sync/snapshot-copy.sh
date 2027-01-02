@@ -48,13 +48,10 @@ drop() {
 }
 
 # After check of the local snapshot, which sets sums: set d to a file in NAS copy
-# $1 that a sync would replace, though the copy's own manifest does not name it
-# with those bytes: it may be the only copy of something (sd:16821).
+# $1 whose bytes a sync would replace with others. No manifest proves whose they
+# are, and they may be the only copy of something (sd:16821).
 foreign() {
-  m=$(share sh -c "[ ! -e \"\$1\" ] || cat \"\$1\"" sh "$1/backup-manifest.json")
-  theirs=$(printf %s "$m" | python3 -I "$P" sums)
-  new=$(printf "%s\n" "$sums" | grep -vxF -- "$theirs" || :)
-  rc=0; out=$(printf "%s\n" "$new" | within 600 sh -c "cd \"\$1\" && shasum -a 256 --ignore-missing -c - 2>/dev/null" sh "$1") || rc=$?
+  rc=0; out=$(printf "%s\n" "$sums" | within 600 sh -c "cd \"\$1\" && shasum -a 256 --ignore-missing -c - 2>/dev/null" sh "$1") || rc=$?
   [ $rc -ne 75 ] || exit 75
   d=$(printf "%s\n" "$out" | sed -n "s/^\.\/\(.*\): FAILED.*/another \1/p" | head -n 1)
 }

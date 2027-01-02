@@ -2824,7 +2824,7 @@ class HourlyPublish(SnapshotPublish):
                         if marker:
                             self.write(self.marks / marker, "")
 
-                        self.assert_unmarked(self.publish(), held, f"damaged {stored}")
+                        self.assert_unmarked(self.publish(), held, f"another {stored}")
 
     def with_companion(self, folder: Path) -> Path:
         """`folder` with a companion file and its folder, both in the manifest."""
@@ -2869,10 +2869,10 @@ class HourlyPublish(SnapshotPublish):
                         if marker:
                             self.write(self.marks / marker, "")
 
-                        self.assert_unmarked(self.publish(), held, "damaged config/commands.yaml")
+                        self.assert_unmarked(self.publish(), held, "another config/commands.yaml")
 
-    def test_a_file_the_nas_manifest_does_not_vouch_for_is_not_overwritten(self) -> None:
-        # REGRESSION (sd:16821 review, twice): the copy held this run's
+    def test_a_nas_file_with_other_bytes_is_not_overwritten(self) -> None:
+        # REGRESSION (sd:16821 review, three times): the copy held this run's
         # manifest and someone else's file, which the local one replaced.
         def packed(held: Path) -> Path:
             self.write(held / "sd.db.zst", "the older good copy")
@@ -2880,6 +2880,10 @@ class HourlyPublish(SnapshotPublish):
 
         def packed_alone(held: Path) -> Path:
             (held / "sd.db").unlink()
+            return packed(held)
+
+        def packed_and_named(held: Path) -> Path:
+            shutil.copy(self.root / self.NAME / "backup-manifest.json", held)
             return packed(held)
 
         def companion(held: Path) -> Path:
@@ -2890,7 +2894,7 @@ class HourlyPublish(SnapshotPublish):
             self.write(held / "config", "someone's own")
             return held / "config"
 
-        for plant in (packed, packed_alone, companion, in_a_folders_place):
+        for plant in (packed, packed_alone, packed_and_named, companion, in_a_folders_place):
             for marker in (None, self.NAME):
                 for held in self.unmarked_copies():
                     with self.subTest(plant.__name__, marker=marker, held=held):
@@ -2898,6 +2902,7 @@ class HourlyPublish(SnapshotPublish):
                         self.snapshot(held, self.HERE, "this run")
                         theirs = plant(held)
                         before = theirs.read_bytes()
+                        manifest = (held / "backup-manifest.json").read_bytes()
                         if marker and held.parent == self.nas:
                             self.write(self.marks / marker, "")
 
@@ -2906,7 +2911,7 @@ class HourlyPublish(SnapshotPublish):
                         self.assertTrue(theirs.is_file() and theirs.read_bytes() == before, result.stderr)
                         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                         self.assertIn(f"{held} does not match its manifest", result.stderr)
-                        self.assertNotIn("compressed", json.loads((held / "backup-manifest.json").read_text()))
+                        self.assertEqual((held / "backup-manifest.json").read_bytes(), manifest)
                         self.assertEqual([name for name in self.marked() if "@" in name], [])
 
     def test_a_link_in_place_of_a_file_never_stands_in_for_it(self) -> None:
