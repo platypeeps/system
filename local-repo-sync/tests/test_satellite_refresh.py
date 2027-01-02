@@ -15,6 +15,7 @@ and seen to fail against the script without it; PIN keeps a decision.
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -437,6 +438,48 @@ class RefreshTest(unittest.TestCase):
         row = f.result()
         self.assertEqual(("done", 1, "machine-setup", failed.strip()),
                          (row["state"], row["exit"], row["step"], row["line"]))
+
+    def config_behind(self):
+        """The repos stage's line for a config root it did not pull, as its source words it."""
+        text = (FOLDER.parent / "local-machine-setup/stages/repos.sh").read_text()
+        (line,) = re.findall(r'echo "(  DIFFERS config root [^"]* behind origin/main[^"]*)"', text)
+        return line.replace("$cc_root", "/home/operator/.config/system").replace("$cc_behind", "2")
+
+    def test_a_config_pull_that_was_skipped_is_the_result_line(self):
+        """sd:16843. Failures: the config root was left behind origin/main
+        for a local edit, and the row read exit 0 with an unrelated last line.
+        The line says so with no path; drift alone is still no failure."""
+        f = self.fixture()
+        f.ask()
+
+        f.run("follow", expect=0, extra_env={"FULL_HOOK": f"echo '{self.config_behind()}'"})
+
+        row = f.result()
+        self.assertEqual(("done", 0, "machine-setup", self.SKIPPED), (row["state"], row["exit"], row["step"], row["line"]))
+
+    SKIPPED = ("config not delivered: config root is 2 commit(s) behind origin/main; "
+               "commit and push its local work, then refresh again")
+
+    def test_a_failure_beside_a_skipped_config_pull_keeps_both(self):
+        f = self.fixture()
+        f.ask()
+
+        f.run("follow", expect=1, extra_env={"FULL_HOOK": f"echo '{self.config_behind()}'",
+                                             "FULL_RC": "1", "FULL_LINE": "FAILED brew: 2 items"})
+
+        row = f.result()
+        self.assertEqual((1, f"{self.SKIPPED}; FAILED brew: 2 items"), (row["exit"], row["line"]))
+
+    def test_other_drift_leaves_the_result_line_alone(self):
+        f = self.fixture()
+        f.ask()
+        drift = ("  DIFFERS config root /home/operator/.config/system has 1 uncommitted change(s); commit them there\n"
+                 "  DIFFERS a-job is 3 lines behind its example")
+
+        f.run("follow", expect=0, extra_env={"FULL_HOOK": f"echo '{drift}'"})
+
+        row = f.result()
+        self.assertEqual((0, "done: 0 failures"), (row["exit"], row["line"]))
 
     def test_the_request_verb_writes_a_new_request(self):
         """NEW (sd:6949). `request`, which the hub's refresh asks after a pin

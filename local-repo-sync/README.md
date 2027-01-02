@@ -449,6 +449,9 @@ so the next refresh after a failed one asks again.
 3. `start` writes the row as running before machine-setup; `finish` writes
    the exit, the step (`follow` or `machine-setup`) and the step's last line.
    A failed follow is the result, and machine-setup does not run.
+   When local work in the config root stopped its pull, the line starts
+   `config not delivered:` and counts the commits this machine lacks; the
+   exit stays machine-setup's and the local work stays (sd:16843).
 
 A run stopped between `start` and `finish` leaves the row running. The next
 run tries once more as attempt 2; a second stop is written as failed with the

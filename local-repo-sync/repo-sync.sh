@@ -2677,6 +2677,16 @@ refresh_answer() {
       r_line=$(tail -1 "$TMPD/setup.failed" 2>/dev/null | sed 's/^[[:space:]]*//' || :)
       [ -n "$r_line" ] || r_line="machine-setup update --apply: its output could not be read"
     fi
+    # Local work in the config root stops its pull, and the run still exits
+    # 0 (sd:16843). The result says so in its own words, as the repos
+    # stage's line names a path; it is no failure, and goes before one, as
+    # the row keeps 300 characters.
+    r_behind=$(sed -nE 's/^  DIFFERS config root .* is ([0-9]+|an unknown number of) commit\(s\) behind origin\/main;.*/\1/p' \
+      "$TMPD/setup" | tail -1 || :)
+    if [ -n "$r_behind" ]; then
+      r_skipped="config not delivered: config root is $r_behind commit(s) behind origin/main; commit and push its local work, then refresh again"
+      if [ "$r_code" -eq 0 ]; then r_line=$r_skipped; else r_line="$r_skipped; $r_line"; fi
+    fi
   fi
   if ! refresh_ask finish "$r_id" "$r_attempt" "$r_code" "$r_step" "$r_line" 2> "$TMPD/ask.err"; then
     flag "!!! failed: refresh request $r_id: $r_step exited $r_code, not recorded: $(tail -1 "$TMPD/ask.err"); the row still reads running, so the next run runs it again"
