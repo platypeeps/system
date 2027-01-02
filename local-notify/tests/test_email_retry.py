@@ -236,6 +236,30 @@ class EmailRetryTest(unittest.TestCase):
                 self.assertEqual([(a["message_id"], a["add_label_ids"]) for a in stub.added],
                                  [("abc123", ["Label_22", "IMPORTANT", "INBOX"])])
 
+    def test_a_value_on_two_data_lines_is_read_whole(self):
+        """sd:16853: one CRLF counted as the blank line that ends an event."""
+        for end in ("\r\n", "\n", "\r"):
+            with self.subTest(end=end):
+                def split(request, end=end):
+                    event = stream(said(SENT), end)(request)
+                    return event.replace(b', "result"', b"," + end.encode() + b'data: "result"')
+                stub = self.stub(replies={"send_gmail_message": split})
+                done = self.send(stub)
+                self.assertEqual((done.returncode, done.stderr), (0, ""))
+                self.assertEqual(stub.calls.count("send_gmail_message"), 1)
+
+    def test_only_the_label_with_the_exact_name_is_picked(self):
+        """sd:16853: a name that ends in the label's, or holds its line."""
+        others = ("  \u2022 Work/!Followup (ID: Label_7)\n  \u2022 Old !Followup (ID: Label_8)\n"
+                  "  \u2022 !Followup (ID: Label_9) (ID: Label_10)")
+        for listed, picked in ((others, []), (f"{others}\n  \u2022 !Followup (ID: Label_22)", ["Label_22"])):
+            with self.subTest(picked=picked):
+                stub = self.stub(replies={"list_gmail_labels": said(listed)})
+                done = self.send(stub, "-F")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual([a["add_label_ids"] for a in stub.added],
+                                 [[*picked, "IMPORTANT", "INBOX"]])
+
     def test_a_labelling_error_leaves_the_mail_sent(self):
         for tool, warning in {"list_gmail_labels": "not found in this mailbox",
                               "modify_gmail_message_labels": "sent, but labelling failed"}.items():

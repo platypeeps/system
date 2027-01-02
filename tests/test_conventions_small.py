@@ -245,6 +245,17 @@ def GraphitiConfig():
                 done, verbs = self.start(**env)
                 self.assertEqual((done.returncode, verbs), (1, ["run"]), done.stderr)
                 self.assertIn(said, done.stderr)
+                self.assertIn("does not load the configured providers", done.stderr)
+
+    def test_a_check_that_cannot_run_is_no_provider_fault(self):
+        """sd:16853: a stopped Docker was reported as a wrong provider."""
+        self.stub("docker", f'echo "$4" >> "{self.root}/verbs"\necho "no daemon" >&2\nexit 1')
+        done = run(["sh", str(REPO_ROOT / "local-graphiti-mcp/graphiti-mcp.sh"), "start"],
+                   {**self.env, "FALKORDB_PASSWORD": "exported-example"}, self.root)
+        self.assertEqual((done.returncode, (self.root / "verbs").read_text()), (1, "run\n"))
+        self.assertIn("no daemon", done.stderr)
+        self.assertIn("docker compose run failed (exit 1)", done.stderr)
+        self.assertNotIn("does not load the configured providers", done.stderr)
 
     def test_an_unsupported_provider_is_refused(self):
         done, verbs = self.start(GRAPHITI_LLM_PROVIDER="groq")
