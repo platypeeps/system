@@ -463,14 +463,15 @@ class RefreshTest(unittest.TestCase):
                "commit its local work, rebase it on origin/main and push, then refresh again")
 
     def test_a_failure_beside_a_skipped_config_pull_keeps_both(self):
+        """The failure's own line may name a path, so the row only says there is one."""
         f = self.fixture()
         f.ask()
 
         f.run("follow", expect=1, extra_env={"FULL_HOOK": f"echo '{self.config_behind()}'",
-                                             "FULL_RC": "1", "FULL_LINE": "FAILED brew: 2 items"})
+                                             "FULL_RC": "1", "FULL_LINE": "  FAILED  cannot write /home/operator/record"})
 
         row = f.result()
-        self.assertEqual((1, f"{self.SKIPPED}; FAILED brew: 2 items"), (row["exit"], row["line"]))
+        self.assertEqual((1, f"{self.SKIPPED}; the update also failed: see its log on this machine"), (row["exit"], row["line"]))
 
     def test_other_drift_leaves_the_result_line_alone(self):
         f = self.fixture()

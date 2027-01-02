@@ -2484,7 +2484,7 @@ class SnapshotPublish(Fixture):
         self.manifest(folder, run, "sd.db")
         return folder
 
-    def manifest(self, folder: Path, run: str, stored: str, **fields: str) -> None:
+    def manifest(self, folder: Path, run: str, stored: str, **fields: object) -> None:
         digest = hashlib.sha256((folder / stored).read_bytes()).hexdigest()
         self.write(folder / "backup-manifest.json", json.dumps(
             {"counts": {}, "run_id": run, "version": 1, "database": "sd.db",
@@ -2495,8 +2495,10 @@ class SnapshotPublish(Fixture):
         from compression import zstd
 
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "sd.db.zst").write_bytes(zstd.compress(b"this run"))
-        self.manifest(folder, run, "sd.db.zst", compressed="zstd")
+        packed = zstd.compress(b"this run")
+        (folder / "sd.db.zst").write_bytes(packed)
+        self.manifest(folder, run, "sd.db.zst", compressed="zstd", packed_size=len(packed),
+                      raw_sha256=hashlib.sha256(b"this run").hexdigest())
         (folder / "sd.db").unlink(missing_ok=True)
         return folder
 
@@ -2913,6 +2915,31 @@ class HourlyPublish(SnapshotPublish):
                         self.assertIn(f"{held} does not match its manifest", result.stderr)
                         self.assertEqual((held / "backup-manifest.json").read_bytes(), manifest)
                         self.assertEqual([name for name in self.marked() if "@" in name], [])
+
+    def test_a_manifest_that_says_something_else_never_replaces_the_nas_one(self) -> None:
+        # REGRESSION (sd:16821 review): a local manifest whose files all hash
+        # but whose row counts were damaged replaced the good one, and the raw
+        # database it vouched for went. No restore check takes such a copy.
+        self.compressed(self.root / self.NAME, self.HERE)
+        source = self.root / self.NAME / "backup-manifest.json"
+        good = json.loads(source.read_text())
+        for damage in ({"counts": None}, {"version": 2}, {"compressed": "gzip"}, {"packed_size": 1},
+                       {"packed_size": None}, {"raw_sha256": "0" * 64}, {"raw_sha256": None}):
+            self.write(source, json.dumps({**good, **damage}))
+            for marker in (None, self.NAME):
+                for held in self.unmarked_copies():
+                    with self.subTest(damage, marker=marker, held=held):
+                        self.snapshot(held, self.HERE, "this run")
+                        if marker and held.parent == self.nas:
+                            self.write(self.marks / marker, "")
+                        before = (held / "backup-manifest.json").read_bytes()
+                        # A name-only marker over a copy that proves itself needs no sync.
+                        if (self.marks / self.NAME).exists():
+                            self.assertEqual(self.publish().returncode, 0)
+                        else:
+                            self.assert_unmarked(self.publish(), held, "another backup-manifest.json")
+                        self.assertEqual((held / "backup-manifest.json").read_bytes(), before)
+                        self.assertEqual(self.files(held), ["backup-manifest.json", "sd.db"])
 
     def test_a_link_in_place_of_a_file_never_stands_in_for_it(self) -> None:
         # REGRESSION (sd:16821 review): the hash followed a link out of the

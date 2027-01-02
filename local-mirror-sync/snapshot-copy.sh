@@ -56,6 +56,17 @@ foreign() {
   d=$(printf "%s\n" "$out" | sed -n "s/^\.\/\(.*\): FAILED.*/another \1/p" | head -n 1)
 }
 
+# After check of the local snapshot $1, which sets db: set d when NAS copy $2 has
+# a manifest that says something else of the run, the database's form apart. The
+# files of $1 all hash, so its manifest may still be the damaged one.
+agrees() {
+  d=; theirs=$(share sh -c "[ ! -e \"\$1\" ] || cat \"\$1\"" sh "$2/backup-manifest.json")
+  [ -n "$theirs" ] || return 0
+  m=$(share cat "$1/backup-manifest.json")
+  size=$(share sh -c "wc -c < \"\$1\"" sh "$1/${db#* }" | tr -d " ")
+  printf "%s\0%s" "$m" "$theirs" | python3 -I "$P" agrees "$size" || d="another backup-manifest.json"
+}
+
 # Hourly: make NAS copy $2 the local snapshot $1 of the same run, in the form
 # its manifest names, and set `whole` only once the two agree (sd:16821).
 # Every stop leaves a manifest whose database is there. When the pack has
@@ -66,6 +77,8 @@ settle() {
   check "$1"
   [ -z "$d" ] || { unlike "$1" "$d"; return 0; }
   foreign "$2"
+  [ -z "$d" ] || { unlike "$2" "$d"; return 0; }
+  agrees "$1" "$2"
   [ -z "$d" ] || { unlike "$2" "$d"; return 0; }
   d=$(differs "$1" "$2")
   twin=$(printf "%s\n" "$d" | sed -n "s/^twin //p")

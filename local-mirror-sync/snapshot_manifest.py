@@ -16,6 +16,10 @@ volume.
               twin <file>   the database's other form, raw or compressed
               lacks|extra <name, quoted>
               no usable manifest
+  agrees    the local manifest, a NUL, then the NAS one; the argument is the
+            size of the local database file: exit 0 only when both say the
+            same of their run, the database's form apart, and a compressed
+            form is one the pack restores
   unpacks   a raw database, and on fd 3 a compressed one: exit 0 only when
             the second unpacks to the bytes of the first, all of them
 
@@ -95,6 +99,24 @@ def differs(manifest, listing):
     return lines + [f"lacks {name!r}" for name in sorted(listed - found) if not IGNORED.fullmatch(name)]
 
 
+def account(manifest):
+    """All a manifest says of its run, the database as its raw digest, whatever form holds it."""
+    stored, other, digest = database(manifest)
+    form = {"compressed", "packed_size", "raw_sha256"} if "compressed" in manifest else set()
+    said = {key: value for key, value in manifest.items() if key not in form}
+    said["entries"] = {name: value for name, value in manifest["entries"].items() if name not in (stored, other)}
+    # As text: to Python, true and 1.0 equal 1.
+    return json.dumps([said, manifest.get("raw_sha256") if form else digest], sort_keys=True)
+
+
+def agrees(local, held, size):
+    if database(local) is None or database(held) is None:
+        return False
+    if "compressed" in local and (local["compressed"], str(local.get("packed_size"))) != ("zstd", size):
+        return False
+    return account(local) == account(held)
+
+
 def unpacks(raw, packed):
     """Whether the zstd file `packed` unpacks to the bytes of `raw`, no fewer and no more."""
     from compression import zstd  # Python 3.14; with an older one the caller keeps the file
@@ -112,6 +134,9 @@ def main(argv):
     if argv == ["unpacks"]:
         return 0 if unpacks(sys.stdin.buffer, os.fdopen(3, "rb")) else 1
     data, listing = sys.stdin.buffer.read(), b""
+    if argv[:1] == ["agrees"] and len(argv) == 2:
+        local, _, held = data.partition(b"\0")
+        return 0 if agrees(read(local), read(held), argv[1]) else 1
     if argv == ["differs"]:
         data, _, listing = data.partition(b"\0")
     manifest = read(data)

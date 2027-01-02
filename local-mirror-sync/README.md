@@ -83,8 +83,9 @@ hash, replaces the manifest and deletes `sd.db` last, so a stop at any step
 keeps a usable copy. It deletes that `sd.db` only when `sd.db.zst` unpacks
 to exactly its bytes, and it deletes no other file: a name proves nothing,
 nor do a file's first bytes. A link in a snapshot counts as damage, as its
-bytes are elsewhere, and the job never replaces a NAS file, the manifest
-apart, that has other bytes: delete it by hand if it is only damaged. Any other file the manifest does not name
+bytes are elsewhere, and the job never replaces a NAS file that has
+other bytes: delete it by hand if it is only damaged. It replaces the manifest
+only with one that says the same of the run, the database's form apart. Any other file the manifest does not name
 stays, and the job fails without a marker, as it does for a folder that
 holds files and no manifest. That includes a partial `.sd.db.<random>` file,
 which rsync leaves only when it is killed outright or the share drops;
