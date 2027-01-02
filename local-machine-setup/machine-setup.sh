@@ -208,6 +208,9 @@ ENV_KEY_RE='^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*'
 # assignment dies with the loop. Empty outside do_stages and decommission.
 FAILED_LOG=""
 
+# Set once do_stages has synced the config clone, so repos does not again.
+CONFIG_SYNCED=""
+
 # Which side moved? `cmp` answers "these differ", never "who changed", and every
 # stage that copies a file into place used to guess the same way — the machine
 # moved — and print "review, then 'capture'". Half the time that is backwards:

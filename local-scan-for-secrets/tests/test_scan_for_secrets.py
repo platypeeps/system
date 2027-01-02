@@ -1448,6 +1448,73 @@ class ManualMask(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("nothing to mask", result.stdout)
 
+    #: A searcher that prints $HITS (`@` is a NUL) and exits $RC; with ONCE set
+    #: it fails on its first call alone. Any other grep call is the real one.
+    SEARCH_STUB = """#!/bin/sh
+case "${0##*/} $1" in "grep -rIl"*|"rg "*) ;; *) exec /usr/bin/grep "$@" ;; esac
+cat >/dev/null
+printf '%s' "$HITS" | tr @ '\\000'
+echo "synthetic search error: .codex/sessions/shut" >&2
+[ -z "$ONCE" ] || { [ ! -e "$ONCE" ] || exit 1; : > "$ONCE"; }
+exit "$RC"
+"""
+
+    def stub_mask(self, searcher, rc, hits="", *flags, **extra):
+        stubs = self.root / searcher
+        stubs.mkdir(exist_ok=True)
+        (stubs / searcher).write_text(self.SEARCH_STUB)
+        (stubs / searcher).chmod(0o755)
+        python = Path(shutil.which("python3")).parent
+        # python3 by a link of its own: its folder may hold a real rg.
+        if not (stubs / "python3").exists():
+            (stubs / "python3").symlink_to(python / "python3")
+        env = dict(self.env, PATH=f"{stubs}:/usr/bin:/bin", RC=str(rc), HITS=hits, **extra)
+        return subprocess.run(["sh", str(SCRIPT), "mask", "--no-prune", *flags], cwd=self.root, env=env,
+                              capture_output=True, text=True, timeout=120)
+
+    def test_a_failed_search_is_no_clean_result(self):
+        # sd:16826: every search error read as no match, so mask said there
+        # was nothing to mask when a target could not be read.
+        hit, name = ".codex/sessions/rollout.jsonl", ".codex/sessions/rollout.jsonl@"
+        cases = [  # exit code, output, dry-run exit, apply exit
+            (0, name, 2, 0), (1, "", 0, 0), (2, "", 1, 1), (2, name, 1, 1), (137, name, 1, 1)]
+        for searcher in ("rg", "grep"):
+            for rc, hits, dry, applied in cases:
+                for flags, want in (((), dry), (("--apply",), applied)):
+                    with self.subTest(searcher=searcher, rc=rc, hits=hits, flags=flags):
+                        self.plant(hit)
+                        result = self.stub_mask(searcher, rc, hits, *flags)
+                        self.assertEqual(result.returncode, want, result.stdout + result.stderr)
+                        summary = [l for l in result.stdout.splitlines() if "INCOMPLETE" in l]
+                        self.assertEqual(len(summary), int(rc > 1), result.stdout)
+                        self.assertNotIn(".codex", "".join(summary))
+                        self.assertNotIn("synthetic search error", result.stdout + result.stderr)
+                        self.assertEqual("nothing to mask" in result.stdout, rc == 1, result.stdout)
+                        masked = bool(hits and flags)
+                        self.assertEqual(self.TOKEN not in (self.home / hit).read_text(), masked)
+
+    def test_a_name_a_failed_search_cut_short_is_no_file_to_mask(self):
+        # The cut name is another file's: mask must not rewrite that one.
+        for name in ("whole.jsonl", "cut", "cut.jsonl"):
+            self.plant(".codex/sessions/" + name)
+        for searcher in ("rg", "grep"):
+            with self.subTest(searcher=searcher):
+                self.plant(".codex/sessions/whole.jsonl")
+                result = self.stub_mask(searcher, 137, ".codex/sessions/whole.jsonl@.codex/sessions/cut", "--apply")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn(self.TOKEN, (self.home / ".codex/sessions/whole.jsonl").read_text())
+                self.assertIn(self.TOKEN, (self.home / ".codex/sessions/cut").read_text())
+
+    def test_one_failed_search_of_two_fails_the_run(self):
+        # The value search fails, the pattern search after it finds nothing.
+        (self.home / ".bash_profile").write_text("export EXAMPLE_TOKEN=synthetic-value-0001\n")
+        self.plant(".codex/sessions/rollout.jsonl")
+        for searcher in ("rg", "grep"):
+            with self.subTest(searcher=searcher):
+                result = self.stub_mask(searcher, 2, ONCE=str(self.root / f"once-{searcher}"))
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("INCOMPLETE: 1 file search(es) failed", result.stdout)
+
     def test_mask_with_no_targets_touches_nothing(self):
         # A home with no history, no AI store and no scratchpad: mask must not
         # fall back to searching the current directory, $HOME (review, sd:1254).
