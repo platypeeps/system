@@ -106,7 +106,8 @@ class Fixture:
             shutil.copy(FOLDER / "logs_move.py", self.folder / "logs_move.py")
         # The backup jobs run these tracked scripts beside them (sd:13528).
         (self.tmp / "local-mirror-sync").mkdir()
-        for name in ("sd-backup-publish.sh", "system-config-backup.sh"):
+        for name in ("sd-backup-publish.sh", "snapshot-copy.sh", "snapshot_manifest.py",
+                     "system-config-backup.sh"):
             shutil.copy(MIRROR_SYNC_DIR / name, self.tmp / "local-mirror-sync" / name)
         self.config = self.tmp / "config"
         self.conf_dir = self.config / "cron-jobs"
