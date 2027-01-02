@@ -33,7 +33,7 @@ experiment --OTLP grpc :4337 / http :4338--> collector --> Phoenix :6016 (traces
 | codex | logs, traces, metrics | machine-setup's `[otel]` table in `config.toml`: `exporter`, `trace_exporter`, `metrics_exporter` |
 | Gen-AI experiments, `local-jev` | traces | `endpoint`; see [What exports here](#what-exports-here) |
 | host (`service.name` `host`) | load 1/5/15, memory, disk free | `push`, every machine |
-| sd lane (`sd-workflow`) | build duration, review rounds, cost, lane wait, gate holders and waiters | `push`, on the hub, from the workflow database |
+| sd lane (`sd-workflow`) | build duration, review rounds, cost and its unpriced count, lane wait, gate holders and waiters | `push`, on the hub, from the workflow database |
 | plan windows (`agent-meter`) | `agent.plan.used_percent` per provider and window | `push`, on the hub, from the `meter` rows `local-agent-meter` writes |
 
 Every metric lands in `storage/raw/metrics.jsonl`; Phoenix shows traces
@@ -58,12 +58,55 @@ days and sends the deliveries the cursor does not list, so the first run
 with this rule, or one after an outage, replays at most 30 days. A later
 delivery of another commit is sent again, at its own time.
 
+`sd.item.cost.unpriced` counts an item's runs and lane passes with no
+price. Above 0, `sd.item.cost` is a floor; with nothing priced there is
+no `sd.item.cost` point, as the cost is unknown, not zero.
+
 Host readings come from the Mac, not the collector's `hostmetrics`
 receiver: inside Docker Desktop that receiver reads the Linux VM, not
 the load the builder cap and the gate's start limit read.
 
 No Prometheus or Grafana: add one only when a named reader needs metrics
 over time.
+
+## Rolling back push.py
+
+Since sd:16705 the cursor's `build` and `shipped` are lists of events.
+Older code knows one `[time, id]` and refuses a list, so every push fails
+with `is not [time, id]` and sends nothing. Newer code reads both shapes:
+going forward again needs no step. To go back:
+
+1. Check out the older commit.
+2. Keep each list's newest event alone. This waits for a push that still
+   runs, and leaves `delivered` and `meter` as they are:
+
+   ```sh
+   (cd ~/.local/state/system/telemetry && python3 -I - <<'EOF'
+   import fcntl, json, os
+   lock = open("push.lock", "w")
+   fcntl.flock(lock, fcntl.LOCK_EX)
+   cursor = json.load(open("push-cursor.json"))
+   for key in ("build", "shipped"):
+       mark = cursor.get(key)
+       if mark == []:
+           del cursor[key]
+       elif mark and isinstance(mark[0], list):
+           cursor[key] = max(mark, key=lambda event: (int(event[0]), event[1]))
+   with open("push-cursor.json.tmp", "w") as out:
+       json.dump(cursor, out)
+   os.replace("push-cursor.json.tmp", "push-cursor.json")
+   EOF
+   )
+   ```
+
+3. In this folder, run `./telemetry.sh push`. `local-telemetry: OK — sent N point(s)`
+   confirms it; the next cron run then works too.
+
+This replays nothing, and the first push sends the builds, shipments and
+plan windows of the gap; its host readings are lost. Older code skips an
+event that commits behind the newest one. Do not delete the cursor
+instead: that replays every build, shipment and plan-window reading the
+database holds, and 30 days of deliveries.
 
 ## Renamed from local-genai-traces
 

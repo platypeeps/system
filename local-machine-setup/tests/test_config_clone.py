@@ -7,9 +7,11 @@ uncommitted or unpushed config as DIFFERS, so an edit lands in git.
 """
 
 import os
+import re
 import subprocess
 
 from tests import fixture_config
+from tests import test_brew_stage as brew
 from tests import test_claude_settings as base
 
 GIT_ENV = {"GIT_AUTHOR_NAME": "operator", "GIT_AUTHOR_EMAIL": "operator@example.test",
@@ -35,16 +37,19 @@ class ConfigClone(base.SyntheticHome):
         cmd = ["git"] + (["-C", str(cwd)] if cwd else []) + list(args)
         subprocess.run(cmd, check=True, env={**os.environ, **GIT_ENV}, capture_output=True)
 
-    def run_repos(self, *flags, remote=True, **extra):
+    def run_update(self, *args, remote=True, **extra):
         env = {"HOME": str(self.home), "PATH": f"{self.stubs}:/usr/bin:/bin:/usr/sbin:/sbin",
                "LANG": "en_US.UTF-8", "MACHINE_SETUP_STATE": str(self.state),
                **fixture_config.env(self.config_root), **GIT_ENV,
                "SYSTEM_TOOLS_LABEL_PREFIX": fixture_config.LABEL_PREFIX,
                "SD_PACK_ROOT": str(self.home / "no-pack"),
                "MACHINE_SETUP_CONFIG_REMOTE": str(self.remote) if remote else "", **extra}
-        result = subprocess.run([str(self.folder / "machine-setup.sh"), "update", "repos", *flags],
-                                env=env, capture_output=True, text=True, cwd=self.cwd,
-                                stdin=subprocess.DEVNULL, timeout=120)
+        return subprocess.run([str(self.folder / "machine-setup.sh"), "update", *args],
+                              env=env, capture_output=True, text=True, cwd=self.cwd,
+                              stdin=subprocess.DEVNULL, timeout=120)
+
+    def run_repos(self, *flags, **extra):
+        result = self.run_update("repos", *flags, **extra)
         return result.stdout + result.stderr
 
     def test_a_dry_run_names_the_missing_clone_and_writes_nothing(self):
@@ -669,3 +674,85 @@ class ConfigClone(base.SyntheticHome):
         out = self.run_repos("--apply")
         self.assertIn("PULLED  config root", out)
         self.assertEqual(copy.read_text(), "other\n")
+
+    # sd:16844: brew ran before repos pulled the config root, so a new
+    # formula waited for the next update.
+
+    def with_brew(self):
+        """A committed root, and a script of the brew and repos stages alone."""
+        self.committed_root()
+        script = self.folder / "machine-setup.sh"
+        script.write_text(re.sub(r'^STAGES="[^"]*"', 'STAGES="brew repos"', script.read_text(),
+                                 count=1, flags=re.M))
+        self.log = self.home.parent / "brew.log"
+        base.write_exec(self.stubs / "brew", brew.BREW_STUB)
+        base.write_exec(self.stubs / "python3", brew.PYTHON3_STUB)
+        base.write_exec(self.stubs / "socketfilterfw", brew.FIREWALL_STUB)
+        for name in ("defaults", "sudo", "launchctl"):
+            base.write_exec(self.stubs / name, brew.EXIT_1_STUB)
+
+    def update(self, *args):
+        return self.run_update(*args, PINS=str(self.log), FORMULAE="jq", INSTALLS_STICK="1")
+
+    def installs(self):
+        lines = self.log.read_text().splitlines() if self.log.exists() else []
+        return [line for line in lines if line.startswith("install ")]
+
+    def new_formula_upstream(self):
+        self.with_brew()
+        other = self.home.parent / "other"
+        self.git(None, "clone", "-q", str(self.remote), str(other))
+        with open(other / "machine-setup/profiles/personal.brew", "a", encoding="utf-8") as f:
+            f.write("example-formula\n")
+        self.git(other, "add", "-A")
+        self.git(other, "commit", "-q", "-m", "new formula")
+        self.git(other, "push", "-q", "origin", "main")
+
+    def test_one_update_installs_a_formula_new_upstream_once(self):
+        self.new_formula_upstream()
+
+        result = self.update("--apply")
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, out)
+        self.assertEqual(self.installs(), ["install --formula example-formula"], out)
+        self.assertEqual(out.count("PULLED  config root"), 1, out)
+        # Synced once a run, and before brew.
+        self.assertEqual(out.count(f"ok      config root {self.config_root} committed"), 1, out)
+        self.assertLess(out.index("PULLED  config root"), out.index("== brew"))
+
+        again = self.update("--apply")
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertEqual(len(self.installs()), 1, again.stdout)
+
+    def test_a_dry_run_or_one_stage_of_brew_pulls_nothing(self):
+        self.new_formula_upstream()
+        before = self.head(self.config_root)
+        for args in ((), ("brew", "--apply")):
+            with self.subTest(args=args):
+                out = self.update(*args).stdout
+                self.assertNotIn("PULLED", out)
+                self.assertEqual(self.installs(), [])
+                self.assertEqual(self.head(self.config_root), before)
+
+    def test_an_edited_root_is_kept_and_its_own_list_applied(self):
+        self.new_formula_upstream()
+        before = self.head(self.config_root)
+        mine = self.config_root / "machine-setup/profiles/personal.brew"
+        text = (mine.read_text() if mine.exists() else "") + "example-local\n"
+        mine.write_text(text)
+
+        out = self.update("--apply").stdout
+        self.assertNotIn("PULLED", out)
+        self.assertIn("DIFFERS config root", out)
+        self.assertEqual(self.installs(), ["install --formula example-local"])
+        self.assertEqual((self.head(self.config_root), mine.read_text()), (before, text))
+
+    def test_a_failed_fetch_fails_the_run_once_and_brew_still_runs(self):
+        self.with_brew()
+        self.git(self.config_root, "remote", "set-url", "origin", str(self.home / "gone.git"))
+
+        result = self.update("--apply")
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 1, out)
+        self.assertEqual(len(self.failed(out)), 1, out)
+        self.assertIn("== brew", out)

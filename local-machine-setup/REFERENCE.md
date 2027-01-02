@@ -175,6 +175,9 @@ edit has git history. Secrets stay out of it: the repository's
   `DIFFERS`. When nothing else is uncommitted, `--apply` stages it and
   fast-forwards, so the file stays in place, mode and xattrs too
   (sd:11815).
+- A full `update --apply` or `setup --apply` pulls the clone first, under
+  `== config`, so every stage reads the new profile in that run
+  (sd:16844). One stage alone pulls nothing, but `update repos --apply`.
 - `repo-sync` never lists the clone: it reads only the checkout root.
 - Public `examples/` folders stay templates; the clone holds what is
   installed.

@@ -129,7 +129,8 @@ with the provider they identify.
 exit 0 = clean (or, in critical mode, transient scratchpad findings only)
 exit 2 = durable findings (matches are masked; open the file to inspect)
 exit 1 = a step failed; for mask and prune, also a folder that could not be
-         read whole or a deletion that failed (the rest was still done)
+         read whole or a deletion that failed, and for mask a file search
+         that failed (the rest was still done)
 EOF
 }
 
@@ -650,8 +651,12 @@ TARGETS_EOF
     # directory, which is $HOME here, and mask would rewrite files far outside
     # its safe list, ~/repos among them (review, sd:1254).
     [ "$MASK_TARGET_COUNT" -gt 0 ] || return 0
-    if [ "$HAVE_RG" = 1 ]; then rg "$@" 2>/dev/null || true
-    else grep "$@" 2>/dev/null || true; fi
+    search_rc=0
+    if [ "$HAVE_RG" = 1 ]; then rg "$@" 2>/dev/null || search_rc=$?
+    else grep "$@" 2>/dev/null || search_rc=$?; fi
+    # 1 is no match; above it the list is not whole, whatever it printed
+    # (sd:16826). The mark goes in the list, which keeps no exit status.
+    [ "$search_rc" -le 1 ] || printf '\0/\0'
   }
   # The rewrite lives in mask_files.py, which says how it masks and why a
   # same-length mask in place keeps a live session's appends. Values reach python only via the environment, never

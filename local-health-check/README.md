@@ -26,8 +26,9 @@ nothing is mailed (sd:3454). A clean run prints no such line.
 ## Checks
 
 - app crash reports (`.ips`, last day) and kernel panics (last week) from
-  both DiagnosticReports folders; a process with two or more crash reports
-  is the finding, one with a single report goes to the notes;
+  both DiagnosticReports folders; a process that crashed in the last day and
+  on an earlier night within a week is the finding, one that crashed on one
+  night only, however often, goes to the notes (sd:16806);
   crashes count once per process name (a
   pid before the extension, as in `.claude-mem-<pid>.tmp`, is dropped), an
   `ExcUserFault_` report under its process, and `JetsamEvent` reports
@@ -65,7 +66,7 @@ nothing is mailed (sd:3454). A clean run prints no such line.
 - swap over 8192 MB (`swap.py`), only while `memory_pressure` reports under
   50% free, `Swapins` grow over 30 seconds, or one of the two cannot be
   read; pages parked in swap that nothing reads back cost nothing (sd:15205)
-- unified-log fault volume — flagged only when it more than doubles the
+- unified-log fault volume — a note, only when it more than doubles the
   median of the last 5 nights (absolute counts are six-figure noise on a
   healthy Mac), so one quiet night makes no jump of the next (sd:16041);
   only `run` counts, as the read of 24 h of log takes minutes (sd:15255).

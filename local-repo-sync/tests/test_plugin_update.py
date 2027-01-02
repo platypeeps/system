@@ -21,6 +21,12 @@ from test_follow import FollowFixture  # noqa: E402
 from test_refresh_migrate import source_pack  # noqa: E402
 
 ATTENTION = "SD_REPORT_ATTENTION"
+#: The plugin interface the pinned pack serves, as this repository's own plugin names it: the pack refuses another.
+INTERFACE = json.loads((FOLDER.parent / "sd-plugin.json").read_text())["interface"]
+
+
+def manifest(prefix, **more):
+    return json.dumps({"prefix": prefix, "interface": INTERFACE, **more})
 
 
 class PluginFixture(FollowFixture):
@@ -45,7 +51,7 @@ class PluginFixture(FollowFixture):
     def plugin(self, name, **files):
         """A registered plugin's checkout, on main at its origin."""
         repo = self.repo(f"p/{name}")
-        self.commit(repo, "sd-plugin.json", json.dumps({"prefix": name}), "manifest")
+        self.commit(repo, "sd-plugin.json", manifest(name), "manifest")
         self.git(repo, "push", "-q", "origin", "main")
         self.register(repo)
         return repo
@@ -157,7 +163,7 @@ class PluginUpdateTest(unittest.TestCase):
         self.assertNotIn(ATTENTION, out)
 
     def test_python_or_a_manifest_restarts_the_dashboard_once(self):
-        for path, body in (("pages/añadir page.py", "x = 1\n"), ("sd-plugin.json", '{"prefix": "alpha", "interface": 1}\n')):
+        for path, body in (("pages/añadir page.py", "x = 1\n"), ("sd-plugin.json", manifest("alpha", description="new"))):
             with self.subTest(path):
                 f = self.fixture()
                 repo = f.plugin("alpha")
@@ -419,11 +425,11 @@ class PluginUpdateTest(unittest.TestCase):
             with self.subTest(name):
                 f = self.fixture()
                 merged, own = f.plugin("alpha"), getattr(f, name)()
-                f.commit(own, "sd-plugin.json", json.dumps({"prefix": "own"}), "manifest")
+                f.commit(own, "sd-plugin.json", manifest("own"), "manifest")
                 f.git(own, "push", "-q", "origin", "main")
                 f.register(own)
                 board = self.dashboard(f, merged, own)
-                (own / "sd-plugin.json").write_text(json.dumps({"prefix": "own", "description": "mine"}))
+                (own / "sd-plugin.json").write_text(manifest("own", description="mine"))
                 f.advance_origin(merged, "page.py", "x = 1\n")
 
                 out = f.follow()
@@ -441,7 +447,7 @@ class PluginUpdateTest(unittest.TestCase):
         f.register(system, pack)
         before = [f.head(system), f.head(pack)]
         for repo in (system, pack):
-            f.commit(repo, "sd-plugin.json", json.dumps({"prefix": repo.name}), "manifest")
+            f.commit(repo, "sd-plugin.json", manifest(repo.name), "manifest")
             f.git(repo, "push", "-q", "origin", "main")
             f.git(repo, "reset", "-q", "--keep", "HEAD~1")
             f.advance_origin(repo)
@@ -655,7 +661,7 @@ class PluginUpdateTest(unittest.TestCase):
         f = self.fixture()
         repo = f.plugin("alpha")
         (repo / "sub").mkdir()
-        f.commit(repo, "sub/sd-plugin.json", '{"prefix": "sub"}', "second")
+        f.commit(repo, "sub/sd-plugin.json", manifest("sub"), "second")
         f.git(repo, "push", "-q", "origin", "main")
         f.register(repo / "sub")
         new = f.advance_origin(repo)

@@ -8,10 +8,10 @@ A path goes from find to its deletion NUL-delimited, as a name may hold a
 newline. S4S_APPLY=1 deletes; anything else prints the plan alone.
 Exits 0 when there was nothing, 3 when there was something, 1 when a
 deletion failed or find could not read all of a folder (sd:16718); what it
-did read is still pruned. Errors of find, and of a session file's deletion,
-name the folder given and the system's reason, never the path: a name can hold
-a credential, `prune` reads no store to mask it by, and the nightly report
-quotes them.
+did read is still pruned. Every line names the folder given, a count or the
+system's reason, never a path: a name can hold a credential, `prune` reads no
+store to mask it by, and the nightly report quotes them. A build directory's
+path names a private project (sd:16828).
 """
 
 from __future__ import annotations
@@ -27,16 +27,15 @@ BUILDS = (".build", ".next", ".nuxt", ".output")
 REASONS = {os.strerror(number) for number in errno.errorcode}
 
 
-def shown(path: str) -> str:
-    """One line per path: a name with a control character is quoted."""
-    return path if path.isprintable() else ascii(path)
+def reported(tool: str, stderr: bytes) -> list[str]:
+    """Each error in `stderr`, whole: one can name a path that holds a newline."""
+    return [error for error in re.split(rf"\n(?={tool}: )", os.fsdecode(stderr).strip()) if error]
 
 
 def find(folder: str, *args: str) -> tuple[list[str], bool]:
     """What find names in `folder`, and whether it read everything; it says why not."""
     done = subprocess.run(["find", folder, *args], capture_output=True, env={**os.environ, "LC_ALL": "C"})
-    # An error can name a path that holds a newline: split before `find: ` only.
-    said = [error for error in re.split(r"\n(?=find: )", os.fsdecode(done.stderr).strip()) if error]
+    said = reported("find", done.stderr)
     # Its tool deleted the path, or filled the empty folder, since find listed it.
     errors = [error for error in said if not error.endswith((": No such file or directory", ": Directory not empty"))]
     if done.returncode < 0 or (done.returncode and not said):
@@ -116,21 +115,21 @@ def builds(root: str, apply: bool) -> int:
     if not found:
         print("  none found" if complete else "  found none in what could be read")
         return 0 if complete else 1
+    if not apply:
+        sizes = [subprocess.run(["du", "-sk", path], capture_output=True) for path in found]
+        size = human(sum(int(done.stdout.split()[0]) for done in sizes if done.stdout))
+        least = "at least " if any(done.returncode for done in sizes) else ""
+        print(f"  would remove {len(found)} build dir(s), {least}{size} (dry run; add --apply)")
+        return 3 if complete else 1
     failures = 0
     for path in found:
-        if not apply:
-            size = subprocess.run(["du", "-sh", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                  encoding="utf-8", errors="replace").stdout.split()
-            print(f"  would remove {shown(path)} ({size[0] if size else '?'})")
-            continue
-        done = subprocess.run(["rm", "-rf", path])  # names its own errors
+        done = subprocess.run(["rm", "-rf", path], stderr=subprocess.PIPE, env={**os.environ, "LC_ALL": "C"})
         if done.returncode:
-            failed(shown(path), f"rm exited {done.returncode}")
+            whys = [error.rpartition(": ")[2] for error in reported("rm", done.stderr)]
+            known = ", ".join(dict.fromkeys(why for why in whys if why in REASONS))
+            failed(f"a {os.path.basename(path)} dir in {root}", known or f"rm exited {done.returncode}")
             failures += 1
-        else:
-            print(f"  removed {shown(path)}")
-    if not apply:
-        print("  (dry run; add --apply)")
+    print(f"  removed {len(found) - failures} build dir(s)")
     return 1 if failures or not complete else 3
 
 
